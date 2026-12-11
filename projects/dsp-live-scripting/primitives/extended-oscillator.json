@@ -1,0 +1,643 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "extended-oscillator",
+        "a": 220,
+        "b": 0
+      }
+    ],
+    "connections": [],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 4,
+        "value": 0.5
+      },
+      {
+        "nodeId": 4,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 6,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 7,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 8,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 9,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 10,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 11,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 12,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 13,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 14,
+        "value": 8
+      },
+      {
+        "nodeId": 4,
+        "id": 15,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 16,
+        "value": 0
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/additiveDrift",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 16,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/additivePartials",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 14,
+      "min": 1,
+      "max": 32,
+      "default": 8
+    },
+    {
+      "path": "/additiveTilt",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 15,
+      "min": -1,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/detuneCents",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 11,
+      "min": 0,
+      "max": 100,
+      "default": 0
+    },
+    {
+      "path": "/drive",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 5,
+      "min": 0,
+      "max": 20,
+      "default": 0
+    },
+    {
+      "path": "/driveBias",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 7,
+      "min": -1,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/driveMix",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 8,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/driveShape",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 6,
+      "min": 0,
+      "max": 3,
+      "default": 0
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/pulseWidth",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 4,
+      "min": 0.01,
+      "max": 0.99,
+      "default": 0.5
+    },
+    {
+      "path": "/renderMode",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 13,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/retriggerOnLevelRise",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 9,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/stereoSpread",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 12,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/syncEnabled",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/unisonVoices",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 10,
+      "min": 1,
+      "max": 8,
+      "default": 1
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 7,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 16
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 14
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 15
+    },
+    {
+      "slot": 3,
+      "nodeId": 4,
+      "id": 11
+    },
+    {
+      "slot": 4,
+      "nodeId": 4,
+      "id": 5
+    },
+    {
+      "slot": 5,
+      "nodeId": 4,
+      "id": 7
+    },
+    {
+      "slot": 6,
+      "nodeId": 4,
+      "id": 8
+    },
+    {
+      "slot": 7,
+      "nodeId": 4,
+      "id": 6
+    },
+    {
+      "slot": 8,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 9,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 10,
+      "nodeId": 4,
+      "id": 4
+    },
+    {
+      "slot": 11,
+      "nodeId": 4,
+      "id": 13
+    },
+    {
+      "slot": 12,
+      "nodeId": 4,
+      "id": 9
+    },
+    {
+      "slot": 13,
+      "nodeId": 4,
+      "id": 12
+    },
+    {
+      "slot": 14,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 15,
+      "nodeId": 4,
+      "id": 10
+    },
+    {
+      "slot": 16,
+      "nodeId": 4,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/additiveDrift"
+    },
+    {
+      "slot": 1,
+      "path": "/additivePartials"
+    },
+    {
+      "slot": 2,
+      "path": "/additiveTilt"
+    },
+    {
+      "slot": 3,
+      "path": "/detuneCents"
+    },
+    {
+      "slot": 4,
+      "path": "/drive"
+    },
+    {
+      "slot": 5,
+      "path": "/driveBias"
+    },
+    {
+      "slot": 6,
+      "path": "/driveMix"
+    },
+    {
+      "slot": 7,
+      "path": "/driveShape"
+    },
+    {
+      "slot": 8,
+      "path": "/frequency"
+    },
+    {
+      "slot": 9,
+      "path": "/level"
+    },
+    {
+      "slot": 10,
+      "path": "/pulseWidth"
+    },
+    {
+      "slot": 11,
+      "path": "/renderMode"
+    },
+    {
+      "slot": 12,
+      "path": "/retriggerOnLevelRise"
+    },
+    {
+      "slot": 13,
+      "path": "/stereoSpread"
+    },
+    {
+      "slot": 14,
+      "path": "/syncEnabled"
+    },
+    {
+      "slot": 15,
+      "path": "/unisonVoices"
+    },
+    {
+      "slot": 16,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/extended-oscillator/processors/tone",
+      "nodeId": 4
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Extended oscillator: Eight waveforms, drive, unison and additive rendering.\nimport { createDevice, audio, extendedOscillator } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'extended-oscillator', name: 'Extended oscillator' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', extendedOscillator);\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 7,\n  default: 1,\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n});\ndevice.control('level', tone.parameters.level, { label: 'Level', min: 0, max: 1, default: 0.16 });\ndevice.control('syncEnabled', tone.parameters.syncEnabled, {\n  label: 'Sync enabled',\n  min: 0,\n  max: 1,\n  default: 0,\n});\ndevice.control('pulseWidth', tone.parameters.pulseWidth, {\n  label: 'Pulse width',\n  min: 0.01,\n  max: 0.99,\n  default: 0.5,\n});\ndevice.control('drive', tone.parameters.drive, { label: 'Drive', min: 0, max: 20, default: 0 });\ndevice.control('driveShape', tone.parameters.driveShape, {\n  label: 'Drive shape',\n  min: 0,\n  max: 3,\n  default: 0,\n});\ndevice.control('driveBias', tone.parameters.driveBias, {\n  label: 'Drive bias',\n  min: -1,\n  max: 1,\n  default: 0,\n});\ndevice.control('driveMix', tone.parameters.driveMix, {\n  label: 'Drive mix',\n  min: 0,\n  max: 1,\n  default: 1,\n});\ndevice.control('retriggerOnLevelRise', tone.parameters.retriggerOnLevelRise, {\n  label: 'Retrigger on level rise',\n  min: 0,\n  max: 1,\n  default: 0,\n});\ndevice.control('unisonVoices', tone.parameters.unisonVoices, {\n  label: 'Unison voices',\n  min: 1,\n  max: 8,\n  default: 1,\n});\ndevice.control('detuneCents', tone.parameters.detuneCents, {\n  label: 'Detune cents',\n  min: 0,\n  max: 100,\n  default: 0,\n});\ndevice.control('stereoSpread', tone.parameters.stereoSpread, {\n  label: 'Stereo spread',\n  min: 0,\n  max: 1,\n  default: 0,\n});\ndevice.control('renderMode', tone.parameters.renderMode, {\n  label: 'Render mode',\n  min: 0,\n  max: 1,\n  default: 0,\n});\ndevice.control('additivePartials', tone.parameters.additivePartials, {\n  label: 'Additive partials',\n  min: 1,\n  max: 32,\n  default: 8,\n});\ndevice.control('additiveTilt', tone.parameters.additiveTilt, {\n  label: 'Additive tilt',\n  min: -1,\n  max: 1,\n  default: 0,\n});\ndevice.control('additiveDrift', tone.parameters.additiveDrift, {\n  label: 'Additive drift',\n  min: 0,\n  max: 1,\n  default: 0,\n});\n\ndevice.connect(tone.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend",
+          "Noise",
+          "Pulse",
+          "Supersaw"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level"
+      },
+      {
+        "id": "syncEnabled",
+        "type": "parameter",
+        "path": "/syncEnabled",
+        "label": "Sync enabled",
+        "choices": [
+          "Free",
+          "Sync"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "pulseWidth",
+        "type": "parameter",
+        "path": "/pulseWidth",
+        "label": "Pulse width"
+      },
+      {
+        "id": "drive",
+        "type": "parameter",
+        "path": "/drive",
+        "label": "Drive"
+      },
+      {
+        "id": "driveShape",
+        "type": "parameter",
+        "path": "/driveShape",
+        "label": "Drive shape",
+        "choices": [
+          "Tanh",
+          "Atan",
+          "Clip",
+          "Fold"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "driveBias",
+        "type": "parameter",
+        "path": "/driveBias",
+        "label": "Drive bias"
+      },
+      {
+        "id": "driveMix",
+        "type": "parameter",
+        "path": "/driveMix",
+        "label": "Drive mix"
+      },
+      {
+        "id": "retriggerOnLevelRise",
+        "type": "parameter",
+        "path": "/retriggerOnLevelRise",
+        "label": "Retrigger on level rise",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "unisonVoices",
+        "type": "parameter",
+        "path": "/unisonVoices",
+        "label": "Unison voices"
+      },
+      {
+        "id": "detuneCents",
+        "type": "parameter",
+        "path": "/detuneCents",
+        "label": "Detune cents"
+      },
+      {
+        "id": "stereoSpread",
+        "type": "parameter",
+        "path": "/stereoSpread",
+        "label": "Stereo spread"
+      },
+      {
+        "id": "renderMode",
+        "type": "parameter",
+        "path": "/renderMode",
+        "label": "Render mode",
+        "choices": [
+          "Standard",
+          "Additive"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "additivePartials",
+        "type": "parameter",
+        "path": "/additivePartials",
+        "label": "Additive partials"
+      },
+      {
+        "id": "additiveTilt",
+        "type": "parameter",
+        "path": "/additiveTilt",
+        "label": "Additive tilt"
+      },
+      {
+        "id": "additiveDrift",
+        "type": "parameter",
+        "path": "/additiveDrift",
+        "label": "Additive drift"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

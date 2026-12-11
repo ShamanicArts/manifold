@@ -1,0 +1,362 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 6,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 6,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "mixer9",
+        "a": 9,
+        "b": 1
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 330
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 110
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0.7
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/high-frequency",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 330
+    },
+    {
+      "path": "/high-level",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/high-waveform",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/low-frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 110
+    },
+    {
+      "path": "/low-level",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/low-waveform",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/masterLevel",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0.7
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 5,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 6,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/high-frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/high-level"
+    },
+    {
+      "slot": 2,
+      "path": "/high-waveform"
+    },
+    {
+      "slot": 3,
+      "path": "/low-frequency"
+    },
+    {
+      "slot": 4,
+      "path": "/low-level"
+    },
+    {
+      "slot": 5,
+      "path": "/low-waveform"
+    },
+    {
+      "slot": 6,
+      "path": "/masterLevel"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/mixer9/processors/high",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/mixer9/processors/low",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/mixer9/processors/mixer",
+      "nodeId": 6
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Nine-input mixer: Nine audio ports with a master level. Two independent tones\n// occupy inputs 1 and 2; edit source to connect the remaining ports.\nimport { createDevice, audio, oscillator, mixer9 } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'mixer9', name: 'Nine-input mixer' });\ndevice.output('audio', audio.stereo);\n\nconst low = device.add('low', oscillator);\nconst high = device.add('high', oscillator);\nconst mixer = device.add('mixer', mixer9);\n\ndevice.control('low-waveform', low.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Oscillator',\n});\ndevice.control('low-frequency', low.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 110,\n  group: 'Oscillator',\n});\ndevice.control('low-level', low.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Oscillator',\n});\ndevice.control('high-waveform', high.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Oscillator',\n});\ndevice.control('high-frequency', high.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 330,\n  group: 'Oscillator',\n});\ndevice.control('high-level', high.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Oscillator',\n});\ndevice.control('masterLevel', mixer.parameters.masterLevel, {\n  label: 'Master level',\n  min: 0,\n  max: 2,\n  default: 0.7,\n  group: 'Nine-input mixer',\n});\n\ndevice.connect(low.outputs.out, mixer.inputs[\"in-1\"]);\ndevice.connect(high.outputs.out, mixer.inputs[\"in-2\"]);\ndevice.connect(mixer.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "low-waveform",
+        "type": "parameter",
+        "path": "/low-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Oscillator"
+      },
+      {
+        "id": "low-frequency",
+        "type": "parameter",
+        "path": "/low-frequency",
+        "label": "Frequency",
+        "group": "Oscillator"
+      },
+      {
+        "id": "low-level",
+        "type": "parameter",
+        "path": "/low-level",
+        "label": "Level",
+        "group": "Oscillator"
+      },
+      {
+        "id": "high-waveform",
+        "type": "parameter",
+        "path": "/high-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Oscillator"
+      },
+      {
+        "id": "high-frequency",
+        "type": "parameter",
+        "path": "/high-frequency",
+        "label": "Frequency",
+        "group": "Oscillator"
+      },
+      {
+        "id": "high-level",
+        "type": "parameter",
+        "path": "/high-level",
+        "label": "Level",
+        "group": "Oscillator"
+      },
+      {
+        "id": "masterLevel",
+        "type": "parameter",
+        "path": "/masterLevel",
+        "label": "Master level",
+        "group": "Nine-input mixer"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,1564 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 2,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "eq8"
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 60
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 6,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 7,
+        "value": 120
+      },
+      {
+        "nodeId": 5,
+        "id": 8,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 9,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 10,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 11,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 12,
+        "value": 250
+      },
+      {
+        "nodeId": 5,
+        "id": 13,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 14,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 15,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 16,
+        "value": 3
+      },
+      {
+        "nodeId": 5,
+        "id": 17,
+        "value": 500
+      },
+      {
+        "nodeId": 5,
+        "id": 18,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 19,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 20,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 21,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 22,
+        "value": 1000
+      },
+      {
+        "nodeId": 5,
+        "id": 23,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 24,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 25,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 26,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 27,
+        "value": 2500
+      },
+      {
+        "nodeId": 5,
+        "id": 28,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 29,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 30,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 31,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 32,
+        "value": 6000
+      },
+      {
+        "nodeId": 5,
+        "id": 33,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 34,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 35,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 36,
+        "value": 2
+      },
+      {
+        "nodeId": 5,
+        "id": 37,
+        "value": 12000
+      },
+      {
+        "nodeId": 5,
+        "id": 38,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 39,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 40,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 41,
+        "value": 1
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/band1Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 6,
+      "default": 1
+    },
+    {
+      "path": "/band1Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/band1Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 20,
+      "max": 20000,
+      "default": 60
+    },
+    {
+      "path": "/band1GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band1Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 4,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/band2Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 6,
+      "min": 0,
+      "max": 6,
+      "default": 0
+    },
+    {
+      "path": "/band2Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 5,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/band2Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 7,
+      "min": 20,
+      "max": 20000,
+      "default": 120
+    },
+    {
+      "path": "/band2GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 8,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band2Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 9,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/band3Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 11,
+      "min": 0,
+      "max": 6,
+      "default": 0
+    },
+    {
+      "path": "/band3Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 10,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/band3Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 12,
+      "min": 20,
+      "max": 20000,
+      "default": 250
+    },
+    {
+      "path": "/band3GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 13,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band3Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 14,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/band4Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 16,
+      "min": 0,
+      "max": 6,
+      "default": 3
+    },
+    {
+      "path": "/band4Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 15,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/band4Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 17,
+      "min": 20,
+      "max": 20000,
+      "default": 500
+    },
+    {
+      "path": "/band4GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 18,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band4Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 19,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/band5Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 21,
+      "min": 0,
+      "max": 6,
+      "default": 0
+    },
+    {
+      "path": "/band5Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 20,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/band5Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 22,
+      "min": 20,
+      "max": 20000,
+      "default": 1000
+    },
+    {
+      "path": "/band5GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 23,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band5Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 24,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/band6Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 26,
+      "min": 0,
+      "max": 6,
+      "default": 0
+    },
+    {
+      "path": "/band6Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 25,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/band6Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 27,
+      "min": 20,
+      "max": 20000,
+      "default": 2500
+    },
+    {
+      "path": "/band6GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 28,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band6Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 29,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/band7Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 31,
+      "min": 0,
+      "max": 6,
+      "default": 0
+    },
+    {
+      "path": "/band7Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 30,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/band7Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 32,
+      "min": 20,
+      "max": 20000,
+      "default": 6000
+    },
+    {
+      "path": "/band7GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 33,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band7Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 34,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/band8Curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 36,
+      "min": 0,
+      "max": 6,
+      "default": 2
+    },
+    {
+      "path": "/band8Enabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 35,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/band8Frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 37,
+      "min": 20,
+      "max": 20000,
+      "default": 12000
+    },
+    {
+      "path": "/band8GainDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 38,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/band8Q",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 39,
+      "min": 0.1,
+      "max": 24,
+      "default": 1
+    },
+    {
+      "path": "/mix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 41,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/outputDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 40,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 4
+    },
+    {
+      "slot": 5,
+      "nodeId": 5,
+      "id": 6
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 5
+    },
+    {
+      "slot": 7,
+      "nodeId": 5,
+      "id": 7
+    },
+    {
+      "slot": 8,
+      "nodeId": 5,
+      "id": 8
+    },
+    {
+      "slot": 9,
+      "nodeId": 5,
+      "id": 9
+    },
+    {
+      "slot": 10,
+      "nodeId": 5,
+      "id": 11
+    },
+    {
+      "slot": 11,
+      "nodeId": 5,
+      "id": 10
+    },
+    {
+      "slot": 12,
+      "nodeId": 5,
+      "id": 12
+    },
+    {
+      "slot": 13,
+      "nodeId": 5,
+      "id": 13
+    },
+    {
+      "slot": 14,
+      "nodeId": 5,
+      "id": 14
+    },
+    {
+      "slot": 15,
+      "nodeId": 5,
+      "id": 16
+    },
+    {
+      "slot": 16,
+      "nodeId": 5,
+      "id": 15
+    },
+    {
+      "slot": 17,
+      "nodeId": 5,
+      "id": 17
+    },
+    {
+      "slot": 18,
+      "nodeId": 5,
+      "id": 18
+    },
+    {
+      "slot": 19,
+      "nodeId": 5,
+      "id": 19
+    },
+    {
+      "slot": 20,
+      "nodeId": 5,
+      "id": 21
+    },
+    {
+      "slot": 21,
+      "nodeId": 5,
+      "id": 20
+    },
+    {
+      "slot": 22,
+      "nodeId": 5,
+      "id": 22
+    },
+    {
+      "slot": 23,
+      "nodeId": 5,
+      "id": 23
+    },
+    {
+      "slot": 24,
+      "nodeId": 5,
+      "id": 24
+    },
+    {
+      "slot": 25,
+      "nodeId": 5,
+      "id": 26
+    },
+    {
+      "slot": 26,
+      "nodeId": 5,
+      "id": 25
+    },
+    {
+      "slot": 27,
+      "nodeId": 5,
+      "id": 27
+    },
+    {
+      "slot": 28,
+      "nodeId": 5,
+      "id": 28
+    },
+    {
+      "slot": 29,
+      "nodeId": 5,
+      "id": 29
+    },
+    {
+      "slot": 30,
+      "nodeId": 5,
+      "id": 31
+    },
+    {
+      "slot": 31,
+      "nodeId": 5,
+      "id": 30
+    },
+    {
+      "slot": 32,
+      "nodeId": 5,
+      "id": 32
+    },
+    {
+      "slot": 33,
+      "nodeId": 5,
+      "id": 33
+    },
+    {
+      "slot": 34,
+      "nodeId": 5,
+      "id": 34
+    },
+    {
+      "slot": 35,
+      "nodeId": 5,
+      "id": 36
+    },
+    {
+      "slot": 36,
+      "nodeId": 5,
+      "id": 35
+    },
+    {
+      "slot": 37,
+      "nodeId": 5,
+      "id": 37
+    },
+    {
+      "slot": 38,
+      "nodeId": 5,
+      "id": 38
+    },
+    {
+      "slot": 39,
+      "nodeId": 5,
+      "id": 39
+    },
+    {
+      "slot": 40,
+      "nodeId": 5,
+      "id": 41
+    },
+    {
+      "slot": 41,
+      "nodeId": 5,
+      "id": 40
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/band1Curve"
+    },
+    {
+      "slot": 1,
+      "path": "/band1Enabled"
+    },
+    {
+      "slot": 2,
+      "path": "/band1Frequency"
+    },
+    {
+      "slot": 3,
+      "path": "/band1GainDb"
+    },
+    {
+      "slot": 4,
+      "path": "/band1Q"
+    },
+    {
+      "slot": 5,
+      "path": "/band2Curve"
+    },
+    {
+      "slot": 6,
+      "path": "/band2Enabled"
+    },
+    {
+      "slot": 7,
+      "path": "/band2Frequency"
+    },
+    {
+      "slot": 8,
+      "path": "/band2GainDb"
+    },
+    {
+      "slot": 9,
+      "path": "/band2Q"
+    },
+    {
+      "slot": 10,
+      "path": "/band3Curve"
+    },
+    {
+      "slot": 11,
+      "path": "/band3Enabled"
+    },
+    {
+      "slot": 12,
+      "path": "/band3Frequency"
+    },
+    {
+      "slot": 13,
+      "path": "/band3GainDb"
+    },
+    {
+      "slot": 14,
+      "path": "/band3Q"
+    },
+    {
+      "slot": 15,
+      "path": "/band4Curve"
+    },
+    {
+      "slot": 16,
+      "path": "/band4Enabled"
+    },
+    {
+      "slot": 17,
+      "path": "/band4Frequency"
+    },
+    {
+      "slot": 18,
+      "path": "/band4GainDb"
+    },
+    {
+      "slot": 19,
+      "path": "/band4Q"
+    },
+    {
+      "slot": 20,
+      "path": "/band5Curve"
+    },
+    {
+      "slot": 21,
+      "path": "/band5Enabled"
+    },
+    {
+      "slot": 22,
+      "path": "/band5Frequency"
+    },
+    {
+      "slot": 23,
+      "path": "/band5GainDb"
+    },
+    {
+      "slot": 24,
+      "path": "/band5Q"
+    },
+    {
+      "slot": 25,
+      "path": "/band6Curve"
+    },
+    {
+      "slot": 26,
+      "path": "/band6Enabled"
+    },
+    {
+      "slot": 27,
+      "path": "/band6Frequency"
+    },
+    {
+      "slot": 28,
+      "path": "/band6GainDb"
+    },
+    {
+      "slot": 29,
+      "path": "/band6Q"
+    },
+    {
+      "slot": 30,
+      "path": "/band7Curve"
+    },
+    {
+      "slot": 31,
+      "path": "/band7Enabled"
+    },
+    {
+      "slot": 32,
+      "path": "/band7Frequency"
+    },
+    {
+      "slot": 33,
+      "path": "/band7GainDb"
+    },
+    {
+      "slot": 34,
+      "path": "/band7Q"
+    },
+    {
+      "slot": 35,
+      "path": "/band8Curve"
+    },
+    {
+      "slot": 36,
+      "path": "/band8Enabled"
+    },
+    {
+      "slot": 37,
+      "path": "/band8Frequency"
+    },
+    {
+      "slot": 38,
+      "path": "/band8GainDb"
+    },
+    {
+      "slot": 39,
+      "path": "/band8Q"
+    },
+    {
+      "slot": 40,
+      "path": "/mix"
+    },
+    {
+      "slot": 41,
+      "path": "/outputDb"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/eq8/inputs/audio",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/eq8/processors/eq",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Eight-band EQ: Eight independent bands with seven filter shapes, output gain\n// and wet mix. Band 4 starts as an audible low-pass.\n// Based on dsp/core/nodes/EQ8Node.h.\nimport { createEffect, eq8 } from '@shamanicarts/manifold';\n\nconst effect = createEffect({ id: 'eq8', name: 'Eight-band EQ' });\n\nconst eq = effect.add('eq', eq8);\n\neffect.control('band1Enabled', eq.parameters.band1Enabled, {\n  label: 'Band 1 on',\n  min: 0,\n  max: 1,\n  default: 0,\n});\neffect.control('band1Curve', eq.parameters.band1Curve, {\n  label: 'Band 1 curve',\n  min: 0,\n  max: 6,\n  default: 1,\n});\neffect.control('band1Frequency', eq.parameters.band1Frequency, {\n  label: 'Band 1 Hz',\n  min: 20,\n  max: 20000,\n  default: 60,\n});\neffect.control('band1GainDb', eq.parameters.band1GainDb, {\n  label: 'Band 1 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band1Q', eq.parameters.band1Q, {\n  label: 'Band 1 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('band2Enabled', eq.parameters.band2Enabled, {\n  label: 'Band 2 on',\n  min: 0,\n  max: 1,\n  default: 0,\n});\neffect.control('band2Curve', eq.parameters.band2Curve, {\n  label: 'Band 2 curve',\n  min: 0,\n  max: 6,\n  default: 0,\n});\neffect.control('band2Frequency', eq.parameters.band2Frequency, {\n  label: 'Band 2 Hz',\n  min: 20,\n  max: 20000,\n  default: 120,\n});\neffect.control('band2GainDb', eq.parameters.band2GainDb, {\n  label: 'Band 2 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band2Q', eq.parameters.band2Q, {\n  label: 'Band 2 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('band3Enabled', eq.parameters.band3Enabled, {\n  label: 'Band 3 on',\n  min: 0,\n  max: 1,\n  default: 0,\n});\neffect.control('band3Curve', eq.parameters.band3Curve, {\n  label: 'Band 3 curve',\n  min: 0,\n  max: 6,\n  default: 0,\n});\neffect.control('band3Frequency', eq.parameters.band3Frequency, {\n  label: 'Band 3 Hz',\n  min: 20,\n  max: 20000,\n  default: 250,\n});\neffect.control('band3GainDb', eq.parameters.band3GainDb, {\n  label: 'Band 3 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band3Q', eq.parameters.band3Q, {\n  label: 'Band 3 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('band4Enabled', eq.parameters.band4Enabled, {\n  label: 'Band 4 on',\n  min: 0,\n  max: 1,\n  default: 1,\n});\neffect.control('band4Curve', eq.parameters.band4Curve, {\n  label: 'Band 4 curve',\n  min: 0,\n  max: 6,\n  default: 3,\n});\neffect.control('band4Frequency', eq.parameters.band4Frequency, {\n  label: 'Band 4 Hz',\n  min: 20,\n  max: 20000,\n  default: 500,\n});\neffect.control('band4GainDb', eq.parameters.band4GainDb, {\n  label: 'Band 4 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band4Q', eq.parameters.band4Q, {\n  label: 'Band 4 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('band5Enabled', eq.parameters.band5Enabled, {\n  label: 'Band 5 on',\n  min: 0,\n  max: 1,\n  default: 0,\n});\neffect.control('band5Curve', eq.parameters.band5Curve, {\n  label: 'Band 5 curve',\n  min: 0,\n  max: 6,\n  default: 0,\n});\neffect.control('band5Frequency', eq.parameters.band5Frequency, {\n  label: 'Band 5 Hz',\n  min: 20,\n  max: 20000,\n  default: 1000,\n});\neffect.control('band5GainDb', eq.parameters.band5GainDb, {\n  label: 'Band 5 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band5Q', eq.parameters.band5Q, {\n  label: 'Band 5 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('band6Enabled', eq.parameters.band6Enabled, {\n  label: 'Band 6 on',\n  min: 0,\n  max: 1,\n  default: 0,\n});\neffect.control('band6Curve', eq.parameters.band6Curve, {\n  label: 'Band 6 curve',\n  min: 0,\n  max: 6,\n  default: 0,\n});\neffect.control('band6Frequency', eq.parameters.band6Frequency, {\n  label: 'Band 6 Hz',\n  min: 20,\n  max: 20000,\n  default: 2500,\n});\neffect.control('band6GainDb', eq.parameters.band6GainDb, {\n  label: 'Band 6 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band6Q', eq.parameters.band6Q, {\n  label: 'Band 6 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('band7Enabled', eq.parameters.band7Enabled, {\n  label: 'Band 7 on',\n  min: 0,\n  max: 1,\n  default: 0,\n});\neffect.control('band7Curve', eq.parameters.band7Curve, {\n  label: 'Band 7 curve',\n  min: 0,\n  max: 6,\n  default: 0,\n});\neffect.control('band7Frequency', eq.parameters.band7Frequency, {\n  label: 'Band 7 Hz',\n  min: 20,\n  max: 20000,\n  default: 6000,\n});\neffect.control('band7GainDb', eq.parameters.band7GainDb, {\n  label: 'Band 7 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band7Q', eq.parameters.band7Q, {\n  label: 'Band 7 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('band8Enabled', eq.parameters.band8Enabled, {\n  label: 'Band 8 on',\n  min: 0,\n  max: 1,\n  default: 0,\n});\neffect.control('band8Curve', eq.parameters.band8Curve, {\n  label: 'Band 8 curve',\n  min: 0,\n  max: 6,\n  default: 2,\n});\neffect.control('band8Frequency', eq.parameters.band8Frequency, {\n  label: 'Band 8 Hz',\n  min: 20,\n  max: 20000,\n  default: 12000,\n});\neffect.control('band8GainDb', eq.parameters.band8GainDb, {\n  label: 'Band 8 dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('band8Q', eq.parameters.band8Q, {\n  label: 'Band 8 Q',\n  min: 0.1,\n  max: 24,\n  default: 1,\n});\neffect.control('outputDb', eq.parameters.outputDb, {\n  label: 'Output dB',\n  min: -24,\n  max: 24,\n  default: 0,\n});\neffect.control('mix', eq.parameters.mix, { label: 'Mix', min: 0, max: 1, default: 1 });\n\neffect.connect(effect.inputs.audio, eq.inputs.audio);\neffect.connect(eq.outputs.out, effect.outputs.audio);\n\nexport default effect;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "band1Enabled",
+        "type": "parameter",
+        "path": "/band1Enabled",
+        "label": "Band 1 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band1Curve",
+        "type": "parameter",
+        "path": "/band1Curve",
+        "label": "Band 1 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band1Frequency",
+        "type": "parameter",
+        "path": "/band1Frequency",
+        "label": "Band 1 Hz"
+      },
+      {
+        "id": "band1GainDb",
+        "type": "parameter",
+        "path": "/band1GainDb",
+        "label": "Band 1 dB"
+      },
+      {
+        "id": "band1Q",
+        "type": "parameter",
+        "path": "/band1Q",
+        "label": "Band 1 Q"
+      },
+      {
+        "id": "band2Enabled",
+        "type": "parameter",
+        "path": "/band2Enabled",
+        "label": "Band 2 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band2Curve",
+        "type": "parameter",
+        "path": "/band2Curve",
+        "label": "Band 2 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band2Frequency",
+        "type": "parameter",
+        "path": "/band2Frequency",
+        "label": "Band 2 Hz"
+      },
+      {
+        "id": "band2GainDb",
+        "type": "parameter",
+        "path": "/band2GainDb",
+        "label": "Band 2 dB"
+      },
+      {
+        "id": "band2Q",
+        "type": "parameter",
+        "path": "/band2Q",
+        "label": "Band 2 Q"
+      },
+      {
+        "id": "band3Enabled",
+        "type": "parameter",
+        "path": "/band3Enabled",
+        "label": "Band 3 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band3Curve",
+        "type": "parameter",
+        "path": "/band3Curve",
+        "label": "Band 3 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band3Frequency",
+        "type": "parameter",
+        "path": "/band3Frequency",
+        "label": "Band 3 Hz"
+      },
+      {
+        "id": "band3GainDb",
+        "type": "parameter",
+        "path": "/band3GainDb",
+        "label": "Band 3 dB"
+      },
+      {
+        "id": "band3Q",
+        "type": "parameter",
+        "path": "/band3Q",
+        "label": "Band 3 Q"
+      },
+      {
+        "id": "band4Enabled",
+        "type": "parameter",
+        "path": "/band4Enabled",
+        "label": "Band 4 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band4Curve",
+        "type": "parameter",
+        "path": "/band4Curve",
+        "label": "Band 4 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band4Frequency",
+        "type": "parameter",
+        "path": "/band4Frequency",
+        "label": "Band 4 Hz"
+      },
+      {
+        "id": "band4GainDb",
+        "type": "parameter",
+        "path": "/band4GainDb",
+        "label": "Band 4 dB"
+      },
+      {
+        "id": "band4Q",
+        "type": "parameter",
+        "path": "/band4Q",
+        "label": "Band 4 Q"
+      },
+      {
+        "id": "band5Enabled",
+        "type": "parameter",
+        "path": "/band5Enabled",
+        "label": "Band 5 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band5Curve",
+        "type": "parameter",
+        "path": "/band5Curve",
+        "label": "Band 5 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band5Frequency",
+        "type": "parameter",
+        "path": "/band5Frequency",
+        "label": "Band 5 Hz"
+      },
+      {
+        "id": "band5GainDb",
+        "type": "parameter",
+        "path": "/band5GainDb",
+        "label": "Band 5 dB"
+      },
+      {
+        "id": "band5Q",
+        "type": "parameter",
+        "path": "/band5Q",
+        "label": "Band 5 Q"
+      },
+      {
+        "id": "band6Enabled",
+        "type": "parameter",
+        "path": "/band6Enabled",
+        "label": "Band 6 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band6Curve",
+        "type": "parameter",
+        "path": "/band6Curve",
+        "label": "Band 6 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band6Frequency",
+        "type": "parameter",
+        "path": "/band6Frequency",
+        "label": "Band 6 Hz"
+      },
+      {
+        "id": "band6GainDb",
+        "type": "parameter",
+        "path": "/band6GainDb",
+        "label": "Band 6 dB"
+      },
+      {
+        "id": "band6Q",
+        "type": "parameter",
+        "path": "/band6Q",
+        "label": "Band 6 Q"
+      },
+      {
+        "id": "band7Enabled",
+        "type": "parameter",
+        "path": "/band7Enabled",
+        "label": "Band 7 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band7Curve",
+        "type": "parameter",
+        "path": "/band7Curve",
+        "label": "Band 7 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band7Frequency",
+        "type": "parameter",
+        "path": "/band7Frequency",
+        "label": "Band 7 Hz"
+      },
+      {
+        "id": "band7GainDb",
+        "type": "parameter",
+        "path": "/band7GainDb",
+        "label": "Band 7 dB"
+      },
+      {
+        "id": "band7Q",
+        "type": "parameter",
+        "path": "/band7Q",
+        "label": "Band 7 Q"
+      },
+      {
+        "id": "band8Enabled",
+        "type": "parameter",
+        "path": "/band8Enabled",
+        "label": "Band 8 on",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band8Curve",
+        "type": "parameter",
+        "path": "/band8Curve",
+        "label": "Band 8 curve",
+        "choices": [
+          "Bell",
+          "Low shelf",
+          "High shelf",
+          "Low pass",
+          "High pass",
+          "Notch",
+          "Band pass"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "band8Frequency",
+        "type": "parameter",
+        "path": "/band8Frequency",
+        "label": "Band 8 Hz"
+      },
+      {
+        "id": "band8GainDb",
+        "type": "parameter",
+        "path": "/band8GainDb",
+        "label": "Band 8 dB"
+      },
+      {
+        "id": "band8Q",
+        "type": "parameter",
+        "path": "/band8Q",
+        "label": "Band 8 Q"
+      },
+      {
+        "id": "outputDb",
+        "type": "parameter",
+        "path": "/outputDb",
+        "label": "Output dB"
+      },
+      {
+        "id": "mix",
+        "type": "parameter",
+        "path": "/mix",
+        "label": "Mix"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

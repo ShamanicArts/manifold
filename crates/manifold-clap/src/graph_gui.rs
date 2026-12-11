@@ -1,0 +1,526 @@
+//! X11 CLAP child editor using the same graph-module.html and compact widgets
+//! as the VST3 Graph view. IPC readers never call host main-thread methods.
+
+use std::ffi::{CStr, c_char};
+#[cfg(target_os="linux")]
+use std::io::BufReader;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use clap_sys::ext::gui::{clap_plugin_gui, clap_window};
+use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params};
+use clap_sys::host::clap_host;
+use clap_sys::plugin::clap_plugin;
+use crossbeam_queue::ArrayQueue;
+use manifold_native::parameters::HOST_SLOT_BASE;
+use manifold_native::project::NativeProject;
+use manifold_plugin_host::editor::{
+    CaptureLength, CreatorEdits, CreatorOutcome, EditorBundle, EditorLink, EditorRequest,
+    EditorSession, HEIGHT, HIDE_COMMAND, SHOW_COMMAND, WIDTH, creator_parameter_updates,
+};
+
+use crate::graph::{Instance, get};
+use crate::instance::PLUGIN_PATH;
+
+#[cfg(target_os="linux")]
+use clap_sys::ext::gui::CLAP_WINDOW_API_X11 as WINDOW_API;
+#[cfg(target_os="macos")]
+use clap_sys::ext::gui::CLAP_WINDOW_API_COCOA as WINDOW_API;
+#[cfg(target_os="windows")]
+use clap_sys::ext::gui::CLAP_WINDOW_API_WIN32 as WINDOW_API;
+
+pub(super) use manifold_plugin_host::editor::GestureKind as GuiMessageKind;
+
+#[derive(Clone, Copy)]
+pub(super) struct GuiMessage {
+    pub kind: GuiMessageKind,
+    pub id: u32,
+    pub value: f32,
+}
+
+/// Requests applied on the host main thread (import, assign, route, creator).
+const MAX_ACTIONS: usize = 2;
+
+pub(super) struct GuiState {
+    pub created: AtomicBool,
+    refresh: AtomicBool,
+    pub flush_retry: AtomicBool,
+    pub events: ArrayQueue<GuiMessage>,
+    route_pending: AtomicU64,
+    creator: CreatorEdits,
+    actions: Mutex<Vec<EditorRequest>>,
+    link: EditorLink,
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    inbox: Mutex<manifold_plugin_host::editor::EditorInbox>,
+}
+impl GuiState {
+    pub fn new() -> Self {
+        Self {
+            created: AtomicBool::new(false),
+            refresh: AtomicBool::new(false),
+            flush_retry: AtomicBool::new(false),
+            events: ArrayQueue::new(256),
+            route_pending: AtomicU64::new(0),
+            creator: CreatorEdits::new(),
+            actions: Mutex::new(Vec::with_capacity(MAX_ACTIONS)),
+            link: EditorLink::new(),
+            #[cfg(any(target_os="macos",target_os="windows"))]
+            inbox: Mutex::new(Default::default()),
+        }
+    }
+    pub fn request_refresh(&self, host: *const clap_host) {
+        if !self.created.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.refresh.swap(true, Ordering::AcqRel) {
+            request_callback(host);
+        }
+    }
+    pub fn enqueue(&self, host: *const clap_host, message: GuiMessage) -> bool {
+        if self.events.push(message).is_err() {
+            return false;
+        }
+        request_flush(host);
+        true
+    }
+    fn submit(&self, host: *const clap_host, action: EditorRequest) {
+        if let Ok(mut actions) = self.actions.lock() {
+            if actions.len() < MAX_ACTIONS {
+                actions.push(action);
+            } else {
+                return;
+            }
+        }
+        request_callback(host);
+    }
+    fn snapshot(&self, instance: &Instance) {
+        if !self.link.is_ready() {
+            return;
+        }
+        let document = if self.link.is_creator() {
+            instance.creator_presentation()
+        } else {
+            instance.presentation()
+        };
+        if let Some(document) = document {
+            self.link.send_state(&document);
+        }
+    }
+    pub fn main_thread(&self, instance: &Instance) {
+        #[cfg(any(target_os="macos",target_os="windows"))]
+        {
+            let Some(incoming) = self.link.poll() else { return; };
+            if let Ok(mut inbox) = self.inbox.lock() {
+                for line in incoming {
+                    if let Some(request) = inbox.decode(&line) {
+                        handle(instance, request);
+                    }
+                }
+            }
+            self.refresh.store(true,Ordering::Release);
+        }
+        if self.flush_retry.swap(false, Ordering::AcqRel) {
+            request_flush(instance.host);
+        }
+        let actions = self
+            .actions
+            .lock()
+            .ok()
+            .map(|mut actions| std::mem::take(&mut *actions))
+            .unwrap_or_default();
+        for action in actions {
+            match action {
+                EditorRequest::Creator { id, command } => {
+                    if let Some(failure) = self.creator.begin(id, command, |command| {
+                        instance.scripted_call("request", vec![command])
+                    }) {
+                        self.creator_result(instance, failure);
+                    }
+                }
+                EditorRequest::Import(Ok(import)) => {
+                    if instance.restore(import.bytes) {
+                        self.link.status(&format!("Loaded {} into the CLAP graph.", import.name));
+                    } else {
+                        self.link.status("Project unchanged: graph could not be prepared.");
+                    }
+                }
+                EditorRequest::Import(Err(reason)) => {
+                    self.link.status(&format!("Project unchanged: {reason}."));
+                }
+                EditorRequest::Assign { id, slot } => {
+                    if let Some(bytes) = reassigned(instance, id, slot) {
+                        if instance.restore(bytes) {
+                            self.link.status(&format!("Assigned host slot {} to {}. Graph reloaded; voices and tails reset.",
+                                id - HOST_SLOT_BASE + 1, slot + 1));
+                        } else {
+                            self.link.status("Host slot unchanged: graph could not be prepared.");
+                        }
+                    } else {
+                        self.link.status("Host slot unchanged: invalid binding.");
+                    }
+                }
+                EditorRequest::Route { to, input, from } => {
+                    if let Some(generation) = instance.request_live_route(
+                        to,
+                        &input,
+                        from.as_ref().map(|(node, port)| (*node, port.as_str())),
+                    ) {
+                        self.route_pending.store(generation, Ordering::Release);
+                        self.link.status("Updating graph route…");
+                    } else {
+                        self.link.status("Graph route unchanged: invalid or unavailable.");
+                    }
+                }
+                _ => {}
+            }
+        }
+        let outcome = self.creator.poll(
+            |generation| match instance.scripted_status(generation) {
+                0 => {
+                    request_callback(instance.host);
+                    None
+                }
+                status => Some(status == 1),
+            },
+            "Audio host rejected the creator edit",
+        );
+        if let Some(outcome) = outcome {
+            self.creator_result(instance, outcome);
+        }
+        let route = self.route_pending.load(Ordering::Acquire);
+        if route != 0 {
+            if let Some(accepted) = instance.live_route_status(route) {
+                self.route_pending.store(0, Ordering::Release);
+                self.link.status(if accepted {
+                    "Graph route applied and saved."
+                } else {
+                    "Graph route unchanged: audio host rejected it."
+                });
+            }
+        }
+        if self.refresh.swap(false, Ordering::AcqRel) {
+            self.snapshot(instance);
+        }
+    }
+    pub fn stop(&self) {
+        self.created.store(false, Ordering::Release);
+        self.link.close();
+        while self.events.pop().is_some() {}
+        if let Ok(mut actions) = self.actions.lock() {
+            actions.clear();
+        }
+    }
+
+    fn creator_result(&self, instance: &Instance, outcome: CreatorOutcome) {
+        let document = instance.creator_presentation();
+        if outcome.error.is_none() {
+            for (id, value) in creator_parameter_updates(document.as_ref(), &outcome.paths) {
+                for kind in [GuiMessageKind::Begin, GuiMessageKind::Value, GuiMessageKind::End] {
+                    self.enqueue(
+                        instance.host,
+                        GuiMessage {
+                            kind,
+                            id,
+                            value: value as f32,
+                        },
+                    );
+                }
+            }
+        }
+        self.link.creator_result(outcome.id, outcome.error, document.as_ref());
+    }
+}
+
+fn request_callback(host: *const clap_host) {
+    if !host.is_null() {
+        if let Some(callback) = unsafe { (*host).request_callback } {
+            unsafe { callback(host) };
+        }
+    }
+}
+pub(super) fn request_flush(host: *const clap_host) {
+    if host.is_null() {
+        return;
+    }
+    if let Some(get) = unsafe { (*host).get_extension } {
+        let extension = unsafe { get(host, CLAP_EXT_PARAMS.as_ptr()) };
+        if !extension.is_null() {
+            let params = unsafe { &*(extension as *const clap_host_params) };
+            if let Some(flush) = params.request_flush {
+                unsafe { flush(host) }
+            }
+        }
+    }
+}
+#[cfg(target_os="linux")]
+fn bundle() -> Option<EditorBundle> {
+    let module = PLUGIN_PATH.get()?.canonicalize().ok()?;
+    let directory = module.parent()?;
+    manifold_plugin_host::editor::child_editor_bundle(directory, directory.join("assets"))
+}
+
+#[cfg(any(target_os="macos",target_os="windows"))]
+fn bundle() -> Option<EditorBundle> {
+    let module=PLUGIN_PATH.get()?.canonicalize().ok()?;
+    #[cfg(target_os="macos")]
+    let assets=if module.is_dir(){module.join("Contents/Resources/assets")}else{module.parent()?.parent()?.join("Resources/assets")};
+    #[cfg(target_os="windows")]
+    let assets=module.parent()?.join("assets");
+    manifold_plugin_host::editor::native_editor_bundle(module,assets)
+}
+
+fn reassigned(instance: &Instance, source: u32, destination: u32) -> Option<Vec<u8>> {
+    let source = source.checked_sub(HOST_SLOT_BASE)?;
+    if source > u32::MAX - HOST_SLOT_BASE || destination > u32::MAX - HOST_SLOT_BASE
+        || !crate::product::EXPORTED && destination >= manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as u32 {
+        return None;
+    }
+    let bytes = instance.state_bytes()?;
+    let project = NativeProject::parse(&bytes).ok()?;
+    let mut bindings = project.host_bindings().to_vec();
+    let current = bindings.iter().position(|binding| binding.slot == source)?;
+    if let Some(displaced) = bindings
+        .iter()
+        .position(|binding| binding.slot == destination)
+    {
+        bindings[displaced].slot = source;
+    }
+    bindings[current].slot = destination;
+    let mut document: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    manifold_native::parameters::swap_host_assignments(&mut document, source, destination);
+    document["hostBindings"] = serde_json::Value::Array(
+        bindings
+            .iter()
+            .map(|binding| {
+                serde_json::json!({"slot":binding.slot,"nodeId":binding.graph_parameter >> 32,
+            "id":binding.graph_parameter & u32::MAX as u64})
+            })
+            .collect(),
+    );
+    serde_json::to_vec(&document).ok()
+}
+
+#[cfg(test)]
+mod assignment_tests {
+    use super::*;
+    mod fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../manifold-native/tests/support/mixer_scale.rs"
+        ));
+    }
+
+    #[test]
+    fn mixer_wide_local_ids_survive_slot_swap_and_move() {
+        let instance = Instance::new(std::ptr::null(), &crate::GRAPH_DESCRIPTOR);
+        assert!(instance.restore(fixture::wide_mixer()));
+        let swapped = reassigned(&instance, HOST_SLOT_BASE, 1).unwrap();
+        fixture::assert_mixer_assignments(&swapped, 1, 0);
+        assert!(instance.restore(swapped));
+        let moved = reassigned(&instance, HOST_SLOT_BASE + 1, 17).unwrap();
+        fixture::assert_mixer_assignments(&moved, 17, 0);
+        assert!(instance.restore(moved));
+    }
+}
+
+/// Apply one editor request off the host main thread: capture and gesture
+/// requests go straight to their lock-free mailboxes; everything that
+/// rebuilds the graph waits for the host's main-thread callback.
+fn handle(instance: &Instance, request: EditorRequest) {
+    let gui = &instance.gui;
+    match request {
+        EditorRequest::Ready => {
+            gui.link.mark_ready();
+            gui.request_refresh(instance.host);
+            request_callback(instance.host);
+        }
+        EditorRequest::CaptureStart { node, length } => {
+            let accepted = match length {
+                Some(CaptureLength::Bars(bars)) => instance.request_capture_bars(node, bars),
+                Some(CaptureLength::Seconds(seconds)) => instance.request_capture_seconds(node, seconds),
+                None => false,
+            };
+            if accepted {
+                gui.link.status("Freezing the selected source…");
+            } else {
+                gui.link.capture_result(
+                    false,
+                    "Capture could not start. Play the DAW transport for bar timing, or choose a shorter window.",
+                );
+            }
+        }
+        EditorRequest::CaptureFinish { instrument } => {
+            match instance.finish_capture(instrument, "DAW capture") {
+                Some(true) => {
+                    gui.snapshot(instance);
+                    gui.link.capture_result(true, "Captured source published. New notes use this take; compatible capture history was retained.");
+                }
+                Some(false) => gui.link.capture_result(false, "Capture failed; the project was not changed."),
+                None => {}
+            }
+        }
+        EditorRequest::CaptureFreeArm { node } => {
+            if instance.request_capture_free_arm(node) {
+                gui.link.status("Free capture armed. Press Stop free capture to publish.");
+            } else {
+                gui.link.capture_result(false, "Free capture request was rejected. Keep the DAW processing audio and try again.");
+            }
+        }
+        EditorRequest::CaptureFreeStop { node } => {
+            if instance.request_capture_free_stop(node) {
+                gui.link.status("Freezing free capture…");
+            } else {
+                gui.link.capture_result(false, "Free capture request was rejected. Keep the DAW processing audio and try again.");
+            }
+        }
+        EditorRequest::Gesture { kind, id, value } => {
+            let message = GuiMessage { kind, id, value: value as f32 };
+            while gui.created.load(Ordering::Acquire) && !gui.enqueue(instance.host, message) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        action @ (EditorRequest::Creator { .. }
+        | EditorRequest::Import(_)
+        | EditorRequest::Assign { .. }
+        | EditorRequest::Route { .. }) => gui.submit(instance.host, action),
+    }
+}
+
+pub(crate) static GUI: clap_plugin_gui = clap_plugin_gui {
+    is_api_supported: Some(supported),
+    get_preferred_api: Some(preferred),
+    create: Some(create),
+    destroy: Some(destroy),
+    set_scale: Some(scale),
+    get_size: Some(size),
+    can_resize: Some(can_resize),
+    get_resize_hints: None,
+    adjust_size: Some(adjust),
+    set_size: Some(set_size),
+    set_parent: Some(parent),
+    set_transient: None,
+    suggest_title: None,
+    show: Some(show),
+    hide: Some(hide),
+};
+unsafe extern "C" fn supported(
+    _plugin: *const clap_plugin,
+    api: *const c_char,
+    floating: bool,
+) -> bool {
+    !floating && !api.is_null() && unsafe { CStr::from_ptr(api) } == WINDOW_API
+}
+unsafe extern "C" fn preferred(
+    _plugin: *const clap_plugin,
+    api: *mut *const c_char,
+    floating: *mut bool,
+) -> bool {
+    if api.is_null() || floating.is_null() {
+        return false;
+    }
+    unsafe {
+        *api = WINDOW_API.as_ptr();
+        *floating = false;
+    }
+    true
+}
+unsafe extern "C" fn create(
+    plugin: *const clap_plugin,
+    api: *const c_char,
+    floating: bool,
+) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if !unsafe { supported(plugin, api, floating) } || bundle().is_none() {
+        return false;
+    }
+    instance
+        .gui
+        .created
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
+    if let Some(instance) = unsafe { get(plugin) } {
+        instance.gui.stop()
+    }
+}
+unsafe extern "C" fn scale(_plugin: *const clap_plugin, _value: f64) -> bool {
+    false
+}
+unsafe extern "C" fn size(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
+    if unsafe { get(plugin) }.is_none() || width.is_null() || height.is_null() {
+        return false;
+    }
+    unsafe {
+        *width = WIDTH;
+        *height = HEIGHT;
+    }
+    true
+}
+unsafe extern "C" fn can_resize(_plugin: *const clap_plugin) -> bool {
+    false
+}
+unsafe extern "C" fn adjust(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
+    unsafe { size(plugin, width, height) }
+}
+unsafe extern "C" fn set_size(_plugin: *const clap_plugin, width: u32, height: u32) -> bool {
+    width == WIDTH && height == HEIGHT
+}
+unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_window) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if !instance.gui.created.load(Ordering::Acquire) || window.is_null() {
+        return false;
+    }
+    let window = unsafe { &*window };
+    if !unsafe { supported(plugin, window.api, false) } {
+        return false;
+    }
+    if instance.gui.link.is_open() {
+        return false;
+    }
+    let Some(bundle) = bundle() else {
+        return false;
+    };
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    let (session, creator) = {
+        if !instance.has_creator() {return false;}
+        #[cfg(target_os="macos")]
+        let parent=unsafe {window.specific.cocoa} as usize;
+        #[cfg(target_os="windows")]
+        let parent=unsafe {window.specific.win32} as usize;
+        if parent==0 {return false;}
+        let host=instance.host as usize;
+        let Some(session)=(unsafe {EditorSession::embed(parent,bundle.assets,move || request_callback(host as *const clap_host))}) else{return false;};
+        (session, true)
+    };
+    #[cfg(target_os="linux")]
+    let (session, creator) = {
+        let xid = unsafe { window.specific.x11 };
+        if xid == 0 {
+            return false;
+        }
+        let creator = instance.has_creator();
+        let address = instance as *const Instance as usize;
+        let Some(session) = EditorSession::spawn(&bundle, xid as usize, creator, move |stdout, _running| {
+            let instance = unsafe { &*(address as *const Instance) };
+            manifold_plugin_host::editor::read_requests(BufReader::new(stdout), |request| {
+                handle(instance, request);
+                true
+            });
+        }) else {
+            return false;
+        };
+        (session, creator)
+    };
+    instance.gui.link.install(session, creator)
+}
+unsafe extern "C" fn show(plugin: *const clap_plugin) -> bool {
+    unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(SHOW_COMMAND))
+}
+unsafe extern "C" fn hide(plugin: *const clap_plugin) -> bool {
+    unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(HIDE_COMMAND))
+}

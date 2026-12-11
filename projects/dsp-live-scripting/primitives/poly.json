@@ -1,0 +1,1336 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 13,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 13,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "midi-input"
+      },
+      {
+        "id": 5,
+        "type": "adsr"
+      },
+      {
+        "id": 6,
+        "type": "adsr"
+      },
+      {
+        "id": 7,
+        "type": "adsr"
+      },
+      {
+        "id": 8,
+        "type": "adsr"
+      },
+      {
+        "id": 9,
+        "type": "cv-feedback"
+      },
+      {
+        "id": 10,
+        "type": "cv-feedback"
+      },
+      {
+        "id": 11,
+        "type": "cv-feedback"
+      },
+      {
+        "id": 12,
+        "type": "cv-feedback"
+      },
+      {
+        "id": 13,
+        "type": "mixer",
+        "a": 4,
+        "b": 1
+      },
+      {
+        "id": 14,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 15,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 16,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 17,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 18,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 19,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 20,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 21,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 22,
+        "type": "voice-allocator",
+        "a": 4
+      }
+    ],
+    "connections": [
+      {
+        "from": 14,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 5
+      },
+      {
+        "from": 15,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 4,
+        "to": 6,
+        "inputPort": 5
+      },
+      {
+        "from": 16,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 8,
+        "to": 7,
+        "inputPort": 5
+      },
+      {
+        "from": 17,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 12,
+        "to": 8,
+        "inputPort": 5
+      },
+      {
+        "from": 5,
+        "outputPort": 1,
+        "to": 9,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 1,
+        "to": 10,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 1,
+        "to": 11,
+        "inputPort": 0
+      },
+      {
+        "from": 8,
+        "outputPort": 1,
+        "to": 12,
+        "inputPort": 0
+      },
+      {
+        "from": 18,
+        "outputPort": 0,
+        "to": 13,
+        "inputPort": 0
+      },
+      {
+        "from": 19,
+        "outputPort": 0,
+        "to": 13,
+        "inputPort": 1
+      },
+      {
+        "from": 20,
+        "outputPort": 0,
+        "to": 13,
+        "inputPort": 2
+      },
+      {
+        "from": 21,
+        "outputPort": 0,
+        "to": 13,
+        "inputPort": 3
+      },
+      {
+        "from": 22,
+        "outputPort": 2,
+        "to": 14,
+        "inputPort": 2
+      },
+      {
+        "from": 22,
+        "outputPort": 6,
+        "to": 15,
+        "inputPort": 2
+      },
+      {
+        "from": 22,
+        "outputPort": 10,
+        "to": 16,
+        "inputPort": 2
+      },
+      {
+        "from": 22,
+        "outputPort": 14,
+        "to": 17,
+        "inputPort": 2
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 18,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 3,
+        "to": 18,
+        "inputPort": 1
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 19,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 7,
+        "to": 19,
+        "inputPort": 1
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 20,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 11,
+        "to": 20,
+        "inputPort": 1
+      },
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 21,
+        "inputPort": 0
+      },
+      {
+        "from": 22,
+        "outputPort": 15,
+        "to": 21,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 22,
+        "inputPort": 0
+      },
+      {
+        "from": 9,
+        "outputPort": 0,
+        "to": 22,
+        "inputPort": 1
+      },
+      {
+        "from": 10,
+        "outputPort": 0,
+        "to": 22,
+        "inputPort": 2
+      },
+      {
+        "from": 11,
+        "outputPort": 0,
+        "to": 22,
+        "inputPort": 3
+      },
+      {
+        "from": 12,
+        "outputPort": 0,
+        "to": 22,
+        "inputPort": 4
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0.01
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.2
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.6
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 0.4
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0.01
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 0.2
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 0.6
+      },
+      {
+        "nodeId": 6,
+        "id": 3,
+        "value": 0.4
+      },
+      {
+        "nodeId": 6,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0.01
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 0.2
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.6
+      },
+      {
+        "nodeId": 7,
+        "id": 3,
+        "value": 0.4
+      },
+      {
+        "nodeId": 7,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 0.01
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 0.2
+      },
+      {
+        "nodeId": 8,
+        "id": 2,
+        "value": 0.6
+      },
+      {
+        "nodeId": 8,
+        "id": 3,
+        "value": 0.4
+      },
+      {
+        "nodeId": 8,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 13,
+        "id": 0,
+        "value": 0.7
+      },
+      {
+        "nodeId": 13,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 13,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 13,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 13,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 13,
+        "id": 33,
+        "value": 0
+      },
+      {
+        "nodeId": 13,
+        "id": 34,
+        "value": 0
+      },
+      {
+        "nodeId": 13,
+        "id": 35,
+        "value": 0
+      },
+      {
+        "nodeId": 13,
+        "id": 36,
+        "value": 0
+      },
+      {
+        "nodeId": 14,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 14,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 14,
+        "id": 2,
+        "value": 0.2
+      },
+      {
+        "nodeId": 15,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 15,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 15,
+        "id": 2,
+        "value": 0.2
+      },
+      {
+        "nodeId": 16,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 16,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 16,
+        "id": 2,
+        "value": 0.2
+      },
+      {
+        "nodeId": 17,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 17,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 17,
+        "id": 2,
+        "value": 0.2
+      },
+      {
+        "nodeId": 18,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 18,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 19,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 19,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 20,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 20,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 21,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 21,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 22,
+        "id": 0,
+        "value": 2
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/bendRange",
+      "kind": "parameter",
+      "nodeId": 22,
+      "id": 0,
+      "min": 0,
+      "max": 48,
+      "default": 2
+    },
+    {
+      "path": "/env1-attack",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.01
+    },
+    {
+      "path": "/env1-decay",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.2
+    },
+    {
+      "path": "/env1-release",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": 0.001,
+      "max": 10,
+      "default": 0.4
+    },
+    {
+      "path": "/env1-sustain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.6
+    },
+    {
+      "path": "/env2-attack",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.01
+    },
+    {
+      "path": "/env2-decay",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.2
+    },
+    {
+      "path": "/env2-release",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 3,
+      "min": 0.001,
+      "max": 10,
+      "default": 0.4
+    },
+    {
+      "path": "/env2-sustain",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.6
+    },
+    {
+      "path": "/env3-attack",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.01
+    },
+    {
+      "path": "/env3-decay",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.2
+    },
+    {
+      "path": "/env3-release",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 3,
+      "min": 0.001,
+      "max": 10,
+      "default": 0.4
+    },
+    {
+      "path": "/env3-sustain",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.6
+    },
+    {
+      "path": "/env4-attack",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.01
+    },
+    {
+      "path": "/env4-decay",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 1,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.2
+    },
+    {
+      "path": "/env4-release",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 3,
+      "min": 0.001,
+      "max": 10,
+      "default": 0.4
+    },
+    {
+      "path": "/env4-sustain",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.6
+    },
+    {
+      "path": "/masterLevel",
+      "kind": "parameter",
+      "nodeId": 13,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0.7
+    },
+    {
+      "path": "/osc1-waveform",
+      "kind": "parameter",
+      "nodeId": 14,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/osc2-waveform",
+      "kind": "parameter",
+      "nodeId": 15,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/osc3-waveform",
+      "kind": "parameter",
+      "nodeId": 16,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/osc4-waveform",
+      "kind": "parameter",
+      "nodeId": 17,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 22,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 7,
+      "nodeId": 6,
+      "id": 3
+    },
+    {
+      "slot": 8,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 9,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 10,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 11,
+      "nodeId": 7,
+      "id": 3
+    },
+    {
+      "slot": 12,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 13,
+      "nodeId": 8,
+      "id": 0
+    },
+    {
+      "slot": 14,
+      "nodeId": 8,
+      "id": 1
+    },
+    {
+      "slot": 15,
+      "nodeId": 8,
+      "id": 3
+    },
+    {
+      "slot": 16,
+      "nodeId": 8,
+      "id": 2
+    },
+    {
+      "slot": 17,
+      "nodeId": 13,
+      "id": 0
+    },
+    {
+      "slot": 18,
+      "nodeId": 14,
+      "id": 0
+    },
+    {
+      "slot": 19,
+      "nodeId": 15,
+      "id": 0
+    },
+    {
+      "slot": 20,
+      "nodeId": 16,
+      "id": 0
+    },
+    {
+      "slot": 21,
+      "nodeId": 17,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/bendRange"
+    },
+    {
+      "slot": 1,
+      "path": "/env1-attack"
+    },
+    {
+      "slot": 2,
+      "path": "/env1-decay"
+    },
+    {
+      "slot": 3,
+      "path": "/env1-release"
+    },
+    {
+      "slot": 4,
+      "path": "/env1-sustain"
+    },
+    {
+      "slot": 5,
+      "path": "/env2-attack"
+    },
+    {
+      "slot": 6,
+      "path": "/env2-decay"
+    },
+    {
+      "slot": 7,
+      "path": "/env2-release"
+    },
+    {
+      "slot": 8,
+      "path": "/env2-sustain"
+    },
+    {
+      "slot": 9,
+      "path": "/env3-attack"
+    },
+    {
+      "slot": 10,
+      "path": "/env3-decay"
+    },
+    {
+      "slot": 11,
+      "path": "/env3-release"
+    },
+    {
+      "slot": 12,
+      "path": "/env3-sustain"
+    },
+    {
+      "slot": 13,
+      "path": "/env4-attack"
+    },
+    {
+      "slot": 14,
+      "path": "/env4-decay"
+    },
+    {
+      "slot": 15,
+      "path": "/env4-release"
+    },
+    {
+      "slot": 16,
+      "path": "/env4-sustain"
+    },
+    {
+      "slot": 17,
+      "path": "/masterLevel"
+    },
+    {
+      "slot": 18,
+      "path": "/osc1-waveform"
+    },
+    {
+      "slot": 19,
+      "path": "/osc2-waveform"
+    },
+    {
+      "slot": 20,
+      "path": "/osc3-waveform"
+    },
+    {
+      "slot": 21,
+      "path": "/osc4-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/poly/inputs/midi",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/poly/processors/env1",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/poly/processors/env2",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/poly/processors/env3",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/poly/processors/env4",
+      "nodeId": 8
+    },
+    {
+      "path": "/device/poly/processors/fb1",
+      "nodeId": 9
+    },
+    {
+      "path": "/device/poly/processors/fb2",
+      "nodeId": 10
+    },
+    {
+      "path": "/device/poly/processors/fb3",
+      "nodeId": 11
+    },
+    {
+      "path": "/device/poly/processors/fb4",
+      "nodeId": 12
+    },
+    {
+      "path": "/device/poly/processors/mix",
+      "nodeId": 13
+    },
+    {
+      "path": "/device/poly/processors/osc1",
+      "nodeId": 14
+    },
+    {
+      "path": "/device/poly/processors/osc2",
+      "nodeId": 15
+    },
+    {
+      "path": "/device/poly/processors/osc3",
+      "nodeId": 16
+    },
+    {
+      "path": "/device/poly/processors/osc4",
+      "nodeId": 17
+    },
+    {
+      "path": "/device/poly/processors/vel1",
+      "nodeId": 18
+    },
+    {
+      "path": "/device/poly/processors/vel2",
+      "nodeId": 19
+    },
+    {
+      "path": "/device/poly/processors/vel3",
+      "nodeId": 20
+    },
+    {
+      "path": "/device/poly/processors/vel4",
+      "nodeId": 21
+    },
+    {
+      "path": "/device/poly/processors/voices",
+      "nodeId": 22
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Polyphonic voices: A 4-voice synth composed from Lego blocks: a voice\n// allocator hands each note a gate, pitch and velocity lane; each lane drives\n// an oscillator frequency and an ADSR gate through parameter ports; the\n// envelope level feeds back so releasing voices are stolen last.\nimport { createInstrument, voiceAllocator, oscillator, adsr, modulatedGain, cvFeedback, mixer } from '@shamanicarts/manifold';\n\nconst instrument = createInstrument({ id: 'poly', name: 'Polyphonic voices' });\n\nconst voices = instrument.add('voices', voiceAllocator, { config: { voices: 4 } });\nconst osc1 = instrument.add('osc1', oscillator);\nosc1.configure({ level: 0.2 });\nconst env1 = instrument.add('env1', adsr);\nconst vel1 = instrument.add('vel1', modulatedGain);\nvel1.configure({ base: 0, depth: 1 });\nconst fb1 = instrument.add('fb1', cvFeedback);\nconst osc2 = instrument.add('osc2', oscillator);\nosc2.configure({ level: 0.2 });\nconst env2 = instrument.add('env2', adsr);\nconst vel2 = instrument.add('vel2', modulatedGain);\nvel2.configure({ base: 0, depth: 1 });\nconst fb2 = instrument.add('fb2', cvFeedback);\nconst osc3 = instrument.add('osc3', oscillator);\nosc3.configure({ level: 0.2 });\nconst env3 = instrument.add('env3', adsr);\nconst vel3 = instrument.add('vel3', modulatedGain);\nvel3.configure({ base: 0, depth: 1 });\nconst fb3 = instrument.add('fb3', cvFeedback);\nconst osc4 = instrument.add('osc4', oscillator);\nosc4.configure({ level: 0.2 });\nconst env4 = instrument.add('env4', adsr);\nconst vel4 = instrument.add('vel4', modulatedGain);\nvel4.configure({ base: 0, depth: 1 });\nconst fb4 = instrument.add('fb4', cvFeedback);\nconst mix = instrument.add('mix', mixer, { config: { inputs: 4 } });\n\ninstrument.control('bendRange', voices.parameters.bendRange, {\n  label: 'Bend range (semitones)',\n  min: 0,\n  max: 48,\n  default: 2,\n  group: 'Voices',\n});\ninstrument.control('osc1-waveform', osc1.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Osc 1',\n});\ninstrument.control('env1-attack', env1.parameters.attack, {\n  label: 'Attack',\n  min: 0.001,\n  max: 5,\n  default: 0.01,\n  group: 'Env 1',\n});\ninstrument.control('env1-decay', env1.parameters.decay, {\n  label: 'Decay',\n  min: 0.001,\n  max: 5,\n  default: 0.2,\n  group: 'Env 1',\n});\ninstrument.control('env1-sustain', env1.parameters.sustain, {\n  label: 'Sustain',\n  min: 0,\n  max: 1,\n  default: 0.6,\n  group: 'Env 1',\n});\ninstrument.control('env1-release', env1.parameters.release, {\n  label: 'Release',\n  min: 0.001,\n  max: 10,\n  default: 0.4,\n  group: 'Env 1',\n});\ninstrument.control('osc2-waveform', osc2.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Osc 2',\n});\ninstrument.control('env2-attack', env2.parameters.attack, {\n  label: 'Attack',\n  min: 0.001,\n  max: 5,\n  default: 0.01,\n  group: 'Env 2',\n});\ninstrument.control('env2-decay', env2.parameters.decay, {\n  label: 'Decay',\n  min: 0.001,\n  max: 5,\n  default: 0.2,\n  group: 'Env 2',\n});\ninstrument.control('env2-sustain', env2.parameters.sustain, {\n  label: 'Sustain',\n  min: 0,\n  max: 1,\n  default: 0.6,\n  group: 'Env 2',\n});\ninstrument.control('env2-release', env2.parameters.release, {\n  label: 'Release',\n  min: 0.001,\n  max: 10,\n  default: 0.4,\n  group: 'Env 2',\n});\ninstrument.control('osc3-waveform', osc3.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Osc 3',\n});\ninstrument.control('env3-attack', env3.parameters.attack, {\n  label: 'Attack',\n  min: 0.001,\n  max: 5,\n  default: 0.01,\n  group: 'Env 3',\n});\ninstrument.control('env3-decay', env3.parameters.decay, {\n  label: 'Decay',\n  min: 0.001,\n  max: 5,\n  default: 0.2,\n  group: 'Env 3',\n});\ninstrument.control('env3-sustain', env3.parameters.sustain, {\n  label: 'Sustain',\n  min: 0,\n  max: 1,\n  default: 0.6,\n  group: 'Env 3',\n});\ninstrument.control('env3-release', env3.parameters.release, {\n  label: 'Release',\n  min: 0.001,\n  max: 10,\n  default: 0.4,\n  group: 'Env 3',\n});\ninstrument.control('osc4-waveform', osc4.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Osc 4',\n});\ninstrument.control('env4-attack', env4.parameters.attack, {\n  label: 'Attack',\n  min: 0.001,\n  max: 5,\n  default: 0.01,\n  group: 'Env 4',\n});\ninstrument.control('env4-decay', env4.parameters.decay, {\n  label: 'Decay',\n  min: 0.001,\n  max: 5,\n  default: 0.2,\n  group: 'Env 4',\n});\ninstrument.control('env4-sustain', env4.parameters.sustain, {\n  label: 'Sustain',\n  min: 0,\n  max: 1,\n  default: 0.6,\n  group: 'Env 4',\n});\ninstrument.control('env4-release', env4.parameters.release, {\n  label: 'Release',\n  min: 0.001,\n  max: 10,\n  default: 0.4,\n  group: 'Env 4',\n});\ninstrument.control('masterLevel', mix.parameters.masterLevel, {\n  label: 'Master level',\n  min: 0,\n  max: 2,\n  default: 0.7,\n  group: 'Mix',\n});\n\ninstrument.connect(instrument.inputs.midi, voices.inputs.midi);\ninstrument.connect(voices.outputs[\"pitch-1\"], osc1.inputs.frequency);\ninstrument.connect(voices.outputs[\"gate-1\"], env1.inputs.gate);\ninstrument.connect(osc1.outputs.out, env1.inputs.audio);\ninstrument.connect(env1.outputs.out, vel1.inputs.audio);\ninstrument.connect(voices.outputs[\"velocity-1\"], vel1.inputs.cv);\ninstrument.connect(env1.outputs.level, fb1.inputs.cv);\ninstrument.connect(fb1.outputs.out, voices.inputs[\"level-1\"]);\ninstrument.connect(vel1.outputs.out, mix.inputs[\"in-1\"]);\ninstrument.connect(voices.outputs[\"pitch-2\"], osc2.inputs.frequency);\ninstrument.connect(voices.outputs[\"gate-2\"], env2.inputs.gate);\ninstrument.connect(osc2.outputs.out, env2.inputs.audio);\ninstrument.connect(env2.outputs.out, vel2.inputs.audio);\ninstrument.connect(voices.outputs[\"velocity-2\"], vel2.inputs.cv);\ninstrument.connect(env2.outputs.level, fb2.inputs.cv);\ninstrument.connect(fb2.outputs.out, voices.inputs[\"level-2\"]);\ninstrument.connect(vel2.outputs.out, mix.inputs[\"in-2\"]);\ninstrument.connect(voices.outputs[\"pitch-3\"], osc3.inputs.frequency);\ninstrument.connect(voices.outputs[\"gate-3\"], env3.inputs.gate);\ninstrument.connect(osc3.outputs.out, env3.inputs.audio);\ninstrument.connect(env3.outputs.out, vel3.inputs.audio);\ninstrument.connect(voices.outputs[\"velocity-3\"], vel3.inputs.cv);\ninstrument.connect(env3.outputs.level, fb3.inputs.cv);\ninstrument.connect(fb3.outputs.out, voices.inputs[\"level-3\"]);\ninstrument.connect(vel3.outputs.out, mix.inputs[\"in-3\"]);\ninstrument.connect(voices.outputs[\"pitch-4\"], osc4.inputs.frequency);\ninstrument.connect(voices.outputs[\"gate-4\"], env4.inputs.gate);\ninstrument.connect(osc4.outputs.out, env4.inputs.audio);\ninstrument.connect(env4.outputs.out, vel4.inputs.audio);\ninstrument.connect(voices.outputs[\"velocity-4\"], vel4.inputs.cv);\ninstrument.connect(env4.outputs.level, fb4.inputs.cv);\ninstrument.connect(fb4.outputs.out, voices.inputs[\"level-4\"]);\ninstrument.connect(vel4.outputs.out, mix.inputs[\"in-4\"]);\ninstrument.connect(mix.outputs.out, instrument.outputs.audio);\n\nexport default instrument;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "bendRange",
+        "type": "parameter",
+        "path": "/bendRange",
+        "label": "Bend range (semitones)",
+        "group": "Voices"
+      },
+      {
+        "id": "osc1-waveform",
+        "type": "parameter",
+        "path": "/osc1-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Osc 1"
+      },
+      {
+        "id": "env1-attack",
+        "type": "parameter",
+        "path": "/env1-attack",
+        "label": "Attack",
+        "group": "Env 1"
+      },
+      {
+        "id": "env1-decay",
+        "type": "parameter",
+        "path": "/env1-decay",
+        "label": "Decay",
+        "group": "Env 1"
+      },
+      {
+        "id": "env1-sustain",
+        "type": "parameter",
+        "path": "/env1-sustain",
+        "label": "Sustain",
+        "group": "Env 1"
+      },
+      {
+        "id": "env1-release",
+        "type": "parameter",
+        "path": "/env1-release",
+        "label": "Release",
+        "group": "Env 1"
+      },
+      {
+        "id": "osc2-waveform",
+        "type": "parameter",
+        "path": "/osc2-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Osc 2"
+      },
+      {
+        "id": "env2-attack",
+        "type": "parameter",
+        "path": "/env2-attack",
+        "label": "Attack",
+        "group": "Env 2"
+      },
+      {
+        "id": "env2-decay",
+        "type": "parameter",
+        "path": "/env2-decay",
+        "label": "Decay",
+        "group": "Env 2"
+      },
+      {
+        "id": "env2-sustain",
+        "type": "parameter",
+        "path": "/env2-sustain",
+        "label": "Sustain",
+        "group": "Env 2"
+      },
+      {
+        "id": "env2-release",
+        "type": "parameter",
+        "path": "/env2-release",
+        "label": "Release",
+        "group": "Env 2"
+      },
+      {
+        "id": "osc3-waveform",
+        "type": "parameter",
+        "path": "/osc3-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Osc 3"
+      },
+      {
+        "id": "env3-attack",
+        "type": "parameter",
+        "path": "/env3-attack",
+        "label": "Attack",
+        "group": "Env 3"
+      },
+      {
+        "id": "env3-decay",
+        "type": "parameter",
+        "path": "/env3-decay",
+        "label": "Decay",
+        "group": "Env 3"
+      },
+      {
+        "id": "env3-sustain",
+        "type": "parameter",
+        "path": "/env3-sustain",
+        "label": "Sustain",
+        "group": "Env 3"
+      },
+      {
+        "id": "env3-release",
+        "type": "parameter",
+        "path": "/env3-release",
+        "label": "Release",
+        "group": "Env 3"
+      },
+      {
+        "id": "osc4-waveform",
+        "type": "parameter",
+        "path": "/osc4-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Osc 4"
+      },
+      {
+        "id": "env4-attack",
+        "type": "parameter",
+        "path": "/env4-attack",
+        "label": "Attack",
+        "group": "Env 4"
+      },
+      {
+        "id": "env4-decay",
+        "type": "parameter",
+        "path": "/env4-decay",
+        "label": "Decay",
+        "group": "Env 4"
+      },
+      {
+        "id": "env4-sustain",
+        "type": "parameter",
+        "path": "/env4-sustain",
+        "label": "Sustain",
+        "group": "Env 4"
+      },
+      {
+        "id": "env4-release",
+        "type": "parameter",
+        "path": "/env4-release",
+        "label": "Release",
+        "group": "Env 4"
+      },
+      {
+        "id": "masterLevel",
+        "type": "parameter",
+        "path": "/masterLevel",
+        "label": "Master level",
+        "group": "Mix"
+      },
+      {
+        "id": "keyboard",
+        "type": "keyboard",
+        "firstNote": 48,
+        "noteCount": 25,
+        "group": "Play"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

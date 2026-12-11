@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify SKILL.md parity
+        run: diff -u SKILL.md packages/manifold/SKILL.md
+
+      - name: Rust core tests
+        run: cargo test -p manifold-core -p manifold-services
+
+      - name: Build WebAssembly runtime
+        run: ./scripts/build-wasm.sh
+
+      - name: Install JS packages
+        run: |
+          npm --prefix packages/manifold ci --no-audit --no-fund
+          npm --prefix packages/manifold-ui-web ci --no-audit --no-fund
+          npm --prefix web install --no-audit --no-fund
+
+      - name: Typecheck & JS tests
+        run: |
+          npx --prefix web tsc --project packages/manifold/tsconfig.json
+          npm --prefix web test
+
+      - name: Build web handbook
+        run: npm --prefix web run build

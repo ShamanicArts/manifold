@@ -1,0 +1,540 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 7,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 7,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "clock",
+        "a": 120,
+        "b": 2
+      },
+      {
+        "id": 5,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 7,
+        "type": "audio-switch",
+        "a": 0
+      }
+    ],
+    "connections": [
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 2,
+        "to": 7,
+        "inputPort": 2
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 120
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 3
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 330
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 110
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/division",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0,
+      "max": 9,
+      "default": 3
+    },
+    {
+      "path": "/high-frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 330
+    },
+    {
+      "path": "/high-level",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/high-waveform",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/low-frequency",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 110
+    },
+    {
+      "path": "/low-level",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/low-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/pulseWidth",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": 0.05,
+      "max": 0.95,
+      "default": 0.5
+    },
+    {
+      "path": "/run",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/select",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/tempo",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 20,
+      "max": 300,
+      "default": 120
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 4,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 6,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 7,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 8,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 9,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 10,
+      "nodeId": 4,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/division"
+    },
+    {
+      "slot": 1,
+      "path": "/high-frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/high-level"
+    },
+    {
+      "slot": 3,
+      "path": "/high-waveform"
+    },
+    {
+      "slot": 4,
+      "path": "/low-frequency"
+    },
+    {
+      "slot": 5,
+      "path": "/low-level"
+    },
+    {
+      "slot": 6,
+      "path": "/low-waveform"
+    },
+    {
+      "slot": 7,
+      "path": "/pulseWidth"
+    },
+    {
+      "slot": 8,
+      "path": "/run"
+    },
+    {
+      "slot": 9,
+      "path": "/select"
+    },
+    {
+      "slot": 10,
+      "path": "/tempo"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/switch/processors/beat",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/switch/processors/high",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/switch/processors/low",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/switch/processors/selector",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Clocked audio switch: A clock gate alternates two tones through a click-free\n// audio switch every eighth note.\nimport { createDevice, audio, oscillator, clock, audioSwitch } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'switch', name: 'Clocked audio switch' });\ndevice.output('audio', audio.stereo);\n\nconst low = device.add('low', oscillator);\nconst high = device.add('high', oscillator);\nconst beat = device.add('beat', clock);\nconst selector = device.add('selector', audioSwitch);\n\ndevice.control('low-waveform', low.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Oscillator',\n});\ndevice.control('low-frequency', low.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 110,\n  group: 'Oscillator',\n});\ndevice.control('low-level', low.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Oscillator',\n});\ndevice.control('high-waveform', high.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Oscillator',\n});\ndevice.control('high-frequency', high.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 330,\n  group: 'Oscillator',\n});\ndevice.control('high-level', high.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Oscillator',\n});\ndevice.control('tempo', beat.parameters.tempo, {\n  label: 'Tempo',\n  min: 20,\n  max: 300,\n  default: 120,\n  group: 'Clock',\n});\ndevice.control('division', beat.parameters.division, {\n  label: 'Division',\n  min: 0,\n  max: 9,\n  default: 3,\n  group: 'Clock',\n});\ndevice.control('run', beat.parameters.run, {\n  label: 'Run',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Clock',\n});\ndevice.control('pulseWidth', beat.parameters.pulseWidth, {\n  label: 'Pulse width',\n  min: 0.05,\n  max: 0.95,\n  default: 0.5,\n  group: 'Clock',\n});\ndevice.control('select', selector.parameters.select, {\n  label: 'Select',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Switch',\n});\n\ndevice.connect(low.outputs.out, selector.inputs[\"in-1\"]);\ndevice.connect(high.outputs.out, selector.inputs[\"in-2\"]);\ndevice.connect(beat.outputs.gate, selector.inputs.select);\ndevice.connect(selector.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "low-waveform",
+        "type": "parameter",
+        "path": "/low-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Oscillator"
+      },
+      {
+        "id": "low-frequency",
+        "type": "parameter",
+        "path": "/low-frequency",
+        "label": "Frequency",
+        "group": "Oscillator"
+      },
+      {
+        "id": "low-level",
+        "type": "parameter",
+        "path": "/low-level",
+        "label": "Level",
+        "group": "Oscillator"
+      },
+      {
+        "id": "high-waveform",
+        "type": "parameter",
+        "path": "/high-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Oscillator"
+      },
+      {
+        "id": "high-frequency",
+        "type": "parameter",
+        "path": "/high-frequency",
+        "label": "Frequency",
+        "group": "Oscillator"
+      },
+      {
+        "id": "high-level",
+        "type": "parameter",
+        "path": "/high-level",
+        "label": "Level",
+        "group": "Oscillator"
+      },
+      {
+        "id": "tempo",
+        "type": "parameter",
+        "path": "/tempo",
+        "label": "Tempo",
+        "group": "Clock"
+      },
+      {
+        "id": "division",
+        "type": "parameter",
+        "path": "/division",
+        "label": "Division",
+        "choices": [
+          "Bar",
+          "Half",
+          "Quarter",
+          "Eighth",
+          "Sixteenth",
+          "Thirty-second",
+          "Quarter triplet",
+          "Eighth triplet",
+          "Sixteenth triplet",
+          "Dotted eighth"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "disabledChoices": [],
+        "group": "Clock"
+      },
+      {
+        "id": "run",
+        "type": "parameter",
+        "path": "/run",
+        "label": "Run",
+        "choices": [
+          "Stopped",
+          "Running"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Clock"
+      },
+      {
+        "id": "pulseWidth",
+        "type": "parameter",
+        "path": "/pulseWidth",
+        "label": "Pulse width",
+        "group": "Clock"
+      },
+      {
+        "id": "select",
+        "type": "parameter",
+        "path": "/select",
+        "label": "Select",
+        "choices": [
+          "In 1",
+          "In 2"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Switch"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,147 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "noise",
+        "a": 0.08,
+        "b": 0.5
+      }
+    ],
+    "connections": [],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0.16
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/color",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/color"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/noise/processors/hiss",
+      "nodeId": 4
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Noise generator: The core deterministic stereo noise source, with live level\n// and color.\nimport { createDevice, audio, noise } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'noise', name: 'Noise generator' });\ndevice.output('audio', audio.stereo);\n\nconst hiss = device.add('hiss', noise);\n\ndevice.control('level', hiss.parameters.level, { label: 'Level', min: 0, max: 1, default: 0.16 });\ndevice.control('color', hiss.parameters.color, { label: 'Color', min: 0, max: 1, default: 0.5 });\n\ndevice.connect(hiss.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level"
+      },
+      {
+        "id": "color",
+        "type": "parameter",
+        "path": "/color",
+        "label": "Color"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

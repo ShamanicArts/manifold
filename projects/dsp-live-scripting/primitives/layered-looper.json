@@ -1,0 +1,1044 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 2,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 12,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 12,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "loop-capture",
+        "a": 2,
+        "b": 1
+      },
+      {
+        "id": 6,
+        "type": "loop-capture",
+        "a": 2,
+        "b": 1
+      },
+      {
+        "id": 7,
+        "type": "loop-capture",
+        "a": 2,
+        "b": 1
+      },
+      {
+        "id": 8,
+        "type": "loop-capture",
+        "a": 2,
+        "b": 1
+      },
+      {
+        "id": 9,
+        "type": "sum2",
+        "a": 1,
+        "b": 1
+      },
+      {
+        "id": 10,
+        "type": "sum2",
+        "a": 1,
+        "b": 1
+      },
+      {
+        "id": 11,
+        "type": "sum2",
+        "a": 1,
+        "b": 1
+      },
+      {
+        "id": 12,
+        "type": "sum2",
+        "a": 1,
+        "b": 1
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 9,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 9,
+        "inputPort": 1
+      },
+      {
+        "from": 9,
+        "outputPort": 0,
+        "to": 10,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 10,
+        "inputPort": 1
+      },
+      {
+        "from": 10,
+        "outputPort": 0,
+        "to": 11,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 11,
+        "inputPort": 1
+      },
+      {
+        "from": 11,
+        "outputPort": 0,
+        "to": 12,
+        "inputPort": 0
+      },
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 12,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 6,
+        "value": 0.5
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 6,
+        "value": 0.5
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 6,
+        "value": 0.5
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 8,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 8,
+        "id": 6,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/overdub-1",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/overdub-2",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/overdub-3",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/overdub-4",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/play-1",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/play-2",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/play-3",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/play-4",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/record-1",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/record-2",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/record-3",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/record-4",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/reverse-1",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/reverse-2",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/reverse-3",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/reverse-4",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/speed-1",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": 0.25,
+      "max": 2,
+      "default": 1
+    },
+    {
+      "path": "/speed-2",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 3,
+      "min": 0.25,
+      "max": 2,
+      "default": 1
+    },
+    {
+      "path": "/speed-3",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 3,
+      "min": 0.25,
+      "max": 2,
+      "default": 1
+    },
+    {
+      "path": "/speed-4",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 3,
+      "min": 0.25,
+      "max": 2,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 1,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 8,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 6,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 7,
+      "nodeId": 8,
+      "id": 1
+    },
+    {
+      "slot": 8,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 9,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 10,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 11,
+      "nodeId": 8,
+      "id": 0
+    },
+    {
+      "slot": 12,
+      "nodeId": 5,
+      "id": 4
+    },
+    {
+      "slot": 13,
+      "nodeId": 6,
+      "id": 4
+    },
+    {
+      "slot": 14,
+      "nodeId": 7,
+      "id": 4
+    },
+    {
+      "slot": 15,
+      "nodeId": 8,
+      "id": 4
+    },
+    {
+      "slot": 16,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 17,
+      "nodeId": 6,
+      "id": 3
+    },
+    {
+      "slot": 18,
+      "nodeId": 7,
+      "id": 3
+    },
+    {
+      "slot": 19,
+      "nodeId": 8,
+      "id": 3
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/overdub-1"
+    },
+    {
+      "slot": 1,
+      "path": "/overdub-2"
+    },
+    {
+      "slot": 2,
+      "path": "/overdub-3"
+    },
+    {
+      "slot": 3,
+      "path": "/overdub-4"
+    },
+    {
+      "slot": 4,
+      "path": "/play-1"
+    },
+    {
+      "slot": 5,
+      "path": "/play-2"
+    },
+    {
+      "slot": 6,
+      "path": "/play-3"
+    },
+    {
+      "slot": 7,
+      "path": "/play-4"
+    },
+    {
+      "slot": 8,
+      "path": "/record-1"
+    },
+    {
+      "slot": 9,
+      "path": "/record-2"
+    },
+    {
+      "slot": 10,
+      "path": "/record-3"
+    },
+    {
+      "slot": 11,
+      "path": "/record-4"
+    },
+    {
+      "slot": 12,
+      "path": "/reverse-1"
+    },
+    {
+      "slot": 13,
+      "path": "/reverse-2"
+    },
+    {
+      "slot": 14,
+      "path": "/reverse-3"
+    },
+    {
+      "slot": 15,
+      "path": "/reverse-4"
+    },
+    {
+      "slot": 16,
+      "path": "/speed-1"
+    },
+    {
+      "slot": 17,
+      "path": "/speed-2"
+    },
+    {
+      "slot": 18,
+      "path": "/speed-3"
+    },
+    {
+      "slot": 19,
+      "path": "/speed-4"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/layered-looper/inputs/audio",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/layered-looper/processors/layer-1",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/layered-looper/processors/layer-2",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/layered-looper/processors/layer-3",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/layered-looper/processors/layer-4",
+      "nodeId": 8
+    },
+    {
+      "path": "/device/layered-looper/processors/with-1",
+      "nodeId": 9
+    },
+    {
+      "path": "/device/layered-looper/processors/with-2",
+      "nodeId": 10
+    },
+    {
+      "path": "/device/layered-looper/processors/with-3",
+      "nodeId": 11
+    },
+    {
+      "path": "/device/layered-looper/processors/with-4",
+      "nodeId": 12
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "import { createEffect, loopCapture, sum2 } from '@shamanicarts/manifold';\n\n// Four loop layers record the same input. Each layer has its own record, play,\n// overdub, speed and direction; the layers are summed with the dry signal.\n// Add a layer by adding another loop and summing it in, from code or the graph.\nconst effect = createEffect({ id: 'layered-looper', name: 'Layered looper' });\n\nconst one = effect.add('layer-1', loopCapture);\nconst two = effect.add('layer-2', loopCapture);\nconst three = effect.add('layer-3', loopCapture);\nconst four = effect.add('layer-4', loopCapture);\nconst withOne = effect.add('with-1', sum2);\nconst withTwo = effect.add('with-2', sum2);\nconst withThree = effect.add('with-3', sum2);\nconst withFour = effect.add('with-4', sum2);\n\n// Each layer plays only its loop; the dry signal is summed in once below.\none.configure({ loopMix: 1 });\ntwo.configure({ loopMix: 1 });\nthree.configure({ loopMix: 1 });\nfour.configure({ loopMix: 1 });\n\neffect.control('record-1', one.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 1' });\neffect.control('play-1', one.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 1' });\neffect.control('overdub-1', one.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 1' });\neffect.control('speed-1', one.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 1' });\neffect.control('reverse-1', one.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 1' });\n\neffect.control('record-2', two.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 2' });\neffect.control('play-2', two.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 2' });\neffect.control('overdub-2', two.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 2' });\neffect.control('speed-2', two.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 2' });\neffect.control('reverse-2', two.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 2' });\n\neffect.control('record-3', three.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 3' });\neffect.control('play-3', three.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 3' });\neffect.control('overdub-3', three.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 3' });\neffect.control('speed-3', three.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 3' });\neffect.control('reverse-3', three.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 3' });\n\neffect.control('record-4', four.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 4' });\neffect.control('play-4', four.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 4' });\neffect.control('overdub-4', four.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 4' });\neffect.control('speed-4', four.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 4' });\neffect.control('reverse-4', four.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 4' });\n\neffect.connect(effect.inputs.audio, one.inputs.audio);\neffect.connect(effect.inputs.audio, two.inputs.audio);\neffect.connect(effect.inputs.audio, three.inputs.audio);\neffect.connect(effect.inputs.audio, four.inputs.audio);\neffect.connect(effect.inputs.audio, withOne.inputs.a);\neffect.connect(one.outputs.out, withOne.inputs.b);\neffect.connect(withOne.outputs.out, withTwo.inputs.a);\neffect.connect(two.outputs.out, withTwo.inputs.b);\neffect.connect(withTwo.outputs.out, withThree.inputs.a);\neffect.connect(three.outputs.out, withThree.inputs.b);\neffect.connect(withThree.outputs.out, withFour.inputs.a);\neffect.connect(four.outputs.out, withFour.inputs.b);\neffect.connect(withFour.outputs.out, effect.outputs.audio);\n\nexport default effect;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "record-1",
+        "type": "parameter",
+        "path": "/record-1",
+        "label": "Record",
+        "choices": [
+          "Stopped",
+          "Recording"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 1"
+      },
+      {
+        "id": "play-1",
+        "type": "parameter",
+        "path": "/play-1",
+        "label": "Play",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 1"
+      },
+      {
+        "id": "overdub-1",
+        "type": "parameter",
+        "path": "/overdub-1",
+        "label": "Overdub",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 1"
+      },
+      {
+        "id": "speed-1",
+        "type": "parameter",
+        "path": "/speed-1",
+        "label": "Speed",
+        "group": "Layer 1"
+      },
+      {
+        "id": "reverse-1",
+        "type": "parameter",
+        "path": "/reverse-1",
+        "label": "Reverse",
+        "choices": [
+          "Forward",
+          "Reverse"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 1"
+      },
+      {
+        "id": "record-2",
+        "type": "parameter",
+        "path": "/record-2",
+        "label": "Record",
+        "choices": [
+          "Stopped",
+          "Recording"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 2"
+      },
+      {
+        "id": "play-2",
+        "type": "parameter",
+        "path": "/play-2",
+        "label": "Play",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 2"
+      },
+      {
+        "id": "overdub-2",
+        "type": "parameter",
+        "path": "/overdub-2",
+        "label": "Overdub",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 2"
+      },
+      {
+        "id": "speed-2",
+        "type": "parameter",
+        "path": "/speed-2",
+        "label": "Speed",
+        "group": "Layer 2"
+      },
+      {
+        "id": "reverse-2",
+        "type": "parameter",
+        "path": "/reverse-2",
+        "label": "Reverse",
+        "choices": [
+          "Forward",
+          "Reverse"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 2"
+      },
+      {
+        "id": "record-3",
+        "type": "parameter",
+        "path": "/record-3",
+        "label": "Record",
+        "choices": [
+          "Stopped",
+          "Recording"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 3"
+      },
+      {
+        "id": "play-3",
+        "type": "parameter",
+        "path": "/play-3",
+        "label": "Play",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 3"
+      },
+      {
+        "id": "overdub-3",
+        "type": "parameter",
+        "path": "/overdub-3",
+        "label": "Overdub",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 3"
+      },
+      {
+        "id": "speed-3",
+        "type": "parameter",
+        "path": "/speed-3",
+        "label": "Speed",
+        "group": "Layer 3"
+      },
+      {
+        "id": "reverse-3",
+        "type": "parameter",
+        "path": "/reverse-3",
+        "label": "Reverse",
+        "choices": [
+          "Forward",
+          "Reverse"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 3"
+      },
+      {
+        "id": "record-4",
+        "type": "parameter",
+        "path": "/record-4",
+        "label": "Record",
+        "choices": [
+          "Stopped",
+          "Recording"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 4"
+      },
+      {
+        "id": "play-4",
+        "type": "parameter",
+        "path": "/play-4",
+        "label": "Play",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 4"
+      },
+      {
+        "id": "overdub-4",
+        "type": "parameter",
+        "path": "/overdub-4",
+        "label": "Overdub",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 4"
+      },
+      {
+        "id": "speed-4",
+        "type": "parameter",
+        "path": "/speed-4",
+        "label": "Speed",
+        "group": "Layer 4"
+      },
+      {
+        "id": "reverse-4",
+        "type": "parameter",
+        "path": "/reverse-4",
+        "label": "Reverse",
+        "choices": [
+          "Forward",
+          "Reverse"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Layer 4"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

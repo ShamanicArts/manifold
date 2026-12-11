@@ -1,0 +1,347 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "sine-bank"
+      },
+      {
+        "id": 5,
+        "type": "partial-morph"
+      },
+      {
+        "id": 6,
+        "type": "partial-set"
+      },
+      {
+        "id": 7,
+        "type": "partial-set"
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 220
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0.5
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 6,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 7,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 8,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 9,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 10,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    },
+    {
+      "path": "/depth",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 1,
+      "max": 20000,
+      "default": 220
+    },
+    {
+      "path": "/position",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/curve"
+    },
+    {
+      "slot": 1,
+      "path": "/depth"
+    },
+    {
+      "slot": 2,
+      "path": "/frequency"
+    },
+    {
+      "slot": 3,
+      "path": "/position"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/partial-morph/processors/bank",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/partial-morph/processors/morph",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/partial-morph/processors/pure",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/partial-morph/processors/saw",
+      "nodeId": 7
+    }
+  ],
+  "targets": [
+    {
+      "nodeId": 6,
+      "target": 0,
+      "fundamental": 220,
+      "values": [
+        660,
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "nodeId": 7,
+      "target": 0,
+      "fundamental": 220,
+      "values": [
+        220,
+        1,
+        0,
+        0,
+        440,
+        0.5,
+        0,
+        0,
+        660,
+        0.333,
+        0,
+        0,
+        880,
+        0.25,
+        0,
+        0
+      ]
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Partial morph: Two authored partial sets, a buzzy four-harmonic saw and a\n// single partial a twelfth up, morphed by position into one sine bank; Main's\n// wave-to-sample morph as a node.\nimport { createDevice, audio, partialSet, partialMorph, sineBank } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'partial-morph', name: 'Partial morph' });\ndevice.output('audio', audio.stereo);\n\nconst saw = device.add('saw', partialSet);\nsaw.partials({\n  fundamental: 220,\n  values: [220, 1, 0, 0, 440, 0.5, 0, 0, 660, 0.333, 0, 0, 880, 0.25, 0, 0],\n});\nconst pure = device.add('pure', partialSet);\npure.partials({ fundamental: 220, values: [660, 1, 0, 0] });\nconst morph = device.add('morph', partialMorph);\nconst bank = device.add('bank', sineBank);\nbank.configure({ amplitude: 0.5 });\n\ndevice.control('position', morph.parameters.position, {\n  label: 'Position',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Morph',\n});\ndevice.control('depth', morph.parameters.depth, {\n  label: 'Depth',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Morph',\n});\ndevice.control('curve', morph.parameters.curve, {\n  label: 'Curve',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'Morph',\n});\ndevice.control('frequency', bank.parameters.frequency, {\n  label: 'Frequency',\n  min: 1,\n  max: 20000,\n  default: 220,\n  group: 'Sine bank',\n});\n\ndevice.connect(saw.outputs.out, morph.inputs.a);\ndevice.connect(pure.outputs.out, morph.inputs.b);\ndevice.connect(morph.outputs.out, bank.inputs.partials);\ndevice.connect(bank.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "position",
+        "type": "parameter",
+        "path": "/position",
+        "label": "Position",
+        "group": "Morph"
+      },
+      {
+        "id": "depth",
+        "type": "parameter",
+        "path": "/depth",
+        "label": "Depth",
+        "group": "Morph"
+      },
+      {
+        "id": "curve",
+        "type": "parameter",
+        "path": "/curve",
+        "label": "Curve",
+        "choices": [
+          "Linear",
+          "Eased",
+          "Equal power"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Morph"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Sine bank"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

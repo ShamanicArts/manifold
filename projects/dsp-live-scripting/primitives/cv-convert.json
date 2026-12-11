@@ -1,0 +1,336 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "cv-convert",
+        "a": 0
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "control-value",
+        "a": 0
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": -12
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/mode",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 9,
+      "default": 0
+    },
+    {
+      "path": "/value",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": -60,
+      "max": 0,
+      "default": -12
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 4,
+      "nodeId": 7,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    },
+    {
+      "slot": 2,
+      "path": "/mode"
+    },
+    {
+      "slot": 3,
+      "path": "/value"
+    },
+    {
+      "slot": 4,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/cv-convert/processors/convert",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/cv-convert/processors/gain",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/cv-convert/processors/level",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/cv-convert/processors/tone",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// CV convert: A level in decibels converted to a linear gain for the tone.\nimport { createDevice, audio, oscillator, controlValue, cvConvert, modulatedGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'cv-convert', name: 'CV convert' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst level = device.add('level', controlValue);\nconst convert = device.add('convert', cvConvert);\nconst gain = device.add('gain', modulatedGain);\ngain.configure({ base: 0, depth: 1 });\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('value', level.parameters.value, {\n  label: 'Level dB',\n  min: -60,\n  max: 0,\n  default: -12,\n  group: 'Level',\n});\ndevice.control('mode', convert.parameters.mode, {\n  label: 'Mode',\n  min: 0,\n  max: 9,\n  default: 0,\n  group: 'Convert',\n});\n\ndevice.connect(level.outputs.out, convert.inputs.cv);\ndevice.connect(convert.outputs.out, gain.inputs.cv);\ndevice.connect(tone.outputs.out, gain.inputs.audio);\ndevice.connect(gain.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "value",
+        "type": "parameter",
+        "path": "/value",
+        "label": "Level dB",
+        "group": "Level"
+      },
+      {
+        "id": "mode",
+        "type": "parameter",
+        "path": "/mode",
+        "label": "Mode",
+        "choices": [
+          "dB to linear",
+          "Linear to dB",
+          "MIDI note to Hz",
+          "Hz to MIDI note",
+          "Semitones to ratio",
+          "Ratio to semitones",
+          "ms to Hz",
+          "Hz to ms",
+          "Bipolar to unipolar",
+          "Unipolar to bipolar"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "disabledChoices": [],
+        "group": "Convert"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

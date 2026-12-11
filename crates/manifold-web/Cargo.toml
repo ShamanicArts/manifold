@@ -1,0 +1,20 @@
+[package]
+name = "manifold-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin WebAssembly AudioWorklet ABI adapter for manifold-core."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "wasm", "audioworklet", "webaudio"]
+categories = ["multimedia::audio", "wasm"]
+
+[lib]
+name = "manifold_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+manifold-core = { version = "0.1.0", path = "../manifold-core" }
+
+[features]
+# Experimental explicit ownership ABI for off-audio-thread preparation.
+prepared-worklet = []

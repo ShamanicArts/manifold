@@ -1,0 +1,306 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "gain",
+        "a": 0.7
+      },
+      {
+        "id": 6,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 8,
+        "type": "gain",
+        "a": 0.7
+      }
+    ],
+    "connections": [
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 2,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 2
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 0.7
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/play",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/pulse",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.1,
+      "max": 20,
+      "default": 2
+    },
+    {
+      "path": "/tone",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 40,
+      "max": 2000,
+      "default": 220
+    },
+    {
+      "path": "/volume",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.7
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 8,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/play"
+    },
+    {
+      "slot": 1,
+      "path": "/pulse"
+    },
+    {
+      "slot": 2,
+      "path": "/tone"
+    },
+    {
+      "slot": 3,
+      "path": "/volume"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/network-services/processors/movement",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/network-services/processors/playback",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/network-services/processors/pulse",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/network-services/processors/tone",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/network-services/processors/volume",
+      "nodeId": 8
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "import { createDevice, audio, oscillator, lfo, modulatedGain, gain } from '@shamanicarts/manifold';\n\n// A pulsing tone you can play from TCP, UDP, OSC or a Link session.\nconst device = createDevice({ id: 'network-services', name: 'Networking and Link' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst pulse = device.add('pulse', lfo);\nconst movement = device.add('movement', modulatedGain);\nconst volume = device.add('volume', gain);\nconst playback = device.add('playback', gain);\n\n// Keep the voice quiet. The unipolar LFO moves its gain from half to full level.\ntone.configure({ level: 0.16 });\nmovement.configure({ base: 0.5, depth: 0.5 });\n\nconst pitch = device.control('tone', tone.parameters.frequency, {\n  label: 'Tone',\n  min: 40,\n  max: 2000,\n  default: 220,\n  unit: 'Hz',\n});\nconst pulseRate = device.control('pulse', pulse.parameters.rate, {\n  label: 'Pulse rate',\n  min: 0.1,\n  max: 20,\n  default: 2,\n  unit: 'Hz',\n});\ndevice.control('volume', volume.parameters.level, { label: 'Volume', min: 0, max: 1, default: 0.7 });\nconst gate = device.control('play', playback.parameters.level, {\n  label: 'Playback gate',\n  min: 0,\n  max: 1,\n  default: 1,\n});\n\ndevice.connect(tone.outputs.out, movement.inputs.audio);\ndevice.connect(pulse.outputs.uni, movement.inputs.cv);\ndevice.connect(movement.outputs.out, volume.inputs.audio);\ndevice.connect(volume.outputs.out, playback.inputs.audio);\ndevice.connect(playback.outputs.out, device.outputs.audio);\n\n// Port zero lets the host choose a free port. Nothing opens until networking\n// is connected in the host.\n// TCP: one JSON object per line. UDP: one JSON object per packet. Both take\n// { \"path\": \"/tone\", \"value\": 440 }. OSC uses the same path and one number.\ndevice.network(\n  {\n    tcp: '127.0.0.1:0',\n    udp: '127.0.0.1:0',\n    osc: '127.0.0.1:0',\n    oscQuery: '127.0.0.1:0',\n    link: { enabled: false, tempo: 120, quantum: 4, startStopSync: false },\n  },\n  (event, live) => {\n    if (event.type === 'link') return followLink(event.state, live);\n    const message = event.type === 'osc' ? { path: event.path, value: event.args[0] } : event.message;\n    const control = live.control(message?.path);\n    if (!control || !Number.isFinite(message.value))\n      throw new Error('Expected a control path and a finite number');\n    return { set: [[control, message.value]], reply: { accepted: true, path: message.path } };\n  },\n);\n\n// Link: one pulse per beat, and the transport starts and stops the sound.\nfunction followLink(transport, live) {\n  const set = [];\n  if (transport.tempoSync) {\n    const rate = transport.tempo / 60;\n    if (Math.abs(live.value(pulseRate) - rate) > 0.0001) set.push([pulseRate, rate]);\n  }\n  const playing = transport.startStopSync ? Number(transport.playing) : 1;\n  if (live.value(gate) !== playing) set.push([gate, playing]);\n  return set.length ? { set } : null;\n}\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "network": {
+      "tcp": "127.0.0.1:0",
+      "udp": "127.0.0.1:0",
+      "osc": "127.0.0.1:0",
+      "oscQuery": "127.0.0.1:0",
+      "link": {
+        "enabled": false,
+        "tempo": 120,
+        "quantum": 4,
+        "startStopSync": false
+      }
+    },
+    "view": [
+      {
+        "id": "tone",
+        "type": "parameter",
+        "path": "/tone",
+        "label": "Tone",
+        "unit": "Hz"
+      },
+      {
+        "id": "pulse",
+        "type": "parameter",
+        "path": "/pulse",
+        "label": "Pulse rate",
+        "unit": "Hz"
+      },
+      {
+        "id": "volume",
+        "type": "parameter",
+        "path": "/volume",
+        "label": "Volume"
+      },
+      {
+        "id": "play",
+        "type": "parameter",
+        "path": "/play",
+        "label": "Playback gate"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

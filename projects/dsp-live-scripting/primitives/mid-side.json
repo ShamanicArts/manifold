@@ -1,0 +1,734 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "mid-side",
+        "a": 0,
+        "b": 1
+      },
+      {
+        "id": 5,
+        "type": "mid-side",
+        "a": 0,
+        "b": 1
+      },
+      {
+        "id": 6,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 7,
+        "type": "mixer",
+        "a": 32,
+        "b": 1
+      },
+      {
+        "id": 8,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 110
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 6,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 7,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 8,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 9,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 10,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 11,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 12,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 13,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 14,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 15,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 16,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 17,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 18,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 19,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 20,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 21,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 22,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 23,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 24,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 25,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 26,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 27,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 28,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 29,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 30,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 31,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 32,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 33,
+        "value": -1
+      },
+      {
+        "nodeId": 7,
+        "id": 34,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 35,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 36,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 37,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 38,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 39,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 40,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 41,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 42,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 43,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 44,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 45,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 46,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 47,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 48,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 49,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 50,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 51,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 52,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 53,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 54,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 55,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 56,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 57,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 58,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 59,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 60,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 61,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 62,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 63,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 64,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 330
+      },
+      {
+        "nodeId": 8,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/encode-width",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 2,
+      "default": 1
+    },
+    {
+      "path": "/left-frequency",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 110
+    },
+    {
+      "path": "/left-level",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/left-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/right-frequency",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 330
+    },
+    {
+      "path": "/right-level",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/right-waveform",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 4,
+      "nodeId": 8,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 8,
+      "id": 2
+    },
+    {
+      "slot": 6,
+      "nodeId": 8,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/encode-width"
+    },
+    {
+      "slot": 1,
+      "path": "/left-frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/left-level"
+    },
+    {
+      "slot": 3,
+      "path": "/left-waveform"
+    },
+    {
+      "slot": 4,
+      "path": "/right-frequency"
+    },
+    {
+      "slot": 5,
+      "path": "/right-level"
+    },
+    {
+      "slot": 6,
+      "path": "/right-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/mid-side/processors/decode",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/mid-side/processors/encode",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/mid-side/processors/left",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/mid-side/processors/pan",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/mid-side/processors/right",
+      "nodeId": 8
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Mid/side width: Two tones panned hard left and right are encoded to mid/side,\n// widened or narrowed, and decoded back to stereo.\n// Based on dsp/core/nodes/MSEncoderNode.cpp, MSDecoderNode.cpp.\nimport { createDevice, audio, oscillator, mixer, midSide } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'mid-side', name: 'Mid/side width' });\ndevice.output('audio', audio.stereo);\n\nconst left = device.add('left', oscillator);\nconst right = device.add('right', oscillator);\nconst pan = device.add('pan', mixer, { config: { inputs: 32 } });\npan.configure({ input1Pan: -1, input2Pan: 1 });\nconst encode = device.add('encode', midSide);\nencode.configure({ mode: 0 });\nconst decode = device.add('decode', midSide);\ndecode.configure({ mode: 1 });\n\ndevice.control('left-waveform', left.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Left tone',\n});\ndevice.control('left-frequency', left.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 110,\n  group: 'Left tone',\n});\ndevice.control('left-level', left.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Left tone',\n});\ndevice.control('right-waveform', right.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Right tone',\n});\ndevice.control('right-frequency', right.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 330,\n  group: 'Right tone',\n});\ndevice.control('right-level', right.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Right tone',\n});\ndevice.control('encode-width', encode.parameters.width, {\n  label: 'Width',\n  min: 0,\n  max: 2,\n  default: 1,\n  group: 'Encoder',\n});\n\ndevice.connect(left.outputs.out, pan.inputs[\"in-1\"]);\ndevice.connect(right.outputs.out, pan.inputs[\"in-2\"]);\ndevice.connect(pan.outputs.out, encode.inputs.audio);\ndevice.connect(encode.outputs.out, decode.inputs.audio);\ndevice.connect(decode.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "left-waveform",
+        "type": "parameter",
+        "path": "/left-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Left tone"
+      },
+      {
+        "id": "left-frequency",
+        "type": "parameter",
+        "path": "/left-frequency",
+        "label": "Frequency",
+        "group": "Left tone"
+      },
+      {
+        "id": "left-level",
+        "type": "parameter",
+        "path": "/left-level",
+        "label": "Level",
+        "group": "Left tone"
+      },
+      {
+        "id": "right-waveform",
+        "type": "parameter",
+        "path": "/right-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Right tone"
+      },
+      {
+        "id": "right-frequency",
+        "type": "parameter",
+        "path": "/right-frequency",
+        "label": "Frequency",
+        "group": "Right tone"
+      },
+      {
+        "id": "right-level",
+        "type": "parameter",
+        "path": "/right-level",
+        "label": "Level",
+        "group": "Right tone"
+      },
+      {
+        "id": "encode-width",
+        "type": "parameter",
+        "path": "/encode-width",
+        "label": "Width",
+        "group": "Encoder"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

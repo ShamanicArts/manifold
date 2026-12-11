@@ -1,0 +1,191 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    },
+    {
+      "slot": 2,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/oscillator/processors/tone",
+      "nodeId": 4
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Oscillator: Five waveforms with frequency and level.\nimport { createDevice, audio, oscillator } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'oscillator', name: 'Oscillator' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n});\ndevice.control('level', tone.parameters.level, { label: 'Level', min: 0, max: 1, default: 0.16 });\n\ndevice.connect(tone.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

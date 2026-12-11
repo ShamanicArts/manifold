@@ -1,0 +1,245 @@
+//! Graph compilation and processor preparation with host bindings.
+
+use std::collections::BTreeSet;
+
+use manifold_core::graph::NodeKind;
+use manifold_core::voice_bank::MainTemporalRecipe;
+use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
+use manifold_core::temporal_partials::analyze_temporal_stereo;
+
+use crate::NativeProcessor;
+
+use super::*;
+
+impl NativeProject {
+    /// Compile and install state on a control thread, before publishing the processor.
+    pub fn prepare(
+        self,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<NativeProcessor, ProjectError> {
+        self.prepare_with_state(sample_rate, max_frames)
+            .map(|prepared| prepared.processor)
+    }
+
+    pub fn prepare_with_state(
+        self,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<PreparedNativeProject, ProjectError> {
+        self.prepare_with_state_inner(sample_rate, max_frames, false)
+    }
+
+    /// Prepare every graph node so a control thread can change routes between blocks.
+    pub fn prepare_patchable(
+        self,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<NativeProcessor, ProjectError> {
+        self.prepare_with_state_inner(sample_rate, max_frames, true)
+            .map(|prepared| prepared.processor)
+    }
+
+    pub fn prepare_patchable_with_state(
+        self,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<PreparedNativeProject, ProjectError> {
+        self.prepare_with_state_inner(sample_rate, max_frames, true)
+    }
+
+    fn prepare_with_state_inner(
+        mut self,
+        sample_rate: f32,
+        max_frames: usize,
+        patchable: bool,
+    ) -> Result<PreparedNativeProject, ProjectError> {
+        let document = self.document.take();
+        let mut prepared_temporal = Vec::with_capacity(self.temporal.len());
+        for entry in &self.temporal {
+            let source = self
+                .assets
+                .iter()
+                .find(|asset| asset.node == entry.node)
+                .ok_or(ProjectError::Invalid("temporal source"))?;
+            let source_frames = source.stereo.len() / 2;
+            let analysis =
+                analyze_temporal_stereo(&source.stereo, source.rate, 0..source_frames, 128)
+                    .ok_or(ProjectError::Invalid("temporal analysis"))?;
+            if analysis.frames.len() < 2 {
+                return Err(ProjectError::Invalid("temporal frame count"));
+            }
+            let values = entry.recipe;
+            let recipe = MainTemporalRecipe {
+                smooth: entry.smooth,
+                contrast: entry.contrast,
+                shape: SpectralShape {
+                    stretch: values[9],
+                    tilt_mode: values[10] as u8,
+                },
+                add_flavor: if values[5] >= 0.5 {
+                    AddFlavor::Driven {
+                        waveform: values[0] as u8,
+                        pulse_width: values[4],
+                    }
+                } else {
+                    AddFlavor::SelfResynthesis
+                },
+                morph: MorphRecipe {
+                    position: values[6],
+                    depth: values[7],
+                    curve: values[8] as u8,
+                },
+            };
+            prepared_temporal.push((entry.node, entry.speed, analysis.frames, recipe));
+        }
+        let mut processor = if let Some(layout) = &self.io {
+            NativeProcessor::prepare_with_io(
+                &self.graph,
+                layout,
+                sample_rate,
+                max_frames,
+                patchable,
+            )
+        } else if patchable {
+            NativeProcessor::prepare_patchable(&self.graph, sample_rate, max_frames)
+        } else {
+            NativeProcessor::prepare(&self.graph, sample_rate, max_frames)
+        }
+        .map_err(ProjectError::Prepare)?;
+        let mut loop_specs = Vec::new();
+        let mut capture_capacity = 0;
+        for node in &self.graph.nodes {
+            if !matches!(node.kind, NodeKind::LoopCapture { .. } | NodeKind::RetrospectiveCapture { .. }) { continue; }
+            // Disconnected non-patchable loops can be absent from the plan.
+            let Some(frames) = processor.capture_capacity(node.id) else { continue; };
+            if !processor.reserve_capture_staging(node.id, frames) {
+                return Err(ProjectError::Invalid("capture staging allocation"));
+            }
+            capture_capacity = capture_capacity.max(frames);
+            if matches!(node.kind, NodeKind::LoopCapture { .. })
+                && processor.has_prepared_node(node.id)
+            {
+                loop_specs.push((node.id as u32, frames));
+            }
+        }
+        if let Some(table) = self.fx_type_parameters {
+            for (effect_type, values) in table.into_iter().enumerate() {
+                if !processor.restore_effect_slot_params(2_u32.into(), effect_type as u32, values) {
+                    return Err(ProjectError::Invalid("FX type controls"));
+                }
+            }
+        }
+        let loop_asset_nodes: BTreeSet<u32> = self
+            .assets
+            .iter()
+            .filter_map(|asset| {
+                self.graph
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == u64::from(asset.node))
+                    .and_then(|node| {
+                        matches!(node.kind, NodeKind::LoopCapture { .. }).then_some(asset.node)
+                    })
+            })
+            .collect();
+        let loop_controls: Vec<_> = self
+            .parameters
+            .iter()
+            .filter(|parameter| loop_asset_nodes.contains(&parameter.node))
+            .map(|parameter| (parameter.node, parameter.id, parameter.value))
+            .collect();
+        for parameter in self.parameters {
+            if !processor.has_prepared_node(parameter.node.into()) {
+                continue;
+            }
+            if !processor.set_parameter(parameter.node.into(), parameter.id, parameter.value) {
+                return Err(ProjectError::Invalid("unavailable parameter"));
+            }
+        }
+        // The document's initial values are the audible state at sample zero.
+        // Settle smoothing after applying them, before any asset or event can run.
+        processor.reset_processing();
+        for asset in self.assets {
+            if !processor.has_prepared_node(asset.node.into()) {
+                continue;
+            }
+            if !processor.load_sample_stereo(asset.node.into(), asset.stereo, asset.rate) {
+                return Err(ProjectError::Invalid("unavailable sample slot"));
+            }
+        }
+        for (node, id, value) in loop_controls {
+            if !processor.set_parameter(node.into(), id, value) {
+                return Err(ProjectError::Invalid("loop controls"));
+            }
+        }
+        for (source, target) in self.sample_bindings {
+            if !processor.has_prepared_node(target.into()) {
+                continue;
+            }
+            if !processor.share_sample_region(source.into(), target.into()) {
+                return Err(ProjectError::Invalid("unavailable sample binding"));
+            }
+        }
+        for target in self.targets {
+            if !processor.has_prepared_node(target.node.into()) {
+                continue;
+            }
+            if !processor.load_partials_target(target.node.into(), target.index, target.partials) {
+                return Err(ProjectError::Invalid("unavailable partial target"));
+            }
+        }
+        for (node, speed, frames, recipe) in prepared_temporal {
+            if !processor.has_prepared_node(node.into()) {
+                continue;
+            }
+            if !processor.load_main_temporal_frames(node.into(), frames, recipe)
+                || !processor.set_main_temporal_speed(node.into(), speed)
+            {
+                return Err(ProjectError::Invalid("unavailable temporal source"));
+            }
+        }
+        processor.current_parameter_values =
+            self.host_parameters.iter().map(|p| p.initial).collect();
+        processor.host_parameters = self.host_parameters;
+        for &(node, _) in &loop_specs {
+            processor.refresh_loop_parameter_values(node.into());
+        }
+        processor.refresh_parameter_values_from_plan();
+        for binding in self.host_bindings {
+            processor.slot_bindings.insert(binding.slot, binding.graph_parameter);
+        }
+        let node_identities = document["signal"]["nodes"]
+            .as_array()
+            .expect("validated graph nodes")
+            .iter()
+            .map(|node| {
+                let id = node["id"].as_u64().expect("validated node ID");
+                PreparedNodeIdentity {
+                    id,
+                    kind: node["type"]
+                        .as_str()
+                        .expect("validated node type")
+                        .to_owned(),
+                    path: self
+                        .instances
+                        .iter()
+                        .find(|instance| u64::from(instance.node) == id)
+                        .map(|instance| instance.path.clone()),
+                }
+            })
+            .collect();
+        Ok(PreparedNativeProject {
+            processor,
+            document,
+            node_identities,
+            inherited_parameters: Vec::new(),
+            loop_history: Vec::new(),
+            resource_history: Vec::new(),
+            authored_history: false,
+            sample_rate,
+            loop_specs,
+            capture_capacity,
+        })
+    }
+}

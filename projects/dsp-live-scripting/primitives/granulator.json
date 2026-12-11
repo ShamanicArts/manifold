@@ -1,0 +1,572 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "granulator"
+      },
+      {
+        "id": 5,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 80
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 20
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.05
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 4,
+        "value": 0.2
+      },
+      {
+        "nodeId": 4,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 6,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 7,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 8,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 9,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 10,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/density",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 1,
+      "max": 100,
+      "default": 20
+    },
+    {
+      "path": "/enabled",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 8,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/envelope",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 7,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/freeze",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 6,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/grainSize",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 1,
+      "max": 500,
+      "default": 80
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/pitch",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": -24,
+      "max": 24,
+      "default": 0
+    },
+    {
+      "path": "/position",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.05
+    },
+    {
+      "path": "/regionEnd",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 10,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/regionStart",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 9,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/spray",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0.2
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/wetMix",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 5,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 8
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 7
+    },
+    {
+      "slot": 3,
+      "nodeId": 4,
+      "id": 6
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 7,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 8,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 9,
+      "nodeId": 4,
+      "id": 10
+    },
+    {
+      "slot": 10,
+      "nodeId": 4,
+      "id": 9
+    },
+    {
+      "slot": 11,
+      "nodeId": 4,
+      "id": 4
+    },
+    {
+      "slot": 12,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 13,
+      "nodeId": 4,
+      "id": 5
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/density"
+    },
+    {
+      "slot": 1,
+      "path": "/enabled"
+    },
+    {
+      "slot": 2,
+      "path": "/envelope"
+    },
+    {
+      "slot": 3,
+      "path": "/freeze"
+    },
+    {
+      "slot": 4,
+      "path": "/frequency"
+    },
+    {
+      "slot": 5,
+      "path": "/grainSize"
+    },
+    {
+      "slot": 6,
+      "path": "/level"
+    },
+    {
+      "slot": 7,
+      "path": "/pitch"
+    },
+    {
+      "slot": 8,
+      "path": "/position"
+    },
+    {
+      "slot": 9,
+      "path": "/regionEnd"
+    },
+    {
+      "slot": 10,
+      "path": "/regionStart"
+    },
+    {
+      "slot": 11,
+      "path": "/spray"
+    },
+    {
+      "slot": 12,
+      "path": "/waveform"
+    },
+    {
+      "slot": 13,
+      "path": "/wetMix"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/granulator/processors/grains",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/granulator/processors/tone",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Granulator: A tone through the granulator with grain size, density, position,\n// pitch and spray.\nimport { createDevice, audio, oscillator, granulator } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'granulator', name: 'Granulator' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst grains = device.add('grains', granulator);\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('grainSize', grains.parameters.grainSize, {\n  label: 'Grain size',\n  min: 1,\n  max: 500,\n  default: 80,\n  group: 'Granulator',\n});\ndevice.control('density', grains.parameters.density, {\n  label: 'Density',\n  min: 1,\n  max: 100,\n  default: 20,\n  group: 'Granulator',\n});\ndevice.control('position', grains.parameters.position, {\n  label: 'Position',\n  min: 0,\n  max: 1,\n  default: 0.05,\n  group: 'Granulator',\n});\ndevice.control('pitch', grains.parameters.pitch, {\n  label: 'Pitch',\n  min: -24,\n  max: 24,\n  default: 0,\n  group: 'Granulator',\n});\ndevice.control('spray', grains.parameters.spray, {\n  label: 'Spray',\n  min: 0,\n  max: 1,\n  default: 0.2,\n  group: 'Granulator',\n});\ndevice.control('wetMix', grains.parameters.wetMix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Granulator',\n});\ndevice.control('freeze', grains.parameters.freeze, {\n  label: 'Freeze',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Granulator',\n});\ndevice.control('envelope', grains.parameters.envelope, {\n  label: 'Envelope',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Granulator',\n});\ndevice.control('enabled', grains.parameters.enabled, {\n  label: 'Enabled',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Granulator',\n});\ndevice.control('regionStart', grains.parameters.regionStart, {\n  label: 'Region start',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Granulator',\n});\ndevice.control('regionEnd', grains.parameters.regionEnd, {\n  label: 'Region end',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Granulator',\n});\n\ndevice.connect(tone.outputs.out, grains.inputs.audio);\ndevice.connect(grains.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "grainSize",
+        "type": "parameter",
+        "path": "/grainSize",
+        "label": "Grain size",
+        "group": "Granulator"
+      },
+      {
+        "id": "density",
+        "type": "parameter",
+        "path": "/density",
+        "label": "Density",
+        "group": "Granulator"
+      },
+      {
+        "id": "position",
+        "type": "parameter",
+        "path": "/position",
+        "label": "Position",
+        "group": "Granulator"
+      },
+      {
+        "id": "pitch",
+        "type": "parameter",
+        "path": "/pitch",
+        "label": "Pitch",
+        "group": "Granulator"
+      },
+      {
+        "id": "spray",
+        "type": "parameter",
+        "path": "/spray",
+        "label": "Spray",
+        "group": "Granulator"
+      },
+      {
+        "id": "wetMix",
+        "type": "parameter",
+        "path": "/wetMix",
+        "label": "Wet mix",
+        "group": "Granulator"
+      },
+      {
+        "id": "freeze",
+        "type": "parameter",
+        "path": "/freeze",
+        "label": "Freeze",
+        "choices": [
+          "Capture",
+          "Freeze"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Granulator"
+      },
+      {
+        "id": "envelope",
+        "type": "parameter",
+        "path": "/envelope",
+        "label": "Envelope",
+        "choices": [
+          "Hann",
+          "Triangle",
+          "Blackman",
+          "Tukey",
+          "Rectangle"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Granulator"
+      },
+      {
+        "id": "enabled",
+        "type": "parameter",
+        "path": "/enabled",
+        "label": "Enabled",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Granulator"
+      },
+      {
+        "id": "regionStart",
+        "type": "parameter",
+        "path": "/regionStart",
+        "label": "Region start",
+        "group": "Granulator"
+      },
+      {
+        "id": "regionEnd",
+        "type": "parameter",
+        "path": "/regionEnd",
+        "label": "Region end",
+        "group": "Granulator"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,195 @@
+import type {
+  AuthorPrimitive,
+  ConstructorConfiguration,
+  GraphWorkspace,
+  GraphWorkspaceProject,
+  ParameterDescription,
+} from './graph-workspace.js';
+import type { PORT_CATALOG, PrimitiveType, SignalType } from './catalog.generated.js';
+import type { NamedParameters } from './parameter-names.generated.js';
+
+export interface DeviceIdentity {
+  readonly id: string;
+  readonly name: string;
+}
+export interface Boundary<S extends SignalType> {
+  readonly signal: S;
+}
+export interface AudioBus extends Boundary<'audio'> {
+  readonly channels: number;
+}
+export const audio: {
+  readonly mono: AudioBus & { readonly channels: 1 };
+  readonly stereo: AudioBus & { readonly channels: 2 };
+  /** A bus of any width; one and two channels are mono and stereo. */
+  channels(count: number): AudioBus;
+  /** Channels of several sources as one source. */
+  join(...sources: DevicePort<'audio', 'outputs'>[]): DevicePort<'audio', 'outputs'>;
+};
+export const midi: { readonly events: Boundary<'midi'> };
+export const sawOscillator: AuthorPrimitive<'oscillator'>;
+export const sineOscillator: AuthorPrimitive<'oscillator'>;
+export const lowPassFilter: AuthorPrimitive<'svf'>;
+declare const direction: unique symbol;
+interface PortReference<S extends SignalType, D extends 'inputs' | 'outputs'> {
+  readonly name: string;
+  readonly signal: S;
+  readonly [direction]: D;
+}
+/** Audio references have a width and select channels in the order given. */
+export type DevicePort<S extends SignalType, D extends 'inputs' | 'outputs'> = PortReference<S, D> &
+  (S extends 'audio'
+    ? { readonly channels: number; select(...channels: number[]): DevicePort<'audio', D> }
+    : unknown);
+export interface DeviceParameter extends ParameterDescription {
+  readonly name: string;
+}
+type Parameters<T extends PrimitiveType> = T extends keyof NamedParameters
+  ? NamedParameters[T]
+  : never;
+type Ports<T extends PrimitiveType, D extends 'inputs' | 'outputs'> = T extends 'mixer'
+  ? D extends 'inputs' ? Readonly<Record<`in-${number}`, DevicePort<'audio', 'inputs'>>>
+    : { readonly out: DevicePort<'audio', 'outputs'> }
+  : {
+  readonly [P in (typeof PORT_CATALOG)[T][D][number] as P['name']]: DevicePort<P['signal'], D>;
+};
+export interface DeviceProcessor<T extends PrimitiveType> {
+  readonly name: string;
+  readonly definition: AuthorPrimitive<T>;
+  readonly parameters: { readonly [K in Parameters<T>]: DeviceParameter };
+  readonly inputs: Ports<T, 'inputs'>;
+  readonly outputs: Ports<T, 'outputs'>;
+  /** Declare initial state. Does not mutate a running processor. */
+  configure(values: Partial<Record<Parameters<T>, number>>): this;
+  /** Partial-set data for partial-set and sine-bank processors. */
+  partials(set: {
+    readonly target?: number;
+    readonly fundamental: number;
+    readonly values?: readonly number[];
+    readonly partials?: readonly ({ frequency: number; amplitude: number; phase?: number; decay?: number } | readonly number[])[];
+  }): this;
+  /** Interleaved stereo PCM owned by a sample or loop processor. */
+  sample(pcm: Float32Array, options: { readonly rate: number; readonly label?: string }): this;
+}
+export interface DeviceControlOptions {
+  readonly label: string;
+  readonly min: number;
+  readonly max: number;
+  readonly default: number;
+  readonly unit?: string;
+  readonly group?: string;
+  readonly style?: {
+    readonly accent?: string;
+    readonly background?: string;
+    readonly text?: string;
+  };
+}
+export interface DeviceControl extends DeviceControlOptions {
+  readonly id: string;
+  readonly path: string;
+  readonly parameter: DeviceParameter;
+}
+type ReversePorts<P, D extends 'inputs' | 'outputs'> = {
+  readonly [K in keyof P]: P[K] extends DevicePort<infer S, any> ? DevicePort<S, D> : never;
+};
+export interface DeviceInstance<I, O> {
+  readonly name: string;
+  readonly definition: Device<I, O>;
+  readonly inputs: ReversePorts<I, 'inputs'>;
+  readonly outputs: ReversePorts<O, 'outputs'>;
+  readonly controls: Readonly<Record<string, DeviceControl>>;
+  readonly parameters: Readonly<Record<string, DeviceControl>>;
+  configure(values: Record<string, number>): this;
+}
+export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
+  readonly inputs: Readonly<I>;
+  readonly outputs: Readonly<O>;
+  input(name: string, kind: AudioBus, options?: { name?: string; optional?: boolean }): DevicePort<'audio', 'outputs'>;
+  input(name: string, kind: Boundary<'midi'>): DevicePort<'midi', 'outputs'>;
+  output(name: string, kind: AudioBus, options?: { name?: string }): DevicePort<'audio', 'inputs'>;
+  add<T extends PrimitiveType>(
+    name: string,
+    definition: AuthorPrimitive<T>,
+    options?: { config?: ConstructorConfiguration<NoInfer<T>> },
+  ): DeviceProcessor<T>;
+  add<I, O>(name: string, definition: Device<I, O>): DeviceInstance<I, O>;
+  group(
+    id: string,
+    instances: readonly (DeviceProcessor<any> | DeviceInstance<any, any>)[],
+    options: { label: string },
+  ): this;
+  place(
+    instance: DeviceProcessor<any> | DeviceInstance<any, any>,
+    position: { x: number; y: number; space?: 'world' },
+  ): this;
+  control(
+    name: string,
+    parameter: DeviceParameter | DeviceControl,
+    options?: DeviceControlOptions,
+  ): DeviceControl;
+  network(
+    settings: {
+      readonly tcp?: string;
+      readonly udp?: string;
+      readonly osc?: string;
+      readonly oscQuery?: string;
+      readonly link?: Readonly<Record<string, number | boolean>>;
+    },
+    onEvent?: (event: NetworkEvent, live: LiveValues) => NetworkChanges | null,
+  ): this;
+  /** A heading or text on the face, placed among the controls in declaration order. */
+  label(
+    id: string,
+    text: string,
+    options?: { readonly group?: string; readonly fontSize?: number; readonly style?: DeviceControlOptions['style'] },
+  ): this;
+  /** A face drawn every frame from accepted values. */
+  present(paint: (ui: DeviceSurface, live: LiveValues) => void): this;
+  /** A custom web face: a module whose default export creates the view. */
+  webView(view: {
+    readonly source: string;
+    readonly dependencies?: Readonly<Record<string, string>>;
+    readonly height?: number;
+    readonly role?: string;
+    readonly layout?: readonly unknown[];
+  }): this;
+  connect<S extends SignalType>(
+    from: DevicePort<S, 'outputs'>,
+    to: DevicePort<NoInfer<S>, 'inputs'>,
+  ): this;
+}
+/** Accepted values, read by control reference. */
+export interface LiveValues {
+  value(control: DeviceControl): number;
+  control(path: string): DeviceControl | null;
+}
+export interface DeviceSurface {
+  control(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  label(text: string, options?: { readonly id?: string; readonly group?: string; readonly fontSize?: number; readonly style?: DeviceControlOptions['style'] }): void;
+  curve(options: Readonly<Record<string, unknown>>): void;
+  keyboard(options?: Readonly<Record<string, unknown>>): void;
+  filterResponse(id?: string): void;
+}
+export type NetworkEvent = Readonly<Record<string, unknown>> & { readonly type: string };
+export interface NetworkChanges {
+  readonly set?: readonly (readonly [DeviceControl, number])[];
+  readonly reply?: unknown;
+}
+export function createDevice(identity: DeviceIdentity): Device;
+export function createEffect(
+  identity: DeviceIdentity,
+): Device<{ audio: DevicePort<'audio', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+export function createInstrument(
+  identity: DeviceIdentity,
+): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+export function isDevice(value: unknown): value is Device;
+/** A detached expert draft in the existing contract. No live DSP state is owned here. */
+export function lowerDevice(
+  device: Device,
+  options?: { previous?: GraphWorkspaceProject },
+): {
+  graph: GraphWorkspace;
+  project: GraphWorkspaceProject;
+  identity: Readonly<DeviceIdentity>;
+  view: { id: string; type: 'parameter'; path: string; label: string; unit?: string }[];
+};

@@ -1,0 +1,407 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "signal-analysis"
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "cv-convert",
+        "a": 0
+      },
+      {
+        "id": 7,
+        "type": "cv-math",
+        "a": 0,
+        "b": 0
+      },
+      {
+        "id": 8,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 2,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 50
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 300
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 60
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 2000
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 3
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 0.007874015748031496
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 8,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/maxPitchHz",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": 20,
+      "max": 8000,
+      "default": 2000
+    },
+    {
+      "path": "/minPitchHz",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 20,
+      "max": 5000,
+      "default": 60
+    },
+    {
+      "path": "/peakReleaseMs",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 1,
+      "max": 5000,
+      "default": 300
+    },
+    {
+      "path": "/rmsWindowMs",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 1,
+      "max": 2000,
+      "default": 50
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 8,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 8,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 3,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 8,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    },
+    {
+      "slot": 2,
+      "path": "/maxPitchHz"
+    },
+    {
+      "slot": 3,
+      "path": "/minPitchHz"
+    },
+    {
+      "slot": 4,
+      "path": "/peakReleaseMs"
+    },
+    {
+      "slot": 5,
+      "path": "/rmsWindowMs"
+    },
+    {
+      "slot": 6,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/analysis/processors/analysis",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/analysis/processors/level",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/analysis/processors/note",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/analysis/processors/scale",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/analysis/processors/tone",
+      "nodeId": 8
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Signal analysis: A tone measured for RMS, peak and pitch; the pitch is\n// converted to a MIDI note number, which scaled by 1/127 sets the tone level.\nimport { createDevice, audio, oscillator, signalAnalysis, cvConvert, cvMath, modulatedGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'analysis', name: 'Signal analysis' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst analysis = device.add('analysis', signalAnalysis);\nconst note = device.add('note', cvConvert);\nnote.configure({ mode: 3 });\nconst scale = device.add('scale', cvMath);\nscale.configure({ operation: 2, constant: 0.007874015748031496 });\nconst level = device.add('level', modulatedGain);\nlevel.configure({ base: 0, depth: 1 });\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('rmsWindowMs', analysis.parameters.rmsWindowMs, {\n  label: 'RMS window',\n  min: 1,\n  max: 2000,\n  default: 50,\n  group: 'Analysis',\n});\ndevice.control('peakReleaseMs', analysis.parameters.peakReleaseMs, {\n  label: 'Peak release',\n  min: 1,\n  max: 5000,\n  default: 300,\n  group: 'Analysis',\n});\ndevice.control('minPitchHz', analysis.parameters.minPitchHz, {\n  label: 'Min pitch',\n  min: 20,\n  max: 5000,\n  default: 60,\n  group: 'Analysis',\n});\ndevice.control('maxPitchHz', analysis.parameters.maxPitchHz, {\n  label: 'Max pitch',\n  min: 20,\n  max: 8000,\n  default: 2000,\n  group: 'Analysis',\n});\n\ndevice.connect(tone.outputs.out, analysis.inputs.audio);\ndevice.connect(analysis.outputs.pitch, note.inputs.cv);\ndevice.connect(note.outputs.out, scale.inputs.a);\ndevice.connect(scale.outputs.out, level.inputs.cv);\ndevice.connect(tone.outputs.out, level.inputs.audio);\ndevice.connect(level.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "rmsWindowMs",
+        "type": "parameter",
+        "path": "/rmsWindowMs",
+        "label": "RMS window",
+        "group": "Analysis"
+      },
+      {
+        "id": "peakReleaseMs",
+        "type": "parameter",
+        "path": "/peakReleaseMs",
+        "label": "Peak release",
+        "group": "Analysis"
+      },
+      {
+        "id": "minPitchHz",
+        "type": "parameter",
+        "path": "/minPitchHz",
+        "label": "Min pitch",
+        "group": "Analysis"
+      },
+      {
+        "id": "maxPitchHz",
+        "type": "parameter",
+        "path": "/maxPitchHz",
+        "label": "Max pitch",
+        "group": "Analysis"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

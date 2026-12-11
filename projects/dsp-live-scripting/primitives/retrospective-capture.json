@@ -1,0 +1,323 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "retrospective-capture",
+        "a": 30,
+        "b": 0
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 2,
+        "to": 5,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 3
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/pattern-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 3
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 7,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    },
+    {
+      "slot": 2,
+      "path": "/pattern-waveform"
+    },
+    {
+      "slot": 3,
+      "path": "/rate"
+    },
+    {
+      "slot": 4,
+      "path": "/tone-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/retrospective-capture/processors/capture",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/retrospective-capture/processors/chop",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/retrospective-capture/processors/pattern",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/retrospective-capture/processors/tone",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Retrospective capture: A retrospective capture ring keeps the last eight\n// seconds of a chopped tone for the host to lift out.\nimport { createDevice, audio, oscillator, lfo, modulatedGain, retrospectiveCapture } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'retrospective-capture', name: 'Retrospective capture' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst pattern = device.add('pattern', lfo);\nconst chop = device.add('chop', modulatedGain);\nchop.configure({ base: 0, depth: 1 });\nconst capture = device.add('capture', retrospectiveCapture);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('pattern-waveform', pattern.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'Pattern',\n});\ndevice.control('rate', pattern.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 3,\n  group: 'Pattern',\n});\n\ndevice.connect(tone.outputs.out, chop.inputs.audio);\ndevice.connect(pattern.outputs.uni, chop.inputs.cv);\ndevice.connect(chop.outputs.out, capture.inputs.audio);\ndevice.connect(capture.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "pattern-waveform",
+        "type": "parameter",
+        "path": "/pattern-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Pattern"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "Pattern"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

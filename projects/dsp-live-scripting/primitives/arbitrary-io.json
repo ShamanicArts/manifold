@@ -1,0 +1,200 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 4,
+    "outputs": 5,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "main",
+          "name": "Three-channel input",
+          "channels": 3,
+          "optional": false
+        },
+        {
+          "id": "aux",
+          "name": "Optional mono input",
+          "channels": 1,
+          "optional": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "stems",
+          "name": "Independent channels",
+          "channels": 4,
+          "optional": false
+        },
+        {
+          "id": "mono",
+          "name": "Mono send",
+          "channels": 1,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        },
+        {
+          "nodeId": 5,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 2
+            },
+            {
+              "bus": 1,
+              "channel": 0
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        },
+        {
+          "nodeId": 6,
+          "outputPort": 0,
+          "channel": 0
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "input.raw"
+      },
+      {
+        "id": 6,
+        "type": "gain",
+        "a": 0.7
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 6,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/level"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/arbitrary-io/inputs/main/0/main/1",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/arbitrary-io/inputs/main/2/aux/0",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/arbitrary-io/processors/level",
+      "nodeId": 6
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "import { createDevice, audio, gain } from '@shamanicarts/manifold';\n\n// A Device with buses of any width. Three channels and an optional mono input\n// come in; four independent channels and a mono send go out. Every channel is\n// routed by name: select picks channels of a bus or processor, join puts\n// channels of several sources together.\nconst device = createDevice({ id: 'arbitrary-io', name: 'Arbitrary I/O' });\nconst main = device.input('main', audio.channels(3), { name: 'Three-channel input' });\nconst aux = device.input('aux', audio.mono, { name: 'Optional mono input', optional: true });\nconst stems = device.output('stems', audio.channels(4), { name: 'Independent channels' });\nconst send = device.output('mono', audio.mono, { name: 'Mono send' });\n\nconst level = device.add('level', gain);\n\ndevice.control('level', level.parameters.level, { label: 'Send level', min: 0, max: 1, default: 0.5 });\n\n// The first two input channels pass through and feed the send.\ndevice.connect(main.select(0, 1), stems.select(0, 1));\ndevice.connect(main.select(0, 1), level.inputs.audio);\n// The third input channel and the optional input pass through as their own pair.\ndevice.connect(audio.join(main.select(2), aux), stems.select(2, 3));\n// The send plays the left channel of the level.\ndevice.connect(level.outputs.out.select(0), send);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Send level"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

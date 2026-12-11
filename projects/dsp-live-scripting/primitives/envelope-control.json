@@ -1,0 +1,679 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 8,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 8,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "envelope-control",
+        "a": 10,
+        "b": 120
+      },
+      {
+        "id": 7,
+        "type": "attenuverter-bias",
+        "a": 1,
+        "b": 0
+      },
+      {
+        "id": 8,
+        "type": "sum2",
+        "a": 1,
+        "b": 1
+      },
+      {
+        "id": 9,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 10,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 11,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 11,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 10,
+        "outputPort": 2,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 9,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 10
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 120
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 3,
+        "value": 80
+      },
+      {
+        "nodeId": 6,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": -1
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 9,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 9,
+        "id": 1,
+        "value": 330
+      },
+      {
+        "nodeId": 9,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 10,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 10,
+        "id": 1,
+        "value": 3
+      },
+      {
+        "nodeId": 11,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 11,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 11,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/attackMs",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0.01,
+      "max": 500,
+      "default": 10
+    },
+    {
+      "path": "/highpassHz",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 3,
+      "min": 5,
+      "max": 4000,
+      "default": 80
+    },
+    {
+      "path": "/mode",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 4,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    },
+    {
+      "path": "/pad-frequency",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 330
+    },
+    {
+      "path": "/pad-level",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/pad-waveform",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/pattern-waveform",
+      "kind": "parameter",
+      "nodeId": 10,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 10,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 3
+    },
+    {
+      "path": "/releaseMs",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.1,
+      "max": 5000,
+      "default": 120
+    },
+    {
+      "path": "/sensitivity",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0.01,
+      "max": 16,
+      "default": 1
+    },
+    {
+      "path": "/tone-frequency",
+      "kind": "parameter",
+      "nodeId": 11,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/tone-level",
+      "kind": "parameter",
+      "nodeId": 11,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 11,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 6,
+      "id": 3
+    },
+    {
+      "slot": 2,
+      "nodeId": 6,
+      "id": 4
+    },
+    {
+      "slot": 3,
+      "nodeId": 9,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 9,
+      "id": 2
+    },
+    {
+      "slot": 5,
+      "nodeId": 9,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 10,
+      "id": 0
+    },
+    {
+      "slot": 7,
+      "nodeId": 10,
+      "id": 1
+    },
+    {
+      "slot": 8,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 9,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 10,
+      "nodeId": 11,
+      "id": 1
+    },
+    {
+      "slot": 11,
+      "nodeId": 11,
+      "id": 2
+    },
+    {
+      "slot": 12,
+      "nodeId": 11,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/attackMs"
+    },
+    {
+      "slot": 1,
+      "path": "/highpassHz"
+    },
+    {
+      "slot": 2,
+      "path": "/mode"
+    },
+    {
+      "slot": 3,
+      "path": "/pad-frequency"
+    },
+    {
+      "slot": 4,
+      "path": "/pad-level"
+    },
+    {
+      "slot": 5,
+      "path": "/pad-waveform"
+    },
+    {
+      "slot": 6,
+      "path": "/pattern-waveform"
+    },
+    {
+      "slot": 7,
+      "path": "/rate"
+    },
+    {
+      "slot": 8,
+      "path": "/releaseMs"
+    },
+    {
+      "slot": 9,
+      "path": "/sensitivity"
+    },
+    {
+      "slot": 10,
+      "path": "/tone-frequency"
+    },
+    {
+      "slot": 11,
+      "path": "/tone-level"
+    },
+    {
+      "slot": 12,
+      "path": "/tone-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/envelope-control/processors/chop",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/envelope-control/processors/duck",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/envelope-control/processors/envelope",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/envelope-control/processors/invert",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/envelope-control/processors/mix",
+      "nodeId": 8
+    },
+    {
+      "path": "/device/envelope-control/processors/pad",
+      "nodeId": 9
+    },
+    {
+      "path": "/device/envelope-control/processors/pattern",
+      "nodeId": 10
+    },
+    {
+      "path": "/device/envelope-control/processors/tone",
+      "nodeId": 11
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Envelope control: The envelope of a chopped tone, as a control signal, ducks\n// a second steady tone.\nimport { createDevice, audio, oscillator, lfo, modulatedGain, envelopeControl, attenuverterBias, sum2 } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'envelope-control', name: 'Envelope control' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst pattern = device.add('pattern', lfo);\nconst chop = device.add('chop', modulatedGain);\nchop.configure({ base: 0, depth: 1 });\nconst envelope = device.add('envelope', envelopeControl);\nconst pad = device.add('pad', oscillator);\nconst invert = device.add('invert', attenuverterBias);\ninvert.configure({ amount: -1, bias: 1 });\nconst duck = device.add('duck', modulatedGain);\nduck.configure({ base: 0, depth: 1 });\nconst mix = device.add('mix', sum2);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('tone-frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('tone-level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('pattern-waveform', pattern.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'Pattern',\n});\ndevice.control('rate', pattern.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 3,\n  group: 'Pattern',\n});\ndevice.control('attackMs', envelope.parameters.attackMs, {\n  label: 'Attack (ms)',\n  min: 0.01,\n  max: 500,\n  default: 10,\n  group: 'Envelope',\n});\ndevice.control('releaseMs', envelope.parameters.releaseMs, {\n  label: 'Release (ms)',\n  min: 0.1,\n  max: 5000,\n  default: 120,\n  group: 'Envelope',\n});\ndevice.control('sensitivity', envelope.parameters.sensitivity, {\n  label: 'Sensitivity',\n  min: 0.01,\n  max: 16,\n  default: 1,\n  group: 'Envelope',\n});\ndevice.control('highpassHz', envelope.parameters.highpassHz, {\n  label: 'Highpass (Hz)',\n  min: 5,\n  max: 4000,\n  default: 80,\n  group: 'Envelope',\n});\ndevice.control('mode', envelope.parameters.mode, {\n  label: 'Detector',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'Envelope',\n});\ndevice.control('pad-waveform', pad.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Pad',\n});\ndevice.control('pad-frequency', pad.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 330,\n  group: 'Pad',\n});\ndevice.control('pad-level', pad.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Pad',\n});\n\ndevice.connect(tone.outputs.out, chop.inputs.audio);\ndevice.connect(pattern.outputs.uni, chop.inputs.cv);\ndevice.connect(chop.outputs.out, envelope.inputs.audio);\ndevice.connect(envelope.outputs.out, invert.inputs.cv);\ndevice.connect(invert.outputs.out, duck.inputs.cv);\ndevice.connect(pad.outputs.out, duck.inputs.audio);\ndevice.connect(chop.outputs.out, mix.inputs.a);\ndevice.connect(duck.outputs.out, mix.inputs.b);\ndevice.connect(mix.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "tone-frequency",
+        "type": "parameter",
+        "path": "/tone-frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "tone-level",
+        "type": "parameter",
+        "path": "/tone-level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "pattern-waveform",
+        "type": "parameter",
+        "path": "/pattern-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Pattern"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "Pattern"
+      },
+      {
+        "id": "attackMs",
+        "type": "parameter",
+        "path": "/attackMs",
+        "label": "Attack (ms)",
+        "group": "Envelope"
+      },
+      {
+        "id": "releaseMs",
+        "type": "parameter",
+        "path": "/releaseMs",
+        "label": "Release (ms)",
+        "group": "Envelope"
+      },
+      {
+        "id": "sensitivity",
+        "type": "parameter",
+        "path": "/sensitivity",
+        "label": "Sensitivity",
+        "group": "Envelope"
+      },
+      {
+        "id": "highpassHz",
+        "type": "parameter",
+        "path": "/highpassHz",
+        "label": "Highpass (Hz)",
+        "group": "Envelope"
+      },
+      {
+        "id": "mode",
+        "type": "parameter",
+        "path": "/mode",
+        "label": "Detector",
+        "choices": [
+          "Peak",
+          "RMS",
+          "Hybrid"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Envelope"
+      },
+      {
+        "id": "pad-waveform",
+        "type": "parameter",
+        "path": "/pad-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Pad"
+      },
+      {
+        "id": "pad-frequency",
+        "type": "parameter",
+        "path": "/pad-frequency",
+        "label": "Frequency",
+        "group": "Pad"
+      },
+      {
+        "id": "pad-level",
+        "type": "parameter",
+        "path": "/pad-level",
+        "label": "Level",
+        "group": "Pad"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,211 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 2,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "distortion",
+        "a": 4,
+        "b": 0.7
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 4
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/drive",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 1,
+      "max": 30,
+      "default": 4
+    },
+    {
+      "path": "/output",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 2,
+      "default": 0.5
+    },
+    {
+      "path": "/wetMix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 1
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/drive"
+    },
+    {
+      "slot": 1,
+      "path": "/output"
+    },
+    {
+      "slot": 2,
+      "path": "/wetMix"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/distortion/inputs/audio",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/distortion/processors/drive",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Distortion: Drive, wet mix and output level. This is the Distortion\n// primitive, distinct from legacy WaveShaper.\nimport { createEffect, distortion } from '@shamanicarts/manifold';\n\nconst effect = createEffect({ id: 'distortion', name: 'Distortion' });\n\nconst drive = effect.add('drive', distortion);\n\neffect.control('drive', drive.parameters.drive, { label: 'Drive', min: 1, max: 30, default: 4 });\neffect.control('wetMix', drive.parameters.wetMix, { label: 'Wet mix', min: 0, max: 1, default: 1 });\neffect.control('output', drive.parameters.output, {\n  label: 'Output',\n  min: 0,\n  max: 2,\n  default: 0.5,\n});\n\neffect.connect(effect.inputs.audio, drive.inputs.audio);\neffect.connect(drive.outputs.out, effect.outputs.audio);\n\nexport default effect;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "drive",
+        "type": "parameter",
+        "path": "/drive",
+        "label": "Drive"
+      },
+      {
+        "id": "wetMix",
+        "type": "parameter",
+        "path": "/wetMix",
+        "label": "Wet mix"
+      },
+      {
+        "id": "output",
+        "type": "parameter",
+        "path": "/output",
+        "label": "Output"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,254 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "resonator"
+      },
+      {
+        "id": 5,
+        "type": "noise",
+        "a": 0.08,
+        "b": 0.5
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 440
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 40
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0.3
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/color",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/frequencyHz",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 20,
+      "max": 20000,
+      "default": 440
+    },
+    {
+      "path": "/gain",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.3
+    },
+    {
+      "path": "/q",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0.01,
+      "max": 500,
+      "default": 40
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 4,
+      "nodeId": 4,
+      "id": 2
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/color"
+    },
+    {
+      "slot": 1,
+      "path": "/frequencyHz"
+    },
+    {
+      "slot": 2,
+      "path": "/gain"
+    },
+    {
+      "slot": 3,
+      "path": "/level"
+    },
+    {
+      "slot": 4,
+      "path": "/q"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/resonator/processors/fx",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/resonator/processors/hiss",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Resonator: Noise through the resonator.\nimport { createDevice, audio, noise, resonator } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'resonator', name: 'Resonator' });\ndevice.output('audio', audio.stereo);\n\nconst hiss = device.add('hiss', noise);\nconst fx = device.add('fx', resonator);\n\ndevice.control('level', hiss.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.3,\n  group: 'Noise',\n});\ndevice.control('color', hiss.parameters.color, {\n  label: 'Color',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Noise',\n});\ndevice.control('gain', fx.parameters.gain, {\n  label: 'Gain',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Resonator',\n});\ndevice.control('frequencyHz', fx.parameters.frequencyHz, {\n  label: 'Frequency (Hz)',\n  min: 20,\n  max: 20000,\n  default: 440,\n  group: 'Resonator',\n});\ndevice.control('q', fx.parameters.q, {\n  label: 'Q',\n  min: 0.01,\n  max: 500,\n  default: 40,\n  group: 'Resonator',\n});\n\ndevice.connect(hiss.outputs.out, fx.inputs.audio);\ndevice.connect(fx.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Noise"
+      },
+      {
+        "id": "color",
+        "type": "parameter",
+        "path": "/color",
+        "label": "Color",
+        "group": "Noise"
+      },
+      {
+        "id": "gain",
+        "type": "parameter",
+        "path": "/gain",
+        "label": "Gain",
+        "group": "Resonator"
+      },
+      {
+        "id": "frequencyHz",
+        "type": "parameter",
+        "path": "/frequencyHz",
+        "label": "Frequency (Hz)",
+        "group": "Resonator"
+      },
+      {
+        "id": "q",
+        "type": "parameter",
+        "path": "/q",
+        "label": "Q",
+        "group": "Resonator"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

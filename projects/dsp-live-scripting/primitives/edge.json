@@ -1,0 +1,377 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "edge-detector",
+        "a": 0.5,
+        "b": 0
+      },
+      {
+        "id": 5,
+        "type": "playback-gate"
+      },
+      {
+        "id": 6,
+        "type": "ramp",
+        "a": 1000,
+        "b": 0
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 2,
+        "to": 5,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 500
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 2
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/durationMs",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 1,
+      "max": 600000,
+      "default": 500
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/holdMs",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0,
+      "max": 1000,
+      "default": 0
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/mode",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/threshold",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": -1,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 7,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/durationMs"
+    },
+    {
+      "slot": 1,
+      "path": "/frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/holdMs"
+    },
+    {
+      "slot": 3,
+      "path": "/level"
+    },
+    {
+      "slot": 4,
+      "path": "/mode"
+    },
+    {
+      "slot": 5,
+      "path": "/threshold"
+    },
+    {
+      "slot": 6,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/edge/processors/edge",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/edge/processors/gate",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/edge/processors/sweep",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/edge/processors/tone",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Edge-gated tone: A free-running ramp crosses an adjustable threshold; the\n// edge detector state gates the tone, so the threshold sets the duty cycle.\nimport { createDevice, audio, oscillator, ramp, edgeDetector, playbackGate } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'edge', name: 'Edge-gated tone' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst sweep = device.add('sweep', ramp);\nconst edge = device.add('edge', edgeDetector);\nconst gate = device.add('gate', playbackGate);\ngate.configure({ mute: 0 });\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('durationMs', sweep.parameters.durationMs, {\n  label: 'Duration',\n  min: 1,\n  max: 600000,\n  default: 500,\n  group: 'Ramp',\n});\ndevice.control('mode', sweep.parameters.mode, {\n  label: 'Mode',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'Ramp',\n});\ndevice.control('threshold', edge.parameters.threshold, {\n  label: 'Threshold',\n  min: -1,\n  max: 1,\n  default: 0.5,\n  group: 'Edge',\n});\ndevice.control('holdMs', edge.parameters.holdMs, {\n  label: 'Hold',\n  min: 0,\n  max: 1000,\n  default: 0,\n  group: 'Edge',\n});\n\ndevice.connect(sweep.outputs.out, edge.inputs.cv);\ndevice.connect(edge.outputs.state, gate.inputs.playing);\ndevice.connect(tone.outputs.out, gate.inputs.audio);\ndevice.connect(gate.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "durationMs",
+        "type": "parameter",
+        "path": "/durationMs",
+        "label": "Duration",
+        "group": "Ramp"
+      },
+      {
+        "id": "mode",
+        "type": "parameter",
+        "path": "/mode",
+        "label": "Mode",
+        "choices": [
+          "One-shot",
+          "Loop",
+          "Free-running"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Ramp"
+      },
+      {
+        "id": "threshold",
+        "type": "parameter",
+        "path": "/threshold",
+        "label": "Threshold",
+        "group": "Edge"
+      },
+      {
+        "id": "holdMs",
+        "type": "parameter",
+        "path": "/holdMs",
+        "label": "Hold",
+        "group": "Edge"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,1131 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "multitap-delay"
+      },
+      {
+        "id": 6,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 2,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 4
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.3
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 120
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": -0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 6,
+        "value": 240
+      },
+      {
+        "nodeId": 5,
+        "id": 7,
+        "value": 0.25
+      },
+      {
+        "nodeId": 5,
+        "id": 8,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 9,
+        "value": 360
+      },
+      {
+        "nodeId": 5,
+        "id": 10,
+        "value": 0.16666666666666666
+      },
+      {
+        "nodeId": 5,
+        "id": 11,
+        "value": -0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 12,
+        "value": 480
+      },
+      {
+        "nodeId": 5,
+        "id": 13,
+        "value": 0.125
+      },
+      {
+        "nodeId": 5,
+        "id": 14,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 15,
+        "value": 600
+      },
+      {
+        "nodeId": 5,
+        "id": 16,
+        "value": 0.1
+      },
+      {
+        "nodeId": 5,
+        "id": 17,
+        "value": -0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 18,
+        "value": 720
+      },
+      {
+        "nodeId": 5,
+        "id": 19,
+        "value": 0.08333333333333333
+      },
+      {
+        "nodeId": 5,
+        "id": 20,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 21,
+        "value": 840
+      },
+      {
+        "nodeId": 5,
+        "id": 22,
+        "value": 0.07142857142857142
+      },
+      {
+        "nodeId": 5,
+        "id": 23,
+        "value": -0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 24,
+        "value": 960
+      },
+      {
+        "nodeId": 5,
+        "id": 25,
+        "value": 0.0625
+      },
+      {
+        "nodeId": 5,
+        "id": 26,
+        "value": 0.5
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 3
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/feedback",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 0.95,
+      "default": 0.3
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/mix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/pattern-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 3
+    },
+    {
+      "path": "/tap1Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/tap1Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 5,
+      "min": -1,
+      "max": 1,
+      "default": -0.5
+    },
+    {
+      "path": "/tap1TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": 1,
+      "max": 3000,
+      "default": 120
+    },
+    {
+      "path": "/tap2Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 7,
+      "min": 0,
+      "max": 1,
+      "default": 0.25
+    },
+    {
+      "path": "/tap2Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 8,
+      "min": -1,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/tap2TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 6,
+      "min": 1,
+      "max": 3000,
+      "default": 240
+    },
+    {
+      "path": "/tap3Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 10,
+      "min": 0,
+      "max": 1,
+      "default": 0.16666666666666666
+    },
+    {
+      "path": "/tap3Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 11,
+      "min": -1,
+      "max": 1,
+      "default": -0.5
+    },
+    {
+      "path": "/tap3TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 9,
+      "min": 1,
+      "max": 3000,
+      "default": 360
+    },
+    {
+      "path": "/tap4Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 13,
+      "min": 0,
+      "max": 1,
+      "default": 0.125
+    },
+    {
+      "path": "/tap4Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 14,
+      "min": -1,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/tap4TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 12,
+      "min": 1,
+      "max": 3000,
+      "default": 480
+    },
+    {
+      "path": "/tap5Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 16,
+      "min": 0,
+      "max": 1,
+      "default": 0.1
+    },
+    {
+      "path": "/tap5Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 17,
+      "min": -1,
+      "max": 1,
+      "default": -0.5
+    },
+    {
+      "path": "/tap5TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 15,
+      "min": 1,
+      "max": 3000,
+      "default": 600
+    },
+    {
+      "path": "/tap6Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 19,
+      "min": 0,
+      "max": 1,
+      "default": 0.08333333333333333
+    },
+    {
+      "path": "/tap6Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 20,
+      "min": -1,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/tap6TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 18,
+      "min": 1,
+      "max": 3000,
+      "default": 720
+    },
+    {
+      "path": "/tap7Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 22,
+      "min": 0,
+      "max": 1,
+      "default": 0.07142857142857142
+    },
+    {
+      "path": "/tap7Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 23,
+      "min": -1,
+      "max": 1,
+      "default": -0.5
+    },
+    {
+      "path": "/tap7TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 21,
+      "min": 1,
+      "max": 3000,
+      "default": 840
+    },
+    {
+      "path": "/tap8Gain",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 25,
+      "min": 0,
+      "max": 1,
+      "default": 0.0625
+    },
+    {
+      "path": "/tap8Pan",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 26,
+      "min": -1,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/tap8TimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 24,
+      "min": 1,
+      "max": 3000,
+      "default": 960
+    },
+    {
+      "path": "/taps",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 1,
+      "max": 8,
+      "default": 4
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 4
+    },
+    {
+      "slot": 7,
+      "nodeId": 5,
+      "id": 5
+    },
+    {
+      "slot": 8,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 9,
+      "nodeId": 5,
+      "id": 7
+    },
+    {
+      "slot": 10,
+      "nodeId": 5,
+      "id": 8
+    },
+    {
+      "slot": 11,
+      "nodeId": 5,
+      "id": 6
+    },
+    {
+      "slot": 12,
+      "nodeId": 5,
+      "id": 10
+    },
+    {
+      "slot": 13,
+      "nodeId": 5,
+      "id": 11
+    },
+    {
+      "slot": 14,
+      "nodeId": 5,
+      "id": 9
+    },
+    {
+      "slot": 15,
+      "nodeId": 5,
+      "id": 13
+    },
+    {
+      "slot": 16,
+      "nodeId": 5,
+      "id": 14
+    },
+    {
+      "slot": 17,
+      "nodeId": 5,
+      "id": 12
+    },
+    {
+      "slot": 18,
+      "nodeId": 5,
+      "id": 16
+    },
+    {
+      "slot": 19,
+      "nodeId": 5,
+      "id": 17
+    },
+    {
+      "slot": 20,
+      "nodeId": 5,
+      "id": 15
+    },
+    {
+      "slot": 21,
+      "nodeId": 5,
+      "id": 19
+    },
+    {
+      "slot": 22,
+      "nodeId": 5,
+      "id": 20
+    },
+    {
+      "slot": 23,
+      "nodeId": 5,
+      "id": 18
+    },
+    {
+      "slot": 24,
+      "nodeId": 5,
+      "id": 22
+    },
+    {
+      "slot": 25,
+      "nodeId": 5,
+      "id": 23
+    },
+    {
+      "slot": 26,
+      "nodeId": 5,
+      "id": 21
+    },
+    {
+      "slot": 27,
+      "nodeId": 5,
+      "id": 25
+    },
+    {
+      "slot": 28,
+      "nodeId": 5,
+      "id": 26
+    },
+    {
+      "slot": 29,
+      "nodeId": 5,
+      "id": 24
+    },
+    {
+      "slot": 30,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 31,
+      "nodeId": 7,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/feedback"
+    },
+    {
+      "slot": 1,
+      "path": "/frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/level"
+    },
+    {
+      "slot": 3,
+      "path": "/mix"
+    },
+    {
+      "slot": 4,
+      "path": "/pattern-waveform"
+    },
+    {
+      "slot": 5,
+      "path": "/rate"
+    },
+    {
+      "slot": 6,
+      "path": "/tap1Gain"
+    },
+    {
+      "slot": 7,
+      "path": "/tap1Pan"
+    },
+    {
+      "slot": 8,
+      "path": "/tap1TimeMs"
+    },
+    {
+      "slot": 9,
+      "path": "/tap2Gain"
+    },
+    {
+      "slot": 10,
+      "path": "/tap2Pan"
+    },
+    {
+      "slot": 11,
+      "path": "/tap2TimeMs"
+    },
+    {
+      "slot": 12,
+      "path": "/tap3Gain"
+    },
+    {
+      "slot": 13,
+      "path": "/tap3Pan"
+    },
+    {
+      "slot": 14,
+      "path": "/tap3TimeMs"
+    },
+    {
+      "slot": 15,
+      "path": "/tap4Gain"
+    },
+    {
+      "slot": 16,
+      "path": "/tap4Pan"
+    },
+    {
+      "slot": 17,
+      "path": "/tap4TimeMs"
+    },
+    {
+      "slot": 18,
+      "path": "/tap5Gain"
+    },
+    {
+      "slot": 19,
+      "path": "/tap5Pan"
+    },
+    {
+      "slot": 20,
+      "path": "/tap5TimeMs"
+    },
+    {
+      "slot": 21,
+      "path": "/tap6Gain"
+    },
+    {
+      "slot": 22,
+      "path": "/tap6Pan"
+    },
+    {
+      "slot": 23,
+      "path": "/tap6TimeMs"
+    },
+    {
+      "slot": 24,
+      "path": "/tap7Gain"
+    },
+    {
+      "slot": 25,
+      "path": "/tap7Pan"
+    },
+    {
+      "slot": 26,
+      "path": "/tap7TimeMs"
+    },
+    {
+      "slot": 27,
+      "path": "/tap8Gain"
+    },
+    {
+      "slot": 28,
+      "path": "/tap8Pan"
+    },
+    {
+      "slot": 29,
+      "path": "/tap8TimeMs"
+    },
+    {
+      "slot": 30,
+      "path": "/taps"
+    },
+    {
+      "slot": 31,
+      "path": "/tone-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/multitap-delay/processors/chop",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/multitap-delay/processors/fx",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/multitap-delay/processors/pattern",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/multitap-delay/processors/tone",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Multitap delay: A chopped tone through the eight-tap delay.\nimport { createDevice, audio, oscillator, lfo, modulatedGain, multitapDelay } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'multitap-delay', name: 'Multitap delay' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst pattern = device.add('pattern', lfo);\nconst chop = device.add('chop', modulatedGain);\nchop.configure({ base: 0, depth: 1 });\nconst fx = device.add('fx', multitapDelay);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('pattern-waveform', pattern.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'Pattern',\n});\ndevice.control('rate', pattern.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 3,\n  group: 'Pattern',\n});\ndevice.control('taps', fx.parameters.taps, {\n  label: 'Active taps',\n  min: 1,\n  max: 8,\n  default: 4,\n  group: 'Multitap delay',\n});\ndevice.control('feedback', fx.parameters.feedback, {\n  label: 'Feedback',\n  min: 0,\n  max: 0.95,\n  default: 0.3,\n  group: 'Multitap delay',\n});\ndevice.control('mix', fx.parameters.mix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap1TimeMs', fx.parameters.tap1TimeMs, {\n  label: 'Tap 1 Time · ms',\n  min: 1,\n  max: 3000,\n  default: 120,\n  group: 'Multitap delay',\n});\ndevice.control('tap1Gain', fx.parameters.tap1Gain, {\n  label: 'Tap 1 Gain',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap1Pan', fx.parameters.tap1Pan, {\n  label: 'Tap 1 Pan',\n  min: -1,\n  max: 1,\n  default: -0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap2TimeMs', fx.parameters.tap2TimeMs, {\n  label: 'Tap 2 Time · ms',\n  min: 1,\n  max: 3000,\n  default: 240,\n  group: 'Multitap delay',\n});\ndevice.control('tap2Gain', fx.parameters.tap2Gain, {\n  label: 'Tap 2 Gain',\n  min: 0,\n  max: 1,\n  default: 0.25,\n  group: 'Multitap delay',\n});\ndevice.control('tap2Pan', fx.parameters.tap2Pan, {\n  label: 'Tap 2 Pan',\n  min: -1,\n  max: 1,\n  default: 0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap3TimeMs', fx.parameters.tap3TimeMs, {\n  label: 'Tap 3 Time (ms)',\n  min: 1,\n  max: 3000,\n  default: 360,\n  group: 'Multitap delay',\n});\ndevice.control('tap3Gain', fx.parameters.tap3Gain, {\n  label: 'Tap 3 Gain',\n  min: 0,\n  max: 1,\n  default: 0.16666666666666666,\n  group: 'Multitap delay',\n});\ndevice.control('tap3Pan', fx.parameters.tap3Pan, {\n  label: 'Tap 3 Pan',\n  min: -1,\n  max: 1,\n  default: -0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap4TimeMs', fx.parameters.tap4TimeMs, {\n  label: 'Tap 4 Time (ms)',\n  min: 1,\n  max: 3000,\n  default: 480,\n  group: 'Multitap delay',\n});\ndevice.control('tap4Gain', fx.parameters.tap4Gain, {\n  label: 'Tap 4 Gain',\n  min: 0,\n  max: 1,\n  default: 0.125,\n  group: 'Multitap delay',\n});\ndevice.control('tap4Pan', fx.parameters.tap4Pan, {\n  label: 'Tap 4 Pan',\n  min: -1,\n  max: 1,\n  default: 0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap5TimeMs', fx.parameters.tap5TimeMs, {\n  label: 'Tap 5 Time (ms)',\n  min: 1,\n  max: 3000,\n  default: 600,\n  group: 'Multitap delay',\n});\ndevice.control('tap5Gain', fx.parameters.tap5Gain, {\n  label: 'Tap 5 Gain',\n  min: 0,\n  max: 1,\n  default: 0.1,\n  group: 'Multitap delay',\n});\ndevice.control('tap5Pan', fx.parameters.tap5Pan, {\n  label: 'Tap 5 Pan',\n  min: -1,\n  max: 1,\n  default: -0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap6TimeMs', fx.parameters.tap6TimeMs, {\n  label: 'Tap 6 Time (ms)',\n  min: 1,\n  max: 3000,\n  default: 720,\n  group: 'Multitap delay',\n});\ndevice.control('tap6Gain', fx.parameters.tap6Gain, {\n  label: 'Tap 6 Gain',\n  min: 0,\n  max: 1,\n  default: 0.08333333333333333,\n  group: 'Multitap delay',\n});\ndevice.control('tap6Pan', fx.parameters.tap6Pan, {\n  label: 'Tap 6 Pan',\n  min: -1,\n  max: 1,\n  default: 0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap7TimeMs', fx.parameters.tap7TimeMs, {\n  label: 'Tap 7 Time (ms)',\n  min: 1,\n  max: 3000,\n  default: 840,\n  group: 'Multitap delay',\n});\ndevice.control('tap7Gain', fx.parameters.tap7Gain, {\n  label: 'Tap 7 Gain',\n  min: 0,\n  max: 1,\n  default: 0.07142857142857142,\n  group: 'Multitap delay',\n});\ndevice.control('tap7Pan', fx.parameters.tap7Pan, {\n  label: 'Tap 7 Pan',\n  min: -1,\n  max: 1,\n  default: -0.5,\n  group: 'Multitap delay',\n});\ndevice.control('tap8TimeMs', fx.parameters.tap8TimeMs, {\n  label: 'Tap 8 Time (ms)',\n  min: 1,\n  max: 3000,\n  default: 960,\n  group: 'Multitap delay',\n});\ndevice.control('tap8Gain', fx.parameters.tap8Gain, {\n  label: 'Tap 8 Gain',\n  min: 0,\n  max: 1,\n  default: 0.0625,\n  group: 'Multitap delay',\n});\ndevice.control('tap8Pan', fx.parameters.tap8Pan, {\n  label: 'Tap 8 Pan',\n  min: -1,\n  max: 1,\n  default: 0.5,\n  group: 'Multitap delay',\n});\n\ndevice.connect(tone.outputs.out, chop.inputs.audio);\ndevice.connect(pattern.outputs.uni, chop.inputs.cv);\ndevice.connect(chop.outputs.out, fx.inputs.audio);\ndevice.connect(fx.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "pattern-waveform",
+        "type": "parameter",
+        "path": "/pattern-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Pattern"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "Pattern"
+      },
+      {
+        "id": "taps",
+        "type": "parameter",
+        "path": "/taps",
+        "label": "Active taps",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "feedback",
+        "type": "parameter",
+        "path": "/feedback",
+        "label": "Feedback",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "mix",
+        "type": "parameter",
+        "path": "/mix",
+        "label": "Wet mix",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap1TimeMs",
+        "type": "parameter",
+        "path": "/tap1TimeMs",
+        "label": "Tap 1 Time · ms",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap1Gain",
+        "type": "parameter",
+        "path": "/tap1Gain",
+        "label": "Tap 1 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap1Pan",
+        "type": "parameter",
+        "path": "/tap1Pan",
+        "label": "Tap 1 Pan",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap2TimeMs",
+        "type": "parameter",
+        "path": "/tap2TimeMs",
+        "label": "Tap 2 Time · ms",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap2Gain",
+        "type": "parameter",
+        "path": "/tap2Gain",
+        "label": "Tap 2 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap2Pan",
+        "type": "parameter",
+        "path": "/tap2Pan",
+        "label": "Tap 2 Pan",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap3TimeMs",
+        "type": "parameter",
+        "path": "/tap3TimeMs",
+        "label": "Tap 3 Time (ms)",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap3Gain",
+        "type": "parameter",
+        "path": "/tap3Gain",
+        "label": "Tap 3 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap3Pan",
+        "type": "parameter",
+        "path": "/tap3Pan",
+        "label": "Tap 3 Pan",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap4TimeMs",
+        "type": "parameter",
+        "path": "/tap4TimeMs",
+        "label": "Tap 4 Time (ms)",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap4Gain",
+        "type": "parameter",
+        "path": "/tap4Gain",
+        "label": "Tap 4 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap4Pan",
+        "type": "parameter",
+        "path": "/tap4Pan",
+        "label": "Tap 4 Pan",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap5TimeMs",
+        "type": "parameter",
+        "path": "/tap5TimeMs",
+        "label": "Tap 5 Time (ms)",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap5Gain",
+        "type": "parameter",
+        "path": "/tap5Gain",
+        "label": "Tap 5 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap5Pan",
+        "type": "parameter",
+        "path": "/tap5Pan",
+        "label": "Tap 5 Pan",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap6TimeMs",
+        "type": "parameter",
+        "path": "/tap6TimeMs",
+        "label": "Tap 6 Time (ms)",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap6Gain",
+        "type": "parameter",
+        "path": "/tap6Gain",
+        "label": "Tap 6 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap6Pan",
+        "type": "parameter",
+        "path": "/tap6Pan",
+        "label": "Tap 6 Pan",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap7TimeMs",
+        "type": "parameter",
+        "path": "/tap7TimeMs",
+        "label": "Tap 7 Time (ms)",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap7Gain",
+        "type": "parameter",
+        "path": "/tap7Gain",
+        "label": "Tap 7 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap7Pan",
+        "type": "parameter",
+        "path": "/tap7Pan",
+        "label": "Tap 7 Pan",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap8TimeMs",
+        "type": "parameter",
+        "path": "/tap8TimeMs",
+        "label": "Tap 8 Time (ms)",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap8Gain",
+        "type": "parameter",
+        "path": "/tap8Gain",
+        "label": "Tap 8 Gain",
+        "group": "Multitap delay"
+      },
+      {
+        "id": "tap8Pan",
+        "type": "parameter",
+        "path": "/tap8Pan",
+        "label": "Tap 8 Pan",
+        "group": "Multitap delay"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

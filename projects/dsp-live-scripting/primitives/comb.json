@@ -1,0 +1,330 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "comb",
+        "a": 50
+      },
+      {
+        "id": 5,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.8
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 110
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.12
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/delayMs",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 2000,
+      "default": 2
+    },
+    {
+      "path": "/feedback",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": -0.999,
+      "max": 0.999,
+      "default": 0.5
+    },
+    {
+      "path": "/feedforward",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": -4,
+      "max": 4,
+      "default": 0.8
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 110
+    },
+    {
+      "path": "/gain",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": -4,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.12
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/delayMs"
+    },
+    {
+      "slot": 1,
+      "path": "/feedback"
+    },
+    {
+      "slot": 2,
+      "path": "/feedforward"
+    },
+    {
+      "slot": 3,
+      "path": "/frequency"
+    },
+    {
+      "slot": 4,
+      "path": "/gain"
+    },
+    {
+      "slot": 5,
+      "path": "/level"
+    },
+    {
+      "slot": 6,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/comb/processors/combs",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/comb/processors/tone",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Comb filter: A saw tone through a comb filter with feedforward and feedback\n// delay paths.\n// Based on dsp/core/nodes/CombNode.cpp.\nimport { createDevice, audio, oscillator, comb } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'comb', name: 'Comb filter' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst combs = device.add('combs', comb);\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 110,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.12,\n  group: 'Tone',\n});\ndevice.control('delayMs', combs.parameters.delayMs, {\n  label: 'Delay',\n  min: 0,\n  max: 2000,\n  default: 2,\n  group: 'Comb',\n});\ndevice.control('gain', combs.parameters.gain, {\n  label: 'Gain',\n  min: -4,\n  max: 4,\n  default: 1,\n  group: 'Comb',\n});\ndevice.control('feedforward', combs.parameters.feedforward, {\n  label: 'Feedforward',\n  min: -4,\n  max: 4,\n  default: 0.8,\n  group: 'Comb',\n});\ndevice.control('feedback', combs.parameters.feedback, {\n  label: 'Feedback',\n  min: -0.999,\n  max: 0.999,\n  default: 0.5,\n  group: 'Comb',\n});\n\ndevice.connect(tone.outputs.out, combs.inputs.audio);\ndevice.connect(combs.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "delayMs",
+        "type": "parameter",
+        "path": "/delayMs",
+        "label": "Delay",
+        "group": "Comb"
+      },
+      {
+        "id": "gain",
+        "type": "parameter",
+        "path": "/gain",
+        "label": "Gain",
+        "group": "Comb"
+      },
+      {
+        "id": "feedforward",
+        "type": "parameter",
+        "path": "/feedforward",
+        "label": "Feedforward",
+        "group": "Comb"
+      },
+      {
+        "id": "feedback",
+        "type": "parameter",
+        "path": "/feedback",
+        "label": "Feedback",
+        "group": "Comb"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

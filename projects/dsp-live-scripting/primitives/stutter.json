@@ -1,0 +1,449 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "stutter"
+      },
+      {
+        "id": 5,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0.8
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.3
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0.2
+      },
+      {
+        "nodeId": 4,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 5,
+        "value": 255
+      },
+      {
+        "nodeId": 4,
+        "id": 6,
+        "value": 120
+      },
+      {
+        "nodeId": 4,
+        "id": 7,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 110
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/filterDecay",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.3
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 110
+    },
+    {
+      "path": "/gate",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.8
+    },
+    {
+      "path": "/lengthBeats",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0.125,
+      "max": 8,
+      "default": 0.5
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/mix",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 7,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/pattern",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 5,
+      "min": 0,
+      "max": 255,
+      "default": 255
+    },
+    {
+      "path": "/pitchDecay",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": 0,
+      "max": 1,
+      "default": 0.2
+    },
+    {
+      "path": "/probability",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/tempoBpm",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 6,
+      "min": 20,
+      "max": 300,
+      "default": 120
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 5,
+      "nodeId": 4,
+      "id": 7
+    },
+    {
+      "slot": 6,
+      "nodeId": 4,
+      "id": 5
+    },
+    {
+      "slot": 7,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 8,
+      "nodeId": 4,
+      "id": 4
+    },
+    {
+      "slot": 9,
+      "nodeId": 4,
+      "id": 6
+    },
+    {
+      "slot": 10,
+      "nodeId": 5,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/filterDecay"
+    },
+    {
+      "slot": 1,
+      "path": "/frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/gate"
+    },
+    {
+      "slot": 3,
+      "path": "/lengthBeats"
+    },
+    {
+      "slot": 4,
+      "path": "/level"
+    },
+    {
+      "slot": 5,
+      "path": "/mix"
+    },
+    {
+      "slot": 6,
+      "path": "/pattern"
+    },
+    {
+      "slot": 7,
+      "path": "/pitchDecay"
+    },
+    {
+      "slot": 8,
+      "path": "/probability"
+    },
+    {
+      "slot": 9,
+      "path": "/tempoBpm"
+    },
+    {
+      "slot": 10,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/stutter/processors/fx",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/stutter/processors/tone",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Stutter: A tone through the stutter.\nimport { createDevice, audio, oscillator, stutter } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'stutter', name: 'Stutter' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst fx = device.add('fx', stutter);\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 110,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('lengthBeats', fx.parameters.lengthBeats, {\n  label: 'Length',\n  min: 0.125,\n  max: 8,\n  default: 0.5,\n  group: 'Stutter',\n});\ndevice.control('gate', fx.parameters.gate, {\n  label: 'Gate',\n  min: 0,\n  max: 1,\n  default: 0.8,\n  group: 'Stutter',\n});\ndevice.control('filterDecay', fx.parameters.filterDecay, {\n  label: 'Filter decay',\n  min: 0,\n  max: 1,\n  default: 0.3,\n  group: 'Stutter',\n});\ndevice.control('pitchDecay', fx.parameters.pitchDecay, {\n  label: 'Pitch decay',\n  min: 0,\n  max: 1,\n  default: 0.2,\n  group: 'Stutter',\n});\ndevice.control('probability', fx.parameters.probability, {\n  label: 'Probability',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Stutter',\n});\ndevice.control('pattern', fx.parameters.pattern, {\n  label: 'Pattern mask',\n  min: 0,\n  max: 255,\n  default: 255,\n  group: 'Stutter',\n});\ndevice.control('tempoBpm', fx.parameters.tempoBpm, {\n  label: 'Tempo',\n  min: 20,\n  max: 300,\n  default: 120,\n  group: 'Stutter',\n});\ndevice.control('mix', fx.parameters.mix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Stutter',\n});\n\ndevice.connect(tone.outputs.out, fx.inputs.audio);\ndevice.connect(fx.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "lengthBeats",
+        "type": "parameter",
+        "path": "/lengthBeats",
+        "label": "Length",
+        "group": "Stutter"
+      },
+      {
+        "id": "gate",
+        "type": "parameter",
+        "path": "/gate",
+        "label": "Gate",
+        "group": "Stutter"
+      },
+      {
+        "id": "filterDecay",
+        "type": "parameter",
+        "path": "/filterDecay",
+        "label": "Filter decay",
+        "group": "Stutter"
+      },
+      {
+        "id": "pitchDecay",
+        "type": "parameter",
+        "path": "/pitchDecay",
+        "label": "Pitch decay",
+        "group": "Stutter"
+      },
+      {
+        "id": "probability",
+        "type": "parameter",
+        "path": "/probability",
+        "label": "Probability",
+        "group": "Stutter"
+      },
+      {
+        "id": "pattern",
+        "type": "parameter",
+        "path": "/pattern",
+        "label": "Pattern mask",
+        "group": "Stutter"
+      },
+      {
+        "id": "tempoBpm",
+        "type": "parameter",
+        "path": "/tempoBpm",
+        "label": "Tempo",
+        "group": "Stutter"
+      },
+      {
+        "id": "mix",
+        "type": "parameter",
+        "path": "/mix",
+        "label": "Wet mix",
+        "group": "Stutter"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

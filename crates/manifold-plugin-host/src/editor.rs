@@ -1,0 +1,681 @@
+//! Shared editor companion plumbing for the CLAP and VST3 graph editors.
+//!
+//! Both formats show the same `graph-module.html` widgets: on Linux in an
+//! isolated `ManifoldFX-editor` child speaking newline-delimited JSON over
+//! stdin/stdout, on macOS/Windows in an embedded `manifold_editor::NativeView`
+//! speaking the same messages. Everything protocol-shaped lives here: request
+//! decoding and validation, chunked project import assembly, the outbound
+//! command vocabulary, the editor session, creator-edit tracking and bundle
+//! path checks. Format crates keep only their ABI glue (CLAP `clap_plugin_gui`
+//! and host callbacks, VST3 `IPlugView`/`ITimerHandler`) and decide on which
+//! thread each decoded request is applied.
+
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use base64::Engine;
+use manifold_native::parameters::HOST_SLOT_BASE;
+use serde_json::{Value, json};
+
+/// Fixed editor size shared by both formats; neither editor resizes.
+pub const WIDTH: u32 = 800;
+pub const HEIGHT: u32 = 600;
+/// Linux companion executable, installed next to the plug-in module.
+pub const CHILD_EDITOR_BINARY: &str = "ManifoldFX-editor";
+
+const PROTOCOL_VERSION: u64 = 1;
+/// Lines above this are dropped unless they carry a creator request, whose
+/// command payload may legitimately be large.
+const MAX_LINE: usize = 4096;
+/// Base64 text per `import-chunk`; the editor sends 2 KiB raw slices.
+const MAX_CHUNK: usize = 3000;
+const MAX_PORT_NAME: usize = 32;
+
+pub const SHOW_COMMAND: &str = "{\"kind\":\"show\"}";
+pub const HIDE_COMMAND: &str = "{\"kind\":\"hide\"}";
+#[cfg(target_os = "linux")]
+const QUIT_COMMAND: &str = "{\"kind\":\"quit\"}";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GestureKind {
+    Begin,
+    Value,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CaptureLength {
+    Bars(f64),
+    Seconds(f64),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ProjectImport {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// One validated request from the editor. Ids, ports and values are already
+/// range-checked; what remains is for the format to apply.
+#[derive(Debug, PartialEq)]
+pub enum EditorRequest {
+    Ready,
+    Creator {
+        id: u64,
+        command: Value,
+    },
+    /// A finished import, or the reason the transfer was abandoned.
+    Import(Result<ProjectImport, &'static str>),
+    Assign {
+        id: u32,
+        slot: u32,
+    },
+    Route {
+        to: u32,
+        input: String,
+        from: Option<(u32, String)>,
+    },
+    /// `length` is `None` when the editor named a node but no usable window.
+    CaptureStart {
+        node: u32,
+        length: Option<CaptureLength>,
+    },
+    CaptureFreeArm {
+        node: u32,
+    },
+    CaptureFreeStop {
+        node: u32,
+    },
+    CaptureFinish {
+        instrument: u32,
+    },
+    /// Host-slot gesture. `value` is normalized `0..=1` for `Value`, else 0.
+    Gesture {
+        kind: GestureKind,
+        id: u32,
+        value: f64,
+    },
+}
+
+struct Assembly {
+    name: String,
+    expected: usize,
+    bytes: Vec<u8>,
+}
+
+/// Decodes editor lines into requests. Holds the in-progress chunked import,
+/// so keep one per editor connection.
+#[derive(Default)]
+pub struct EditorInbox {
+    assembly: Option<Assembly>,
+}
+
+fn node_id(value: &Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| *id > 0)
+}
+
+impl EditorInbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn decode(&mut self, line: &str) -> Option<EditorRequest> {
+        let message = serde_json::from_str::<Value>(line).ok()?;
+        if message["version"] != PROTOCOL_VERSION {
+            return None;
+        }
+        let kind = message["kind"].as_str()?;
+        if line.len() > MAX_LINE && kind != "creator-request" {
+            return None;
+        }
+        match kind {
+            "editor-ready" => Some(EditorRequest::Ready),
+            "creator-request" => Some(EditorRequest::Creator {
+                id: message["id"].as_u64()?,
+                command: message["command"].clone(),
+            }),
+            "import-start" => {
+                self.assembly = None;
+                let size = message["size"]
+                    .as_u64()
+                    .and_then(|size| usize::try_from(size).ok())
+                    .filter(|size| *size > 0);
+                match (size, message["name"].as_str()) {
+                    (Some(size), Some(name)) => {
+                        self.assembly = Some(Assembly {
+                            name: name.to_owned(),
+                            expected: size,
+                            bytes: Vec::with_capacity(size),
+                        });
+                        None
+                    }
+                    _ => Some(EditorRequest::Import(Err(
+                        "invalid project import description",
+                    ))),
+                }
+            }
+            "import-chunk" => {
+                let current = self.assembly.as_mut()?;
+                let decoded = message["data"]
+                    .as_str()
+                    .filter(|chunk| chunk.len() <= MAX_CHUNK)
+                    .and_then(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk).ok());
+                let failure = match decoded {
+                    None => "invalid project transfer",
+                    Some(bytes) if current.bytes.len() + bytes.len() <= current.expected => {
+                        current.bytes.extend_from_slice(&bytes);
+                        return None;
+                    }
+                    Some(_) => "project transfer exceeded its size",
+                };
+                self.assembly = None;
+                Some(EditorRequest::Import(Err(failure)))
+            }
+            "import-end" => {
+                let current = self.assembly.take()?;
+                Some(EditorRequest::Import(
+                    if current.bytes.len() == current.expected {
+                        Ok(ProjectImport {
+                            name: current.name,
+                            bytes: current.bytes,
+                        })
+                    } else {
+                        Err("project transfer incomplete")
+                    },
+                ))
+            }
+            "slot-assign" => {
+                let id = message["id"].as_u64().and_then(|id| u32::try_from(id).ok())?;
+                let slot = message["slot"].as_u64().and_then(|slot| u32::try_from(slot).ok())?;
+                (id >= HOST_SLOT_BASE && slot <= u32::MAX - HOST_SLOT_BASE)
+                    .then_some(EditorRequest::Assign { id, slot })
+            }
+            "route" => {
+                let to = message["to"].as_u64().and_then(|to| u32::try_from(to).ok())?;
+                let input = message["input"]
+                    .as_str()
+                    .filter(|input| input.len() <= MAX_PORT_NAME)?;
+                let from = if message["from"].is_null() {
+                    None
+                } else {
+                    let node = message["from"].as_u64().and_then(|node| u32::try_from(node).ok())?;
+                    let port = message["output"]
+                        .as_str()
+                        .filter(|port| port.len() <= MAX_PORT_NAME)?;
+                    Some((node, port.to_owned()))
+                };
+                Some(EditorRequest::Route {
+                    to,
+                    input: input.to_owned(),
+                    from,
+                })
+            }
+            "capture-start" => {
+                let node = node_id(&message["nodeId"])?;
+                let positive = |value: &Value| value.as_f64().filter(|v| v.is_finite() && *v > 0.0);
+                let length = positive(&message["bars"])
+                    .map(CaptureLength::Bars)
+                    .or_else(|| positive(&message["seconds"]).map(CaptureLength::Seconds));
+                Some(EditorRequest::CaptureStart { node, length })
+            }
+            "capture-free-arm" => Some(EditorRequest::CaptureFreeArm {
+                node: node_id(&message["nodeId"])?,
+            }),
+            "capture-free-stop" => Some(EditorRequest::CaptureFreeStop {
+                node: node_id(&message["nodeId"])?,
+            }),
+            "capture-finish" => Some(EditorRequest::CaptureFinish {
+                instrument: node_id(&message["instrumentId"])?,
+            }),
+            "gesture-begin" | "parameter" | "gesture-end" => {
+                let kind = match kind {
+                    "gesture-begin" => GestureKind::Begin,
+                    "parameter" => GestureKind::Value,
+                    _ => GestureKind::End,
+                };
+                let id = message["id"]
+                    .as_u64()
+                    .and_then(|id| u32::try_from(id).ok())
+                    .filter(|id| *id >= HOST_SLOT_BASE)?;
+                let value = if kind == GestureKind::Value {
+                    message["value"]
+                        .as_f64()
+                        .filter(|value| value.is_finite() && (0. ..=1.).contains(value))?
+                } else {
+                    0.
+                };
+                Some(EditorRequest::Gesture { kind, id, value })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Reader-thread loop: decode every line from the companion until EOF or
+/// until `handle` returns `false`.
+pub fn read_requests(reader: impl BufRead, mut handle: impl FnMut(EditorRequest) -> bool) {
+    let mut inbox = EditorInbox::new();
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        if let Some(request) = inbox.decode(&line) {
+            if !handle(request) {
+                break;
+            }
+        }
+    }
+}
+
+/// Files the editor needs from the installed plug-in bundle.
+pub struct EditorBundle {
+    /// Linux: the companion executable. macOS/Windows: the plug-in module.
+    pub program: PathBuf,
+    pub assets: PathBuf,
+}
+
+/// Linux child editor: `ManifoldFX-editor` in `module_dir` plus graph assets.
+pub fn child_editor_bundle(module_dir: &Path, assets: PathBuf) -> Option<EditorBundle> {
+    let program = module_dir.join(CHILD_EDITOR_BINARY);
+    (program.is_file() && assets.join("graph-module.html").is_file())
+        .then_some(EditorBundle { program, assets })
+}
+
+/// Embedded native editor: the WebView loads the shared asset root.
+pub fn native_editor_bundle(module: PathBuf, assets: PathBuf) -> Option<EditorBundle> {
+    assets.join("filter.html").is_file().then_some(EditorBundle {
+        program: module,
+        assets,
+    })
+}
+
+/// Path of the shared library this code is linked into (the plug-in binary),
+/// for formats whose entry point does not hand the path over.
+#[cfg(unix)]
+pub fn loaded_module_path() -> Option<PathBuf> {
+    use std::ffi::{CStr, c_void};
+    let mut info = unsafe { std::mem::zeroed::<libc::Dl_info>() };
+    let address = loaded_module_path as *const c_void;
+    if unsafe { libc::dladdr(address, &mut info) } == 0 || info.dli_fname.is_null() {
+        return None;
+    }
+    Some(PathBuf::from(unsafe { CStr::from_ptr(info.dli_fname) }.to_str().ok()?))
+}
+
+#[cfg(target_os = "windows")]
+pub fn loaded_module_path() -> Option<PathBuf> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut handle = std::ptr::null_mut();
+    if unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            loaded_module_path as *const u16,
+            &mut handle,
+        )
+    } == 0
+    {
+        return None;
+    }
+    let mut text = [0u16; 32768];
+    let len = unsafe { GetModuleFileNameW(handle, text.as_mut_ptr(), text.len() as u32) };
+    if len == 0 || len as usize >= text.len() {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf16(&text[..len as usize]).ok()?))
+}
+
+/// One live editor: a Linux child process with its stdout reader thread, or
+/// an embedded native view on macOS/Windows.
+#[cfg(target_os = "linux")]
+pub struct EditorSession {
+    child: std::process::Child,
+    reader: Option<std::thread::JoinHandle<()>>,
+    running: std::sync::Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+impl EditorSession {
+    /// Spawn the companion reparented into X11 window `parent`. `read` runs on
+    /// a new thread with the child's stdout and a flag that turns false when
+    /// the session stops (so blocking pushes can give up).
+    pub fn spawn(
+        bundle: &EditorBundle,
+        parent: usize,
+        creator: bool,
+        read: impl FnOnce(std::process::ChildStdout, std::sync::Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Self> {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(&bundle.program)
+            .process_group(0)
+            .arg(parent.to_string())
+            .arg(&bundle.assets)
+            .arg(if creator { "creator" } else { "graph" })
+            .env("GDK_BACKEND", "x11")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .ok()?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        let running = std::sync::Arc::new(AtomicBool::new(true));
+        let flag = std::sync::Arc::clone(&running);
+        let reader = std::thread::spawn(move || read(stdout, flag));
+        Some(Self {
+            child,
+            reader: Some(reader),
+            running,
+        })
+    }
+
+    pub fn send(&mut self, value: &str) -> bool {
+        use std::io::Write;
+        self.child
+            .stdin
+            .as_mut()
+            .is_some_and(|stdin| writeln!(stdin, "{value}").is_ok() && stdin.flush().is_ok())
+    }
+
+    pub fn stop(mut self) {
+        self.running.store(false, Ordering::Release);
+        let _ = self.send(QUIT_COMMAND);
+        // WebKit subprocesses can inherit stdout. Retire the owned process
+        // group so the reader reaches EOF before the UI thread joins it.
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub struct EditorSession {
+    view: manifold_editor::NativeView,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl EditorSession {
+    /// # Safety
+    /// `parent` is a live NSView/HWND on this thread, valid until `stop`.
+    pub unsafe fn embed(parent: usize, assets: PathBuf, on_tick: impl Fn() + 'static) -> Option<Self> {
+        match unsafe { manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, on_tick) } {
+            Ok(view) => Some(Self { view }),
+            Err(error) => {
+                eprintln!("Manifold native editor: {error}");
+                None
+            }
+        }
+    }
+
+    pub fn send(&mut self, value: &str) -> bool {
+        self.view.send(value)
+    }
+
+    pub fn poll(&self) -> Vec<String> {
+        self.view.poll()
+    }
+
+    pub fn stop(self) {
+        self.view.stop();
+    }
+}
+
+/// The host side of one editor connection: the session, whether the editor
+/// has announced itself, and whether it was opened in creator mode.
+pub struct EditorLink {
+    session: Mutex<Option<EditorSession>>,
+    ready: AtomicBool,
+    creator: AtomicBool,
+}
+
+impl Default for EditorLink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EditorLink {
+    pub const fn new() -> Self {
+        Self {
+            session: Mutex::new(None),
+            ready: AtomicBool::new(false),
+            creator: AtomicBool::new(false),
+        }
+    }
+
+    /// True when a session is installed (or the lock is unusable), so a
+    /// second attach must be refused.
+    pub fn is_open(&self) -> bool {
+        self.session.lock().map_or(true, |session| session.is_some())
+    }
+
+    /// Install a freshly opened session. Refuses (and stops it) if another
+    /// session won the race.
+    pub fn install(&self, session: EditorSession, creator: bool) -> bool {
+        let Ok(mut slot) = self.session.lock() else {
+            session.stop();
+            return false;
+        };
+        if slot.is_some() {
+            drop(slot);
+            session.stop();
+            return false;
+        }
+        self.creator.store(creator, Ordering::Release);
+        *slot = Some(session);
+        true
+    }
+
+    pub fn mark_ready(&self) {
+        self.ready.store(true, Ordering::Release);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub fn is_creator(&self) -> bool {
+        self.creator.load(Ordering::Acquire)
+    }
+
+    pub fn command(&self, value: &str) -> bool {
+        self.session
+            .lock()
+            .ok()
+            .and_then(|mut session| session.as_mut().map(|session| session.send(value)))
+            .unwrap_or(false)
+    }
+
+    pub fn status(&self, message: &str) {
+        self.command(&json!({"kind": "status", "message": message}).to_string());
+    }
+
+    pub fn capture_result(&self, ok: bool, message: &str) {
+        self.command(&json!({"kind": "capture-result", "ok": ok, "message": message}).to_string());
+    }
+
+    pub fn send_state(&self, document: &Value) -> bool {
+        self.command(&json!({"kind": "state", "document": document}).to_string())
+    }
+
+    pub fn creator_result(&self, id: u64, error: Option<&str>, document: Option<&Value>) {
+        self.command(
+            &json!({"kind": "creator-result", "id": id, "error": error, "document": document})
+                .to_string(),
+        );
+    }
+
+    /// Drain lines from an embedded view. `None` when the session is busy:
+    /// WebView2 can pump host messages while evaluating JS, so a nested host
+    /// callback must wait for the next tick instead of blocking on the lock.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn poll(&self) -> Option<Vec<String>> {
+        let session = self.session.try_lock().ok()?;
+        Some(session.as_ref().map(EditorSession::poll).unwrap_or_default())
+    }
+
+    /// Close the editor and join its reader. Safe to call repeatedly.
+    pub fn close(&self) {
+        self.ready.store(false, Ordering::Release);
+        let session = self.session.lock().ok().and_then(|mut session| session.take());
+        if let Some(session) = session {
+            session.stop();
+        }
+    }
+}
+
+/// Outcome of a creator edit, ready for `EditorLink::creator_result`.
+pub struct CreatorOutcome {
+    pub id: u64,
+    pub error: Option<&'static str>,
+    /// Parameter paths the edit touched, echoed to the host on success.
+    pub paths: Vec<String>,
+}
+
+/// At most one creator edit in flight per editor.
+#[derive(Default)]
+pub struct CreatorEdits {
+    pending: Mutex<Option<(u64, u64, Vec<String>)>>,
+}
+
+impl CreatorEdits {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start editor request `id`. Returns an immediate failure to report, or
+    /// `None` once the edit is queued for `poll`.
+    pub fn begin(
+        &self,
+        id: u64,
+        command: Value,
+        request: impl FnOnce(Value) -> Result<u64, &'static str>,
+    ) -> Option<CreatorOutcome> {
+        let fail = |error| {
+            Some(CreatorOutcome {
+                id,
+                error: Some(error),
+                paths: Vec::new(),
+            })
+        };
+        let Ok(mut pending) = self.pending.lock() else {
+            return fail("Creator edit state unavailable");
+        };
+        if pending.is_some() {
+            return fail("Another creator edit is pending");
+        }
+        let paths = manifold_project_js::publication::creator_parameter_paths(&command);
+        match request(command) {
+            Ok(generation) => {
+                *pending = Some((id, generation, paths));
+                None
+            }
+            Err(error) => fail(error),
+        }
+    }
+
+    /// Resolve the pending edit. `status` returns `None` while the audio host
+    /// is still working, else whether it accepted the edit.
+    pub fn poll(
+        &self,
+        status: impl FnOnce(u64) -> Option<bool>,
+        rejected: &'static str,
+    ) -> Option<CreatorOutcome> {
+        let (id, generation, _) = self.pending.lock().ok()?.clone()?;
+        let accepted = status(generation)?;
+        let (_, _, paths) = self.pending.lock().ok()?.take()?;
+        Some(CreatorOutcome {
+            id,
+            error: (!accepted).then_some(rejected),
+            paths,
+        })
+    }
+}
+
+/// Host parameter values a successful creator edit changed, so the format
+/// can announce them to the DAW as begin/perform/end gestures.
+pub fn creator_parameter_updates(document: Option<&Value>, paths: &[String]) -> Vec<(u32, f64)> {
+    let Some(view) = document else {
+        return Vec::new();
+    };
+    paths
+        .iter()
+        .filter_map(|path| manifold_project_js::publication::creator_host_parameter(view, path))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(value: Value) -> String {
+        let mut value = value;
+        value["version"] = json!(1);
+        value.to_string()
+    }
+
+    #[test]
+    fn chunked_import_reassembles_and_rejects_bad_transfers() {
+        let mut inbox = EditorInbox::new();
+        let project = b"{\"signal\":{}}".repeat(400);
+        assert!(inbox
+            .decode(&line(json!({"kind":"import-start","name":"p.json","size":project.len()})))
+            .is_none());
+        for chunk in project.chunks(2048) {
+            let data = base64::engine::general_purpose::STANDARD.encode(chunk);
+            assert!(inbox.decode(&line(json!({"kind":"import-chunk","data":data}))).is_none());
+        }
+        assert_eq!(
+            inbox.decode(&line(json!({"kind":"import-end"}))),
+            Some(EditorRequest::Import(Ok(ProjectImport {
+                name: "p.json".into(),
+                bytes: project.clone()
+            })))
+        );
+
+        inbox.decode(&line(json!({"kind":"import-start","name":"p","size":2})));
+        let data = base64::engine::general_purpose::STANDARD.encode(b"abc");
+        assert_eq!(
+            inbox.decode(&line(json!({"kind":"import-chunk","data":data}))),
+            Some(EditorRequest::Import(Err("project transfer exceeded its size")))
+        );
+        assert!(inbox.decode(&line(json!({"kind":"import-end"}))).is_none());
+
+        inbox.decode(&line(json!({"kind":"import-start","name":"p","size":4})));
+        let data = base64::engine::general_purpose::STANDARD.encode(b"ab");
+        inbox.decode(&line(json!({"kind":"import-chunk","data":data})));
+        assert_eq!(
+            inbox.decode(&line(json!({"kind":"import-end"}))),
+            Some(EditorRequest::Import(Err("project transfer incomplete")))
+        );
+    }
+
+    #[test]
+    fn parameter_gestures_reject_non_host_ids_and_out_of_range_values() {
+        let mut inbox = EditorInbox::new();
+        let id = HOST_SLOT_BASE + 3;
+        assert_eq!(
+            inbox.decode(&line(json!({"kind":"parameter","id":id,"value":0.25}))),
+            Some(EditorRequest::Gesture { kind: GestureKind::Value, id, value: 0.25 })
+        );
+        assert!(inbox.decode(&line(json!({"kind":"parameter","id":id,"value":1.5}))).is_none());
+        assert!(inbox.decode(&line(json!({"kind":"gesture-begin","id":3}))).is_none());
+        assert!(inbox
+            .decode(&json!({"kind":"gesture-begin","id":id,"version":2}).to_string())
+            .is_none());
+    }
+}

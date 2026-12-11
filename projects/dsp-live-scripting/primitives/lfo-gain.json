@@ -1,0 +1,270 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 2,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "lfo",
+        "a": 2
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 2,
+        "to": 5,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.4
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 2
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/base",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0.5
+    },
+    {
+      "path": "/depth",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": -2,
+      "max": 2,
+      "default": 0.4
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 2
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 6,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/base"
+    },
+    {
+      "slot": 1,
+      "path": "/depth"
+    },
+    {
+      "slot": 2,
+      "path": "/rate"
+    },
+    {
+      "slot": 3,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/lfo-gain/inputs/audio",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/lfo-gain/processors/gain",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/lfo-gain/processors/modulator",
+      "nodeId": 6
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// LFO → CV gain: A typed control cable modulates input level. Rate, waveform,\n// base and depth remain live.\nimport { createEffect, lfo, modulatedGain } from '@shamanicarts/manifold';\n\nconst effect = createEffect({ id: 'lfo-gain', name: 'LFO → CV gain' });\n\nconst modulator = effect.add('modulator', lfo);\nconst gain = effect.add('gain', modulatedGain);\n\neffect.control('waveform', modulator.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'LFO',\n});\neffect.control('rate', modulator.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 2,\n  group: 'LFO',\n});\neffect.control('base', gain.parameters.base, {\n  label: 'Base',\n  min: 0,\n  max: 2,\n  default: 0.5,\n  group: 'CV gain',\n});\neffect.control('depth', gain.parameters.depth, {\n  label: 'Depth',\n  min: -2,\n  max: 2,\n  default: 0.4,\n  group: 'CV gain',\n});\n\neffect.connect(effect.inputs.audio, gain.inputs.audio);\neffect.connect(modulator.outputs.uni, gain.inputs.cv);\neffect.connect(gain.outputs.out, effect.outputs.audio);\n\nexport default effect;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "LFO"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "LFO"
+      },
+      {
+        "id": "base",
+        "type": "parameter",
+        "path": "/base",
+        "label": "Base",
+        "group": "CV gain"
+      },
+      {
+        "id": "depth",
+        "type": "parameter",
+        "path": "/depth",
+        "label": "Depth",
+        "group": "CV gain"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

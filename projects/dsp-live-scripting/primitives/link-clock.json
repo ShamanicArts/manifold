@@ -1,0 +1,305 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "link-clock"
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "cv-math",
+        "a": 0,
+        "b": 0
+      },
+      {
+        "id": 7,
+        "type": "cv-math",
+        "a": 0,
+        "b": 0
+      },
+      {
+        "id": 8,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 3,
+        "to": 5,
+        "inputPort": 1
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 2
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 4
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 440
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 8,
+        "id": 2,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/quantum",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 1,
+      "max": 16,
+      "default": 4
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 8,
+      "id": 2
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 2,
+      "nodeId": 8,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/level"
+    },
+    {
+      "slot": 1,
+      "path": "/quantum"
+    },
+    {
+      "slot": 2,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/link-clock/processors/clock",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/link-clock/processors/gate",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/link-clock/processors/offset",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/link-clock/processors/scale",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/link-clock/processors/sine",
+      "nodeId": 8
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Link clock as CV: The host Link session drives the graph: the clock gate\n// pulses a sine on every beat and its bar phase sweeps the pitch, at whatever\n// tempo the session runs. Connect networking to join Link.\nimport { createDevice, audio, linkClock, cvMath, oscillator, modulatedGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'link-clock', name: 'Link clock as CV' });\ndevice.output('audio', audio.stereo);\ndevice.network({ link: { enabled: true, tempo: 120, quantum: 4 } });\n\nconst clock = device.add('clock', linkClock);\nconst scale = device.add('scale', cvMath);\nscale.configure({ operation: 2, constant: 440 });\nconst offset = device.add('offset', cvMath);\noffset.configure({ operation: 0, constant: 220 });\nconst sine = device.add('sine', oscillator);\nsine.configure({ frequency: 220 });\nconst gate = device.add('gate', modulatedGain);\ngate.configure({ base: 0, depth: 1 });\n\ndevice.control('quantum', clock.parameters.quantum, {\n  label: 'Quantum (beats)',\n  min: 1,\n  max: 16,\n  default: 4,\n  group: 'Link clock',\n});\ndevice.control('waveform', sine.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Sine',\n});\ndevice.control('level', sine.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Sine',\n});\n\ndevice.connect(clock.outputs.phase, scale.inputs.a);\ndevice.connect(scale.outputs.out, offset.inputs.a);\ndevice.connect(offset.outputs.out, sine.inputs.frequency);\ndevice.connect(sine.outputs.out, gate.inputs.audio);\ndevice.connect(clock.outputs.gate, gate.inputs.cv);\ndevice.connect(gate.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "network": {
+      "link": {
+        "enabled": true,
+        "tempo": 120,
+        "quantum": 4
+      }
+    },
+    "view": [
+      {
+        "id": "quantum",
+        "type": "parameter",
+        "path": "/quantum",
+        "label": "Quantum (beats)",
+        "group": "Link clock"
+      },
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Sine"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Sine"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

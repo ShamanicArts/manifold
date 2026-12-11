@@ -1,0 +1,390 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "audio-fm"
+      },
+      {
+        "id": 6,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 55
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 1
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/amount",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/carrier-frequency",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/carrier-level",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/carrier-waveform",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/modulator-frequency",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 55
+    },
+    {
+      "path": "/modulator-level",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/modulator-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/wetMix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 4,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 6,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 7,
+      "nodeId": 5,
+      "id": 1
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/amount"
+    },
+    {
+      "slot": 1,
+      "path": "/carrier-frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/carrier-level"
+    },
+    {
+      "slot": 3,
+      "path": "/carrier-waveform"
+    },
+    {
+      "slot": 4,
+      "path": "/modulator-frequency"
+    },
+    {
+      "slot": 5,
+      "path": "/modulator-level"
+    },
+    {
+      "slot": 6,
+      "path": "/modulator-waveform"
+    },
+    {
+      "slot": 7,
+      "path": "/wetMix"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/audio-fm/processors/carrier",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/audio-fm/processors/fm",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/audio-fm/processors/modulator",
+      "nodeId": 6
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Audio FM: A modulator tone frequency-modulates a carrier.\nimport { createDevice, audio, oscillator, audioFm } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'audio-fm', name: 'Audio FM' });\ndevice.output('audio', audio.stereo);\n\nconst carrier = device.add('carrier', oscillator);\nconst modulator = device.add('modulator', oscillator);\nconst fm = device.add('fm', audioFm);\n\ndevice.control('carrier-waveform', carrier.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Carrier',\n});\ndevice.control('carrier-frequency', carrier.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Carrier',\n});\ndevice.control('carrier-level', carrier.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Carrier',\n});\ndevice.control('modulator-waveform', modulator.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Modulator',\n});\ndevice.control('modulator-frequency', modulator.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 55,\n  group: 'Modulator',\n});\ndevice.control('modulator-level', modulator.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Modulator',\n});\ndevice.control('amount', fm.parameters.amount, {\n  label: 'Amount',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'FM',\n});\ndevice.control('wetMix', fm.parameters.wetMix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'FM',\n});\n\ndevice.connect(carrier.outputs.out, fm.inputs.carrier);\ndevice.connect(modulator.outputs.out, fm.inputs.modulator);\ndevice.connect(fm.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "carrier-waveform",
+        "type": "parameter",
+        "path": "/carrier-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Carrier"
+      },
+      {
+        "id": "carrier-frequency",
+        "type": "parameter",
+        "path": "/carrier-frequency",
+        "label": "Frequency",
+        "group": "Carrier"
+      },
+      {
+        "id": "carrier-level",
+        "type": "parameter",
+        "path": "/carrier-level",
+        "label": "Level",
+        "group": "Carrier"
+      },
+      {
+        "id": "modulator-waveform",
+        "type": "parameter",
+        "path": "/modulator-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Modulator"
+      },
+      {
+        "id": "modulator-frequency",
+        "type": "parameter",
+        "path": "/modulator-frequency",
+        "label": "Frequency",
+        "group": "Modulator"
+      },
+      {
+        "id": "modulator-level",
+        "type": "parameter",
+        "path": "/modulator-level",
+        "label": "Level",
+        "group": "Modulator"
+      },
+      {
+        "id": "amount",
+        "type": "parameter",
+        "path": "/amount",
+        "label": "Amount",
+        "group": "FM"
+      },
+      {
+        "id": "wetMix",
+        "type": "parameter",
+        "path": "/wetMix",
+        "label": "Wet mix",
+        "group": "FM"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

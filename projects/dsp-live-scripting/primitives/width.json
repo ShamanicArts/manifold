@@ -1,0 +1,218 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 2,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "stereo-widener"
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1.6
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 160
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 1
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/monoLow",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/monoLowCutoff",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 20,
+      "max": 500,
+      "default": 160
+    },
+    {
+      "path": "/width",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 1.6
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/monoLow"
+    },
+    {
+      "slot": 1,
+      "path": "/monoLowCutoff"
+    },
+    {
+      "slot": 2,
+      "path": "/width"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/width/inputs/audio",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/width/processors/widener",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Stereo widener: Mid/side width with low-frequency mono protection; use stereo\n// noise or a stereo file.\nimport { createEffect, stereoWidener } from '@shamanicarts/manifold';\n\nconst effect = createEffect({ id: 'width', name: 'Stereo widener' });\n\nconst widener = effect.add('widener', stereoWidener);\n\neffect.control('width', widener.parameters.width, { label: 'Width', min: 0, max: 2, default: 1.6 });\neffect.control('monoLowCutoff', widener.parameters.monoLowCutoff, {\n  label: 'Mono low cutoff',\n  min: 20,\n  max: 500,\n  default: 160,\n});\neffect.control('monoLow', widener.parameters.monoLow, {\n  label: 'Mono low',\n  min: 0,\n  max: 1,\n  default: 1,\n});\n\neffect.connect(effect.inputs.audio, widener.inputs.audio);\neffect.connect(widener.outputs.out, effect.outputs.audio);\n\nexport default effect;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "width",
+        "type": "parameter",
+        "path": "/width",
+        "label": "Width"
+      },
+      {
+        "id": "monoLowCutoff",
+        "type": "parameter",
+        "path": "/monoLowCutoff",
+        "label": "Mono low cutoff"
+      },
+      {
+        "id": "monoLow",
+        "type": "parameter",
+        "path": "/monoLow",
+        "label": "Mono low",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": []
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,422 @@
+//! Shared plug-in graph runtime shared by the CLAP and VST3 adapters.
+//!
+//! Owns lock-free audio-thread runtime swaps, capture/route/parameter/event/spectrum
+//! mailboxes, state snapshot publication, JS project script orchestration and
+//! the editor companion protocol so format crates only implement CLAP or VST3
+//! ABI glue.
+
+pub mod capture;
+pub mod editor;
+pub mod lifecycle;
+pub mod live_edits;
+pub mod script;
+
+use std::collections::BTreeMap;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crossbeam_queue::ArrayQueue;
+use manifold_core::events::TimedEvent;
+use manifold_native::capture_mailbox::{AudioCaptureWorker, CaptureMailbox, CapturedWindow};
+use manifold_native::host_buffers::{HostBuffers, IoHostBuffers};
+use manifold_native::host_transport::{CaptureWindow, HostBarClock};
+use manifold_native::host_values::ValueBank;
+use manifold_native::live_events::EventMailbox;
+use manifold_native::live_parameters::ParameterMailbox;
+use manifold_native::live_routes::RouteMailbox;
+use manifold_native::loop_state_mailbox::{LoopStateCache, LoopStateMailbox, LoopStateWorker};
+use manifold_native::parameters::{
+    HOST_SLOT_BASE, HostSlots, HostSurface, TimedAutomation, host_slots, normalized_host_values,
+};
+use manifold_native::project::{NativeProject, PreparedNativeProject};
+use manifold_native::visual_analysis::{OutputSpectrum, SpectrumMailbox};
+use manifold_project_js::package::ProjectPackage;
+use manifold_project_js::worker::ProjectScriptWorker;
+
+pub const MAX_AUTOMATION: usize = 4096;
+pub const MAX_NOTES: usize = 1024;
+
+#[derive(Clone, Copy)]
+pub struct ProductMeta {
+    pub name: &'static str,
+    pub id: &'static str,
+    pub exported: bool,
+}
+
+pub struct GraphRuntime<E> {
+    pub generation: u64,
+    pub sample_rate: f64,
+    pub capture_worker: Option<AudioCaptureWorker>,
+    pub loop_mailbox: Option<Arc<LoopStateMailbox>>,
+    pub loop_worker: Option<LoopStateWorker>,
+    pub preserve_capture_history: bool,
+    pub values: Arc<ValueBank>,
+    pub prepared: PreparedNativeProject,
+    pub spectrum: OutputSpectrum,
+    pub buffers: HostBuffers,
+    pub io_buffers: Option<IoHostBuffers>,
+    pub extra: E,
+    pub max_frames: usize,
+    pub automation: Vec<TimedAutomation>,
+    pub events: Vec<TimedEvent>,
+    pub slot_indices: BTreeMap<usize, Option<usize>>,
+    pub midi_node: Option<u64>,
+}
+
+pub struct StateSnapshot {
+    pub bytes: Arc<Vec<u8>>,
+    pub descriptors: HostSlots,
+    pub values: Arc<ValueBank>,
+    pub loop_cache: Option<LoopStateCache>,
+    pub capture_mailbox: Option<Arc<CaptureMailbox>>,
+    pub package: Option<Arc<ProjectPackage>>,
+}
+
+pub struct Publication {
+    pub committed: StateSnapshot,
+    pub staged: Vec<(u64, StateSnapshot)>,
+    pub route_generation: Option<u64>,
+    pub parameter_generation: Option<u64>,
+}
+
+impl Publication {
+    pub fn acknowledge(&mut self, generation: u64) {
+        if let Some(index) = self.staged.iter().position(|(id, _)| *id == generation) {
+            let (_, snapshot) = self.staged.remove(index);
+            self.committed = snapshot;
+            self.staged.retain(|(id, _)| *id > generation);
+            if self.route_generation == Some(generation) {
+                self.route_generation = None;
+            }
+            if self.parameter_generation == Some(generation) {
+                self.parameter_generation = None;
+            }
+        }
+    }
+
+    pub fn has_live_edit(&self) -> bool {
+        self.route_generation.is_some() || self.parameter_generation.is_some()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum ScriptEditKind {
+    Graph,
+    Route,
+    Parameter,
+    Event,
+}
+
+pub enum PackageUpdate {
+    Preserve,
+    Replace(Option<Arc<ProjectPackage>>),
+}
+
+pub struct InstalledScript {
+    pub package: Option<Arc<ProjectPackage>>,
+    pub worker: ProjectScriptWorker,
+    pub parameter_baseline: Vec<u8>,
+    pub ready_generation: u64,
+    pub in_flight: Option<(u64, u64, ScriptEditKind)>,
+    pub last_completed: Option<(u64, bool)>,
+    pub call_generation: Option<u64>,
+}
+
+pub struct GraphHost<E> {
+    pub product: ProductMeta,
+    pub current: AtomicPtr<GraphRuntime<E>>,
+    pub pending: AtomicPtr<GraphRuntime<E>>,
+    pub published_generation: AtomicU64,
+    pub next_generation: AtomicU64,
+    pub publication: Mutex<Publication>,
+    pub live_routes: RouteMailbox,
+    pub live_parameters: ParameterMailbox,
+    pub live_events: EventMailbox,
+    pub retired: ArrayQueue<usize>,
+    pub active: AtomicBool,
+    pub processing: AtomicBool,
+    pub bar_clock: HostBarClock,
+    pub output_spectrum: SpectrumMailbox,
+    pub output_rms: AtomicU32,
+    pub control: Mutex<()>,
+    pub script: Mutex<Option<InstalledScript>>,
+    pub configuration: Mutex<Option<(f32, usize)>>,
+    pub state: Mutex<Arc<Vec<u8>>>,
+    pub capture_result: Mutex<Option<CapturedWindow>>,
+    pub capture_window: Mutex<Option<CaptureWindow>>,
+    pub descriptors: Mutex<HostSlots>,
+    pub values: Mutex<Arc<ValueBank>>,
+}
+
+unsafe impl<E: Send> Sync for GraphHost<E> {}
+unsafe impl<E: Send> Send for GraphHost<E> {}
+
+impl<E> GraphHost<E> {
+    pub fn new(
+        default_bytes: &[u8],
+        product: ProductMeta,
+        retire_capacity: usize,
+    ) -> (Self, NativeProject, HostSlots, Arc<ValueBank>) {
+        let project = NativeProject::parse(default_bytes).expect("authored default graph");
+        let descriptors = host_slots(&project, HostSurface::for_product(product.exported));
+        let bank = Arc::new(ValueBank::from_slots(normalized_host_values(&descriptors)));
+        let state = Arc::new(default_bytes.to_vec());
+        let host = Self {
+            product,
+            current: AtomicPtr::new(null_mut()),
+            pending: AtomicPtr::new(null_mut()),
+            published_generation: AtomicU64::new(0),
+            next_generation: AtomicU64::new(1),
+            publication: Mutex::new(Publication {
+                committed: StateSnapshot {
+                    bytes: Arc::clone(&state),
+                    descriptors: descriptors.clone(),
+                    values: Arc::clone(&bank),
+                    loop_cache: None,
+                    capture_mailbox: None,
+                    package: None,
+                },
+                staged: Vec::new(),
+                route_generation: None,
+                parameter_generation: None,
+            }),
+            live_routes: RouteMailbox::new(),
+            live_parameters: ParameterMailbox::new(),
+            live_events: EventMailbox::new(),
+            retired: ArrayQueue::new(retire_capacity.max(1)),
+            active: AtomicBool::new(false),
+            processing: AtomicBool::new(false),
+            bar_clock: HostBarClock::new(),
+            output_spectrum: SpectrumMailbox::new(),
+            output_rms: AtomicU32::new(0),
+            control: Mutex::new(()),
+            script: Mutex::new(None),
+            configuration: Mutex::new(None),
+            state: Mutex::new(state),
+            capture_result: Mutex::new(None),
+            capture_window: Mutex::new(None),
+            descriptors: Mutex::new(descriptors.clone()),
+            values: Mutex::new(Arc::clone(&bank)),
+        };
+        (host, project, descriptors, bank)
+    }
+
+    pub fn slots_for(&self, project: &NativeProject) -> HostSlots {
+        host_slots(project, HostSurface::for_product(self.product.exported))
+    }
+
+    pub fn encode_state(
+        state: &[u8],
+        descriptors: &HostSlots,
+        bank: &ValueBank,
+        live_loops: Option<&LoopStateCache>,
+    ) -> Option<Vec<u8>> {
+        let values = bank.read_all();
+        let mut document: serde_json::Value = serde_json::from_slice(state).ok()?;
+        let entries = document["signal"]["initialParameters"].as_array_mut()?;
+        for (slot, descriptor) in descriptors.iter() {
+            let Some(descriptor) = descriptor else {
+                continue;
+            };
+            if live_loops.is_some_and(|cache| cache.contains_node(descriptor.node)) {
+                continue;
+            }
+            let physical = descriptor.from_normalized(values[slot])?;
+            if let Some(entry) = entries.iter_mut().find(|entry| {
+                entry["nodeId"] == descriptor.node && entry["id"] == descriptor.local_id
+            }) {
+                entry["value"] = serde_json::Value::from(physical);
+            } else {
+                entries.push(serde_json::json!({
+                    "nodeId": descriptor.node,
+                    "id": descriptor.local_id,
+                    "value": physical
+                }));
+            }
+        }
+        serde_json::to_vec(&document).ok()
+    }
+
+    pub fn current_state_bytes(&self) -> Option<Vec<u8>> {
+        self.recover_rejected_live_edits();
+        let state = self.state.lock().ok()?;
+        let descriptors = self.descriptors.lock().ok()?;
+        let bank = self.values.lock().ok()?;
+        Self::encode_state(state.as_slice(), &descriptors, &bank, None)
+    }
+
+    pub fn published_snapshot(&self) -> Option<(Vec<u8>, Option<Arc<ProjectPackage>>)> {
+        self.recover_rejected_live_edits();
+        let mut publication = self.publication.lock().ok()?;
+        let generation = self.published_generation.load(Ordering::Acquire);
+        publication.acknowledge(generation);
+        let snapshot = &mut publication.committed;
+        if let Some(cache) = snapshot.loop_cache.as_mut() {
+            let refreshed = cache.refresh(snapshot.bytes.as_slice())?;
+            snapshot.bytes = Arc::new(refreshed);
+        }
+        let bytes = Self::encode_state(
+            snapshot.bytes.as_slice(),
+            &snapshot.descriptors,
+            &snapshot.values,
+            snapshot.loop_cache.as_ref(),
+        )?;
+        Some((bytes, snapshot.package.clone()))
+    }
+
+    pub fn published_state_bytes(&self) -> Option<Vec<u8>> {
+        self.published_snapshot().map(|(bytes, _)| bytes)
+    }
+}
+
+pub fn prepare_runtime<E>(
+    bytes: &[u8],
+    rate: f32,
+    max_frames: usize,
+    values: Arc<ValueBank>,
+    extra: E,
+    validate: impl FnOnce(&NativeProject) -> bool,
+) -> Option<Box<GraphRuntime<E>>> {
+    let project = NativeProject::parse(bytes).ok()?;
+    if !validate(&project) {
+        return None;
+    }
+    let io_buffers = project
+        .io_layout()
+        .map(|layout| IoHostBuffers::prepare(layout, max_frames))
+        .transpose()
+        .ok()?;
+    let document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let midi_node = document["signal"]["nodes"]
+        .as_array()?
+        .iter()
+        .find_map(|node| {
+            (node["type"] == "midi-input")
+                .then(|| node["id"].as_u64())
+                .flatten()
+        });
+    let bindings = project.host_bindings().to_vec();
+    let prepared = if project.supports_live_routes() {
+        project.prepare_patchable_with_state(rate, max_frames)
+    } else {
+        project.prepare_with_state(rate, max_frames)
+    }
+    .ok()?;
+    let slot_indices = values
+        .slots()
+        .map(|slot| {
+            (
+                slot,
+                bindings
+                    .iter()
+                    .find(|binding| binding.slot as usize == slot)
+                    .and_then(|binding| {
+                        prepared
+                            .processor
+                            .host_parameters()
+                            .iter()
+                            .position(|parameter| parameter.id == binding.graph_parameter)
+                    }),
+            )
+        })
+        .collect();
+    let (loop_mailbox, loop_worker) = if prepared.prepared_loop_specs().is_empty() {
+        (None, None)
+    } else {
+        let (mailbox, worker) = LoopStateMailbox::prepare(
+            &prepared.processor,
+            prepared.prepared_loop_specs(),
+            rate.round() as u32,
+        )?;
+        (Some(mailbox), Some(worker))
+    };
+    Some(Box::new(GraphRuntime {
+        generation: 0,
+        sample_rate: rate as f64,
+        capture_worker: None,
+        loop_mailbox,
+        loop_worker,
+        preserve_capture_history: false,
+        values,
+        prepared,
+        spectrum: OutputSpectrum::prepare(rate),
+        buffers: HostBuffers::prepare(max_frames),
+        io_buffers,
+        extra,
+        max_frames,
+        automation: Vec::with_capacity(MAX_AUTOMATION),
+        events: Vec::with_capacity(MAX_NOTES),
+        slot_indices,
+        midi_node,
+    }))
+}
+
+pub fn attach_capture_worker<E>(
+    runtime: &mut GraphRuntime<E>,
+    bytes: &[u8],
+) -> Result<Option<Arc<CaptureMailbox>>, ()> {
+    let document: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+    if document["signal"]["selectedCaptureNodeId"]
+        .as_u64()
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let frames = runtime.prepared.prepared_capture_capacity();
+    let mailbox = CaptureMailbox::new(frames).ok_or(())?;
+    runtime.capture_worker = Some(AudioCaptureWorker::new(Arc::clone(&mailbox)));
+    Ok(Some(mailbox))
+}
+
+pub fn build_presentation(
+    bytes: &[u8],
+    project: &NativeProject,
+    exported: bool,
+) -> Option<serde_json::Value> {
+    let document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let nodes: Vec<_> = document["signal"]["nodes"]
+        .as_array()?
+        .iter()
+        .map(|node| serde_json::json!({"id": node["id"], "type": node["type"]}))
+        .collect();
+    let descriptors = host_slots(project, HostSurface::for_product(exported));
+    let controls: Vec<_> = descriptors
+        .iter()
+        .filter_map(|(&slot, descriptor)| {
+            descriptor.map(|descriptor| {
+                serde_json::json!({
+                    "id": HOST_SLOT_BASE + slot as u32,
+                    "nodeId": descriptor.node,
+                    "parameterId": descriptor.local_id,
+                    "min": descriptor.min,
+                    "max": descriptor.max,
+                    "discrete": descriptor.discrete,
+                    "normalized": 0.0,
+                })
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "schemaVersion": 1,
+        "id": "manifold.graph",
+        "hostSlotCount": if exported { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },
+        "nodes": nodes,
+        "controls": controls,
+        "captureGesture": true,
+        "liveRoutes": project.supports_live_routes(),
+        "connections": document["signal"]["connections"],
+        "captureSources": document["signal"]["captureSources"],
+        "selectedCaptureNodeId": document["signal"]["selectedCaptureNodeId"],
+    }))
+}
+
+pub fn stable_offset_sort<T>(items: &mut [T], offset: impl Fn(&T) -> usize) {
+    for index in 1..items.len() {
+        let mut cursor = index;
+        while cursor > 0 && offset(&items[cursor - 1]) > offset(&items[cursor]) {
+            items.swap(cursor - 1, cursor);
+            cursor -= 1;
+        }
+    }
+}

@@ -1,0 +1,467 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "sine-bank"
+      },
+      {
+        "id": 5,
+        "type": "partial-drive"
+      },
+      {
+        "id": 6,
+        "type": "partial-set"
+      },
+      {
+        "id": 7,
+        "type": "partial-shape"
+      }
+    ],
+    "connections": [
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 220
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0.5
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 6,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 7,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 8,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 9,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 10,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.5
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/amplitude",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 1,
+      "max": 20000,
+      "default": 220
+    },
+    {
+      "path": "/normalize",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/pulseWidth",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/stretch",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/tilt",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 0,
+      "max": 2,
+      "default": 1
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 7,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 2,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 5,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/amplitude"
+    },
+    {
+      "slot": 1,
+      "path": "/frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/normalize"
+    },
+    {
+      "slot": 3,
+      "path": "/pulseWidth"
+    },
+    {
+      "slot": 4,
+      "path": "/stretch"
+    },
+    {
+      "slot": 5,
+      "path": "/tilt"
+    },
+    {
+      "slot": 6,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/partial-shape/processors/bank",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/partial-shape/processors/drive",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/partial-shape/processors/set",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/partial-shape/processors/shape",
+      "nodeId": 7
+    }
+  ],
+  "targets": [
+    {
+      "nodeId": 6,
+      "target": 0,
+      "fundamental": 220,
+      "values": [
+        220,
+        1,
+        0,
+        0,
+        440,
+        1,
+        0,
+        0,
+        660,
+        1,
+        0,
+        0,
+        880,
+        1,
+        0,
+        0,
+        1100,
+        1,
+        0,
+        0,
+        1320,
+        1,
+        0,
+        0,
+        1540,
+        1,
+        0,
+        0,
+        1760,
+        1,
+        0,
+        0
+      ]
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Partial shape: A flat eight-partial set driven by a waveform's harmonic\n// series, then stretched, tilted or normalised, into a sine bank: partial sets\n// as a signal between nodes.\nimport { createDevice, audio, partialSet, partialDrive, partialShape, sineBank } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'partial-shape', name: 'Partial shape' });\ndevice.output('audio', audio.stereo);\n\nconst set = device.add('set', partialSet);\nset.partials({\n  fundamental: 220,\n  values: [220, 1, 0, 0, 440, 1, 0, 0, 660, 1, 0, 0, 880, 1, 0, 0, 1100, 1, 0, 0, 1320, 1, 0, 0, 1540, 1, 0, 0, 1760, 1, 0, 0],\n});\nconst drive = device.add('drive', partialDrive);\nconst shape = device.add('shape', partialShape);\nconst bank = device.add('bank', sineBank);\n\ndevice.control('waveform', drive.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 7,\n  default: 1,\n  group: 'Drive',\n});\ndevice.control('pulseWidth', drive.parameters.pulseWidth, {\n  label: 'Pulse width',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Drive',\n});\ndevice.control('stretch', shape.parameters.stretch, {\n  label: 'Stretch',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Shape',\n});\ndevice.control('tilt', shape.parameters.tilt, {\n  label: 'Tilt',\n  min: 0,\n  max: 2,\n  default: 1,\n  group: 'Shape',\n});\ndevice.control('normalize', shape.parameters.normalize, {\n  label: 'Normalize',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Shape',\n});\ndevice.control('frequency', bank.parameters.frequency, {\n  label: 'Frequency',\n  min: 1,\n  max: 20000,\n  default: 220,\n  group: 'Sine bank',\n});\ndevice.control('amplitude', bank.parameters.amplitude, {\n  label: 'Amplitude',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Sine bank',\n});\n\ndevice.connect(set.outputs.out, drive.inputs.partials);\ndevice.connect(drive.outputs.out, shape.inputs.partials);\ndevice.connect(shape.outputs.out, bank.inputs.partials);\ndevice.connect(bank.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Fundamental",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Soft",
+          "Bright",
+          "Pulse",
+          "Textured"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "disabledChoices": [],
+        "group": "Drive"
+      },
+      {
+        "id": "pulseWidth",
+        "type": "parameter",
+        "path": "/pulseWidth",
+        "label": "Pulse width",
+        "group": "Drive"
+      },
+      {
+        "id": "stretch",
+        "type": "parameter",
+        "path": "/stretch",
+        "label": "Stretch",
+        "group": "Shape"
+      },
+      {
+        "id": "tilt",
+        "type": "parameter",
+        "path": "/tilt",
+        "label": "Tilt",
+        "choices": [
+          "Neutral",
+          "Brighter",
+          "Darker"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Shape"
+      },
+      {
+        "id": "normalize",
+        "type": "parameter",
+        "path": "/normalize",
+        "label": "Normalize",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Shape"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Sine bank"
+      },
+      {
+        "id": "amplitude",
+        "type": "parameter",
+        "path": "/amplitude",
+        "label": "Amplitude",
+        "group": "Sine bank"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

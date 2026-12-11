@@ -1,0 +1,357 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 5,
+        "type": "phrase-gain",
+        "a": 1,
+        "b": 0.2
+      },
+      {
+        "id": 6,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 2,
+        "to": 5,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.2
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/amount",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/modulator-waveform",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 0.5
+    },
+    {
+      "path": "/reference",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0.05,
+      "max": 0.6,
+      "default": 0.2
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 4,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 6,
+      "nodeId": 6,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/amount"
+    },
+    {
+      "slot": 1,
+      "path": "/frequency"
+    },
+    {
+      "slot": 2,
+      "path": "/level"
+    },
+    {
+      "slot": 3,
+      "path": "/modulator-waveform"
+    },
+    {
+      "slot": 4,
+      "path": "/rate"
+    },
+    {
+      "slot": 5,
+      "path": "/reference"
+    },
+    {
+      "slot": 6,
+      "path": "/tone-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/phrase-gain/processors/modulator",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/phrase-gain/processors/phrase",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/phrase-gain/processors/tone",
+      "nodeId": 6
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Phrase gain: A chopped tone gained by a control phrase from an LFO.\nimport { createDevice, audio, oscillator, lfo, phraseGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'phrase-gain', name: 'Phrase gain' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst modulator = device.add('modulator', lfo);\nconst phrase = device.add('phrase', phraseGain);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('modulator-waveform', modulator.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'LFO',\n});\ndevice.control('rate', modulator.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 0.5,\n  group: 'LFO',\n});\ndevice.control('amount', phrase.parameters.amount, {\n  label: 'Amount',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Phrase gain',\n});\ndevice.control('reference', phrase.parameters.reference, {\n  label: 'Reference level',\n  min: 0.05,\n  max: 0.6,\n  default: 0.2,\n  group: 'Phrase gain',\n});\n\ndevice.connect(tone.outputs.out, phrase.inputs.audio);\ndevice.connect(modulator.outputs.uni, phrase.inputs.cv);\ndevice.connect(phrase.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "modulator-waveform",
+        "type": "parameter",
+        "path": "/modulator-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "LFO"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "LFO"
+      },
+      {
+        "id": "amount",
+        "type": "parameter",
+        "path": "/amount",
+        "label": "Amount",
+        "group": "Phrase gain"
+      },
+      {
+        "id": "reference",
+        "type": "parameter",
+        "path": "/reference",
+        "label": "Reference level",
+        "group": "Phrase gain"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,855 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 8,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 8,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "control-value",
+        "a": 0
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "control-value",
+        "a": 0
+      },
+      {
+        "id": 7,
+        "type": "loop-layer",
+        "a": 30
+      },
+      {
+        "id": 8,
+        "type": "sum2",
+        "a": 1,
+        "b": 1
+      },
+      {
+        "id": 9,
+        "type": "record-mode-policy"
+      },
+      {
+        "id": 10,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 11,
+        "type": "forward-commit-scheduler"
+      },
+      {
+        "id": 12,
+        "type": "tempo-inference"
+      },
+      {
+        "id": 13,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 13,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 10,
+        "outputPort": 2,
+        "to": 5,
+        "inputPort": 1
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 11,
+        "outputPort": 1,
+        "to": 7,
+        "inputPort": 1
+      },
+      {
+        "from": 9,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 2
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 11,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 11,
+        "inputPort": 1
+      },
+      {
+        "from": 11,
+        "outputPort": 1,
+        "to": 12,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 120
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 6,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 7,
+        "value": 0
+      },
+      {
+        "nodeId": 9,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 10,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 10,
+        "id": 1,
+        "value": 2
+      },
+      {
+        "nodeId": 11,
+        "id": 0,
+        "value": 120
+      },
+      {
+        "nodeId": 12,
+        "id": 0,
+        "value": 120
+      },
+      {
+        "nodeId": 13,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 13,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 13,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/arm-value",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 8,
+      "default": 0
+    },
+    {
+      "path": "/clear-value",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 13,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 13,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/loop-tempo",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 20,
+      "max": 300,
+      "default": 120
+    },
+    {
+      "path": "/mode",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 0,
+      "min": 0,
+      "max": 3,
+      "default": 0
+    },
+    {
+      "path": "/mute",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 6,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/overdub",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/overdubLengthWins",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/pattern-waveform",
+      "kind": "parameter",
+      "nodeId": 10,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 10,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 2
+    },
+    {
+      "path": "/reverse",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 5,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/scheduler-tempo",
+      "kind": "parameter",
+      "nodeId": 11,
+      "id": 0,
+      "min": 20,
+      "max": 300,
+      "default": 120
+    },
+    {
+      "path": "/seek",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 7,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/speed",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 4,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/targetTempo",
+      "kind": "parameter",
+      "nodeId": 12,
+      "id": 0,
+      "min": 20,
+      "max": 300,
+      "default": 120
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 13,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/volume",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 3,
+      "min": 0,
+      "max": 2,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 2,
+      "nodeId": 13,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 13,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 5,
+      "nodeId": 9,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 7,
+      "id": 6
+    },
+    {
+      "slot": 7,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 8,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 9,
+      "nodeId": 10,
+      "id": 0
+    },
+    {
+      "slot": 10,
+      "nodeId": 10,
+      "id": 1
+    },
+    {
+      "slot": 11,
+      "nodeId": 7,
+      "id": 5
+    },
+    {
+      "slot": 12,
+      "nodeId": 11,
+      "id": 0
+    },
+    {
+      "slot": 13,
+      "nodeId": 7,
+      "id": 7
+    },
+    {
+      "slot": 14,
+      "nodeId": 7,
+      "id": 4
+    },
+    {
+      "slot": 15,
+      "nodeId": 12,
+      "id": 0
+    },
+    {
+      "slot": 16,
+      "nodeId": 13,
+      "id": 0
+    },
+    {
+      "slot": 17,
+      "nodeId": 7,
+      "id": 3
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/arm-value"
+    },
+    {
+      "slot": 1,
+      "path": "/clear-value"
+    },
+    {
+      "slot": 2,
+      "path": "/frequency"
+    },
+    {
+      "slot": 3,
+      "path": "/level"
+    },
+    {
+      "slot": 4,
+      "path": "/loop-tempo"
+    },
+    {
+      "slot": 5,
+      "path": "/mode"
+    },
+    {
+      "slot": 6,
+      "path": "/mute"
+    },
+    {
+      "slot": 7,
+      "path": "/overdub"
+    },
+    {
+      "slot": 8,
+      "path": "/overdubLengthWins"
+    },
+    {
+      "slot": 9,
+      "path": "/pattern-waveform"
+    },
+    {
+      "slot": 10,
+      "path": "/rate"
+    },
+    {
+      "slot": 11,
+      "path": "/reverse"
+    },
+    {
+      "slot": 12,
+      "path": "/scheduler-tempo"
+    },
+    {
+      "slot": 13,
+      "path": "/seek"
+    },
+    {
+      "slot": 14,
+      "path": "/speed"
+    },
+    {
+      "slot": 15,
+      "path": "/targetTempo"
+    },
+    {
+      "slot": 16,
+      "path": "/tone-waveform"
+    },
+    {
+      "slot": 17,
+      "path": "/volume"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/forward-commit/processors/arm",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/forward-commit/processors/chop",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/forward-commit/processors/clear",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/forward-commit/processors/loop",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/forward-commit/processors/mix",
+      "nodeId": 8
+    },
+    {
+      "path": "/device/forward-commit/processors/mode",
+      "nodeId": 9
+    },
+    {
+      "path": "/device/forward-commit/processors/pattern",
+      "nodeId": 10
+    },
+    {
+      "path": "/device/forward-commit/processors/scheduler",
+      "nodeId": 11
+    },
+    {
+      "path": "/device/forward-commit/processors/tempo",
+      "nodeId": 12
+    },
+    {
+      "path": "/device/forward-commit/processors/tone",
+      "nodeId": 13
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Forward commit scheduler: Arm commits a bar count at the tempo; when the time\n// elapses the scheduler fires a commit into a loop layer. Record mode and tempo\n// inference sit alongside.\nimport { createDevice, audio, oscillator, lfo, modulatedGain, controlValue, forwardCommitScheduler, loopLayer, recordModePolicy, tempoInference, sum2 } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'forward-commit', name: 'Forward commit scheduler' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst pattern = device.add('pattern', lfo);\nconst chop = device.add('chop', modulatedGain);\nchop.configure({ base: 0, depth: 1 });\nconst arm = device.add('arm', controlValue);\nconst clear = device.add('clear', controlValue);\nconst scheduler = device.add('scheduler', forwardCommitScheduler);\nconst loop = device.add('loop', loopLayer);\nconst mode = device.add('mode', recordModePolicy);\nconst tempo = device.add('tempo', tempoInference);\nconst mix = device.add('mix', sum2);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('pattern-waveform', pattern.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'Pattern',\n});\ndevice.control('rate', pattern.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 2,\n  group: 'Pattern',\n});\ndevice.control('arm-value', arm.parameters.value, {\n  label: 'Arm bars',\n  min: 0,\n  max: 8,\n  default: 0,\n  group: 'Scheduler',\n});\ndevice.control('clear-value', clear.parameters.value, {\n  label: 'Clear',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Scheduler',\n});\ndevice.control('scheduler-tempo', scheduler.parameters.tempo, {\n  label: 'Tempo',\n  min: 20,\n  max: 300,\n  default: 120,\n  group: 'Scheduler',\n});\ndevice.control('loop-tempo', loop.parameters.tempo, {\n  label: 'Tempo',\n  min: 20,\n  max: 300,\n  default: 120,\n  group: 'Loop',\n});\ndevice.control('overdub', loop.parameters.overdub, {\n  label: 'Overdub',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('overdubLengthWins', loop.parameters.overdubLengthWins, {\n  label: 'Overdub length',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('volume', loop.parameters.volume, {\n  label: 'Volume',\n  min: 0,\n  max: 2,\n  default: 1,\n  group: 'Loop',\n});\ndevice.control('speed', loop.parameters.speed, {\n  label: 'Speed',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Loop',\n});\ndevice.control('reverse', loop.parameters.reverse, {\n  label: 'Direction',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('mute', loop.parameters.mute, {\n  label: 'Mute',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('seek', loop.parameters.seek, {\n  label: 'Seek',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('mode', mode.parameters.mode, {\n  label: 'Mode',\n  min: 0,\n  max: 3,\n  default: 0,\n  group: 'Record mode',\n});\ndevice.control('targetTempo', tempo.parameters.targetTempo, {\n  label: 'Target tempo',\n  min: 20,\n  max: 300,\n  default: 120,\n  group: 'Tempo inference',\n});\n\ndevice.connect(tone.outputs.out, chop.inputs.audio);\ndevice.connect(pattern.outputs.uni, chop.inputs.cv);\ndevice.connect(chop.outputs.out, loop.inputs.audio);\ndevice.connect(arm.outputs.out, scheduler.inputs.arm);\ndevice.connect(clear.outputs.out, scheduler.inputs.clear);\ndevice.connect(scheduler.outputs.fire, loop.inputs.commit);\ndevice.connect(scheduler.outputs.fire, tempo.inputs.take);\ndevice.connect(mode.outputs.tempo, loop.inputs.play);\ndevice.connect(chop.outputs.out, mix.inputs.a);\ndevice.connect(loop.outputs.out, mix.inputs.b);\ndevice.connect(mix.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "pattern-waveform",
+        "type": "parameter",
+        "path": "/pattern-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Pattern"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "Pattern"
+      },
+      {
+        "id": "arm-value",
+        "type": "parameter",
+        "path": "/arm-value",
+        "label": "Arm bars",
+        "group": "Scheduler"
+      },
+      {
+        "id": "clear-value",
+        "type": "parameter",
+        "path": "/clear-value",
+        "label": "Clear",
+        "group": "Scheduler"
+      },
+      {
+        "id": "scheduler-tempo",
+        "type": "parameter",
+        "path": "/scheduler-tempo",
+        "label": "Tempo",
+        "group": "Scheduler"
+      },
+      {
+        "id": "loop-tempo",
+        "type": "parameter",
+        "path": "/loop-tempo",
+        "label": "Tempo",
+        "group": "Loop"
+      },
+      {
+        "id": "overdub",
+        "type": "parameter",
+        "path": "/overdub",
+        "label": "Overdub",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "overdubLengthWins",
+        "type": "parameter",
+        "path": "/overdubLengthWins",
+        "label": "Overdub length",
+        "choices": [
+          "Longer wins",
+          "Take wins"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "volume",
+        "type": "parameter",
+        "path": "/volume",
+        "label": "Volume",
+        "group": "Loop"
+      },
+      {
+        "id": "speed",
+        "type": "parameter",
+        "path": "/speed",
+        "label": "Speed",
+        "group": "Loop"
+      },
+      {
+        "id": "reverse",
+        "type": "parameter",
+        "path": "/reverse",
+        "label": "Direction",
+        "choices": [
+          "Forward",
+          "Reverse"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "mute",
+        "type": "parameter",
+        "path": "/mute",
+        "label": "Mute",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "seek",
+        "type": "parameter",
+        "path": "/seek",
+        "label": "Seek",
+        "group": "Loop"
+      },
+      {
+        "id": "mode",
+        "type": "parameter",
+        "path": "/mode",
+        "label": "Mode",
+        "choices": [
+          "First loop",
+          "Free",
+          "Traditional",
+          "Retrospective"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "disabledChoices": [],
+        "group": "Record mode"
+      },
+      {
+        "id": "targetTempo",
+        "type": "parameter",
+        "path": "/targetTempo",
+        "label": "Target tempo",
+        "group": "Tempo inference"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

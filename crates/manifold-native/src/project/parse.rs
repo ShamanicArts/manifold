@@ -1,0 +1,1118 @@
+//! JSON/schema parsing and validation of graph projects and FX modules.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
+use manifold_core::io::IoLayout;
+use manifold_core::node_catalog::workspace_type;
+use manifold_core::parameter_catalog::workspace_parameter;
+use manifold_core::sine_bank::{Partial, PartialSet};
+use serde_json::Value;
+
+use crate::parameters::{HOST_SLOT_BASE, HostBinding, HostParameter};
+
+use super::*;
+
+fn object<'a>(
+    value: &'a Value,
+    keys: &[&str],
+    optional: &[&str],
+) -> Result<&'a serde_json::Map<String, Value>, ProjectError> {
+    let map = value.as_object().ok_or(ProjectError::Invalid("object"))?;
+    if map
+        .keys()
+        .any(|key| !keys.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+        || keys.iter().any(|key| !map.contains_key(*key))
+    {
+        return Err(ProjectError::Invalid("keys"));
+    }
+    Ok(map)
+}
+
+fn uint(value: &Value, maximum: u64) -> Result<u32, ProjectError> {
+    let value = value.as_u64().ok_or(ProjectError::Invalid("integer"))?;
+    if value > maximum {
+        return Err(ProjectError::Invalid("integer range"));
+    }
+    Ok(value as u32)
+}
+
+fn float(value: &Value, min: f32, max: f32) -> Result<f32, ProjectError> {
+    let value = value.as_f64().ok_or(ProjectError::Invalid("number"))?;
+    if !value.is_finite()
+        || value < min as f64
+        || value > max as f64
+        || value.abs() > f32::MAX as f64
+    {
+        return Err(ProjectError::Invalid("number range"));
+    }
+    Ok(value as f32)
+}
+
+fn required<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> &'a Value {
+    // Callers first checked required keys with `object`.
+    &map[key]
+}
+
+fn parameter_range(kind: &str, id: u32) -> Option<(f32, f32, bool)> {
+    workspace_parameter(kind, id).map(|spec| (spec.min as f32, spec.max as f32, spec.discrete))
+}
+
+fn configured_parameter_range(kind: &str, node: &NodeKind, id: u32) -> Option<(f32, f32, bool)> {
+    if kind == "mixer" {
+        let NodeKind::Mixer { inputs, .. } = node else {
+            return None;
+        };
+        return manifold_core::parameter_catalog::mixer_parameter(*inputs, id)
+            .map(|spec| (spec.min as f32, spec.max as f32, spec.discrete));
+    }
+    parameter_range(kind, id)
+}
+
+impl NativeProject {
+    /// Read the authored Standalone FX project used by the browser module.
+    /// Translate its public metadata envelope to the graph-workspace contract
+    /// while preserving the original envelope for native state roundtrips.
+    pub fn parse_fx_module(json: &[u8]) -> Result<Self, ProjectError> {
+        let mut authored: Value =
+            serde_json::from_slice(json).map_err(|_| ProjectError::Invalid("JSON"))?;
+        let root = object(
+            &authored,
+            &[
+                "schemaVersion",
+                "id",
+                "name",
+                "source",
+                "signal",
+                "parameters",
+            ],
+            &["typeParameters"],
+        )?;
+        if required(root, "schemaVersion") != 1
+            || required(root, "id") != "manifold.standalone-fx-module"
+        {
+            return Err(ProjectError::Invalid("FX project version"));
+        }
+        let fx_type_parameters = if let Some(table) = root.get("typeParameters") {
+            let entries = table
+                .as_object()
+                .filter(|entries| entries.len() == 21)
+                .ok_or(ProjectError::Invalid("FX type controls"))?;
+            let mut all = [[0.; 5]; 21];
+            for (effect_type, values) in all.iter_mut().enumerate() {
+                let row = entries
+                    .get(&effect_type.to_string())
+                    .and_then(Value::as_array)
+                    .filter(|row| row.len() == 5)
+                    .ok_or(ProjectError::Invalid("FX type controls"))?;
+                for (index, value) in row.iter().enumerate() {
+                    values[index] = float(value, 0., 1.)?;
+                }
+            }
+            Some(all)
+        } else {
+            None
+        };
+        let public = required(root, "parameters")
+            .as_array()
+            .ok_or(ProjectError::Invalid("FX public parameters"))?;
+        if public.len() != 7 {
+            return Err(ProjectError::Invalid("FX public parameters"));
+        }
+        for (index, parameter) in public.iter().enumerate() {
+            let entry = parameter
+                .as_object()
+                .ok_or(ProjectError::Invalid("FX public parameter"))?;
+            if entry.get("id") != Some(&Value::from(index as u64))
+                || entry.get("nodeId") != Some(&Value::from(2))
+                || entry.get("nodeParameterId") != Some(&Value::from(index as u64))
+                || entry.get("hostId").and_then(Value::as_str).is_none()
+            {
+                return Err(ProjectError::Invalid("FX public parameter"));
+            }
+        }
+        let defaults = [public[0]["default"].clone(), public[1]["default"].clone()];
+        let signal = authored["signal"]
+            .as_object_mut()
+            .ok_or(ProjectError::Invalid("FX signal"))?;
+        let parameters = signal["initialParameters"]
+            .as_array_mut()
+            .ok_or(ProjectError::Invalid("FX initial parameters"))?;
+        for id in 0..=1 {
+            if !parameters
+                .iter()
+                .any(|entry| entry["nodeId"] == 2 && entry["id"] == id)
+            {
+                parameters.push(serde_json::json!({
+                    "nodeId": 2, "id": id, "value": defaults[id],
+                }));
+            }
+        }
+        let envelope = serde_json::json!({
+            "format": "manifold.project",
+            "schemaVersion": 1,
+            "projectId": "manifold.graph-workspace",
+            "signal": authored["signal"],
+        });
+        let encoded = serde_json::to_vec(&envelope).map_err(|_| ProjectError::Invalid("JSON"))?;
+        let mut parsed = Self::parse(&encoded)?;
+        parsed.document = authored;
+        parsed.fx_type_parameters = fx_type_parameters;
+        // The authored file lists five controls before type. Host state may
+        // reopen on any type, so select it before applying those controls.
+        parsed.parameters.sort_by_key(|entry| entry.id);
+        Ok(parsed)
+    }
+
+    pub fn parse(json: &[u8]) -> Result<Self, ProjectError> {
+        let root: Value =
+            serde_json::from_slice(json).map_err(|_| ProjectError::Invalid("JSON"))?;
+        let doc = object(
+            &root,
+            &["format", "schemaVersion", "projectId", "signal"],
+            &[
+                "assets",
+                "sampleBindings",
+                "targets",
+                "temporal",
+                "hostBindings",
+                "hostAssignments",
+                "endpoints",
+                "controls",
+                "instances",
+                "liveAuthoring",
+            ],
+        )?;
+        if let Some(metadata) = doc.get("liveAuthoring") {
+            let authoring = object(
+                metadata,
+                &["format", "version", "source", "view"],
+                &["eventState", "eventStateSchema", "network", "files", "composition"],
+            )?;
+            // Opaque authoring metadata to the DSP host. The shared authoring
+            // runtime validates definitions, module closure and typed links;
+            // native audio validates the versioned container without authoring quotas.
+            if let Some(composition) = authoring.get("composition") {
+                let fields=object(composition,&["version","definitions","nodes","connections"],&["groups"])?;
+                if let Some(groups) = fields.get("groups") {
+                    if !groups.is_array() {
+                        return Err(ProjectError::Invalid("composition groups"));
+                    }
+                }
+                if !matches!(required(fields,"version").as_u64(), Some(1 | 2 | 3 | 4)) {
+                    return Err(ProjectError::Invalid("composition version"));
+                }
+                for key in ["definitions", "nodes", "connections"] {
+                    if !required(fields,key).is_array() {
+                        return Err(ProjectError::Invalid("composition arrays"));
+                    }
+                }
+            }
+            if let Some(files) = authoring.get("files") {
+                let entries = files.as_array()
+                    .ok_or(ProjectError::Invalid("project files"))?;
+                let mut paths = std::collections::HashSet::new();
+                for file in entries {
+                    let file = object(file, &["path", "mediaType", "encoding", "content"], &[])?;
+                    let path = required(file, "path").as_str().ok_or(ProjectError::Invalid("project file path"))?;
+                    let segments: Vec<_> = path.strip_prefix('/').unwrap_or("").split('/').collect();
+                    if matches!(path, "/project.mjs" | "/presentation.mjs" | "/composition.json")
+                        || !paths.insert(path) || segments.iter().any(|segment| segment.is_empty()
+                            || segment == &"." || segment == &".." || segment.starts_with('.') || segment.ends_with('.')
+                            || !segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
+                    { return Err(ProjectError::Invalid("project file path")); }
+                    let extension = path.rsplit('.').next().unwrap_or("");
+                    let (mime, binary) = match extension {
+                        "mjs" | "js" => ("text/javascript", false),
+                        "ts" => ("text/typescript", false),
+                        "json" => ("application/json", false),
+                        "css" => ("text/css", false),
+                        "txt" => ("text/plain", false),
+                        "svg" => ("image/svg+xml", false),
+                        "png" => ("image/png", true),
+                        "jpg" | "jpeg" => ("image/jpeg", true),
+                        "webp" => ("image/webp", true),
+                        "gif" => ("image/gif", true),
+                        _ => return Err(ProjectError::Invalid("project file type")),
+                    };
+                    if required(file, "mediaType") != mime
+                        || required(file, "encoding") != if binary { "base64" } else { "utf8" }
+                    { return Err(ProjectError::Invalid("project file encoding")); }
+                    let content = required(file, "content").as_str().ok_or(ProjectError::Invalid("project file content"))?;
+                    if binary {
+                        STANDARD.decode(content).map_err(|_| ProjectError::Invalid("project file encoding"))?;
+                    }
+                }
+            }
+            if let Some(network) = authoring.get("network") {
+                let settings = object(network, &[], &["tcp", "udp", "osc", "oscQuery", "link"])?;
+                for key in ["tcp", "udp", "osc", "oscQuery"] {
+                    if settings
+                        .get(key)
+                        .is_some_and(|v| !v.as_str().is_some_and(|s| s.len() <= 128))
+                    {
+                        return Err(ProjectError::Invalid("network address"));
+                    }
+                }
+                if let Some(link) = settings.get("link") {
+                    let link = object(
+                        link,
+                        &[],
+                        &[
+                            "enabled",
+                            "tempoSync",
+                            "startStopSync",
+                            "playing",
+                            "tempo",
+                            "quantum",
+                        ],
+                    )?;
+                    for key in ["enabled", "tempoSync", "startStopSync", "playing"] {
+                        if link.get(key).is_some_and(|v| !v.is_boolean()) {
+                            return Err(ProjectError::Invalid("Link setting"));
+                        }
+                    }
+                    for (key, min, max) in [("tempo", 20.0, 300.0), ("quantum", 0.25, 64.0)] {
+                        if link.get(key).is_some_and(|v| {
+                            !v.as_f64()
+                                .is_some_and(|v| v.is_finite() && v >= min && v <= max)
+                        }) {
+                            return Err(ProjectError::Invalid("Link setting"));
+                        }
+                    }
+                }
+            }
+            if required(authoring, "format") != "manifold.live-project"
+                || required(authoring, "version") != 1
+                || required(authoring, "source")
+                    .as_str()
+                    .is_none()
+                || required(authoring, "view")
+                    .as_array()
+                    .is_none()
+            {
+                return Err(ProjectError::Invalid("live authoring metadata"));
+            }
+            if authoring.get("eventStateSchema").is_some_and(|v| {
+                !v.is_null() && v.as_str().is_none_or(|s| s.is_empty())
+            })
+            {
+                return Err(ProjectError::Invalid("live event metadata"));
+            }
+        }
+        if required(doc, "format") != "manifold.project"
+            || required(doc, "schemaVersion") != 1
+            || required(doc, "projectId") != "manifold.graph-workspace"
+        {
+            return Err(ProjectError::Invalid("project version"));
+        }
+        let signal = object(
+            required(doc, "signal"),
+            &[
+                "inputs",
+                "outputs",
+                "nodes",
+                "connections",
+                "initialParameters",
+            ],
+            &[
+                "inputSource",
+                "sidechainSource",
+                "io",
+                "selectedCaptureNodeId",
+                "captureSources",
+                "defaultCaptureSourceId",
+                "selectedCaptureSourceId",
+                "captureWindowSeconds",
+                "captureWindowMode",
+                "captureWindowBars",
+                "captureTempoBpm",
+                "captureTimeSignatureNumerator",
+                "captureTimeSignatureDenominator",
+            ],
+        )?;
+        if !signal.contains_key("io")
+            && (required(signal, "inputs") != 2 || required(signal, "outputs") != 2)
+        {
+            return Err(ProjectError::Invalid("bus count"));
+        }
+        if signal
+            .get("inputSource")
+            .is_some_and(|v| v != "external" && v != "none")
+            || signal
+                .get("sidechainSource")
+                .is_some_and(|v| v != "none" && v != "oscillator" && v != "microphone")
+        {
+            return Err(ProjectError::Invalid("source recipe"));
+        }
+        if let Some(seconds) = signal.get("captureWindowSeconds") {
+            if !seconds.as_f64().is_some_and(|v| v.is_finite() && v > 0.0) {
+                return Err(ProjectError::Invalid("capture window seconds"));
+            }
+        }
+        if signal
+            .get("captureWindowMode")
+            .is_some_and(|mode| mode != "seconds" && mode != "bars" && mode != "free")
+        {
+            return Err(ProjectError::Invalid("capture window mode"));
+        }
+        if let Some(bars) = signal.get("captureWindowBars") {
+            if !bars.as_f64().is_some_and(|v| v.is_finite() && v > 0.0) {
+                return Err(ProjectError::Invalid("capture window bars"));
+            }
+        }
+        if let Some(tempo) = signal.get("captureTempoBpm") {
+            float(tempo, 20.0, 300.0)?;
+        }
+        for key in [
+            "captureTimeSignatureNumerator",
+            "captureTimeSignatureDenominator",
+        ] {
+            if let Some(value) = signal.get(key) {
+                let number = value
+                    .as_u64()
+                    .ok_or(ProjectError::Invalid("capture meter"))?;
+                if !(1..=128).contains(&number) {
+                    return Err(ProjectError::Invalid("capture meter"));
+                }
+            }
+        }
+        if signal.get("captureTimeSignatureNumerator").is_some()
+            != signal.get("captureTimeSignatureDenominator").is_some()
+        {
+            return Err(ProjectError::Invalid("capture meter"));
+        }
+        if signal
+            .get("captureWindowMode")
+            .is_some_and(|mode| mode == "bars")
+            && (signal.get("captureWindowBars").is_none()
+                || signal.get("captureTempoBpm").is_none())
+        {
+            return Err(ProjectError::Invalid("capture bar timing"));
+        }
+        let nodes = required(signal, "nodes")
+            .as_array()
+            .ok_or(ProjectError::Invalid("nodes"))?;
+        if nodes.len() < 2 {
+            return Err(ProjectError::Invalid("node count"));
+        }
+        let mut graph = GraphDescription {
+            nodes: Vec::with_capacity(nodes.len()),
+            connections: Vec::new(),
+        };
+        let mut kinds = BTreeMap::new();
+        for node in nodes {
+            let entry = object(node, &["id", "type"], &["a", "b"])?;
+            let id = uint(required(entry, "id"), u64::from(u32::MAX))?;
+            if id == 0 || kinds.contains_key(&id) {
+                return Err(ProjectError::Invalid("node id"));
+            }
+            let kind = required(entry, "type")
+                .as_str()
+                .ok_or(ProjectError::Invalid("node type"))?;
+            let spec = workspace_type(kind)
+                .ok_or_else(|| ProjectError::UnsupportedNode(kind.to_owned()))?;
+            if entry.len() != 2 + usize::from(spec.arg_count)
+                || spec.arg_count >= 1 && !entry.contains_key("a")
+                || spec.arg_count >= 2 && !entry.contains_key("b")
+            {
+                return Err(ProjectError::Invalid("node arguments"));
+            }
+            let argument = |name, default| -> Result<f64, ProjectError> {
+                entry.get(name).map_or(Ok(default), |value| {
+                    value
+                        .as_f64()
+                        .ok_or(ProjectError::Invalid("node arguments"))
+                })
+            };
+            let arguments = [argument("a", spec.a)?, argument("b", spec.b)?];
+            if !spec.valid_arguments(arguments) {
+                return Err(ProjectError::Invalid("node arguments"));
+            }
+            let constructed =
+                NodeKind::from_abi_code(spec.code, arguments[0] as f32, arguments[1] as f32)
+                    .filter(|node| spec.matches_kind(node))
+                    .ok_or(ProjectError::Invalid("node arguments"))?;
+            if (id == 1 && kind != "input.raw")
+                || (id == 3) != (kind == "output")
+                || !signal.contains_key("io") && (id == 1) != (kind == "input.raw")
+            {
+                return Err(ProjectError::Invalid("fixed node id"));
+            }
+            kinds.insert(id, kind.to_owned());
+            graph.nodes.push(NodeSpec {
+                id: id.into(),
+                kind: constructed,
+            });
+        }
+        if kinds.get(&1).map(String::as_str) != Some("input.raw")
+            || kinds.get(&3).map(String::as_str) != Some("output")
+            || kinds
+                .values()
+                .filter(|v| v.as_str() == "midi-input")
+                .count()
+                > 1
+        {
+            return Err(ProjectError::Invalid("required nodes"));
+        }
+        if let Some(selected) = signal.get("selectedCaptureNodeId") {
+            let id = uint(selected, u64::from(u32::MAX))?;
+            if !matches!(
+                kinds.get(&id).map(String::as_str),
+                Some("loop-capture" | "retrospective-capture")
+            ) {
+                return Err(ProjectError::Invalid("selected capture source"));
+            }
+        }
+        if signal.get("captureSources").is_some()
+            || signal.get("defaultCaptureSourceId").is_some()
+            || signal.get("selectedCaptureSourceId").is_some()
+        {
+            let sources = signal
+                .get("captureSources")
+                .and_then(Value::as_array)
+                .ok_or(ProjectError::Invalid("capture sources"))?;
+            if sources.is_empty() {
+                return Err(ProjectError::Invalid("capture sources"));
+            }
+            let mut ids = BTreeSet::new();
+            let mut node_ids = BTreeSet::new();
+            let mut selected_node = None;
+            let default_id = uint(
+                signal
+                    .get("defaultCaptureSourceId")
+                    .ok_or(ProjectError::Invalid("default capture source"))?,
+                255,
+            )?;
+            let selected_id = uint(
+                signal
+                    .get("selectedCaptureSourceId")
+                    .ok_or(ProjectError::Invalid("selected capture source"))?,
+                255,
+            )?;
+            for source in sources {
+                let entry = object(source, &["id", "nodeId", "name", "kind"], &[])?;
+                let id = uint(required(entry, "id"), 255)?;
+                let node_id = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+                let name = required(entry, "name")
+                    .as_str()
+                    .ok_or(ProjectError::Invalid("capture source name"))?;
+                let kind = required(entry, "kind")
+                    .as_str()
+                    .ok_or(ProjectError::Invalid("capture source kind"))?;
+                if !ids.insert(id)
+                    || !node_ids.insert(node_id)
+                    || !matches!(
+                        kinds.get(&node_id).map(String::as_str),
+                        Some("loop-capture" | "retrospective-capture")
+                    )
+                    || name.is_empty()
+                    || name.trim() != name
+                    || name.len() > 80
+                    || !matches!(kind, "input" | "sidechain" | "layer" | "custom")
+                {
+                    return Err(ProjectError::Invalid("capture source"));
+                }
+                if id == selected_id {
+                    selected_node = Some(node_id);
+                }
+            }
+            if !ids.contains(&default_id)
+                || selected_node
+                    != signal
+                        .get("selectedCaptureNodeId")
+                        .and_then(Value::as_u64)
+                        .map(|id| id as u32)
+            {
+                return Err(ProjectError::Invalid("selected capture source"));
+            }
+        }
+        let edges = required(signal, "connections")
+            .as_array()
+            .ok_or(ProjectError::Invalid("connections"))?;
+        for edge in edges {
+            let edge = object(edge, &["from", "to", "inputPort"], &["outputPort"])?;
+            graph.connections.push(Connection {
+                from: uint(required(edge, "from"), u64::from(u32::MAX))?.into(),
+                to: uint(required(edge, "to"), u64::from(u32::MAX))?.into(),
+                input_port: uint(required(edge, "inputPort"), u64::from(u32::MAX))? as usize,
+                output_port: edge
+                    .get("outputPort")
+                    .map(|value| uint(value, u64::from(u32::MAX)))
+                    .transpose()?
+                    .unwrap_or(0) as usize,
+            });
+        }
+        let parameters = required(signal, "initialParameters")
+            .as_array()
+            .ok_or(ProjectError::Invalid("parameters"))?;
+        let mut parsed_parameters = Vec::with_capacity(parameters.len());
+        let mut host_parameters = Vec::with_capacity(parameters.len());
+        let mut seen = BTreeSet::new();
+        for parameter in parameters {
+            let entry = object(parameter, &["nodeId", "id", "value"], &[])?;
+            let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+            let id = uint(required(entry, "id"), u64::from(u32::MAX))?;
+            let kind = kinds
+                .get(&node)
+                .ok_or(ProjectError::Invalid("parameter node"))?;
+            let constructed = &graph
+                .nodes
+                .iter()
+                .find(|entry| entry.id == u64::from(node))
+                .ok_or(ProjectError::Invalid("parameter node"))?
+                .kind;
+            let (min, max, discrete) = configured_parameter_range(kind, constructed, id)
+                .ok_or(ProjectError::Invalid("parameter id"))?;
+            let value = float(required(entry, "value"), min, max)?;
+            if discrete && value.fract() != 0.0 || !seen.insert((node, id)) {
+                return Err(ProjectError::Invalid("parameter value"));
+            }
+            parsed_parameters.push(Parameter { node, id, value });
+            host_parameters.push(HostParameter::new(node, id, min, max, discrete, value));
+            if kind == "phase-vocoder" && id == 4 {
+                let Some(NodeSpec {
+                    kind: NodeKind::PhaseVocoder { params },
+                    ..
+                }) = graph
+                    .nodes
+                    .iter_mut()
+                    .find(|entry| entry.id == u64::from(node))
+                else {
+                    return Err(ProjectError::Invalid("vocoder node"));
+                };
+                params[4] = value;
+            }
+        }
+        for (&node, kind) in &kinds {
+            let constructed = &graph
+                .nodes
+                .iter()
+                .find(|entry| entry.id == u64::from(node))
+                .unwrap()
+                .kind;
+            if (0..=64).any(|id| {
+                configured_parameter_range(kind, constructed, id).is_some()
+                    && !seen.contains(&(node, id))
+                    && !(kind == "sample-region" && (9..=11).contains(&id))
+            }) {
+                return Err(ProjectError::Invalid("missing parameter"));
+            }
+        }
+        let mut instances = Vec::new();
+        if let Some(raw) = doc.get("instances") {
+            let entries = raw.as_array().ok_or(ProjectError::Invalid("instances"))?;
+            let mut paths = BTreeSet::new();
+            let mut nodes = BTreeSet::new();
+            for entry in entries {
+                let entry = object(entry, &["path", "nodeId"], &[])?;
+                let path = required(entry, "path")
+                    .as_str()
+                    .ok_or(ProjectError::Invalid("instance path"))?;
+                let valid_path = path.starts_with('/')
+                    && path[1..].split('/').all(|segment| {
+                        !segment.is_empty()
+                            && segment.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+                            })
+                    });
+                let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+                if !valid_path
+                    || !kinds.contains_key(&node)
+                    || !paths.insert(path.to_owned())
+                    || !nodes.insert(node)
+                {
+                    return Err(ProjectError::Invalid("instance binding"));
+                }
+                instances.push(NamedInstance {
+                    path: path.to_owned(),
+                    node,
+                });
+            }
+            instances.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        let mut endpoints = Vec::new();
+        if let Some(raw) = doc.get("endpoints") {
+            let entries = raw.as_array().ok_or(ProjectError::Invalid("endpoints"))?;
+            let mut paths = BTreeSet::new();
+            let mut targets = BTreeSet::new();
+            for entry in entries {
+                let entry = object(
+                    entry,
+                    &["path", "kind", "nodeId", "id", "min", "max", "default"],
+                    &[],
+                )?;
+                let path = required(entry, "path")
+                    .as_str()
+                    .ok_or(ProjectError::Invalid("endpoint path"))?;
+                let valid_path = path.starts_with('/')
+                    && path[1..].split('/').all(|segment| {
+                        !segment.is_empty()
+                            && segment.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+                            })
+                    });
+                if !valid_path
+                    || required(entry, "kind") != "parameter"
+                    || !paths.insert(path.to_owned())
+                {
+                    return Err(ProjectError::Invalid("endpoint path"));
+                }
+                let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+                let id = uint(required(entry, "id"), u64::from(u32::MAX))?;
+                let kind = kinds
+                    .get(&node)
+                    .ok_or(ProjectError::Invalid("endpoint node"))?;
+                let spec = workspace_parameter(kind, id)
+                    .ok_or(ProjectError::Invalid("endpoint parameter"))?;
+                let min = required(entry, "min")
+                    .as_f64()
+                    .ok_or(ProjectError::Invalid("endpoint range"))?;
+                let max = required(entry, "max")
+                    .as_f64()
+                    .ok_or(ProjectError::Invalid("endpoint range"))?;
+                let default = required(entry, "default")
+                    .as_f64()
+                    .ok_or(ProjectError::Invalid("endpoint range"))?;
+                if !seen.contains(&(node, id))
+                    || !targets.insert((node, id))
+                    || !min.is_finite()
+                    || !max.is_finite()
+                    || !default.is_finite()
+                    || min < spec.min
+                    || max > spec.max
+                    || (min as f32) >= (max as f32)
+                    || default < min
+                    || default > max
+                    || spec.discrete && [min, max, default].iter().any(|value| value.fract() != 0.0)
+                    || parsed_parameters.iter().any(|parameter| {
+                        parameter.node == node
+                            && parameter.id == id
+                            && (parameter.value < min as f32 || parameter.value > max as f32)
+                    })
+                {
+                    return Err(ProjectError::Invalid("endpoint range"));
+                }
+                endpoints.push(ParameterEndpoint {
+                    path: path.to_owned(),
+                    node,
+                    id,
+                    min,
+                    max,
+                    default,
+                });
+                if let Some(host) = host_parameters
+                    .iter_mut()
+                    .find(|parameter| parameter.node == u64::from(node) && parameter.local_id == id)
+                {
+                    host.min = min as f32;
+                    host.max = max as f32;
+                }
+            }
+            endpoints.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        let mut controls = Vec::new();
+        if let Some(raw) = doc.get("controls") {
+            let entries = raw.as_array().ok_or(ProjectError::Invalid("controls"))?;
+            let mut paths: BTreeSet<_> = endpoints
+                .iter()
+                .map(|endpoint| endpoint.path.clone())
+                .collect();
+            for entry in entries {
+                let entry = object(
+                    entry,
+                    &["path", "min", "max", "default", "value", "discrete"],
+                    &[],
+                )?;
+                let path = required(entry, "path")
+                    .as_str()
+                    .ok_or(ProjectError::Invalid("control path"))?;
+                let valid_path = path.starts_with('/')
+                    && path[1..].split('/').all(|segment| {
+                        !segment.is_empty()
+                            && segment.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+                            })
+                    });
+                if !valid_path || !paths.insert(path.to_owned()) {
+                    return Err(ProjectError::Invalid("control path"));
+                }
+                let number = |key| {
+                    required(entry, key)
+                        .as_f64()
+                        .ok_or(ProjectError::Invalid("control value"))
+                };
+                let min = number("min")?;
+                let max = number("max")?;
+                let default = number("default")?;
+                let value = number("value")?;
+                let discrete = required(entry, "discrete")
+                    .as_bool()
+                    .ok_or(ProjectError::Invalid("control type"))?;
+                if ![min, max, default, value]
+                    .iter()
+                    .all(|number| number.is_finite() && number.abs() <= f32::MAX as f64)
+                    || (min as f32) >= (max as f32)
+                    || default < min
+                    || default > max
+                    || value < min
+                    || value > max
+                    || discrete
+                        && [min, max, default, value]
+                            .iter()
+                            .any(|number| number.fract() != 0.0)
+                {
+                    return Err(ProjectError::Invalid("control range"));
+                }
+                controls.push(ProjectControl {
+                    path: path.to_owned(),
+                    min,
+                    max,
+                    default,
+                    value,
+                    discrete,
+                });
+            }
+            controls.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        // Initial gain is authored into the graph so its first sample does not ramp from 0.7.
+        for parameter in &parsed_parameters {
+            if kinds.get(&parameter.node).map(String::as_str) == Some("gain") {
+                if let Some(NodeSpec {
+                    kind: NodeKind::Gain { gain },
+                    ..
+                }) = graph
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == u64::from(parameter.node))
+                {
+                    *gain = parameter.value;
+                }
+            }
+        }
+        if let Some(assignments) = doc.get("hostAssignments") {
+            let assignments = assignments.as_array().ok_or(ProjectError::Invalid("host assignments"))?;
+            let mut slots = BTreeSet::new();
+            let mut paths = BTreeSet::new();
+            for assignment in assignments {
+                let entry = object(assignment, &["slot"], &["path"])?;
+                let slot = uint(required(entry, "slot"), u64::from(u32::MAX - HOST_SLOT_BASE))?;
+                if !slots.insert(slot) { return Err(ProjectError::Invalid("host assignment slot")); }
+                let Some(path) = entry.get("path") else { continue; };
+                let path = path.as_str().ok_or(ProjectError::Invalid("host assignment path"))?;
+                if !path.starts_with('/') || path[1..].split('/').any(|p| p.is_empty()
+                    || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+                    || !paths.insert(path) {
+                    return Err(ProjectError::Invalid("host assignment identity"));
+                }
+            }
+        }
+        let mut host_bindings = Vec::new();
+        if let Some(raw) = doc.get("hostBindings") {
+            let entries = raw
+                .as_array()
+                .ok_or(ProjectError::Invalid("host bindings"))?;
+            let mut slots = BTreeSet::new();
+            let mut targets = BTreeSet::new();
+            for entry in entries {
+                let entry = object(entry, &["slot", "nodeId", "id"], &[])?;
+                let slot = uint(required(entry, "slot"), u64::from(u32::MAX - HOST_SLOT_BASE))?;
+                let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+                let id = uint(required(entry, "id"), u64::from(u32::MAX))?;
+                let graph_parameter = crate::parameters::graph_parameter_id(node, id);
+                if !slots.insert(slot)
+                    || !targets.insert(graph_parameter)
+                    || !host_parameters
+                        .iter()
+                        .any(|parameter| parameter.id == graph_parameter)
+                {
+                    return Err(ProjectError::Invalid("host binding target"));
+                }
+                host_bindings.push(HostBinding {
+                    slot,
+                    graph_parameter,
+                });
+            }
+        }
+        if let Some(assignments) = doc.get("hostAssignments").and_then(Value::as_array) {
+            for assignment in assignments {
+                if assignment.get("path").is_none() { continue; }
+                let slot = assignment["slot"].as_u64().unwrap() as u32;
+                if let Some(binding) = host_bindings.iter().find(|b| b.slot == slot) {
+                    let endpoint = endpoints.iter().find(|e| assignment["path"] == e.path);
+                    if !endpoint.is_some_and(|e| crate::parameters::graph_parameter_id(e.node, e.id) == binding.graph_parameter) {
+                        return Err(ProjectError::Invalid("reserved host slot"));
+                    }
+                }
+            }
+        }
+        let mut ordered: Vec<_> = host_parameters
+            .iter()
+            .map(|parameter| parameter.id)
+            .collect();
+        ordered.sort_unstable();
+        for graph_parameter in ordered.into_iter().filter(|_| !doc.contains_key("hostBindings") && !doc.contains_key("hostAssignments")) {
+            if host_bindings
+                .iter()
+                .any(|binding| binding.graph_parameter == graph_parameter)
+            {
+                continue;
+            }
+            let slot = (0..=u32::MAX - HOST_SLOT_BASE)
+                .find(|slot| !host_bindings.iter().any(|binding| binding.slot == *slot))
+                .expect("free slot below capacity");
+            host_bindings.push(HostBinding {
+                slot,
+                graph_parameter,
+            });
+        }
+        let raw_targets: &[Value] = match doc.get("targets") {
+            None => &[],
+            Some(Value::Array(values)) => values,
+            Some(_) => return Err(ProjectError::Invalid("partial targets")),
+        };
+        let mut targets = Vec::with_capacity(raw_targets.len());
+        let mut target_keys = BTreeSet::new();
+        for target in raw_targets {
+            let entry = object(target, &["nodeId", "target", "fundamental", "values"], &[])?;
+            let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+            let index = uint(
+                required(entry, "target"),
+                (manifold_core::temporal_partials::MAX_TEMPORAL_FRAMES - 1) as u64,
+            )?;
+            let kind = kinds.get(&node).map(String::as_str);
+            // Targets per kind: Main has its wave and source sets, a sine bank
+            // and a partial-set source hold one set, a temporal table holds
+            // one frame per target index.
+            let allowed = match kind {
+                Some("main-voice-bank") => index <= 1,
+                Some("sine-bank") | Some("partial-set") => index == 0,
+                Some("temporal-resynth") => true,
+                _ => false,
+            };
+            if !allowed || !target_keys.insert((node, index)) {
+                return Err(ProjectError::Invalid("partial target node"));
+            }
+            let fundamental = float(required(entry, "fundamental"), 0., 24_000.)?;
+            if fundamental <= 0. {
+                return Err(ProjectError::Invalid("partial fundamental"));
+            }
+            let values = required(entry, "values")
+                .as_array()
+                .ok_or(ProjectError::Invalid("partial values"))?;
+            if values.len() < 4 || values.len() > 128 || values.len() % 4 != 0 {
+                return Err(ProjectError::Invalid("partial count"));
+            }
+            let mut partials = PartialSet {
+                fundamental,
+                count: values.len() / 4,
+                ..PartialSet::default()
+            };
+            for (part, chunk) in values.chunks_exact(4).enumerate() {
+                partials.partials[part] = Partial {
+                    frequency: float(&chunk[0], 0., 24_000.)?,
+                    amplitude: float(&chunk[1], 0., f32::MAX)?,
+                    phase: float(&chunk[2], -f32::MAX, f32::MAX)?,
+                    decay_rate: float(&chunk[3], 0., f32::MAX)?,
+                };
+            }
+            if !partials.validate() {
+                return Err(ProjectError::Invalid("partial values"));
+            }
+            targets.push(Target {
+                node,
+                index,
+                partials,
+            });
+        }
+        for (&node, kind) in &kinds {
+            if kind == "main-voice-bank"
+                && (!target_keys.contains(&(node, 0)) || !target_keys.contains(&(node, 1)))
+            {
+                return Err(ProjectError::Invalid("missing Main targets"));
+            }
+        }
+        let encoded_assets: &[Value] = match doc.get("assets") {
+            None => &[],
+            Some(Value::Array(values)) => values,
+            Some(_) => return Err(ProjectError::Invalid("assets")),
+        };
+        let mut assets = Vec::with_capacity(encoded_assets.len());
+        let mut asset_nodes = BTreeSet::new();
+        for asset in encoded_assets {
+            let entry = object(
+                asset,
+                &["nodeId", "sourceRate", "frames", "label", "pcmF32Base64"],
+                &[],
+            )?;
+            let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+            if !matches!(
+                kinds.get(&node).map(String::as_str),
+                Some(
+                    "sample-instrument"
+                        | "sample-region"
+                        | "granulator"
+                        | "main-voice-bank"
+                        | "loop-capture"
+                        | "loop-layer"
+                )
+            ) || !asset_nodes.insert(node)
+            {
+                return Err(ProjectError::Invalid("asset node"));
+            }
+            let rate = uint(required(entry, "sourceRate"), 384_000)?;
+            let frames = usize::try_from(uint(required(entry, "frames"), u64::MAX)?)
+                .map_err(|_| ProjectError::Invalid("asset frame count"))?;
+            required(entry, "label")
+                .as_str()
+                .ok_or(ProjectError::Invalid("asset label"))?;
+            if rate < 8_000 || frames == 0 {
+                return Err(ProjectError::Invalid("asset bounds"));
+            }
+            let pcm = required(entry, "pcmF32Base64")
+                .as_str()
+                .ok_or(ProjectError::Invalid("PCM encoding"))?;
+            let byte_count = frames.checked_mul(8)
+                .ok_or(ProjectError::Invalid("PCM size"))?;
+            let encoded_count = byte_count.div_ceil(3).checked_mul(4)
+                .ok_or(ProjectError::Invalid("PCM size"))?;
+            if pcm.len() != encoded_count {
+                return Err(ProjectError::Invalid("PCM size"));
+            }
+            let bytes = STANDARD
+                .decode(pcm)
+                .map_err(|_| ProjectError::Invalid("PCM encoding"))?;
+            if bytes.len() != byte_count {
+                return Err(ProjectError::Invalid("PCM size"));
+            }
+            let mut stereo = Vec::new();
+            stereo.try_reserve_exact(frames * 2)
+                .map_err(|_| ProjectError::Invalid("PCM allocation"))?;
+            for chunk in bytes.chunks_exact(4) {
+                let sample = f32::from_le_bytes(chunk.try_into().expect("four bytes"));
+                if !sample.is_finite() {
+                    return Err(ProjectError::Invalid("PCM sample"));
+                }
+                stereo.push(sample);
+            }
+            assets.push(Asset {
+                node,
+                rate: rate as f32,
+                stereo,
+            });
+        }
+        let encoded_bindings: &[Value] = match doc.get("sampleBindings") {
+            None => &[],
+            Some(Value::Array(values)) => values,
+            _ => return Err(ProjectError::Invalid("sample bindings")),
+        };
+        let mut sample_bindings = Vec::with_capacity(encoded_bindings.len());
+        let mut bound_targets = BTreeSet::new();
+        for binding in encoded_bindings {
+            let entry = object(binding, &["sourceNodeId", "nodeId"], &[])?;
+            let source = uint(required(entry, "sourceNodeId"), u64::from(u32::MAX))?;
+            let target = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+            if source == target
+                || !asset_nodes.contains(&source)
+                || asset_nodes.contains(&target)
+                || !bound_targets.insert(target)
+                || kinds.get(&source).map(String::as_str) != Some("sample-region")
+                || kinds.get(&target).map(String::as_str) != Some("sample-region")
+            {
+                return Err(ProjectError::Invalid("sample binding"));
+            }
+            sample_bindings.push((source, target));
+        }
+        let raw_temporal: &[Value] = match doc.get("temporal") {
+            None => &[],
+            Some(Value::Array(values)) => values,
+            Some(_) => return Err(ProjectError::Invalid("temporal recipes")),
+        };
+        let mut temporal = Vec::with_capacity(raw_temporal.len());
+        let mut temporal_nodes = BTreeSet::new();
+        for entry in raw_temporal {
+            let entry = object(
+                entry,
+                &["nodeId", "mode", "speed", "smooth", "contrast", "recipe"],
+                &[],
+            )?;
+            let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+            let mode = uint(required(entry, "mode"), 2)?;
+            if mode < 1
+                || kinds.get(&node).map(String::as_str) != Some("main-voice-bank")
+                || !asset_nodes.contains(&node)
+                || !temporal_nodes.insert(node)
+            {
+                return Err(ProjectError::Invalid("temporal node"));
+            }
+            let speed = float(required(entry, "speed"), 0., 4.)?;
+            let smooth = float(required(entry, "smooth"), 0., 1.)?;
+            let contrast = float(required(entry, "contrast"), 0., 2.)?;
+            let fields = required(entry, "recipe")
+                .as_array()
+                .ok_or(ProjectError::Invalid("temporal recipe"))?;
+            if fields.len() != 11 {
+                return Err(ProjectError::Invalid("temporal recipe length"));
+            }
+            let mut recipe = [0.0; 11];
+            for (index, field) in fields.iter().enumerate() {
+                recipe[index] = float(field, -f32::MAX, f32::MAX)?;
+            }
+            if recipe[0].fract() != 0.
+                || !(0.0..=7.0).contains(&recipe[0])
+                || recipe[1] != 8.
+                || recipe[2] != 0.
+                || recipe[3] != 0.
+                || !(0.01..=0.99).contains(&recipe[4])
+                || (recipe[5] != 0.0 && recipe[5] != 1.0)
+                || !(0.0..=1.0).contains(&recipe[6])
+                || !(0.0..=1.0).contains(&recipe[7])
+                || recipe[8].fract() != 0.
+                || !(0.0..=2.0).contains(&recipe[8])
+                || !(0.0..=1.0).contains(&recipe[9])
+                || recipe[10].fract() != 0.
+                || !(0.0..=2.0).contains(&recipe[10])
+            {
+                return Err(ProjectError::Invalid("temporal recipe values"));
+            }
+            temporal.push(TemporalRecipe {
+                node,
+                speed,
+                smooth,
+                contrast,
+                recipe,
+            });
+        }
+        let io = signal
+            .get("io")
+            .map(|value| {
+                IoLayout::from_json(value, &graph).map_err(|_| ProjectError::Invalid("I/O layout"))
+            })
+            .transpose()?;
+        if let Some(layout) = &io {
+            if required(signal, "inputs") != layout.inputs.iter().map(|b| b.channels).sum::<usize>()
+                || required(signal, "outputs")
+                    != layout.outputs.iter().map(|b| b.channels).sum::<usize>()
+            {
+                return Err(ProjectError::Invalid("I/O channel totals"));
+            }
+        }
+        Ok(Self {
+            document: root,
+            graph,
+            io,
+            parameters: parsed_parameters,
+            endpoints,
+            controls,
+            instances,
+            host_parameters,
+            host_bindings,
+            assets,
+            sample_bindings,
+            targets,
+            temporal,
+            fx_type_parameters: None,
+        })
+    }
+}

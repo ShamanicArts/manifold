@@ -1,0 +1,349 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 2,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "wave-shaper"
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 12
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": -6
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 2000
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 4000
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 6,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 7,
+        "value": 2
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/bias",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 5,
+      "min": -1,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/curve",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 6,
+      "default": 0
+    },
+    {
+      "path": "/driveDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 40,
+      "default": 12
+    },
+    {
+      "path": "/outputDb",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": -20,
+      "max": 20,
+      "default": -6
+    },
+    {
+      "path": "/postFilterHz",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 4,
+      "min": 0,
+      "max": 20000,
+      "default": 4000
+    },
+    {
+      "path": "/preFilterHz",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": 0,
+      "max": 20000,
+      "default": 2000
+    },
+    {
+      "path": "/wetMix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 6,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 5
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 4
+    },
+    {
+      "slot": 5,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 6
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/bias"
+    },
+    {
+      "slot": 1,
+      "path": "/curve"
+    },
+    {
+      "slot": 2,
+      "path": "/driveDb"
+    },
+    {
+      "slot": 3,
+      "path": "/outputDb"
+    },
+    {
+      "slot": 4,
+      "path": "/postFilterHz"
+    },
+    {
+      "slot": 5,
+      "path": "/preFilterHz"
+    },
+    {
+      "slot": 6,
+      "path": "/wetMix"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/wave-shaper/inputs/audio",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/wave-shaper/processors/shaper",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// WaveShaper: Seven curves, drive/output dB, tone filters, bias and mix. Legacy\n// tone factor legacyToneFactor is source-only and scales filter cutoff; it is\n// not FIR oversampling.\n// Based on dsp/core/nodes/WaveShaperNode.cpp.\nimport { createEffect, waveShaper } from '@shamanicarts/manifold';\n\nconst effect = createEffect({ id: 'wave-shaper', name: 'WaveShaper' });\n\nconst shaper = effect.add('shaper', waveShaper);\nshaper.configure({ legacyToneFactor: 2 });\n\neffect.control('curve', shaper.parameters.curve, { label: 'Curve', min: 0, max: 6, default: 0 });\neffect.control('driveDb', shaper.parameters.driveDb, {\n  label: 'Drive dB',\n  min: 0,\n  max: 40,\n  default: 12,\n});\neffect.control('outputDb', shaper.parameters.outputDb, {\n  label: 'Output dB',\n  min: -20,\n  max: 20,\n  default: -6,\n});\neffect.control('preFilterHz', shaper.parameters.preFilterHz, {\n  label: 'Pre-filter Hz (0 disables)',\n  min: 0,\n  max: 20000,\n  default: 2000,\n});\neffect.control('postFilterHz', shaper.parameters.postFilterHz, {\n  label: 'Post-filter Hz (0 disables)',\n  min: 0,\n  max: 20000,\n  default: 4000,\n});\neffect.control('bias', shaper.parameters.bias, { label: 'Bias', min: -1, max: 1, default: 0 });\neffect.control('wetMix', shaper.parameters.wetMix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 1,\n});\n\neffect.connect(effect.inputs.audio, shaper.inputs.audio);\neffect.connect(shaper.outputs.out, effect.outputs.audio);\n\nexport default effect;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "curve",
+        "type": "parameter",
+        "path": "/curve",
+        "label": "Curve",
+        "choices": [
+          "Tanh",
+          "Asymmetric",
+          "Arctangent",
+          "Hard clip",
+          "Fold",
+          "Soft clip",
+          "Diode"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": []
+      },
+      {
+        "id": "driveDb",
+        "type": "parameter",
+        "path": "/driveDb",
+        "label": "Drive dB"
+      },
+      {
+        "id": "outputDb",
+        "type": "parameter",
+        "path": "/outputDb",
+        "label": "Output dB"
+      },
+      {
+        "id": "preFilterHz",
+        "type": "parameter",
+        "path": "/preFilterHz",
+        "label": "Pre-filter Hz (0 disables)"
+      },
+      {
+        "id": "postFilterHz",
+        "type": "parameter",
+        "path": "/postFilterHz",
+        "label": "Post-filter Hz (0 disables)"
+      },
+      {
+        "id": "bias",
+        "type": "parameter",
+        "path": "/bias",
+        "label": "Bias"
+      },
+      {
+        "id": "wetMix",
+        "type": "parameter",
+        "path": "/wetMix",
+        "label": "Wet mix"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

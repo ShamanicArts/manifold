@@ -1,0 +1,499 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "sample-hold",
+        "a": 0
+      },
+      {
+        "id": 7,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 8,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 1
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 2,
+        "to": 6,
+        "inputPort": 1
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 7
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.4
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 2
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 8,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/base",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0.5
+    },
+    {
+      "path": "/clock-rate",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 7
+    },
+    {
+      "path": "/clock-waveform",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/depth",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": -2,
+      "max": 2,
+      "default": 0.4
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/mode",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    },
+    {
+      "path": "/source-rate",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 2
+    },
+    {
+      "path": "/source-waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 8,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 8,
+      "id": 2
+    },
+    {
+      "slot": 6,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 7,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 8,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 9,
+      "nodeId": 8,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/base"
+    },
+    {
+      "slot": 1,
+      "path": "/clock-rate"
+    },
+    {
+      "slot": 2,
+      "path": "/clock-waveform"
+    },
+    {
+      "slot": 3,
+      "path": "/depth"
+    },
+    {
+      "slot": 4,
+      "path": "/frequency"
+    },
+    {
+      "slot": 5,
+      "path": "/level"
+    },
+    {
+      "slot": 6,
+      "path": "/mode"
+    },
+    {
+      "slot": 7,
+      "path": "/source-rate"
+    },
+    {
+      "slot": 8,
+      "path": "/source-waveform"
+    },
+    {
+      "slot": 9,
+      "path": "/tone-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/sample-hold/processors/clock",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/sample-hold/processors/gain",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/sample-hold/processors/hold",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/sample-hold/processors/source",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/sample-hold/processors/tone",
+      "nodeId": 8
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Sample and hold: Sample, track or quantize one LFO using a separate trigger\n// LFO. The stored value survives compatible source edits.\nimport { createDevice, audio, oscillator, lfo, sampleHold, modulatedGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'sample-hold', name: 'Sample and hold' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst source = device.add('source', lfo);\nconst clock = device.add('clock', lfo);\nconst hold = device.add('hold', sampleHold);\nconst gain = device.add('gain', modulatedGain);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Oscillator',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Oscillator',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Oscillator',\n});\ndevice.control('source-waveform', source.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'LFO',\n});\ndevice.control('source-rate', source.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 2,\n  group: 'LFO',\n});\ndevice.control('clock-waveform', clock.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'LFO',\n});\ndevice.control('clock-rate', clock.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 7,\n  group: 'LFO',\n});\ndevice.control('mode', hold.parameters.mode, {\n  label: 'Mode',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'Sample / hold',\n});\ndevice.control('base', gain.parameters.base, {\n  label: 'Base',\n  min: 0,\n  max: 2,\n  default: 0.5,\n  group: 'CV gain',\n});\ndevice.control('depth', gain.parameters.depth, {\n  label: 'Depth',\n  min: -2,\n  max: 2,\n  default: 0.4,\n  group: 'CV gain',\n});\n\ndevice.connect(tone.outputs.out, gain.inputs.audio);\ndevice.connect(source.outputs.out, hold.inputs.cv);\ndevice.connect(clock.outputs.uni, hold.inputs.trigger);\ndevice.connect(hold.outputs.out, gain.inputs.cv);\ndevice.connect(gain.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Oscillator"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Oscillator"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Oscillator"
+      },
+      {
+        "id": "source-waveform",
+        "type": "parameter",
+        "path": "/source-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "LFO"
+      },
+      {
+        "id": "source-rate",
+        "type": "parameter",
+        "path": "/source-rate",
+        "label": "Rate",
+        "group": "LFO"
+      },
+      {
+        "id": "clock-waveform",
+        "type": "parameter",
+        "path": "/clock-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "LFO"
+      },
+      {
+        "id": "clock-rate",
+        "type": "parameter",
+        "path": "/clock-rate",
+        "label": "Rate",
+        "group": "LFO"
+      },
+      {
+        "id": "mode",
+        "type": "parameter",
+        "path": "/mode",
+        "label": "Mode",
+        "choices": [
+          "Sample",
+          "Track",
+          "12-step"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Sample / hold"
+      },
+      {
+        "id": "base",
+        "type": "parameter",
+        "path": "/base",
+        "label": "Base",
+        "group": "CV gain"
+      },
+      {
+        "id": "depth",
+        "type": "parameter",
+        "path": "/depth",
+        "label": "Depth",
+        "group": "CV gain"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

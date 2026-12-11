@@ -1,0 +1,7 @@
+# Keep GitHub Linguist language statistics accurate to hand-authored code
+*.bundle.js linguist-generated=true
+*.generated.js linguist-generated=true
+*.generated.mjs linguist-generated=true
+*.generated.d.ts linguist-generated=true
+vendor/** linguist-vendored=true
+web/learn/** linguist-generated=true

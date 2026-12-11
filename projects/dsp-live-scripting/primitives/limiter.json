@@ -1,0 +1,361 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "limiter",
+        "a": -1,
+        "b": 60
+      },
+      {
+        "id": 5,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": -12
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 60
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0.2
+      },
+      {
+        "nodeId": 4,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 110
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.9
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 110
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.9
+    },
+    {
+      "path": "/makeupDb",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 18,
+      "default": 0
+    },
+    {
+      "path": "/mix",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/releaseMs",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 1,
+      "max": 500,
+      "default": 60
+    },
+    {
+      "path": "/softClip",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": 0,
+      "max": 1,
+      "default": 0.2
+    },
+    {
+      "path": "/thresholdDb",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": -24,
+      "max": 0,
+      "default": -12
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 3,
+      "nodeId": 4,
+      "id": 4
+    },
+    {
+      "slot": 4,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 5,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 6,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 7,
+      "nodeId": 5,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    },
+    {
+      "slot": 2,
+      "path": "/makeupDb"
+    },
+    {
+      "slot": 3,
+      "path": "/mix"
+    },
+    {
+      "slot": 4,
+      "path": "/releaseMs"
+    },
+    {
+      "slot": 5,
+      "path": "/softClip"
+    },
+    {
+      "slot": 6,
+      "path": "/thresholdDb"
+    },
+    {
+      "slot": 7,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/limiter/processors/fx",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/limiter/processors/tone",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Limiter: A hot tone through the limiter.\nimport { createDevice, audio, oscillator, limiter } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'limiter', name: 'Limiter' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst fx = device.add('fx', limiter);\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 1,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 110,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.9,\n  group: 'Tone',\n});\ndevice.control('thresholdDb', fx.parameters.thresholdDb, {\n  label: 'Threshold (dB)',\n  min: -24,\n  max: 0,\n  default: -12,\n  group: 'Limiter',\n});\ndevice.control('releaseMs', fx.parameters.releaseMs, {\n  label: 'Release (ms)',\n  min: 1,\n  max: 500,\n  default: 60,\n  group: 'Limiter',\n});\ndevice.control('makeupDb', fx.parameters.makeupDb, {\n  label: 'Makeup (dB)',\n  min: 0,\n  max: 18,\n  default: 0,\n  group: 'Limiter',\n});\ndevice.control('softClip', fx.parameters.softClip, {\n  label: 'Soft clip',\n  min: 0,\n  max: 1,\n  default: 0.2,\n  group: 'Limiter',\n});\ndevice.control('mix', fx.parameters.mix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Limiter',\n});\n\ndevice.connect(tone.outputs.out, fx.inputs.audio);\ndevice.connect(fx.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "thresholdDb",
+        "type": "parameter",
+        "path": "/thresholdDb",
+        "label": "Threshold (dB)",
+        "group": "Limiter"
+      },
+      {
+        "id": "releaseMs",
+        "type": "parameter",
+        "path": "/releaseMs",
+        "label": "Release (ms)",
+        "group": "Limiter"
+      },
+      {
+        "id": "makeupDb",
+        "type": "parameter",
+        "path": "/makeupDb",
+        "label": "Makeup (dB)",
+        "group": "Limiter"
+      },
+      {
+        "id": "softClip",
+        "type": "parameter",
+        "path": "/softClip",
+        "label": "Soft clip",
+        "group": "Limiter"
+      },
+      {
+        "id": "mix",
+        "type": "parameter",
+        "path": "/mix",
+        "label": "Wet mix",
+        "group": "Limiter"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

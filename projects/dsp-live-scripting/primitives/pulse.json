@@ -1,0 +1,176 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "pulse-oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.16
+      },
+      {
+        "nodeId": 4,
+        "id": 4,
+        "value": 0.25
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/pulseWidth",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 4,
+      "min": 0.01,
+      "max": 0.99,
+      "default": 0.25
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 4
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    },
+    {
+      "slot": 2,
+      "path": "/pulseWidth"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/pulse/processors/tone",
+      "nodeId": 4
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Pulse oscillator: Frequency, level and pulse width.\nimport { createDevice, audio, pulseOscillator } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'pulse', name: 'Pulse oscillator' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', pulseOscillator);\n\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n});\ndevice.control('level', tone.parameters.level, { label: 'Level', min: 0, max: 1, default: 0.16 });\ndevice.control('pulseWidth', tone.parameters.pulseWidth, {\n  label: 'Pulse width',\n  min: 0.01,\n  max: 0.99,\n  default: 0.25,\n});\n\ndevice.connect(tone.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level"
+      },
+      {
+        "id": "pulseWidth",
+        "type": "parameter",
+        "path": "/pulseWidth",
+        "label": "Pulse width"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

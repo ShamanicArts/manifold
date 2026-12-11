@@ -1,0 +1,863 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "stereo-delay",
+        "a": 250,
+        "b": 375
+      },
+      {
+        "id": 6,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 2,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 250
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 375
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0.4
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": 4000
+      },
+      {
+        "nodeId": 5,
+        "id": 7,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 8,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 9,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 10,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 11,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 12,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 13,
+        "value": 3
+      },
+      {
+        "nodeId": 5,
+        "id": 14,
+        "value": 6
+      },
+      {
+        "nodeId": 5,
+        "id": 15,
+        "value": 120
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 3
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/crossfeed",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/cutoffHz",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 5,
+      "min": 20,
+      "max": 20000,
+      "default": 4000
+    },
+    {
+      "path": "/ducking",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 11,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/feedback",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1.2,
+      "default": 0.4
+    },
+    {
+      "path": "/freeze",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 10,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/leftDivision",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 13,
+      "min": 0,
+      "max": 10,
+      "default": 3
+    },
+    {
+      "path": "/leftTimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 1,
+      "max": 5000,
+      "default": 250
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/lowpassEnabled",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/mix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/pattern-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/pingPong",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 8,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 3
+    },
+    {
+      "path": "/rightDivision",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 14,
+      "min": 0,
+      "max": 10,
+      "default": 6
+    },
+    {
+      "path": "/rightTimeMs",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 1,
+      "max": 5000,
+      "default": 375
+    },
+    {
+      "path": "/tempoBpm",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 15,
+      "min": 20,
+      "max": 300,
+      "default": 120
+    },
+    {
+      "path": "/tempoSync",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 12,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/width",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 9,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 5
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 11
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 10
+    },
+    {
+      "slot": 5,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 13
+    },
+    {
+      "slot": 7,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 8,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 9,
+      "nodeId": 5,
+      "id": 4
+    },
+    {
+      "slot": 10,
+      "nodeId": 5,
+      "id": 7
+    },
+    {
+      "slot": 11,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 12,
+      "nodeId": 5,
+      "id": 8
+    },
+    {
+      "slot": 13,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 14,
+      "nodeId": 5,
+      "id": 14
+    },
+    {
+      "slot": 15,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 16,
+      "nodeId": 5,
+      "id": 15
+    },
+    {
+      "slot": 17,
+      "nodeId": 5,
+      "id": 12
+    },
+    {
+      "slot": 18,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 19,
+      "nodeId": 5,
+      "id": 9
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/crossfeed"
+    },
+    {
+      "slot": 1,
+      "path": "/cutoffHz"
+    },
+    {
+      "slot": 2,
+      "path": "/ducking"
+    },
+    {
+      "slot": 3,
+      "path": "/feedback"
+    },
+    {
+      "slot": 4,
+      "path": "/freeze"
+    },
+    {
+      "slot": 5,
+      "path": "/frequency"
+    },
+    {
+      "slot": 6,
+      "path": "/leftDivision"
+    },
+    {
+      "slot": 7,
+      "path": "/leftTimeMs"
+    },
+    {
+      "slot": 8,
+      "path": "/level"
+    },
+    {
+      "slot": 9,
+      "path": "/lowpassEnabled"
+    },
+    {
+      "slot": 10,
+      "path": "/mix"
+    },
+    {
+      "slot": 11,
+      "path": "/pattern-waveform"
+    },
+    {
+      "slot": 12,
+      "path": "/pingPong"
+    },
+    {
+      "slot": 13,
+      "path": "/rate"
+    },
+    {
+      "slot": 14,
+      "path": "/rightDivision"
+    },
+    {
+      "slot": 15,
+      "path": "/rightTimeMs"
+    },
+    {
+      "slot": 16,
+      "path": "/tempoBpm"
+    },
+    {
+      "slot": 17,
+      "path": "/tempoSync"
+    },
+    {
+      "slot": 18,
+      "path": "/tone-waveform"
+    },
+    {
+      "slot": 19,
+      "path": "/width"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/stereo-delay/processors/chop",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/stereo-delay/processors/fx",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/stereo-delay/processors/pattern",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/stereo-delay/processors/tone",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Stereo delay: A chopped tone through the stereo delay.\nimport { createDevice, audio, oscillator, lfo, modulatedGain, stereoDelay } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'stereo-delay', name: 'Stereo delay' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst pattern = device.add('pattern', lfo);\nconst chop = device.add('chop', modulatedGain);\nchop.configure({ base: 0, depth: 1 });\nconst fx = device.add('fx', stereoDelay);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('pattern-waveform', pattern.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'Pattern',\n});\ndevice.control('rate', pattern.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 3,\n  group: 'Pattern',\n});\ndevice.control('leftTimeMs', fx.parameters.leftTimeMs, {\n  label: 'Left time · ms',\n  min: 1,\n  max: 5000,\n  default: 250,\n  group: 'Stereo delay',\n});\ndevice.control('rightTimeMs', fx.parameters.rightTimeMs, {\n  label: 'Right time · ms',\n  min: 1,\n  max: 5000,\n  default: 375,\n  group: 'Stereo delay',\n});\ndevice.control('feedback', fx.parameters.feedback, {\n  label: 'Feedback',\n  min: 0,\n  max: 1.2,\n  default: 0.4,\n  group: 'Stereo delay',\n});\ndevice.control('crossfeed', fx.parameters.crossfeed, {\n  label: 'Crossfeed',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Stereo delay',\n});\ndevice.control('lowpassEnabled', fx.parameters.lowpassEnabled, {\n  label: 'Feedback lowpass',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Stereo delay',\n});\ndevice.control('cutoffHz', fx.parameters.cutoffHz, {\n  label: 'Filter cutoff (Hz)',\n  min: 20,\n  max: 20000,\n  default: 4000,\n  group: 'Stereo delay',\n});\ndevice.control('mix', fx.parameters.mix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Stereo delay',\n});\ndevice.control('pingPong', fx.parameters.pingPong, {\n  label: 'Swap tap times',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Stereo delay',\n});\ndevice.control('width', fx.parameters.width, {\n  label: 'Stereo width',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Stereo delay',\n});\ndevice.control('freeze', fx.parameters.freeze, {\n  label: 'Freeze input',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Stereo delay',\n});\ndevice.control('ducking', fx.parameters.ducking, {\n  label: 'Ducking',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Stereo delay',\n});\ndevice.control('tempoSync', fx.parameters.tempoSync, {\n  label: 'Time mode',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Stereo delay',\n});\ndevice.control('leftDivision', fx.parameters.leftDivision, {\n  label: 'Left division',\n  min: 0,\n  max: 10,\n  default: 3,\n  group: 'Stereo delay',\n});\ndevice.control('rightDivision', fx.parameters.rightDivision, {\n  label: 'Right division',\n  min: 0,\n  max: 10,\n  default: 6,\n  group: 'Stereo delay',\n});\ndevice.control('tempoBpm', fx.parameters.tempoBpm, {\n  label: 'Tempo · BPM',\n  min: 20,\n  max: 300,\n  default: 120,\n  group: 'Stereo delay',\n});\n\ndevice.connect(tone.outputs.out, chop.inputs.audio);\ndevice.connect(pattern.outputs.uni, chop.inputs.cv);\ndevice.connect(chop.outputs.out, fx.inputs.audio);\ndevice.connect(fx.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "pattern-waveform",
+        "type": "parameter",
+        "path": "/pattern-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Pattern"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "Pattern"
+      },
+      {
+        "id": "leftTimeMs",
+        "type": "parameter",
+        "path": "/leftTimeMs",
+        "label": "Left time · ms",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "rightTimeMs",
+        "type": "parameter",
+        "path": "/rightTimeMs",
+        "label": "Right time · ms",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "feedback",
+        "type": "parameter",
+        "path": "/feedback",
+        "label": "Feedback",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "crossfeed",
+        "type": "parameter",
+        "path": "/crossfeed",
+        "label": "Crossfeed",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "lowpassEnabled",
+        "type": "parameter",
+        "path": "/lowpassEnabled",
+        "label": "Feedback lowpass",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Stereo delay"
+      },
+      {
+        "id": "cutoffHz",
+        "type": "parameter",
+        "path": "/cutoffHz",
+        "label": "Filter cutoff (Hz)",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "mix",
+        "type": "parameter",
+        "path": "/mix",
+        "label": "Wet mix",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "pingPong",
+        "type": "parameter",
+        "path": "/pingPong",
+        "label": "Swap tap times",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Stereo delay"
+      },
+      {
+        "id": "width",
+        "type": "parameter",
+        "path": "/width",
+        "label": "Stereo width",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "freeze",
+        "type": "parameter",
+        "path": "/freeze",
+        "label": "Freeze input",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Stereo delay"
+      },
+      {
+        "id": "ducking",
+        "type": "parameter",
+        "path": "/ducking",
+        "label": "Ducking",
+        "group": "Stereo delay"
+      },
+      {
+        "id": "tempoSync",
+        "type": "parameter",
+        "path": "/tempoSync",
+        "label": "Time mode",
+        "choices": [
+          "Free",
+          "Sync"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Stereo delay"
+      },
+      {
+        "id": "leftDivision",
+        "type": "parameter",
+        "path": "/leftDivision",
+        "label": "Left division",
+        "choices": [
+          "1/32",
+          "1/16",
+          "1/8",
+          "1/4",
+          "1/2",
+          "1",
+          "dotted 1/8",
+          "dotted 1/4",
+          "triplet 1/16",
+          "triplet 1/8",
+          "triplet 1/4"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "disabledChoices": [],
+        "group": "Stereo delay"
+      },
+      {
+        "id": "rightDivision",
+        "type": "parameter",
+        "path": "/rightDivision",
+        "label": "Right division",
+        "choices": [
+          "1/32",
+          "1/16",
+          "1/8",
+          "1/4",
+          "1/2",
+          "1",
+          "dotted 1/8",
+          "dotted 1/4",
+          "triplet 1/16",
+          "triplet 1/8",
+          "triplet 1/4"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "disabledChoices": [],
+        "group": "Stereo delay"
+      },
+      {
+        "id": "tempoBpm",
+        "type": "parameter",
+        "path": "/tempoBpm",
+        "label": "Tempo · BPM",
+        "group": "Stereo delay"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

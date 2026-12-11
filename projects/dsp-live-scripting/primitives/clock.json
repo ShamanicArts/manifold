@@ -1,0 +1,595 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 7,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 7,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "clock",
+        "a": 120,
+        "b": 2
+      },
+      {
+        "id": 5,
+        "type": "cv-curve",
+        "a": 0,
+        "b": 1
+      },
+      {
+        "id": 6,
+        "type": "edge-detector",
+        "a": 0.5,
+        "b": 0
+      },
+      {
+        "id": 7,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 8,
+        "type": "ramp",
+        "a": 1000,
+        "b": 0
+      },
+      {
+        "id": 9,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 1,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 9,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 1
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 120
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 2
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 4,
+        "id": 3,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 4
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 400
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 9,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 9,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 9,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/amount",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/division",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": 0,
+      "max": 9,
+      "default": 2
+    },
+    {
+      "path": "/durationMs",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 1,
+      "max": 600000,
+      "default": 400
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/mode",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 1,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    },
+    {
+      "path": "/pulseWidth",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 3,
+      "min": 0.05,
+      "max": 0.95,
+      "default": 0.5
+    },
+    {
+      "path": "/run",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/shape",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 4
+    },
+    {
+      "path": "/tempo",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 20,
+      "max": 300,
+      "default": 120
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 8,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 9,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 9,
+      "id": 2
+    },
+    {
+      "slot": 5,
+      "nodeId": 8,
+      "id": 1
+    },
+    {
+      "slot": 6,
+      "nodeId": 4,
+      "id": 3
+    },
+    {
+      "slot": 7,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 8,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 9,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 10,
+      "nodeId": 9,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/amount"
+    },
+    {
+      "slot": 1,
+      "path": "/division"
+    },
+    {
+      "slot": 2,
+      "path": "/durationMs"
+    },
+    {
+      "slot": 3,
+      "path": "/frequency"
+    },
+    {
+      "slot": 4,
+      "path": "/level"
+    },
+    {
+      "slot": 5,
+      "path": "/mode"
+    },
+    {
+      "slot": 6,
+      "path": "/pulseWidth"
+    },
+    {
+      "slot": 7,
+      "path": "/run"
+    },
+    {
+      "slot": 8,
+      "path": "/shape"
+    },
+    {
+      "slot": 9,
+      "path": "/tempo"
+    },
+    {
+      "slot": 10,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/clock/processors/beat",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/clock/processors/curve",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/clock/processors/edge",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/clock/processors/level",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/clock/processors/sweep",
+      "nodeId": 8
+    },
+    {
+      "path": "/device/clock/processors/tone",
+      "nodeId": 9
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Tempo-synced decay: Clock ticks pass through an edge detector into a ramp; an\n// inverted curve turns each ramp into a decay that shapes the tone level every\n// quarter note.\nimport { createDevice, audio, oscillator, clock, edgeDetector, ramp, cvCurve, modulatedGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'clock', name: 'Tempo-synced decay' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst beat = device.add('beat', clock);\nconst edge = device.add('edge', edgeDetector);\nedge.configure({ threshold: 0.5, holdMs: 0 });\nconst sweep = device.add('sweep', ramp);\nconst curve = device.add('curve', cvCurve);\nconst level = device.add('level', modulatedGain);\nlevel.configure({ base: 0, depth: 1 });\n\ndevice.control('waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('tempo', beat.parameters.tempo, {\n  label: 'Tempo',\n  min: 20,\n  max: 300,\n  default: 120,\n  group: 'Clock',\n});\ndevice.control('division', beat.parameters.division, {\n  label: 'Division',\n  min: 0,\n  max: 9,\n  default: 2,\n  group: 'Clock',\n});\ndevice.control('run', beat.parameters.run, {\n  label: 'Run',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Clock',\n});\ndevice.control('pulseWidth', beat.parameters.pulseWidth, {\n  label: 'Pulse width',\n  min: 0.05,\n  max: 0.95,\n  default: 0.5,\n  group: 'Clock',\n});\ndevice.control('durationMs', sweep.parameters.durationMs, {\n  label: 'Duration',\n  min: 1,\n  max: 600000,\n  default: 400,\n  group: 'Ramp',\n});\ndevice.control('mode', sweep.parameters.mode, {\n  label: 'Mode',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'Ramp',\n});\ndevice.control('shape', curve.parameters.shape, {\n  label: 'Shape',\n  min: 0,\n  max: 4,\n  default: 4,\n  group: 'Curve',\n});\ndevice.control('amount', curve.parameters.amount, {\n  label: 'Amount',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Curve',\n});\n\ndevice.connect(beat.outputs.tick, edge.inputs.cv);\ndevice.connect(edge.outputs.rise, sweep.inputs.trigger);\ndevice.connect(sweep.outputs.out, curve.inputs.cv);\ndevice.connect(curve.outputs.out, level.inputs.cv);\ndevice.connect(tone.outputs.out, level.inputs.audio);\ndevice.connect(level.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "tempo",
+        "type": "parameter",
+        "path": "/tempo",
+        "label": "Tempo",
+        "group": "Clock"
+      },
+      {
+        "id": "division",
+        "type": "parameter",
+        "path": "/division",
+        "label": "Division",
+        "choices": [
+          "Bar",
+          "Half",
+          "Quarter",
+          "Eighth",
+          "Sixteenth",
+          "Thirty-second",
+          "Quarter triplet",
+          "Eighth triplet",
+          "Sixteenth triplet",
+          "Dotted eighth"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "disabledChoices": [],
+        "group": "Clock"
+      },
+      {
+        "id": "run",
+        "type": "parameter",
+        "path": "/run",
+        "label": "Run",
+        "choices": [
+          "Stopped",
+          "Running"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Clock"
+      },
+      {
+        "id": "pulseWidth",
+        "type": "parameter",
+        "path": "/pulseWidth",
+        "label": "Pulse width",
+        "group": "Clock"
+      },
+      {
+        "id": "durationMs",
+        "type": "parameter",
+        "path": "/durationMs",
+        "label": "Duration",
+        "group": "Ramp"
+      },
+      {
+        "id": "mode",
+        "type": "parameter",
+        "path": "/mode",
+        "label": "Mode",
+        "choices": [
+          "One-shot",
+          "Loop",
+          "Free-running"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Ramp"
+      },
+      {
+        "id": "shape",
+        "type": "parameter",
+        "path": "/shape",
+        "label": "Shape",
+        "choices": [
+          "Linear",
+          "Exponential",
+          "Logarithmic",
+          "S-curve",
+          "Inverted"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Curve"
+      },
+      {
+        "id": "amount",
+        "type": "parameter",
+        "path": "/amount",
+        "label": "Amount",
+        "group": "Curve"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

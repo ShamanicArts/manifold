@@ -1,0 +1,348 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 4,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "control-input"
+      },
+      {
+        "id": 6,
+        "type": "control-input"
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 2
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 20
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 220
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 20
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/level-smooth",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 500,
+      "default": 20
+    },
+    {
+      "path": "/level-value",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": -1000000,
+      "max": 1000000,
+      "default": 0
+    },
+    {
+      "path": "/pitch-smooth",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0,
+      "max": 500,
+      "default": 20
+    },
+    {
+      "path": "/pitch-value",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 20,
+      "max": 2000,
+      "default": 220
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 5,
+      "nodeId": 7,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/level"
+    },
+    {
+      "slot": 1,
+      "path": "/level-smooth"
+    },
+    {
+      "slot": 2,
+      "path": "/level-value"
+    },
+    {
+      "slot": 3,
+      "path": "/pitch-smooth"
+    },
+    {
+      "slot": 4,
+      "path": "/pitch-value"
+    },
+    {
+      "slot": 5,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/osc-control/processors/gate",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/osc-control/processors/level",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/osc-control/processors/pitch",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/osc-control/processors/sine",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// OSC and UDP as CV: Two control inputs, each addressed by its instance path:\n// /device/osc-control/processors/level opens a gain and\n// /device/osc-control/processors/pitch sets a sine frequency, from OSC floats\n// or JSON datagrams. Connect networking, then send to the shown ports.\nimport { createDevice, audio, controlInput, oscillator, modulatedGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'osc-control', name: 'OSC and UDP as CV' });\ndevice.output('audio', audio.stereo);\ndevice.network({ osc: '127.0.0.1:0', udp: '127.0.0.1:0' });\n\nconst level = device.add('level', controlInput);\nconst pitch = device.add('pitch', controlInput);\nconst sine = device.add('sine', oscillator);\nsine.configure({ frequency: 220 });\nconst gate = device.add('gate', modulatedGain);\ngate.configure({ base: 0, depth: 1 });\n\ndevice.control('level-value', level.parameters.value, {\n  label: 'Value',\n  min: -1000000,\n  max: 1000000,\n  default: 0,\n  group: 'Level (remote)',\n});\ndevice.control('level-smooth', level.parameters.smooth, {\n  label: 'Smooth (ms)',\n  min: 0,\n  max: 500,\n  default: 20,\n  group: 'Level (remote)',\n});\ndevice.control('pitch-value', pitch.parameters.value, {\n  label: 'Value',\n  min: 20,\n  max: 2000,\n  default: 220,\n  group: 'Pitch (remote)',\n});\ndevice.control('pitch-smooth', pitch.parameters.smooth, {\n  label: 'Smooth (ms)',\n  min: 0,\n  max: 500,\n  default: 20,\n  group: 'Pitch (remote)',\n});\ndevice.control('waveform', sine.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Sine',\n});\ndevice.control('level', sine.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Sine',\n});\n\ndevice.connect(pitch.outputs.out, sine.inputs.frequency);\ndevice.connect(sine.outputs.out, gate.inputs.audio);\ndevice.connect(level.outputs.out, gate.inputs.cv);\ndevice.connect(gate.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "network": {
+      "osc": "127.0.0.1:0",
+      "udp": "127.0.0.1:0"
+    },
+    "view": [
+      {
+        "id": "level-value",
+        "type": "parameter",
+        "path": "/level-value",
+        "label": "Value",
+        "group": "Level (remote)"
+      },
+      {
+        "id": "level-smooth",
+        "type": "parameter",
+        "path": "/level-smooth",
+        "label": "Smooth (ms)",
+        "group": "Level (remote)"
+      },
+      {
+        "id": "pitch-value",
+        "type": "parameter",
+        "path": "/pitch-value",
+        "label": "Value",
+        "group": "Pitch (remote)"
+      },
+      {
+        "id": "pitch-smooth",
+        "type": "parameter",
+        "path": "/pitch-smooth",
+        "label": "Smooth (ms)",
+        "group": "Pitch (remote)"
+      },
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Sine"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Sine"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,503 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 6,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 6,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "midi-input"
+      },
+      {
+        "id": 5,
+        "type": "midi-arpeggiator",
+        "a": 8,
+        "b": 0
+      },
+      {
+        "id": 6,
+        "type": "voice-synth"
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 6
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 0.6
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 0.01
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 0.12
+      },
+      {
+        "nodeId": 6,
+        "id": 3,
+        "value": 0.65
+      },
+      {
+        "nodeId": 6,
+        "id": 4,
+        "value": 0.18
+      },
+      {
+        "nodeId": 6,
+        "id": 5,
+        "value": 0.5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/attack",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.001,
+      "max": 2,
+      "default": 0.01
+    },
+    {
+      "path": "/decay",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0.001,
+      "max": 2,
+      "default": 0.12
+    },
+    {
+      "path": "/direction",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 3,
+      "default": 0
+    },
+    {
+      "path": "/gate",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": 0.05,
+      "max": 1,
+      "default": 0.6
+    },
+    {
+      "path": "/hold",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 5,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/octaves",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 1,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "path": "/rateHz",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0.25,
+      "max": 20,
+      "default": 6
+    },
+    {
+      "path": "/release",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 4,
+      "min": 0.001,
+      "max": 3,
+      "default": 0.18
+    },
+    {
+      "path": "/sustain",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 3,
+      "min": 0,
+      "max": 1,
+      "default": 0.65
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 3,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 4
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 5
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 7,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 8,
+      "nodeId": 6,
+      "id": 4
+    },
+    {
+      "slot": 9,
+      "nodeId": 6,
+      "id": 3
+    },
+    {
+      "slot": 10,
+      "nodeId": 6,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/attack"
+    },
+    {
+      "slot": 1,
+      "path": "/decay"
+    },
+    {
+      "slot": 2,
+      "path": "/direction"
+    },
+    {
+      "slot": 3,
+      "path": "/gate"
+    },
+    {
+      "slot": 4,
+      "path": "/hold"
+    },
+    {
+      "slot": 5,
+      "path": "/level"
+    },
+    {
+      "slot": 6,
+      "path": "/octaves"
+    },
+    {
+      "slot": 7,
+      "path": "/rateHz"
+    },
+    {
+      "slot": 8,
+      "path": "/release"
+    },
+    {
+      "slot": 9,
+      "path": "/sustain"
+    },
+    {
+      "slot": 10,
+      "path": "/waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/midi-arpeggiator/inputs/midi",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/midi-arpeggiator/processors/fx",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/midi-arpeggiator/processors/voice",
+      "nodeId": 6
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// MIDI arpeggiator: Held keyboard notes arpeggiated into the synth voice; Hold\n// keeps them playing.\nimport { createInstrument, midiArpeggiator, voiceSynth } from '@shamanicarts/manifold';\n\nconst instrument = createInstrument({ id: 'midi-arpeggiator', name: 'MIDI arpeggiator' });\n\nconst fx = instrument.add('fx', midiArpeggiator);\nconst voice = instrument.add('voice', voiceSynth);\n\ninstrument.control('rateHz', fx.parameters.rateHz, {\n  label: 'Rate',\n  min: 0.25,\n  max: 20,\n  default: 6,\n  group: 'MIDI arpeggiator',\n});\ninstrument.control('direction', fx.parameters.direction, {\n  label: 'Mode',\n  min: 0,\n  max: 3,\n  default: 0,\n  group: 'MIDI arpeggiator',\n});\ninstrument.control('octaves', fx.parameters.octaves, {\n  label: 'Octaves',\n  min: 1,\n  max: 4,\n  default: 1,\n  group: 'MIDI arpeggiator',\n});\ninstrument.control('gate', fx.parameters.gate, {\n  label: 'Gate length',\n  min: 0.05,\n  max: 1,\n  default: 0.6,\n  group: 'MIDI arpeggiator',\n});\ninstrument.control('hold', fx.parameters.hold, {\n  label: 'Hold',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'MIDI arpeggiator',\n});\ninstrument.control('waveform', voice.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 3,\n  default: 1,\n  group: 'Voice',\n});\ninstrument.control('attack', voice.parameters.attack, {\n  label: 'Attack',\n  min: 0.001,\n  max: 2,\n  default: 0.01,\n  group: 'Voice',\n});\ninstrument.control('decay', voice.parameters.decay, {\n  label: 'Decay',\n  min: 0.001,\n  max: 2,\n  default: 0.12,\n  group: 'Voice',\n});\ninstrument.control('sustain', voice.parameters.sustain, {\n  label: 'Sustain',\n  min: 0,\n  max: 1,\n  default: 0.65,\n  group: 'Voice',\n});\ninstrument.control('release', voice.parameters.release, {\n  label: 'Release',\n  min: 0.001,\n  max: 3,\n  default: 0.18,\n  group: 'Voice',\n});\ninstrument.control('level', voice.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Voice',\n});\n\ninstrument.connect(instrument.inputs.midi, fx.inputs.midi);\ninstrument.connect(fx.outputs.out, voice.inputs.midi);\ninstrument.connect(voice.outputs.out, instrument.outputs.audio);\n\nexport default instrument;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "rateHz",
+        "type": "parameter",
+        "path": "/rateHz",
+        "label": "Rate",
+        "group": "MIDI arpeggiator"
+      },
+      {
+        "id": "direction",
+        "type": "parameter",
+        "path": "/direction",
+        "label": "Mode",
+        "choices": [
+          "Up",
+          "Down",
+          "Ping-pong",
+          "Random"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "disabledChoices": [],
+        "group": "MIDI arpeggiator"
+      },
+      {
+        "id": "octaves",
+        "type": "parameter",
+        "path": "/octaves",
+        "label": "Octaves",
+        "choices": [
+          "1",
+          "2",
+          "3",
+          "4"
+        ],
+        "choiceValues": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "MIDI arpeggiator"
+      },
+      {
+        "id": "gate",
+        "type": "parameter",
+        "path": "/gate",
+        "label": "Gate length",
+        "group": "MIDI arpeggiator"
+      },
+      {
+        "id": "hold",
+        "type": "parameter",
+        "path": "/hold",
+        "label": "Hold",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "MIDI arpeggiator"
+      },
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "disabledChoices": [],
+        "group": "Voice"
+      },
+      {
+        "id": "attack",
+        "type": "parameter",
+        "path": "/attack",
+        "label": "Attack",
+        "group": "Voice"
+      },
+      {
+        "id": "decay",
+        "type": "parameter",
+        "path": "/decay",
+        "label": "Decay",
+        "group": "Voice"
+      },
+      {
+        "id": "sustain",
+        "type": "parameter",
+        "path": "/sustain",
+        "label": "Sustain",
+        "group": "Voice"
+      },
+      {
+        "id": "release",
+        "type": "parameter",
+        "path": "/release",
+        "label": "Release",
+        "group": "Voice"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Voice"
+      },
+      {
+        "id": "keyboard",
+        "type": "keyboard",
+        "firstNote": 48,
+        "noteCount": 25,
+        "group": "Play"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

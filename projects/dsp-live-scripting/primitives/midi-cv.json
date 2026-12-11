@@ -1,0 +1,453 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 6,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 6,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "midi-input"
+      },
+      {
+        "id": 5,
+        "type": "midi-bend"
+      },
+      {
+        "id": 6,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 7,
+        "type": "cv-math",
+        "a": 0,
+        "b": 0
+      },
+      {
+        "id": 8,
+        "type": "cv-math",
+        "a": 0,
+        "b": 0
+      },
+      {
+        "id": 9,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      },
+      {
+        "id": 10,
+        "type": "midi-cc"
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 9,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 10,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 1
+      },
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 7,
+        "inputPort": 0
+      },
+      {
+        "from": 5,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      },
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 9,
+        "inputPort": 2
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 10,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 16
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 5
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 110
+      },
+      {
+        "nodeId": 9,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 9,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 9,
+        "id": 2,
+        "value": 0.5
+      },
+      {
+        "nodeId": 10,
+        "id": 0,
+        "value": 1
+      },
+      {
+        "nodeId": 10,
+        "id": 1,
+        "value": 16
+      },
+      {
+        "nodeId": 10,
+        "id": 2,
+        "value": 5
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/bend-channel",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 16,
+      "default": 16
+    },
+    {
+      "path": "/bend-smooth",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 500,
+      "default": 5
+    },
+    {
+      "path": "/controller",
+      "kind": "parameter",
+      "nodeId": 10,
+      "id": 0,
+      "min": 0,
+      "max": 127,
+      "default": 1
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/waveform",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    },
+    {
+      "path": "/wheel-channel",
+      "kind": "parameter",
+      "nodeId": 10,
+      "id": 1,
+      "min": 0,
+      "max": 16,
+      "default": 16
+    },
+    {
+      "path": "/wheel-smooth",
+      "kind": "parameter",
+      "nodeId": 10,
+      "id": 2,
+      "min": 0,
+      "max": 500,
+      "default": 5
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 10,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 9,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 9,
+      "id": 0
+    },
+    {
+      "slot": 5,
+      "nodeId": 10,
+      "id": 1
+    },
+    {
+      "slot": 6,
+      "nodeId": 10,
+      "id": 2
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/bend-channel"
+    },
+    {
+      "slot": 1,
+      "path": "/bend-smooth"
+    },
+    {
+      "slot": 2,
+      "path": "/controller"
+    },
+    {
+      "slot": 3,
+      "path": "/level"
+    },
+    {
+      "slot": 4,
+      "path": "/waveform"
+    },
+    {
+      "slot": 5,
+      "path": "/wheel-channel"
+    },
+    {
+      "slot": 6,
+      "path": "/wheel-smooth"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/midi-cv/inputs/midi",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/midi-cv/processors/bend",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/midi-cv/processors/gate",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/midi-cv/processors/offset",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/midi-cv/processors/scale",
+      "nodeId": 8
+    },
+    {
+      "path": "/device/midi-cv/processors/sine",
+      "nodeId": 9
+    },
+    {
+      "path": "/device/midi-cv/processors/wheel",
+      "nodeId": 10
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// MIDI CC and bend as CV: The mod wheel (CC 1) opens a gain on a sine and the\n// pitch wheel moves its frequency ±110 Hz, both through control cables and\n// parameter ports: MIDI continuous control as ordinary CV.\nimport { createInstrument, midiCc, midiBend, oscillator, cvMath, modulatedGain } from '@shamanicarts/manifold';\n\nconst instrument = createInstrument({ id: 'midi-cv', name: 'MIDI CC and bend as CV' });\n\nconst wheel = instrument.add('wheel', midiCc);\nconst bend = instrument.add('bend', midiBend);\nconst sine = instrument.add('sine', oscillator);\nsine.configure({ frequency: 220 });\nconst scale = instrument.add('scale', cvMath);\nscale.configure({ operation: 2, constant: 110 });\nconst offset = instrument.add('offset', cvMath);\noffset.configure({ operation: 0, constant: 220 });\nconst gate = instrument.add('gate', modulatedGain);\ngate.configure({ base: 0, depth: 1 });\n\ninstrument.control('controller', wheel.parameters.controller, {\n  label: 'Controller',\n  min: 0,\n  max: 127,\n  default: 1,\n  group: 'Mod wheel',\n});\ninstrument.control('wheel-channel', wheel.parameters.channel, {\n  label: 'Channel (16 = any)',\n  min: 0,\n  max: 16,\n  default: 16,\n  group: 'Mod wheel',\n});\ninstrument.control('wheel-smooth', wheel.parameters.smooth, {\n  label: 'Smooth (ms)',\n  min: 0,\n  max: 500,\n  default: 5,\n  group: 'Mod wheel',\n});\ninstrument.control('bend-channel', bend.parameters.channel, {\n  label: 'Channel (16 = any)',\n  min: 0,\n  max: 16,\n  default: 16,\n  group: 'Pitch wheel',\n});\ninstrument.control('bend-smooth', bend.parameters.smooth, {\n  label: 'Smooth (ms)',\n  min: 0,\n  max: 500,\n  default: 5,\n  group: 'Pitch wheel',\n});\ninstrument.control('waveform', sine.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Sine',\n});\ninstrument.control('level', sine.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Sine',\n});\n\ninstrument.connect(instrument.inputs.midi, wheel.inputs.midi);\ninstrument.connect(instrument.inputs.midi, bend.inputs.midi);\ninstrument.connect(bend.outputs.out, scale.inputs.a);\ninstrument.connect(scale.outputs.out, offset.inputs.a);\ninstrument.connect(offset.outputs.out, sine.inputs.frequency);\ninstrument.connect(sine.outputs.out, gate.inputs.audio);\ninstrument.connect(wheel.outputs.out, gate.inputs.cv);\ninstrument.connect(gate.outputs.out, instrument.outputs.audio);\n\nexport default instrument;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "controller",
+        "type": "parameter",
+        "path": "/controller",
+        "label": "Controller",
+        "group": "Mod wheel"
+      },
+      {
+        "id": "wheel-channel",
+        "type": "parameter",
+        "path": "/wheel-channel",
+        "label": "Channel (16 = any)",
+        "group": "Mod wheel"
+      },
+      {
+        "id": "wheel-smooth",
+        "type": "parameter",
+        "path": "/wheel-smooth",
+        "label": "Smooth (ms)",
+        "group": "Mod wheel"
+      },
+      {
+        "id": "bend-channel",
+        "type": "parameter",
+        "path": "/bend-channel",
+        "label": "Channel (16 = any)",
+        "group": "Pitch wheel"
+      },
+      {
+        "id": "bend-smooth",
+        "type": "parameter",
+        "path": "/bend-smooth",
+        "label": "Smooth (ms)",
+        "group": "Pitch wheel"
+      },
+      {
+        "id": "waveform",
+        "type": "parameter",
+        "path": "/waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Sine"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Sine"
+      },
+      {
+        "id": "keyboard",
+        "type": "keyboard",
+        "firstNote": 48,
+        "noteCount": 25,
+        "group": "Play"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

@@ -1,0 +1,569 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 5,
+        "type": "loop-capture",
+        "a": 2,
+        "b": 1
+      },
+      {
+        "id": 6,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 7,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 2,
+        "to": 4,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 5,
+        "id": 6,
+        "value": 0.5
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 3
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 0.16
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.16
+    },
+    {
+      "path": "/loopMix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 5,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/overdub",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/overdubLevel",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 6,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/pattern-waveform",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/play",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 3
+    },
+    {
+      "path": "/record",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/reverse",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 4,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/speed",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 3,
+      "min": 0.25,
+      "max": 2,
+      "default": 1
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 1,
+      "nodeId": 7,
+      "id": 2
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 5
+    },
+    {
+      "slot": 3,
+      "nodeId": 5,
+      "id": 2
+    },
+    {
+      "slot": 4,
+      "nodeId": 5,
+      "id": 6
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 7,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 8,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 9,
+      "nodeId": 5,
+      "id": 4
+    },
+    {
+      "slot": 10,
+      "nodeId": 5,
+      "id": 3
+    },
+    {
+      "slot": 11,
+      "nodeId": 7,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/frequency"
+    },
+    {
+      "slot": 1,
+      "path": "/level"
+    },
+    {
+      "slot": 2,
+      "path": "/loopMix"
+    },
+    {
+      "slot": 3,
+      "path": "/overdub"
+    },
+    {
+      "slot": 4,
+      "path": "/overdubLevel"
+    },
+    {
+      "slot": 5,
+      "path": "/pattern-waveform"
+    },
+    {
+      "slot": 6,
+      "path": "/play"
+    },
+    {
+      "slot": 7,
+      "path": "/rate"
+    },
+    {
+      "slot": 8,
+      "path": "/record"
+    },
+    {
+      "slot": 9,
+      "path": "/reverse"
+    },
+    {
+      "slot": 10,
+      "path": "/speed"
+    },
+    {
+      "slot": 11,
+      "path": "/tone-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/loop-capture/processors/chop",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/loop-capture/processors/loop",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/loop-capture/processors/pattern",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/loop-capture/processors/tone",
+      "nodeId": 7
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Loop capture: The monolithic loop capture node on a chopped tone: record,\n// play, overdub, speed and direction.\nimport { createDevice, audio, oscillator, lfo, modulatedGain, loopCapture } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'loop-capture', name: 'Loop capture' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst pattern = device.add('pattern', lfo);\nconst chop = device.add('chop', modulatedGain);\nchop.configure({ base: 0, depth: 1 });\nconst loop = device.add('loop', loopCapture);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Tone',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Tone',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.16,\n  group: 'Tone',\n});\ndevice.control('pattern-waveform', pattern.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'Pattern',\n});\ndevice.control('rate', pattern.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 3,\n  group: 'Pattern',\n});\ndevice.control('record', loop.parameters.record, {\n  label: 'Record',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('play', loop.parameters.play, {\n  label: 'Play',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('overdub', loop.parameters.overdub, {\n  label: 'Overdub',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('speed', loop.parameters.speed, {\n  label: 'Speed',\n  min: 0.25,\n  max: 2,\n  default: 1,\n  group: 'Loop',\n});\ndevice.control('reverse', loop.parameters.reverse, {\n  label: 'Reverse',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'Loop',\n});\ndevice.control('loopMix', loop.parameters.loopMix, {\n  label: 'Loop mix',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'Loop',\n});\ndevice.control('overdubLevel', loop.parameters.overdubLevel, {\n  label: 'Overdub level',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'Loop',\n});\n\ndevice.connect(tone.outputs.out, chop.inputs.audio);\ndevice.connect(pattern.outputs.uni, chop.inputs.cv);\ndevice.connect(chop.outputs.out, loop.inputs.audio);\ndevice.connect(loop.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Tone"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Tone"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Tone"
+      },
+      {
+        "id": "pattern-waveform",
+        "type": "parameter",
+        "path": "/pattern-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "Pattern"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "Pattern"
+      },
+      {
+        "id": "record",
+        "type": "parameter",
+        "path": "/record",
+        "label": "Record",
+        "choices": [
+          "Stopped",
+          "Recording"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "play",
+        "type": "parameter",
+        "path": "/play",
+        "label": "Play",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "overdub",
+        "type": "parameter",
+        "path": "/overdub",
+        "label": "Overdub",
+        "choices": [
+          "Off",
+          "On"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "speed",
+        "type": "parameter",
+        "path": "/speed",
+        "label": "Speed",
+        "group": "Loop"
+      },
+      {
+        "id": "reverse",
+        "type": "parameter",
+        "path": "/reverse",
+        "label": "Reverse",
+        "choices": [
+          "Forward",
+          "Reverse"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Loop"
+      },
+      {
+        "id": "loopMix",
+        "type": "parameter",
+        "path": "/loopMix",
+        "label": "Loop mix",
+        "group": "Loop"
+      },
+      {
+        "id": "overdubLevel",
+        "type": "parameter",
+        "path": "/overdubLevel",
+        "label": "Overdub level",
+        "group": "Loop"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

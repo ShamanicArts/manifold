@@ -1,0 +1,26 @@
+[package]
+name = "manifold-plugin-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared plug-in graph host runtime, lock-free mailboxes, capture staging, and script dispatch for CLAP and VST3 adapters."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "plugin", "clap", "vst3"]
+categories = ["multimedia::audio"]
+
+[dependencies]
+base64 = "0.22.1"
+crossbeam-queue = "0.3.14"
+manifold-core = { version = "0.1.0", path = "../manifold-core" }
+manifold-native = { version = "0.1.0", path = "../manifold-native" }
+manifold-project-js = { path = "../manifold-project-js" }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+manifold-editor = { version = "0.1.0", path = "../manifold-editor" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }

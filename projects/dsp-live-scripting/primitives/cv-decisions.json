@@ -1,0 +1,757 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 0,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "cv-compare"
+      },
+      {
+        "id": 5,
+        "type": "modulated-gain",
+        "a": 0.5,
+        "b": 0.4
+      },
+      {
+        "id": 6,
+        "type": "cv-mix",
+        "a": 1,
+        "b": 0.5
+      },
+      {
+        "id": 7,
+        "type": "lfo",
+        "a": 2
+      },
+      {
+        "id": 8,
+        "type": "cv-range"
+      },
+      {
+        "id": 9,
+        "type": "oscillator",
+        "a": 220,
+        "b": 0.4
+      }
+    ],
+    "connections": [
+      {
+        "from": 7,
+        "outputPort": 0,
+        "to": 4,
+        "inputPort": 0
+      },
+      {
+        "from": 9,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      },
+      {
+        "from": 6,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 1
+      },
+      {
+        "from": 8,
+        "outputPort": 0,
+        "to": 6,
+        "inputPort": 0
+      },
+      {
+        "from": 4,
+        "outputPort": 1,
+        "to": 6,
+        "inputPort": 1
+      },
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 8,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 4,
+        "id": 0,
+        "value": 2
+      },
+      {
+        "nodeId": 4,
+        "id": 1,
+        "value": 0.2
+      },
+      {
+        "nodeId": 4,
+        "id": 2,
+        "value": 0.05
+      },
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.4
+      },
+      {
+        "nodeId": 6,
+        "id": 0,
+        "value": 0.5
+      },
+      {
+        "nodeId": 6,
+        "id": 1,
+        "value": 0.5
+      },
+      {
+        "nodeId": 6,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 3,
+        "value": 0
+      },
+      {
+        "nodeId": 6,
+        "id": 4,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 1,
+        "value": 20
+      },
+      {
+        "nodeId": 8,
+        "id": 0,
+        "value": 0.1
+      },
+      {
+        "nodeId": 8,
+        "id": 1,
+        "value": 0.8
+      },
+      {
+        "nodeId": 8,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 9,
+        "id": 0,
+        "value": 0
+      },
+      {
+        "nodeId": 9,
+        "id": 1,
+        "value": 220
+      },
+      {
+        "nodeId": 9,
+        "id": 2,
+        "value": 0.4
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/base",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0.5
+    },
+    {
+      "path": "/depth",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": -2,
+      "max": 2,
+      "default": 0.4
+    },
+    {
+      "path": "/direction",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 2
+    },
+    {
+      "path": "/frequency",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 1,
+      "min": 20,
+      "max": 16000,
+      "default": 220
+    },
+    {
+      "path": "/hysteresis",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 2,
+      "min": 0,
+      "max": 0.5,
+      "default": 0.05
+    },
+    {
+      "path": "/input1",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/input2",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "path": "/input3",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/input4",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 3,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/level",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "path": "/maximum",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.8
+    },
+    {
+      "path": "/minimum",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.1
+    },
+    {
+      "path": "/mode",
+      "kind": "parameter",
+      "nodeId": 8,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "path": "/modulator-waveform",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0
+    },
+    {
+      "path": "/offset",
+      "kind": "parameter",
+      "nodeId": 6,
+      "id": 4,
+      "min": -1,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "path": "/rate",
+      "kind": "parameter",
+      "nodeId": 7,
+      "id": 1,
+      "min": 0.05,
+      "max": 20,
+      "default": 20
+    },
+    {
+      "path": "/threshold",
+      "kind": "parameter",
+      "nodeId": 4,
+      "id": 1,
+      "min": -1,
+      "max": 1,
+      "default": 0.2
+    },
+    {
+      "path": "/tone-waveform",
+      "kind": "parameter",
+      "nodeId": 9,
+      "id": 0,
+      "min": 0,
+      "max": 4,
+      "default": 0
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 4,
+      "id": 0
+    },
+    {
+      "slot": 3,
+      "nodeId": 9,
+      "id": 1
+    },
+    {
+      "slot": 4,
+      "nodeId": 4,
+      "id": 2
+    },
+    {
+      "slot": 5,
+      "nodeId": 6,
+      "id": 0
+    },
+    {
+      "slot": 6,
+      "nodeId": 6,
+      "id": 1
+    },
+    {
+      "slot": 7,
+      "nodeId": 6,
+      "id": 2
+    },
+    {
+      "slot": 8,
+      "nodeId": 6,
+      "id": 3
+    },
+    {
+      "slot": 9,
+      "nodeId": 9,
+      "id": 2
+    },
+    {
+      "slot": 10,
+      "nodeId": 8,
+      "id": 1
+    },
+    {
+      "slot": 11,
+      "nodeId": 8,
+      "id": 0
+    },
+    {
+      "slot": 12,
+      "nodeId": 8,
+      "id": 2
+    },
+    {
+      "slot": 13,
+      "nodeId": 7,
+      "id": 0
+    },
+    {
+      "slot": 14,
+      "nodeId": 6,
+      "id": 4
+    },
+    {
+      "slot": 15,
+      "nodeId": 7,
+      "id": 1
+    },
+    {
+      "slot": 16,
+      "nodeId": 4,
+      "id": 1
+    },
+    {
+      "slot": 17,
+      "nodeId": 9,
+      "id": 0
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/base"
+    },
+    {
+      "slot": 1,
+      "path": "/depth"
+    },
+    {
+      "slot": 2,
+      "path": "/direction"
+    },
+    {
+      "slot": 3,
+      "path": "/frequency"
+    },
+    {
+      "slot": 4,
+      "path": "/hysteresis"
+    },
+    {
+      "slot": 5,
+      "path": "/input1"
+    },
+    {
+      "slot": 6,
+      "path": "/input2"
+    },
+    {
+      "slot": 7,
+      "path": "/input3"
+    },
+    {
+      "slot": 8,
+      "path": "/input4"
+    },
+    {
+      "slot": 9,
+      "path": "/level"
+    },
+    {
+      "slot": 10,
+      "path": "/maximum"
+    },
+    {
+      "slot": 11,
+      "path": "/minimum"
+    },
+    {
+      "slot": 12,
+      "path": "/mode"
+    },
+    {
+      "slot": 13,
+      "path": "/modulator-waveform"
+    },
+    {
+      "slot": 14,
+      "path": "/offset"
+    },
+    {
+      "slot": 15,
+      "path": "/rate"
+    },
+    {
+      "slot": 16,
+      "path": "/threshold"
+    },
+    {
+      "slot": 17,
+      "path": "/tone-waveform"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/cv-decisions/processors/compare",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/cv-decisions/processors/gain",
+      "nodeId": 5
+    },
+    {
+      "path": "/device/cv-decisions/processors/mix",
+      "nodeId": 6
+    },
+    {
+      "path": "/device/cv-decisions/processors/modulator",
+      "nodeId": 7
+    },
+    {
+      "path": "/device/cv-decisions/processors/range",
+      "nodeId": 8
+    },
+    {
+      "path": "/device/cv-decisions/processors/tone",
+      "nodeId": 9
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// CV decisions: A comparator turns a fast LFO into a gate and a trigger; the\n// ranged gate and the trigger pulses are mixed into the level of a tone.\nimport { createDevice, audio, oscillator, lfo, cvCompare, cvRange, cvMix, modulatedGain } from '@shamanicarts/manifold';\n\nconst device = createDevice({ id: 'cv-decisions', name: 'CV decisions' });\ndevice.output('audio', audio.stereo);\n\nconst tone = device.add('tone', oscillator);\nconst modulator = device.add('modulator', lfo);\nconst compare = device.add('compare', cvCompare);\nconst range = device.add('range', cvRange);\nconst mix = device.add('mix', cvMix);\nconst gain = device.add('gain', modulatedGain);\n\ndevice.control('tone-waveform', tone.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 4,\n  default: 0,\n  group: 'Oscillator',\n});\ndevice.control('frequency', tone.parameters.frequency, {\n  label: 'Frequency',\n  min: 20,\n  max: 16000,\n  default: 220,\n  group: 'Oscillator',\n});\ndevice.control('level', tone.parameters.level, {\n  label: 'Level',\n  min: 0,\n  max: 1,\n  default: 0.4,\n  group: 'Oscillator',\n});\ndevice.control('modulator-waveform', modulator.parameters.waveform, {\n  label: 'Waveform',\n  min: 0,\n  max: 2,\n  default: 0,\n  group: 'LFO',\n});\ndevice.control('rate', modulator.parameters.rate, {\n  label: 'Rate',\n  min: 0.05,\n  max: 20,\n  default: 20,\n  group: 'LFO',\n});\ndevice.control('direction', compare.parameters.direction, {\n  label: 'Direction',\n  min: 0,\n  max: 2,\n  default: 2,\n  group: 'CV compare',\n});\ndevice.control('threshold', compare.parameters.threshold, {\n  label: 'Threshold',\n  min: -1,\n  max: 1,\n  default: 0.2,\n  group: 'CV compare',\n});\ndevice.control('hysteresis', compare.parameters.hysteresis, {\n  label: 'Hysteresis',\n  min: 0,\n  max: 0.5,\n  default: 0.05,\n  group: 'CV compare',\n});\ndevice.control('minimum', range.parameters.minimum, {\n  label: 'Minimum',\n  min: 0,\n  max: 1,\n  default: 0.1,\n  group: 'CV range',\n});\ndevice.control('maximum', range.parameters.maximum, {\n  label: 'Maximum',\n  min: 0,\n  max: 1,\n  default: 0.8,\n  group: 'CV range',\n});\ndevice.control('mode', range.parameters.mode, {\n  label: 'Mode',\n  min: 0,\n  max: 1,\n  default: 1,\n  group: 'CV range',\n});\ndevice.control('input1', mix.parameters.input1, {\n  label: 'Input 1',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'CV mixer',\n});\ndevice.control('input2', mix.parameters.input2, {\n  label: 'Input 2',\n  min: 0,\n  max: 1,\n  default: 0.5,\n  group: 'CV mixer',\n});\ndevice.control('input3', mix.parameters.input3, {\n  label: 'Input 3',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'CV mixer',\n});\ndevice.control('input4', mix.parameters.input4, {\n  label: 'Input 4',\n  min: 0,\n  max: 1,\n  default: 0,\n  group: 'CV mixer',\n});\ndevice.control('offset', mix.parameters.offset, {\n  label: 'Offset',\n  min: -1,\n  max: 1,\n  default: 0,\n  group: 'CV mixer',\n});\ndevice.control('base', gain.parameters.base, {\n  label: 'Base',\n  min: 0,\n  max: 2,\n  default: 0.5,\n  group: 'CV gain',\n});\ndevice.control('depth', gain.parameters.depth, {\n  label: 'Depth',\n  min: -2,\n  max: 2,\n  default: 0.4,\n  group: 'CV gain',\n});\n\ndevice.connect(modulator.outputs.out, compare.inputs.cv);\ndevice.connect(compare.outputs.gate, range.inputs.cv);\ndevice.connect(range.outputs.out, mix.inputs[\"in-1\"]);\ndevice.connect(compare.outputs.trig, mix.inputs[\"in-2\"]);\ndevice.connect(mix.outputs.out, gain.inputs.cv);\ndevice.connect(tone.outputs.out, gain.inputs.audio);\ndevice.connect(gain.outputs.out, device.outputs.audio);\n\nexport default device;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "tone-waveform",
+        "type": "parameter",
+        "path": "/tone-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Saw",
+          "Square",
+          "Triangle",
+          "Blend"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Oscillator"
+      },
+      {
+        "id": "frequency",
+        "type": "parameter",
+        "path": "/frequency",
+        "label": "Frequency",
+        "group": "Oscillator"
+      },
+      {
+        "id": "level",
+        "type": "parameter",
+        "path": "/level",
+        "label": "Level",
+        "group": "Oscillator"
+      },
+      {
+        "id": "modulator-waveform",
+        "type": "parameter",
+        "path": "/modulator-waveform",
+        "label": "Waveform",
+        "choices": [
+          "Sine",
+          "Triangle",
+          "Square"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "LFO"
+      },
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "Rate",
+        "group": "LFO"
+      },
+      {
+        "id": "direction",
+        "type": "parameter",
+        "path": "/direction",
+        "label": "Direction",
+        "choices": [
+          "Rise",
+          "Fall",
+          "Both"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2
+        ],
+        "disabledChoices": [],
+        "group": "CV compare"
+      },
+      {
+        "id": "threshold",
+        "type": "parameter",
+        "path": "/threshold",
+        "label": "Threshold",
+        "group": "CV compare"
+      },
+      {
+        "id": "hysteresis",
+        "type": "parameter",
+        "path": "/hysteresis",
+        "label": "Hysteresis",
+        "group": "CV compare"
+      },
+      {
+        "id": "minimum",
+        "type": "parameter",
+        "path": "/minimum",
+        "label": "Minimum",
+        "group": "CV range"
+      },
+      {
+        "id": "maximum",
+        "type": "parameter",
+        "path": "/maximum",
+        "label": "Maximum",
+        "group": "CV range"
+      },
+      {
+        "id": "mode",
+        "type": "parameter",
+        "path": "/mode",
+        "label": "Mode",
+        "choices": [
+          "Clamp",
+          "Remap"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "CV range"
+      },
+      {
+        "id": "input1",
+        "type": "parameter",
+        "path": "/input1",
+        "label": "Input 1",
+        "group": "CV mixer"
+      },
+      {
+        "id": "input2",
+        "type": "parameter",
+        "path": "/input2",
+        "label": "Input 2",
+        "group": "CV mixer"
+      },
+      {
+        "id": "input3",
+        "type": "parameter",
+        "path": "/input3",
+        "label": "Input 3",
+        "group": "CV mixer"
+      },
+      {
+        "id": "input4",
+        "type": "parameter",
+        "path": "/input4",
+        "label": "Input 4",
+        "group": "CV mixer"
+      },
+      {
+        "id": "offset",
+        "type": "parameter",
+        "path": "/offset",
+        "label": "Offset",
+        "group": "CV mixer"
+      },
+      {
+        "id": "base",
+        "type": "parameter",
+        "path": "/base",
+        "label": "Base",
+        "group": "CV gain"
+      },
+      {
+        "id": "depth",
+        "type": "parameter",
+        "path": "/depth",
+        "label": "Depth",
+        "group": "CV gain"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

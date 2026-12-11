@@ -1,0 +1,233 @@
+//! A deliberately bounded native reader for the browser graph project bundle.
+//! JSON and PCM decoding happen before the processor reaches an audio callback.
+//!
+//! `mod.rs` owns the project types and read accessors; parsing, preparation,
+//! live edits, loop-state, asset embedding, state handoff, replacement and
+//! save each live in their own submodule.
+
+use manifold_core::graph::GraphDescription;
+use manifold_core::io::IoLayout;
+use manifold_core::sine_bank::PartialSet;
+use serde_json::Value;
+
+use crate::parameters::{HostBinding, HostParameter};
+use crate::{DEFAULT_TYPE_PARAMETERS, NativeError, NativeProcessor};
+
+mod assets;
+mod handoff;
+mod live_edit;
+mod loop_state;
+mod parse;
+mod prepare;
+mod replacement;
+mod save;
+
+pub use assets::replace_sample_asset;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProjectError {
+    Invalid(&'static str),
+    UnsupportedNode(String),
+    Prepare(NativeError),
+}
+
+#[derive(Debug)]
+struct Parameter {
+    node: u32,
+    id: u32,
+    value: f32,
+}
+
+/// Stable project path bound to one numeric graph parameter. Metadata lives in
+/// the portable document; audio hosts resolve it on their control thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParameterEndpoint {
+    pub path: String,
+    pub node: u32,
+    pub id: u32,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectControl {
+    pub path: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub value: f64,
+    pub discrete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedInstance {
+    pub path: String,
+    pub node: u32,
+}
+
+#[derive(Debug)]
+struct Asset {
+    node: u32,
+    rate: f32,
+    stereo: Vec<f32>,
+}
+
+struct Target {
+    node: u32,
+    index: u32,
+    partials: PartialSet,
+}
+
+struct TemporalRecipe {
+    node: u32,
+    speed: f32,
+    smooth: f32,
+    contrast: f32,
+    recipe: [f32; 11],
+}
+
+/// A parsed v1 graph project; unsupported nodes fail explicitly.
+pub struct NativeProject {
+    document: Value,
+    graph: GraphDescription,
+    io: Option<IoLayout>,
+    parameters: Vec<Parameter>,
+    endpoints: Vec<ParameterEndpoint>,
+    controls: Vec<ProjectControl>,
+    instances: Vec<NamedInstance>,
+    host_parameters: Vec<HostParameter>,
+    host_bindings: Vec<HostBinding>,
+    assets: Vec<Asset>,
+    sample_bindings: Vec<(u32, u32)>,
+    targets: Vec<Target>,
+    temporal: Vec<TemporalRecipe>,
+    fx_type_parameters: Option<[[f32; 5]; 21]>,
+}
+
+/// Keep the portable project beside its prepared processor for host state saves.
+/// Saving is a control-thread operation after the host has synchronized processing.
+pub struct PreparedNativeProject {
+    pub processor: NativeProcessor,
+    document: Value,
+    node_identities: Vec<PreparedNodeIdentity>,
+    inherited_parameters: Vec<InheritedParameter>,
+    loop_history: Vec<LoopHistory>,
+    resource_history: Vec<(u64, u64)>,
+    authored_history: bool,
+    sample_rate: f32,
+    loop_specs: Vec<(u32, usize)>,
+    capture_capacity: usize,
+}
+
+struct InheritedParameter {
+    source_index: usize,
+    source_node: u64,
+    id: u32,
+    target_node: u64,
+}
+
+struct LoopHistory {
+    target_node: u64,
+    source_node: u64,
+    parameters: [f32; 7],
+    inherit: [bool; 7],
+    transferred: bool,
+}
+
+struct PreparedNodeIdentity {
+    id: u64,
+    kind: String,
+    path: Option<String>,
+}
+
+/// A route validated against the prepared graph topology, with a
+/// portable project document to commit after the audio block accepts it.
+pub struct StagedRoute {
+    pub document: Vec<u8>,
+    pub to: u32,
+    pub input_port: usize,
+    pub source: Option<(u32, usize)>,
+}
+
+impl NativeProject {
+    pub fn io_layout(&self) -> Option<&IoLayout> {
+        self.io.as_ref()
+    }
+
+    pub(crate) fn host_parameter_display(&self, slot: usize, parameter: Option<HostParameter>)
+        -> crate::parameters::HostParameterDisplay
+    {
+        let endpoint = parameter.and_then(|p| self.endpoints.iter()
+            .find(|endpoint| u64::from(endpoint.node) == p.node && endpoint.id == p.local_id));
+        let view = endpoint.and_then(|endpoint| self.document["liveAuthoring"]["view"].as_array()
+            .and_then(|view| view.iter().find(|item| item["path"] == endpoint.path)));
+        let reserved = self.document["hostAssignments"].as_array().and_then(|assignments|
+            assignments.iter().find(|entry| entry["slot"].as_u64() == Some(slot as u64)))
+            .and_then(|entry| entry["path"].as_str());
+        let path = endpoint.map(|e| e.path.as_str()).or(reserved).unwrap_or("").trim_start_matches('/');
+        let (module, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+        let name = view.and_then(|v| v["label"].as_str()).filter(|name| !name.is_empty())
+            .map(str::to_owned).unwrap_or_else(|| {
+                if leaf.is_empty() { format!("Automation {}", slot + 1) }
+                else { leaf.replace(['-', '_'], " ") }
+            });
+        let unit = view.and_then(|v| v["unit"].as_str()).unwrap_or("").to_owned();
+        let choices = view.and_then(|v| v["choices"].as_array()).map(|choices| {
+            choices.iter().enumerate().filter_map(|(index, choice)| Some((
+                view.and_then(|v| v["choiceValues"][index].as_f64()).unwrap_or(index as f64),
+                choice.as_str()?.to_owned(),
+            ))).collect()
+        }).unwrap_or_default();
+        let default_value = endpoint.map(|e| e.default as f32).or_else(|| parameter.map(|p| p.initial)).unwrap_or(0.);
+        crate::parameters::HostParameterDisplay { name, module: module.to_owned(), unit, parameter, default_value, choices }
+    }
+
+    pub fn host_parameters(&self) -> &[HostParameter] {
+        &self.host_parameters
+    }
+
+    pub fn parameter_endpoints(&self) -> &[ParameterEndpoint] {
+        &self.endpoints
+    }
+
+    pub fn endpoint(&self, path: &str) -> Option<&ParameterEndpoint> {
+        self.endpoints.iter().find(|endpoint| endpoint.path == path)
+    }
+
+    pub fn controls(&self) -> &[ProjectControl] {
+        &self.controls
+    }
+
+    pub fn instances(&self) -> &[NamedInstance] {
+        &self.instances
+    }
+
+    pub fn instance(&self, path: &str) -> Option<&NamedInstance> {
+        self.instances.iter().find(|instance| instance.path == path)
+    }
+
+    pub fn control(&self, path: &str) -> Option<&ProjectControl> {
+        self.controls.iter().find(|control| control.path == path)
+    }
+
+    pub fn endpoint_host_slot(&self, path: &str) -> Option<u32> {
+        let endpoint = self.endpoint(path)?;
+        let target = crate::parameters::graph_parameter_id(endpoint.node, endpoint.id);
+        self.host_bindings
+            .iter()
+            .find(|binding| binding.graph_parameter == target)
+            .map(|binding| binding.slot)
+    }
+
+    pub fn host_bindings(&self) -> &[HostBinding] {
+        &self.host_bindings
+    }
+
+    pub fn fx_type_parameters(&self) -> [[f32; 5]; 21] {
+        self.fx_type_parameters.unwrap_or(DEFAULT_TYPE_PARAMETERS)
+    }
+}
+
+#[cfg(test)]
+mod tests;

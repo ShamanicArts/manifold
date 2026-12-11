@@ -1,0 +1,209 @@
+{
+  "format": "manifold.project",
+  "schemaVersion": 1,
+  "projectId": "manifold.graph-workspace",
+  "signal": {
+    "inputs": 2,
+    "outputs": 2,
+    "io": {
+      "version": 1,
+      "inputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "outputs": [
+        {
+          "id": "audio",
+          "name": "audio",
+          "channels": 2,
+          "optional": false
+        }
+      ],
+      "inputBindings": [
+        {
+          "nodeId": 1,
+          "channels": [
+            null,
+            null
+          ]
+        },
+        {
+          "nodeId": 4,
+          "channels": [
+            {
+              "bus": 0,
+              "channel": 0
+            },
+            {
+              "bus": 0,
+              "channel": 1
+            }
+          ]
+        }
+      ],
+      "outputBindings": [
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 0
+        },
+        {
+          "nodeId": 5,
+          "outputPort": 0,
+          "channel": 1
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "id": 1,
+        "type": "input.raw"
+      },
+      {
+        "id": 3,
+        "type": "output"
+      },
+      {
+        "id": 4,
+        "type": "input.raw"
+      },
+      {
+        "id": 5,
+        "type": "legacy-filter"
+      }
+    ],
+    "connections": [
+      {
+        "from": 4,
+        "outputPort": 0,
+        "to": 5,
+        "inputPort": 0
+      }
+    ],
+    "initialParameters": [
+      {
+        "nodeId": 5,
+        "id": 0,
+        "value": 1400
+      },
+      {
+        "nodeId": 5,
+        "id": 1,
+        "value": 0.1
+      },
+      {
+        "nodeId": 5,
+        "id": 2,
+        "value": 1
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "path": "/cutoffHz",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 0,
+      "min": 20,
+      "max": 18000,
+      "default": 1400
+    },
+    {
+      "path": "/resonance",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 1,
+      "min": 0,
+      "max": 1,
+      "default": 0.1
+    },
+    {
+      "path": "/wetMix",
+      "kind": "parameter",
+      "nodeId": 5,
+      "id": 2,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  ],
+  "hostBindings": [
+    {
+      "slot": 0,
+      "nodeId": 5,
+      "id": 0
+    },
+    {
+      "slot": 1,
+      "nodeId": 5,
+      "id": 1
+    },
+    {
+      "slot": 2,
+      "nodeId": 5,
+      "id": 2
+    }
+  ],
+  "hostAssignments": [
+    {
+      "slot": 0,
+      "path": "/cutoffHz"
+    },
+    {
+      "slot": 1,
+      "path": "/resonance"
+    },
+    {
+      "slot": 2,
+      "path": "/wetMix"
+    }
+  ],
+  "instances": [
+    {
+      "path": "/device/legacy-filter/inputs/audio",
+      "nodeId": 4
+    },
+    {
+      "path": "/device/legacy-filter/processors/filter",
+      "nodeId": 5
+    }
+  ],
+  "liveAuthoring": {
+    "format": "manifold.live-project",
+    "version": 1,
+    "source": "// Legacy Filter: Original FilterNode scalar algorithm, with cutoff, resonance\n// and wet mix. Distinct from the four-mode SVF primitive.\n// Based on dsp/core/nodes/FilterNode.cpp.\nimport { createEffect, legacyFilter } from '@shamanicarts/manifold';\n\nconst effect = createEffect({ id: 'legacy-filter', name: 'Legacy Filter' });\n\nconst filter = effect.add('filter', legacyFilter);\n\neffect.control('cutoffHz', filter.parameters.cutoffHz, {\n  label: 'Cutoff Hz',\n  min: 20,\n  max: 18000,\n  default: 1400,\n});\neffect.control('resonance', filter.parameters.resonance, {\n  label: 'Resonance',\n  min: 0,\n  max: 1,\n  default: 0.1,\n});\neffect.control('wetMix', filter.parameters.wetMix, {\n  label: 'Wet mix',\n  min: 0,\n  max: 1,\n  default: 1,\n});\n\neffect.connect(effect.inputs.audio, filter.inputs.audio);\neffect.connect(filter.outputs.out, effect.outputs.audio);\n\nexport default effect;\n",
+    "files": [],
+    "composition": {
+      "version": 1,
+      "definitions": [],
+      "nodes": [],
+      "connections": []
+    },
+    "view": [
+      {
+        "id": "cutoffHz",
+        "type": "parameter",
+        "path": "/cutoffHz",
+        "label": "Cutoff Hz"
+      },
+      {
+        "id": "resonance",
+        "type": "parameter",
+        "path": "/resonance",
+        "label": "Resonance"
+      },
+      {
+        "id": "wetMix",
+        "type": "parameter",
+        "path": "/wetMix",
+        "label": "Wet mix"
+      }
+    ],
+    "eventState": null,
+    "eventStateSchema": null
+  }
+}

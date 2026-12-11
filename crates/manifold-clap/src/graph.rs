@@ -1,0 +1,1552 @@
+//! CLAP graph adapter. Project parsing and runtime replacement happen off the
+//! audio callback, which only uses prepared, bounded storage.
+
+use std::cell::UnsafeCell;
+use std::collections::BTreeMap;
+use std::ffi::{CStr, c_char, c_void};
+use std::ops::Deref;
+use std::ptr::{self, null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use crate::graph_gui::{GuiMessage, GuiMessageKind, GuiState};
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::events::{
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON,
+    CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_VALUE,
+    CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE, clap_event_header,
+    clap_event_note, clap_event_param_gesture, clap_event_param_value, clap_input_events,
+    clap_output_events,
+};
+use clap_sys::ext::audio_ports::{
+    CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO, clap_audio_port_info,
+    clap_plugin_audio_ports,
+};
+use clap_sys::ext::note_ports::{
+    CLAP_EXT_NOTE_PORTS, CLAP_NOTE_DIALECT_CLAP, clap_note_port_info, clap_plugin_note_ports,
+};
+use clap_sys::ext::params::{
+    CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED,
+    CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
+    CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params,
+};
+use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
+use clap_sys::host::clap_host;
+use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
+use clap_sys::process::{
+    CLAP_PROCESS_CONTINUE, CLAP_PROCESS_ERROR, clap_process, clap_process_status,
+};
+use clap_sys::stream::{clap_istream, clap_ostream};
+use manifold_core::events::{EventKind, TimedEvent};
+use manifold_native::host_buffers::RawHostBlock;
+#[path = "graph_io.rs"]
+mod io_ports;
+use manifold_native::host_values::ValueBank;
+use manifold_native::parameters::{
+    HOST_SLOT_BASE, HostParameter, HostParameterDisplay, HostSlots, HostSurface, TimedAutomation,
+    host_parameter_displays, host_slots, normalized_host_values,
+};
+use manifold_native::project::NativeProject;
+use manifold_plugin_host::{
+    GraphHost, GraphRuntime, InstalledScript, MAX_AUTOMATION, MAX_NOTES, PackageUpdate,
+    ProductMeta, StateSnapshot, attach_capture_worker,
+    build_presentation as shared_build_presentation, prepare_runtime,
+};
+use manifold_project_js::package::ProjectPackage;
+use manifold_project_js::worker::ProjectScriptWorker;
+
+const DEFAULT: &[u8] = crate::product::DEFAULT_GRAPH;
+type Runtime = GraphRuntime<()>;
+
+pub(crate) struct Instance {
+    pub plugin: clap_plugin,
+    pub(super) host: *const clap_host,
+    core: GraphHost<()>,
+    awaiting_parameter_restart: AtomicBool,
+    parameter_rescan: AtomicU32,
+    ports: Mutex<io_ports::PortLayout>,
+    displays: Mutex<BTreeMap<usize, HostParameterDisplay>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    presentation: Mutex<serde_json::Value>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(super) gui: GuiState,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    gui_retry: UnsafeCell<Option<GuiMessage>>,
+}
+
+impl Deref for Instance {
+    type Target = GraphHost<()>;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+// CLAP serializes processing for an instance. The control mutex serializes
+// host lifecycle and editor project changes; the audio callback owns the
+// published runtime while active.
+unsafe impl Sync for Instance {}
+
+fn slots(project: &NativeProject) -> HostSlots {
+    host_slots(project, HostSurface::for_product(crate::product::EXPORTED))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn build_presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Value> {
+    shared_build_presentation(bytes, project, crate::product::EXPORTED)
+}
+
+impl Instance {
+    pub(crate) fn new(
+        host: *const clap_host,
+        descriptor: *const clap_plugin_descriptor,
+    ) -> Box<Self> {
+        let product = ProductMeta {
+            name: crate::product::NAME,
+            id: crate::product::CLAP_ID.to_str().unwrap_or("manifold.graph"),
+            exported: crate::product::EXPORTED,
+        };
+        let (core, parsed, descriptors, _bank) = GraphHost::new(DEFAULT, product, 1);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let presentation =
+            build_presentation(DEFAULT, &parsed).expect("authored graph presentation");
+        let displays = host_parameter_displays(&parsed, &descriptors);
+        let mut value = Box::new(Self {
+            plugin: clap_plugin {
+                desc: descriptor,
+                plugin_data: null_mut(),
+                init: Some(init),
+                destroy: Some(destroy),
+                activate: Some(activate),
+                deactivate: Some(deactivate),
+                start_processing: Some(start),
+                stop_processing: Some(stop),
+                reset: Some(reset),
+                process: Some(process),
+                get_extension: Some(extension),
+                on_main_thread: Some(main_thread),
+            },
+            host,
+            core,
+            awaiting_parameter_restart: AtomicBool::new(false),
+            parameter_rescan: AtomicU32::new(0),
+            ports: Mutex::new(io_ports::PortLayout::new(parsed.io_layout()).expect("default layout")),
+            displays: Mutex::new(displays),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            presentation: Mutex::new(presentation),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            gui: GuiState::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            gui_retry: UnsafeCell::new(None),
+        });
+        value.plugin.plugin_data = &mut *value as *mut Instance as *mut c_void;
+        if crate::product::EXPORTED {
+            assert!(
+                value.restore(crate::product::DEFAULT_PACKAGE.to_vec()),
+                "exported project load"
+            );
+        }
+        value
+    }
+
+    fn prepare(bytes: &[u8], rate: f32, max: usize, values: Arc<ValueBank>) -> Option<Box<Runtime>> {
+        prepare_runtime(bytes, rate, max, values, (), |_| true)
+    }
+
+    fn snapshot(&self, runtime: &Runtime) {
+        self.core.publish_snapshot(runtime);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        self.gui.request_refresh(self.host);
+    }
+
+    pub(super) fn state_bytes(&self) -> Option<Vec<u8>> {
+        if self.awaiting_parameter_restart.load(Ordering::Acquire) {
+            return self.core.published_state_bytes();
+        }
+        self.core.current_state_bytes()
+    }
+
+    pub(super) fn finish_capture(&self, instrument: u32, label: &str) -> Option<bool> {
+        self.core.finish_capture(
+            instrument,
+            label,
+            || self.state_bytes(),
+            |bytes| self.restore_locked(bytes, true, false, PackageUpdate::Preserve),
+        )
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(super) fn presentation(&self) -> Option<serde_json::Value> {
+        let _control = self.control.lock().ok()?;
+        let published: serde_json::Value =
+            serde_json::from_slice(&self.core.published_state_bytes()?).ok()?;
+        let view = self.presentation.lock().ok()?;
+        let mut document = view.clone();
+        document["connections"] = published["signal"]["connections"].clone();
+        let values = self.values.lock().ok()?.read_all();
+        for control in document["controls"].as_array_mut()? {
+            let id = u32::try_from(control["id"].as_u64()?).ok()?;
+            let slot = id.checked_sub(HOST_SLOT_BASE)? as usize;
+            control["normalized"] = serde_json::Value::from(*values.get(&slot)?);
+        }
+        Some(document)
+    }
+
+    pub(super) fn restore(&self, bytes: Vec<u8>) -> bool {
+        if serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .is_some_and(|document| document["format"] == "manifold.package")
+        {
+            return self.restore_package(&bytes);
+        }
+        let Ok(mut script) = self.script.lock() else {
+            return false;
+        };
+        let Ok(_control) = self.control.lock() else {
+            return false;
+        };
+        if !self.restore_locked(bytes, false, true, PackageUpdate::Replace(None)) {
+            return false;
+        }
+        *script = None;
+        true
+    }
+
+    fn restore_package(&self, bytes: &[u8]) -> bool {
+        let Ok(package) = ProjectPackage::parse(bytes) else {
+            return false;
+        };
+        let Ok(worker) =
+            ProjectScriptWorker::start(package.bundle.clone(), package.state().to_vec())
+        else {
+            return false;
+        };
+        let Ok(mut script) = self.script.lock() else {
+            return false;
+        };
+        let Ok(_control) = self.control.lock() else {
+            return false;
+        };
+        let state = package.state().to_vec();
+        let package_arc = Arc::new(package);
+        if !self.restore_locked(
+            state,
+            false,
+            true,
+            PackageUpdate::Replace(Some(Arc::clone(&package_arc))),
+        ) {
+            return false;
+        }
+        *script = Some(InstalledScript {
+            package: Some(package_arc),
+            worker,
+            parameter_baseline: Vec::new(),
+            ready_generation: self.next_generation.load(Ordering::Acquire) - 1,
+            in_flight: None,
+            last_completed: None,
+            call_generation: None,
+        });
+        true
+    }
+
+    fn replace_graph_from_script(&self, document: Vec<u8>, baseline: &[u8]) -> bool {
+        let Ok(_control) = self.control.lock() else {
+            return false;
+        };
+        self.restore_locked_with_parameter_baseline(
+            document,
+            false,
+            true,
+            PackageUpdate::Preserve,
+            Some(baseline),
+        )
+    }
+
+    pub(super) fn scripted_set_path(&self, path: &str, value: f64) -> Result<u64, &'static str> {
+        self.core
+            .scripted_set_path(path, value, false, &|doc, base| {
+                self.replace_graph_from_script(doc, base)
+            })
+    }
+
+    pub(super) fn scripted_call(
+        &self,
+        method: &str,
+        args: Vec<serde_json::Value>,
+    ) -> Result<u64, &'static str> {
+        self.core.scripted_call(method, args, false, &|doc, base| {
+            self.replace_graph_from_script(doc, base)
+        })
+    }
+
+    pub(super) fn scripted_finish(&self) -> Option<bool> {
+        self.core.scripted_finish(false, false, &|doc, base| {
+            self.replace_graph_from_script(doc, base)
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(super) fn creator_presentation(&self) -> Option<serde_json::Value> {
+        self.core.creator_presentation(false, false, &|doc, base| {
+            self.replace_graph_from_script(doc, base)
+        })
+    }
+
+    pub(super) fn scripted_status(&self, generation: u64) -> u32 {
+        self.core
+            .scripted_status(generation, false, false, false, &|doc, base| {
+                self.replace_graph_from_script(doc, base)
+            }) as u32
+    }
+
+    fn host_state_bytes(&self) -> Option<Vec<u8>> {
+        self.core.host_state_bytes(false, false, &|doc, base| {
+            self.replace_graph_from_script(doc, base)
+        })
+    }
+
+    pub(super) fn request_live_route(
+        &self,
+        to: u32,
+        input: &str,
+        from: Option<(u32, &str)>,
+    ) -> Option<u64> {
+        self.core.request_live_route(to, input, from, false)
+    }
+
+    pub(super) fn live_route_status(&self, generation: u64) -> Option<bool> {
+        self.core.live_route_status(generation, false)
+    }
+
+    fn restore_locked(
+        &self,
+        bytes: Vec<u8>,
+        preserve_capture_history: bool,
+        notify_host: bool,
+        package_update: PackageUpdate,
+    ) -> bool {
+        self.restore_locked_with_parameter_baseline(
+            bytes,
+            preserve_capture_history,
+            notify_host,
+            package_update,
+            None,
+        )
+    }
+
+    fn restore_locked_with_parameter_baseline(
+        &self,
+        bytes: Vec<u8>,
+        preserve_capture_history: bool,
+        notify_host: bool,
+        package_update: PackageUpdate,
+        parameter_baseline: Option<&[u8]>,
+    ) -> bool {
+        self.core.recover_rejected_live_edits();
+        let Ok(project) = NativeProject::parse(&bytes) else {
+            return false;
+        };
+        if !manifold_native::parameters::host_ids_fit(
+            &project,
+            HostSurface::for_product(crate::product::EXPORTED),
+            u32::MAX - 1,
+        ) {
+            return false;
+        }
+        let Some(next_ports) = io_ports::PortLayout::new(project.io_layout()) else {
+            return false;
+        };
+        let port_flags = {
+            let Ok(current) = self.ports.lock() else {
+                return false;
+            };
+            if self.active.load(Ordering::Acquire) && !current.same_shape(&next_ports) {
+                io_ports::trace(format_args!("restore rejected active shape change"));
+                return false;
+            }
+            current.changes(&next_ports)
+        };
+        if !self.accepts_port_changes(port_flags) {
+            return false;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let Some(presentation) = build_presentation(&bytes, &project) else {
+            return false;
+        };
+        let descriptors = slots(&project);
+        let displays = host_parameter_displays(&project, &descriptors);
+        let Ok(current) = self.descriptors.lock() else {
+            return false;
+        };
+        let Ok(current_displays) = self.displays.lock() else {
+            return false;
+        };
+        let surface_changed = !descriptors.keys().eq(current.keys())
+            || crate::product::EXPORTED
+                && descriptors.iter().any(|(slot, next)| {
+                    next.map(|p| (p.min, p.max, p.discrete))
+                        != current
+                            .get(slot)
+                            .copied()
+                            .flatten()
+                            .map(|p| (p.min, p.max, p.discrete))
+                        || displays.get(slot).map(|d| d.default_value)
+                            != current_displays.get(slot).map(|d| d.default_value)
+                });
+        drop(current_displays);
+        drop(current);
+        let restart = !self.host.is_null()
+            && self.active.load(Ordering::Acquire)
+            && (surface_changed || self.awaiting_parameter_restart.load(Ordering::Acquire));
+        if restart && unsafe { (*self.host).request_restart.is_none() } {
+            return false;
+        }
+        let bank = Arc::new(ValueBank::from_slots(normalized_host_values(&descriptors)));
+        self.retire_old();
+        let config = self.configuration.lock().ok().and_then(|value| *value);
+        let prepared = if let Some((rate, max)) = config {
+            let Some(mut value) = Instance::prepare(&bytes, rate, max, Arc::clone(&bank)) else {
+                return false;
+            };
+            if let Some(baseline) = parameter_baseline {
+                if value.prepared.plan_parameter_inheritance(baseline).is_err() {
+                    return false;
+                }
+            }
+            value.preserve_capture_history = preserve_capture_history;
+            let Ok(capture) = attach_capture_worker(&mut value, &bytes) else {
+                return false;
+            };
+            Some((value, capture))
+        } else {
+            None
+        };
+        if prepared.is_some() && !self.pending.load(Ordering::Acquire).is_null() {
+            return false;
+        }
+        let Ok(mut ports) = self.ports.lock() else {
+            return false;
+        };
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let Ok(mut bound) = self.descriptors.lock() else {
+            return false;
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let Ok(mut view) = self.presentation.lock() else {
+            return false;
+        };
+        let Ok(mut publication) = self.publication.lock() else {
+            return false;
+        };
+        publication.acknowledge(self.published_generation.load(Ordering::Acquire));
+        if publication.has_live_edit() || !publication.staged.is_empty() {
+            return false;
+        }
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        let state_bytes = Arc::new(bytes);
+        let snapshot = StateSnapshot {
+            bytes: Arc::clone(&state_bytes),
+            descriptors: descriptors.clone(),
+            values: Arc::clone(&bank),
+            capture_mailbox: prepared.as_ref().and_then(|(_, capture)| capture.clone()),
+            loop_cache: prepared.as_ref().and_then(|(runtime, _)| {
+                runtime.loop_mailbox.as_ref().map(|mailbox| mailbox.cache())
+            }),
+            package: match package_update {
+                PackageUpdate::Preserve => publication.committed.package.clone(),
+                PackageUpdate::Replace(package) => package,
+            },
+        };
+        *ports = next_ports;
+        *state = state_bytes;
+        if !restart {
+            *bound = descriptors;
+            *self.displays.lock().unwrap() = displays;
+            *self.values.lock().unwrap() = bank;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            *view = presentation;
+        }
+        if restart {
+            self.awaiting_parameter_restart.store(true, Ordering::Release);
+        }
+        if let Some((mut prepared, _)) = prepared {
+            prepared.generation = generation;
+            publication.staged.push((generation, snapshot));
+            self.pending
+                .store(Box::into_raw(prepared), Ordering::Release);
+        } else {
+            publication.committed = snapshot;
+            publication.staged.clear();
+            self.published_generation
+                .store(generation, Ordering::Release);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        drop(view);
+        drop(bound);
+        drop(state);
+        drop(publication);
+        drop(ports);
+        self.notify_port_changes(port_flags);
+        if restart {
+            unsafe {
+                (*self.host).request_restart.unwrap()(self.host);
+            }
+        } else if notify_host {
+            self.request_parameter_rescan(if self.active.load(Ordering::Acquire) {
+                CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT
+            } else {
+                CLAP_PARAM_RESCAN_ALL
+            });
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if notify_host {
+            self.gui.request_refresh(self.host);
+        }
+        true
+    }
+
+    fn request_parameter_rescan(&self, flags: u32) {
+        if self.host.is_null() {
+            return;
+        }
+        self.parameter_rescan.fetch_or(flags, Ordering::Release);
+        if let Some(callback) = unsafe { (*self.host).request_callback } {
+            unsafe { callback(self.host) };
+        }
+    }
+
+    fn rescan_parameters_on_main_thread(&self) {
+        if self.host.is_null() {
+            return;
+        }
+        let flags = self.parameter_rescan.swap(0, Ordering::AcqRel);
+        if flags == 0 {
+            return;
+        }
+        if self.active.load(Ordering::Acquire) && flags & CLAP_PARAM_RESCAN_ALL != 0 {
+            self.parameter_rescan.fetch_or(flags, Ordering::Release);
+            return;
+        }
+        if let Some(get) = unsafe { (*self.host).get_extension } {
+            let extension = unsafe { get(self.host, CLAP_EXT_PARAMS.as_ptr()) };
+            if let Some(params) = unsafe { (extension as *const clap_host_params).as_ref() } {
+                if let Some(rescan) = params.rescan {
+                    unsafe { rescan(self.host, flags) };
+                }
+            }
+        }
+    }
+
+    fn deactivate(&self) {
+        let Ok(_control) = self.control.lock() else {
+            return;
+        };
+        self.deactivate_locked();
+    }
+
+    fn deactivate_locked(&self) {
+        self.core.deactivate_locked(|_| {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            self.gui.request_refresh(self.host);
+        });
+        if let Ok(mut config) = self.configuration.lock() {
+            *config = None;
+        }
+        if self.awaiting_parameter_restart.swap(false, Ordering::AcqRel) {
+            let publication = self.publication.lock().unwrap();
+            let previous = std::mem::replace(
+                &mut *self.descriptors.lock().unwrap(),
+                publication.committed.descriptors.clone(),
+            );
+            *self.values.lock().unwrap() = Arc::clone(&publication.committed.values);
+            if let Ok(project) = NativeProject::parse(publication.committed.bytes.as_slice()) {
+                *self.displays.lock().unwrap() =
+                    host_parameter_displays(&project, &publication.committed.descriptors);
+            }
+            let removed: Vec<_> = previous
+                .keys()
+                .filter(|slot| !publication.committed.descriptors.contains_key(slot))
+                .copied()
+                .collect();
+            drop(publication);
+            if !self.host.is_null() {
+                if let Some(get) = unsafe { (*self.host).get_extension } {
+                    let extension = unsafe { get(self.host, CLAP_EXT_PARAMS.as_ptr()) };
+                    if let Some(params) = unsafe { (extension as *const clap_host_params).as_ref() } {
+                        if let Some(clear) = params.clear {
+                            for slot in removed {
+                                unsafe {
+                                    clear(
+                                        self.host,
+                                        HOST_SLOT_BASE + slot as u32,
+                                        CLAP_PARAM_CLEAR_ALL,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.parameter_rescan
+                .fetch_or(CLAP_PARAM_RESCAN_ALL, Ordering::Release);
+            self.rescan_parameters_on_main_thread();
+        }
+    }
+
+    fn publish(&self) {
+        let blocked = self.awaiting_parameter_restart.load(Ordering::Acquire);
+        self.core.publish_pending(
+            blocked,
+            |_| {
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                self.gui.request_refresh(self.host);
+            },
+            || {
+                if !self.host.is_null() {
+                    if let Some(callback) = unsafe { (*self.host).request_callback } {
+                        unsafe { callback(self.host) };
+                    }
+                }
+            },
+        );
+    }
+}
+
+pub(super) unsafe fn get<'a>(plugin: *const clap_plugin) -> Option<&'a Instance> {
+    if plugin.is_null() {
+        return None;
+    }
+    let data = unsafe { (*plugin).plugin_data as *const Instance };
+    if data.is_null() {
+        None
+    } else {
+        Some(unsafe { &*data })
+    }
+}
+unsafe extern "C" fn init(plugin: *const clap_plugin) -> bool {
+    unsafe { get(plugin).is_some() }
+}
+unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
+    if let Some(instance) = unsafe { get(plugin) } {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        instance.gui.stop();
+        instance.deactivate();
+        unsafe { drop(Box::from_raw(instance as *const Instance as *mut Instance)) };
+    }
+}
+unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, max: u32) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    io_ports::trace(format_args!("activate rate={rate} max={max}"));
+    let Ok(_control) = instance.control.lock() else {
+        return false;
+    };
+    if !rate.is_finite()
+        || !(1_000. ..=768_000.).contains(&rate)
+        || max == 0
+        || max > 65_536
+        || instance.active.load(Ordering::Acquire)
+    {
+        return false;
+    }
+    instance.rescan_parameters_on_main_thread();
+    let Some(state) = instance.state_bytes() else {
+        return false;
+    };
+    let Ok(bank) = instance.values.lock().map(|bank| Arc::clone(&bank)) else { return false; };
+    let Some(mut runtime) = Instance::prepare(&state, rate as f32, max as usize, bank) else {
+        return false;
+    };
+    runtime.generation = instance.published_generation.load(Ordering::Acquire);
+    let Ok(capture) = attach_capture_worker(&mut runtime, &state) else {
+        return false;
+    };
+    if let Ok(mut publication) = instance.publication.lock() {
+        publication.acknowledge(runtime.generation);
+        publication.committed.capture_mailbox = capture;
+        publication.committed.loop_cache =
+            runtime.loop_mailbox.as_ref().map(|mailbox| mailbox.cache());
+    } else {
+        return false;
+    }
+    instance.snapshot(&runtime);
+    instance
+        .current
+        .store(Box::into_raw(runtime), Ordering::Release);
+    if let Ok(mut config) = instance.configuration.lock() {
+        *config = Some((rate as f32, max as usize));
+    } else {
+        instance.deactivate_locked();
+        return false;
+    }
+    instance.active.store(true, Ordering::Release);
+    true
+}
+unsafe extern "C" fn deactivate(plugin: *const clap_plugin) {
+    if let Some(instance) = unsafe { get(plugin) } {
+        io_ports::trace(format_args!("deactivate"));
+        instance.deactivate()
+    }
+}
+unsafe extern "C" fn start(plugin: *const clap_plugin) -> bool {
+    unsafe { get(plugin) }.is_some_and(|instance| {
+        let active = instance.active.load(Ordering::Acquire);
+        instance.processing.store(active, Ordering::Release);
+        active
+    })
+}
+unsafe extern "C" fn stop(plugin: *const clap_plugin) {
+    if let Some(instance) = unsafe { get(plugin) } {
+        instance.processing.store(false, Ordering::Release);
+        instance.live_events.cancel_pending();
+    }
+}
+unsafe extern "C" fn reset(plugin: *const clap_plugin) {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return;
+    };
+    let pointer = instance.current.load(Ordering::Acquire);
+    if pointer.is_null() {
+        return;
+    }
+    // CLAP calls reset while process is stopped; the prepared runtime belongs
+    // to this audio thread. Keep project state, bindings, and host values.
+    let runtime = unsafe { &mut *pointer };
+    if let Some(worker) = runtime.capture_worker.as_mut() {
+        worker.service(&mut runtime.prepared.processor);
+    }
+    runtime.prepared.processor.reset_processing();
+    if let Some(worker) = runtime.loop_worker.as_mut() {
+        worker.service(&runtime.prepared.processor);
+    }
+    runtime.events.clear();
+    runtime.automation.clear();
+}
+unsafe extern "C" fn main_thread(plugin: *const clap_plugin) {
+    if let Some(instance) = unsafe { get(plugin) } {
+        instance.retire_old();
+        instance.rescan_parameters_on_main_thread();
+        instance.scripted_finish();
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        instance.gui.main_thread(instance);
+    }
+}
+
+#[repr(C)]
+struct ClapProjectScript {
+    set_path:
+        Option<unsafe extern "C" fn(*const clap_plugin, *const c_char, f64, *mut u64) -> bool>,
+    status: Option<unsafe extern "C" fn(*const clap_plugin, u64) -> u32>,
+    call_json: Option<
+        unsafe extern "C" fn(*const clap_plugin, *const c_char, *const u8, usize, *mut u64) -> bool,
+    >,
+}
+
+unsafe extern "C" fn script_set_path(
+    plugin: *const clap_plugin,
+    path: *const c_char,
+    value: f64,
+    generation: *mut u64,
+) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if path.is_null() || generation.is_null() {
+        return false;
+    }
+    let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+        return false;
+    };
+    if path.len() > 512 {
+        return false;
+    }
+    let Ok(published) = instance.scripted_set_path(path, value) else {
+        return false;
+    };
+    unsafe {
+        *generation = published;
+    }
+    true
+}
+
+unsafe extern "C" fn script_status(plugin: *const clap_plugin, generation: u64) -> u32 {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return 2;
+    };
+    instance.scripted_status(generation)
+}
+
+unsafe extern "C" fn script_call_json(
+    plugin: *const clap_plugin,
+    method: *const c_char,
+    args_json: *const u8,
+    args_len: usize,
+    generation: *mut u64,
+) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if method.is_null() || args_json.is_null() || generation.is_null() || args_len > 64 * 1024 {
+        return false;
+    }
+    let Ok(method) = (unsafe { CStr::from_ptr(method) }).to_str() else {
+        return false;
+    };
+    if method.is_empty() || method.len() > 128 {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(args_json, args_len) };
+    let Ok(args) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
+        return false;
+    };
+    let Ok(published) = instance.scripted_call(method, args) else {
+        return false;
+    };
+    unsafe {
+        *generation = published;
+    }
+    true
+}
+
+static PROJECT_SCRIPT: ClapProjectScript = ClapProjectScript {
+    set_path: Some(script_set_path),
+    status: Some(script_status),
+    call_json: Some(script_call_json),
+};
+
+unsafe extern "C" fn extension(_plugin: *const clap_plugin, id: *const c_char) -> *const c_void {
+    if id.is_null() {
+        return null();
+    }
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == c"manifold.project.script.v1" {
+        return &PROJECT_SCRIPT as *const _ as *const c_void;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    if id == clap_sys::ext::gui::CLAP_EXT_GUI {
+        return &crate::graph_gui::GUI as *const _ as *const c_void;
+    }
+    if id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG {
+        return &io_ports::CONFIG as *const _ as *const c_void;
+    }
+    if id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG_INFO
+        || id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG_INFO_COMPAT
+    {
+        return &io_ports::CONFIG_INFO as *const _ as *const c_void;
+    }
+    if id == CLAP_EXT_AUDIO_PORTS {
+        &AUDIO_PORTS as *const _ as *const c_void
+    } else if id == CLAP_EXT_NOTE_PORTS {
+        &NOTE_PORTS as *const _ as *const c_void
+    } else if id == CLAP_EXT_PARAMS {
+        &PARAMS as *const _ as *const c_void
+    } else if id == CLAP_EXT_STATE {
+        &STATE as *const _ as *const c_void
+    } else if id == CLAP_EXT_TAIL {
+        &TAIL as *const _ as *const c_void
+    } else {
+        null()
+    }
+}
+
+/// An authored graph can contain a free-running generator or a playing loop,
+/// and its topology can change while active. The host must keep processing it
+/// after its input becomes quiet. CLAP defines >= INT32_MAX as infinite tail.
+unsafe extern "C" fn tail(_plugin: *const clap_plugin) -> u32 {
+    i32::MAX as u32
+}
+
+static TAIL: clap_plugin_tail = clap_plugin_tail { get: Some(tail) };
+
+static AUDIO_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
+    count: Some(io_ports::count),
+    get: Some(io_ports::port),
+};
+unsafe extern "C" fn note_count(_plugin: *const clap_plugin, input: bool) -> u32 {
+    if input { 1 } else { 0 }
+}
+unsafe extern "C" fn note_info(
+    _plugin: *const clap_plugin,
+    index: u32,
+    input: bool,
+    info: *mut clap_note_port_info,
+) -> bool {
+    if !input || index != 0 || info.is_null() {
+        return false;
+    }
+    let info = unsafe { &mut *info };
+    info.id = 0;
+    info.supported_dialects = CLAP_NOTE_DIALECT_CLAP;
+    info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+    info.name.fill(0);
+    for (dst, src) in info.name.iter_mut().zip(b"Notes In".iter()) {
+        *dst = *src as c_char
+    }
+    true
+}
+static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports {
+    count: Some(note_count),
+    get: Some(note_info),
+};
+
+// Studio's generic 0..1 slots are stable. Exported CLAP products expose physical
+// ranges; conversion to the engine's normalized automation stays in this adapter.
+fn host_value(parameter: Option<HostParameter>, normalized: f32) -> f64 {
+    if crate::product::EXPORTED {
+        parameter.and_then(|p| p.from_normalized(normalized)).unwrap_or(normalized) as f64
+    } else { normalized as f64 }
+}
+fn normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32> {
+    if !value.is_finite() { return None; }
+    if crate::product::EXPORTED {
+        let p = parameter?;
+        if p.discrete && value.fract() != 0. { return None; }
+        p.to_normalized(value as f32)
+    } else { (0. ..=1.).contains(&value).then_some(value as f32) }
+}
+
+unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
+    unsafe { get(plugin) }.and_then(|instance| instance.descriptors.lock().ok().map(|slots| slots.len() as u32)).unwrap_or(0)
+}
+unsafe extern "C" fn param_info(
+    plugin: *const clap_plugin,
+    index: u32,
+    info: *mut clap_param_info,
+) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if info.is_null() {
+        return false;
+    }
+    let Some((slot, descriptor)) = instance.descriptors.lock().ok()
+        .and_then(|slots| slots.iter().nth(index as usize).map(|(&slot, &descriptor)| (slot, descriptor))) else { return false; };
+    let info = unsafe { &mut *info };
+    info.id = HOST_SLOT_BASE + slot as u32;
+    info.flags = CLAP_PARAM_IS_AUTOMATABLE
+        | if crate::product::EXPORTED && descriptor.is_some_and(|descriptor| descriptor.discrete) {
+            CLAP_PARAM_IS_STEPPED
+        } else {
+            0
+        };
+    info.cookie = null_mut();
+    info.name.fill(0);
+    info.module.fill(0);
+    let Ok(displays) = instance.displays.lock() else { return false; };
+    let Some(display) = displays.get(&slot) else { return false; };
+    for (dst, src) in info.name.iter_mut().take(255).zip(display.name.bytes()) {
+        *dst = src as c_char;
+    }
+    for (dst, src) in info.module.iter_mut().take(1023).zip(display.module.bytes()) {
+        *dst = src as c_char;
+    }
+    let physical = crate::product::EXPORTED && descriptor.is_some();
+    info.min_value = if physical { descriptor.unwrap().min as f64 } else { 0. };
+    info.max_value = if physical { descriptor.unwrap().max as f64 } else { 1. };
+    info.default_value = if physical { display.default_value as f64 } else {
+        0.
+    };
+    true
+}
+unsafe extern "C" fn param_value(plugin: *const clap_plugin, id: u32, output: *mut f64) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    let Some(slot) = id.checked_sub(HOST_SLOT_BASE).map(|value| value as usize) else {
+        return false;
+    };
+    if output.is_null() { return false; }
+    let Ok(descriptors) = instance.descriptors.lock() else { return false; };
+    let Ok(bank) = instance.values.lock() else { return false; };
+    if !bank.contains(slot) { return false; }
+    unsafe { *output = host_value(descriptors.get(&slot).copied().flatten(), bank.read_slot(slot)) };
+    true
+}
+unsafe extern "C" fn to_text(
+    plugin: *const clap_plugin, id: u32, value: f64,
+    output: *mut c_char, capacity: u32,
+) -> bool {
+    if output.is_null() { return false; }
+    let Some(instance) = (unsafe { get(plugin) }) else { return false; };
+    let Some(slot) = id.checked_sub(HOST_SLOT_BASE) else { return false; };
+    let Ok(displays) = instance.displays.lock() else { return false; };
+    let Some(display) = displays.get(&(slot as usize)) else { return false; };
+    let Some(normalized) = normalized_value(display.parameter, value) else { return false; };
+    let text = display.text(normalized as f64);
+    if text.len() + 1 > capacity as usize { return false; }
+    unsafe {
+        ptr::copy_nonoverlapping(text.as_ptr(), output as *mut u8, text.len());
+        *output.add(text.len()) = 0;
+    }
+    true
+}
+unsafe extern "C" fn from_text(
+    plugin: *const clap_plugin, id: u32, text: *const c_char, output: *mut f64,
+) -> bool {
+    if text.is_null() || output.is_null() { return false; }
+    let Some(instance) = (unsafe { get(plugin) }) else { return false; };
+    let Some(slot) = id.checked_sub(HOST_SLOT_BASE) else { return false; };
+    let Ok(displays) = instance.displays.lock() else { return false; };
+    let Some(display) = displays.get(&(slot as usize)) else { return false; };
+    let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else { return false; };
+    let Some(normalized) = display.normalized(text).filter(|v| v.is_finite() && (0. ..=1.).contains(v)) else { return false; };
+    unsafe { *output = host_value(display.parameter, normalized as f32); }
+    true
+}
+static PARAMS: clap_plugin_params = clap_plugin_params {
+    count: Some(param_count),
+    get_info: Some(param_info),
+    get_value: Some(param_value),
+    value_to_text: Some(to_text),
+    text_to_value: Some(from_text),
+    flush: Some(flush),
+};
+
+unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut Runtime) -> bool {
+    runtime.automation.clear();
+    runtime.events.clear();
+    if list.is_null() {
+        return true;
+    }
+    let (Some(size), Some(get)) = (unsafe { (*list).size }, unsafe { (*list).get }) else {
+        return false;
+    };
+    let count = unsafe { size(list) };
+    if count as usize > MAX_AUTOMATION * 4 {
+        return false;
+    }
+    for index in 0..count {
+        let header = unsafe { get(list, index) };
+        if header.is_null() {
+            return false;
+        }
+        let header = unsafe { &*header };
+        if header.space_id != CLAP_CORE_EVENT_SPACE_ID {
+            continue;
+        }
+        let offset = header.time as usize;
+        if (frames == 0 && offset != 0) || (frames > 0 && offset >= frames) {
+            return false;
+        }
+        match header.type_ {
+            CLAP_EVENT_PARAM_VALUE => {
+                if header.size < std::mem::size_of::<clap_event_param_value>() as u32 {
+                    return false;
+                }
+                let event = unsafe {
+                    &*(header as *const clap_event_header as *const clap_event_param_value)
+                };
+                let Some(slot) = event
+                    .param_id
+                    .checked_sub(HOST_SLOT_BASE)
+                    .map(|value| value as usize)
+                else {
+                    continue;
+                };
+                let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else { continue; };
+                let parameter = runtime.prepared.processor.host_parameters()[index];
+                if event.note_id != -1
+                    || event.port_index != -1
+                    || event.channel != -1
+                    || event.key != -1
+                {
+                    continue;
+                }
+                let Some(normalized) = normalized_value(Some(parameter), event.value) else { return false; };
+                if runtime.automation.len() == MAX_AUTOMATION
+                {
+                    return false;
+                }
+                runtime.automation.push(TimedAutomation {
+                    offset,
+                    id: u64::from(event.param_id),
+                    normalized,
+                });
+            }
+            CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE
+                if runtime.midi_node.is_some() =>
+            {
+                if header.size < std::mem::size_of::<clap_event_note>() as u32 {
+                    return false;
+                }
+                let event =
+                    unsafe { &*(header as *const clap_event_header as *const clap_event_note) };
+                if !(-1..=0).contains(&event.port_index) || runtime.events.len() == MAX_NOTES {
+                    return false;
+                }
+                let on = header.type_ == CLAP_EVENT_NOTE_ON;
+                if (on
+                    && (!(0..=15).contains(&event.channel)
+                        || !(0..=127).contains(&event.key)
+                        || !event.velocity.is_finite()
+                        || !(0. ..=1.).contains(&event.velocity)))
+                    || (!on
+                        && (!(-1..=15).contains(&event.channel)
+                            || !(-1..=127).contains(&event.key)))
+                {
+                    return false;
+                }
+                // The core currently identifies notes by channel and key,
+                // not CLAP note ID. A wildcard release clears all held notes
+                // conservatively until filtered note-offs have a core event.
+                let kind = if !on && (event.channel == -1 || event.key == -1) {
+                    EventKind::AllNotesOff
+                } else if !on || event.velocity == 0. {
+                    EventKind::NoteOff {
+                        channel: event.channel as u8,
+                        note: event.key as u8,
+                    }
+                } else {
+                    EventKind::NoteOn {
+                        channel: event.channel as u8,
+                        note: event.key as u8,
+                        velocity: (event.velocity * 127.).round() as u8,
+                    }
+                };
+                runtime.events.push(TimedEvent {
+                    offset,
+                    node: runtime.midi_node.unwrap(),
+                    kind,
+                });
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+unsafe fn channels(buffers: *const clap_audio_buffer, count: u32, index: usize) -> [*const f32; 2] {
+    if buffers.is_null() || index >= count as usize {
+        return [null(); 2];
+    }
+    let port = unsafe { &*buffers.add(index) };
+    if port.data32.is_null() {
+        return [null(); 2];
+    }
+    std::array::from_fn(|channel| {
+        if channel < port.channel_count as usize {
+            unsafe { *port.data32.add(channel) }
+        } else {
+            null()
+        }
+    })
+}
+unsafe fn out_channels(buffers: *mut clap_audio_buffer, count: u32) -> Option<[*mut f32; 2]> {
+    if buffers.is_null() || count == 0 {
+        return None;
+    }
+    let port = unsafe { &*buffers };
+    if port.data32.is_null() {
+        return None;
+    }
+    Some(std::array::from_fn(|channel| {
+        if channel < port.channel_count as usize {
+            unsafe { *port.data32.add(channel) }
+        } else {
+            null_mut()
+        }
+    }))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn drain_gui(
+    instance: &Instance,
+    output: *const clap_output_events,
+    mut runtime: Option<&mut Runtime>,
+) -> bool {
+    if output.is_null() {
+        return false;
+    }
+    let Some(push) = (unsafe { (*output).try_push }) else {
+        return false;
+    };
+    let retry = unsafe { &mut *instance.gui_retry.get() };
+    let mut changed = false;
+    while let Some(message) = retry.take().or_else(|| instance.gui.events.pop()) {
+        let header = clap_event_header {
+            size: 0,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: 0,
+            flags: 0,
+        };
+        let accepted = match message.kind {
+            GuiMessageKind::Begin | GuiMessageKind::End => {
+                let event = clap_event_param_gesture {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_gesture>() as u32,
+                        type_: if matches!(message.kind, GuiMessageKind::Begin) {
+                            CLAP_EVENT_PARAM_GESTURE_BEGIN
+                        } else {
+                            CLAP_EVENT_PARAM_GESTURE_END
+                        },
+                        ..header
+                    },
+                    param_id: message.id,
+                };
+                unsafe { push(output, &event.header) }
+            }
+            GuiMessageKind::Value => {
+                let slot = (message.id - HOST_SLOT_BASE) as usize;
+                let parameter = if let Some(runtime) = runtime.as_deref() {
+                    runtime.slot_indices.get(&slot).copied().flatten()
+                        .map(|index| runtime.prepared.processor.host_parameters()[index])
+                } else {
+                    instance.descriptors.lock().ok().and_then(|slots| slots.get(&slot).copied().flatten())
+                };
+                let event = clap_event_param_value {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_value>() as u32,
+                        type_: CLAP_EVENT_PARAM_VALUE,
+                        ..header
+                    },
+                    param_id: message.id,
+                    cookie: null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value: host_value(parameter, message.value),
+                };
+                unsafe { push(output, &event.header) }
+            }
+        };
+        if !accepted {
+            *retry = Some(message);
+            instance.gui.flush_retry.store(true, Ordering::Release);
+            if !instance.host.is_null() {
+                if let Some(callback) = unsafe { (*instance.host).request_callback } {
+                    unsafe { callback(instance.host) };
+                }
+            }
+            break;
+        }
+        if matches!(message.kind, GuiMessageKind::Value) {
+            let slot = (message.id - HOST_SLOT_BASE) as usize;
+            if let Some(runtime) = runtime.as_deref_mut() {
+                if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() {
+                    let descriptor = runtime.prepared.processor.host_parameters()[index];
+                    if let Some(physical) = descriptor.from_normalized(message.value) {
+                        let _ = runtime.prepared.processor.set_parameter(
+                            (descriptor.node as u32).into(),
+                            descriptor.local_id,
+                            physical,
+                        );
+                    }
+                }
+            } else {
+                if let Ok(bank) = instance.values.lock() { bank.write_slot(slot, message.value); }
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        instance.gui.request_refresh(instance.host);
+    }
+    changed
+}
+unsafe extern "C" fn process(
+    plugin: *const clap_plugin,
+    block: *const clap_process,
+) -> clap_process_status {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return CLAP_PROCESS_ERROR;
+    };
+    if block.is_null() {
+        return CLAP_PROCESS_ERROR;
+    }
+    let block = unsafe { &*block };
+    let current = instance.current.load(Ordering::Acquire);
+    if current.is_null() {
+        return CLAP_PROCESS_ERROR;
+    }
+    // Reject malformed audio buffers before consuming a pending publication or
+    // control mailbox. Active edits are required to retain the same bus shape.
+    let current = unsafe { &*current };
+    let io_channels = if let Some(layout) = current.prepared.processor.io_layout() {
+        let Some(channels) = (unsafe { io_ports::Channels::read(block, layout) }) else {
+            return CLAP_PROCESS_ERROR;
+        };
+        Some(channels)
+    } else {
+        None
+    };
+    if let Some(channels) = &io_channels {
+        if current.io_buffers.as_ref().unwrap()
+            .validate_buffers(channels, channels, block.frames_count as usize).is_err() {
+            return CLAP_PROCESS_ERROR;
+        }
+    }
+    instance.publish();
+    let pointer = instance.current.load(Ordering::Acquire);
+    if pointer.is_null() {
+        return CLAP_PROCESS_ERROR;
+    }
+    let runtime = unsafe { &mut *pointer };
+    if let Some((generation, accepted)) =
+        instance.live_routes.apply(&mut runtime.prepared.processor)
+    {
+        if accepted {
+            instance.snapshot(runtime);
+            instance
+                .published_generation
+                .store(generation, Ordering::Release);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        instance.gui.request_refresh(instance.host);
+    }
+    let mut scripted_parameter_changed = false;
+    if let Some((generation, accepted)) = instance
+        .live_parameters
+        .apply(&mut runtime.prepared.processor)
+    {
+        if accepted {
+            instance.snapshot(runtime);
+            instance
+                .published_generation
+                .store(generation, Ordering::Release);
+            scripted_parameter_changed = true;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        instance.gui.request_refresh(instance.host);
+    }
+    if !block.transport.is_null() {
+        let transport = unsafe { &*block.transport };
+        if transport.flags & (CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_TIME_SIGNATURE)
+            == CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+        {
+            instance.bar_clock.publish(
+                runtime.sample_rate,
+                transport.tempo,
+                i32::from(transport.tsig_num),
+                i32::from(transport.tsig_denom),
+            );
+        } else {
+            instance.bar_clock.clear();
+        }
+    } else {
+        instance.bar_clock.clear();
+    }
+    if !unsafe { collect(block.in_events, block.frames_count as usize, runtime) } {
+        return CLAP_PROCESS_ERROR;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let gui_changed = drain_gui(instance, block.out_events, Some(runtime));
+    let output = if io_channels.is_none() {
+        let Some(output) =
+            (unsafe { out_channels(block.audio_outputs, block.audio_outputs_count) })
+        else {
+            return CLAP_PROCESS_ERROR;
+        };
+        Some(output)
+    } else {
+        None
+    };
+    let scripted_event = instance.live_events.merge(
+        &runtime.prepared.processor,
+        &mut runtime.events,
+        block.frames_count as usize,
+    );
+    let rendered = if let Some(channels) = &io_channels {
+        unsafe {
+            runtime.io_buffers.as_mut().unwrap().render_buffers(
+                &mut runtime.prepared.processor,
+                channels, channels,
+                block.frames_count as usize,
+                &runtime.events,
+                &runtime.automation,
+            )
+        }
+    } else {
+        let raw = RawHostBlock {
+            frames: block.frames_count as usize,
+            main: unsafe { channels(block.audio_inputs, block.audio_inputs_count, 0) },
+            sidechain: unsafe { channels(block.audio_inputs, block.audio_inputs_count, 1) },
+            output: output.unwrap(),
+            events: &runtime.events,
+            automation: &runtime.automation,
+        };
+        unsafe { runtime.buffers.render(&mut runtime.prepared.processor, raw) }
+    };
+    if let Some(command) = scripted_event {
+        instance.live_events.complete(command, rendered.is_ok());
+    }
+    if rendered.is_err() {
+        return CLAP_PROCESS_ERROR;
+    }
+    let rms = runtime.io_buffers.as_ref().map_or_else(|| runtime.buffers.output_rms(block.frames_count as usize), |buffers| buffers.output_rms(block.frames_count as usize));
+    instance.output_rms.store(rms.to_bits(), Ordering::Relaxed);
+    let channels = runtime.io_buffers.as_ref().map_or_else(|| runtime.buffers.output_stereo(block.frames_count as usize), |buffers| buffers.output_stereo(block.frames_count as usize));
+    runtime.spectrum.process(channels, &instance.output_spectrum);
+    if let Some(worker) = runtime.capture_worker.as_mut() {
+        worker.service(&mut runtime.prepared.processor);
+    }
+    if let Some(worker) = runtime.loop_worker.as_mut() {
+        worker.service(&runtime.prepared.processor);
+    }
+    if scripted_parameter_changed || !runtime.automation.is_empty() || {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            gui_changed
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            false
+        }
+    } {
+        instance.snapshot(runtime)
+    }
+    CLAP_PROCESS_CONTINUE
+}
+unsafe extern "C" fn flush(
+    plugin: *const clap_plugin,
+    events: *const clap_input_events,
+    out: *const clap_output_events,
+) {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return;
+    };
+    instance.publish();
+    let pointer = instance.current.load(Ordering::Acquire);
+    if pointer.is_null() {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let _ = drain_gui(instance, out, None);
+        // Inactive flush is a main-thread call. Keep incoming host values so
+        // activation and state save both start with the last automation value.
+        if !events.is_null() {
+            let (Some(size), Some(get)) = (unsafe { (*events).size }, unsafe { (*events).get })
+            else {
+                return;
+            };
+            let Ok(descriptors) = instance.descriptors.lock() else {
+                return;
+            };
+            for index in 0..unsafe { size(events) }.min((MAX_AUTOMATION * 4) as u32) {
+                let header = unsafe { get(events, index) };
+                if header.is_null() {
+                    return;
+                }
+                let header = unsafe { &*header };
+                if header.space_id != CLAP_CORE_EVENT_SPACE_ID
+                    || header.type_ != CLAP_EVENT_PARAM_VALUE
+                    || header.size < std::mem::size_of::<clap_event_param_value>() as u32
+                {
+                    continue;
+                }
+                let value = unsafe {
+                    &*(header as *const clap_event_header as *const clap_event_param_value)
+                };
+                let Some(slot) = value
+                    .param_id
+                    .checked_sub(HOST_SLOT_BASE)
+                    .map(|slot| slot as usize)
+                else {
+                    continue;
+                };
+                let Some(parameter) = descriptors.get(&slot) else { continue; };
+                let Some(normalized) = normalized_value(*parameter, value.value) else { continue; };
+                if value.note_id == -1
+                    && value.port_index == -1
+                    && value.channel == -1
+                    && value.key == -1
+                {
+                    if let Ok(bank) = instance.values.lock() { bank.write_slot(slot, normalized); }
+                }
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        instance.gui.request_refresh(instance.host);
+        return;
+    }
+    let runtime = unsafe { &mut *pointer };
+    if !unsafe { collect(events, 0, runtime) } {
+        return;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let _ = drain_gui(instance, out, Some(runtime));
+    if runtime
+        .prepared
+        .processor
+        .flush_host_automation(&runtime.automation)
+        .is_ok()
+    {
+        instance.snapshot(runtime)
+    }
+}
+
+unsafe extern "C" fn save(plugin: *const clap_plugin, stream: *const clap_ostream) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if stream.is_null() {
+        return false;
+    }
+    let Some(write) = (unsafe { (*stream).write }) else {
+        return false;
+    };
+    let Some(state) = instance.host_state_bytes() else {
+        return false;
+    };
+    let mut offset = 0;
+    while offset < state.len() {
+        let count = unsafe {
+            write(
+                stream,
+                state[offset..].as_ptr() as *const c_void,
+                (state.len() - offset) as u64,
+            )
+        };
+        if count <= 0 || count as usize > state.len() - offset {
+            return false;
+        }
+        offset += count as usize;
+    }
+    true
+}
+unsafe extern "C" fn load(plugin: *const clap_plugin, stream: *const clap_istream) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if stream.is_null() {
+        return false;
+    }
+    let Some(read) = (unsafe { (*stream).read }) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let count = unsafe {
+            read(
+                stream,
+                chunk.as_mut_ptr() as *mut c_void,
+                chunk.len() as u64,
+            )
+        };
+        if count < 0 || count as usize > chunk.len() {
+            return false;
+        }
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count as usize]);
+    }
+    io_ports::trace(format_args!("state.load bytes={} active={}", bytes.len(), instance.active.load(Ordering::Acquire)));
+    let result = instance.restore(bytes);
+    io_ports::trace(format_args!("state.load result={result}"));
+    result
+}
+static STATE: clap_plugin_state = clap_plugin_state {
+    save: Some(save),
+    load: Some(load),
+};
+
+#[cfg(test)]
+#[path = "graph_tests.rs"]
+mod tests;

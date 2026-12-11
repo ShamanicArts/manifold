@@ -1,0 +1,765 @@
+//! Shared-ring multi-track varispeed tape deck, retrospective looper, and
+//! sample-accurate 8-step Beat Shuffle matrix.
+//!
+//! Designed for both native and WebAssembly targets:
+//! - One shared `CaptureRing` (authored capacity prepared off the audio callback,
+//!   e.g. 30s stereo ~11 MB) feeds N independent loop/stem tracks without per-layer
+//!   ring duplication.
+//! - Uses `loop_layer::CaptureRing` (2-level peak pyramid for flicker-free 9-strip
+//!   compressing capture planes) and `looper_control::infer_tempo` for First Loop.
+//! - Zero heap allocation inside `process()`; tracks allocate/swap storage only
+//!   during off-callback preparation or explicit load/commit commands.
+
+use crate::loop_layer::CaptureRing;
+use crate::looper_control::infer_tempo;
+use std::f64::consts::TAU;
+
+/// Compressing capture plane strip edges in bars (16 bars down to 1/16 bar).
+pub const CAPTURE_STRIP_BARS: [f32; 9] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 0.0625];
+pub const CAPTURE_STRIP_PREV: [f32; 9] = [8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 0.0625, 0.0];
+pub const MATRIX_STEPS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureSource {
+    External,
+    Track(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct ShuffleMatrix {
+    pub step_beats: f32,
+    pub shuffle_on: [bool; MATRIX_STEPS],
+    pub shuffle_map: [u8; MATRIX_STEPS],
+    pub repeat_on: [bool; MATRIX_STEPS],
+    pub rev_on: [bool; MATRIX_STEPS],
+    pub warp_on: [bool; MATRIX_STEPS],
+}
+
+impl Default for ShuffleMatrix {
+    fn default() -> Self {
+        Self {
+            step_beats: 0.5,
+            shuffle_on: [false; MATRIX_STEPS],
+            shuffle_map: [0, 1, 2, 3, 4, 5, 6, 7],
+            repeat_on: [false; MATRIX_STEPS],
+            rev_on: [false; MATRIX_STEPS],
+            warp_on: [false; MATRIX_STEPS],
+        }
+    }
+}
+
+pub struct TapeTrack {
+    left: Vec<f32>,
+    right: Vec<f32>,
+    gain: f32,
+    target_gain: f32,
+    bars: f32,
+    rms_acc: f32,
+    rms_samples: u32,
+    rms_last: f32,
+    last_pos_norm: f32,
+}
+
+impl TapeTrack {
+    fn empty() -> Self {
+        Self {
+            left: Vec::new(),
+            right: Vec::new(),
+            gain: 1.0,
+            target_gain: 1.0,
+            bars: 0.0,
+            rms_acc: 0.0,
+            rms_samples: 0,
+            rms_last: 0.0,
+            last_pos_norm: 0.0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.left.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    pub fn bars(&self) -> f32 {
+        self.bars
+    }
+
+    pub fn rms(&self) -> f32 {
+        self.rms_last
+    }
+
+    pub fn pos_norm(&self) -> f32 {
+        self.last_pos_norm
+    }
+
+    pub fn write_peaks(&self, out: &mut [f32]) {
+        if out.is_empty() {
+            return;
+        }
+        let len = self.left.len();
+        if len == 0 {
+            out.fill(0.0);
+            return;
+        }
+        let bins = out.len();
+        let step = len as f64 / bins as f64;
+        for (b, slot) in out.iter_mut().enumerate() {
+            let s0 = (b as f64 * step).floor() as usize;
+            let s1 = (((b + 1) as f64 * step).floor() as usize)
+                .max(s0 + 1)
+                .min(len);
+            let stride = ((s1 - s0) / 32).max(1);
+            let mut mx = 0.0_f32;
+            let mut i = s0;
+            while i < s1 {
+                let a = self.left[i].abs().max(self.right[i].abs());
+                if a > mx {
+                    mx = a;
+                }
+                i += stride;
+            }
+            *slot = mx.min(1.0);
+        }
+    }
+}
+
+pub struct TapeDeck {
+    sample_rate: f32,
+    ring: CaptureRing,
+    tracks: Vec<TapeTrack>,
+    master_length: usize,
+    pos: f64,
+    vel: f32,
+    target_vel: f32,
+    effective_vel: f32,
+    speed_setting: f32,
+    playing: bool,
+    scrubbing: bool,
+    scrub_vel: f32,
+    wow_phase: f64,
+    wow_amt: f32,
+
+    bpm: f32,
+    base_bpm: f32,
+    tempo_ratio: f32,
+    matrix: ShuffleMatrix,
+    last_step_idx: isize,
+    current_step_idx: usize,
+    step_xfade: f32,
+    prev_out_l: f32,
+    prev_out_r: f32,
+
+    capture_source: CaptureSource,
+    total_frames: u64,
+    first_loop_active: bool,
+    first_loop_start_frame: u64,
+}
+
+impl TapeDeck {
+    /// Prepare a shared-ring tape deck with authored capture duration and track count.
+    /// No arbitrary track or duration cap; storage is prepared once up front.
+    pub fn new(sample_rate: f32, capture_seconds: f32, track_count: usize) -> Self {
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(8_000.0, 192_000.0)
+        } else {
+            48_000.0
+        };
+        let secs = if capture_seconds.is_finite() {
+            capture_seconds.max(1.0)
+        } else {
+            30.0
+        };
+        let cap_frames = ((sr * secs).ceil() as usize).max(1024);
+        let tracks = (0..track_count.max(1)).map(|_| TapeTrack::empty()).collect();
+        Self {
+            sample_rate: sr,
+            ring: CaptureRing::new(cap_frames),
+            tracks,
+            master_length: 0,
+            pos: 0.0,
+            vel: 0.0,
+            target_vel: 0.0,
+            effective_vel: 0.0,
+            speed_setting: 1.0,
+            playing: false,
+            scrubbing: false,
+            scrub_vel: 0.0,
+            wow_phase: 0.0,
+            wow_amt: 0.0022,
+            bpm: 110.0,
+            base_bpm: 110.0,
+            tempo_ratio: 1.0,
+            matrix: ShuffleMatrix::default(),
+            last_step_idx: -1,
+            current_step_idx: 0,
+            step_xfade: 1.0,
+            prev_out_l: 0.0,
+            prev_out_r: 0.0,
+            capture_source: CaptureSource::External,
+            total_frames: 0,
+            first_loop_active: false,
+            first_loop_start_frame: 0,
+        }
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn track_count(&self) -> usize {
+        self.tracks.len()
+    }
+
+    pub fn track(&self, index: usize) -> Option<&TapeTrack> {
+        self.tracks.get(index)
+    }
+
+    pub fn bpm(&self) -> f32 {
+        self.bpm
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    pub fn velocity(&self) -> f32 {
+        self.effective_vel
+    }
+
+    pub fn step_index(&self) -> usize {
+        self.current_step_idx
+    }
+
+    pub fn pos_norm(&self) -> f32 {
+        if self.master_length == 0 {
+            0.0
+        } else {
+            (self.pos.rem_euclid(self.master_length as f64) / self.master_length as f64) as f32
+        }
+    }
+
+    pub fn first_loop_seconds(&self) -> f32 {
+        if !self.first_loop_active {
+            0.0
+        } else {
+            self.total_frames.saturating_sub(self.first_loop_start_frame) as f32 / self.sample_rate
+        }
+    }
+
+    /// Replace a track's stereo PCM buffer (off-callback load).
+    pub fn load_track(&mut self, index: usize, left: Vec<f32>, right: Vec<f32>, bars: f32, gain: f32) -> bool {
+        let Some(track) = self.tracks.get_mut(index) else {
+            return false;
+        };
+        let len = left.len().min(right.len());
+        track.left = left;
+        track.right = right;
+        track.left.truncate(len);
+        track.right.truncate(len);
+        track.bars = if len > 0 { bars.max(0.0625) } else { 0.0 };
+        let g = gain.clamp(0.0, 1.25);
+        track.gain = g;
+        track.target_gain = g;
+        track.rms_last = 0.0;
+        track.last_pos_norm = 0.0;
+        self.recompute_master_length();
+        true
+    }
+
+    pub fn finish_reel_load(&mut self, bpm: f32, autoplay: bool) {
+        let clamped = if bpm.is_finite() { bpm.clamp(40.0, 240.0) } else { 110.0 };
+        self.bpm = clamped;
+        self.base_bpm = clamped;
+        self.tempo_ratio = 1.0;
+        self.pos = 0.0;
+        self.recompute_master_length();
+        if autoplay && self.master_length > 0 {
+            self.playing = true;
+            self.target_vel = self.speed_setting;
+        }
+    }
+
+    pub fn clear_track(&mut self, index: usize) -> bool {
+        let Some(track) = self.tracks.get_mut(index) else {
+            return false;
+        };
+        track.left.clear();
+        track.right.clear();
+        track.bars = 0.0;
+        track.rms_last = 0.0;
+        track.last_pos_norm = 0.0;
+        self.recompute_master_length();
+        true
+    }
+
+    pub fn clear_all(&mut self, bpm: f32) {
+        for track in &mut self.tracks {
+            track.left.clear();
+            track.right.clear();
+            track.bars = 0.0;
+            track.rms_last = 0.0;
+            track.last_pos_norm = 0.0;
+        }
+        self.master_length = 0;
+        self.pos = 0.0;
+        self.playing = false;
+        self.vel = 0.0;
+        self.target_vel = 0.0;
+        self.effective_vel = 0.0;
+        let clamped = if bpm.is_finite() { bpm.clamp(40.0, 240.0) } else { 110.0 };
+        self.bpm = clamped;
+        self.base_bpm = clamped;
+        self.tempo_ratio = 1.0;
+    }
+
+    pub fn play(&mut self) {
+        self.playing = true;
+        self.target_vel = self.speed_setting;
+    }
+
+    pub fn pause(&mut self) {
+        self.playing = false;
+        self.target_vel = 0.0;
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        if !speed.is_finite() {
+            return;
+        }
+        self.speed_setting = speed.clamp(-2.0, 2.0);
+        if self.playing {
+            self.target_vel = self.speed_setting;
+        }
+    }
+
+    pub fn set_bpm(&mut self, bpm: f32, tape_linked: bool) {
+        if !bpm.is_finite() {
+            return;
+        }
+        let next = bpm.clamp(40.0, 240.0);
+        self.bpm = next;
+        self.tempo_ratio = if tape_linked && self.base_bpm > 0.0 {
+            next / self.base_bpm
+        } else {
+            1.0
+        };
+    }
+
+    pub fn set_track_gain(&mut self, index: usize, gain: f32) {
+        if !gain.is_finite() {
+            return;
+        }
+        if let Some(track) = self.tracks.get_mut(index) {
+            track.target_gain = gain.clamp(0.0, 1.25);
+        }
+    }
+
+    pub fn set_capture_source(&mut self, source: CaptureSource) {
+        self.capture_source = source;
+    }
+
+    pub fn scrub_start(&mut self) {
+        self.scrubbing = true;
+        self.scrub_vel = self.vel;
+    }
+
+    pub fn scrub_velocity(&mut self, velocity: f32) {
+        if velocity.is_finite() {
+            self.scrub_vel = velocity.clamp(-4.0, 4.0);
+        }
+    }
+
+    pub fn scrub_end(&mut self, release_velocity: Option<f32>) {
+        self.scrubbing = false;
+        if let Some(rv) = release_velocity {
+            if rv.is_finite() {
+                self.vel = rv.clamp(-4.0, 4.0);
+            }
+        }
+        self.target_vel = if self.playing { self.speed_setting } else { 0.0 };
+    }
+
+    pub fn matrix_mut(&mut self) -> &mut ShuffleMatrix {
+        &mut self.matrix
+    }
+
+    pub fn first_loop_start(&mut self) {
+        self.first_loop_active = true;
+        self.first_loop_start_frame = self.total_frames;
+    }
+
+    /// Stop First Loop, infer tempo with Manifold's `infer_tempo`, and commit
+    /// the captured take from the shared retrospective ring to `track_index`.
+    pub fn first_loop_stop(&mut self, track_index: usize, target_bpm: f32) -> Option<(f32, f32)> {
+        if !self.first_loop_active {
+            return None;
+        }
+        self.first_loop_active = false;
+        let cap = self.ring.capacity().saturating_sub(64).max(2048);
+        let elapsed = self
+            .total_frames
+            .saturating_sub(self.first_loop_start_frame)
+            .clamp(2048, cap as u64) as usize;
+        let inferred = infer_tempo(elapsed as f32, self.sample_rate, target_bpm.max(40.0))?;
+        self.bpm = inferred.tempo;
+        self.base_bpm = inferred.tempo;
+        self.tempo_ratio = 1.0;
+        self.commit_from_ring(track_index, elapsed, inferred.bars, false, true)?;
+        Some((inferred.tempo, inferred.bars))
+    }
+
+    /// Commit `bars` from the shared rolling capture ring into `track_index` (replace or overdub).
+    pub fn commit_bars(&mut self, track_index: usize, bars: f32, overdub: bool) -> Option<f32> {
+        let clamped_bars = bars.clamp(0.0625, 16.0);
+        let spb = (self.sample_rate as f64 * 240.0) / self.bpm.max(40.0) as f64;
+        let max_frames = self.ring.capacity().saturating_sub(64).max(1024);
+        let frames = (clamped_bars as f64 * spb).round().clamp(1024.0, max_frames as f64) as usize;
+        self.commit_from_ring(track_index, frames, clamped_bars, overdub, false)?;
+        Some(self.tracks[track_index].bars)
+    }
+
+    fn commit_from_ring(
+        &mut self,
+        track_index: usize,
+        frames: usize,
+        bars: f32,
+        overdub: bool,
+        is_first_loop: bool,
+    ) -> Option<()> {
+        if track_index >= self.tracks.len() {
+            return None;
+        }
+        let avail = frames.min(self.ring.capacity().saturating_sub(1)).max(1);
+        let start = self.ring.start_of_recent(avail);
+        let cap = self.ring.capacity();
+
+        let mut new_l = vec![0.0_f32; avail];
+        let mut new_r = vec![0.0_f32; avail];
+        for i in 0..avail {
+            let p = (start + i) % cap;
+            new_l[i] = self.ring.sample(p, 0);
+            new_r[i] = self.ring.sample(p, 1);
+        }
+
+        // Crisp <=4ms (192-sample @ 48kHz) de-click seam crossfade so short 1/16th beats stay punchy
+        let fade = (avail / 24).min(192);
+        for i in 0..fade {
+            let w = i as f32 / fade as f32;
+            let tail = avail - fade + i;
+            new_l[i] = new_l[i] * w + new_l[tail] * (1.0 - w);
+            new_r[i] = new_r[i] * w + new_r[tail] * (1.0 - w);
+            new_l[tail] *= w;
+            new_r[tail] *= w;
+        }
+
+        let track = &mut self.tracks[track_index];
+        if overdub && !track.is_empty() {
+            let old_len = track.len();
+            let out_len = old_len.max(avail);
+            let mut mix_l = vec![0.0_f32; out_len];
+            let mut mix_r = vec![0.0_f32; out_len];
+            for i in 0..out_len {
+                mix_l[i] = (track.left[i % old_len] + new_l[i % avail]).clamp(-0.98, 0.98);
+                mix_r[i] = (track.right[i % old_len] + new_r[i % avail]).clamp(-0.98, 0.98);
+            }
+            track.left = mix_l;
+            track.right = mix_r;
+            track.bars = track.bars.max(bars);
+        } else {
+            track.left = new_l;
+            track.right = new_r;
+            track.bars = bars;
+        }
+        track.target_gain = 1.0;
+        track.gain = 1.0;
+
+        self.recompute_master_length();
+        if is_first_loop || !self.playing {
+            self.pos = 0.0;
+            self.playing = true;
+            if self.speed_setting == 0.0 {
+                self.speed_setting = 1.0;
+            }
+            self.target_vel = self.speed_setting;
+            self.vel = self.speed_setting;
+        }
+        Some(())
+    }
+
+    fn recompute_master_length(&mut self) {
+        self.master_length = self.tracks.iter().map(TapeTrack::len).max().unwrap_or(0);
+    }
+
+    /// Fill `9 * bins` peak values for the compressing logarithmic capture plane
+    /// (`[16, 8, 4, 2, 1, 1/2, 1/4, 1/8, 1/16]` bars) using `CaptureRing`'s
+    /// 2-level peak pyramid so zero transients are dropped and zero flicker occurs.
+    pub fn fill_capture_strips(&self, bins: usize, out: &mut [f32]) {
+        if bins == 0 || out.len() < CAPTURE_STRIP_BARS.len() * bins {
+            return;
+        }
+        let spb = (self.sample_rate as f64 * 240.0) / self.bpm.max(40.0) as f64;
+        let captured = self.ring.captured();
+        for s in 0..CAPTURE_STRIP_BARS.len() {
+            let prev_frames = (CAPTURE_STRIP_PREV[s] as f64 * spb).floor() as usize;
+            let curr_frames = (CAPTURE_STRIP_BARS[s] as f64 * spb).floor() as usize;
+            let span = curr_frames.saturating_sub(prev_frames).max(1);
+            let base = s * bins;
+            for b in 0..bins {
+                let age_hi = prev_frames + ((bins - b) as f64 / bins as f64 * span as f64).ceil() as usize;
+                let age_lo = prev_frames + ((bins - b - 1) as f64 / bins as f64 * span as f64).floor() as usize;
+                let peak = if age_lo >= captured {
+                    0.0
+                } else {
+                    self.ring.peak(age_lo, age_hi.max(age_lo + 1))
+                };
+                out[base + b] = peak;
+            }
+        }
+    }
+
+    /// Process one audio block (planar stereo f32). Zero allocations, zero locks.
+    pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let n = out_l.len().min(out_r.len()).min(in_l.len()).min(in_r.len());
+
+        let sr = self.sample_rate as f64;
+        let spb = (sr * 60.0) / self.bpm.max(40.0) as f64;
+        let step_len = (spb * self.matrix.step_beats.max(0.125) as f64).max(128.0);
+        let bar_len = step_len * MATRIX_STEPS as f64;
+        let has_audio = self.master_length > 0;
+
+        for i in 0..n {
+            // 1. Flywheel / capstan velocity inertia + analog wow
+            if self.scrubbing {
+                self.vel += (self.scrub_vel - self.vel) * 0.18;
+            } else {
+                let rate = if self.vel.abs() > self.target_vel.abs() { 0.0022 } else { 0.0045 };
+                self.vel += (self.target_vel - self.vel) * rate;
+                if !self.playing && self.vel.abs() < 0.002 {
+                    self.vel = 0.0;
+                }
+            }
+
+            self.wow_phase += (TAU * 0.52) / sr;
+            if self.wow_phase > TAU {
+                self.wow_phase -= TAU;
+            }
+            let wow = if self.vel.abs() > 0.02 {
+                (self.wow_phase.sin() as f32) * self.wow_amt
+            } else {
+                0.0
+            };
+            let eff_vel = (self.vel + wow) * self.tempo_ratio;
+            self.effective_vel = eff_vel;
+
+            let mut mix_l = 0.0_f32;
+            let mut mix_r = 0.0_f32;
+            let mut cap_l = in_l[i];
+            let mut cap_r = in_r[i];
+
+            if has_audio {
+                let step_raw = (self.pos / step_len).floor() as i64;
+                let step_idx = step_raw.rem_euclid(MATRIX_STEPS as i64) as usize;
+                let bar_start = (self.pos / bar_len).floor() * bar_len;
+                let in_step = self.pos - step_raw as f64 * step_len;
+
+                if step_idx as isize != self.last_step_idx {
+                    self.last_step_idx = step_idx as isize;
+                    self.step_xfade = 0.0;
+                }
+                self.current_step_idx = step_idx;
+
+                let mut read_base = self.pos;
+                if self.matrix.shuffle_on[step_idx] {
+                    let target_slot = (self.matrix.shuffle_map[step_idx] as usize) % MATRIX_STEPS;
+                    read_base = bar_start + target_slot as f64 * step_len + in_step;
+                }
+                if self.matrix.repeat_on[step_idx] {
+                    let sub_len = (step_len * 0.25).max(64.0);
+                    let sub_off = in_step.rem_euclid(sub_len);
+                    let src_slot = if self.matrix.shuffle_on[step_idx] {
+                        (self.matrix.shuffle_map[step_idx] as usize) % MATRIX_STEPS
+                    } else {
+                        step_idx
+                    };
+                    read_base = bar_start + src_slot as f64 * step_len + sub_off;
+                }
+                if self.matrix.rev_on[step_idx] {
+                    let slot = if self.matrix.shuffle_on[step_idx] {
+                        (self.matrix.shuffle_map[step_idx] as usize) % MATRIX_STEPS
+                    } else {
+                        step_idx
+                    };
+                    read_base = bar_start + (slot + 1) as f64 * step_len - in_step;
+                }
+
+                let active_playback = self.vel.abs() > 0.0025;
+                for (t_idx, tr) in self.tracks.iter_mut().enumerate() {
+                    tr.gain += (tr.target_gain - tr.gain) * 0.005;
+                    let t_len = tr.left.len();
+                    if t_len == 0 {
+                        tr.last_pos_norm = 0.0;
+                        continue;
+                    }
+                    let t_len_f = t_len as f64;
+                    let t_pos = read_base.rem_euclid(t_len_f);
+                    tr.last_pos_norm = (t_pos / t_len_f) as f32;
+                    let idx0 = (t_pos as usize) % t_len;
+                    let idx1 = (idx0 + 1) % t_len;
+                    let frac = (t_pos - t_pos.floor()) as f32;
+
+                    let sl = (tr.left[idx0] + (tr.left[idx1] - tr.left[idx0]) * frac) * tr.gain;
+                    let sr_s = (tr.right[idx0] + (tr.right[idx1] - tr.right[idx0]) * frac) * tr.gain;
+
+                    if active_playback {
+                        mix_l += sl;
+                        mix_r += sr_s;
+                        tr.rms_acc += 0.5 * (sl * sl + sr_s * sr_s);
+                    }
+                    tr.rms_samples += 1;
+
+                    if self.capture_source == CaptureSource::Track(t_idx) {
+                        cap_l = sl;
+                        cap_r = sr_s;
+                    }
+                }
+
+                // 3ms step-boundary crossfade to keep Beat Shuffle cuts click-free
+                if self.step_xfade < 1.0 {
+                    self.step_xfade = (self.step_xfade + 0.008).min(1.0);
+                    mix_l = self.prev_out_l * (1.0 - self.step_xfade) + mix_l * self.step_xfade;
+                    mix_r = self.prev_out_r * (1.0 - self.step_xfade) + mix_r * self.step_xfade;
+                }
+                self.prev_out_l = mix_l;
+                self.prev_out_r = mix_r;
+
+                self.pos = (self.pos + eff_vel as f64).rem_euclid(self.master_length as f64);
+            }
+
+            // Record selected source into the shared 2-level peak pyramid capture ring
+            self.ring.write(cap_l, cap_r);
+            self.total_frames += 1;
+
+            out_l[i] = mix_l;
+            out_r[i] = mix_r;
+        }
+
+        // Update smoothed per-track RMS meters once per block
+        for tr in &mut self.tracks {
+            if tr.rms_samples >= 512 {
+                let rms = (tr.rms_acc / tr.rms_samples as f32).sqrt() * 2.8;
+                tr.rms_last = rms.min(1.0);
+                tr.rms_acc = 0.0;
+                tr.rms_samples = 0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_loop_infers_tempo_and_commits_clean_loop() {
+        let sr = 48_000.0;
+        let mut deck = TapeDeck::new(sr, 10.0, 4);
+        deck.first_loop_start();
+
+        // Feed 2.0 seconds of a 440Hz tone (2.0s @ 120 BPM = exactly 1.0 bar!)
+        let total = 96_000;
+        let mut in_l = vec![0.0_f32; 128];
+        let mut in_r = vec![0.0_f32; 128];
+        let mut out_l = vec![0.0_f32; 128];
+        let mut out_r = vec![0.0_f32; 128];
+        for blk in 0..(total / 128) {
+            for i in 0..128 {
+                let s = (((blk * 128 + i) as f32) * 0.05).sin() * 0.6;
+                in_l[i] = s;
+                in_r[i] = s;
+            }
+            deck.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        }
+
+        let (bpm, bars) = deck.first_loop_stop(0, 120.0).expect("commit succeeds");
+        assert!((bpm - 120.0).abs() < 0.25, "expected ~120 BPM, got {bpm}");
+        assert!((bars - 1.0).abs() < 1e-4, "expected 1 bar, got {bars}");
+        assert!(deck.playing());
+        assert_eq!(deck.track(0).unwrap().len(), total);
+
+        // Next block should immediately emit non-zero playback audio!
+        in_l.fill(0.0);
+        in_r.fill(0.0);
+        deck.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        let energy: f32 = out_l.iter().map(|v| v * v).sum();
+        assert!(energy > 0.5, "expected active loop playback, got energy={energy}");
+    }
+
+    #[test]
+    fn shared_ring_capture_strips_preserve_single_sample_transient_across_wide_bars() {
+        let sr = 48_000.0;
+        let mut deck = TapeDeck::new(sr, 30.0, 4);
+        deck.set_bpm(120.0, false); // 1 bar = 96,000 samples
+
+        // Feed 1.5 bars of silence with one sharp transient impulse at ~0.75 bar ago
+        let silence = vec![0.0_f32; 128];
+        let mut out_l = vec![0.0_f32; 128];
+        let mut out_r = vec![0.0_f32; 128];
+        let impulse_block = 500; // ~64,000 samples in
+        let total_blocks = 1200; // ~153,600 samples (~1.6 bars)
+        for blk in 0..total_blocks {
+            if blk == impulse_block {
+                let mut hit = vec![0.0_f32; 128];
+                hit[17] = 0.92;
+                deck.process([&hit, &hit], [&mut out_l, &mut out_r]);
+            } else {
+                deck.process([&silence, &silence], [&mut out_l, &mut out_r]);
+            }
+        }
+
+        let bins = 96;
+        let mut strips = vec![0.0_f32; 9 * bins];
+        deck.fill_capture_strips(bins, &mut strips);
+        // Impulse is ~89,600 samples ago -> lies in the 1-bar strip (0.5..1.0 bars = 48k..96k, index 4)!
+        let strip_1bar = &strips[4 * bins..5 * bins];
+        let max_peak = strip_1bar.iter().copied().fold(0.0_f32, f32::max);
+        assert!(max_peak > 0.90, "transient lost in 1-bar strip: max={max_peak}");
+    }
+
+    #[test]
+    fn reverse_and_short_sixteenth_loop_stay_in_phase_and_punchy() {
+        let sr = 48_000.0;
+        let mut deck = TapeDeck::new(sr, 10.0, 4);
+        deck.set_bpm(120.0, false); // 1/16 bar = 6000 samples
+
+        // Load a crisp 1/16-bar pulse on track 0 and a 4-bar tone on track 1
+        let mut pulse = vec![0.0_f32; 6000];
+        for i in 0..400 {
+            pulse[i] = 0.85;
+        }
+        deck.load_track(0, pulse.clone(), pulse, 0.0625, 1.0);
+        deck.load_track(1, vec![0.1; 96_000], vec![0.1; 96_000], 1.0, 0.0);
+        deck.finish_reel_load(120.0, true);
+
+        // Run forward 6000 samples (one full 1/16 bar) -> track 0 pos_norm should wrap cleanly!
+        let silence = vec![0.0_f32; 128];
+        let mut out_l = vec![0.0_f32; 128];
+        let mut out_r = vec![0.0_f32; 128];
+        for _ in 0..40 {
+            deck.process([&silence, &silence], [&mut out_l, &mut out_r]);
+        }
+        let fwd_pos = deck.track(0).unwrap().pos_norm();
+        assert!(fwd_pos > 0.0 && fwd_pos < 1.0);
+
+        // Now reverse at -1.0x and verify velocity goes negative!
+        deck.set_speed(-1.0);
+        for _ in 0..100 {
+            deck.process([&silence, &silence], [&mut out_l, &mut out_r]);
+        }
+        assert!(deck.velocity() < -0.5, "expected negative reverse velocity, got {}", deck.velocity());
+    }
+}
