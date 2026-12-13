@@ -613,7 +613,11 @@ async function cmdPreview(positionals, flags) {
   const server = createServer(async (req, res) => {
     try {
       const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-      const headers = { 'Cache-Control': 'no-cache' };
+      const headers = {
+        'Cache-Control': 'no-cache',
+        'Access-Control-Allow-Origin': '*',
+        'Cross-Origin-Resource-Policy': isolated ? 'same-origin' : 'cross-origin',
+      };
       if (isolated) {
         headers['Cross-Origin-Opener-Policy'] = 'same-origin';
         headers['Cross-Origin-Embedder-Policy'] = 'require-corp';

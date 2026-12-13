@@ -70,7 +70,11 @@ When serving plain HTML without a bundler:
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `filter-processor.js` and `manifold_filter.wasm`.
 
-## 4. Fill-Bar Sliders (`mountCompactSlider`)
+## 4. Building Your UI (Bespoke UI vs. Optional `mountCompactSlider`)
+
+**Manifold is UI-agnostic.** Drive `player.setControl(ref, value)`, `player.noteOn`, and `player.noteOff` from whatever front-end fits the instrument and the user's aesthetic — bespoke HTML/CSS, SVG knobs, Canvas scopes, WebGL/Three.js scenes, or React/Solid.
+
+`@shamanicarts/manifold-ui-web/slider` (`mountCompactSlider`) is an **optional house-style utility** for fast, compact studio fill-bar faders — use it when it fits, or adapt/replace it freely when the user asks for a custom look:
 
 ```js
 import { mountCompactSlider } from '@shamanicarts/manifold-ui-web/slider';
