@@ -242,3 +242,55 @@ test('the source laboratory wraps into a reusable Device with live boundaries an
   const recalled = new LiveProjectRuntime(null, saved.source, saved);
   assert.deepEqual(recalled.project, runtime.project);
 });
+
+test('controls inherit native ranges, merge nested partial options, expose Device.controls, and reject bad ranges clearly', async () => {
+  const { createEffect, distortion, modulatedSvf, describePrimitive, listPrimitives } = await import('@shamanicarts/manifold');
+  const svfMeta = describePrimitive('modulated-svf');
+  assert.equal(svfMeta.exportName, 'modulatedSvf');
+  assert.equal(describePrimitive(modulatedSvf).type, 'modulated-svf');
+  assert.equal(describePrimitive('modulatedSvf').type, 'modulated-svf');
+  assert.ok(listPrimitives().some((p) => p.type === 'modulated-svf' && p.exportName === 'modulatedSvf'));
+
+  const stage = createEffect({ id: 'drive-sub', name: 'Drive Sub' });
+  const sat = stage.add('sat', distortion);
+  assert.throws(() => sat.configure({ bogus: 1 }), /Available parameters:.*drive/);
+  stage.connect(stage.inputs.audio, sat.inputs.audio);
+  stage.connect(sat.outputs.out, stage.outputs.audio);
+  // Omitting options inherits native label/min/max/default from Rust metadata.
+  const childDrive = stage.control('drive', sat.parameters.drive);
+  assert.equal(childDrive.min, 1);
+  assert.equal(childDrive.max, 30);
+  assert.equal(stage.controls.drive, childDrive);
+
+  const fx = createEffect({ id: 'outer-fx', name: 'Outer FX' });
+  const sub = fx.add('sub', stage);
+  const filter = fx.add('filter', modulatedSvf);
+  fx.connect(fx.inputs.audio, sub.inputs.audio);
+  fx.connect(sub.outputs.audio, filter.inputs.audio);
+  fx.connect(filter.outputs.out, fx.outputs.audio);
+
+  // Forwarding with partial options merges onto the child control instead of dropping min/max/default.
+  const promoted = fx.control('warmth', sub.controls.drive, { label: 'Warmth', group: 'Tone' });
+  assert.equal(promoted.min, 1);
+  assert.equal(promoted.max, 30);
+  assert.equal(promoted.default, childDrive.default);
+  assert.equal(promoted.label, 'Warmth');
+  assert.equal(fx.controls.warmth, promoted);
+
+  // Out-of-range control bounds and defaults fail immediately with the exact allowed range.
+  assert.throws(
+    () => fx.control('res', filter.parameters.resonance, { label: 'Res', min: 0, max: 0.95, default: 0.3 }),
+    /allowed range \[0\.1, 1\]/,
+  );
+  assert.throws(
+    () => fx.control('cut', filter.parameters.cutoff, { label: 'Cut', min: 200, max: 4000, default: 50 }),
+    /default 50 must be within \[200, 4000\]/,
+  );
+
+  const cutoff = fx.control('cutoff', filter.parameters.cutoff, { group: 'Filter', unit: 'Hz' });
+  assert.equal(cutoff.label, 'Cutoff');
+  assert.equal(fx.controls.cutoff, cutoff);
+  const json = JSON.parse(fx.toProjectJson());
+  assert.ok(json.endpoints.some((e) => e.path === '/warmth'));
+  assert.ok(json.endpoints.some((e) => e.path === '/cutoff'));
+});

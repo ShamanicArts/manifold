@@ -46,6 +46,9 @@ export function drawText(ctx, text, x, y, width, height, color, align, fontSize)
 
 export function mountCompactSlider(element, spec) {
   const canvas = document.createElement("canvas");
+  canvas.style.display = "block";
+  canvas.style.width = "100%";
+  canvas.style.height = "100%";
   element.append(canvas);
   element.tabIndex = 0;
   element.setAttribute("role", "slider");

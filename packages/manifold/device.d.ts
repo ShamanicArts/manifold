@@ -92,10 +92,10 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
 }
 
 export interface DeviceControlOptions {
-  readonly label: string;
-  readonly min: number;
-  readonly max: number;
-  readonly default: number;
+  readonly label?: string;
+  readonly min?: number;
+  readonly max?: number;
+  readonly default?: number;
   readonly unit?: string;
   readonly group?: string;
   readonly style?: {
@@ -105,6 +105,10 @@ export interface DeviceControlOptions {
   };
 }
 export interface DeviceControl extends DeviceControlOptions {
+  readonly label: string;
+  readonly min: number;
+  readonly max: number;
+  readonly default: number;
   readonly id: string;
   readonly path: string;
   readonly parameter: DeviceParameter;
@@ -124,6 +128,7 @@ export interface DeviceInstance<I, O> {
 export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
   readonly inputs: Readonly<I>;
   readonly outputs: Readonly<O>;
+  readonly controls: Readonly<Record<string, DeviceControl>>;
   input(name: string, kind: AudioBus, options?: { name?: string; optional?: boolean }): DevicePort<'audio', 'outputs'>;
   input(name: string, kind: Boundary<'midi'>): DevicePort<'midi', 'outputs'>;
   output(name: string, kind: AudioBus, options?: { name?: string }): DevicePort<'audio', 'inputs'>;

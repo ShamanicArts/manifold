@@ -60,8 +60,16 @@ delay.configure({ leftTimeMs: 254, rightTimeMs: 381, feedback: 0.45, cutoffHz: 3
 space.configure({ roomSize: 0.68, damping: 0.45, wet: 0.24, dry: 0.92 });
 
 const brightness = synth.control('brightness', filter.parameters.cutoff, {
-  label: 'Brightness', min: 140, max: 8500, default: 2100, unit: 'Hz',
+  label: 'Brightness', min: 140, max: 8500, default: 2100, unit: 'Hz', group: 'Tone',
 });
+
+// Declare a portable face (groups, controls, live readouts) — works in web & native egui:
+synth.present((ui, live) => {
+  ui.label('Tone', { group: 'Tone' });
+  ui.control(brightness);
+  ui.label(`${Math.round(live.value(brightness))} Hz`, { group: 'Tone' });
+});
+// Inspect declared controls on any Device via synth.controls (e.g. synth.controls.brightness)
 
 synth.connect(synth.inputs.midi, voice.inputs.midi);
 synth.connect(voice.outputs.out, filter.inputs.audio);
@@ -124,20 +132,22 @@ const fxPlayer = await startEffect(fx, { input: myAudioSourceNode, output: ctx.d
 
 ## 4. Plain Iframes, Reusable Sub-Devices & Live Scripting
 
-1. **Embedding in a plain iframe or static page (no COOP/COEP):**
-   Use the exact same `startInstrument`, `startEffect`, or `BrowserDeviceHost` with your `Device` — they automatically select `worklet` mode when `window.crossOriginIsolated` is `false`. If self-hosting runtime assets (or inlining via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing at `packages/manifold/runtime/filter-processor.js` and `manifold_filter.wasm`:
-   ```js
-   const player = await startEffect(fx, {
-     input: sourceNode,
-     output: ctx.destination,
-     workletUrl: '/manifold/filter-processor.js',
-     wasmUrl: '/manifold/manifold_filter.wasm',
-   });
+1. **Embedding in a plain iframe or static page (no COOP/COEP, no bundler):**
+   Use the exact same `startInstrument`, `startEffect`, or `BrowserDeviceHost` with your `Device` — they automatically select `worklet` mode when `window.crossOriginIsolated` is `false`. Without a bundler, map bare specifiers with an `<script type="importmap">` and serve `.wasm` files with `Content-Type: application/wasm` (runtime assets resolve via `import.meta.url` from `node_modules/@shamanicarts/manifold/runtime/`):
+   ```html
+   <script type="importmap">
+   { "imports": {
+     "@shamanicarts/manifold": "/node_modules/@shamanicarts/manifold/index.js",
+     "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
+     "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js"
+   } }
+   </script>
    ```
+   If self-hosting runtime assets elsewhere (or inlining via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing at `filter-processor.js` and `manifold_filter.wasm`. Note that `player.close()` tears down Manifold's host but leaves a caller-owned `AudioContext` running.
 2. **Reusable nested sub-devices:**
-   Wrap any sub-graph in `createEffect` / `createDevice` and instantiate it inside a parent Device with `const stage = parent.add('stage', subDevice)`. Note that a sub-device instance exposes its **declared boundary names** (`stage.inputs.audio`, `stage.outputs.audio`, `stage.controls.<name>`), whereas built-in DSP primitives expose `outputs.out`. Forward inner controls with `parent.control('drive', stage.controls.drive)`.
+   Wrap any sub-graph in `createEffect` / `createDevice` and instantiate it inside a parent Device with `const stage = parent.add('stage', subDevice)`. A sub-device instance exposes its **declared boundary names** (`stage.inputs.audio`, `stage.outputs.audio`, `stage.controls.<name>`), whereas built-in DSP primitives expose `outputs.out`. Forward inner controls with `parent.control('drive', stage.controls.drive)` (or merge partial overrides like `{ label: 'Warmth', group: 'Tone' }`).
 3. **Export portable `.manifold.json`:**
-   Call `device.toProjectJson()` on any `Device` (or `runtime.save()` from `LiveProjectRuntime`) to produce a portable `.manifold.json` document that loads identically across browser and native Rust hosts.
+   Call `device.toProjectJson()` on any `Device` (returns a JSON **string**; for the lowered `{ graph, project, view }` object, import `lowerDevice` from `@shamanicarts/manifold/graph`) to produce a portable `.manifold.json` document that loads identically across browser and native Rust hosts.
 4. **Interactive live-scripting surfaces:** pair `LiveProjectRuntime` (`@shamanicarts/manifold/live-project`) with `BrowserGraphHost` (with COOP/COEP for off-thread hot-swap):
    - Read auto-generated slider specs from `runtime.presentation().parameters`.
    - Drive parameters with `runtime.request({ operation: ctrl.operation || 'parameter.set', path: ctrl.path, value })`.
@@ -165,15 +175,21 @@ Portable graph documents saved via `runtime.save()` or `graph.toProject(...)` (`
 
 ## 6. Discovering Exact Port Names, Parameters & Primitives (110 Rust/WASM Nodes)
 
-**Never guess port names, parameter keys, or ranges** — the installed package ships exact generated TypeScript definitions derived straight from `manifold-core`:
+**Never guess port names, parameter keys, or ranges** — the package is self-describing at both runtime and compile time:
+- **Runtime inspection (works in Node or browser):**
+  ```js
+  import { describePrimitive, listPrimitives } from '@shamanicarts/manifold';
+  console.log(describePrimitive('modulated-svf')); // exact inputs, outputs, parameters [min, max, default, choices]
+  console.log(listPrimitives().map(p => `${p.exportName} (${p.type})`));
+  ```
+- **Exact parameter names, `[min..max]` & defaults in TypeScript:** `node_modules/@shamanicarts/manifold/parameter-names.generated.d.ts`
 - **Exact ports & signal types:** `node_modules/@shamanicarts/manifold/catalog.generated.d.ts` (and runtime `PORT_CATALOG` from `@shamanicarts/manifold/catalog`)
-- **Exact parameter names, min/max & defaults:** `node_modules/@shamanicarts/manifold/parameter-names.generated.d.ts` (and `WORKSPACE_TYPES` from `@shamanicarts/manifold/workspace-types`)
 - **Device & browser API types:** `node_modules/@shamanicarts/manifold/device.d.ts`, `browser.d.ts`, `primitives.d.ts`
 
 Common conventions worth knowing upfront:
-- `device.control(name, param, opts)` requires `{ label: '...' }` whenever passing an options object.
+- **`device.control(name, param, opts?)`:** omitting `opts` (or omitting `label`/`min`/`max`/`default`) inherits the target parameter's native label, `[min, max]`, and default automatically. Custom `min`/`max` must stay within the native Rust parameter range (control values are in the native domain, not remapped).
 - **CV modulation:** wire `lfo.outputs.uni` (0..1) or `lfo.outputs.out` (-1..+1) into `modulatedSvf.inputs.cv` or `modulatedGain.inputs.cv`.
-- **Dry/wet blending:** `crossfader` takes `inputs.a` and `inputs.b` and blends via `parameters.position` in **`-1..+1`** (`-1` = A/dry, `0` = equal, `+1` = B/wet).
+- **Dry/wet blending:** `crossfader` takes `inputs.a` and `inputs.b` and blends via `parameters.position` in **`-1..+1`** (`-1` = A/dry, `0` = equal, `+1` = B/wet). Use `linearBlend` if you want a `0..1` blend parameter.
 - **Primitive outputs vs. sub-devices:** built-in DSP nodes use `outputs.out`; nested `createEffect`/`createDevice` instances use their declared boundary names (`sub.inputs.audio`, `sub.outputs.audio`).
 
 Available primitives exported from `@shamanicarts/manifold`:
