@@ -1,7 +1,7 @@
-//! Thin WebAssembly host ABI for `manifold_core::tape_deck::TapeDeck`.
-//! All DSP and loop/capture state live in `manifold-core`.
+//! Standalone `manifold-tape.wasm` host ABI for [`crate::tape_deck::TapeDeck`]
+//! (moved out of core `manifold.wasm`). All DSP and loop/capture state live in `tape_deck`.
 
-use manifold_core::tape_deck::{CaptureSource, MATRIX_STEPS, TapeDeck};
+use crate::tape_deck::{CaptureSource, MATRIX_STEPS, TapeDeck};
 use std::cell::RefCell;
 
 const TRANSFER_FRAMES: usize = 4096;

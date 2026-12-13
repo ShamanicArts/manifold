@@ -23,8 +23,10 @@ test('authored LFO port identity survives browser project capture and validation
 
 test('all browser node types use generated Rust port descriptors and core/pack Wasm modules', async () => {
   assert.deepEqual(Object.keys(NODE_TYPES).sort(), Object.keys(PORT_CATALOG).sort());
-  const fxPackWasm = readFileSync(PACK_MANIFEST['manifold-fx'].url);
-  const { engine, bridge } = await instantiateManifoldEngine(wasm, [fxPackWasm]);
+  // Every pack that serves built-in catalog types must load and cover them.
+  const typedPacks = Object.values(PACK_MANIFEST).filter((pack) => Object.keys(pack.types).length);
+  assert.deepEqual(typedPacks.map((pack) => pack.id).sort(), ['manifold-fx', 'manifold-spectral']);
+  const { engine, bridge } = await instantiateManifoldEngine(wasm, typedPacks.map((pack) => readFileSync(pack.url)));
   for (const [id, spec] of Object.entries(NODE_TYPES)) {
     assert.equal(engine.manifold_graph_begin(1, 0), 1);
     const packType = resolvePackTypeId(id);

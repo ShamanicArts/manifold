@@ -45,8 +45,16 @@ pub fn capacity_frames(sample_rate: f32, seconds: f32) -> Option<usize> {
     Some(frames)
 }
 
+/// Allocate one zeroed capture channel during preparation (never in process).
+fn zeroed_channel(frames: usize) -> Result<Vec<f32>, ()> {
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(frames).map_err(|_| ())?;
+    samples.resize(frames, 0.0);
+    Ok(samples)
+}
+
 impl LoopCapture {
-    pub(crate) fn parameter_target(&self, id: u32) -> Option<f32> {
+    pub fn parameter_target(&self, id: u32) -> Option<f32> {
         if self.retrospective {
             return None;
         }
@@ -66,7 +74,7 @@ impl LoopCapture {
     /// candidate's storage and is destroyed by the control owner later.
     /// Apply prepared control intent after the swap, so play can see the take
     /// and unchanged recording does not start a new one.
-    pub(crate) fn transfer_owned_history_from(
+    pub fn transfer_owned_history_from(
         &mut self,
         previous: &mut Self,
         parameters: [f32; 7],
@@ -93,7 +101,7 @@ impl LoopCapture {
     /// Carry a retrospective ring into a replacement graph without copying or
     /// allocating. An in-progress staged snapshot belongs to its old runtime
     /// and prevents transfer.
-    pub(crate) fn transfer_retrospective_history_from(&mut self, previous: &mut Self) -> bool {
+    pub fn transfer_retrospective_history_from(&mut self, previous: &mut Self) -> bool {
         if !self.retrospective
             || !previous.retrospective
             || self.left.len() != previous.left.len()
@@ -125,8 +133,8 @@ impl LoopCapture {
         retrospective: bool,
     ) -> Option<Self> {
         let size = capacity_frames(sample_rate, capacity_seconds)?;
-        let left = crate::io::prepare_planar_buffer(1, size).ok()?;
-        let right = crate::io::prepare_planar_buffer(1, size).ok()?;
+        let left = zeroed_channel(size).ok()?;
+        let right = zeroed_channel(size).ok()?;
         let mix = mix.clamp(0.0, 1.0);
         Some(Self {
             left,
@@ -430,7 +438,7 @@ impl LoopCapture {
         self.staging = None;
     }
 
-    pub(crate) fn advance_staged(&mut self, block_frames: usize) {
+    pub fn advance_staged(&mut self, block_frames: usize) {
         let Some(stage) = &mut self.staging else {
             return;
         };

@@ -187,6 +187,31 @@ export function createExternalNodeBridge() {
         const slot = slots[handle];
         return slot ? slot.mod.manifold_node_meter(slot.modHandle, band) : Number.NaN;
       },
+
+      // Typed resource port (PCM, tables): called between process blocks only.
+      // Modules built before the resource port simply reject uploads.
+      ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {
+        const slot = slots[handle];
+        if (!slot || !core || typeof slot.mod.manifold_node_receive_resource !== 'function') return 0;
+        const dst = slot.mod.manifold_node_resource_buffer(metaLen + dataLen);
+        if (!dst) return 0;
+        syncCoreViews();
+        const modF32 = new Float32Array(slot.mod.memory.buffer);
+        modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
+        modF32.set(coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen), (dst >>> 2) + metaLen);
+        return slot.mod.manifold_node_receive_resource(slot.modHandle, resourceSlot, kind, metaLen, dataLen);
+      },
+
+      ext_apply_command(handle, opcode, argsPtr, argsLen) {
+        const slot = slots[handle];
+        if (!slot || !core || typeof slot.mod.manifold_node_apply_command !== 'function') return 0;
+        const dst = slot.mod.manifold_node_resource_buffer(argsLen);
+        if (argsLen && !dst) return 0;
+        syncCoreViews();
+        new Float32Array(slot.mod.memory.buffer).set(
+          coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen), dst >>> 2);
+        return slot.mod.manifold_node_apply_command(slot.modHandle, opcode, argsLen);
+      },
     },
   };
 
@@ -254,6 +279,35 @@ export function createExternalNodeBridge() {
   }
 
   return { imports, bindCore, loadModule, hasExternalType, addCustomNode, destroyAll };
+}
+
+/** Resource kinds understood by `CustomNode::receive_resource` (manifold_node::resource). */
+export const NODE_RESOURCE = Object.freeze({
+  /** Planar stereo PCM `[left..., right...]`; meta `[sourceRate, ...node-specific]`. */
+  STEREO_PCM: 1,
+});
+
+/**
+ * Upload a typed resource (PCM, tables) to a pack/custom node in a prepared
+ * core engine. Call between process blocks only. Returns true when accepted.
+ */
+export function uploadNodeResource(engine, nodeId, { slot = 0, kind, meta = [], data }) {
+  const metaLen = meta.length;
+  const dataLen = data.length;
+  const ptr = engine.manifold_resource_begin(nodeId, slot, kind, metaLen, dataLen);
+  if (!ptr) return false;
+  const view = new Float32Array(engine.memory.buffer, ptr, metaLen + dataLen);
+  view.set(meta, 0);
+  view.set(data, metaLen);
+  return engine.manifold_resource_commit() === 1;
+}
+
+/** Apply a node-defined command with f32 arguments. Call between process blocks only. */
+export function sendNodeCommand(engine, nodeId, opcode, args = []) {
+  const ptr = engine.manifold_command_args(args.length);
+  if (!ptr) return false;
+  if (args.length) new Float32Array(engine.memory.buffer, ptr, args.length).set(args);
+  return engine.manifold_command(nodeId, opcode, args.length) === 1;
 }
 
 export async function instantiateManifoldEngine(wasmBytesOrModule, moduleSources = []) {

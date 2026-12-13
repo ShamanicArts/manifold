@@ -9,7 +9,12 @@ function manifoldRuntimeAssets() {
   const assets = new Map([
     ['/manifold.wasm', { file: resolve(runtimeDir, 'manifold.wasm'), name: 'manifold.wasm', mime: 'application/wasm' }],
     ['/manifold-prepared.wasm', { file: resolve(runtimeDir, 'manifold-prepared.wasm'), name: 'manifold-prepared.wasm', mime: 'application/wasm' }],
-    ['/packs/manifold-fx.wasm', { file: resolve(runtimeDir, 'packs/manifold-fx.wasm'), name: 'packs/manifold-fx.wasm', mime: 'application/wasm' }],
+    // Every modular manifold-node-v1 pack built by scripts/build-wasm.sh.
+    ...['fx', 'spectral', 'tape'].map((pack) => [`/packs/manifold-${pack}.wasm`, {
+      file: resolve(runtimeDir, `packs/manifold-${pack}.wasm`),
+      name: `packs/manifold-${pack}.wasm`,
+      mime: 'application/wasm',
+    }]),
   ]);
   const serve = (request, response, next) => {
     const pathname = request.url?.split('?')[0];

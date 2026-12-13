@@ -48,6 +48,7 @@ pub struct ModuleHost {
     initialized: bool,
     slots: Vec<Option<NodeSlot>>,
     staging: Vec<u8>,
+    resource_staging: Vec<f32>,
 }
 
 impl Default for ModuleHost {
@@ -63,6 +64,7 @@ impl ModuleHost {
             initialized: false,
             slots: Vec::new(),
             staging: Vec::new(),
+            resource_staging: Vec::new(),
         }
     }
 
@@ -72,6 +74,7 @@ impl ModuleHost {
             initialized: false,
             slots: Vec::new(),
             staging: Vec::new(),
+            resource_staging: Vec::new(),
         }
     }
 
@@ -91,6 +94,57 @@ impl ModuleHost {
     pub fn buffer_ptr(&mut self, len: usize) -> *mut u8 {
         self.staging.resize(len, 0);
         self.staging.as_mut_ptr()
+    }
+
+    /// Reusable f32 staging for resource/command payloads (`meta` then `data`).
+    /// Control-path only: may allocate, never called from `process`.
+    pub fn resource_buffer(&mut self, len: usize) -> *mut f32 {
+        if self.resource_staging.len() < len {
+            self.resource_staging.resize(len, 0.0);
+        }
+        self.resource_staging.as_mut_ptr()
+    }
+
+    /// Deliver `resource_staging[..meta_len]` as meta and the following
+    /// `data_len` floats as data to the node's [`CustomNode::receive_resource`].
+    pub fn receive_resource(
+        &mut self,
+        handle: u32,
+        slot: u32,
+        kind: u32,
+        meta_len: usize,
+        data_len: usize,
+    ) -> u32 {
+        let Some(total) = meta_len.checked_add(data_len) else {
+            return 0;
+        };
+        if total > self.resource_staging.len() {
+            return 0;
+        }
+        let index = match handle.checked_sub(1) {
+            Some(i) => i as usize,
+            None => return 0,
+        };
+        let Some(Some(node_slot)) = self.slots.get_mut(index) else {
+            return 0;
+        };
+        let (meta, rest) = self.resource_staging.split_at(meta_len);
+        u32::from(node_slot.node.receive_resource(slot, kind, meta, &rest[..data_len]))
+    }
+
+    /// Deliver `resource_staging[..args_len]` to [`CustomNode::apply_command`].
+    pub fn apply_command(&mut self, handle: u32, opcode: u32, args_len: usize) -> u32 {
+        if args_len > self.resource_staging.len() {
+            return 0;
+        }
+        let index = match handle.checked_sub(1) {
+            Some(i) => i as usize,
+            None => return 0,
+        };
+        let Some(Some(node_slot)) = self.slots.get_mut(index) else {
+            return 0;
+        };
+        u32::from(node_slot.node.apply_command(opcode, &self.resource_staging[..args_len]))
     }
 
     pub fn manifest_json(&self) -> String {
@@ -527,6 +581,29 @@ macro_rules! export_node_module {
             pub extern "C" fn manifold_node_meter(handle: u32, band: usize) -> f32 {
                 with_host(&HOST, init, |host| host.meter(handle, band))
             }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_resource_buffer(len: usize) -> *mut f32 {
+                with_host(&HOST, init, |host| host.resource_buffer(len))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_receive_resource(
+                handle: u32,
+                slot: u32,
+                kind: u32,
+                meta_len: usize,
+                data_len: usize,
+            ) -> u32 {
+                with_host(&HOST, init, |host| {
+                    host.receive_resource(handle, slot, kind, meta_len, data_len)
+                })
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_apply_command(handle: u32, opcode: u32, args_len: usize) -> u32 {
+                with_host(&HOST, init, |host| host.apply_command(handle, opcode, args_len))
+            }
         }
     };
 }
@@ -540,6 +617,56 @@ mod tests {
     struct GainNode {
         gain: f32,
         peak: f32,
+    }
+
+    // A stateful node: holds an uploaded PCM table and plays it as a DC offset.
+    struct TableNode {
+        table: Vec<f32>,
+        offset: usize,
+    }
+
+    impl CustomNode for TableNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            let [out_l, out_r] = ctx.output_audio(0).unwrap();
+            for i in 0..frames {
+                let v = self.table.get(self.offset + i).copied().unwrap_or(0.0);
+                out_l[i] = v;
+                out_r[i] = v;
+            }
+        }
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+        fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+            if slot != 0 || kind != crate::resource::STEREO_PCM || meta.len() != 1 || data.len() % 2 != 0 {
+                return false;
+            }
+            self.table = data[..data.len() / 2].to_vec();
+            true
+        }
+        fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+            match (opcode, args) {
+                (1, [offset]) if *offset >= 0.0 => {
+                    self.offset = *offset as usize;
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    struct TableFactory(CustomNodeSpec);
+    impl CustomNodeFactory for TableFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(TableNode { table: Vec::new(), offset: 0 }))
+        }
     }
 
     impl CustomNode for GainNode {
@@ -607,6 +734,39 @@ mod tests {
             outputs: vec![CustomPortSpec::audio("out")],
             parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 4.0, 1.0, "x")],
         })
+    }
+
+    #[test]
+    fn stateful_node_receives_pcm_and_commands_through_resource_port() {
+        let mut host = ModuleHost::new();
+        assert!(host.register(TableFactory(CustomNodeSpec {
+            type_id: "acme/table".into(),
+            display_name: "Table".into(),
+            version: "0.1.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        })));
+        assert!(host.register(gain_factory()));
+        let table = host.create("acme/table", "{}", 48_000.0, 4);
+        let gain = host.create("acme/gain", "{}", 48_000.0, 4);
+
+        // meta [rate] + planar stereo [L0..L5, R0..R5]
+        let payload = [44_100.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0];
+        let ptr = host.resource_buffer(payload.len());
+        unsafe { std::slice::from_raw_parts_mut(ptr, payload.len()).copy_from_slice(&payload) };
+        assert_eq!(host.receive_resource(table, 0, crate::resource::STEREO_PCM, 1, 12), 1);
+        // Nodes without a resource port reject uploads instead of breaking.
+        assert_eq!(host.receive_resource(gain, 0, crate::resource::STEREO_PCM, 1, 12), 0);
+        // Out-of-range lengths are rejected before reaching the node.
+        assert_eq!(host.receive_resource(table, 0, crate::resource::STEREO_PCM, 1, 9999), 0);
+
+        unsafe { *host.resource_buffer(1) = 2.0 };
+        assert_eq!(host.apply_command(table, 1, 1), 1);
+        assert_eq!(host.apply_command(gain, 1, 1), 0);
+        assert_eq!(host.process(table, 4), 1);
+        let out = unsafe { std::slice::from_raw_parts(host.output_ptr(table, 0, 0), 4) };
+        assert_eq!(out, &[0.3, 0.4, 0.5, 0.6]);
     }
 
     #[test]

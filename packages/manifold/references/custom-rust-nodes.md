@@ -47,6 +47,12 @@ pub trait CustomNode: Send + Sync + 'static {
     fn send_event(&mut self, _event: EventKind) {}
     fn meter(&self, _band: usize) -> Option<f32> { None }
     fn reset(&mut self) {}
+    /// Typed resource upload between process blocks (never from `process`; may allocate).
+    /// `kind` is a `manifold_node::resource` constant, e.g. `STEREO_PCM`
+    /// (`data` = planar `[left..., right...]`, `meta[0]` = source rate).
+    fn receive_resource(&mut self, _slot: u32, _kind: u32, _meta: &[f32], _data: &[f32]) -> bool { false }
+    /// Bounded node-defined command between process blocks (arm, clear, seek, ...).
+    fn apply_command(&mut self, _opcode: u32, _args: &[f32]) -> bool { false }
 }
 
 pub trait CustomNodeFactory: Send + Sync + 'static {
@@ -67,6 +73,8 @@ Key `CustomProcessCtx<'a>` methods:
 - `ctx.output_audio(port: usize) -> Option<[&mut [f32]; 2]>`
 - `ctx.output_control(port: usize) -> Option<&mut [f32]>`
 - `ctx.input_count() / output_count() / input_signal(port) / output_signal(port)`
+
+Stateful nodes (samplers, loopers, tables) receive data through the resource port instead of new Wasm exports: from JS call `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })` / `sendNodeCommand(engine, nodeId, opcode, args)` (`@shamanicarts/manifold/wasm-bridge`); the existing sample upload path (`manifold_sample_*`, worklet `samples`) also delivers `STEREO_PCM` to a custom node's slot 0. Modules built before the port simply reject uploads.
 
 Key spec & config constructors:
 - `CustomPortSpec::audio("audio")` · `CustomPortSpec::control("cv")` · `CustomPortSpec::midi("midi")`

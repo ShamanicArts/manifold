@@ -1,7 +1,7 @@
 //! Bounded temporal partial extraction for the background source-analysis worker.
 //! Audio callbacks only receive a selected, validated `PartialSet` snapshot.
 
-use crate::sample_analysis::analyze_stereo;
+use manifold_pack_sampler::sample_analysis::analyze_stereo;
 use crate::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
 use std::f64::consts::TAU;
 use std::ops::Range;

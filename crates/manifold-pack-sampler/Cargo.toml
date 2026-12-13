@@ -1,0 +1,17 @@
+[package]
+name = "manifold-pack-sampler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sampler DSP pack for Manifold (sample regions, sample instrument, offline sample analysis) — links statically in native or loads dynamically as manifold-sampler.wasm."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "wasm", "manifold"]
+categories = ["multimedia::audio", "wasm"]
+
+[lib]
+name = "manifold_pack_sampler"
+crate-type = ["rlib"]
+
+[dependencies]
+manifold-node = { version = "0.1.0", path = "../manifold-node" }
+

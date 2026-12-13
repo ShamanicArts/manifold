@@ -22,3 +22,15 @@ export function instantiateManifoldEngine(
   readonly bridge: ExternalNodeBridge;
   readonly manifests: readonly CustomNodeManifest[];
 }>;
+
+export const NODE_RESOURCE: Readonly<{ STEREO_PCM: 1 }>;
+
+export interface NodeResource {
+  readonly slot?: number;
+  readonly kind: number;
+  readonly meta?: ArrayLike<number>;
+  readonly data: ArrayLike<number>;
+}
+
+export function uploadNodeResource(engine: any, nodeId: number, resource: NodeResource): boolean;
+export function sendNodeCommand(engine: any, nodeId: number, opcode: number, args?: ArrayLike<number>): boolean;

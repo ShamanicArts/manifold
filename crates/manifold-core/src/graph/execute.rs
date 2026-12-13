@@ -226,11 +226,49 @@ impl ExecutionPlan {
                 Kernel::SampleRegion(player) => player.load_stereo(stereo, source_rate),
                 Kernel::SampleInstrument(instrument) => instrument.load_stereo(stereo, source_rate),
                 Kernel::MainVoiceBank(bank) => bank.load_stereo(stereo, source_rate),
+                #[cfg(feature = "pack-spectral")]
                 Kernel::Granulator(granulator) => granulator.load_stereo(stereo, source_rate),
                 Kernel::LoopCapture(loop_node) => {
                     loop_node.load_stereo(stereo, source_rate, sample_rate)
                 }
                 Kernel::LoopLayer(layer) => layer.load_stereo(stereo, source_rate, sample_rate),
+                // Pack/custom nodes (e.g. a dynamically loaded granulator) take
+                // the same planar PCM through the typed resource port.
+                Kernel::Custom { node, .. } => node.receive_resource(
+                    0,
+                    manifold_node::resource::STEREO_PCM,
+                    &[source_rate],
+                    &stereo,
+                ),
+                _ => false,
+            })
+    }
+
+    /// Deliver a typed resource to a custom/pack node between process calls.
+    pub fn load_node_resource(
+        &mut self,
+        node: NodeId,
+        slot: u32,
+        kind: u32,
+        meta: &[f32],
+        data: &[f32],
+    ) -> bool {
+        self.nodes
+            .iter_mut()
+            .find(|entry| entry.id == node)
+            .is_some_and(|entry| match &mut entry.kernel {
+                Kernel::Custom { node, .. } => node.receive_resource(slot, kind, meta, data),
+                _ => false,
+            })
+    }
+
+    /// Apply a node-defined command to a custom/pack node between process calls.
+    pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
+        self.nodes
+            .iter_mut()
+            .find(|entry| entry.id == node)
+            .is_some_and(|entry| match &mut entry.kernel {
+                Kernel::Custom { node, .. } => node.apply_command(opcode, args),
                 _ => false,
             })
     }
@@ -1058,6 +1096,7 @@ impl ExecutionPlan {
                 Kernel::Chorus(chorus) => {
                     chorus.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::Eq8(eq) => eq.process_planar([source(0, 0), source(0, 1)], [left, right]),
                 #[cfg(feature = "pack-fx")]
                 Kernel::WaveShaper(shaper) => {
@@ -1067,6 +1106,7 @@ impl ExecutionPlan {
                 Kernel::StereoWidener(widener) => {
                     widener.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::LegacyFilter(filter) => {
                     filter.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
@@ -1099,6 +1139,7 @@ impl ExecutionPlan {
                     let bus_b = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
                     crusher.process_planar([source(0, 0), source(0, 1)], bus_b, [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::LegacyEq(eq) => {
                     eq.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
@@ -1224,6 +1265,7 @@ impl ExecutionPlan {
                 Kernel::Shimmer(shimmer) => {
                     shimmer.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::Granulator(granulator) => {
                     granulator.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
@@ -1265,9 +1307,11 @@ impl ExecutionPlan {
                     }
                 }
                 Kernel::MainVoiceBank(bank) => bank.process_planar([left, right]),
+                #[cfg(feature = "pack-spectral")]
                 Kernel::SpectrumAnalyzer(analyzer) => {
                     analyzer.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::FftSpectrum(analyzer) => {
                     analyzer.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }

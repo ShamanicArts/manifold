@@ -39,6 +39,16 @@ unsafe extern "C" {
     fn ext_send_event(handle: u32, kind: u32, a: u32, b: u32, c: u32, value: f32);
     fn ext_reset(handle: u32);
     fn ext_meter(handle: u32, band: u32) -> f32;
+    fn ext_receive_resource(
+        handle: u32,
+        slot: u32,
+        kind: u32,
+        meta_ptr: *const f32,
+        meta_len: usize,
+        data_ptr: *const f32,
+        data_len: usize,
+    ) -> u32;
+    fn ext_apply_command(handle: u32, opcode: u32, args_ptr: *const f32, args_len: usize) -> u32;
 }
 
 // Native / prepared-worklet fallback bridge (allows full native unit tests via ModuleHost).
@@ -143,12 +153,47 @@ mod native_bridge {
     pub(super) unsafe fn ext_meter(handle: u32, band: u32) -> f32 {
         NATIVE_HOST.with_borrow(|h| h.meter(handle, band as usize))
     }
+
+    pub(super) unsafe fn ext_receive_resource(
+        handle: u32,
+        slot: u32,
+        kind: u32,
+        meta_ptr: *const f32,
+        meta_len: usize,
+        data_ptr: *const f32,
+        data_len: usize,
+    ) -> u32 {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            let Some(total) = meta_len.checked_add(data_len) else {
+                return 0;
+            };
+            let dst = h.resource_buffer(total);
+            unsafe {
+                std::ptr::copy_nonoverlapping(meta_ptr, dst, meta_len);
+                std::ptr::copy_nonoverlapping(data_ptr, dst.add(meta_len), data_len);
+            }
+            h.receive_resource(handle, slot, kind, meta_len, data_len)
+        })
+    }
+
+    pub(super) unsafe fn ext_apply_command(
+        handle: u32,
+        opcode: u32,
+        args_ptr: *const f32,
+        args_len: usize,
+    ) -> u32 {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            let dst = h.resource_buffer(args_len);
+            unsafe { std::ptr::copy_nonoverlapping(args_ptr, dst, args_len) };
+            h.apply_command(handle, opcode, args_len)
+        })
+    }
 }
 
 #[cfg(not(all(target_arch = "wasm32", not(feature = "prepared-worklet"))))]
 use native_bridge::{
-    ext_create, ext_destroy, ext_meter, ext_parameter_target, ext_process, ext_reset,
-    ext_send_event, ext_set_parameter,
+    ext_apply_command, ext_create, ext_destroy, ext_meter, ext_parameter_target, ext_process,
+    ext_receive_resource, ext_reset, ext_send_event, ext_set_parameter,
 };
 
 struct DynamicWasmNode {
@@ -247,6 +292,24 @@ impl CustomNode for DynamicWasmNode {
 
     fn reset(&mut self) {
         unsafe { ext_reset(self.handle) };
+    }
+
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        unsafe {
+            ext_receive_resource(
+                self.handle,
+                slot,
+                kind,
+                meta.as_ptr(),
+                meta.len(),
+                data.as_ptr(),
+                data.len(),
+            ) == 1
+        }
+    }
+
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        unsafe { ext_apply_command(self.handle, opcode, args.as_ptr(), args.len()) == 1 }
     }
 }
 

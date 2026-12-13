@@ -565,6 +565,22 @@ pub trait CustomNode: Send + Sync + 'static {
     }
 
     fn reset(&mut self) {}
+
+    /// Accept a typed resource (PCM, partial tables, wavetables, ...) between
+    /// process blocks. Never called from `process`; implementations may
+    /// allocate here and must publish the result before returning. `slot`
+    /// selects one of a node's resource inputs, `kind` is a
+    /// [`crate::resource`] kind, `meta` carries small kind-specific scalars and
+    /// `data` the payload. Returns `false` for unsupported or invalid input.
+    fn receive_resource(&mut self, _slot: u32, _kind: u32, _meta: &[f32], _data: &[f32]) -> bool {
+        false
+    }
+
+    /// Apply a bounded, node-defined command between process blocks (arm,
+    /// clear, seek, ...). Same threading contract as [`Self::receive_resource`].
+    fn apply_command(&mut self, _opcode: u32, _args: &[f32]) -> bool {
+        false
+    }
 }
 
 /// Control-thread factory that describes and prepares a [`CustomNode`].

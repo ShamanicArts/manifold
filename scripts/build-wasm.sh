@@ -2,10 +2,21 @@
 set -euo pipefail
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-$repo_dir/target}"
-# Lean core runtime (no FX monolith baked in) + modular FX pack on manifold-node-v1 ABI.
+release_dir="$target_dir/wasm32-unknown-unknown/release"
+packs_dir="$repo_dir/packages/manifold/runtime/packs"
+
+# Lean core runtime: no FX, no pure spectral nodes, no tape deck baked in.
+# Each pack is a separate cargo invocation so feature unification never
+# re-enables a pack's module exports inside manifold.wasm.
 cargo build --manifest-path "$repo_dir/Cargo.toml" -p manifold-web --no-default-features --target wasm32-unknown-unknown --release
-cargo build --manifest-path "$repo_dir/Cargo.toml" -p manifold-pack-fx --target wasm32-unknown-unknown --release
-mkdir -p "$repo_dir/packages/manifold/runtime/packs"
-cp "$target_dir/wasm32-unknown-unknown/release/manifold_web.wasm" "$repo_dir/packages/manifold/runtime/manifold.wasm"
-cp "$target_dir/wasm32-unknown-unknown/release/manifold_pack_fx.wasm" "$repo_dir/packages/manifold/runtime/packs/manifold-fx.wasm"
+mkdir -p "$packs_dir"
+cp "$release_dir/manifold_web.wasm" "$repo_dir/packages/manifold/runtime/manifold.wasm"
+
+# Dynamic manifold-node-v1 packs: crate name -> runtime/packs/<file>.
+for pack in fx spectral tape; do
+  cargo build --manifest-path "$repo_dir/Cargo.toml" -p "manifold-pack-$pack" --target wasm32-unknown-unknown --release
+  cp "$release_dir/manifold_pack_$pack.wasm" "$packs_dir/manifold-$pack.wasm"
+done
+
 cp "$repo_dir/web/src/audio/worklet-processor.js" "$repo_dir/packages/manifold/runtime/worklet-processor.js"
+ls -l "$repo_dir/packages/manifold/runtime/manifold.wasm" "$packs_dir"/*.wasm

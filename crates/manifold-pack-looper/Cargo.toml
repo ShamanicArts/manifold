@@ -1,0 +1,17 @@
+[package]
+name = "manifold-pack-looper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Looper DSP pack for Manifold (retrospective capture, loop layers, transport/record control, capture timing)."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "wasm", "manifold"]
+categories = ["multimedia::audio", "wasm"]
+
+[lib]
+name = "manifold_pack_looper"
+crate-type = ["rlib"]
+
+[dependencies]
+manifold-node = { version = "0.1.0", path = "../manifold-node" }
+

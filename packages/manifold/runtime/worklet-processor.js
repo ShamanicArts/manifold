@@ -109,6 +109,27 @@ function createExternalNodeBridge() {
       ext_send_event(handle, kind, a, b, c, value) { const s = slots[handle]; if (s) s.mod.manifold_node_send_event(s.modHandle, kind, a, b, c, value); },
       ext_reset(handle) { const s = slots[handle]; if (s) s.mod.manifold_node_reset(s.modHandle); },
       ext_meter(handle, band) { const s = slots[handle]; return s ? s.mod.manifold_node_meter(s.modHandle, band) : Number.NaN; },
+      // Typed resource/command port: only reached between process blocks (sample uploads, commands).
+      ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {
+        const s = slots[handle];
+        if (!s || !core || typeof s.mod.manifold_node_receive_resource !== 'function') return 0;
+        const dst = s.mod.manifold_node_resource_buffer(metaLen + dataLen);
+        if (!dst) return 0;
+        syncCore();
+        const modF32 = new Float32Array(s.mod.memory.buffer);
+        modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
+        modF32.set(coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen), (dst >>> 2) + metaLen);
+        return s.mod.manifold_node_receive_resource(s.modHandle, resourceSlot, kind, metaLen, dataLen);
+      },
+      ext_apply_command(handle, opcode, argsPtr, argsLen) {
+        const s = slots[handle];
+        if (!s || !core || typeof s.mod.manifold_node_apply_command !== 'function') return 0;
+        const dst = s.mod.manifold_node_resource_buffer(argsLen);
+        if (argsLen && !dst) return 0;
+        syncCore();
+        new Float32Array(s.mod.memory.buffer).set(coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen), dst >>> 2);
+        return s.mod.manifold_node_apply_command(s.modHandle, opcode, argsLen);
+      },
     },
   };
   return {
@@ -146,6 +167,13 @@ function createExternalNodeBridge() {
     },
   };
 }
+
+const PACK_CONSTRUCTOR_ARGS = {
+  allpass: ['maxDelayMs'],
+  comb: ['maxDelayMs'],
+  'spectrum-analyzer': ['sensitivity', 'smoothing'],
+  'fft-spectrum': ['smoothing', 'floorDb'],
+};
 
 class ManifoldProjectProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -231,9 +259,13 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
                 throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module in { modules: [...] }`);
               }
             } else if (bridge.hasExternalType(packType)) {
-              const cfg = (node.type === 'allpass' || node.type === 'comb') && Number.isFinite(node.a)
-                ? { ...(node.config ?? {}), maxDelayMs: node.a }
-                : (node.config ?? {});
+              // Mirrors PACK_CONSTRUCTOR_ARGS in packages/manifold/pack-manifest.js
+              // (the worklet is a standalone script and cannot import it).
+              const cfg = { ...(node.config ?? {}) };
+              const argNames = PACK_CONSTRUCTOR_ARGS[node.type];
+              if (argNames) [node.a, node.b].forEach((value, i) => {
+                if (argNames[i] && Number.isFinite(value) && !(argNames[i] in cfg)) cfg[argNames[i]] = value;
+              });
               if (!bridge.addCustomNode(node.id, packType, cfg)) {
                 throw new Error(`Failed to instantiate pack node: ${node.id} (${packType})`);
               }
@@ -425,7 +457,11 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
         } else if (data.type === 'eq8-response-request' && this.engine) {
           for (let bin = 0; bin < this.eqResponse.length; bin++) {
             const frequency = 20 * 1000 ** (bin / (this.eqResponse.length - 1));
-            this.eqResponse[bin] = this.engine.manifold_eq8_response_db(data.nodeId, frequency);
+            const builtIn = this.engine.manifold_eq8_response_db(data.nodeId, frequency);
+            // Pack-served eq8 publishes the same 64-bin log grid as meter bands.
+            this.eqResponse[bin] = Number.isNaN(builtIn)
+              ? this.engine.manifold_get_node_meter(data.nodeId, bin)
+              : builtIn;
           }
           this.port.postMessage({ type: 'eq8-response', nodeId: data.nodeId, values: this.eqResponse });
         } else if (data.type === 'sample-replace-begin' && this.engine) {

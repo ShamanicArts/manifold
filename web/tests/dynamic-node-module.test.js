@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createEffect, chorus, reverb, lowPassFilter, limiter, shimmer, gain } from '../../packages/manifold/index.js';
+import {
+  createEffect, chorus, reverb, lowPassFilter, limiter, shimmer, gain, legacyFilter, granulator, eq8, fftSpectrum,
+} from '../../packages/manifold/index.js';
 import { renderDevice, compareAudio } from '../../packages/manifold/headless.js';
-import { resolveRequiredPackUrls, PACK_MANIFEST } from '../../packages/manifold/pack-manifest.js';
+import { resolveRequiredPackUrls, packNodeConfig, PACK_MANIFEST } from '../../packages/manifold/pack-manifest.js';
+import {
+  instantiateManifoldEngine, uploadNodeResource, sendNodeCommand, NODE_RESOURCE,
+} from '../../packages/manifold/wasm-bridge.js';
 import { lowerDevice } from '../../packages/manifold/device.js';
 import { PORT_CATALOG } from '../../packages/manifold/catalog.generated.js';
 
@@ -125,4 +130,132 @@ test('AudioWorkletProcessor executes dynamic manifold-fx.wasm pack nodes and liv
   });
   const reply = worklet.port.messages.find((m) => m.type === 'parameter-applied' && m.requestId === 42);
   assert.equal(reply?.accepted, true, 'dynamic pack node should accept live worklet parameter updates');
+});
+
+const coreWasmBytes = () => readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
+const arrayBufferOf = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+
+function loadWorkletProcessor(tag) {
+  const registered = new Map();
+  globalThis.sampleRate = 48000;
+  globalThis.currentFrame = 0;
+  globalThis.AudioWorkletProcessor = class {
+    constructor() {
+      this.port = { messages: [], onmessage: null, postMessage(msg) { this.messages.push(msg); } };
+    }
+  };
+  globalThis.registerProcessor = (name, Ctor) => registered.set(name, Ctor);
+  return import(`../../packages/manifold/runtime/worklet-processor.js?${tag}=${Date.now()}`)
+    .then(() => registered.get('manifold-project'));
+}
+
+test('lean core omits spectral nodes; spectral devices auto-resolve manifold-spectral.wasm and render', async () => {
+  const fx = createEffect({ id: 'spectral-fx', name: 'Spectral FX' });
+  const lp = fx.add('lp', legacyFilter);
+  const eq = fx.add('eq', eq8);
+  const fft = fx.add('fft', fftSpectrum);
+  fx.connect(fx.inputs.audio, lp.inputs.audio);
+  fx.connect(lp.outputs.out, eq.inputs.audio);
+  fx.connect(eq.outputs.out, fft.inputs.audio);
+  fx.connect(fft.outputs.out, fx.outputs.audio);
+  fx.control('cutoff', lp.parameters.cutoffHz, { label: 'Cutoff' });
+  const urls = resolveRequiredPackUrls(lowerDevice(fx).project.signal).map((url) => url.href);
+  assert.deepEqual(urls, [PACK_MANIFEST['manifold-spectral'].url.href]);
+
+  const dark = await renderDevice(fx, { seconds: 0.3, input: 'chord', controls: { cutoff: 150 } });
+  const open = await renderDevice(fx, { seconds: 0.3, input: 'chord', controls: { cutoff: 16000 } });
+  assert.equal(open.stats.nanCount, 0);
+  assert.equal(open.stats.silent, false);
+  assert.equal(compareAudio(dark.outputs, open.outputs, 48000).audibleDifference, true,
+    'legacy-filter served by manifold-spectral.wasm should follow its cutoff control');
+
+  // Positional constructor args reach pack nodes as named config.
+  assert.deepEqual(packNodeConfig({ type: 'spectrum-analyzer', a: 2, b: 0.5 }), { sensitivity: 2, smoothing: 0.5 });
+  assert.deepEqual(packNodeConfig({ type: 'allpass', a: 40, config: { maxDelayMs: 10 } }), { maxDelayMs: 10 });
+});
+
+test('worklet sample upload reaches a pack-served granulator through the typed resource port', async () => {
+  const Processor = await loadWorkletProcessor('granulator');
+  const fx = createEffect({ id: 'worklet-granulator', name: 'Worklet Granulator' });
+  const grains = fx.add('grains', granulator);
+  fx.connect(fx.inputs.audio, grains.inputs.audio);
+  fx.connect(grains.outputs.out, fx.outputs.audio);
+  const { project } = lowerDevice(fx);
+  const grainNode = project.signal.nodes.find((n) => n.type === 'granulator');
+
+  const frames = 9600;
+  const stereo = new Float32Array(frames * 2);
+  for (let i = 0; i < frames; i++) stereo[i] = stereo[frames + i] = Math.sin(i * 0.05) * 0.5;
+
+  const init = (samples) => ({
+    type: 'init',
+    wasmBytes: arrayBufferOf(coreWasmBytes()),
+    nodeModules: [arrayBufferOf(readFileSync(PACK_MANIFEST['manifold-spectral'].url))],
+    graph: { ...project.signal, patchable: true },
+    ioBytes: new TextEncoder().encode(JSON.stringify(project.signal.io)),
+    kindCodes: KIND_CODES,
+    samples,
+    sampleBindings: [],
+    partials: [],
+  });
+  const render = (worklet) => {
+    const zeros = [new Float32Array(128), new Float32Array(128)];
+    const out = [new Float32Array(128), new Float32Array(128)];
+    let energy = 0;
+    for (let b = 0; b < 40; b++) {
+      worklet.process([zeros], [out]);
+      globalThis.currentFrame += 128;
+      for (let i = 0; i < 128; i++) energy += out[0][i] * out[0][i] + out[1][i] * out[1][i];
+    }
+    return energy;
+  };
+
+  const silent = new Processor();
+  await silent.port.onmessage({ data: init([]) });
+  assert.ok(silent.port.messages.some((m) => m.type === 'ready'));
+  assert.equal(render(silent), 0, 'granulator without a source should be silent');
+
+  const loaded = new Processor();
+  await loaded.port.onmessage({ data: init([{ nodeId: grainNode.id, sourceRate: 48000, stereo }]) });
+  assert.ok(loaded.port.messages.some((m) => m.type === 'ready'),
+    `worklet should accept PCM for the pack granulator: ${JSON.stringify(loaded.port.messages)}`);
+  assert.ok(render(loaded) > 1e-3, 'granulator should play PCM delivered through the resource port');
+});
+
+test('tape deck lives only in manifold-tape.wasm and runs as a resource/command-driven graph node', async () => {
+  const coreExports = WebAssembly.Module.exports(new WebAssembly.Module(coreWasmBytes())).map((e) => e.name);
+  assert.deepEqual(coreExports.filter((name) => name.startsWith('manifold_tape_')), []);
+  const tapeBytes = readFileSync(PACK_MANIFEST['manifold-tape'].url);
+  const tapeExports = WebAssembly.Module.exports(new WebAssembly.Module(tapeBytes)).map((e) => e.name);
+  assert.ok(tapeExports.filter((name) => name.startsWith('manifold_tape_')).length >= 35);
+  assert.ok(tapeExports.includes('manifold_node_receive_resource'));
+
+  const { engine, bridge } = await instantiateManifoldEngine(coreWasmBytes(), [tapeBytes]);
+  assert.equal(engine.manifold_graph_begin(3, 2), 1);
+  assert.equal(engine.manifold_graph_node(1, KIND_CODES['input.raw'] ?? 0, 0, 0), 1);
+  assert.equal(bridge.addCustomNode(2, 'manifold/tape-deck', { tracks: 2 }), true);
+  assert.equal(engine.manifold_graph_node(3, KIND_CODES.output ?? 7, 0, 0), 1);
+  assert.equal(engine.manifold_graph_edge_ports(1, 0, 2, 0), 1);
+  assert.equal(engine.manifold_graph_edge_ports(2, 0, 3, 0), 1);
+  assert.equal(engine.manifold_prepare(48000, 128), 1);
+
+  const frames = 96000; // one bar at 120 bpm
+  const data = new Float32Array(frames * 2);
+  for (let i = 0; i < frames; i++) data[i] = data[frames + i] = Math.sin((i * 2 * Math.PI * 220) / 48000) * 0.5;
+  assert.equal(uploadNodeResource(engine, 2, { slot: 1, kind: NODE_RESOURCE.STEREO_PCM, meta: [48000, 1, 1], data }), true);
+  assert.equal(uploadNodeResource(engine, 2, { slot: 5, kind: NODE_RESOURCE.STEREO_PCM, meta: [48000, 1, 1], data }), false,
+    'out-of-range track slot is rejected');
+  assert.equal(sendNodeCommand(engine, 2, 3, [120, 1]), true, 'FINISH_REEL with autoplay');
+  assert.equal(engine.manifold_get_node_meter(2, 2), 1, 'transport playing');
+
+  let energy = 0;
+  for (let b = 0; b < 40; b++) {
+    assert.equal(engine.manifold_process(128), 1);
+    const out = new Float32Array(engine.memory.buffer, engine.manifold_output_ptr(), 256);
+    for (const v of out) energy += v * v;
+  }
+  assert.ok(energy > 1, `tape deck reel should play through core manifold.wasm (energy ${energy})`);
+  assert.equal(sendNodeCommand(engine, 2, 2), true, 'PAUSE');
+  assert.equal(engine.manifold_get_node_meter(2, 2), 0);
+  assert.equal(sendNodeCommand(engine, 2, 999), false, 'unknown opcode is rejected');
 });

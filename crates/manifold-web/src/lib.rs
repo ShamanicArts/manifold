@@ -33,7 +33,6 @@ mod custom_abi;
 mod external_abi;
 pub use custom_abi::{register_custom_node_factory, with_custom_registry};
 mod sample_abi;
-mod tape_abi;
 
 struct WorkletEngine {
     plan: ExecutionPlan,
@@ -48,6 +47,17 @@ struct WorkletEngine {
     partial_upload: Option<(u32, u32, PartialSet)>,
     temporal_upload: Option<(u32, Vec<f32>)>,
     temporal_raw_upload: Option<(u32, Vec<f32>, [f32; 10])>,
+    resource_upload: Option<ResourceUpload>,
+    command_args: Vec<f32>,
+}
+
+/// Staged typed resource for a pack/custom node (`CustomNode::receive_resource`).
+struct ResourceUpload {
+    node: u32,
+    slot: u32,
+    kind: u32,
+    meta_len: usize,
+    payload: Vec<f32>,
 }
 
 struct CapturePublish {
@@ -306,11 +316,13 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::Eq8 { params }, id @ 0..=41) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
             (NodeKind::WaveShaper { params }, id @ 0..=7) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
             (NodeKind::StereoWidener { params }, id @ 0..=2) => params[id as usize] = value,
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::LegacyFilter { params }, id @ 0..=2) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
             (NodeKind::Reverb { params }, id @ 0..=4) => params[id as usize] = value,
@@ -337,6 +349,7 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::LegacyEq { params }, id @ 0..=8) => {
                 if !manifold_core::three_band_eq::set_value(params, id, value) {
                     return 0;
@@ -388,6 +401,7 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::Granulator { params }, id @ 0..=10) => {
                 if !manifold_core::granulator::set_value(params, id, value) {
                     return 0;
@@ -419,16 +433,21 @@ pub extern "C" fn manifold_graph_initial_parameter(
                 | NodeKind::EffectSlotHostSwitch { params, .. },
                 id @ 2..=6,
             ) => params[id as usize - 2] = value.clamp(0.0, 1.0),
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::SpectrumAnalyzer { sensitivity, .. }, 0) => {
                 *sensitivity = value.clamp(0.1, 8.0)
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::SpectrumAnalyzer { smoothing, .. }, 1) => {
                 *smoothing = value.clamp(0.0, 0.999)
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::SpectrumAnalyzer { floor_db, .. }, 2) => {
                 *floor_db = value.clamp(-96.0, -12.0)
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::FftSpectrum { smoothing, .. }, 0) => *smoothing = value.clamp(0.0, 0.99),
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::FftSpectrum { floor_db, .. }, 1) => *floor_db = value.clamp(-96.0, -24.0),
             (NodeKind::SlewAudio { up, .. } | NodeKind::SlewControl { up, .. }, 0) => {
                 *up = value.max(1.0)
@@ -565,6 +584,8 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
             events: Vec::with_capacity(256),
             live_state: vec![LiveStateRecord::default(); description.nodes.len()],
             sample_upload: None,
+            resource_upload: None,
+            command_args: Vec::new(),
             sample_replace_upload: None,
             capture_publish: None,
             partial_upload: None,

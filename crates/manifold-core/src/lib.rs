@@ -16,27 +16,29 @@ pub use manifold_pack_fx::{
 #[cfg(feature = "pack-fx")]
 pub mod effect_slot;
 
+// Modular packs, re-exported at their historical `manifold_core::*` paths.
+pub use manifold_pack_looper::{capture_timing, loop_capture, loop_layer, looper_control};
+pub use manifold_pack_sampler::{sample_analysis, sample_instrument, sample_region};
+pub use manifold_pack_spectral::{
+    biquad_filter, eq8, fft_spectrum, granulator, partial_nodes, phase_vocoder, sine_bank,
+    spectral_targets, spectrum_analyzer, temporal_partials, three_band_eq,
+};
+#[cfg(feature = "pack-tape")]
+pub use manifold_pack_tape::tape_deck;
+
 pub mod audio_fm;
 pub mod audio_switch;
 pub mod audio_sync;
-pub mod biquad_filter;
-pub mod capture_timing;
 pub mod control_math;
 pub mod cv_compare;
 pub mod cv_range;
 pub mod cv_utilities;
 pub mod envelope;
 pub mod envelope_follower;
-pub mod eq8;
 pub mod extended_additive;
-pub mod fft_spectrum;
-pub mod granulator;
 pub mod graph;
 pub mod io;
 pub mod lfo;
-pub mod loop_capture;
-pub mod loop_layer;
-pub mod looper_control;
 pub mod midi_arpeggiator;
 pub mod midi_note_filter;
 pub mod midi_note_router;
@@ -46,26 +48,15 @@ pub mod midi_transpose;
 pub mod midi_velocity_mapper;
 pub mod noise;
 pub mod oscillator;
-pub mod phase_vocoder;
 pub mod phrase_gain;
 pub mod pitch_motion;
 pub mod pitch_routing;
 pub mod ring_modulator;
-pub mod sample_analysis;
-pub mod sample_instrument;
-pub mod sample_region;
 pub mod signal_analysis;
-pub mod sine_bank;
 pub mod slew_limiter;
-pub mod spectral_targets;
-pub mod spectrum_analyzer;
-pub mod tape_deck;
-pub mod temporal_partials;
-pub mod three_band_eq;
 pub mod voice;
 pub mod voice_allocator;
 pub mod voice_bank;
-pub mod partial_nodes;
 pub mod pitch_nodes;
 pub mod midi_cv;
 pub mod remote_control;

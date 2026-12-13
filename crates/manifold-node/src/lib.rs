@@ -8,6 +8,13 @@ pub mod custom_node;
 pub mod events;
 pub mod node_abi;
 
+/// Resource kinds accepted by [`CustomNode::receive_resource`].
+pub mod resource {
+    /// Planar stereo PCM: `data` = `[left..., right...]` (equal halves),
+    /// `meta[0]` = source sample rate in Hz.
+    pub const STEREO_PCM: u32 = 1;
+}
+
 pub type NodeId = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

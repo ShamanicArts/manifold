@@ -3,7 +3,7 @@ import { PORT_CATALOG } from './catalog.generated.js';
 import { isDevice, lowerDevice } from './device.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { decodeSampleAsset } from './sample-assets.js';
-import { resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
+import { packNodeConfig, resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
 import { instantiateManifoldEngine } from './wasm-bridge.js';
 
 const KIND_CODES = Object.fromEntries(
@@ -452,10 +452,7 @@ export async function renderDevice(deviceOrProject, {
         throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module via { modules: [...] } or --module <path.wasm>`);
       }
     } else if (packType && bridge.hasExternalType(packType)) {
-      const cfg = (node.type === 'allpass' || node.type === 'comb') && Number.isFinite(node.a)
-        ? { ...(node.config ?? {}), maxDelayMs: node.a }
-        : (node.config ?? {});
-      if (!bridge.addCustomNode(node.id, packType, cfg)) {
+      if (!bridge.addCustomNode(node.id, packType, packNodeConfig(node))) {
         throw new Error(`Failed to instantiate pack node ${node.id} (${packType})`);
       }
     } else if (code === undefined || engine.manifold_graph_node(node.id, code, node.a ?? 0, node.b ?? 0) !== 1) {
