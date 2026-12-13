@@ -548,10 +548,15 @@ impl NodeKind {
             Self::FrequencyShift { .. } => "frequency-shift",
             Self::VoiceAllocator { .. } => "voice-allocator",
             Self::CvFeedback => "cv-feedback",
+            #[cfg(feature = "pack-spectral")]
             Self::PartialSet => "partial-set",
+            #[cfg(feature = "pack-spectral")]
             Self::PartialShape { .. } => "partial-shape",
+            #[cfg(feature = "pack-spectral")]
             Self::PartialDrive { .. } => "partial-drive",
+            #[cfg(feature = "pack-spectral")]
             Self::PartialMorph { .. } => "partial-morph",
+            #[cfg(feature = "pack-spectral")]
             Self::TemporalResynth { .. } => "temporal-resynth",
             Self::Keytrack { .. } => "keytrack",
             Self::PitchMotion { .. } => "pitch-motion",
@@ -579,10 +584,13 @@ impl NodeKind {
             Self::VoiceSynth => "voice-synth",
             Self::SampleInstrument => "sample-instrument",
             Self::SampleRegion => "sample-region",
+            #[cfg(feature = "pack-spectral")]
             Self::PhaseVocoder { .. } => "phase-vocoder",
             #[cfg(feature = "pack-spectral")]
             Self::Granulator { .. } => "granulator",
+            #[cfg(feature = "pack-spectral")]
             Self::MainVoiceBank { .. } => "main-voice-bank",
+            #[cfg(feature = "pack-spectral")]
             Self::SineBank { .. } => "sine-bank",
             #[cfg(feature = "pack-fx")]
             Self::Compressor { .. } => "compressor",
@@ -735,10 +743,15 @@ impl NodeKind {
             95 => Self::FrequencyShift { params: crate::frequency_shift::DEFAULTS },
             96 => Self::VoiceAllocator { voices: a.max(1.0) as usize },
             97 => Self::CvFeedback,
+            #[cfg(feature = "pack-spectral")]
             98 => Self::PartialSet,
+            #[cfg(feature = "pack-spectral")]
             99 => Self::PartialShape { params: crate::partial_nodes::SHAPE_DEFAULTS },
+            #[cfg(feature = "pack-spectral")]
             100 => Self::PartialDrive { params: crate::partial_nodes::DRIVE_DEFAULTS },
+            #[cfg(feature = "pack-spectral")]
             101 => Self::PartialMorph { params: crate::partial_nodes::MORPH_DEFAULTS },
+            #[cfg(feature = "pack-spectral")]
             102 => Self::TemporalResynth { params: crate::partial_nodes::TEMPORAL_DEFAULTS },
             103 => Self::Keytrack { params: crate::pitch_nodes::KEYTRACK_DEFAULTS },
             104 => Self::PitchMotion { params: crate::pitch_nodes::MOTION_DEFAULTS },
@@ -872,6 +885,7 @@ impl NodeKind {
             60 => Self::Resonator {
                 params: crate::resonator::DEFAULTS,
             },
+            #[cfg(feature = "pack-spectral")]
             61 => Self::SineBank {
                 params: crate::sine_bank::DEFAULTS,
             },
@@ -887,6 +901,7 @@ impl NodeKind {
             49 => Self::PitchShifter {
                 params: crate::pitch_shifter::DEFAULTS,
             },
+            #[cfg(feature = "pack-spectral")]
             62 => Self::PhaseVocoder {
                 params: crate::phase_vocoder::DEFAULTS,
             },
@@ -894,6 +909,7 @@ impl NodeKind {
                 amount: a,
                 reference: b,
             },
+            #[cfg(feature = "pack-spectral")]
             64 if a.is_finite() && a.fract() == 0.0 && (9.0..=12.0).contains(&a) => {
                 Self::MainVoiceBank {
                     fft_order: a as u32,

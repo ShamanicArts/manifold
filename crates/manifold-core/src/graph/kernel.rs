@@ -75,10 +75,15 @@ pub(super) enum Kernel {
     FrequencyShift(FrequencyShift),
     VoiceAllocator(VoiceAllocator),
     CvFeedback,
+    #[cfg(feature = "pack-spectral")]
     PartialSource(PartialSource),
+    #[cfg(feature = "pack-spectral")]
     PartialShape(PartialShape),
+    #[cfg(feature = "pack-spectral")]
     PartialDrive(PartialDrive),
+    #[cfg(feature = "pack-spectral")]
     PartialMorph(PartialMorph),
+    #[cfg(feature = "pack-spectral")]
     TemporalResynth(TemporalResynth),
     Keytrack(Keytrack),
     PitchMotion(PitchMotion),
@@ -122,6 +127,7 @@ pub(super) enum Kernel {
     FormantFilter(FormantFilter),
     #[cfg(feature = "pack-fx")]
     Resonator(Resonator),
+    #[cfg(feature = "pack-spectral")]
     SineBank(SineBank),
     #[cfg(feature = "pack-fx")]
     ReverseDelay(ReverseDelay),
@@ -129,6 +135,7 @@ pub(super) enum Kernel {
     Stutter(Stutter),
     #[cfg(feature = "pack-fx")]
     PitchShifter(PitchShifter),
+    #[cfg(feature = "pack-spectral")]
     PhaseVocoder(PhaseVocoder),
     #[cfg(feature = "pack-fx")]
     Shimmer(Shimmer),
@@ -137,6 +144,7 @@ pub(super) enum Kernel {
     LoopCapture(LoopCapture),
     SampleRegion(SampleRegion),
     SampleInstrument(SampleInstrument),
+    #[cfg(feature = "pack-spectral")]
     MainVoiceBank(Box<MainVoiceBank>),
     #[cfg(feature = "pack-spectral")]
     SpectrumAnalyzer(SpectrumAnalyzer),
@@ -244,13 +252,13 @@ impl Kernel {
             #[cfg(feature = "pack-fx")]
             Self::FrequencyShift(node) => node.reset(),
             Self::VoiceAllocator(node) => node.reset(),
-            Self::CvFeedback
-            | Self::PartialSource(_)
+            Self::CvFeedback | Self::Keytrack(_) => {}
+            #[cfg(feature = "pack-spectral")]
+            Self::PartialSource(_)
             | Self::PartialShape(_)
             | Self::PartialDrive(_)
             | Self::PartialMorph(_)
-            | Self::TemporalResynth(_)
-            | Self::Keytrack(_) => {}
+            | Self::TemporalResynth(_) => {}
             Self::PitchMotion(node) => node.reset(),
             Self::MidiCv(node) => node.reset(),
             Self::ControlInput(node) => node.reset(),
@@ -292,6 +300,7 @@ impl Kernel {
             Self::FormantFilter(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::Resonator(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::SineBank(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::ReverseDelay(node) => node.reset(),
@@ -299,6 +308,7 @@ impl Kernel {
             Self::Stutter(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::PitchShifter(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::PhaseVocoder(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::Shimmer(node) => node.reset(),
@@ -307,6 +317,7 @@ impl Kernel {
             Self::LoopCapture(node) => node.reset_processing(),
             Self::SampleRegion(node) => node.reset(),
             Self::SampleInstrument(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::MainVoiceBank(node) => node.reset_processing(),
             #[cfg(feature = "pack-spectral")]
             Self::SpectrumAnalyzer(node) => node.reset(),
@@ -528,10 +539,15 @@ impl Kernel {
             }
             NodeKind::VoiceAllocator { voices } => Self::VoiceAllocator(VoiceAllocator::new(*voices)),
             NodeKind::CvFeedback => Self::CvFeedback,
+            #[cfg(feature = "pack-spectral")]
             NodeKind::PartialSet => Self::PartialSource(PartialSource::new()),
+            #[cfg(feature = "pack-spectral")]
             NodeKind::PartialShape { params } => Self::PartialShape(PartialShape::new(*params)),
+            #[cfg(feature = "pack-spectral")]
             NodeKind::PartialDrive { params } => Self::PartialDrive(PartialDrive::new(*params)),
+            #[cfg(feature = "pack-spectral")]
             NodeKind::PartialMorph { params } => Self::PartialMorph(PartialMorph::new(*params)),
+            #[cfg(feature = "pack-spectral")]
             NodeKind::TemporalResynth { params } => {
                 Self::TemporalResynth(TemporalResynth::new(*params))
             }
@@ -625,6 +641,7 @@ impl Kernel {
             }
             #[cfg(feature = "pack-fx")]
             NodeKind::Resonator { params } => Self::Resonator(Resonator::new(sample_rate, *params)),
+            #[cfg(feature = "pack-spectral")]
             NodeKind::SineBank { params } => {
                 // A bank without an authored partial set is a single sine at
                 // its reference fundamental, so insertion is audible; an
@@ -656,6 +673,7 @@ impl Kernel {
                 #[cfg(feature = "pack-fx")]
                 Self::PitchShifter(PitchShifter::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-spectral")]
             NodeKind::PhaseVocoder { params } => {
                 Self::PhaseVocoder(PhaseVocoder::new(sample_rate, *params))
             }
@@ -680,6 +698,7 @@ impl Kernel {
             NodeKind::SampleInstrument => {
                 Self::SampleInstrument(SampleInstrument::new(sample_rate))
             }
+            #[cfg(feature = "pack-spectral")]
             NodeKind::MainVoiceBank { fft_order } => Self::MainVoiceBank(Box::new(
                 MainVoiceBank::new(sample_rate, max_frames, *fft_order),
             )),
@@ -864,9 +883,13 @@ impl Kernel {
             #[cfg(feature = "pack-fx")]
             (Self::FrequencyShift(node), id) => return node.set_parameter(id, value),
             (Self::VoiceAllocator(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::PartialShape(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::PartialDrive(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::PartialMorph(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::TemporalResynth(node), id) => return node.set_parameter(id, value),
             (Self::Keytrack(node), id) => return node.set_parameter(id, value),
             (Self::PitchMotion(node), id) => return node.set_parameter(id, value),
@@ -910,6 +933,7 @@ impl Kernel {
             (Self::FormantFilter(formant), id) => return formant.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::Resonator(resonator), id) => return resonator.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::SineBank(bank), id) => return bank.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::ReverseDelay(delay), id) => return delay.set_parameter(id, value),
@@ -917,6 +941,7 @@ impl Kernel {
             (Self::Stutter(stutter), id) => return stutter.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::PitchShifter(shifter), id) => return shifter.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::PhaseVocoder(vocoder), id) => return vocoder.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::Shimmer(shimmer), id) => return shimmer.set_parameter(id, value),
@@ -925,6 +950,7 @@ impl Kernel {
             (Self::LoopCapture(loop_node), id) => return loop_node.set_parameter(id, value),
             (Self::SampleRegion(player), id) => return player.set_parameter(id, value),
             (Self::SampleInstrument(instrument), id) => return instrument.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::MainVoiceBank(bank), id) => return bank.set_parameter(id, value),
             #[cfg(feature = "pack-spectral")]
             (Self::SpectrumAnalyzer(analyzer), id) => return analyzer.set_parameter(id, value),
@@ -965,6 +991,7 @@ impl Kernel {
                 instrument.event(event);
                 true
             }
+            #[cfg(feature = "pack-spectral")]
             Self::MainVoiceBank(bank) => {
                 bank.event(event);
                 true
@@ -1005,11 +1032,12 @@ impl Kernel {
             | Self::VoiceSynth(_)
             | Self::SampleRegion(_)
             | Self::SampleInstrument(_)
-            | Self::MainVoiceBank(_)
             | Self::VoiceAllocator(_)
             | Self::MidiCv(_)
             | Self::ControlInput(_)
             | Self::LinkClock(_) => true,
+            #[cfg(feature = "pack-spectral")]
+            Self::MainVoiceBank(_) => true,
             Self::Custom { spec, .. } => spec.accepts_midi(),
             _ => false,
         }
@@ -1076,9 +1104,13 @@ impl Kernel {
             #[cfg(feature = "pack-fx")]
             (Kernel::FrequencyShift(node), id) => node.target_parameter(id),
             (Kernel::VoiceAllocator(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::PartialShape(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::PartialDrive(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::PartialMorph(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::TemporalResynth(node), id) => node.target_parameter(id),
             (Kernel::Keytrack(node), id) => node.target_parameter(id),
             (Kernel::PitchMotion(node), id) => node.target_parameter(id),
@@ -1099,6 +1131,7 @@ impl Kernel {
             (Kernel::LoopCapture(node), id) => node.parameter_target(id),
             (Kernel::SampleRegion(node), id) => node.target_parameter(id),
             (Kernel::SampleInstrument(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::PhaseVocoder(node), id) if id < 5 => Some(node.target_parameter(id as usize)),
             #[cfg(feature = "pack-spectral")]
             (Kernel::Granulator(node), id) => node.target_parameter(id),
@@ -1143,7 +1176,9 @@ impl Kernel {
             (Kernel::PhraseGain(node), id) => node.target_parameter(id),
             (Kernel::AudioFm(node), id) => node.target_parameter(id),
             (Kernel::AudioSync(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::SineBank(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::MainVoiceBank(node), id) => node.target_parameter(id),
             (Kernel::MidiNoteFilter(node), id) => node.target_parameter(id),
             (Kernel::MidiScaleQuantizer(node), id) => node.target_parameter(id),

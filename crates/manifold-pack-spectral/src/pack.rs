@@ -6,13 +6,18 @@
 
 use manifold_node::{
     resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry, PARTIALS_BLOCK_FLOATS,
 };
 
 use crate::biquad_filter::{self, LegacyFilter};
 use crate::eq8::{self, Eq8};
 use crate::fft_spectrum::FftSpectrum;
 use crate::granulator::{self, Granulator};
+use crate::partial_nodes::{
+    self, PartialDrive, PartialMorph, PartialShape, PartialSource, TemporalResynth,
+};
+use crate::phase_vocoder::{self, PhaseVocoder};
+use crate::sine_bank::{self, MAX_PARTIALS, Partial, PartialSet, SineBank};
 use crate::spectrum_analyzer::SpectrumAnalyzer;
 use crate::three_band_eq::{self, LegacyEq};
 
@@ -205,6 +210,15 @@ impl CustomNode for GranulatorNode {
         }
         self.0.load_stereo(data.to_vec(), meta[0])
     }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+            return false;
+        };
+        self.0.transfer_owned_history(&mut prev.0)
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
 }
 
 pub struct GranulatorFactory(CustomNodeSpec);
@@ -231,13 +245,451 @@ pub fn granulator_factory() -> GranulatorFactory {
     ]))
 }
 
+/// Pack a [`PartialSet`] into the fixed `PARTIALS_BLOCK_FLOATS` wire slice.
+fn pack_partial_set(set: &PartialSet, revision: u32, out: &mut [f32]) {
+    if out.len() < PARTIALS_BLOCK_FLOATS {
+        return;
+    }
+    out[0] = (revision & 0x00FF_FFFF).max(1) as f32;
+    let count = set.count.min(MAX_PARTIALS);
+    out[1] = count as f32;
+    out[2] = set.fundamental;
+    for i in 0..count {
+        let base = 3 + i * 4;
+        let p = set.partials[i];
+        out[base] = p.frequency;
+        out[base + 1] = p.amplitude;
+        out[base + 2] = p.phase;
+        out[base + 3] = p.decay_rate;
+    }
+    out[3 + count * 4..PARTIALS_BLOCK_FLOATS].fill(0.0);
+}
+
+fn unpack_partial_set(buf: &[f32]) -> Option<(u32, PartialSet)> {
+    if buf.len() < PARTIALS_BLOCK_FLOATS || !(buf[0] > 0.0) {
+        return None;
+    }
+    let rev = buf[0] as u32;
+    let count = buf[1].round().clamp(0.0, MAX_PARTIALS as f32) as usize;
+    let fundamental = if buf[2].is_finite() && buf[2] > 0.0 { buf[2] } else { 440.0 };
+    let mut set = PartialSet {
+        fundamental,
+        count,
+        partials: [Partial::default(); MAX_PARTIALS],
+    };
+    for i in 0..count {
+        let base = 3 + i * 4;
+        set.partials[i] = Partial {
+            frequency: buf[base],
+            amplitude: buf[base + 1],
+            phase: buf[base + 2],
+            decay_rate: buf[base + 3],
+        };
+    }
+    Some((rev, set))
+}
+
+fn parse_partial_resource(meta: &[f32], data: &[f32]) -> Option<PartialSet> {
+    if meta.is_empty() || !meta[0].is_finite() || meta[0] <= 0.0 || data.len() % 4 != 0 {
+        return None;
+    }
+    let count = data.len() / 4;
+    if count > MAX_PARTIALS {
+        return None;
+    }
+    let mut set = PartialSet {
+        fundamental: meta[0],
+        count,
+        partials: [Partial::default(); MAX_PARTIALS],
+    };
+    for i in 0..count {
+        set.partials[i] = Partial {
+            frequency: data[i * 4],
+            amplitude: data[i * 4 + 1],
+            phase: data[i * 4 + 2],
+            decay_rate: data[i * 4 + 3],
+        };
+    }
+    set.validate().then_some(set)
+}
+
+// ---- Phase Vocoder ----
+struct PhaseVocoderNode(PhaseVocoder);
+impl CustomNode for PhaseVocoderNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        (id < phase_vocoder::PARAM_COUNT as u32).then(|| self.0.target_parameter(id as usize))
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band <= 3).then(|| self.0.target_parameter(band))
+    }
+    fn reset(&mut self) { self.0.reset(); }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+            return false;
+        };
+        if self.0.latency_samples() != prev.0.latency_samples() {
+            return false;
+        }
+        self.0.transfer_owned_history(&mut prev.0)
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct PhaseVocoderFactory(CustomNodeSpec);
+impl CustomNodeFactory for PhaseVocoderFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, _max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let mut params = phase_vocoder::DEFAULTS;
+        if let Some(order) = config.get_f32("fftOrder") {
+            let _ = phase_vocoder::set_value(&mut params, 4, order);
+        }
+        Ok(Box::new(PhaseVocoderNode(PhaseVocoder::new(sr, params))))
+    }
+}
+
+pub fn phase_vocoder_factory() -> PhaseVocoderFactory {
+    PhaseVocoderFactory(stereo_spec("manifold/phase-vocoder", "Phase Vocoder", vec![
+        param(0, "mode", 0.0, 1.0, 0.0, true),
+        param(1, "pitchSemitones", -24.0, 24.0, 0.0, false),
+        param(2, "timeStretch", 0.25, 4.0, 1.0, false),
+        param(3, "wetMix", 0.0, 1.0, 0.0, false),
+        param(4, "fftOrder", 9.0, 12.0, 11.0, true),
+    ]))
+}
+
+// ---- Sine Bank ----
+struct SineBankNode {
+    bank: SineBank,
+    seen_rev: u32,
+}
+impl CustomNode for SineBankNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        if let Some(buf) = ctx.input_partials(1) {
+            if let Some((rev, set)) = unpack_partial_set(buf) {
+                if rev != self.seen_rev {
+                    self.seen_rev = rev;
+                    self.bank.load_partials(set);
+                }
+            }
+        }
+        let sync = ctx.input_audio(0).map(|[l, _]| l);
+        let Some(output) = ctx.output_audio(0) else { return; };
+        self.bank.process_planar(sync, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.bank.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.bank.target_parameter(id) }
+    fn reset(&mut self) { self.bank.reset(); }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        if slot != 0 || kind != resource::PARTIAL_SET {
+            return false;
+        }
+        let Some(set) = parse_partial_resource(meta, data) else {
+            return false;
+        };
+        self.bank.load_partials(set)
+    }
+}
+
+pub struct SineBankFactory(CustomNodeSpec);
+impl CustomNodeFactory for SineBankFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, _config: &CustomNodeConfig, sr: f32, _max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let mut bank = SineBank::new(sr, sine_bank::DEFAULTS);
+        let mut set = PartialSet::default();
+        set.count = 1;
+        set.partials[0] = Partial { frequency: 440.0, amplitude: 1.0, phase: 0.0, decay_rate: 0.0 };
+        bank.load_partials(set);
+        Ok(Box::new(SineBankNode { bank, seen_rev: 0 }))
+    }
+}
+
+pub fn sine_bank_factory() -> SineBankFactory {
+    SineBankFactory(CustomNodeSpec {
+        type_id: "manifold/sine-bank".into(),
+        display_name: "Sine Bank".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("sync"), CustomPortSpec::partials("partials")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "frequency", 1.0, 20000.0, 440.0, false),
+            param(1, "amplitude", 0.0, 1.0, 0.8, false),
+            param(2, "enabled", 0.0, 1.0, 1.0, true),
+            param(3, "stereoSpread", 0.0, 1.0, 0.0, false),
+            param(4, "unison", 1.0, 8.0, 1.0, true),
+            param(5, "detuneCents", 0.0, 100.0, 0.0, false),
+            param(6, "drive", 0.0, 20.0, 0.0, false),
+            param(7, "driveShape", 0.0, 3.0, 0.0, true),
+            param(8, "driveBias", -1.0, 1.0, 0.0, false),
+            param(9, "driveMix", 0.0, 1.0, 1.0, false),
+            param(10, "sync", 0.0, 1.0, 0.0, true),
+        ],
+    })
+}
+
+// ---- Partial Set Source ----
+struct PartialSetNode {
+    inner: PartialSource,
+    rev: u32,
+}
+impl CustomNode for PartialSetNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(out) = ctx.output_partials(0) else { return; };
+        pack_partial_set(&self.inner.output(), self.rev, out);
+    }
+    fn set_parameter(&mut self, _id: u32, _value: f32) -> bool { false }
+    fn parameter_target(&self, _id: u32) -> Option<f32> { None }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        if slot != 0 || kind != resource::PARTIAL_SET {
+            return false;
+        }
+        let Some(set) = parse_partial_resource(meta, data) else {
+            return false;
+        };
+        if self.inner.load(set) {
+            self.rev = self.rev.wrapping_add(1).max(1);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub struct PartialSetFactory(CustomNodeSpec);
+impl CustomNodeFactory for PartialSetFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialSetNode { inner: PartialSource::new(), rev: 1 }))
+    }
+}
+
+pub fn partial_set_factory() -> PartialSetFactory {
+    PartialSetFactory(CustomNodeSpec {
+        type_id: "manifold/partial-set".into(),
+        display_name: "Partial Set".into(),
+        version: "0.1.0".into(),
+        inputs: vec![],
+        outputs: vec![CustomPortSpec::partials("out")],
+        parameters: vec![],
+    })
+}
+
+// ---- Partial Shape ----
+struct PartialShapeNode {
+    inner: PartialShape,
+    rev: u32,
+}
+impl CustomNode for PartialShapeNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let input = ctx.input_partials(0).and_then(unpack_partial_set).map(|(_, s)| s);
+        let result = self.inner.process(input.as_ref());
+        let Some(out) = ctx.output_partials(0) else { return; };
+        pack_partial_set(&result, self.rev, out);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        ok
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+}
+
+pub struct PartialShapeFactory(CustomNodeSpec);
+impl CustomNodeFactory for PartialShapeFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialShapeNode { inner: PartialShape::new(partial_nodes::SHAPE_DEFAULTS), rev: 1 }))
+    }
+}
+
+pub fn partial_shape_factory() -> PartialShapeFactory {
+    PartialShapeFactory(CustomNodeSpec {
+        type_id: "manifold/partial-shape".into(),
+        display_name: "Partial Shape".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::partials("partials")],
+        outputs: vec![CustomPortSpec::partials("out")],
+        parameters: vec![
+            param(0, "stretch", 0.0, 1.0, 0.0, false),
+            param(1, "tilt", 0.0, 2.0, 0.0, true),
+            param(2, "normalize", 0.0, 1.0, 0.0, true),
+        ],
+    })
+}
+
+// ---- Partial Drive ----
+struct PartialDriveNode {
+    inner: PartialDrive,
+    rev: u32,
+}
+impl CustomNode for PartialDriveNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let input = ctx.input_partials(0).and_then(unpack_partial_set).map(|(_, s)| s);
+        let result = self.inner.process(input.as_ref());
+        let Some(out) = ctx.output_partials(0) else { return; };
+        pack_partial_set(&result, self.rev, out);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        ok
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+}
+
+pub struct PartialDriveFactory(CustomNodeSpec);
+impl CustomNodeFactory for PartialDriveFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialDriveNode { inner: PartialDrive::new(partial_nodes::DRIVE_DEFAULTS), rev: 1 }))
+    }
+}
+
+pub fn partial_drive_factory() -> PartialDriveFactory {
+    PartialDriveFactory(CustomNodeSpec {
+        type_id: "manifold/partial-drive".into(),
+        display_name: "Partial Drive".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::partials("partials")],
+        outputs: vec![CustomPortSpec::partials("out")],
+        parameters: vec![
+            param(0, "waveform", 0.0, 7.0, 1.0, true),
+            param(1, "pulseWidth", 0.0, 1.0, 0.5, false),
+        ],
+    })
+}
+
+// ---- Partial Morph ----
+struct PartialMorphNode {
+    inner: PartialMorph,
+    rev: u32,
+}
+impl CustomNode for PartialMorphNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let a = ctx.input_partials(0).and_then(unpack_partial_set).map(|(_, s)| s);
+        let b = ctx.input_partials(1).and_then(unpack_partial_set).map(|(_, s)| s);
+        let result = self.inner.process(a.as_ref(), b.as_ref());
+        let Some(out) = ctx.output_partials(0) else { return; };
+        pack_partial_set(&result, self.rev, out);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        ok
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+}
+
+pub struct PartialMorphFactory(CustomNodeSpec);
+impl CustomNodeFactory for PartialMorphFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialMorphNode { inner: PartialMorph::new(partial_nodes::MORPH_DEFAULTS), rev: 1 }))
+    }
+}
+
+pub fn partial_morph_factory() -> PartialMorphFactory {
+    PartialMorphFactory(CustomNodeSpec {
+        type_id: "manifold/partial-morph".into(),
+        display_name: "Partial Morph".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::partials("a"), CustomPortSpec::partials("b")],
+        outputs: vec![CustomPortSpec::partials("out")],
+        parameters: vec![
+            param(0, "position", 0.0, 1.0, 0.0, false),
+            param(1, "depth", 0.0, 1.0, 1.0, false),
+            param(2, "curve", 0.0, 2.0, 0.0, true),
+        ],
+    })
+}
+
+// ---- Temporal Resynth ----
+struct TemporalResynthNode {
+    inner: TemporalResynth,
+    rev: u32,
+}
+impl CustomNode for TemporalResynthNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let pos = ctx.input_control(0).and_then(|c| c.first().copied()).unwrap_or(0.0);
+        let result = self.inner.process(pos);
+        let Some(out) = ctx.output_partials(0) else { return; };
+        pack_partial_set(&result, self.rev, out);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        ok
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        if kind != resource::PARTIAL_SET {
+            return false;
+        }
+        let Some(set) = parse_partial_resource(meta, data) else {
+            return false;
+        };
+        if self.inner.load_frame(slot as usize, set) {
+            self.rev = self.rev.wrapping_add(1).max(1);
+            true
+        } else {
+            false
+        }
+    }
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        if opcode == 1 && args.is_empty() {
+            self.inner.clear();
+            self.rev = self.rev.wrapping_add(1).max(1);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub struct TemporalResynthFactory(CustomNodeSpec);
+impl CustomNodeFactory for TemporalResynthFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(TemporalResynthNode { inner: TemporalResynth::new(partial_nodes::TEMPORAL_DEFAULTS), rev: 1 }))
+    }
+}
+
+pub fn temporal_resynth_factory() -> TemporalResynthFactory {
+    TemporalResynthFactory(CustomNodeSpec {
+        type_id: "manifold/temporal-resynth".into(),
+        display_name: "Temporal Resynth".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::control("position")],
+        outputs: vec![CustomPortSpec::partials("out")],
+        parameters: vec![
+            param(0, "smooth", 0.0, 1.0, 0.5, false),
+            param(1, "contrast", 0.0, 2.0, 1.0, false),
+            param(2, "speed", 0.0, 64.0, 1.0, false),
+        ],
+    })
+}
+
 /// Register every spectral pack node into a native `NodeRegistry`.
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register(eq8_factory())?;
     registry.register(fft_spectrum_factory())?;
     registry.register(granulator_factory())?;
     registry.register(legacy_filter_factory())?;
+    registry.register(partial_drive_factory())?;
+    registry.register(partial_morph_factory())?;
+    registry.register(partial_set_factory())?;
+    registry.register(partial_shape_factory())?;
+    registry.register(phase_vocoder_factory())?;
+    registry.register(sine_bank_factory())?;
     registry.register(spectrum_analyzer_factory())?;
+    registry.register(temporal_resynth_factory())?;
     registry.register(three_band_eq_factory())?;
     Ok(())
 }
@@ -248,7 +700,14 @@ manifold_node::export_node_module!(
     fft_spectrum_factory,
     granulator_factory,
     legacy_filter_factory,
+    partial_drive_factory,
+    partial_morph_factory,
+    partial_set_factory,
+    partial_shape_factory,
+    phase_vocoder_factory,
+    sine_bank_factory,
     spectrum_analyzer_factory,
+    temporal_resynth_factory,
     three_band_eq_factory,
 );
 

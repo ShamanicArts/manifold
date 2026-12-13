@@ -316,12 +316,6 @@ export class BrowserAudioHost {
     const updates = parameterRoutes(this.parameters, this.parameterValues, id);
     if (updates.length === 1) this.processor?.port.postMessage({ type: 'parameter', ...updates[0] });
     else if (updates.length) this.processor?.port.postMessage({ type: 'parameter-batch', updates });
-    if (parameter.directionalParameterId != null) {
-      this.processor?.port.postMessage({ type: 'directional-parameter', id: parameter.directionalParameterId, value });
-    }
-    if (parameter.pitchParameterId != null) {
-      this.processor?.port.postMessage({ type: 'pitch-parameter', id: parameter.pitchParameterId, value });
-    }
   }
 
   setPartials(partials) {

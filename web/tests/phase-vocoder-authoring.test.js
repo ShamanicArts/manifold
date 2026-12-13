@@ -1,4 +1,5 @@
-import { createExternalNodeBridge } from '../../packages/manifold/wasm-bridge.js';
+import { instantiateManifoldEngine } from '../../packages/manifold/wasm-bridge.js';
+import { PACK_MANIFEST, packNodeConfig, resolvePackTypeId } from '../../packages/manifold/pack-manifest.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -28,8 +29,8 @@ export default device;
 test('a phase vocoder Device validates its FFT order and changes running Wasm audio', async () => {
   assert.throws(() => evaluateProjectSource(source(10.5)), /parameter/i);
   const wasm = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
-  const { instance } = await WebAssembly.instantiate(wasm, createExternalNodeBridge().imports);
-  const engine = instance.exports;
+  const spectralPack = readFileSync(PACK_MANIFEST['manifold-spectral'].url);
+  const { engine, bridge } = await instantiateManifoldEngine(wasm, [spectralPack]);
   const host = {
     ready: true,
     setParameter: (edit) => engine.manifold_set_node_parameter(edit.nodeId, edit.id, edit.value) === 1,
@@ -37,18 +38,28 @@ test('a phase vocoder Device validates its FFT order and changes running Wasm au
   const runtime = new LiveProjectRuntime(host, source());
   const { signal } = runtime.project;
   assert.equal(engine.manifold_graph_begin(signal.nodes.length, signal.connections.length), 1);
-  for (const node of signal.nodes)
-    assert.equal(engine.manifold_graph_node(node.id, PORT_CATALOG[node.type].code, node.a ?? 0, node.b ?? 0), 1);
+  for (const node of signal.nodes) {
+    const packType = resolvePackTypeId(node.type);
+    if (packType) {
+      assert.equal(bridge.addCustomNode(node.id, packType, packNodeConfig(node, signal.initialParameters)), true);
+    } else {
+      assert.equal(engine.manifold_graph_node(node.id, PORT_CATALOG[node.type].code, node.a ?? 0, node.b ?? 0), 1);
+    }
+  }
   for (const edge of signal.connections)
     assert.equal(engine.manifold_graph_edge_ports(edge.from, edge.outputPort ?? 0, edge.to, edge.inputPort), 1);
-  for (const entry of signal.initialParameters)
-    assert.equal(engine.manifold_graph_initial_parameter(entry.nodeId, entry.id, entry.value), 1);
+  const postPrepare = [];
+  for (const entry of signal.initialParameters) {
+    if (engine.manifold_graph_initial_parameter(entry.nodeId, entry.id, entry.value) !== 1) postPrepare.push(entry);
+  }
   // A Device declares its buses; the output is bound to the processor feeding it.
   const io = new TextEncoder().encode(JSON.stringify(signal.io));
   assert.equal(engine.manifold_graph_io_begin(io.length), 1);
   new Uint8Array(engine.memory.buffer, engine.manifold_graph_io_ptr(), io.length).set(io);
   assert.equal(engine.manifold_graph_io_commit(), 1);
   assert.equal(engine.manifold_prepare(48_000, 128), 1);
+  for (const entry of postPrepare)
+    assert.equal(engine.manifold_set_node_parameter(entry.nodeId, entry.id, entry.value), 1);
   const process = () => {
     const output = new Float32Array(128 * 16);
     for (let block = 0; block < 64; block++) {

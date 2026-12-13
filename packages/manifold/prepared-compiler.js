@@ -3,6 +3,7 @@ import { PORT_CATALOG } from './catalog.generated.js';
 import { decodeSampleAsset } from './sample-assets.js';
 import { assertCustomMatch, getCustomNode, registerCustomManifest, validateCustomSpec } from './custom-nodes.js';
 import { packNodeConfig } from './pack-manifest.js';
+import { NODE_RESOURCE } from './wasm-bridge.js';
 let wasm;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -177,10 +178,10 @@ function addExternalNode(nodeId, typeId, config) {
   return wasm.manifold_graph_custom_node(nodeId, ptr, type.length, ptr + type.length, bytes.length);
 }
 
-function addGraphNode(node) {
+function addGraphNode(node, initialParameters) {
   const packType = `manifold/${node.type}`;
   if (!node.customSpec && externalTypes.has(packType)) {
-    return addExternalNode(node.id, packType, packNodeConfig(node));
+    return addExternalNode(node.id, packType, packNodeConfig(node, initialParameters));
   }
   if (externalTypes.has(node.type)) {
     // An authored spec must describe exactly the node the loaded module exports.
@@ -251,7 +252,7 @@ self.onmessage = async ({ data }) => {
       if (!wasm || wasm.manifold_graph_begin(graph.nodes.length, graph.connections.length) !== 1
         || wasm.manifold_graph_patchable(1) !== 1) throw new Error('Graph capacity exceeded');
       for (const node of graph.nodes) {
-        if (addGraphNode(node) !== 1) {
+        if (addGraphNode(node, graph.initialParameters) !== 1) {
           throw new Error(`Rust rejected node ${node.id}`);
         }
       }
@@ -289,9 +290,18 @@ self.onmessage = async ({ data }) => {
         }
       }
       for (const target of data.project.targets ?? []) {
-        if (wasm.manifold_partials_begin_target(target.nodeId, target.target ?? 0, target.values.length / 4, target.fundamental) !== 1) throw new Error('Partial set preparation failed');
-        new Float32Array(wasm.memory.buffer, wasm.manifold_partials_ptr(), target.values.length).set(target.values);
-        if (wasm.manifold_partials_commit() !== 1) throw new Error('Partial set loading failed');
+        const ptr = wasm.manifold_resource_begin(
+          target.nodeId,
+          target.target ?? 0,
+          NODE_RESOURCE.PARTIAL_SET,
+          1,
+          target.values.length,
+        );
+        if (!ptr) throw new Error('Partial set preparation failed');
+        const view = new Float32Array(wasm.memory.buffer, ptr, 1 + target.values.length);
+        view[0] = target.fundamental;
+        view.set(target.values, 1);
+        if (wasm.manifold_resource_commit() !== 1) throw new Error('Partial set loading failed');
       }
       for (const binding of data.project.sampleBindings ?? []) {
         if (wasm.manifold_sample_share(binding.sourceNodeId, binding.nodeId) !== 1) throw new Error('Sample binding failed');

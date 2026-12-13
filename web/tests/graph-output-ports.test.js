@@ -25,7 +25,7 @@ test('all browser node types use generated Rust port descriptors and core/pack W
   assert.deepEqual(Object.keys(NODE_TYPES).sort(), Object.keys(PORT_CATALOG).sort());
   // Every pack that serves built-in catalog types must load and cover them.
   const typedPacks = Object.values(PACK_MANIFEST).filter((pack) => Object.keys(pack.types).length);
-  assert.deepEqual(typedPacks.map((pack) => pack.id).sort(), ['manifold-fx', 'manifold-spectral']);
+  assert.deepEqual(typedPacks.map((pack) => pack.id).sort(), ['manifold-fx', 'manifold-main', 'manifold-spectral']);
   const { engine, bridge } = await instantiateManifoldEngine(wasm, typedPacks.map((pack) => readFileSync(pack.url)));
   for (const [id, spec] of Object.entries(NODE_TYPES)) {
     assert.equal(engine.manifold_graph_begin(1, 0), 1);

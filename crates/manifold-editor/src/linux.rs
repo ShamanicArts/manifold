@@ -546,8 +546,8 @@ mod tests {
     #[test]
     fn asset_path_stays_within_bundle() {
         let root = fs::canonicalize("../../web/dist").unwrap();
-        assert!(asset(&root, "/fx-module.html").is_some());
-        assert!(asset(&root, "/main-looper.html").is_some());
+        assert!(asset(&root, "/index.html").is_some());
+        assert!(asset(&root, "/manifold.wasm").is_some());
         assert!(asset(&root, "/../../Cargo.toml").is_none());
     }
 }

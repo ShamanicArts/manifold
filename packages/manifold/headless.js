@@ -4,7 +4,7 @@ import { isDevice, lowerDevice } from './device.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { decodeSampleAsset } from './sample-assets.js';
 import { packNodeConfig, resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
-import { instantiateManifoldEngine } from './wasm-bridge.js';
+import { NODE_RESOURCE, instantiateManifoldEngine, uploadNodeResource } from './wasm-bridge.js';
 
 const KIND_CODES = Object.fromEntries(
   Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]),
@@ -452,7 +452,7 @@ export async function renderDevice(deviceOrProject, {
         throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module via { modules: [...] } or --module <path.wasm>`);
       }
     } else if (packType && bridge.hasExternalType(packType)) {
-      if (!bridge.addCustomNode(node.id, packType, packNodeConfig(node))) {
+      if (!bridge.addCustomNode(node.id, packType, packNodeConfig(node, graph.initialParameters))) {
         throw new Error(`Failed to instantiate pack node ${node.id} (${packType})`);
       }
     } else if (code === undefined || engine.manifold_graph_node(node.id, code, node.a ?? 0, node.b ?? 0) !== 1) {
@@ -501,6 +501,15 @@ export async function renderDevice(deviceOrProject, {
     if (engine.manifold_sample_share(binding.sourceNodeId, binding.nodeId) !== 1) {
       throw new Error(`Sample binding failed (${binding.sourceNodeId} -> ${binding.nodeId})`);
     }
+  }
+  for (const target of project.targets ?? []) {
+    const ok = uploadNodeResource(engine, target.nodeId, {
+      slot: target.target ?? 0,
+      kind: NODE_RESOURCE.PARTIAL_SET,
+      meta: [target.fundamental],
+      data: target.values,
+    });
+    if (!ok) throw new Error(`Partial set loading failed for node ${target.nodeId}`);
   }
 
   // Apply requested control overrides by name ('cutoff') or path ('/cutoff').

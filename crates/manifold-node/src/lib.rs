@@ -26,6 +26,10 @@ pub mod resource {
 
 pub type NodeId = u64;
 
+/// Fixed block-rate wire payload for `SignalKind::Partials` ports:
+/// `[revision, count, fundamental_hz, freq0, amp0, phase0, decay0, ...]` (3 + 32 * 4 floats).
+pub const PARTIALS_BLOCK_FLOATS: usize = 131;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalKind {
     Audio,

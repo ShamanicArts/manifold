@@ -10,29 +10,6 @@ impl ExecutionPlan {
                 self.nodes[index].parameter_ports[slot].1 = value;
             }
         }
-        if parameter == 3 && value.is_finite() {
-            if let Some(binding) = &mut self.main_directional {
-                if binding.oscillator_index == index {
-                    binding.manual_sync = value >= 0.5;
-                }
-            }
-        }
-        if value.is_finite() && matches!(parameter, 0 | 1 | 3) {
-            if let Some(pitch) = self
-                .main_directional
-                .as_mut()
-                .and_then(|binding| binding.pitch.as_mut())
-            {
-                if pitch.vocoder_index == index {
-                    let slot = match parameter {
-                        0 => 0,
-                        1 => 1,
-                        _ => 2,
-                    };
-                    pitch.manual_vocoder[slot] = value;
-                }
-            }
-        }
         if let Kernel::MidiTranspose(effect) = &mut self.nodes[index].kernel {
             if parameter != 0 || !value.is_finite() {
                 return false;
@@ -225,6 +202,7 @@ impl ExecutionPlan {
             .is_some_and(|entry| match &mut entry.kernel {
                 Kernel::SampleRegion(player) => player.load_stereo(stereo, source_rate),
                 Kernel::SampleInstrument(instrument) => instrument.load_stereo(stereo, source_rate),
+                #[cfg(feature = "pack-spectral")]
                 Kernel::MainVoiceBank(bank) => bank.load_stereo(stereo, source_rate),
                 #[cfg(feature = "pack-spectral")]
                 Kernel::Granulator(granulator) => granulator.load_stereo(stereo, source_rate),
@@ -326,10 +304,12 @@ impl ExecutionPlan {
     }
 
     /// Atomically replace a prepared sine bank's fixed partial target between blocks.
+    #[cfg(feature = "pack-spectral")]
     pub fn load_partials(&mut self, node: NodeId, partials: PartialSet) -> bool {
         self.load_partials_target(node, 0, partials)
     }
 
+    #[cfg(feature = "pack-spectral")]
     pub fn load_partials_target(
         &mut self,
         node: NodeId,
@@ -350,6 +330,7 @@ impl ExecutionPlan {
 
     /// Install prepared Main source spectra between process calls. Each voice
     /// then follows its own sample playhead through the shared target table.
+    #[cfg(feature = "pack-spectral")]
     pub fn load_main_temporal_targets(&mut self, node: NodeId, targets: Vec<PartialSet>) -> bool {
         self.nodes
             .iter_mut()
@@ -360,6 +341,7 @@ impl ExecutionPlan {
             })
     }
 
+    #[cfg(feature = "pack-spectral")]
     pub fn load_main_temporal_frames(
         &mut self,
         node: NodeId,
@@ -375,6 +357,7 @@ impl ExecutionPlan {
             })
     }
 
+    #[cfg(feature = "pack-spectral")]
     pub fn clear_main_temporal_targets(&mut self, node: NodeId) -> bool {
         self.nodes
             .iter_mut()
@@ -388,6 +371,7 @@ impl ExecutionPlan {
             })
     }
 
+    #[cfg(feature = "pack-spectral")]
     pub fn set_main_temporal_speed(&mut self, node: NodeId, speed: f32) -> bool {
         self.nodes
             .iter_mut()
@@ -422,7 +406,6 @@ impl ExecutionPlan {
             assert_eq!(right.len(), frames);
         }
         self.validate_events(events, frames)?;
-        self.apply_main_directional(frames);
         let [left_in, right_in] = input;
         let [left_out, right_out] = output;
         let mut position = 0;
@@ -617,10 +600,24 @@ impl ExecutionPlan {
             // A `partials` input reads the set its producer published this
             // block together with the producer's revision, so a consumer only
             // reloads when the set changed.
-            let partial_source = |port: usize| -> Option<(u64, &PartialSet)> {
-                current.sources[port]
-                    .map(|(source, _)| (previous[source].partial_revision, &previous[source].partial_output))
+            #[cfg(feature = "pack-spectral")]
+            let partial_source = |port: usize| -> Option<(u64, PartialSet)> {
+                current.sources[port].map(|(source, output_port)| {
+                    if output_port == 0 {
+                        (
+                            previous[source].partial_revision,
+                            unpack_partial_set_wire(&previous[source].partial_output),
+                        )
+                    } else {
+                        let slice = &previous[source].additional_outputs[output_port - 1]
+                            [..crate::PARTIALS_BLOCK_FLOATS];
+                        let mut buf = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
+                        buf.copy_from_slice(slice);
+                        (previous[source].partial_revision, unpack_partial_set_wire(&buf))
+                    }
+                })
             };
+            #[cfg(feature = "pack-spectral")]
             let mut published: Option<PartialSet> = None;
             let (left, right) = current.scratch.split_at_mut(self.max_frames);
             let left = &mut left[..frames];
@@ -1173,39 +1170,46 @@ impl ExecutionPlan {
                 Kernel::Resonator(resonator) => {
                     resonator.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::SineBank(bank) => {
                     if let Some((revision, set)) = partial_source(1) {
                         if revision != current.partial_seen {
                             current.partial_seen = revision;
-                            bank.load_partials(*set);
+                            bank.load_partials(set);
                         }
                     }
                     let sync = current.sources[0].map(|_| source(0, 0));
                     bank.process_planar(sync, [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::PartialSource(node) => {
                     left.fill(0.0);
                     right.fill(0.0);
                     published = Some(node.output());
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::PartialShape(node) => {
                     left.fill(0.0);
                     right.fill(0.0);
-                    published = Some(node.process(partial_source(0).map(|(_, set)| set)));
+                    let input = partial_source(0).map(|(_, set)| set);
+                    published = Some(node.process(input.as_ref()));
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::PartialDrive(node) => {
                     left.fill(0.0);
                     right.fill(0.0);
-                    published = Some(node.process(partial_source(0).map(|(_, set)| set)));
+                    let input = partial_source(0).map(|(_, set)| set);
+                    published = Some(node.process(input.as_ref()));
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::PartialMorph(node) => {
                     left.fill(0.0);
                     right.fill(0.0);
-                    published = Some(node.process(
-                        partial_source(0).map(|(_, set)| set),
-                        partial_source(1).map(|(_, set)| set),
-                    ));
+                    let a = partial_source(0).map(|(_, set)| set);
+                    let b = partial_source(1).map(|(_, set)| set);
+                    published = Some(node.process(a.as_ref(), b.as_ref()));
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::TemporalResynth(node) => {
                     left.fill(0.0);
                     right.fill(0.0);
@@ -1280,6 +1284,7 @@ impl ExecutionPlan {
                 Kernel::PitchShifter(shifter) => {
                     shifter.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::PhaseVocoder(vocoder) => {
                     vocoder.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
@@ -1324,6 +1329,7 @@ impl ExecutionPlan {
                         right[frame] = value[1];
                     }
                 }
+                #[cfg(feature = "pack-spectral")]
                 Kernel::MainVoiceBank(bank) => bank.process_planar([left, right]),
                 #[cfg(feature = "pack-spectral")]
                 Kernel::SpectrumAnalyzer(analyzer) => {
@@ -1418,15 +1424,32 @@ impl ExecutionPlan {
                     gain.process_planar([source(0, 0), source(0, 1)], source(1, 0), [left, right])
                 }
                 Kernel::Custom { node, spec } => {
+                    static EMPTY_PARTIALS: [f32; crate::PARTIALS_BLOCK_FLOATS] =
+                        [0.0; crate::PARTIALS_BLOCK_FLOATS];
                     let silence_slice = &self.silence[..frames];
                     let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
                     let mut input_left = [silence_slice; MAX_CUSTOM_PORTS];
                     let mut input_right = [silence_slice; MAX_CUSTOM_PORTS];
                     let in_count = current.signal_inputs.min(MAX_CUSTOM_PORTS);
                     for port in 0..in_count {
-                        input_signals[port] = spec.inputs[port].signal;
-                        input_left[port] = source(port, 0);
-                        input_right[port] = source(port, 1);
+                        let sig = spec.inputs[port].signal;
+                        input_signals[port] = sig;
+                        if sig == SignalKind::Partials {
+                            input_left[port] = current.sources[port]
+                                .map(|(src, out_port)| {
+                                    if out_port == 0 {
+                                        &previous[src].partial_output[..]
+                                    } else {
+                                        &previous[src].additional_outputs[out_port - 1]
+                                            [..crate::PARTIALS_BLOCK_FLOATS]
+                                    }
+                                })
+                                .unwrap_or(&EMPTY_PARTIALS);
+                            input_right[port] = &EMPTY_PARTIALS;
+                        } else {
+                            input_left[port] = source(port, 0);
+                            input_right[port] = source(port, 1);
+                        }
                     }
                     let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
                     let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
@@ -1435,25 +1458,49 @@ impl ExecutionPlan {
                     }
                     left.fill(0.0);
                     right.fill(0.0);
-                    for extra in &mut current.additional_outputs {
-                        extra[..frames].fill(0.0);
-                        extra[self.max_frames..self.max_frames + frames].fill(0.0);
+                    for (idx, extra) in current.additional_outputs.iter_mut().enumerate() {
+                        if idx + 1 < out_count && output_signals[idx + 1] == SignalKind::Partials {
+                            extra[..crate::PARTIALS_BLOCK_FLOATS].fill(0.0);
+                        } else {
+                            extra[..frames].fill(0.0);
+                            extra[self.max_frames..self.max_frames + frames].fill(0.0);
+                        }
                     }
-                    let mut ctx = CustomProcessCtx::new(
-                        frames,
-                        self.sample_rate,
-                        self.max_frames,
-                        in_count,
-                        input_signals,
-                        input_left,
-                        input_right,
-                        out_count,
-                        output_signals,
-                        left,
-                        right,
-                        &mut current.additional_outputs,
-                    );
-                    node.process(&mut ctx);
+                    let out0_is_partials =
+                        out_count > 0 && output_signals[0] == SignalKind::Partials;
+                    let mut partials_scratch = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
+                    {
+                        let out0_left: &mut [f32] = if out0_is_partials {
+                            &mut partials_scratch
+                        } else {
+                            left
+                        };
+                        let mut ctx = CustomProcessCtx::new(
+                            frames,
+                            self.sample_rate,
+                            self.max_frames,
+                            in_count,
+                            input_signals,
+                            input_left,
+                            input_right,
+                            out_count,
+                            output_signals,
+                            out0_left,
+                            right,
+                            &mut current.additional_outputs,
+                        );
+                        node.process(&mut ctx);
+                    }
+                    if out0_is_partials {
+                        if partials_scratch[1..] != current.partial_output[1..]
+                            || (current.partial_revision == 0 && partials_scratch[1] > 0.0)
+                        {
+                            current.partial_revision = current.partial_revision.wrapping_add(1);
+                            current.partial_output = partials_scratch;
+                            let rev = (current.partial_revision & 0x00FF_FFFF).max(1) as f32;
+                            current.partial_output[0] = rev;
+                        }
+                    }
                     // Mirror mono Control outputs into channel 1 to match built-in CV nodes.
                     if out_count > 0 && output_signals[0] == SignalKind::Control {
                         right.copy_from_slice(left);
@@ -1471,10 +1518,14 @@ impl ExecutionPlan {
                     right.copy_from_slice(source(0, 1));
                 }
             }
+            #[cfg(feature = "pack-spectral")]
             if let Some(set) = published {
-                if set != current.partial_output {
-                    current.partial_output = set;
+                let packed = pack_partial_set_wire(current.partial_revision.wrapping_add(1), &set);
+                if packed[1..] != current.partial_output[1..] {
                     current.partial_revision = current.partial_revision.wrapping_add(1);
+                    current.partial_output = packed;
+                    let rev = (current.partial_revision & 0x00FF_FFFF).max(1) as f32;
+                    current.partial_output[0] = rev;
                 }
             }
         }

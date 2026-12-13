@@ -21,7 +21,7 @@ function entries(items, field, validate) {
 }
 
 function port({ name, signal }) {
-  if (!['audio', 'control', 'midi'].includes(signal)) invalid(`signal for ${name}`);
+  if (!['audio', 'control', 'midi', 'partials'].includes(signal)) invalid(`signal for ${name}`);
   return { name, signal };
 }
 

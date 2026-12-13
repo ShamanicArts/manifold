@@ -28,16 +28,28 @@ const FX_TYPES = Object.freeze([
   'wave-shaper',
 ]);
 
-// Pure spectral audio nodes that are omitted from the lean core manifold.wasm.
-// Phase vocoder, sine bank and partial/temporal nodes stay in core: the voice
-// bank and the partial/temporal upload ABIs are built on them.
+// Spectral, phase-vocoder, granular, and additive/partial nodes served by
+// `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).
 const SPECTRAL_TYPES = Object.freeze([
   'eq8',
   'fft-spectrum',
   'granulator',
   'legacy-filter',
+  'partial-drive',
+  'partial-morph',
+  'partial-set',
+  'partial-shape',
+  'phase-vocoder',
+  'sine-bank',
   'spectrum-analyzer',
+  'temporal-resynth',
   'three-band-eq',
+]);
+
+// Main polyphonic voice bank (`manifold/main-voice-bank`) served by
+// `packs/manifold-main.wasm` over `manifold-node-v1` resource/command ports.
+const MAIN_TYPES = Object.freeze([
+  'main-voice-bank',
 ]);
 
 /**
@@ -47,6 +59,7 @@ const SPECTRAL_TYPES = Object.freeze([
 export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   allpass: Object.freeze(['maxDelayMs']),
   comb: Object.freeze(['maxDelayMs']),
+  'main-voice-bank': Object.freeze(['fftOrder']),
   'spectrum-analyzer': Object.freeze(['sensitivity', 'smoothing']),
   'fft-spectrum': Object.freeze(['smoothing', 'floorDb']),
 });
@@ -63,6 +76,11 @@ export const PACK_MANIFEST = Object.freeze({
     id: 'manifold-spectral',
     url: new URL('./runtime/packs/manifold-spectral.wasm', import.meta.url),
     types: packTypes(SPECTRAL_TYPES),
+  }),
+  'manifold-main': Object.freeze({
+    id: 'manifold-main',
+    url: new URL('./runtime/packs/manifold-main.wasm', import.meta.url),
+    types: packTypes(MAIN_TYPES),
   }),
   // Standalone M-201 TapeDeck: `manifold/tape-deck` node plus the manifold_tape_* ABI.
   // No built-in catalog type maps here; load it explicitly by URL.
@@ -91,8 +109,8 @@ export function resolvePackTypeId(nodeType) {
   return TYPE_TO_PACK.get(nodeType)?.externalTypeId ?? null;
 }
 
-/** Named pack config for a graph node: authored `config` plus mapped constructor args. */
-export function packNodeConfig(node) {
+/** Named pack config for a graph node: authored `config` plus mapped constructor args & prepare-only params. */
+export function packNodeConfig(node, initialParameters = null) {
   const config = { ...(node?.config ?? {}) };
   const names = PACK_CONSTRUCTOR_ARGS[node?.type];
   if (names) {
@@ -100,6 +118,10 @@ export function packNodeConfig(node) {
     names.forEach((name, i) => {
       if (Number.isFinite(args[i]) && !(name in config)) config[name] = args[i];
     });
+  }
+  if (node?.type === 'phase-vocoder' && !('fftOrder' in config) && Array.isArray(initialParameters)) {
+    const order = initialParameters.find((p) => p.nodeId === node.id && p.id === 4);
+    if (order && Number.isFinite(order.value)) config.fftOrder = order.value;
   }
   return config;
 }

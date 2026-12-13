@@ -71,8 +71,10 @@ class PreparedNodeModules {
       }
       return indices;
     };
+    const partials = (signals) => Uint8Array.from(signals, (s) => (s === 'partials' ? 1 : 0));
     this.slots.set(record.handle, { entry, mod, local, inputs: record.inputs.length, outputs: record.outputs.length,
-      inIdx: ports(record.inputs, mod.manifold_node_input_ptr), outIdx: ports(record.outputs, mod.manifold_node_output_ptr) });
+      inIdx: ports(record.inputs, mod.manifold_node_input_ptr), outIdx: ports(record.outputs, mod.manifold_node_output_ptr),
+      inPartials: partials(record.inputs), outPartials: partials(record.outputs) });
   }
   release(handle) {
     const slot = this.slots.get(handle);
@@ -91,14 +93,16 @@ class PreparedNodeModules {
         const inCount = inPorts < slot.inputs ? inPorts : slot.inputs, inBase = inPtrs >>> 2;
         for (let index = 0; index < inCount * 2; index++) {
           const source = addresses[inBase + index] >>> 2, target = slot.inIdx[index];
-          if (source && target >= 0) for (let frame = 0; frame < frames; frame++) local[target + frame] = core[source + frame];
+          const len = (index & 1) === 0 && slot.inPartials[index >> 1] ? 131 : frames;
+          if (source && target >= 0) for (let frame = 0; frame < len; frame++) local[target + frame] = core[source + frame];
         }
         slot.mod.manifold_node_process(slot.local, frames);
         const after = this.views(slot.entry).f32;
         const outCount = outPorts < slot.outputs ? outPorts : slot.outputs, outBase = outPtrs >>> 2;
         for (let index = 0; index < outCount * 2; index++) {
           const target = addresses[outBase + index] >>> 2, source = slot.outIdx[index];
-          if (target && source >= 0) for (let frame = 0; frame < frames; frame++) core[target + frame] = after[source + frame];
+          const len = (index & 1) === 0 && slot.outPartials[index >> 1] ? 131 : frames;
+          if (target && source >= 0) for (let frame = 0; frame < len; frame++) core[target + frame] = after[source + frame];
         }
       },
       ext_set_parameter: (handle, id, value) => { const slot = this.slots.get(handle); return slot ? slot.mod.manifold_node_set_parameter(slot.local, id, value) : 0; },

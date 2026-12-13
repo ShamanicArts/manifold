@@ -133,7 +133,6 @@ export class PreparedGraphRuntime {
       throw new Error('Changing host bus IDs/counts/requirements requires a new browser host; active graph retained');
     }
     if ((project.assets ?? []).some(asset => !['loop-capture', 'loop-layer', 'sample-region', 'sample-instrument', 'granulator'].includes(project.signal.nodes.find(node => node.id === asset.nodeId)?.type))
-      || project.signal.directional
       || project.signal.nodes.some(node => !node.customSpec && !LIVE_KINDS.has(node.type)
         && !this.externalTypes.has(node.type) && !(this.userModules.length && !this.nodeModules.length))) throw new Error('Prepared execution does not yet support this graph state/resource kind');
   }

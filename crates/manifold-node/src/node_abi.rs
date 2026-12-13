@@ -24,7 +24,7 @@ use crate::custom_node::{
     MAX_CUSTOM_PORTS, NodeRegistry,
 };
 use crate::events::EventKind;
-use crate::SignalKind;
+use crate::{PARTIALS_BLOCK_FLOATS, SignalKind};
 
 /// ABI version exported by `manifold_node_abi_version`.
 pub const NODE_ABI_VERSION: u32 = 1;
@@ -326,19 +326,40 @@ impl ModuleHost {
         let mut in_left = Vec::with_capacity(spec.inputs.len());
         let mut in_right = Vec::with_capacity(spec.inputs.len());
         for port in &spec.inputs {
-            in_left.push(vec![0.0_f32; max_frames]);
+            let len = if port.signal == SignalKind::Partials {
+                PARTIALS_BLOCK_FLOATS
+            } else {
+                max_frames
+            };
+            in_left.push(vec![0.0_f32; len]);
             if port.signal == SignalKind::Audio {
                 in_right.push(vec![0.0_f32; max_frames]);
             } else {
                 in_right.push(Vec::new());
             }
         }
-        let out0_left = vec![0.0_f32; max_frames];
+        let out0_is_partials = spec
+            .outputs
+            .first()
+            .is_some_and(|p| p.signal == SignalKind::Partials);
+        let out0_left = vec![
+            0.0_f32;
+            if out0_is_partials {
+                max_frames.max(PARTIALS_BLOCK_FLOATS)
+            } else {
+                max_frames
+            }
+        ];
         let out0_right = vec![0.0_f32; max_frames];
         let extra_count = spec.outputs.len().saturating_sub(1);
         let mut extra_outputs = Vec::with_capacity(extra_count);
-        for _ in 0..extra_count {
-            extra_outputs.push(vec![0.0_f32; max_frames * 2]);
+        for port in spec.outputs.iter().skip(1) {
+            let len = if port.signal == SignalKind::Partials {
+                PARTIALS_BLOCK_FLOATS
+            } else {
+                max_frames * 2
+            };
+            extra_outputs.push(vec![0.0_f32; len]);
         }
         let silence = vec![0.0_f32; max_frames];
 
@@ -390,10 +411,20 @@ impl ModuleHost {
             return std::ptr::null_mut();
         }
         match (slot.spec.inputs[port].signal, channel) {
-            (SignalKind::Audio | SignalKind::Control, 0) => slot.in_left[port].as_mut_ptr(),
+            (SignalKind::Audio | SignalKind::Control | SignalKind::Partials, 0) => {
+                slot.in_left[port].as_mut_ptr()
+            }
             (SignalKind::Audio, 1) => slot.in_right[port].as_mut_ptr(),
             _ => std::ptr::null_mut(),
         }
+    }
+
+    pub fn input_signal(&self, handle: u32, port: usize) -> Option<SignalKind> {
+        self.slot(handle)?.spec.inputs.get(port).map(|p| p.signal)
+    }
+
+    pub fn output_signal(&self, handle: u32, port: usize) -> Option<SignalKind> {
+        self.slot(handle)?.spec.outputs.get(port).map(|p| p.signal)
     }
 
     pub fn output_ptr(&self, handle: u32, port: usize, channel: usize) -> *const f32 {
@@ -406,14 +437,18 @@ impl ModuleHost {
         let signal = slot.spec.outputs[port].signal;
         if port == 0 {
             match (signal, channel) {
-                (SignalKind::Audio | SignalKind::Control, 0) => slot.out0_left.as_ptr(),
+                (SignalKind::Audio | SignalKind::Control | SignalKind::Partials, 0) => {
+                    slot.out0_left.as_ptr()
+                }
                 (SignalKind::Audio, 1) => slot.out0_right.as_ptr(),
                 _ => std::ptr::null(),
             }
         } else {
             let extra = &slot.extra_outputs[port - 1];
             match (signal, channel) {
-                (SignalKind::Audio | SignalKind::Control, 0) => extra.as_ptr(),
+                (SignalKind::Audio | SignalKind::Control | SignalKind::Partials, 0) => {
+                    extra.as_ptr()
+                }
                 (SignalKind::Audio, 1) => unsafe { extra.as_ptr().add(slot.max_frames) },
                 _ => std::ptr::null(),
             }
@@ -435,7 +470,11 @@ impl ModuleHost {
         for port in 0..in_count {
             let sig = slot.spec.inputs[port].signal;
             input_signals[port] = sig;
-            input_left[port] = &slot.in_left[port][..frames];
+            input_left[port] = if sig == SignalKind::Partials {
+                &slot.in_left[port][..PARTIALS_BLOCK_FLOATS]
+            } else {
+                &slot.in_left[port][..frames]
+            };
             input_right[port] = if sig == SignalKind::Audio {
                 &slot.in_right[port][..frames]
             } else {
@@ -449,11 +488,21 @@ impl ModuleHost {
             output_signals[port] = slot.spec.outputs[port].signal;
         }
 
-        slot.out0_left[..frames].fill(0.0);
+        let out0_len = if out_count > 0 && output_signals[0] == SignalKind::Partials {
+            PARTIALS_BLOCK_FLOATS
+        } else {
+            frames
+        };
+        slot.out0_left[..out0_len].fill(0.0);
         slot.out0_right[..frames].fill(0.0);
-        for extra in &mut slot.extra_outputs {
-            extra[..frames].fill(0.0);
-            extra[slot.max_frames..slot.max_frames + frames].fill(0.0);
+        for (idx, extra) in slot.extra_outputs.iter_mut().enumerate() {
+            let sig = output_signals[idx + 1];
+            if sig == SignalKind::Partials {
+                extra[..PARTIALS_BLOCK_FLOATS].fill(0.0);
+            } else {
+                extra[..frames].fill(0.0);
+                extra[slot.max_frames..slot.max_frames + frames].fill(0.0);
+            }
         }
 
         let mut ctx = CustomProcessCtx::new(
@@ -466,7 +515,7 @@ impl ModuleHost {
             input_right,
             out_count,
             output_signals,
-            &mut slot.out0_left[..frames],
+            &mut slot.out0_left[..out0_len],
             &mut slot.out0_right[..frames],
             &mut slot.extra_outputs,
         );
