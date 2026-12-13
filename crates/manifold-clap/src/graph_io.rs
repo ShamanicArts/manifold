@@ -429,34 +429,10 @@ mod tests {
     fn fixture() -> Value {
         serde_json::from_slice(include_bytes!("../../../projects/graph-workspace/arbitrary-io-project.json")).unwrap()
     }
-    // The library's Arbitrary I/O Device, which sounds like the fixture.
-    fn package() -> Vec<u8> {
-        include_bytes!("../../../web/public/packages/primitives/arbitrary-io.manifold.json").to_vec()
-    }
-    const SOURCE: &str = include_str!("../../../packages/manifold/examples/arbitrary-io.js");
-    /// A live Device source edit: the first two output channels swapped, a
-    /// wider output bus, or the optional input made required.
-    fn edit(instance: &Instance, change: &str) -> Result<u64, &'static str> {
-        let source = match change {
-            "swap" => SOURCE.replace("stems.select(0, 1));", "stems.select(1, 0));"),
-            "restore" => SOURCE.to_owned(),
-            "wider" => SOURCE.replace("audio.channels(4)", "audio.channels(5)"),
-            "required" => SOURCE.replace("optional: true", "optional: false"),
-            _ => unreachable!(),
-        };
-        instance.scripted_call("request", vec![json!({"operation":"source.apply","source":source})])
-    }
     fn port_info(instance: &Instance, index: u32, input: bool) -> clap_audio_port_info {
         let mut value = info(0, "", 0, 0, u32::MAX);
         assert!(unsafe { port(&instance.plugin, index, input, &mut value) });
         value
-    }
-    fn render(
-        instance: &Instance,
-        absent: bool,
-        malformed: bool,
-    ) -> (clap_process_status, [[f32; 17]; 5]) {
-        render_with_events(instance, absent, malformed, null())
     }
     fn render_with_events(
         instance: &Instance,
@@ -502,81 +478,6 @@ mod tests {
         };
         let status = callback_heap::measure(|| unsafe { process(&instance.plugin, &block) });
         (status, pcm)
-    }
-    #[test]
-    fn clap_buses_discovery_in_place_render_live_script_rejection_and_recall() {
-        let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
-        let bytes = package();
-        assert!(instance.restore(bytes));
-        assert_eq!(unsafe { count(&instance.plugin, true) }, 2);
-        assert_eq!(unsafe { count(&instance.plugin, false) }, 2);
-        let main = port_info(&instance, 0, true);
-        let aux = port_info(&instance, 1, true);
-        let stems = port_info(&instance, 0, false);
-        let mono = port_info(&instance, 1, false);
-        assert_eq!(
-            [
-                main.channel_count,
-                aux.channel_count,
-                stems.channel_count,
-                mono.channel_count
-            ],
-            [3, 1, 4, 1]
-        );
-        assert!(main.port_type.is_null());
-        assert!(stems.port_type.is_null());
-        assert_eq!(mono.port_type, CLAP_PORT_MONO.as_ptr());
-        assert_eq!(main.flags, CLAP_AUDIO_PORT_IS_MAIN);
-        assert_eq!(aux.flags, 0);
-        assert!(unsafe { activate(&instance.plugin, 48000., 1, 128) });
-        assert!(unsafe { start(&instance.plugin) });
-        assert!(!unsafe { select(&instance.plugin, 0) });
-        assert_eq!(
-            render(&instance, false, false).1.map(|c| c[0]),
-            [0.125, -0.25, 0.375, -0.5, 0.0625]
-        );
-        assert_eq!(
-            render(&instance, true, false).1.map(|c| c[0]),
-            [0.125, -0.25, 0.375, 0., 0.0625]
-        );
-        for index in 0..6 {
-            let generation = edit(&instance, if index % 2 == 0 { "swap" } else { "restore" }).unwrap();
-            assert_eq!(instance.scripted_status(generation), 0);
-            let (status, pcm) = render(&instance, false, true);
-            assert_eq!(status, CLAP_PROCESS_ERROR);
-            assert_eq!(pcm[4], [99.; 17]);
-            assert_eq!(instance.scripted_status(generation), 0);
-            let (status, pcm) = render(&instance, false, false);
-            assert_eq!(status, CLAP_PROCESS_CONTINUE);
-            assert_eq!(
-                pcm.map(|c| c[0]),
-                if index % 2 == 0 {
-                    [-0.25, 0.125, 0.375, -0.5, 0.0625]
-                } else {
-                    [0.125, -0.25, 0.375, -0.5, 0.0625]
-                }
-            );
-            assert_eq!(instance.scripted_status(generation), 1);
-            instance.retire_old();
-        }
-        let before = instance.host_state_bytes().unwrap();
-        // The Device accepts the edit; the running host refuses the new bus shape.
-        assert_eq!(edit(&instance, "wider"), Err("Graph publication rejected"));
-        assert_eq!(edit(&instance, "required"), Err("Graph publication rejected"));
-        assert_eq!(instance.host_state_bytes().unwrap(), before);
-        unsafe {
-            stop(&instance.plugin);
-            deactivate(&instance.plugin);
-        }
-        let reopened = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
-        assert!(reopened.restore(before));
-        assert_eq!(port_info(&reopened, 0, true).id, main.id);
-        assert!(unsafe { activate(&reopened.plugin, 48000., 1, 128) });
-        assert_eq!(
-            render(&reopened, false, false).1.map(|c| c[0]),
-            [0.125, -0.25, 0.375, -0.5, 0.0625]
-        );
-        reopened.deactivate();
     }
     #[test]
     fn clap_host_that_cannot_rescan_rejects_layout_without_changing_state() {

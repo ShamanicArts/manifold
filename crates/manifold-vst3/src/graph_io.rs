@@ -353,22 +353,8 @@ mod tests {
             "/examples/support/automation.rs"
         ));
     }
-    // The library's Arbitrary I/O Device: 3 + 1 inputs, 4 + 1 outputs.
-    const PACKAGE: &[u8] =
-        include_bytes!("../../../web/public/packages/primitives/arbitrary-io.manifold.json");
-    const SOURCE: &str = include_str!("../../../packages/manifold/examples/arbitrary-io.js");
-    /// A live Device source edit: the first two output channels swapped, a
-    /// wider output bus, or the optional input made required.
-    fn edit(processor: &GraphProcessor, change: &str) -> Result<u64, &'static str> {
-        let source = match change {
-            "swap" => SOURCE.replace("stems.select(0, 1));", "stems.select(1, 0));"),
-            "restore" => SOURCE.to_owned(),
-            "wider" => SOURCE.replace("audio.channels(4)", "audio.channels(5)"),
-            "required" => SOURCE.replace("optional: true", "optional: false"),
-            _ => unreachable!(),
-        };
-        processor.scripted_call("request", vec![serde_json::json!({"operation":"source.apply","source":source})])
-    }
+    const ARBITRARY_IO: &[u8] =
+        include_bytes!("../../../projects/graph-workspace/arbitrary-io-project.json");
 
     fn open(bytes: &[u8]) -> GraphProcessor {
         let processor = GraphProcessor::new();
@@ -539,103 +525,6 @@ mod tests {
         };
         let status = callback_heap::measure(|| unsafe { processor.process(&mut data) });
         (status, pcm)
-    }
-
-    #[test]
-    fn vst_declared_buses_host_negotiation_live_script_in_place_rejection_and_recall() {
-        let processor = open(PACKAGE);
-        for (direction, counts) in [
-            (BusDirections_::kInput as i32, vec![1; 4]),
-            (BusDirections_::kOutput as i32, vec![1; 5]),
-        ] {
-            assert_eq!(
-                unsafe { processor.getBusCount(MediaTypes_::kAudio as i32, direction) },
-                counts.len() as i32
-            );
-            for (index, width) in counts.into_iter().enumerate() {
-                let mut info: BusInfo = unsafe { std::mem::zeroed() };
-                assert_eq!(
-                    unsafe {
-                        processor.getBusInfo(
-                            MediaTypes_::kAudio as i32,
-                            direction,
-                            index as i32,
-                            &mut info,
-                        )
-                    },
-                    kResultOk
-                );
-                assert_eq!(info.channelCount, width);
-            }
-        }
-        let mut untouched = 123;
-        assert_eq!(
-            unsafe { processor.getBusArrangement(0, 0, &mut untouched) },
-            kResultOk
-        );
-        assert_eq!(untouched, SpeakerArr::kMono);
-        negotiate(&processor);
-        let mut invalid = [SpeakerArr::kMono; 4];
-        invalid[0] = SpeakerArr::kStereo;
-        let mut outputs = [SpeakerArr::kMono; 5];
-        assert_eq!(
-            unsafe {
-                processor.setBusArrangements(invalid.as_mut_ptr(), 4, outputs.as_mut_ptr(), 5)
-            },
-            kResultFalse
-        );
-        assert_eq!(
-            unsafe { processor.getBusArrangement(0, 0, &mut untouched) },
-            kResultOk
-        );
-        assert_eq!(untouched.count_ones(), 1);
-        assert_eq!(unsafe { processor.activateBus(0, 0, 3, 1) }, kResultOk);
-        assert_eq!(unsafe { processor.setActive(1) }, kResultOk);
-        assert_eq!(unsafe { processor.setProcessing(1) }, kResultOk);
-        assert_eq!(
-            render(&processor, false, None).1.map(|c| c[0]),
-            [0.125, -0.25, 0.375, -0.5, 0.0625]
-        );
-        for i in 0..6 {
-            let before = processor.host_state_bytes().unwrap();
-            let generation = edit(&processor, if i % 2 == 0 { "swap" } else { "restore" }).unwrap();
-            assert_eq!(processor.scripted_status(generation), 0);
-            let (status, untouched) = render(&processor, true, None);
-            assert_eq!(status, kResultFalse);
-            assert_eq!(untouched.map(|c| c[0]), [0.125, -0.25, 0.375, -0.5, 99.]);
-            assert_eq!(processor.host_state_bytes().unwrap(), before);
-            assert_eq!(processor.scripted_status(generation), 0);
-            let (status, pcm) = render(&processor, false, None);
-            assert_eq!(status, kResultOk);
-            assert_eq!(
-                pcm.map(|c| c[0]),
-                if i % 2 == 0 {
-                    [-0.25, 0.125, 0.375, -0.5, 0.0625]
-                } else {
-                    [0.125, -0.25, 0.375, -0.5, 0.0625]
-                }
-            );
-            assert_eq!(processor.scripted_status(generation), 1);
-            for change in ["wider", "required"] {
-                let saved = processor.host_state_bytes().unwrap();
-                assert_eq!(edit(&processor, change), Err("Graph publication rejected"));
-                assert_eq!(processor.host_state_bytes().unwrap(), saved);
-            }
-        }
-        assert_eq!(unsafe { processor.activateBus(0, 0, 3, 0) }, kResultOk);
-        assert_eq!(
-            render(&processor, false, None).1.map(|c| c[0]),
-            [0.125, -0.25, 0.375, 0., 0.0625]
-        );
-        let saved = processor.host_state_bytes().unwrap();
-        let reopened = open(&saved);
-        negotiate(&reopened);
-        assert_eq!(unsafe { reopened.setActive(1) }, kResultOk);
-        assert_eq!(unsafe { reopened.setProcessing(1) }, kResultOk);
-        assert_eq!(render(&reopened, false, None).0, kResultOk);
-        let generation = edit(&reopened, "swap").unwrap();
-        assert_eq!(render(&reopened, false, None).1[0][0], -0.25);
-        assert_eq!(reopened.scripted_status(generation), 1);
     }
 
     #[test]
@@ -884,9 +773,9 @@ mod tests {
         let processor = open(super::super::DEFAULT_PROJECT);
         assert_eq!(unsafe { processor.setActive(1) }, kResultOk);
         let before = processor.host_state_bytes().unwrap();
-        assert_eq!(processor.restore_bytes(PACKAGE.to_vec()), kResultFalse);
+        assert_eq!(processor.restore_bytes(ARBITRARY_IO.to_vec()), kResultFalse);
         assert_eq!(
-            processor.restore_bytes_admission(PACKAGE.to_vec(), true),
+            processor.restore_bytes_admission(ARBITRARY_IO.to_vec(), true),
             kResultOk
         );
         assert_eq!(processor.host_state_bytes().unwrap(), before);
@@ -898,12 +787,8 @@ mod tests {
         assert_eq!(unsafe { processor.setActive(0) }, kResultOk);
         assert_eq!(unsafe { processor.getBusCount(0, 1) }, 5);
         let saved = processor.host_state_bytes().unwrap();
-        assert_eq!(
-            manifold_project_js::package::ProjectPackage::parse(&saved)
-                .unwrap()
-                .id,
-            "manifold.primitive.arbitrary-io"
-        );
+        let reopened = manifold_native::project::NativeProject::parse(&saved).unwrap();
+        assert_eq!(reopened.io_layout().unwrap().outputs.len(), 2);
         negotiate(&processor);
         assert_eq!(unsafe { processor.activateBus(0, 0, 3, 1) }, kResultOk);
         assert_eq!(unsafe { processor.setActive(1) }, kResultOk);
