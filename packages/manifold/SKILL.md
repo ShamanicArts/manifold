@@ -25,7 +25,7 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 
 | Entrypoint | Purpose |
 |---|---|
-| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 110 DSP primitives |
+| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 103 DSP primitives |
 | `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold_filter.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
@@ -48,20 +48,21 @@ npx manifold init my-fx --effect
 npx manifold inspect effect.js --json
 
 # 4. Render real Rust/WASM audio headlessly in Node (~0.2s, zero browser):
-#    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves a control changes the sound:
-npx manifold render effect.js --input chord --compare cutoff=300:8000 --json
+#    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves controls change the sound:
+npx manifold render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
 npx manifold render instrument.js --note 60,64,67 --out take.wav
 
-# 5. Audition live in a browser (auto free port, application/wasm MIME, auto-generated slider UI for bare .js):
+# 5. Audition live in a browser (auto free port, application/wasm MIME):
+#    Passing a bare .js serves an auto-generated slider UI; passing a directory serves its index.html + node_modules/.
 npx manifold preview effect.js
-npx manifold preview ./my-app --port 0
+npx manifold preview . --port 0
 ```
 
 At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `listPrimitives()` directly from `@shamanicarts/manifold`, or check `node_modules/@shamanicarts/manifold/parameter-names.generated.d.ts` (includes `[min..max, def]` inline) and `catalog.generated.d.ts`.
 
 ## 3. Core Rules
 
-1. **Always author through `Device` (`createDevice`, `createEffect`, `createInstrument`).** Declare nodes, typed connections, controls, and presentation once; the exact same `Device` runs in headless Node, browsers, plain iframes, and native CLAP/VST3 hosts. Never drop to low-level `createGraphWorkspace` for normal authoring.
+1. **Always author through `Device` (`createDevice`, `createEffect`, `createInstrument`).** `createEffect` declares stereo `audio` input/output buses by default and `createInstrument` declares a `midi` input + stereo `audio` output (use `createDevice` for custom mono or multi-channel buses). Declare nodes, typed connections, controls, and presentation once; the exact same `Device` runs in headless Node, browsers, plain iframes, and native CLAP/VST3 hosts. Never drop to low-level `createGraphWorkspace` for normal authoring.
 2. **Audio stays lock-free in Rust/WASM.** Never use `ScriptProcessorNode`. All DSP runs in Rust/WASM inside an `AudioWorklet` (browser) or `manifold_filter.wasm` (headless Node).
 3. **Browser execution adapts automatically (COOP/COEP optional):** `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically run **`prepared` mode** (`SharedArrayBuffer`) when `window.crossOriginIsolated` is `true`, and fall back transparently to **`worklet` mode** (`manifold_filter.wasm` with full declared `signal.io` buses) in plain pages and iframes.
 4. **Controls inherit native ranges and validate immediately:**
@@ -112,7 +113,7 @@ fx.present((ui, live) => {
 export default fx;
 ```
 
-## 5. Available Primitives (110 Rust/WASM Nodes)
+## 5. Available Primitives (103 Rust/WASM Nodes)
 
 Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices.
 

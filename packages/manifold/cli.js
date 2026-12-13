@@ -37,21 +37,30 @@ Run 'manifold <command> --help' for command options.`;
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
+  const repeatable = new Set(['compare']);
+  const setFlag = (key, value) => {
+    if (repeatable.has(key)) {
+      if (!Array.isArray(flags[key])) flags[key] = [];
+      flags[key].push(value);
+    } else {
+      flags[key] = value;
+    }
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--') { positionals.push(...argv.slice(i + 1)); break; }
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       if (eq > 0) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        setFlag(arg.slice(2, eq), arg.slice(eq + 1));
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
         if (next !== undefined && !next.startsWith('--') && !['json', 'help', 'isolated', 'effect', 'instrument'].includes(key)) {
-          flags[key] = next;
+          setFlag(key, next);
           i++;
         } else {
-          flags[key] = true;
+          setFlag(key, true);
         }
       }
     } else if (arg === '-h') {
@@ -97,20 +106,26 @@ function parseControlAssignments(str) {
   return result;
 }
 
-function parseCompare(str) {
-  if (!str) return null;
-  const eq = str.indexOf('=');
-  const colon = str.indexOf(':', eq + 1);
-  if (eq <= 0 || colon <= eq + 1) {
-    throw new Error(`Invalid --compare "${str}". Expected key=valA:valB (e.g. cutoff=300:8000)`);
-  }
-  const key = str.slice(0, eq).trim();
-  const a = Number(str.slice(eq + 1, colon).trim());
-  const b = Number(str.slice(colon + 1).trim());
-  if (!Number.isFinite(a) || !Number.isFinite(b)) {
-    throw new Error(`Invalid numeric values in --compare "${str}"`);
-  }
-  return { key, a, b };
+function parseCompares(raw) {
+  if (!raw) return [];
+  const entries = (Array.isArray(raw) ? raw : [raw])
+    .flatMap((item) => String(item).split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return entries.map((str) => {
+    const eq = str.indexOf('=');
+    const colon = str.indexOf(':', eq + 1);
+    if (eq <= 0 || colon <= eq + 1) {
+      throw new Error(`Invalid --compare "${str}". Expected key=valA:valB (e.g. cutoff=300:8000)`);
+    }
+    const key = str.slice(0, eq).trim();
+    const a = Number(str.slice(eq + 1, colon).trim());
+    const b = Number(str.slice(colon + 1).trim());
+    if (!Number.isFinite(a) || !Number.isFinite(b)) {
+      throw new Error(`Invalid numeric values in --compare "${str}"`);
+    }
+    return { key, a, b };
+  });
 }
 
 function cmdDescribe(positionals, flags) {
@@ -208,22 +223,36 @@ async function cmdInspect(positionals, flags) {
     warnings.push('Declared audio input bus is not connected to any processor or output');
   }
 
-  const controls = (project.endpoints ?? []).map((e) => {
-    const viewEntry = lowered?.view?.find((v) => v.path === e.path);
-    const initial = graph.initialParameters?.find((p) => p.nodeId === e.nodeId && p.id === e.id)?.value;
-    return {
-      path: e.path,
-      label: viewEntry?.label ?? e.path.slice(1),
-      group: viewEntry?.group ?? null,
-      unit: viewEntry?.unit ?? null,
-      min: e.min,
-      max: e.max,
-      default: e.default,
-      initial,
-      nodeId: e.nodeId,
-      parameterId: e.id,
-    };
-  });
+  const viewOrder = new Map(
+    (lowered?.view ?? [])
+      .filter((v) => v.type === 'parameter')
+      .map((v, idx) => [v.path, idx]),
+  );
+  const controls = (project.endpoints ?? [])
+    .map((e) => {
+      const viewEntry = lowered?.view?.find((v) => v.path === e.path);
+      const initial = graph.initialParameters?.find((p) => p.nodeId === e.nodeId && p.id === e.id)?.value;
+      return {
+        path: e.path,
+        label: viewEntry?.label ?? e.path.slice(1),
+        group: viewEntry?.group ?? null,
+        unit: viewEntry?.unit ?? null,
+        min: e.min,
+        max: e.max,
+        default: e.default,
+        initial,
+        nodeId: e.nodeId,
+        parameterId: e.id,
+      };
+    })
+    .sort((a, b) => {
+      const ia = viewOrder.get(a.path);
+      const ib = viewOrder.get(b.path);
+      if (ia !== undefined && ib !== undefined) return ia - ib;
+      if (ia !== undefined) return -1;
+      if (ib !== undefined) return 1;
+      return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+    });
 
   const summary = {
     file: abs,
@@ -283,7 +312,7 @@ async function cmdRender(positionals, flags) {
       + '  --rate <hz>           Sample rate (default: 48000)\n'
       + '  --note <n[,n...]>     MIDI note(s) for instruments (e.g. 60,64,67)\n'
       + '  --set <k=v,...>       Apply live control values before rendering\n'
-      + '  --compare <k=a:b>     Render two values of control k and report audio delta\n'
+      + '  --compare <k=a:b>     Compare two values of control k (repeatable or comma-separated)\n'
       + '  --out <file.wav>      Write rendered stereo/multichannel WAV\n'
       + '  --json                Output machine-readable JSON diagnostics',
     );
@@ -314,16 +343,20 @@ async function cmdRender(positionals, flags) {
   const base = await renderDevice(target, { sampleRate, seconds, input, controls, notes });
   const elapsedMs = +(performance.now() - t0).toFixed(1);
 
-  let comparison = null;
-  const cmp = parseCompare(flags.compare);
-  if (cmp) {
+  const comparisons = [];
+  for (const cmp of parseCompares(flags.compare)) {
     const takeA = await renderDevice(target, {
       sampleRate, seconds, input, controls: { ...controls, [cmp.key]: cmp.a }, notes,
     });
     const takeB = await renderDevice(target, {
       sampleRate, seconds, input, controls: { ...controls, [cmp.key]: cmp.b }, notes,
     });
-    comparison = { control: cmp.key, valueA: cmp.a, valueB: cmp.b, ...compareAudio(takeA.outputs, takeB.outputs, sampleRate) };
+    comparisons.push({
+      control: cmp.key,
+      valueA: cmp.a,
+      valueB: cmp.b,
+      ...compareAudio(takeA.outputs, takeB.outputs, sampleRate),
+    });
   }
 
   let outPath = null;
@@ -339,7 +372,8 @@ async function cmdRender(positionals, flags) {
     renderMs: elapsedMs,
     appliedControls: base.appliedControls,
     stats: base.stats,
-    ...(comparison ? { compare: comparison } : {}),
+    ...(comparisons.length === 1 ? { compare: comparisons[0] } : {}),
+    ...(comparisons.length > 0 ? { comparisons } : {}),
     ...(outPath ? { wav: outPath } : {}),
   };
 
@@ -353,7 +387,7 @@ async function cmdRender(positionals, flags) {
   console.log(`  RMS: ${s.rmsDb} dBFS   Peak: ${s.peakDb} dBFS   DC: ${s.dcOffset}   ZCR: ${s.zeroCrossingHz} Hz`);
   if (s.stereoCorrelation !== null) console.log(`  Stereo correlation: ${s.stereoCorrelation}`);
   console.log(`  Health: ${unhealthy ? `FAIL (NaN=${s.nanCount}, Inf=${s.infCount})` : s.silent ? 'SILENT (peak < -120 dBFS)' : s.clippingSamples > 0 ? `CLIPPING (${s.clippingSamples} samples)` : 'OK (finite, non-silent, no clipping)'}`);
-  if (comparison) {
+  for (const comparison of comparisons) {
     console.log(`  Compare ${comparison.control} (${comparison.valueA} vs ${comparison.valueB}):`);
     console.log(`    Diff RMS: ${comparison.diffRmsDb} dBFS   Max Δ: ${comparison.maxAbsDiff}   RMS Δ: ${comparison.rmsDeltaDb} dB   ZCR Δ: ${comparison.zeroCrossingDeltaHz} Hz   Audible: ${comparison.audibleDifference ? 'YES' : 'NO'}`);
   }
