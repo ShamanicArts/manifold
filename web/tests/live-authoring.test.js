@@ -16,9 +16,9 @@ globalThis.AudioWorkletProcessor = class {
   }
 };
 globalThis.registerProcessor = (_, processor) => { Worklet = processor; };
-await import('../src/audio/filter-processor.js');
+await import('../src/audio/worklet-processor.js');
 
-const wasmBytes = readFileSync(new URL('../public/manifold_filter.wasm', import.meta.url));
+const wasmBytes = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
 
 function authoredGraph() {
   const graph = createGraphWorkspace();

@@ -1,21 +1,27 @@
 //! Thin, single-instance AudioWorklet ABI. Graph and buffers are allocated only at prepare.
 
+#[cfg(feature = "pack-fx")]
 use manifold_core::chorus;
+#[cfg(feature = "pack-fx")]
 use manifold_core::compressor;
+#[cfg(feature = "pack-fx")]
 use manifold_core::effect_slot;
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::graph::{
     Connection, ExecutionPlan, GraphDescription, LiveStateRecord, NodeKind, NodeSpec,
 };
 use manifold_core::io::IoLayout;
+#[cfg(feature = "pack-fx")]
 use manifold_core::limiter;
 use manifold_core::voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe};
+#[cfg(feature = "pack-fx")]
 use manifold_core::phaser;
 use manifold_core::sample_analysis::SampleSummary;
 use manifold_core::sample_region::StereoSampleUpload;
 use manifold_core::io::prepare_planar_buffer;
 use manifold_core::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
 use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
+#[cfg(feature = "pack-fx")]
 use manifold_core::stereo_delay;
 use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalAnalysis, TemporalFrame};
 use std::cell::RefCell;
@@ -24,6 +30,7 @@ use std::cell::RefCell;
 mod prepared_worklet;
 mod analysis_abi;
 mod custom_abi;
+mod external_abi;
 pub use custom_abi::{register_custom_node_factory, with_custom_registry};
 mod sample_abi;
 mod tape_abi;
@@ -275,29 +282,39 @@ pub extern "C" fn manifold_graph_initial_parameter(
             (NodeKind::ModulatedSvf { depth_hz }, 3) => {
                 *depth_hz = value.clamp(-20_000.0, 20_000.0)
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Distortion { drive, .. }, 0) => *drive = value.clamp(1.0, 30.0),
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Distortion { mix, .. }, 1) => *mix = value.clamp(0.0, 1.0),
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Distortion { output, .. }, 2) => *output = value.clamp(0.0, 2.0),
+            #[cfg(feature = "pack-fx")]
             (NodeKind::StereoDelay { params }, id) => {
                 if !stereo_delay::set_value(params, id, value) {
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Phaser { params }, id) => {
                 if !phaser::set_value(params, id, value) {
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Chorus { params }, id) => {
                 if !chorus::set_value(params, id, value) {
                     return 0;
                 }
             }
             (NodeKind::Eq8 { params }, id @ 0..=41) => params[id as usize] = value,
+            #[cfg(feature = "pack-fx")]
             (NodeKind::WaveShaper { params }, id @ 0..=7) => params[id as usize] = value,
+            #[cfg(feature = "pack-fx")]
             (NodeKind::StereoWidener { params }, id @ 0..=2) => params[id as usize] = value,
             (NodeKind::LegacyFilter { params }, id @ 0..=2) => params[id as usize] = value,
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Reverb { params }, id @ 0..=4) => params[id as usize] = value,
+            #[cfg(feature = "pack-fx")]
             (NodeKind::MultitapDelay { params }, id @ 0..=26) => {
                 if !manifold_core::multitap_delay::set_value(params, id, value) {
                     return 0;
@@ -308,11 +325,13 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::TransientShaper { params }, id @ 0..=3) => {
                 if !manifold_core::transient_shaper::set_value(params, id, value) {
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::BitCrusher { params }, id @ 0..=4) => {
                 if !manifold_core::bitcrusher::set_value(params, id, value) {
                     return 0;
@@ -323,11 +342,13 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::FormantFilter { params }, id @ 0..=4) => {
                 if !manifold_core::formant_filter::set_value(params, id, value) {
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Resonator { params }, id @ 0..=2) => {
                 if !manifold_core::resonator::set_value(params, id, value) {
                     return 0;
@@ -338,16 +359,19 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::ReverseDelay { params }, id @ 0..=3) => {
                 if !manifold_core::reverse_delay::set_value(params, id, value) {
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Stutter { params }, id @ 0..=7) => {
                 if !manifold_core::stutter::set_value(params, id, value) {
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::PitchShifter { params }, id @ 0..=3) => {
                 if !manifold_core::pitch_shifter::set_value(params, id, value) {
                     return 0;
@@ -358,6 +382,7 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Shimmer { params }, id @ 0..=5) => {
                 if !manifold_core::shimmer::set_value(params, id, value) {
                     return 0;
@@ -368,6 +393,7 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (
                 NodeKind::EffectSlot { selected, .. }
                 | NodeKind::EffectSlotLegacy { selected, .. }
@@ -379,12 +405,14 @@ pub extern "C" fn manifold_graph_initial_parameter(
                 };
                 *selected = kind;
             }
+            #[cfg(feature = "pack-fx")]
             (
                 NodeKind::EffectSlot { mix, .. }
                 | NodeKind::EffectSlotLegacy { mix, .. }
                 | NodeKind::EffectSlotHostSwitch { mix, .. },
                 1,
             ) => *mix = value.clamp(0.0, 1.0),
+            #[cfg(feature = "pack-fx")]
             (
                 NodeKind::EffectSlot { params, .. }
                 | NodeKind::EffectSlotLegacy { params, .. }
@@ -445,11 +473,13 @@ pub extern "C" fn manifold_graph_initial_parameter(
                 NodeKind::EnvelopeFollower { mode, .. } | NodeKind::EnvelopeControl { mode, .. },
                 4,
             ) => *mode = value.round().clamp(0.0, 2.0) as u32,
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Compressor { params }, id) => {
                 if !compressor::set_value(params, id, value) {
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-fx")]
             (NodeKind::Limiter { params }, id) => {
                 if !limiter::set_value(params, id, value) {
                     return 0;

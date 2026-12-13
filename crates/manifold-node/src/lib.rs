@@ -1,0 +1,68 @@
+//! Lightweight, zero-bloat DSP node contract and `manifold-node-v1` dynamic module ABI.
+//!
+//! External custom DSP crates and modular Manifold node packs depend ONLY on
+//! `manifold-node` (not the full `manifold-core` graph runtime), keeping compiled
+//! `.wasm` node modules small and fast to build with stable Rust.
+
+pub mod custom_node;
+pub mod events;
+pub mod node_abi;
+
+pub type NodeId = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalKind {
+    Audio,
+    Control,
+    Midi,
+    /// A bounded partial set published once per block, not a sample buffer.
+    Partials,
+}
+
+impl SignalKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::Control => "control",
+            Self::Midi => "midi",
+            Self::Partials => "partials",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphError {
+    InvalidIo(&'static str),
+    InvalidPreparation,
+    ResourceSizeOverflow,
+    ResourceAllocation,
+    RouteChangeUnavailable,
+    DuplicateNode(NodeId),
+    MissingNode(NodeId),
+    InvalidParameter(NodeId),
+    InvalidPort(NodeId, usize),
+    InvalidOutputPort(NodeId, usize),
+    OutputAsSource(NodeId),
+    OccupiedPort(NodeId, usize),
+    SignalTypeMismatch(NodeId, NodeId, usize),
+    WrongOutputCount,
+    Cycle,
+    UnknownCustomNode(String),
+    DuplicateCustomNode(String),
+    CustomNodeMismatch(NodeId),
+}
+
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for GraphError {}
+
+pub use custom_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomPortSpec, CustomProcessCtx, MAX_CUSTOM_CONFIG_ENTRIES, MAX_CUSTOM_PARAMETERS,
+    MAX_CUSTOM_PORTS, NodeRegistry,
+};
+pub use events::{EventError, EventKind, TimedEvent};

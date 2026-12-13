@@ -868,15 +868,19 @@ impl ExecutionPlan {
                     left[..frames].fill(*value);
                     right[..frames].fill(*value);
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::MidSide(node) => {
                     node.process_planar([source(0, 0), source(0, 1)], [left, right]);
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Comb(node) => {
                     node.process_planar([source(0, 0), source(0, 1)], [left, right]);
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Allpass(node) => {
                     node.process_planar([source(0, 0), source(0, 1)], [left, right]);
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::FrequencyShift(node) => {
                     node.process_planar([source(0, 0), source(0, 1)], [left, right]);
                 }
@@ -1023,6 +1027,7 @@ impl ExecutionPlan {
                         progress_right[frame] = out.progress;
                     }
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Distortion(distortion) => {
                     let from_left = source(0, 0);
                     let from_right = source(0, 1);
@@ -1033,34 +1038,43 @@ impl ExecutionPlan {
                         right[frame] = value[1];
                     }
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Compressor(compressor) => {
                     compressor.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Limiter(limiter) => {
                     limiter.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::StereoDelay(delay) => {
                     delay.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Phaser(phaser) => {
                     phaser.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Chorus(chorus) => {
                     chorus.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
                 Kernel::Eq8(eq) => eq.process_planar([source(0, 0), source(0, 1)], [left, right]),
+                #[cfg(feature = "pack-fx")]
                 Kernel::WaveShaper(shaper) => {
                     shaper.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::StereoWidener(widener) => {
                     widener.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
                 Kernel::LegacyFilter(filter) => {
                     filter.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Reverb(reverb) => {
                     reverb.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::MultitapDelay(delay) => {
                     delay.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
@@ -1076,9 +1090,11 @@ impl ExecutionPlan {
                     let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
                     sync.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::TransientShaper(transient) => {
                     transient.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::BitCrusher(crusher) => {
                     let bus_b = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
                     crusher.process_planar([source(0, 0), source(0, 1)], bus_b, [left, right])
@@ -1086,9 +1102,11 @@ impl ExecutionPlan {
                 Kernel::LegacyEq(eq) => {
                     eq.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::FormantFilter(formant) => {
                     formant.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Resonator(resonator) => {
                     resonator.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
@@ -1187,24 +1205,29 @@ impl ExecutionPlan {
                         r[..frames].fill(values[lane]);
                     }
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::ReverseDelay(delay) => {
                     delay.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Stutter(stutter) => {
                     stutter.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::PitchShifter(shifter) => {
                     shifter.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
                 Kernel::PhaseVocoder(vocoder) => {
                     vocoder.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::Shimmer(shimmer) => {
                     shimmer.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
                 Kernel::Granulator(granulator) => {
                     granulator.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::EffectSlot(slot) => {
                     slot.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }

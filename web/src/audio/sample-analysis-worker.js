@@ -1,13 +1,15 @@
 /** Background Rust/Wasm source analysis; never runs on the audio worklet. */
+import { createExternalNodeBridge } from '../../../packages/manifold/wasm-bridge.js';
+
 let enginePromise;
 let activeTemporalId = null;
 
 async function engine() {
   if (!enginePromise) {
     enginePromise = (async () => {
-      const response = await fetch(`${import.meta.env.BASE_URL}manifold_filter.wasm`);
+      const response = await fetch(`${import.meta.env.BASE_URL}manifold.wasm`);
       if (!response.ok) throw new Error('Analysis Wasm module unavailable');
-      const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+      const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), createExternalNodeBridge().imports);
       if (instance.exports.manifold_version() !== 5) throw new Error('Analysis module version mismatch');
       return instance.exports;
     })();

@@ -1,0 +1,972 @@
+//! `manifold-node-v1` dynamic module adapters for all 22 FX pack nodes.
+
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+};
+
+fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) -> CustomParamSpec {
+    let mut p = CustomParamSpec::float(id, name, name, min, max, default, "");
+    p.discrete = discrete;
+    p
+}
+
+struct AllpassNode(crate::allpass::Allpass);
+impl CustomNode for AllpassNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct AllpassFactory(CustomNodeSpec);
+impl CustomNodeFactory for AllpassFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(AllpassNode(crate::allpass::Allpass::new(sr, config.get_f32("maxDelayMs").unwrap_or(2000.0), crate::allpass::DEFAULTS))))
+    }
+}
+
+pub fn allpass_factory() -> AllpassFactory {
+    AllpassFactory(CustomNodeSpec {
+        type_id: "manifold/allpass".into(),
+        display_name: "Allpass".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "delayMs", 0.0_f32, 2000.0_f32, 2.0_f32, false),
+            param(1, "feedback", -0.999_f32, 0.999_f32, 0.5_f32, false),
+        ],
+    })
+}
+
+struct BitCrusherNode(crate::bitcrusher::BitCrusher);
+impl CustomNode for BitCrusherNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let bus_b = ctx.input_audio(1);
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, bus_b, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct BitCrusherFactory(CustomNodeSpec);
+impl CustomNodeFactory for BitCrusherFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(BitCrusherNode(crate::bitcrusher::BitCrusher::new(sr, crate::bitcrusher::DEFAULTS))))
+    }
+}
+
+pub fn bit_crusher_factory() -> BitCrusherFactory {
+    BitCrusherFactory(CustomNodeSpec {
+        type_id: "manifold/bit-crusher".into(),
+        display_name: "Bit Crusher".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio"), CustomPortSpec::audio("sidechain")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "bits", 2.0_f32, 16.0_f32, 8.0_f32, false),
+            param(1, "rateReduction", 1.0_f32, 64.0_f32, 4.0_f32, false),
+            param(2, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(3, "output", 0.0_f32, 2.0_f32, 0.8_f32, false),
+            param(4, "logic", 0.0_f32, 2.0_f32, 0.0_f32, true),
+        ],
+    })
+}
+
+struct ChorusNode(crate::chorus::Chorus);
+impl CustomNode for ChorusNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct ChorusFactory(CustomNodeSpec);
+impl CustomNodeFactory for ChorusFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(ChorusNode(crate::chorus::Chorus::new(sr, max_frames, crate::chorus::defaults()))))
+    }
+}
+
+pub fn chorus_factory() -> ChorusFactory {
+    ChorusFactory(CustomNodeSpec {
+        type_id: "manifold/chorus".into(),
+        display_name: "Chorus".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "rateHz", 0.05_f32, 10.0_f32, 0.6_f32, false),
+            param(1, "depth", 0.0_f32, 1.0_f32, 0.45_f32, false),
+            param(2, "voices", 1.0_f32, 4.0_f32, 3.0_f32, true),
+            param(3, "spread", 0.0_f32, 1.0_f32, 0.7_f32, false),
+            param(4, "feedback", 0.0_f32, 0.95_f32, 0.1_f32, false),
+            param(5, "waveform", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(6, "mix", 0.0_f32, 1.0_f32, 0.5_f32, false),
+        ],
+    })
+}
+
+struct CombNode(crate::comb::Comb);
+impl CustomNode for CombNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct CombFactory(CustomNodeSpec);
+impl CustomNodeFactory for CombFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(CombNode(crate::comb::Comb::new(sr, config.get_f32("maxDelayMs").unwrap_or(2000.0), crate::comb::DEFAULTS))))
+    }
+}
+
+pub fn comb_factory() -> CombFactory {
+    CombFactory(CustomNodeSpec {
+        type_id: "manifold/comb".into(),
+        display_name: "Comb".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "delayMs", 0.0_f32, 2000.0_f32, 2.0_f32, false),
+            param(1, "gain", -4.0_f32, 4.0_f32, 1.0_f32, false),
+            param(2, "feedforward", -4.0_f32, 4.0_f32, 0.0_f32, false),
+            param(3, "feedback", -0.999_f32, 0.999_f32, 0.0_f32, false),
+        ],
+    })
+}
+
+struct CompressorNode(crate::compressor::Compressor);
+impl CustomNode for CompressorNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.gain_reduction_db()) }
+}
+
+pub struct CompressorFactory(CustomNodeSpec);
+impl CustomNodeFactory for CompressorFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(CompressorNode(crate::compressor::Compressor::new(sr, crate::compressor::defaults()))))
+    }
+}
+
+pub fn compressor_factory() -> CompressorFactory {
+    CompressorFactory(CustomNodeSpec {
+        type_id: "manifold/compressor".into(),
+        display_name: "Compressor".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "thresholdDb", -60.0_f32, 0.0_f32, -12.0_f32, false),
+            param(1, "ratio", 1.0_f32, 100.0_f32, 4.0_f32, false),
+            param(5, "makeupDb", 0.0_f32, 40.0_f32, 0.0_f32, false),
+            param(10, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct DistortionNode(crate::distortion::Distortion);
+impl CustomNode for DistortionNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some([in_l, in_r]) = ctx.input_audio(0) else { return; };
+        let Some([out_l, out_r]) = ctx.output_audio(0) else { return; };
+        for i in 0..frames {
+            let [l, r] = self.0.process_sample([in_l[i], in_r[i]]);
+            out_l[i] = l;
+            out_r[i] = r;
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct DistortionFactory(CustomNodeSpec);
+impl CustomNodeFactory for DistortionFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(DistortionNode(crate::distortion::Distortion::new(sr, 4.0, 0.7, 0.8))))
+    }
+}
+
+pub fn distortion_factory() -> DistortionFactory {
+    DistortionFactory(CustomNodeSpec {
+        type_id: "manifold/distortion".into(),
+        display_name: "Distortion".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "drive", 1.0_f32, 30.0_f32, 4.0_f32, false),
+            param(1, "wetMix", 0.0_f32, 1.0_f32, 0.7_f32, false),
+            param(2, "output", 0.0_f32, 2.0_f32, 0.8_f32, false),
+        ],
+    })
+}
+
+struct FormantFilterNode(crate::formant_filter::FormantFilter);
+impl CustomNode for FormantFilterNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct FormantFilterFactory(CustomNodeSpec);
+impl CustomNodeFactory for FormantFilterFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(FormantFilterNode(crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS))))
+    }
+}
+
+pub fn formant_filter_factory() -> FormantFilterFactory {
+    FormantFilterFactory(CustomNodeSpec {
+        type_id: "manifold/formant-filter".into(),
+        display_name: "Formant Filter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "vowel", 0.0_f32, 4.0_f32, 0.0_f32, false),
+            param(1, "shiftSemitones", -12.0_f32, 12.0_f32, 0.0_f32, false),
+            param(2, "resonance", 1.0_f32, 20.0_f32, 6.0_f32, false),
+            param(3, "drive", 0.5_f32, 8.0_f32, 1.2_f32, false),
+            param(4, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct FrequencyShiftNode(crate::frequency_shift::FrequencyShift);
+impl CustomNode for FrequencyShiftNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct FrequencyShiftFactory(CustomNodeSpec);
+impl CustomNodeFactory for FrequencyShiftFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(FrequencyShiftNode(crate::frequency_shift::FrequencyShift::new(sr, crate::frequency_shift::DEFAULTS))))
+    }
+}
+
+pub fn frequency_shift_factory() -> FrequencyShiftFactory {
+    FrequencyShiftFactory(CustomNodeSpec {
+        type_id: "manifold/frequency-shift".into(),
+        display_name: "Frequency Shift".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "shiftHz", -5000.0_f32, 5000.0_f32, 0.0_f32, false),
+            param(1, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct LimiterNode(crate::limiter::Limiter);
+impl CustomNode for LimiterNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.gain_reduction_db()) }
+}
+
+pub struct LimiterFactory(CustomNodeSpec);
+impl CustomNodeFactory for LimiterFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(LimiterNode(crate::limiter::Limiter::new(sr, crate::limiter::defaults()))))
+    }
+}
+
+pub fn limiter_factory() -> LimiterFactory {
+    LimiterFactory(CustomNodeSpec {
+        type_id: "manifold/limiter".into(),
+        display_name: "Limiter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "thresholdDb", -24.0_f32, 0.0_f32, -1.0_f32, false),
+            param(1, "releaseMs", 1.0_f32, 500.0_f32, 60.0_f32, false),
+            param(2, "makeupDb", 0.0_f32, 18.0_f32, 0.0_f32, false),
+            param(3, "softClip", 0.0_f32, 1.0_f32, 0.2_f32, false),
+            param(4, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct MidSideNode(crate::mid_side::MidSide);
+impl CustomNode for MidSideNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct MidSideFactory(CustomNodeSpec);
+impl CustomNodeFactory for MidSideFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(MidSideNode(crate::mid_side::MidSide::new(sr, 0, 1.0))))
+    }
+}
+
+pub fn mid_side_factory() -> MidSideFactory {
+    MidSideFactory(CustomNodeSpec {
+        type_id: "manifold/mid-side".into(),
+        display_name: "Mid/Side".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "mode", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(1, "width", 0.0_f32, 2.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct MultitapDelayNode(crate::multitap_delay::MultitapDelay);
+impl CustomNode for MultitapDelayNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct MultitapDelayFactory(CustomNodeSpec);
+impl CustomNodeFactory for MultitapDelayFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(MultitapDelayNode(crate::multitap_delay::MultitapDelay::new(sr, max_frames, crate::multitap_delay::DEFAULTS))))
+    }
+}
+
+pub fn multitap_delay_factory() -> MultitapDelayFactory {
+    MultitapDelayFactory(CustomNodeSpec {
+        type_id: "manifold/multitap-delay".into(),
+        display_name: "Multitap Delay".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "taps", 1.0_f32, 8.0_f32, 4.0_f32, true),
+            param(1, "feedback", 0.0_f32, 0.95_f32, 0.3_f32, false),
+            param(2, "mix", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(3, "tap1TimeMs", 1.0_f32, 3000.0_f32, 120.0_f32, false),
+            param(4, "tap1Gain", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(5, "tap1Pan", -1.0_f32, 1.0_f32, -0.5_f32, false),
+            param(6, "tap2TimeMs", 1.0_f32, 3000.0_f32, 240.0_f32, false),
+            param(7, "tap2Gain", 0.0_f32, 1.0_f32, 0.25_f32, false),
+            param(8, "tap2Pan", -1.0_f32, 1.0_f32, 0.5_f32, false),
+            param(9, "tap3TimeMs", 1.0_f32, 3000.0_f32, 360.0_f32, false),
+            param(10, "tap3Gain", 0.0_f32, 1.0_f32, 0.16666666666666666_f32, false),
+            param(11, "tap3Pan", -1.0_f32, 1.0_f32, -0.5_f32, false),
+            param(12, "tap4TimeMs", 1.0_f32, 3000.0_f32, 480.0_f32, false),
+            param(13, "tap4Gain", 0.0_f32, 1.0_f32, 0.125_f32, false),
+            param(14, "tap4Pan", -1.0_f32, 1.0_f32, 0.5_f32, false),
+            param(15, "tap5TimeMs", 1.0_f32, 3000.0_f32, 600.0_f32, false),
+            param(16, "tap5Gain", 0.0_f32, 1.0_f32, 0.1_f32, false),
+            param(17, "tap5Pan", -1.0_f32, 1.0_f32, -0.5_f32, false),
+            param(18, "tap6TimeMs", 1.0_f32, 3000.0_f32, 720.0_f32, false),
+            param(19, "tap6Gain", 0.0_f32, 1.0_f32, 0.08333333333333333_f32, false),
+            param(20, "tap6Pan", -1.0_f32, 1.0_f32, 0.5_f32, false),
+            param(21, "tap7TimeMs", 1.0_f32, 3000.0_f32, 840.0_f32, false),
+            param(22, "tap7Gain", 0.0_f32, 1.0_f32, 0.07142857142857142_f32, false),
+            param(23, "tap7Pan", -1.0_f32, 1.0_f32, -0.5_f32, false),
+            param(24, "tap8TimeMs", 1.0_f32, 3000.0_f32, 960.0_f32, false),
+            param(25, "tap8Gain", 0.0_f32, 1.0_f32, 0.0625_f32, false),
+            param(26, "tap8Pan", -1.0_f32, 1.0_f32, 0.5_f32, false),
+        ],
+    })
+}
+
+struct PhaserNode(crate::phaser::Phaser);
+impl CustomNode for PhaserNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct PhaserFactory(CustomNodeSpec);
+impl CustomNodeFactory for PhaserFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(PhaserNode(crate::phaser::Phaser::new(sr, crate::phaser::defaults()))))
+    }
+}
+
+pub fn phaser_factory() -> PhaserFactory {
+    PhaserFactory(CustomNodeSpec {
+        type_id: "manifold/phaser".into(),
+        display_name: "Phaser".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "rateHz", 0.1_f32, 10.0_f32, 0.4_f32, false),
+            param(1, "depth", 0.0_f32, 1.0_f32, 0.7_f32, false),
+            param(2, "stages", 6.0_f32, 12.0_f32, 6.0_f32, true),
+            param(3, "feedback", -0.95_f32, 0.95_f32, 0.2_f32, false),
+            param(4, "spreadDegrees", 0.0_f32, 180.0_f32, 90.0_f32, false),
+        ],
+    })
+}
+
+struct PitchShifterNode(crate::pitch_shifter::PitchShifter);
+impl CustomNode for PitchShifterNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct PitchShifterFactory(CustomNodeSpec);
+impl CustomNodeFactory for PitchShifterFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(PitchShifterNode(crate::pitch_shifter::PitchShifter::new(sr, max_frames, crate::pitch_shifter::DEFAULTS))))
+    }
+}
+
+pub fn pitch_shifter_factory() -> PitchShifterFactory {
+    PitchShifterFactory(CustomNodeSpec {
+        type_id: "manifold/pitch-shifter".into(),
+        display_name: "Pitch Shifter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "pitchSemitones", -24.0_f32, 24.0_f32, 0.0_f32, false),
+            param(1, "windowMs", 20.0_f32, 200.0_f32, 80.0_f32, false),
+            param(2, "feedback", 0.0_f32, 0.95_f32, 0.0_f32, false),
+            param(3, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct ResonatorNode(crate::resonator::Resonator);
+impl CustomNode for ResonatorNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct ResonatorFactory(CustomNodeSpec);
+impl CustomNodeFactory for ResonatorFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(ResonatorNode(crate::resonator::Resonator::new(sr, crate::resonator::DEFAULTS))))
+    }
+}
+
+pub fn resonator_factory() -> ResonatorFactory {
+    ResonatorFactory(CustomNodeSpec {
+        type_id: "manifold/resonator".into(),
+        display_name: "Resonator".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "gain", 0.0_f32, 4.0_f32, 1.0_f32, false),
+            param(1, "frequencyHz", 20.0_f32, 20000.0_f32, 1000.0_f32, false),
+            param(2, "q", 0.01_f32, 500.0_f32, 10.0_f32, false),
+        ],
+    })
+}
+
+struct ReverbNode(crate::reverb::Reverb);
+impl CustomNode for ReverbNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct ReverbFactory(CustomNodeSpec);
+impl CustomNodeFactory for ReverbFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(ReverbNode(crate::reverb::Reverb::new(sr, crate::reverb::DEFAULTS))))
+    }
+}
+
+pub fn reverb_factory() -> ReverbFactory {
+    ReverbFactory(CustomNodeSpec {
+        type_id: "manifold/reverb".into(),
+        display_name: "Reverb".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "roomSize", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(1, "damping", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(2, "wet", 0.0_f32, 1.0_f32, 0.33_f32, false),
+            param(3, "dry", 0.0_f32, 1.0_f32, 0.4_f32, false),
+            param(4, "width", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct ReverseDelayNode(crate::reverse_delay::ReverseDelay);
+impl CustomNode for ReverseDelayNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct ReverseDelayFactory(CustomNodeSpec);
+impl CustomNodeFactory for ReverseDelayFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(ReverseDelayNode(crate::reverse_delay::ReverseDelay::new(sr, max_frames, crate::reverse_delay::DEFAULTS))))
+    }
+}
+
+pub fn reverse_delay_factory() -> ReverseDelayFactory {
+    ReverseDelayFactory(CustomNodeSpec {
+        type_id: "manifold/reverse-delay".into(),
+        display_name: "Reverse Delay".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "timeMs", 50.0_f32, 2000.0_f32, 420.0_f32, false),
+            param(1, "windowMs", 20.0_f32, 400.0_f32, 120.0_f32, false),
+            param(2, "feedback", 0.0_f32, 0.95_f32, 0.35_f32, false),
+            param(3, "mix", 0.0_f32, 1.0_f32, 0.5_f32, false),
+        ],
+    })
+}
+
+struct ShimmerNode(crate::shimmer::Shimmer);
+impl CustomNode for ShimmerNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct ShimmerFactory(CustomNodeSpec);
+impl CustomNodeFactory for ShimmerFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(ShimmerNode(crate::shimmer::Shimmer::new(sr, max_frames, crate::shimmer::DEFAULTS))))
+    }
+}
+
+pub fn shimmer_factory() -> ShimmerFactory {
+    ShimmerFactory(CustomNodeSpec {
+        type_id: "manifold/shimmer".into(),
+        display_name: "Shimmer".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "size", 0.0_f32, 1.0_f32, 0.6_f32, false),
+            param(1, "pitchSemitones", -12.0_f32, 12.0_f32, 12.0_f32, false),
+            param(2, "feedback", 0.0_f32, 0.99_f32, 0.65_f32, false),
+            param(3, "mix", 0.0_f32, 1.0_f32, 0.45_f32, false),
+            param(4, "modulation", 0.0_f32, 1.0_f32, 0.25_f32, false),
+            param(5, "cutoffHz", 100.0_f32, 12000.0_f32, 6000.0_f32, false),
+        ],
+    })
+}
+
+struct StereoDelayNode(crate::stereo_delay::StereoDelay);
+impl CustomNode for StereoDelayNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct StereoDelayFactory(CustomNodeSpec);
+impl CustomNodeFactory for StereoDelayFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(StereoDelayNode(crate::stereo_delay::StereoDelay::new(sr, crate::stereo_delay::defaults()))))
+    }
+}
+
+pub fn stereo_delay_factory() -> StereoDelayFactory {
+    StereoDelayFactory(CustomNodeSpec {
+        type_id: "manifold/stereo-delay".into(),
+        display_name: "Stereo Delay".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "leftTimeMs", 1.0_f32, 5000.0_f32, 250.0_f32, false),
+            param(1, "rightTimeMs", 1.0_f32, 5000.0_f32, 375.0_f32, false),
+            param(2, "feedback", 0.0_f32, 1.2_f32, 0.3_f32, false),
+            param(3, "crossfeed", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(4, "lowpassEnabled", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(5, "cutoffHz", 20.0_f32, 20000.0_f32, 4000.0_f32, false),
+            param(7, "mix", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(8, "pingPong", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(9, "width", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(10, "freeze", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(11, "ducking", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(12, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(13, "leftDivision", 0.0_f32, 10.0_f32, 3.0_f32, true),
+            param(14, "rightDivision", 0.0_f32, 10.0_f32, 6.0_f32, true),
+            param(15, "tempoBpm", 20.0_f32, 300.0_f32, 120.0_f32, false),
+        ],
+    })
+}
+
+struct StereoWidenerNode(crate::stereo_widener::StereoWidener);
+impl CustomNode for StereoWidenerNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.correlation()) }
+}
+
+pub struct StereoWidenerFactory(CustomNodeSpec);
+impl CustomNodeFactory for StereoWidenerFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(StereoWidenerNode(crate::stereo_widener::StereoWidener::new(sr, crate::stereo_widener::DEFAULTS))))
+    }
+}
+
+pub fn stereo_widener_factory() -> StereoWidenerFactory {
+    StereoWidenerFactory(CustomNodeSpec {
+        type_id: "manifold/stereo-widener".into(),
+        display_name: "Stereo Widener".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "width", 0.0_f32, 2.0_f32, 1.0_f32, false),
+            param(1, "monoLowCutoff", 20.0_f32, 500.0_f32, 120.0_f32, false),
+            param(2, "monoLow", 0.0_f32, 1.0_f32, 1.0_f32, true),
+        ],
+    })
+}
+
+struct StutterNode(crate::stutter::Stutter);
+impl CustomNode for StutterNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct StutterFactory(CustomNodeSpec);
+impl CustomNodeFactory for StutterFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(StutterNode(crate::stutter::Stutter::new(sr, max_frames, crate::stutter::DEFAULTS))))
+    }
+}
+
+pub fn stutter_factory() -> StutterFactory {
+    StutterFactory(CustomNodeSpec {
+        type_id: "manifold/stutter".into(),
+        display_name: "Stutter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "lengthBeats", 0.125_f32, 8.0_f32, 0.5_f32, false),
+            param(1, "gate", 0.0_f32, 1.0_f32, 0.8_f32, false),
+            param(2, "filterDecay", 0.0_f32, 1.0_f32, 0.3_f32, false),
+            param(3, "pitchDecay", 0.0_f32, 1.0_f32, 0.2_f32, false),
+            param(4, "probability", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(5, "pattern", 0.0_f32, 255.0_f32, 255.0_f32, true),
+            param(6, "tempoBpm", 20.0_f32, 300.0_f32, 120.0_f32, false),
+            param(7, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct TransientShaperNode(crate::transient_shaper::TransientShaper);
+impl CustomNode for TransientShaperNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.meter()) }
+}
+
+pub struct TransientShaperFactory(CustomNodeSpec);
+impl CustomNodeFactory for TransientShaperFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(TransientShaperNode(crate::transient_shaper::TransientShaper::new(sr, crate::transient_shaper::DEFAULTS))))
+    }
+}
+
+pub fn transient_shaper_factory() -> TransientShaperFactory {
+    TransientShaperFactory(CustomNodeSpec {
+        type_id: "manifold/transient-shaper".into(),
+        display_name: "Transient Shaper".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "attack", -1.0_f32, 1.0_f32, 0.5_f32, false),
+            param(1, "sustain", -1.0_f32, 1.0_f32, 0.0_f32, false),
+            param(2, "sensitivity", 0.1_f32, 4.0_f32, 1.0_f32, false),
+            param(3, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct WaveShaperNode(crate::waveshaper::WaveShaper);
+impl CustomNode for WaveShaperNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else { return; };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
+    fn reset(&mut self) { self.0.reset(); }
+}
+
+pub struct WaveShaperFactory(CustomNodeSpec);
+impl CustomNodeFactory for WaveShaperFactory {
+    fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(WaveShaperNode(crate::waveshaper::WaveShaper::new(sr, crate::waveshaper::DEFAULTS))))
+    }
+}
+
+pub fn wave_shaper_factory() -> WaveShaperFactory {
+    WaveShaperFactory(CustomNodeSpec {
+        type_id: "manifold/wave-shaper".into(),
+        display_name: "Wave Shaper".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "curve", 0.0_f32, 6.0_f32, 0.0_f32, true),
+            param(1, "driveDb", 0.0_f32, 40.0_f32, 12.0_f32, false),
+            param(2, "outputDb", -20.0_f32, 20.0_f32, 0.0_f32, false),
+            param(3, "preFilterHz", 0.0_f32, 20000.0_f32, 0.0_f32, false),
+            param(4, "postFilterHz", 0.0_f32, 20000.0_f32, 0.0_f32, false),
+            param(5, "bias", -1.0_f32, 1.0_f32, 0.0_f32, false),
+            param(6, "wetMix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(7, "legacyToneFactor", 1.0_f32, 4.0_f32, 2.0_f32, true),
+        ],
+    })
+}
+
+pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
+    registry.register(allpass_factory())?;
+    registry.register(bit_crusher_factory())?;
+    registry.register(chorus_factory())?;
+    registry.register(comb_factory())?;
+    registry.register(compressor_factory())?;
+    registry.register(distortion_factory())?;
+    registry.register(formant_filter_factory())?;
+    registry.register(frequency_shift_factory())?;
+    registry.register(limiter_factory())?;
+    registry.register(mid_side_factory())?;
+    registry.register(multitap_delay_factory())?;
+    registry.register(phaser_factory())?;
+    registry.register(pitch_shifter_factory())?;
+    registry.register(resonator_factory())?;
+    registry.register(reverb_factory())?;
+    registry.register(reverse_delay_factory())?;
+    registry.register(shimmer_factory())?;
+    registry.register(stereo_delay_factory())?;
+    registry.register(stereo_widener_factory())?;
+    registry.register(stutter_factory())?;
+    registry.register(transient_shaper_factory())?;
+    registry.register(wave_shaper_factory())?;
+    Ok(())
+}
+
+manifold_node::export_node_module!(
+    allpass_factory,
+    bit_crusher_factory,
+    chorus_factory,
+    comb_factory,
+    compressor_factory,
+    distortion_factory,
+    formant_filter_factory,
+    frequency_shift_factory,
+    limiter_factory,
+    mid_side_factory,
+    multitap_delay_factory,
+    phaser_factory,
+    pitch_shifter_factory,
+    resonator_factory,
+    reverb_factory,
+    reverse_delay_factory,
+    shimmer_factory,
+    stereo_delay_factory,
+    stereo_widener_factory,
+    stutter_factory,
+    transient_shaper_factory,
+    wave_shaper_factory,
+);

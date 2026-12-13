@@ -16,11 +16,10 @@
 //! assert!(registry.contains(custom_tape_saturator::TYPE_ID));
 //! ```
 
-use manifold_core::custom_node::{
+use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
 };
-use manifold_core::graph::GraphError;
 
 pub const TYPE_ID: &str = "shamanic/tape-saturator";
 
@@ -43,6 +42,8 @@ const WARMTH_CLOSED_HZ: f32 = 300.0;
 pub fn register(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register(TapeSaturatorFactory::new())
 }
+
+manifold_node::export_node_module!(TapeSaturatorFactory::new);
 
 pub struct TapeSaturatorFactory {
     spec: CustomNodeSpec,

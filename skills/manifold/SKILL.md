@@ -27,7 +27,7 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 |---|---|
 | `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 104 DSP primitives |
 | `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost` |
-| `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold_filter.wasm` DSP in Node |
+| `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
 | `'@shamanicarts/manifold-ui-web/slider'` | Optional compact fill-bar slider widget — Manifold hooks into any UI framework or visual style kit (bespoke HTML/CSS/SVG/Canvas/WebGL/Three.js, React/Solid, etc.); adapt the UI creatively to what the user asks for |
 | `'@shamanicarts/manifold-ui-web/project-view'` | `mountProjectView` — renders a Device's declared face (`group`, `style`, `label`, `curve`, `keyboard`) |
@@ -51,6 +51,7 @@ npx manifold inspect effect.js --json
 #    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves controls change the sound:
 npx manifold render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
 npx manifold render instrument.js --note 60,64,67 --analyze pitches --out take.wav
+npx manifold render custom-fx.js --module ./my_node.wasm --input sine --compare fold=1:7
 
 # 5. Audition live in a browser (auto free port, application/wasm MIME):
 #    Passing a bare .js serves an auto-generated slider UI; passing a directory serves its index.html + node_modules/.
@@ -67,8 +68,8 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
 ## 3. Core Rules
 
 1. **Always author through `Device` (`createDevice`, `createEffect`, `createInstrument`).** `createEffect` declares stereo `audio` input/output buses by default and `createInstrument` declares a `midi` input + stereo `audio` output (use `createDevice` for custom mono or multi-channel buses). Declare nodes, typed connections, controls, and presentation once; the exact same `Device` runs in headless Node, browsers, plain iframes, and native CLAP/VST3 hosts. Never drop to low-level `createGraphWorkspace` for normal authoring.
-2. **Audio stays lock-free in Rust/WASM.** Never use `ScriptProcessorNode`. All DSP runs in Rust/WASM inside an `AudioWorklet` (browser) or `manifold_filter.wasm` (headless Node).
-3. **Browser execution adapts automatically (COOP/COEP optional):** `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically run **`prepared` mode** (`SharedArrayBuffer`) when `window.crossOriginIsolated` is `true`, and fall back transparently to **`worklet` mode** (`manifold_filter.wasm` with full declared `signal.io` buses) in plain pages and iframes.
+2. **Audio stays lock-free in Rust/WASM.** Never use `ScriptProcessorNode`. All DSP runs in Rust/WASM inside an `AudioWorklet` (browser) or `manifold.wasm` (headless Node).
+3. **Browser execution adapts automatically (COOP/COEP optional) + modular dynamic packs:** `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically run `worklet` mode (`manifold.wasm` core + on-demand `packs/manifold-fx.wasm` + user `modules: ['./my_node.wasm']`) in plain pages, iframes, or whenever dynamic `.wasm` modules are provided, and can run `prepared` mode (`SharedArrayBuffer`) when cross-origin isolated.
 4. **Controls inherit native ranges and validate immediately:**
    - `device.control(name, param, opts?)` inherits `label`, `min`, `max`, and `default` automatically when omitted (or merges partial overrides on both built-in primitives and forwarded nested child controls).
    - Custom `min`/`max` must stay inside the native Rust parameter range (values are in the native domain, not remapped). Invalid ranges or defaults throw immediately with the exact allowed `[min, max]`.

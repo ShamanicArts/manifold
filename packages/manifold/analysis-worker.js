@@ -1,9 +1,11 @@
 /** One-shot Rust/Wasm PCM analysis outside the AudioWorklet. */
+import { createExternalNodeBridge } from './wasm-bridge.js';
+
 self.onmessage = async ({ data }) => {
   try {
-    const response = await fetch(new URL('./runtime/manifold_filter.wasm', import.meta.url));
+    const response = await fetch(new URL('./runtime/manifold.wasm', import.meta.url));
     if (!response.ok) throw new Error('Manifold analysis Wasm is unavailable');
-    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), createExternalNodeBridge().imports);
     const engine = instance.exports;
     if (engine.manifold_version() !== 5) throw new Error('Manifold analysis ABI mismatch');
     const { stereo, sourceRate } = data;

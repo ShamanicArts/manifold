@@ -41,8 +41,8 @@ export class BrowserAudioHost {
     this.context = context;
     try {
       await context.resume();
-      await context.audioWorklet.addModule(new URL('./filter-processor.js', import.meta.url));
-      const response = await fetch(`${import.meta.env?.BASE_URL ?? '/'}manifold_filter.wasm`);
+      await context.audioWorklet.addModule(new URL('./worklet-processor.js', import.meta.url));
+      const response = await fetch(`${import.meta.env?.BASE_URL ?? '/'}manifold.wasm`);
       if (!response.ok) throw new Error('Wasm filter missing: run ./scripts/build-wasm.sh');
       const wasmBytes = await response.arrayBuffer();
       const temporalReachable = new Set(project.signal.nodes.filter((node) => node.type === 'output').map((node) => node.id));

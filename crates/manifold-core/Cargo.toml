@@ -11,5 +11,11 @@ categories = ["multimedia::audio"]
 [lib]
 name = "manifold_core"
 
+[features]
+default = ["pack-fx"]
+pack-fx = ["dep:manifold-pack-fx"]
+
 [dependencies]
+manifold-node = { version = "0.1.0", path = "../manifold-node" }
+manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", optional = true }
 serde_json = "1"

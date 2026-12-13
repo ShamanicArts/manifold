@@ -10,11 +10,21 @@ description = "External custom DSP node for Manifold: a stereo analog tape satur
 # without editing manifold-core.
 [workspace]
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
-manifold-core = { path = "../../crates/manifold-core" }
+manifold-node = { path = "../../crates/manifold-node" }
 
 # The native host only drives the end-to-end tests; the node itself needs
-# nothing beyond the core custom node contract.
+# nothing beyond the lightweight manifold-node contract.
 [dev-dependencies]
+manifold-core = { path = "../../crates/manifold-core" }
 manifold-native = { path = "../../crates/manifold-native" }
 serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

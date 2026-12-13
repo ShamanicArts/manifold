@@ -15,7 +15,7 @@ const server = createServer(({ url }, res) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
   if (url === '/') return res.end('<button>Start</button>');
-  if (!/^\/(?:[\w.-]+\.js|runtime\/manifold_prepared\.wasm)$/.test(url))
+  if (!/^\/(?:[\w.-]+\.js|runtime\/manifold(?:-prepared)?\.wasm)$/.test(url))
     return res.writeHead(404).end();
   res.setHeader('Content-Type', url.endsWith('.wasm') ? 'application/wasm' : 'text/javascript');
   createReadStream(new URL('..' + url, import.meta.url)).on('error', () => res.writeHead(404).end()).pipe(res);

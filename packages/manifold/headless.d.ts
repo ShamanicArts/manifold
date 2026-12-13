@@ -18,6 +18,7 @@ export interface HeadlessRenderOptions {
   readonly controls?: Readonly<Record<string, number>>;
   readonly notes?: readonly HeadlessNoteEvent[];
   readonly wasmUrl?: string | URL;
+  readonly modules?: readonly (string | URL | WebAssembly.Module | ArrayBuffer | Uint8Array)[];
 }
 
 export interface ChannelAudioStats {

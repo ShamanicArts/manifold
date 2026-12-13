@@ -1,8 +1,36 @@
 import { defineConfig } from "vite";
 import { resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { liveProjectBridge } from './live-project-bridge.js';
 import { pluginExportBridge } from './plugin-export-bridge.js';
+
+function manifoldRuntimeAssets() {
+  const runtimeDir = resolve(import.meta.dirname, '../packages/manifold/runtime');
+  const assets = new Map([
+    ['/manifold.wasm', { file: resolve(runtimeDir, 'manifold.wasm'), name: 'manifold.wasm', mime: 'application/wasm' }],
+    ['/manifold-prepared.wasm', { file: resolve(runtimeDir, 'manifold-prepared.wasm'), name: 'manifold-prepared.wasm', mime: 'application/wasm' }],
+    ['/packs/manifold-fx.wasm', { file: resolve(runtimeDir, 'packs/manifold-fx.wasm'), name: 'packs/manifold-fx.wasm', mime: 'application/wasm' }],
+  ]);
+  const serve = (request, response, next) => {
+    const pathname = request.url?.split('?')[0];
+    const asset = pathname && assets.get(pathname);
+    if (!asset || !existsSync(asset.file)) return next();
+    response.setHeader('Content-Type', asset.mime);
+    response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    response.end(readFileSync(asset.file));
+  };
+  return {
+    name: 'manifold-runtime-assets',
+    configureServer(server) { server.middlewares.use(serve); },
+    configurePreviewServer(server) { server.middlewares.use(serve); },
+    generateBundle() {
+      for (const asset of assets.values()) {
+        if (!existsSync(asset.file)) continue;
+        this.emitFile({ type: 'asset', fileName: asset.name, source: readFileSync(asset.file) });
+      }
+    },
+  };
+}
 
 function crossOriginIsolation() {
   const headers = (request, response, next) => {
@@ -29,7 +57,7 @@ const allowedHosts = process.env.MANIFOLD_ALLOWED_HOSTS
   : undefined;
 
 export default defineConfig({
-  plugins: [crossOriginIsolation(), pluginExportBridge(), liveProjectBridge()],
+  plugins: [manifoldRuntimeAssets(), crossOriginIsolation(), pluginExportBridge(), liveProjectBridge()],
   server: {
     ...(allowedHosts ? { allowedHosts } : {}),
     fs: {

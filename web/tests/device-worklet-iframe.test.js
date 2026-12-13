@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createEffect, createInstrument, distortion, lowPassFilter, voiceSynth } from '@shamanicarts/manifold';
 import { startEffect, startInstrument } from '@shamanicarts/manifold/browser';
 
-// Real AudioWorkletProcessor + real manifold_filter.wasm in a non-isolated (iframe) environment.
+// Real AudioWorkletProcessor + real manifold.wasm in a non-isolated (iframe) environment.
 async function withIframeAudioWorklet(run) {
   const registered = new Map();
   let currentFrameVal = 0;

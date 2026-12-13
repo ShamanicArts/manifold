@@ -1,0 +1,271 @@
+/**
+ * Host bridge for `manifold-node-v1` dynamic `.wasm` node modules.
+ * Zero allocations in `ext_process`: all staging buffers live inside each node
+ * module instance (allocated once at `create`) and TypedArray views are cached.
+ */
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function toBytes(source) {
+  if (source instanceof Uint8Array) return source;
+  if (source instanceof ArrayBuffer) return new Uint8Array(source);
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  throw new TypeError('Expected Uint8Array or ArrayBuffer for Wasm module bytes');
+}
+
+export function createExternalNodeBridge() {
+  let core = null;
+  let coreBuf = null;
+  let coreU8 = null;
+  let coreU32 = null;
+  let coreF32 = null;
+
+  /** @type {Map<string, { mod: any, spec: any }>} */
+  const factories = new Map();
+  /** @type {Array<any>} */
+  const slots = [null]; // 1-based handles
+
+  function syncCoreViews() {
+    const buf = core.memory.buffer;
+    if (buf !== coreBuf) {
+      coreBuf = buf;
+      coreU8 = new Uint8Array(buf);
+      coreU32 = new Uint32Array(buf);
+      coreF32 = new Float32Array(buf);
+    }
+  }
+
+  function syncModF32(slot) {
+    const buf = slot.mod.memory.buffer;
+    if (buf !== slot.modBuf) {
+      slot.modBuf = buf;
+      slot.modF32 = new Float32Array(buf);
+    }
+    return slot.modF32;
+  }
+
+  const imports = {
+    manifold_ext: {
+      ext_create(typePtr, typeLen, cfgPtr, cfgLen, sampleRate, maxFrames) {
+        if (!core) return 0;
+        syncCoreViews();
+        const typeId = textDecoder.decode(coreU8.subarray(typePtr, typePtr + typeLen));
+        const entry = factories.get(typeId);
+        if (!entry) return 0;
+
+        const { mod, spec } = entry;
+        const typeBytes = textEncoder.encode(typeId);
+        const cfgBytes = coreU8.subarray(cfgPtr, cfgPtr + cfgLen);
+        const total = typeBytes.length + cfgBytes.length;
+        const modBufPtr = mod.manifold_node_buffer(total);
+        const modU8 = new Uint8Array(mod.memory.buffer);
+        modU8.set(typeBytes, modBufPtr);
+        modU8.set(cfgBytes, modBufPtr + typeBytes.length);
+
+        const modHandle = mod.manifold_node_create(
+          modBufPtr,
+          typeBytes.length,
+          modBufPtr + typeBytes.length,
+          cfgBytes.length,
+          sampleRate,
+          maxFrames,
+        );
+        if (!modHandle) return 0;
+
+        const inPorts = spec.inputs.length;
+        const outPorts = spec.outputs.length;
+        const inIdx = new Int32Array(inPorts * 2);
+        const outIdx = new Int32Array(outPorts * 2);
+        for (let p = 0; p < inPorts; p++) {
+          const sig = spec.inputs[p].signal;
+          const p0 = mod.manifold_node_input_ptr(modHandle, p, 0);
+          inIdx[p * 2] = p0 ? p0 >>> 2 : -1;
+          const p1 = sig === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
+          inIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
+        }
+        for (let p = 0; p < outPorts; p++) {
+          const sig = spec.outputs[p].signal;
+          const p0 = mod.manifold_node_output_ptr(modHandle, p, 0);
+          outIdx[p * 2] = p0 ? p0 >>> 2 : -1;
+          const p1 = sig === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
+          outIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
+        }
+
+        const slot = {
+          mod,
+          modHandle,
+          modBuf: mod.memory.buffer,
+          modF32: new Float32Array(mod.memory.buffer),
+          inIdx,
+          outIdx,
+          inPorts,
+          outPorts,
+        };
+        for (let i = 1; i < slots.length; i++) {
+          if (slots[i] === null) {
+            slots[i] = slot;
+            return i;
+          }
+        }
+        slots.push(slot);
+        return slots.length - 1;
+      },
+
+      ext_destroy(handle) {
+        const slot = slots[handle];
+        if (!slot) return;
+        slot.mod.manifold_node_destroy(slot.modHandle);
+        slots[handle] = null;
+      },
+
+      ext_process(handle, frames, inPtrsAddr, inPorts, outPtrsAddr, outPorts) {
+        const slot = slots[handle];
+        if (!slot || !core) return;
+        syncCoreViews();
+        const modF32 = syncModF32(slot);
+        const inBase = inPtrsAddr >>> 2;
+        const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
+        for (let p = 0; p < inCount; p++) {
+          const k0 = p * 2;
+          const src0 = coreU32[inBase + k0] >>> 2;
+          const dst0 = slot.inIdx[k0];
+          if (src0 && dst0 >= 0) {
+            modF32.set(coreF32.subarray(src0, src0 + frames), dst0);
+          }
+          const k1 = k0 + 1;
+          const src1 = coreU32[inBase + k1] >>> 2;
+          const dst1 = slot.inIdx[k1];
+          if (src1 && dst1 >= 0) {
+            modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+          }
+        }
+
+        slot.mod.manifold_node_process(slot.modHandle, frames);
+
+        const modOutF32 = syncModF32(slot);
+        syncCoreViews();
+        const outBase = outPtrsAddr >>> 2;
+        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
+        for (let p = 0; p < outCount; p++) {
+          const k0 = p * 2;
+          const dst0 = coreU32[outBase + k0] >>> 2;
+          const src0 = slot.outIdx[k0];
+          if (dst0 && src0 >= 0) {
+            coreF32.set(modOutF32.subarray(src0, src0 + frames), dst0);
+          }
+          const k1 = k0 + 1;
+          const dst1 = coreU32[outBase + k1] >>> 2;
+          const src1 = slot.outIdx[k1];
+          if (dst1 && src1 >= 0) {
+            coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+          }
+        }
+      },
+
+      ext_set_parameter(handle, id, value) {
+        const slot = slots[handle];
+        return slot ? slot.mod.manifold_node_set_parameter(slot.modHandle, id, value) : 0;
+      },
+
+      ext_parameter_target(handle, id) {
+        const slot = slots[handle];
+        return slot ? slot.mod.manifold_node_parameter_target(slot.modHandle, id) : Number.NaN;
+      },
+
+      ext_send_event(handle, kind, a, b, c, value) {
+        const slot = slots[handle];
+        if (slot) slot.mod.manifold_node_send_event(slot.modHandle, kind, a, b, c, value);
+      },
+
+      ext_reset(handle) {
+        const slot = slots[handle];
+        if (slot) slot.mod.manifold_node_reset(slot.modHandle);
+      },
+
+      ext_meter(handle, band) {
+        const slot = slots[handle];
+        return slot ? slot.mod.manifold_node_meter(slot.modHandle, band) : Number.NaN;
+      },
+    },
+  };
+
+  function bindCore(coreExports) {
+    core = coreExports;
+    coreBuf = null;
+  }
+
+  async function loadModule(wasmBytesOrModule) {
+    if (!core) throw new Error('Bind core manifold.wasm before loading node modules');
+    const instance = wasmBytesOrModule instanceof WebAssembly.Module
+      ? await WebAssembly.instantiate(wasmBytesOrModule, {})
+      : (await WebAssembly.instantiate(toBytes(wasmBytesOrModule), {})).instance;
+    const mod = instance.exports;
+    if (mod.manifold_node_abi_version?.() !== 1) {
+      throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
+    }
+    const len = mod.manifold_node_manifest_len();
+    if (!len) throw new Error('Node module exported an empty manifest');
+    const modPtr = mod.manifold_node_buffer(len);
+    const copied = mod.manifold_node_manifest_copy(modPtr, len);
+    if (copied !== len) throw new Error('Failed to read node module manifest');
+    const manifestBytes = new Uint8Array(mod.memory.buffer, modPtr, len).slice();
+    const manifest = JSON.parse(textDecoder.decode(manifestBytes));
+
+    const corePtr = core.manifold_custom_buffer(manifestBytes.length);
+    new Uint8Array(core.memory.buffer, corePtr, manifestBytes.length).set(manifestBytes);
+    if (core.manifold_register_external_node(corePtr, manifestBytes.length) !== 1) {
+      throw new Error('manifold.wasm rejected external node module manifest');
+    }
+    for (const spec of manifest.nodes ?? []) {
+      factories.set(spec.typeId, { mod, spec });
+    }
+    return manifest;
+  }
+
+  function hasExternalType(typeId) {
+    return factories.has(typeId);
+  }
+
+  function addCustomNode(nodeId, typeId, config = {}) {
+    const typeBytes = textEncoder.encode(typeId);
+    const cfgBytes = textEncoder.encode(JSON.stringify(config ?? {}));
+    const ptr = core.manifold_custom_buffer(typeBytes.length + cfgBytes.length);
+    const u8 = new Uint8Array(core.memory.buffer);
+    u8.set(typeBytes, ptr);
+    u8.set(cfgBytes, ptr + typeBytes.length);
+    return core.manifold_graph_custom_node(
+      nodeId,
+      ptr,
+      typeBytes.length,
+      ptr + typeBytes.length,
+      cfgBytes.length,
+    ) === 1;
+  }
+
+  function destroyAll() {
+    for (let i = 1; i < slots.length; i++) {
+      const slot = slots[i];
+      if (slot) {
+        slot.mod.manifold_node_destroy(slot.modHandle);
+        slots[i] = null;
+      }
+    }
+  }
+
+  return { imports, bindCore, loadModule, hasExternalType, addCustomNode, destroyAll };
+}
+
+export async function instantiateManifoldEngine(wasmBytesOrModule, moduleSources = []) {
+  const bridge = createExternalNodeBridge();
+  const instance = wasmBytesOrModule instanceof WebAssembly.Module
+    ? await WebAssembly.instantiate(wasmBytesOrModule, bridge.imports)
+    : (await WebAssembly.instantiate(toBytes(wasmBytesOrModule), bridge.imports)).instance;
+  const engine = instance.exports;
+  bridge.bindCore(engine);
+  const manifests = [];
+  for (const modSource of moduleSources) {
+    manifests.push(await bridge.loadModule(modSource));
+  }
+  return { engine, instance, bridge, manifests };
+}

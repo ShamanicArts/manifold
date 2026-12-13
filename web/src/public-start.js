@@ -590,10 +590,10 @@ async function applySource(source, { quiet = false } = {}) {
       }
       logLine(`${nCount} nodes swapped live (${ms} ms)`, { tag: 'SWAP', cls: 'dim' });
       setStatus(quiet
-        ? `Swapped live into manifold_filter.wasm (${audioCtx.sampleRate} Hz)`
-        : `Graph hot-swapped into manifold_filter.wasm (${audioCtx.sampleRate} Hz)`);
+        ? `Swapped live into manifold.wasm (${audioCtx.sampleRate} Hz)`
+        : `Graph hot-swapped into manifold.wasm (${audioCtx.sampleRate} Hz)`);
     } else {
-      setStatus('Compiled cleanly — press ▶ PLAY to boot manifold_filter.wasm');
+      setStatus('Compiled cleanly — press ▶ PLAY to boot manifold.wasm');
     }
     return { ok: true, nodes: nCount, ms: Number(ms) };
   } catch (err) {
@@ -626,8 +626,8 @@ async function mountHost() {
 async function startAudio() {
   try {
     await mountHost();
-    logLine(`manifold_filter.wasm active @ ${audioCtx.sampleRate} Hz`, { tag: 'WASM' });
-    setStatus(`Running inside manifold_filter.wasm (${audioCtx.sampleRate} Hz)`);
+    logLine(`manifold.wasm active @ ${audioCtx.sampleRate} Hz`, { tag: 'WASM' });
+    setStatus(`Running inside manifold.wasm (${audioCtx.sampleRate} Hz)`);
   } catch (err) {
     setStatus(err?.message || String(err), true);
   }
@@ -687,7 +687,7 @@ const TOOL_DEFS = [
   },
   {
     name: 'manifold_apply_source',
-    description: 'Replace the editor source with a Manifold ES module and hot-swap it into manifold_filter.wasm.',
+    description: 'Replace the editor source with a Manifold ES module and hot-swap it into manifold.wasm.',
     inputSchema: {
       type: 'object',
       properties: { source: { type: 'string', description: 'Complete Manifold ES module source exporting a Device.' } },

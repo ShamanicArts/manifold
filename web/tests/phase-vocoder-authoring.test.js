@@ -1,3 +1,4 @@
+import { createExternalNodeBridge } from '../../packages/manifold/wasm-bridge.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -26,8 +27,8 @@ export default device;
 
 test('a phase vocoder Device validates its FFT order and changes running Wasm audio', async () => {
   assert.throws(() => evaluateProjectSource(source(10.5)), /parameter/i);
-  const wasm = readFileSync(new URL('../public/manifold_filter.wasm', import.meta.url));
-  const { instance } = await WebAssembly.instantiate(wasm, {});
+  const wasm = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
+  const { instance } = await WebAssembly.instantiate(wasm, createExternalNodeBridge().imports);
   const engine = instance.exports;
   const host = {
     ready: true,

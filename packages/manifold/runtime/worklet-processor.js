@@ -1,8 +1,157 @@
 /** Audio callback adapter only. The prepared Rust/Wasm graph owns DSP. */
+const _te = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+const _td = typeof TextDecoder === 'function' ? new TextDecoder() : null;
+function _encodeUtf8(str) {
+  if (_te) return _te.encode(str);
+  const out = [];
+  for (let i = 0; i < str.length; i++) {
+    let c = str.charCodeAt(i);
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+  }
+  return new Uint8Array(out);
+}
+function _decodeUtf8(bytes) {
+  if (_td) return _td.decode(bytes);
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return s;
+}
+
+function createExternalNodeBridge() {
+  let core = null, coreBuf = null, coreU8 = null, coreU32 = null, coreF32 = null;
+  const factories = new Map();
+  const slots = [null];
+  function syncCore() {
+    const buf = core.memory.buffer;
+    if (buf !== coreBuf) {
+      coreBuf = buf;
+      coreU8 = new Uint8Array(buf);
+      coreU32 = new Uint32Array(buf);
+      coreF32 = new Float32Array(buf);
+    }
+  }
+  function syncModF32(slot) {
+    const buf = slot.mod.memory.buffer;
+    if (buf !== slot.modBuf) { slot.modBuf = buf; slot.modF32 = new Float32Array(buf); }
+    return slot.modF32;
+  }
+  const imports = {
+    manifold_ext: {
+      ext_create(typePtr, typeLen, cfgPtr, cfgLen, sampleRate, maxFrames) {
+        if (!core) return 0;
+        syncCore();
+        const typeId = _decodeUtf8(coreU8.subarray(typePtr, typePtr + typeLen));
+        const entry = factories.get(typeId);
+        if (!entry) return 0;
+        const { mod, spec } = entry;
+        const typeBytes = _encodeUtf8(typeId);
+        const cfgBytes = coreU8.subarray(cfgPtr, cfgPtr + cfgLen);
+        const modPtr = mod.manifold_node_buffer(typeBytes.length + cfgBytes.length);
+        const modU8 = new Uint8Array(mod.memory.buffer);
+        modU8.set(typeBytes, modPtr);
+        modU8.set(cfgBytes, modPtr + typeBytes.length);
+        const modHandle = mod.manifold_node_create(modPtr, typeBytes.length, modPtr + typeBytes.length, cfgBytes.length, sampleRate, maxFrames);
+        if (!modHandle) return 0;
+        const inPorts = spec.inputs.length, outPorts = spec.outputs.length;
+        const inIdx = new Int32Array(inPorts * 2), outIdx = new Int32Array(outPorts * 2);
+        for (let p = 0; p < inPorts; p++) {
+          const p0 = mod.manifold_node_input_ptr(modHandle, p, 0);
+          inIdx[p * 2] = p0 ? p0 >>> 2 : -1;
+          const p1 = spec.inputs[p].signal === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
+          inIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
+        }
+        for (let p = 0; p < outPorts; p++) {
+          const p0 = mod.manifold_node_output_ptr(modHandle, p, 0);
+          outIdx[p * 2] = p0 ? p0 >>> 2 : -1;
+          const p1 = spec.outputs[p].signal === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
+          outIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
+        }
+        const slot = { mod, modHandle, modBuf: mod.memory.buffer, modF32: new Float32Array(mod.memory.buffer), inIdx, outIdx, inPorts, outPorts };
+        for (let i = 1; i < slots.length; i++) { if (slots[i] === null) { slots[i] = slot; return i; } }
+        slots.push(slot);
+        return slots.length - 1;
+      },
+      ext_destroy(handle) {
+        const slot = slots[handle];
+        if (!slot) return;
+        slot.mod.manifold_node_destroy(slot.modHandle);
+        slots[handle] = null;
+      },
+      ext_process(handle, frames, inPtrsAddr, inPorts, outPtrsAddr, outPorts) {
+        const slot = slots[handle];
+        if (!slot || !core) return;
+        syncCore();
+        const modF32 = syncModF32(slot);
+        const inBase = inPtrsAddr >>> 2;
+        const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
+        for (let p = 0; p < inCount; p++) {
+          const k0 = p * 2, src0 = coreU32[inBase + k0] >>> 2, dst0 = slot.inIdx[k0];
+          if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + frames), dst0);
+          const k1 = k0 + 1, src1 = coreU32[inBase + k1] >>> 2, dst1 = slot.inIdx[k1];
+          if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+        }
+        slot.mod.manifold_node_process(slot.modHandle, frames);
+        const modOutF32 = syncModF32(slot);
+        syncCore();
+        const outBase = outPtrsAddr >>> 2;
+        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
+        for (let p = 0; p < outCount; p++) {
+          const k0 = p * 2, dst0 = coreU32[outBase + k0] >>> 2, src0 = slot.outIdx[k0];
+          if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + frames), dst0);
+          const k1 = k0 + 1, dst1 = coreU32[outBase + k1] >>> 2, src1 = slot.outIdx[k1];
+          if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+        }
+      },
+      ext_set_parameter(handle, id, value) { const s = slots[handle]; return s ? s.mod.manifold_node_set_parameter(s.modHandle, id, value) : 0; },
+      ext_parameter_target(handle, id) { const s = slots[handle]; return s ? s.mod.manifold_node_parameter_target(s.modHandle, id) : Number.NaN; },
+      ext_send_event(handle, kind, a, b, c, value) { const s = slots[handle]; if (s) s.mod.manifold_node_send_event(s.modHandle, kind, a, b, c, value); },
+      ext_reset(handle) { const s = slots[handle]; if (s) s.mod.manifold_node_reset(s.modHandle); },
+      ext_meter(handle, band) { const s = slots[handle]; return s ? s.mod.manifold_node_meter(s.modHandle, band) : Number.NaN; },
+    },
+  };
+  return {
+    imports,
+    bindCore(engine) { core = engine; coreBuf = null; },
+    async loadModule(wasmBytes) {
+      const modModule = wasmBytes instanceof WebAssembly.Module ? wasmBytes : await WebAssembly.compile(wasmBytes);
+      const instance = await WebAssembly.instantiate(modModule, {});
+      const mod = instance.exports;
+      if (mod.manifold_node_abi_version?.() !== 1) throw new Error('Incompatible Manifold node module ABI');
+      const len = mod.manifold_node_manifest_len();
+      if (!len) throw new Error('Empty node module manifest');
+      const ptr = mod.manifold_node_buffer(len);
+      if (mod.manifold_node_manifest_copy(ptr, len) !== len) throw new Error('Failed to copy node module manifest');
+      const manifestBytes = new Uint8Array(mod.memory.buffer, ptr, len).slice();
+      const manifest = JSON.parse(_decodeUtf8(manifestBytes));
+      const corePtr = core.manifold_custom_buffer(manifestBytes.length);
+      new Uint8Array(core.memory.buffer, corePtr, manifestBytes.length).set(manifestBytes);
+      if (core.manifold_register_external_node(corePtr, manifestBytes.length) !== 1) throw new Error('External node manifest rejected');
+      for (const spec of manifest.nodes ?? []) factories.set(spec.typeId, { mod, spec });
+      return manifest;
+    },
+    hasExternalType(typeId) { return factories.has(typeId); },
+    addCustomNode(nodeId, typeId, config = {}) {
+      const tb = _encodeUtf8(typeId), cb = _encodeUtf8(JSON.stringify(config ?? {}));
+      const ptr = core.manifold_custom_buffer(tb.length + cb.length);
+      const u8 = new Uint8Array(core.memory.buffer);
+      u8.set(tb, ptr); u8.set(cb, ptr + tb.length);
+      return core.manifold_graph_custom_node(nodeId, ptr, tb.length, ptr + tb.length, cb.length) === 1;
+    },
+    destroyAll() {
+      for (let i = 1; i < slots.length; i++) {
+        if (slots[i]) { slots[i].mod.manifold_node_destroy(slots[i].modHandle); slots[i] = null; }
+      }
+    },
+  };
+}
+
 class ManifoldProjectProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.engine = null;
+    this.externalBridge = null;
     this.captureCommit = null;
     this.sampleReplace = null;
     this.freeCapture = null;
@@ -32,11 +181,18 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           this.captureCommit = null;
           this.sampleReplace = null;
           this.freeCapture = null;
+          this.externalBridge?.destroyAll();
+          const bridge = createExternalNodeBridge();
           const module = await WebAssembly.compile(data.wasmBytes);
-          const instance = await WebAssembly.instantiate(module, {});
+          const instance = await WebAssembly.instantiate(module, bridge.imports);
           const engine = instance.exports;
           if (engine.manifold_version() !== 5) throw new Error('Incompatible graph module');
-          const kinds = { 'input.raw': 0, 'input.monitor': 1, constant: 2, gain: 3, sum2: 4, 'linear-blend': 5, svf: 6, output: 7, crossfader: 8, mixer: 9, 'voice-synth': 10, oscillator: 11, adsr: 12, noise: 13, lfo: 14, 'modulated-gain': 15, 'modulated-svf': 16, distortion: 17, 'stereo-delay': 18, 'effect-slot': 19, 'loop-capture': 20, 'spectrum-analyzer': 21, 'envelope-follower': 22, 'envelope-control': 23, compressor: 24, limiter: 25, 'sample-region': 26, 'sample-instrument': 27, 'fft-spectrum': 28, 'slew-audio': 29, 'slew-control': 30, 'attenuverter-bias': 31, 'sample-hold': 32, 'cv-mix': 33, phaser: 34, chorus: 35, eq8: 36, waveshaper: 37, 'stereo-widener': 38, 'legacy-filter': 39, reverb: 40, multitap: 41, 'ring-modulator': 42, 'transient-shaper': 43, bitcrusher: 44, 'eq-node': 45, formant: 46, 'reverse-delay': 47, stutter: 48, 'pitch-shifter': 49, shimmer: 50, granulator: 51, 'effect-slot-legacy': 52, 'effect-slot-host-switch': 53, 'midi-input': 54, 'midi-transpose': 55, 'midi-note-filter': 56, 'midi-scale-quantizer': 57, 'midi-velocity-mapper': 58, 'midi-arpeggiator': 59, resonator: 60, 'sine-bank': 61, 'phase-vocoder': 62, 'phrase-gain': 63, 'main-voice-bank': 64, 'input.sidechain': 65, 'retrospective-capture': 66, 'fixed-gain': 67, 'pulse-oscillator': 70, 'loop-layer': 74, 'playback-gate': 75, 'transport-state': 76, 'record-state': 77, 'record-mode-policy': 78, 'musical-quantizer': 79, 'tempo-inference': 80, 'forward-commit-scheduler': 81, 'control-value': 82, 'mid-side': 83, 'cv-math': 84, 'cv-curve': 85, 'cv-select': 86, 'audio-switch': 87, 'cv-convert': 88, clock: 89, ramp: 90, 'edge-detector': 91, 'signal-analysis': 92, comb: 93, allpass: 94, 'frequency-shift': 95, 'voice-allocator': 96, 'cv-feedback': 97, 'partial-set': 98, 'partial-shape': 99, 'partial-drive': 100, 'partial-morph': 101, 'temporal-resynth': 102, keytrack: 103, 'pitch-motion': 104, 'midi-cc': 105, 'midi-bend': 106, 'control-input': 107, 'link-clock': 108 };
+          bridge.bindCore(engine);
+          for (const modBytes of data.nodeModules ?? []) {
+            await bridge.loadModule(modBytes);
+          }
+          this.externalBridge = bridge;
+          const kinds = { 'input.raw': 0, 'input.monitor': 1, constant: 2, gain: 3, sum2: 4, 'linear-blend': 5, svf: 6, output: 7, crossfader: 8, mixer: 9, 'voice-synth': 10, oscillator: 11, adsr: 12, noise: 13, lfo: 14, 'modulated-gain': 15, 'modulated-svf': 16, distortion: 17, 'stereo-delay': 18, 'effect-slot': 19, 'loop-capture': 20, 'spectrum-analyzer': 21, 'envelope-follower': 22, 'envelope-control': 23, compressor: 24, limiter: 25, 'sample-region': 26, 'sample-instrument': 27, 'fft-spectrum': 28, 'slew-audio': 29, 'slew-control': 30, 'attenuverter-bias': 31, 'sample-hold': 32, 'cv-mix': 33, phaser: 34, chorus: 35, eq8: 36, waveshaper: 37, 'stereo-widener': 38, 'legacy-filter': 39, reverb: 40, multitap: 41, 'ring-modulator': 42, 'transient-shaper': 43, bitcrusher: 44, 'eq-node': 45, formant: 46, 'reverse-delay': 47, stutter: 48, 'pitch-shifter': 49, shimmer: 50, granulator: 51, 'effect-slot-legacy': 52, 'effect-slot-host-switch': 53, 'midi-input': 54, 'midi-transpose': 55, 'midi-note-filter': 56, 'midi-scale-quantizer': 57, 'midi-velocity-mapper': 58, 'midi-arpeggiator': 59, resonator: 60, 'sine-bank': 61, 'phase-vocoder': 62, 'phrase-gain': 63, 'main-voice-bank': 64, 'input.sidechain': 65, 'retrospective-capture': 66, 'fixed-gain': 67, 'pulse-oscillator': 70, 'loop-layer': 74, 'playback-gate': 75, 'transport-state': 76, 'record-state': 77, 'record-mode-policy': 78, 'musical-quantizer': 79, 'tempo-inference': 80, 'forward-commit-scheduler': 81, 'control-value': 82, 'mid-side': 83, 'cv-math': 84, 'cv-curve': 85, 'cv-select': 86, 'audio-switch': 87, 'cv-convert': 88, clock: 89, ramp: 90, 'edge-detector': 91, 'signal-analysis': 92, comb: 93, allpass: 94, 'frequency-shift': 95, 'voice-allocator': 96, 'cv-feedback': 97, 'partial-set': 98, 'partial-shape': 99, 'partial-drive': 100, 'partial-morph': 101, 'temporal-resynth': 102, keytrack: 103, 'pitch-motion': 104, 'midi-cc': 105, 'midi-bend': 106, 'control-input': 107, 'link-clock': 108, 'midi-switch': 109 };
           // Public type codes come from the generated Rust catalog on the control thread.
           // The local map covers older non-public workbench node types.
           Object.assign(kinds, data.kindCodes ?? {});
@@ -69,7 +225,19 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           if (engine.manifold_graph_begin(graph.nodes.length, graph.connections.length) !== 1) throw new Error('Graph too large');
           if (graph.patchable && engine.manifold_graph_patchable(1) !== 1) throw new Error('Patchable graph unavailable');
           for (const node of graph.nodes) {
-            if (!(node.type in kinds) || engine.manifold_graph_node(node.id, kinds[node.type], node.a ?? 0, node.b ?? 0) !== 1) {
+            const packType = `manifold/${node.type}`;
+            if (node.customSpec || (!(node.type in kinds) && bridge.hasExternalType(node.type))) {
+              if (!bridge.addCustomNode(node.id, node.type, node.config ?? {})) {
+                throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module in { modules: [...] }`);
+              }
+            } else if (bridge.hasExternalType(packType)) {
+              const cfg = (node.type === 'allpass' || node.type === 'comb') && Number.isFinite(node.a)
+                ? { ...(node.config ?? {}), maxDelayMs: node.a }
+                : (node.config ?? {});
+              if (!bridge.addCustomNode(node.id, packType, cfg)) {
+                throw new Error(`Failed to instantiate pack node: ${node.id} (${packType})`);
+              }
+            } else if (!(node.type in kinds) || engine.manifold_graph_node(node.id, kinds[node.type], node.a ?? 0, node.b ?? 0) !== 1) {
               throw new Error(`Invalid graph node: ${node.id}`);
             }
           }

@@ -3,7 +3,7 @@ import type { BrowserGraphHost, EventAdmission } from './graph-host.js';
 
 export type BrowserDeviceOptions = Pick<
   NonNullable<ConstructorParameters<typeof BrowserGraphHost>[1]>,
-  'execution' | 'workletUrl' | 'wasmUrl' | 'preparedWasmUrl' | 'preparedWorkletUrl' | 'preparedCompilerUrl'
+  'execution' | 'workletUrl' | 'wasmUrl' | 'modules' | 'preparedWasmUrl' | 'preparedWorkletUrl' | 'preparedCompilerUrl'
 >;
 
 /** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,

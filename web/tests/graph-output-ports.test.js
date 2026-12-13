@@ -1,3 +1,5 @@
+import { createExternalNodeBridge, instantiateManifoldEngine } from '../../packages/manifold/wasm-bridge.js';
+import { PACK_MANIFEST, resolvePackTypeId } from '../../packages/manifold/pack-manifest.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -19,22 +21,30 @@ test('authored LFO port identity survives browser project capture and validation
   assert.throws(() => setConnection(signal, 8, 1, 9, 3), /Graph port types/);
 });
 
-test('all browser node types use generated Rust port descriptors and Wasm codes', async () => {
+test('all browser node types use generated Rust port descriptors and core/pack Wasm modules', async () => {
   assert.deepEqual(Object.keys(NODE_TYPES).sort(), Object.keys(PORT_CATALOG).sort());
-  const { instance } = await WebAssembly.instantiate(wasm, {});
-  const engine = instance.exports;
+  const fxPackWasm = readFileSync(PACK_MANIFEST['manifold-fx'].url);
+  const { engine, bridge } = await instantiateManifoldEngine(wasm, [fxPackWasm]);
   for (const [id, spec] of Object.entries(NODE_TYPES)) {
     assert.equal(engine.manifold_graph_begin(1, 0), 1);
-    assert.equal(engine.manifold_graph_node(10, spec.code, spec.args?.a ?? 0, spec.args?.b ?? 0), 1, id);
+    const packType = resolvePackTypeId(id);
+    if (packType) {
+      assert.equal(engine.manifold_graph_node(10, spec.code, spec.args?.a ?? 0, spec.args?.b ?? 0), 0, `${id} should live in dynamic pack, not core manifold.wasm`);
+      assert.equal(bridge.addCustomNode(10, packType, {}), true, `${id} via ${packType}`);
+    } else if (id.startsWith('effect-slot')) {
+      assert.equal(engine.manifold_graph_node(10, spec.code, spec.args?.a ?? 0, spec.args?.b ?? 0), 0, `${id} is pack-fx / native legacy only`);
+    } else {
+      assert.equal(engine.manifold_graph_node(10, spec.code, spec.args?.a ?? 0, spec.args?.b ?? 0), 1, id);
+    }
     assert.deepEqual(spec.inputs, PORT_CATALOG[id].inputs.map(port => port.signal), id);
     assert.deepEqual(spec.outputs, PORT_CATALOG[id].outputs.map(port => port.signal), id);
   }
 });
 
-const wasm = readFileSync(new URL('../public/manifold_filter.wasm', import.meta.url));
+const wasm = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
 
 async function render(outputPort) {
-  const { instance } = await WebAssembly.instantiate(wasm, {});
+  const { instance } = await WebAssembly.instantiate(wasm, createExternalNodeBridge().imports);
   const engine = instance.exports;
   assert.equal(engine.manifold_version(), 5);
   assert.equal(engine.manifold_graph_begin(4, 3), 1);

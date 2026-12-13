@@ -4,17 +4,23 @@
 use crate::Filter;
 use crate::audio_fm::{self, AudioFm};
 use crate::audio_sync::{self, AudioSync};
+#[cfg(feature = "pack-fx")]
 use crate::bitcrusher::{self, BitCrusher};
+#[cfg(feature = "pack-fx")]
 use crate::chorus::{self, Chorus};
+#[cfg(feature = "pack-fx")]
 use crate::compressor::{self, Compressor};
 use crate::cv_utilities::{AttenuverterBias, CvMix, SampleHold};
+#[cfg(feature = "pack-fx")]
 use crate::distortion::Distortion;
+#[cfg(feature = "pack-fx")]
 use crate::effect_slot::{self, EffectSlot};
 use crate::envelope::AdsrEnvelope;
 use crate::envelope_follower::EnvelopeFollower;
 use crate::eq8::{self, Eq8};
 use crate::events::{EventError, EventKind, TimedEvent};
 use crate::fft_spectrum::FftSpectrum;
+#[cfg(feature = "pack-fx")]
 use crate::formant_filter::{self, FormantFilter};
 use crate::granulator::{self, Granulator};
 use crate::io::{
@@ -25,14 +31,19 @@ use crate::three_band_eq::LegacyEq;
 use crate::biquad_filter as legacy_filter;
 use crate::biquad_filter::LegacyFilter;
 use crate::lfo::Lfo;
+#[cfg(feature = "pack-fx")]
 use crate::limiter::{self, Limiter};
+#[cfg(feature = "pack-fx")]
 use crate::allpass::{self, Allpass};
 use crate::audio_switch::AudioSwitch;
+#[cfg(feature = "pack-fx")]
 use crate::comb::{self, Comb};
 use crate::control_math::{
     Clock, CvConvert, CvCurve, CvMath, CvSelect, EdgeDetector, Ramp, SELECT_INPUTS,
 };
+#[cfg(feature = "pack-fx")]
 use crate::frequency_shift::{self, FrequencyShift};
+#[cfg(feature = "pack-fx")]
 use crate::mid_side::MidSide;
 use crate::signal_analysis::{self, SignalAnalysis};
 use crate::loop_capture::LoopCapture;
@@ -60,29 +71,41 @@ use crate::midi_scale_quantizer::MidiScaleQuantizer;
 use crate::midi_switch::MidiSwitch;
 use crate::midi_transpose::{MAX_OUTPUT_EVENTS, MidiTranspose};
 use crate::midi_velocity_mapper::MidiVelocityMapper;
+#[cfg(feature = "pack-fx")]
 use crate::multitap_delay::{self, MultitapDelay};
 use crate::noise::NoiseGenerator;
 use crate::oscillator::Oscillator;
 use crate::phase_vocoder::{self, PhaseVocoder};
+#[cfg(feature = "pack-fx")]
 use crate::phaser::Phaser;
 use crate::phrase_gain::PhraseGain;
+#[cfg(feature = "pack-fx")]
 use crate::pitch_shifter::{self, PitchShifter};
+#[cfg(feature = "pack-fx")]
 use crate::resonator::{self, Resonator};
+#[cfg(feature = "pack-fx")]
 use crate::reverb::{self, Reverb};
+#[cfg(feature = "pack-fx")]
 use crate::reverse_delay::{self, ReverseDelay};
 use crate::ring_modulator::{self, RingModulator};
 use crate::sample_instrument::SampleInstrument;
 use crate::sample_region::{SampleRegion, ValidatedStereo};
+#[cfg(feature = "pack-fx")]
 use crate::shimmer::{self, Shimmer};
 use crate::sine_bank::{self, PartialSet, SineBank};
 use crate::slew_limiter::SlewLimiter;
 use crate::spectrum_analyzer::SpectrumAnalyzer;
+#[cfg(feature = "pack-fx")]
 use crate::stereo_delay::StereoDelay;
+#[cfg(feature = "pack-fx")]
 use crate::stereo_widener::{self, StereoWidener};
+#[cfg(feature = "pack-fx")]
 use crate::stutter::{self, Stutter};
 use crate::temporal_partials::TemporalFrame;
+#[cfg(feature = "pack-fx")]
 use crate::transient_shaper::{self, TransientShaper};
 use crate::voice::VoiceSynth;
+#[cfg(feature = "pack-fx")]
 use crate::waveshaper::{self, WaveShaper};
 use crate::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeSpec, CustomProcessCtx, MAX_CUSTOM_PORTS, NodeRegistry,
@@ -90,7 +113,7 @@ use crate::custom_node::{
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-pub type NodeId = u64;
+pub use manifold_node::{GraphError, NodeId, SignalKind};
 pub const MIDI_TRACE_CAPACITY: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,26 +123,6 @@ pub struct MidiTraceEntry {
     pub offset: usize,
     pub kind: EventKind,
     pub emitted: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SignalKind {
-    Audio,
-    Control,
-    Midi,
-    /// A bounded partial set published once per block, not a sample buffer.
-    Partials,
-}
-
-impl SignalKind {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Audio => "audio",
-            Self::Control => "control",
-            Self::Midi => "midi",
-            Self::Partials => "partials",
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +220,7 @@ pub enum NodeKind {
     ControlValue {
         value: f32,
     },
+    #[cfg(feature = "pack-fx")]
     MidSide {
         mode: u32,
         width: f32,
@@ -256,14 +260,17 @@ pub enum NodeKind {
     SignalAnalysis {
         params: [f32; signal_analysis::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     Comb {
         max_delay_ms: f32,
         params: [f32; comb::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     Allpass {
         max_delay_ms: f32,
         params: [f32; allpass::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     FrequencyShift {
         params: [f32; frequency_shift::PARAM_COUNT],
     },
@@ -299,41 +306,51 @@ pub enum NodeKind {
     /// The host's Ableton Link session as phase, beat and bar ticks, gate,
     /// tempo and play state, run at audio rate between snapshots.
     LinkClock { params: [f32; 1] },
+    #[cfg(feature = "pack-fx")]
     Distortion {
         drive: f32,
         mix: f32,
         output: f32,
     },
+    #[cfg(feature = "pack-fx")]
     Compressor {
         params: [f32; compressor::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     Limiter {
         params: [f32; limiter::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     StereoDelay {
         params: [f32; 16],
     },
+    #[cfg(feature = "pack-fx")]
     Phaser {
         params: [f32; 5],
     },
+    #[cfg(feature = "pack-fx")]
     Chorus {
         params: [f32; chorus::PARAM_COUNT],
     },
     Eq8 {
         params: [f32; eq8::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     WaveShaper {
         params: [f32; waveshaper::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     StereoWidener {
         params: [f32; stereo_widener::PARAM_COUNT],
     },
     LegacyFilter {
         params: [f32; legacy_filter::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     Reverb {
         params: [f32; reverb::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     MultitapDelay {
         params: [f32; multitap_delay::PARAM_COUNT],
     },
@@ -346,52 +363,63 @@ pub enum NodeKind {
     AudioSync {
         params: [f32; audio_sync::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     TransientShaper {
         params: [f32; transient_shaper::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     BitCrusher {
         params: [f32; bitcrusher::PARAM_COUNT],
     },
     LegacyEq {
         params: [f32; legacy_eq::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     FormantFilter {
         params: [f32; formant_filter::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     Resonator {
         params: [f32; resonator::PARAM_COUNT],
     },
     SineBank {
         params: [f32; sine_bank::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     ReverseDelay {
         params: [f32; reverse_delay::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     Stutter {
         params: [f32; stutter::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     PitchShifter {
         params: [f32; pitch_shifter::PARAM_COUNT],
     },
     PhaseVocoder {
         params: [f32; phase_vocoder::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     Shimmer {
         params: [f32; shimmer::PARAM_COUNT],
     },
     Granulator {
         params: [f32; granulator::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-fx")]
     EffectSlot {
         selected: u32,
         mix: f32,
         params: [f32; 5],
     },
+    #[cfg(feature = "pack-fx")]
     EffectSlotLegacy {
         selected: u32,
         mix: f32,
         params: [f32; 5],
     },
+    #[cfg(feature = "pack-fx")]
     EffectSlotHostSwitch {
         selected: u32,
         mix: f32,
@@ -543,6 +571,7 @@ impl NodeKind {
                     "modulator"
                 }
             }
+            #[cfg(feature = "pack-fx")]
             Self::BitCrusher { .. } => {
                 if port == 0 {
                     "audio"
@@ -631,10 +660,14 @@ impl NodeKind {
             }
             return ids;
         }
+        #[cfg(feature = "pack-fx")]
         if matches!(
             self,
-            Self::EffectSlot { .. } | Self::EffectSlotHostSwitch { .. } | Self::InputMonitor { .. }
+            Self::EffectSlot { .. } | Self::EffectSlotHostSwitch { .. }
         ) {
+            return Vec::new();
+        }
+        if matches!(self, Self::InputMonitor { .. }) {
             return Vec::new();
         }
         self.workspace_type_id()
@@ -676,8 +709,9 @@ impl NodeKind {
             | Self::SampleHold { .. }
             | Self::RingModulator { .. }
             | Self::AudioFm { .. }
-            | Self::AudioSync { .. }
-            | Self::BitCrusher { .. } => 2,
+            | Self::AudioSync { .. } => 2,
+            #[cfg(feature = "pack-fx")]
+            Self::BitCrusher { .. } => 2,
             Self::CvMix { .. } => 4,
             Self::CvSelect { .. } => SELECT_INPUTS + 1,
             Self::AudioSwitch { .. } => 3,
@@ -687,8 +721,9 @@ impl NodeKind {
             | Self::CvConvert { .. }
             | Self::Ramp { .. }
             | Self::EdgeDetector { .. }
-            | Self::MidSide { .. }
-            | Self::SignalAnalysis { .. }
+            | Self::SignalAnalysis { .. } => 1,
+            #[cfg(feature = "pack-fx")]
+            Self::MidSide { .. }
             | Self::Comb { .. }
             | Self::Allpass { .. }
             | Self::FrequencyShift { .. } => 1,
@@ -723,35 +758,15 @@ impl NodeKind {
             | Self::Svf
             | Self::SlewAudio { .. }
             | Self::LegacyEq { .. }
-            | Self::FormantFilter { .. }
-            | Self::Resonator { .. }
-            | Self::ReverseDelay { .. }
-            | Self::Stutter { .. }
-            | Self::PitchShifter { .. }
             | Self::PhaseVocoder { .. }
-            | Self::Shimmer { .. }
             | Self::Granulator { .. }
             | Self::SlewControl { .. }
             | Self::AttenuverterBias { .. }
             | Self::CvCompare
             | Self::CvRange
             | Self::AdsrEnvelope
-            | Self::Distortion { .. }
-            | Self::Compressor { .. }
-            | Self::Limiter { .. }
-            | Self::StereoDelay { .. }
-            | Self::Phaser { .. }
-            | Self::Chorus { .. }
             | Self::Eq8 { .. }
-            | Self::WaveShaper { .. }
-            | Self::StereoWidener { .. }
             | Self::LegacyFilter { .. }
-            | Self::Reverb { .. }
-            | Self::MultitapDelay { .. }
-            | Self::TransientShaper { .. }
-            | Self::EffectSlot { .. }
-            | Self::EffectSlotLegacy { .. }
-            | Self::EffectSlotHostSwitch { .. }
             | Self::LoopCapture { .. }
             | Self::RetrospectiveCapture { .. }
             | Self::SpectrumAnalyzer { .. }
@@ -759,6 +774,27 @@ impl NodeKind {
             | Self::EnvelopeFollower { .. }
             | Self::EnvelopeControl { .. }
             | Self::Output => 1,
+            #[cfg(feature = "pack-fx")]
+            Self::FormantFilter { .. }
+            | Self::Resonator { .. }
+            | Self::ReverseDelay { .. }
+            | Self::Stutter { .. }
+            | Self::PitchShifter { .. }
+            | Self::Shimmer { .. }
+            | Self::Distortion { .. }
+            | Self::Compressor { .. }
+            | Self::Limiter { .. }
+            | Self::StereoDelay { .. }
+            | Self::Phaser { .. }
+            | Self::Chorus { .. }
+            | Self::WaveShaper { .. }
+            | Self::StereoWidener { .. }
+            | Self::Reverb { .. }
+            | Self::MultitapDelay { .. }
+            | Self::TransientShaper { .. }
+            | Self::EffectSlot { .. }
+            | Self::EffectSlotLegacy { .. }
+            | Self::EffectSlotHostSwitch { .. } => 1,
         }
     }
 
@@ -1025,6 +1061,7 @@ impl NodeKind {
             | Self::TempoInference
             | Self::ForwardCommitScheduler => true,
             Self::ControlValue { value } => value.is_finite(),
+            #[cfg(feature = "pack-fx")]
             Self::MidSide { mode, width } => *mode <= 1 && width.is_finite(),
             Self::CvMath { operation, constant } => {
                 *operation < crate::control_math::MATH_OPERATIONS && constant.is_finite()
@@ -1046,6 +1083,7 @@ impl NodeKind {
                 threshold.is_finite() && hold_ms.is_finite()
             }
             Self::SignalAnalysis { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Comb {
                 max_delay_ms,
                 params,
@@ -1054,6 +1092,7 @@ impl NodeKind {
                     && *max_delay_ms > 0.0
                     && params.iter().all(|value| value.is_finite())
             }
+            #[cfg(feature = "pack-fx")]
             Self::Allpass {
                 max_delay_ms,
                 params,
@@ -1062,6 +1101,7 @@ impl NodeKind {
                     && *max_delay_ms > 0.0
                     && params.iter().all(|value| value.is_finite())
             }
+            #[cfg(feature = "pack-fx")]
             Self::FrequencyShift { params } => params.iter().all(|value| value.is_finite()),
             Self::VoiceAllocator { voices } => *voices >= 1,
             Self::CvFeedback | Self::PartialSet => true,
@@ -1075,36 +1115,55 @@ impl NodeKind {
             Self::MidiBend { params } => params.iter().all(|value| value.is_finite()),
             Self::ControlInput { params } => params.iter().all(|value| value.is_finite()),
             Self::LinkClock { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Distortion { drive, mix, output } => {
                 drive.is_finite() && mix.is_finite() && output.is_finite()
             }
+            #[cfg(feature = "pack-fx")]
             Self::Compressor { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Limiter { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::StereoDelay { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Phaser { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Chorus { params } => params.iter().all(|value| value.is_finite()),
             Self::Eq8 { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::WaveShaper { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::StereoWidener { params } => params.iter().all(|value| value.is_finite()),
             Self::LegacyFilter { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Reverb { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::MultitapDelay { params } => params.iter().all(|value| value.is_finite()),
             Self::RingModulator { params } => params.iter().all(|value| value.is_finite()),
             Self::AudioFm { params } | Self::AudioSync { params } => {
                 params.iter().all(|value| value.is_finite())
             }
+            #[cfg(feature = "pack-fx")]
             Self::TransientShaper { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::BitCrusher { params } => params.iter().all(|value| value.is_finite()),
             Self::LegacyEq { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::FormantFilter { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Resonator { params } => params.iter().all(|value| value.is_finite()),
             Self::SineBank { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::ReverseDelay { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Stutter { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::PitchShifter { params } => params.iter().all(|value| value.is_finite()),
             Self::PhaseVocoder { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::Shimmer { params } => params.iter().all(|value| value.is_finite()),
             Self::Granulator { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-fx")]
             Self::EffectSlot {
                 selected,
                 mix,
@@ -1189,36 +1248,6 @@ pub struct GraphDescription {
     pub nodes: Vec<NodeSpec>,
     pub connections: Vec<Connection>,
 }
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum GraphError {
-    InvalidIo(&'static str),
-    InvalidPreparation,
-    ResourceSizeOverflow,
-    ResourceAllocation,
-    RouteChangeUnavailable,
-    DuplicateNode(NodeId),
-    MissingNode(NodeId),
-    InvalidParameter(NodeId),
-    InvalidPort(NodeId, usize),
-    InvalidOutputPort(NodeId, usize),
-    OutputAsSource(NodeId),
-    OccupiedPort(NodeId, usize),
-    SignalTypeMismatch(NodeId, NodeId, usize),
-    WrongOutputCount,
-    Cycle,
-    UnknownCustomNode(String),
-    DuplicateCustomNode(String),
-    CustomNodeMismatch(NodeId),
-}
-
-impl std::fmt::Display for GraphError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{self:?}")
-    }
-}
-
-impl std::error::Error for GraphError {}
 
 mod compile;
 mod control;
