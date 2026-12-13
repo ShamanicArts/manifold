@@ -1,0 +1,484 @@
+//! Linux graph view: the original browser widget renderers in an isolated
+//! companion, with host edits delivered on VST3's UI run-loop timer.
+
+use std::ffi::{CStr, c_char, c_void};
+#[cfg(target_os="linux")]
+use std::io::BufReader;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crossbeam_queue::ArrayQueue;
+use manifold_plugin_host::editor::{
+    CaptureLength, CreatorEdits, CreatorOutcome, EditorBundle, EditorLink, EditorRequest,
+    EditorSession, GestureKind, HEIGHT, WIDTH, creator_parameter_updates,
+};
+use vst3::{
+    Class, ComPtr, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*,
+};
+
+#[cfg(target_os="linux")]
+use vst3::Steinberg::Linux::*;
+use crate::graph_controller::GraphShared;
+use manifold_native::parameters::HOST_SLOT_BASE;
+
+#[cfg(target_os="linux")]
+const PLATFORM_TYPE: FIDString = kPlatformTypeX11EmbedWindowID;
+#[cfg(target_os="macos")]
+const PLATFORM_TYPE: FIDString = kPlatformTypeNSView;
+#[cfg(target_os="windows")]
+const PLATFORM_TYPE: FIDString = kPlatformTypeHWND;
+
+const MAX_MESSAGES: usize = 256;
+
+#[derive(Clone, Copy)]
+struct Message {
+    kind: GestureKind,
+    id: u32,
+    value: f64,
+}
+
+struct State {
+    shared: Arc<GraphShared>,
+    messages: ArrayQueue<Message>,
+    /// Non-gesture requests, applied on the UI run-loop tick.
+    actions: ArrayQueue<EditorRequest>,
+    link: EditorLink,
+    last_sent: AtomicU64,
+    pending_route: Mutex<Option<u64>>,
+    creator: CreatorEdits,
+    creator_tick: AtomicU64,
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    inbox: Mutex<manifold_plugin_host::editor::EditorInbox>,
+}
+
+impl State {
+    fn new(shared: Arc<GraphShared>) -> Arc<Self> {
+        Arc::new(Self {
+            shared,
+            messages: ArrayQueue::new(MAX_MESSAGES),
+            actions: ArrayQueue::new(2),
+            link: EditorLink::new(),
+            last_sent: AtomicU64::new(u64::MAX),
+            pending_route: Mutex::new(None),
+            creator: CreatorEdits::new(),
+            creator_tick: AtomicU64::new(0),
+            #[cfg(any(target_os="macos",target_os="windows"))]
+            inbox: Mutex::new(Default::default()),
+        })
+    }
+
+    /// Route one decoded editor request into the tick's queues. `retry`
+    /// says whether a full queue may be waited on (reader thread) or the
+    /// request dropped (UI thread).
+    fn accept(&self, request: EditorRequest, retry: &dyn Fn() -> bool) {
+        match request {
+            EditorRequest::Ready => self.link.mark_ready(),
+            EditorRequest::CaptureStart { length: None, .. } => {}
+            EditorRequest::Gesture { kind, id, value } => {
+                let message = Message { kind, id, value };
+                while self.messages.push(message).is_err() && retry() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            mut action => {
+                while let Err(rejected) = self.actions.push(action) {
+                    if !retry() {
+                        return;
+                    }
+                    action = rejected;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    fn send_snapshot(&self) -> bool {
+        let document = if self.link.is_creator() {
+            self.shared.creator_presentation()
+        } else {
+            self.shared.snapshot()
+        };
+        document.is_some_and(|document| self.link.send_state(&document))
+    }
+
+    fn tick(&self) {
+        #[cfg(any(target_os="macos",target_os="windows"))]
+        {
+            let Some(incoming) = self.link.poll() else { return; };
+            if let Ok(mut inbox) = self.inbox.lock() {
+                for line in incoming {
+                    if let Some(request) = inbox.decode(&line) {
+                        self.accept(request, &|| false);
+                    }
+                }
+            }
+        }
+        let action_status = self.actions.pop().and_then(|action| match action {
+            EditorRequest::Creator { id, command } => {
+                if let Some(failure) = self.creator.begin(id, command, |command| self.shared.creator_request(command)) {
+                    self.creator_result(failure);
+                }
+                None
+            },
+            EditorRequest::Import(Ok(import)) => Some((match self.shared.import_project(&import.bytes) {
+                Ok(()) => format!("Loaded {} into the DAW graph.", import.name),
+                Err(reason) => format!("Project unchanged: {reason}."),
+            }, None)),
+            EditorRequest::Import(Err(reason)) => Some((format!("Project unchanged: {reason}."), None)),
+            EditorRequest::Assign { id, slot } => Some((match self.shared.reassign_slot(id, slot) {
+                Ok(()) => format!("Assigned host slot {} to slot {}. Graph reloaded; active voices and effect tails reset. Existing automation may reach a different control.", id - HOST_SLOT_BASE + 1, slot + 1),
+                Err(reason) => format!("Host slot unchanged: {reason}."),
+            }, None)),
+            EditorRequest::Route { to, input, from } => Some((match self.shared.request_route(to, &input, from.as_ref().map(|(node, port)| (*node, port.as_str()))) {
+                Ok(generation) => {
+                    if let Ok(mut pending) = self.pending_route.lock() { *pending = Some(generation); }
+                    "Route queued for the next audio block.".to_owned()
+                }
+                Err(reason) => format!("Route unchanged: {reason}."),
+            }, None)),
+            EditorRequest::CaptureStart { node, length: Some(CaptureLength::Seconds(seconds)) } => Some(match self.shared.capture_start(node, seconds) {
+                Ok(()) => (format!("Freezing {seconds} seconds from capture node {node}…"), None),
+                Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
+            }),
+            EditorRequest::CaptureStart { node, length: Some(CaptureLength::Bars(bars)) } => Some(match self.shared.capture_start_bars(node, bars) {
+                Ok(()) => (format!("Freezing {bars} bars from capture node {node}…"), None),
+                Err(reason) => (format!("Capture failed: {reason}. Play the DAW transport to supply tempo and meter."), Some(false)),
+            }),
+            EditorRequest::CaptureFreeArm { node } => Some(match self.shared.capture_free_arm(node) {
+                Ok(()) => (format!("Free capture armed from node {node}. Press Stop free capture to publish."), None),
+                Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
+            }),
+            EditorRequest::CaptureFreeStop { node } => Some(match self.shared.capture_free_stop(node) {
+                Ok(()) => (format!("Freezing free capture from node {node}…"), None),
+                Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
+            }),
+            EditorRequest::CaptureFinish { instrument } => match self.shared.capture_finish(instrument) {
+                Ok(None) => None,
+                Ok(Some(true)) => Some(("Captured source published. New notes use this take; compatible capture history was retained.".to_owned(), Some(true))),
+                Ok(Some(false)) => Some(("Capture failed; the project was not changed.".to_owned(), Some(false))),
+                Err(reason) => Some((format!("Capture failed: {reason}."), Some(false))),
+            },
+            EditorRequest::Ready
+            | EditorRequest::Gesture { .. }
+            | EditorRequest::CaptureStart { length: None, .. } => None,
+        });
+        let outcome = self.creator.poll(
+            |generation| match self.shared.creator_status(generation) {
+                Ok(0) => None,
+                status => Some(matches!(status, Ok(1))),
+            },
+            "Native host rejected the creator edit",
+        );
+        if let Some(outcome) = outcome {
+            self.creator_result(outcome);
+        }
+        let handler = self
+            .shared
+            .handler
+            .lock()
+            .ok()
+            .and_then(|handler| handler.clone());
+        if let Some(handler) = handler.as_ref() {
+            while let Some(message) = self.messages.pop() {
+                match message.kind {
+                    GestureKind::Begin => {
+                        unsafe { handler.beginEdit(message.id) };
+                    }
+                    GestureKind::Value => {
+                        if unsafe { handler.performEdit(message.id, message.value) } == kResultOk {
+                            self.shared.set_value(message.id, message.value);
+                        }
+                    }
+                    GestureKind::End => {
+                        unsafe { handler.endEdit(message.id) };
+                    }
+                }
+            }
+        }
+        if !self.link.is_ready() {
+            return;
+        }
+        let route_status = self.pending_route.lock().ok().and_then(|mut pending| {
+            let generation = (*pending)?;
+            match self.shared.finish_route(generation) {
+                Ok(None) => None,
+                Ok(Some(true)) => {
+                    *pending = None;
+                    Some("Graph route applied and saved.".to_owned())
+                }
+                Ok(Some(false)) => {
+                    *pending = None;
+                    Some("Graph route rejected; project unchanged.".to_owned())
+                }
+                Err(reason) => {
+                    *pending = None;
+                    Some(format!("Route status failed: {reason}."))
+                }
+            }
+        });
+        let current = self.shared.version();
+        if (self.last_sent.load(Ordering::Acquire) != current
+            || (self.link.is_creator()
+                && self.creator_tick.fetch_add(1, Ordering::Relaxed) % 6 == 0))
+            && self.send_snapshot()
+        {
+            self.last_sent.store(current, Ordering::Release);
+        }
+        match action_status {
+            Some((message, Some(ok))) => self.link.capture_result(ok, &message),
+            Some((message, None)) => self.link.status(&message),
+            None => {}
+        }
+        if let Some(message) = route_status {
+            self.link.status(&message);
+        }
+    }
+
+    fn creator_result(&self, outcome: CreatorOutcome) {
+        let document = self.shared.creator_presentation();
+        if outcome.error.is_none() {
+            for (id, value) in creator_parameter_updates(document.as_ref(), &outcome.paths) {
+                if let Some(handler) = self
+                    .shared
+                    .handler
+                    .lock()
+                    .ok()
+                    .and_then(|handler| handler.clone())
+                {
+                    unsafe {
+                        handler.beginEdit(id);
+                        handler.performEdit(id, value);
+                        handler.endEdit(id);
+                    }
+                    self.shared.set_value(id, value);
+                }
+            }
+        }
+        self.link.creator_result(outcome.id, outcome.error, document.as_ref());
+    }
+
+    fn stop(&self) {
+        self.last_sent.store(u64::MAX, Ordering::Release);
+        self.link.close();
+        while self.messages.pop().is_some() {}
+        while self.actions.pop().is_some() {}
+    }
+}
+
+#[cfg(target_os="linux")]
+struct Timer(Arc<State>);
+#[cfg(target_os="linux")]
+impl Class for Timer {
+    type Interfaces = (ITimerHandler,);
+}
+#[cfg(target_os="linux")]
+impl ITimerHandlerTrait for Timer {
+    unsafe fn onTimer(&self) {
+        self.0.tick();
+    }
+}
+
+#[cfg(target_os="linux")]
+struct TimerRegistration {
+    loop_ref: ComPtr<IRunLoop>,
+    handler: ComPtr<ITimerHandler>,
+}
+#[cfg(target_os="linux")]
+impl TimerRegistration {
+    fn stop(self) {
+        unsafe {
+            self.loop_ref.unregisterTimer(self.handler.as_ptr());
+        }
+    }
+}
+#[cfg(any(target_os="macos",target_os="windows"))]
+struct TimerRegistration;
+#[cfg(any(target_os="macos",target_os="windows"))]
+impl TimerRegistration { fn stop(self) {} }
+
+struct View {
+    state: Arc<State>,
+    timer: Mutex<Option<TimerRegistration>>,
+}
+impl View {
+    fn new(shared: Arc<GraphShared>) -> Self {
+        Self {
+            state: State::new(shared),
+            timer: Mutex::new(None),
+        }
+    }
+    fn stop_timer(&self) {
+        if let Ok(mut timer) = self.timer.lock() {
+            if let Some(timer) = timer.take() {
+                timer.stop();
+            }
+        }
+    }
+}
+impl Drop for View {
+    fn drop(&mut self) {
+        self.stop_timer();
+        self.state.stop();
+    }
+}
+impl Class for View {
+    type Interfaces = (IPlugView,);
+}
+
+impl IPlugViewTrait for View {
+    unsafe fn isPlatformTypeSupported(&self, kind: FIDString) -> tresult {
+        if kind.is_null() {
+            return kResultFalse;
+        }
+        if unsafe { CStr::from_ptr(kind) }
+            == unsafe { CStr::from_ptr(PLATFORM_TYPE) }
+        {
+            kResultTrue
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn attached(&self, parent: *mut c_void, kind: FIDString) -> tresult {
+        if parent.is_null() || unsafe { self.isPlatformTypeSupported(kind) } != kResultTrue {
+            return kResultFalse;
+        }
+        if self.state.link.is_open() {
+            return kResultFalse;
+        }
+        let Some(bundle) = bundle() else {
+            return kResultFalse;
+        };
+        #[cfg(any(target_os="macos",target_os="windows"))]
+        let (session, creator) = {
+            if !self.state.shared.has_creator() {return kResultFalse;}
+            let state=Arc::downgrade(&self.state);
+            let Some(session)=(unsafe {EditorSession::embed(parent as usize,bundle.assets,move || {if let Some(state)=state.upgrade(){state.tick();}})}) else{return kResultFalse;};
+            (session, true)
+        };
+        #[cfg(target_os="linux")]
+        let (session, creator) = {
+            let creator = self.state.shared.has_creator();
+            let state = self.state.clone();
+            let Some(session) = EditorSession::spawn(&bundle, parent as usize, creator, move |stdout, running| {
+                let live = || running.load(Ordering::Acquire);
+                manifold_plugin_host::editor::read_requests(BufReader::new(stdout), |request| {
+                    if !live() {
+                        return false;
+                    }
+                    state.accept(request, &live);
+                    true
+                });
+            }) else {
+                return kResultFalse;
+            };
+            (session, creator)
+        };
+        if self.state.link.install(session, creator) {
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn removed(&self) -> tresult {
+        self.state.stop();
+        kResultOk
+    }
+    unsafe fn onWheel(&self, _distance: f32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyDown(&self, _key: char16, _key_code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyUp(&self, _key: char16, _key_code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        if size.is_null() {
+            return kInvalidArgument;
+        }
+        unsafe {
+            *size = ViewRect {
+                left: 0,
+                top: 0,
+                right: WIDTH as i32,
+                bottom: HEIGHT as i32,
+            };
+        }
+        kResultOk
+    }
+    unsafe fn onSize(&self, size: *mut ViewRect) -> tresult {
+        if size.is_null() {
+            return kInvalidArgument;
+        }
+        let size = unsafe { &*size };
+        if size.right - size.left == WIDTH as i32 && size.bottom - size.top == HEIGHT as i32 {
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+    unsafe fn onFocus(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
+        #[cfg(any(target_os="macos",target_os="windows"))]
+        { let _=frame; return kResultOk; }
+        #[cfg(target_os="linux")]
+        {
+        self.stop_timer();
+        let Some(frame) = (unsafe { ComRef::from_raw(frame) }) else {
+            return kResultOk;
+        };
+        let Some(loop_ref) = frame.cast::<IRunLoop>() else {
+            return kResultFalse;
+        };
+        let handler = ComWrapper::new(Timer(self.state.clone()))
+            .to_com_ptr::<ITimerHandler>()
+            .unwrap();
+        if unsafe { loop_ref.registerTimer(handler.as_ptr(), 16) } != kResultOk {
+            return kResultFalse;
+        }
+        if let Ok(mut timer) = self.timer.lock() {
+            *timer = Some(TimerRegistration { loop_ref, handler });
+            kResultOk
+        } else {
+            unsafe {
+                loop_ref.unregisterTimer(handler.as_ptr());
+            }
+            kResultFalse
+        }        }
+    }
+    unsafe fn canResize(&self) -> tresult {
+        kResultFalse
+    }
+    unsafe fn checkSizeConstraint(&self, size: *mut ViewRect) -> tresult {
+        unsafe { self.getSize(size) }
+    }
+}
+
+pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut IPlugView {
+    if name.is_null()
+        || unsafe { CStr::from_ptr(name) }.to_bytes() != b"editor"
+        || bundle().is_none()
+    {
+        return null_mut();
+    }
+    ComWrapper::new(View::new(shared))
+        .to_com_ptr::<IPlugView>()
+        .unwrap()
+        .into_raw()
+}
+
+/// VST3 bundle: `Contents/<arch>/Plugin.so|.dylib|.vst3` beside
+/// `Contents/Resources/assets`.
+fn bundle() -> Option<EditorBundle> {
+    let module = manifold_plugin_host::editor::loaded_module_path()?;
+    let assets = module.parent()?.parent()?.join("Resources/assets");
+    #[cfg(target_os="linux")]
+    return manifold_plugin_host::editor::child_editor_bundle(module.parent()?, assets);
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    return manifold_plugin_host::editor::native_editor_bundle(module, assets);
+}

@@ -1,0 +1,20 @@
+[package]
+name = "custom-tape-saturator"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "External custom DSP node for Manifold: a stereo analog tape saturator registered as `shamanic/tape-saturator`."
+
+# Standalone: proves a crate outside the Manifold workspace can add a node
+# without editing manifold-core.
+[workspace]
+
+[dependencies]
+manifold-core = { path = "../../crates/manifold-core" }
+
+# The native host only drives the end-to-end tests; the node itself needs
+# nothing beyond the core custom node contract.
+[dev-dependencies]
+manifold-native = { path = "../../crates/manifold-native" }
+serde_json = "1"

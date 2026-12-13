@@ -1,0 +1,15 @@
+[package]
+name = "manifold-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Real-time-safe Rust audio DSP kernels, shared graph contract, CaptureRing, LoopLayer, and TapeDeck for native and WebAssembly hosts."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "wasm", "synthesizer", "looper"]
+categories = ["multimedia::audio"]
+
+[lib]
+name = "manifold_core"
+
+[dependencies]
+serde_json = "1"

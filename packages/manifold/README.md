@@ -1,0 +1,122 @@
+# @shamanicarts/manifold
+
+MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/native host runtime.
+
+- **110 real-time-safe Rust DSP processors** compiled to WebAssembly (`manifold_filter.wasm` and `manifold_prepared.wasm` bundled in `runtime/`).
+- **One declarative JS/TS Device file** describes DSP graph, parameters, controls, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
+- **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT CLAP / VST3 plug-in.
+- **Agent-ready:** ships with [`SKILL.md`](SKILL.md) bundled directly inside the package (`@shamanicarts/manifold/SKILL.md`).
+
+Full documentation, Rust crates (`manifold-core`, `manifold-web`, `manifold-native`, `manifold-services`), and plug-in export scripts live at [github.com/ShamanicArts/manifold](https://github.com/ShamanicArts/manifold).
+
+## Play an instrument on a website
+
+Export a Device from `keys.js`. The same declaration works in a native host.
+
+```js
+import { createInstrument, voiceSynth } from '@shamanicarts/manifold'
+
+const keys = createInstrument({ id: 'keys', name: 'Keys' })
+const voice = keys.add('voice', voiceSynth)
+keys.connect(keys.inputs.midi, voice.inputs.midi)
+keys.connect(voice.outputs.out, keys.outputs.audio)
+export default keys
+```
+
+On a [cross-origin isolated page](#hosting-modes), call the helper once from a button click. Use the same player for subsequent notes.
+
+```js
+import keys from './keys.js'
+import { startInstrument } from '@shamanicarts/manifold/browser'
+
+// Inside your start button's click handler
+const synth = await startInstrument(keys)
+await synth.noteOn(60, 100)
+setTimeout(() => synth.noteOff(60), 500)
+```
+
+Call `await synth.close()` when removing the instrument. If you supplied an existing context or output node, the context stays open. Otherwise the player closes the context it created. A failed start releases its resources too.
+
+### Use your own graphics
+
+If your page already has an AudioContext, pass an analyser as the output when starting the instrument. Manifold uses its context. Read the samples in your draw loop to animate a canvas, a WebGPU scene or a meter.
+
+```js
+const meter = context.createAnalyser()
+meter.connect(context.destination)
+const synth = await startInstrument(keys, { output: meter })
+const samples = new Float32Array(meter.fftSize)
+
+function frame() {
+  meter.getFloatTimeDomainData(samples)
+  draw(samples)
+  requestAnimationFrame(frame)
+}
+frame()
+```
+
+### Run an effect
+
+Pass an existing Web Audio source as `input`. The default output is that source's context destination. You can also pass an `output` in the same context. Your application owns the source and any other routes.
+
+```js
+import { startEffect } from '@shamanicarts/manifold/browser'
+import shift, { pitch } from './shift.js'
+
+const fx = await startEffect(shift, { input: source })
+await fx.setControl(pitch, 3)
+```
+
+The effect module `shift.js` exports the same control reference used by the website.
+
+```js
+import { createEffect, phaseVocoder } from '@shamanicarts/manifold'
+
+const effect = createEffect({ id: 'spectral-shift', name: 'Spectral Shift' });
+const spectral = effect.add('spectral', phaseVocoder);
+spectral.configure({ fftOrder: 11 });
+
+export const pitch = effect.control('pitch', spectral.parameters.pitchSemitones, {
+  label: 'Pitch',
+  min: -12,
+  max: 12,
+  default: 7,
+  unit: 'semitones',
+});
+
+effect.connect(effect.inputs.audio, spectral.inputs.audio);
+effect.connect(spectral.outputs.out, effect.outputs.audio);
+export default effect;
+```
+
+Both helpers accept the prepared runtime URL options of `BrowserDeviceHost`, including `preparedWasmUrl` for a custom engine. Use `BrowserDeviceHost` directly for custom port names or additional buses. Use `BrowserGraphHost` for live project replacement.
+
+## Main Entrypoints
+
+| Import | Purpose |
+| --- | --- |
+| `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, and all 110 DSP processor definitions |
+| `@shamanicarts/manifold/browser` | `startInstrument`, `startEffect`, `BrowserDeviceHost` and `BrowserGraphHost` |
+| `@shamanicarts/manifold/live-project` | Live source evaluation, accepted edits, rollback, and portable live-project runtime |
+| `@shamanicarts/manifold/graph` | Low-level graph inspection, transformations, and detached Device lowering |
+| `@shamanicarts/manifold/analysis` | Offline/worker spectral & waveform analysis utilities |
+
+## Hosting Modes
+
+The two start helpers use the prepared engine. Serve the page over HTTPS or localhost with AudioWorklet support and these response headers. Include the package’s Wasm, worker and worklet files in your build.
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+- **COOP/COEP web apps:** `new BrowserDeviceHost(ctx)` runs the lock-free `SharedArrayBuffer` prepared engine (`manifold_prepared.wasm`) with named stereo audio buses (`connectInput`, `connectOutput`) and `sendMidi('midi', { type: 'noteOn', channel: 0, note: 60, velocity: 104 })`.
+- **No COOP/COEP (inline HTML / embedded widgets):** `new BrowserGraphHost(ctx)` (default `execution: 'worklet'`) runs `manifold_filter.wasm` inside an `AudioWorklet` for graphs without declared buses or custom nodes. See [`SKILL.md`](SKILL.md) for the complete recipe.
+
+## Companion UI Kit
+
+Pair with `@shamanicarts/manifold-ui-web` (`mountProjectView`, `mountCompactSlider`, `mountKeyboard`, `mountControlPanel`) to render the live control surface declared by `device.present((ui, live) => ...)`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

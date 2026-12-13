@@ -1,0 +1,17 @@
+[package]
+name = "manifold-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Off-audio-thread OSC, OSCQuery, UDP/TCP, and MIT Link clock services for Manifold hosts."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "osc", "oscquery", "link", "networking"]
+categories = ["multimedia::audio", "network-programming"]
+
+[dependencies]
+serde_json = "1"
+rosc = "0.11"
+# Independent MIT implementation of the Link protocol (zero GPL dependencies).
+ablink = "0.1.0"
+tiny_http = "0.12"
+tungstenite = "0.28"

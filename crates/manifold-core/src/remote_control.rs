@@ -1,0 +1,279 @@
+//! Host-fed control sources. `control-input` is a control value that any host
+//! route can set: OSC or UDP/TCP messages addressed to the node's path, agent
+//! and script events, or the parameter by hand. `link-clock` follows the host's
+//! Ableton Link session (tempo, beat, play state) and runs the beat between
+//! snapshots at audio rate, so the graph sees a continuous phase and
+//! sample-placed beat and bar ticks rather than 50 ms control updates.
+//!
+//! Both receive `EventKind::Control { index, value }`; neither has signal
+//! inputs, so no DSP kernel ever parses a network packet.
+
+use crate::events::EventKind;
+
+pub const CONTROL_INPUT_DEFAULTS: [f32; 2] = [0.0, 5.0];
+pub const CONTROL_INPUT_RANGE: f32 = 1.0e6;
+
+pub struct ControlInput {
+    sample_rate: f32,
+    smooth_ms: f32,
+    coefficient: f32,
+    target: f32,
+    current: f32,
+}
+
+impl ControlInput {
+    pub fn new(sample_rate: f32, params: [f32; 2]) -> Self {
+        let mut node = Self {
+            sample_rate: if sample_rate > 1.0 { sample_rate } else { 48_000.0 },
+            smooth_ms: 5.0,
+            coefficient: 1.0,
+            target: 0.0,
+            current: 0.0,
+        };
+        for (id, value) in params.into_iter().enumerate() {
+            node.set_parameter(id as u32, value);
+        }
+        node.current = node.target;
+        node
+    }
+
+    fn refresh(&mut self) {
+        self.coefficient = if self.smooth_ms <= 0.0 {
+            1.0
+        } else {
+            (1.0 - (-1.0 / (self.smooth_ms * 0.001 * self.sample_rate)).exp()).clamp(0.0001, 1.0)
+        };
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0 => Some(self.target),
+            1 => Some(self.smooth_ms),
+            _ => None,
+        }
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            0 => self.target = value.clamp(-CONTROL_INPUT_RANGE, CONTROL_INPUT_RANGE),
+            1 => {
+                self.smooth_ms = value.clamp(0.0, 500.0);
+                self.refresh();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.current = self.target;
+    }
+
+    /// Index 0 is the value; other indices are ignored so one routed message
+    /// shape serves every host-fed node.
+    pub fn event(&mut self, event: EventKind) {
+        if let EventKind::Control { index: 0, value } = event {
+            self.set_parameter(0, value);
+        }
+    }
+
+    pub fn process(&mut self, out: &mut [f32]) {
+        for sample in out {
+            self.current += (self.target - self.current) * self.coefficient;
+            *sample = self.current;
+        }
+    }
+}
+
+pub const LINK_CLOCK_DEFAULTS: [f32; 1] = [4.0];
+pub const LINK_TEMPO: u8 = 0;
+pub const LINK_BEAT: u8 = 1;
+pub const LINK_PLAYING: u8 = 2;
+pub const LINK_QUANTUM: u8 = 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LinkClockFrame {
+    /// Position within the quantum, 0–1.
+    pub phase: f32,
+    /// One-sample pulse on each beat.
+    pub beat: f32,
+    /// One-sample pulse on each bar (quantum boundary).
+    pub bar: f32,
+    /// High for the first half of each beat.
+    pub gate: f32,
+    pub tempo: f32,
+    pub playing: f32,
+}
+
+pub struct LinkClock {
+    sample_rate: f64,
+    quantum: f32,
+    tempo: f64,
+    beat: f64,
+    playing: bool,
+    synced: bool,
+    bias: f64,
+    last: LinkClockFrame,
+}
+
+impl LinkClock {
+    pub fn new(sample_rate: f32, params: [f32; 1]) -> Self {
+        let mut node = Self {
+            sample_rate: if sample_rate > 1.0 { f64::from(sample_rate) } else { 48_000.0 },
+            quantum: 4.0,
+            tempo: 120.0,
+            beat: 0.0,
+            playing: false,
+            synced: false,
+            bias: 0.0,
+            last: LinkClockFrame::default(),
+        };
+        for (id, value) in params.into_iter().enumerate() {
+            node.set_parameter(id as u32, value);
+        }
+        node
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0 => Some(self.quantum),
+            _ => None,
+        }
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() || id != 0 {
+            return false;
+        }
+        self.quantum = value.clamp(1.0, 16.0).round();
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.last = LinkClockFrame::default();
+    }
+
+    pub fn last(&self) -> LinkClockFrame {
+        self.last
+    }
+
+    pub fn event(&mut self, event: EventKind) {
+        let EventKind::Control { index, value } = event else {
+            return;
+        };
+        if !value.is_finite() {
+            return;
+        }
+        match index {
+            LINK_TEMPO if value > 0.0 => self.tempo = f64::from(value.clamp(20.0, 999.0)),
+            LINK_BEAT => {
+                // Snapshots arrive every few tens of milliseconds and each one
+                // is a little old by the time it reaches the graph. The clock
+                // runs itself between them; a small error is slewed out over
+                // the next snapshots so a constant delivery delay becomes a
+                // constant offset instead of a yank backwards every update,
+                // and only a large error (a transport jump) is taken at once.
+                let beat = f64::from(value);
+                let error = beat - self.beat;
+                if !self.synced || error.abs() > 0.5 {
+                    self.beat = beat;
+                    self.bias = 0.0;
+                    self.synced = true;
+                } else {
+                    // Every snapshot reads behind the running clock by about
+                    // the same delivery delay. Track that bias and correct only
+                    // what moves, so a steady delay never slows the clock.
+                    self.bias += (error - self.bias) * 0.2;
+                    self.beat += (error - self.bias) * 0.1;
+                }
+            }
+            LINK_PLAYING => self.playing = value >= 0.5,
+            LINK_QUANTUM => {
+                self.set_parameter(0, value);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn process_sample(&mut self) -> LinkClockFrame {
+        let quantum = f64::from(self.quantum);
+        let before = self.beat;
+        self.beat += self.tempo / 60.0 / self.sample_rate;
+        let beat_tick = before.floor() != self.beat.floor();
+        let bar_tick = (before / quantum).floor() != (self.beat / quantum).floor();
+        let within = self.beat.rem_euclid(quantum);
+        self.last = LinkClockFrame {
+            phase: (within / quantum) as f32,
+            beat: f32::from(beat_tick),
+            bar: f32::from(bar_tick),
+            gate: f32::from(self.beat.rem_euclid(1.0) < 0.5),
+            tempo: self.tempo as f32,
+            playing: f32::from(self.playing),
+        };
+        self.last
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_input_follows_events_and_the_parameter_with_smoothing() {
+        let mut node = ControlInput::new(8_000.0, [220.0, 0.0]);
+        let mut out = [0.0; 8];
+        node.process(&mut out);
+        assert_eq!(out, [220.0; 8], "starts on its parameter value");
+        node.event(EventKind::Control { index: 0, value: 440.0 });
+        node.process(&mut out);
+        assert_eq!(out, [440.0; 8], "no smoothing: immediate");
+        assert_eq!(node.target_parameter(0), Some(440.0), "the event is the new parameter value");
+        node.event(EventKind::Control { index: 1, value: 1.0 });
+        node.process(&mut out);
+        assert_eq!(out, [440.0; 8], "other indices are ignored");
+        assert!(node.set_parameter(1, 10.0));
+        assert!(node.set_parameter(0, 0.0));
+        node.process(&mut out);
+        assert!(out[0] > 400.0 && out[7] < out[0], "ramps down over 10 ms: {out:?}");
+    }
+
+    #[test]
+    fn link_clock_runs_the_beat_between_snapshots_and_ticks_bars() {
+        // 120 BPM at 1 kHz: a beat every 500 samples, a bar every 2000.
+        let mut node = LinkClock::new(1_000.0, [4.0]);
+        node.event(EventKind::Control { index: LINK_TEMPO, value: 120.0 });
+        node.event(EventKind::Control { index: LINK_BEAT, value: 0.0 });
+        node.event(EventKind::Control { index: LINK_PLAYING, value: 1.0 });
+        let (mut beats, mut bars) = (0, 0);
+        // 4100 samples: beat 8.2, so the eighth beat and second bar have passed.
+        for _ in 0..4_100 {
+            let frame = node.process_sample();
+            beats += frame.beat as u32;
+            bars += frame.bar as u32;
+        }
+        assert_eq!((beats, bars), (8, 2));
+        let frame = node.last();
+        assert!((frame.phase - 0.05).abs() < 0.005, "0.2 beats into the bar: {}", frame.phase);
+        assert_eq!((frame.tempo, frame.playing), (120.0, 1.0));
+        // A slightly late snapshot nudges the beat; a jump is taken at once.
+        node.event(EventKind::Control { index: LINK_BEAT, value: 8.1 });
+        let nudged = node.process_sample().phase;
+        assert!(nudged > 0.045 && nudged < 0.05, "a fraction of the 0.1 beat error: {nudged}");
+        // Snapshots that stay the same amount behind stop moving the clock.
+        for _ in 0..40 {
+            let behind = (node.beat - 0.1) as f32;
+            node.event(EventKind::Control { index: LINK_BEAT, value: behind });
+            node.process_sample();
+        }
+        let before = node.beat;
+        node.event(EventKind::Control { index: LINK_BEAT, value: (before - 0.1) as f32 });
+        assert!((node.beat - before).abs() < 1e-3, "a steady delay is bias, not drift: {}", node.beat - before);
+        node.event(EventKind::Control { index: LINK_BEAT, value: 10.0 });
+        assert!((node.process_sample().phase - 0.5).abs() < 0.01, "jumped to beat 10 of a 4 quantum");
+        node.event(EventKind::Control { index: LINK_PLAYING, value: 0.0 });
+        assert_eq!(node.process_sample().playing, 0.0);
+    }
+}

@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  commit-attribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Reject Co-Authored-By trailers and AI/agent commit authors
+        run: |
+          set -euo pipefail
+          agent_re='(claude|anthropic|cursoragent|cursor[[:space:]_-]*agent|openai|codex|chatgpt|copilot|gemini|aider|windsurf|devin|\[bot\]|@anthropic\.com|@cursor\.com)'
+          failed=0
+          for sha in $(git rev-list HEAD); do
+            meta="$(git show -s --format='%an%n%ae%n%cn%n%ce' "$sha")"
+            body="$(git show -s --format='%B' "$sha")"
+            if printf '%s\n' "$body" | grep -Eiq '^[[:space:]]*co-authored-by[[:space:]]*:'; then
+              echo "::error::Commit $sha contains a forbidden Co-Authored-By trailer."
+              failed=1
+            fi
+            if printf '%s\n' "$meta" | grep -Eiq "$agent_re"; then
+              echo "::error::Commit $sha contains a forbidden AI/agent author or committer:"
+              printf '%s\n' "$meta"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify public hygiene and SKILL.md parity
+        run: |
+          set -euo pipefail
+          diff -u SKILL.md packages/manifold/SKILL.md
+          if [ -d vendor ]; then
+            echo "::error::Vendored third-party directory vendor/ is forbidden."
+            exit 1
+          fi
+          if find . -maxdepth 6 \( -iname '*nacre*' -o -iname '*manifold-studio*' \) -not -path './node_modules/*' | grep -q .; then
+            echo "::error::Forbidden Nacre or Manifold Studio filenames found."
+            exit 1
+          fi
+          if find . -maxdepth 5 -name '*.bundle.js' -not -path './node_modules/*' | grep -q .; then
+            echo "::error::Prebuilt .bundle.js files are forbidden in the public repo."
+            exit 1
+          fi
+          if grep -rniI "nacre\|manifold-studio\|studio-field-rules\|studio-output-probe\|@manifold/author\|manifold-author\|/home/shamanic\|wubulon" \
+              crates/ packages/ projects/ web/src/ web/tests/ web/vite.config.js docs/ scripts/ README.md SKILL.md 2>/dev/null; then
+            echo "::error::Forbidden downstream product or local path reference found."
+            exit 1
+          fi
+
+      - name: Rust core and project-js tests
+        run: |
+          cargo test -p manifold-core -p manifold-services
+          cargo test -p manifold-project-js --test custom_nodes --test interrupted_array_search
+
+      - name: Build WebAssembly runtime
+        run: ./scripts/build-wasm.sh
+
+      - name: Install JS packages
+        run: |
+          npm --prefix packages/manifold ci --no-audit --no-fund
+          npm --prefix packages/manifold-ui-web ci --no-audit --no-fund
+          npm --prefix web install --no-audit --no-fund
+
+      - name: Typecheck & JS tests
+        run: |
+          npx --prefix web tsc --project packages/manifold/tsconfig.json
+          npm --prefix web test
+
+      - name: Build web workbench
+        run: npm --prefix web run build
