@@ -14,7 +14,7 @@ use manifold_core::graph::{GraphError, SignalKind};
 use manifold_core::node_abi::encode_event;
 use serde_json::Value;
 
-#[cfg(all(target_arch = "wasm32", not(feature = "prepared-worklet")))]
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "manifold_ext")]
 unsafe extern "C" {
     fn ext_create(
@@ -51,8 +51,11 @@ unsafe extern "C" {
     fn ext_apply_command(handle: u32, opcode: u32, args_ptr: *const f32, args_len: usize) -> u32;
 }
 
-// Native / prepared-worklet fallback bridge (allows full native unit tests via ModuleHost).
-#[cfg(not(all(target_arch = "wasm32", not(feature = "prepared-worklet"))))]
+// Native fallback bridge (allows full native unit tests via ModuleHost).
+// Both wasm32 runtimes (`manifold.wasm` and shared-memory `manifold-prepared.wasm`)
+// import the real `manifold_ext` host bridge; in prepared mode the compiler Worker
+// and the AudioWorklet each provide their own bridge over the same handle space.
+#[cfg(not(target_arch = "wasm32"))]
 mod native_bridge {
     use manifold_core::node_abi::ModuleHost;
     use std::cell::RefCell;
@@ -190,7 +193,7 @@ mod native_bridge {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", not(feature = "prepared-worklet"))))]
+#[cfg(not(target_arch = "wasm32"))]
 use native_bridge::{
     ext_apply_command, ext_create, ext_destroy, ext_meter, ext_parameter_target, ext_process,
     ext_receive_resource, ext_reset, ext_send_event, ext_set_parameter,
@@ -218,9 +221,9 @@ impl CustomNode for DynamicWasmNode {
         let in_ports = ctx.input_count().min(MAX_CUSTOM_PORTS);
         let out_ports = ctx.output_count().min(MAX_CUSTOM_PORTS);
 
-        #[cfg(all(target_arch = "wasm32", not(feature = "prepared-worklet")))]
+        #[cfg(target_arch = "wasm32")]
         type Addr = u32;
-        #[cfg(not(all(target_arch = "wasm32", not(feature = "prepared-worklet"))))]
+        #[cfg(not(target_arch = "wasm32"))]
         type Addr = usize;
 
         let mut in_ptrs = [0 as Addr; MAX_CUSTOM_PORTS * 2];

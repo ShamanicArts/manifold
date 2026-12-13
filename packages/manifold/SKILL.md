@@ -41,6 +41,10 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 npx manifold describe list
 npx manifold describe modulatedSvf --json
 
+# 1b. See which .wasm ships which primitives: core manifold.wasm vs on-demand packs (sizes, ports, param counts).
+npx manifold packs
+npx manifold packs manifold-fx --json   # or `npx manifold packs core`
+
 # 2. Optional: scaffold a minimal runnable starter (--effect or --instrument):
 npx manifold init my-fx --effect
 
@@ -69,7 +73,7 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
 
 1. **Always author through `Device` (`createDevice`, `createEffect`, `createInstrument`).** `createEffect` declares stereo `audio` input/output buses by default and `createInstrument` declares a `midi` input + stereo `audio` output (use `createDevice` for custom mono or multi-channel buses). Declare nodes, typed connections, controls, and presentation once; the exact same `Device` runs in headless Node, browsers, plain iframes, and native CLAP/VST3 hosts. Never drop to low-level `createGraphWorkspace` for normal authoring.
 2. **Audio stays lock-free in Rust/WASM.** Never use `ScriptProcessorNode`. All DSP runs in Rust/WASM inside an `AudioWorklet` (browser) or `manifold.wasm` (headless Node).
-3. **Browser execution adapts automatically (COOP/COEP optional) + modular dynamic packs:** `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically run `worklet` mode (`manifold.wasm` core + on-demand `packs/manifold-fx.wasm` / `packs/manifold-spectral.wasm` (eq8, three-band-eq, legacy-filter, granulator, spectrum-analyzer, fft-spectrum) + user `modules: ['./my_node.wasm']`; the M-201 tape deck ships separately as `packs/manifold-tape.wasm`). Stateful pack/custom nodes take PCM and commands through `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })` and `sendNodeCommand(engine, nodeId, opcode, args)` from `@shamanicarts/manifold/wasm-bridge` (Rust side: `CustomNode::receive_resource` / `apply_command`) in plain pages, iframes, or whenever dynamic `.wasm` modules are provided, and can run `prepared` mode (`SharedArrayBuffer`) when cross-origin isolated.
+3. **Browser execution adapts automatically (COOP/COEP optional) + modular dynamic packs:** `startInstrument`, `startEffect`, and `BrowserDeviceHost` run `prepared` mode (`SharedArrayBuffer`, off-thread graph compilation) when cross-origin isolated and `worklet` mode in plain pages and iframes. Both modes load the lean core plus on-demand `packs/manifold-fx.wasm`, `packs/manifold-spectral.wasm` (`eq8`, `three-band-eq`, `legacy-filter`, `granulator`, `spectrum-analyzer`, `fft-spectrum`), and user `modules: ['./my_node.wasm']` dynamically (the M-201 tape deck ships separately as `packs/manifold-tape.wasm`), so passing `modules` never changes the mode. Stateful pack/custom nodes take PCM and commands through `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })` and `sendNodeCommand(engine, nodeId, opcode, args)` from `@shamanicarts/manifold/wasm-bridge` (Rust side: `CustomNode::receive_resource` / `apply_command`).
 4. **Controls inherit native ranges and validate immediately:**
    - `device.control(name, param, opts?)` inherits `label`, `min`, `max`, and `default` automatically when omitted (or merges partial overrides on both built-in primitives and forwarded nested child controls).
    - Custom `min`/`max` must stay inside the native Rust parameter range (values are in the native domain, not remapped). Invalid ranges or defaults throw immediately with the exact allowed `[min, max]`.

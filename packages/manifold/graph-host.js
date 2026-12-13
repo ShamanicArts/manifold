@@ -41,7 +41,7 @@ export class BrowserGraphHost {
     this.#modules = Array.isArray(modules) ? [...modules] : [];
     if (execution === 'prepared') {
       if (typeof SharedArrayBuffer === 'undefined' || !globalThis.crossOriginIsolated) throw new Error('Prepared execution requires a cross-origin isolated document');
-      this.#preparedRuntime = new PreparedGraphRuntime(context, { wasmUrl: preparedWasmUrl, workletUrl: preparedWorkletUrl, compilerUrl: preparedCompilerUrl });
+      this.#preparedRuntime = new PreparedGraphRuntime(context, { wasmUrl: preparedWasmUrl, workletUrl: preparedWorkletUrl, compilerUrl: preparedCompilerUrl, modules: this.#modules });
     }
   }
 

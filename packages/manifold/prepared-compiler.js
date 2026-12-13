@@ -2,8 +2,173 @@
 import { PORT_CATALOG } from './catalog.generated.js';
 import { decodeSampleAsset } from './sample-assets.js';
 import { assertCustomMatch, getCustomNode, registerCustomManifest, validateCustomSpec } from './custom-nodes.js';
+import { packNodeConfig } from './pack-manifest.js';
 let wasm;
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+// Dynamic `manifold-node-v1` modules (official packs + user `.wasm` nodes).
+// The compiler owns a *shadow* instance of each module: `ext_create` during
+// preparation builds a real node here so Rust can validate parameters and read
+// back targets, while every accepted mutation is recorded. At handoff the
+// shadow is destroyed and the record (type, config, ops) travels with the
+// prepared engine so the AudioWorklet builds its own audio instance in
+// `onmessage`, before the candidate can be claimed by process().
+const nodeModules = []; // index -> { exports, types: Map<typeId, spec> }
+const externalTypes = new Map(); // typeId -> module index
+const externalSpecs = new Map(); // typeId -> manifest spec
+const extRecords = new Map(); // handle -> shadow + replay record, not yet handed off
+const handedOff = new Set(); // handles owned by audio instances
+let releasedNodes = [];
+let nextExtHandle = 1, generation = 0;
+const shadowMemory = new WeakMap();
+function moduleBytes(mod) {
+  let view = shadowMemory.get(mod);
+  if (!view || view.buffer !== mod.memory.buffer) { view = new Uint8Array(mod.memory.buffer); shadowMemory.set(mod, view); }
+  return view;
+}
+const extImports = {
+  ext_create(typePtr, typeLen, cfgPtr, cfgLen, sampleRate, maxFrames) {
+    const typeId = decoder.decode(new Uint8Array(wasm.memory.buffer, typePtr, typeLen).slice());
+    const config = decoder.decode(new Uint8Array(wasm.memory.buffer, cfgPtr, cfgLen).slice());
+    const moduleIndex = externalTypes.get(typeId);
+    if (moduleIndex === undefined) return 0;
+    const mod = nodeModules[moduleIndex].exports;
+    const typeBytes = encoder.encode(typeId), cfgBytes = encoder.encode(config);
+    const ptr = mod.manifold_node_buffer(typeBytes.length + cfgBytes.length);
+    if (!ptr) return 0;
+    const bytes = moduleBytes(mod);
+    bytes.set(typeBytes, ptr); bytes.set(cfgBytes, ptr + typeBytes.length);
+    const local = mod.manifold_node_create(ptr, typeBytes.length, ptr + typeBytes.length, cfgBytes.length, sampleRate, maxFrames);
+    if (!local) return 0;
+    const handle = nextExtHandle++;
+    extRecords.set(handle, { mod, local, generation, record: { handle, module: moduleIndex, typeId, typeBytes, configBytes: cfgBytes, sampleRate, maxFrames,
+      inputs: externalSpecs.get(typeId).inputs.map(port => port.signal),
+      outputs: externalSpecs.get(typeId).outputs.map(port => port.signal), ops: [] } });
+    return handle;
+  },
+  ext_destroy(handle) {
+    const entry = extRecords.get(handle);
+    if (entry) { entry.mod.manifold_node_destroy(entry.local); extRecords.delete(handle); }
+    else if (handedOff.delete(handle)) releasedNodes.push(handle);
+  },
+  // Preparation never renders audio; only the AudioWorklet instance processes.
+  ext_process() {},
+  ext_set_parameter(handle, id, value) {
+    const entry = extRecords.get(handle);
+    if (!entry) return 0;
+    const accepted = entry.mod.manifold_node_set_parameter(entry.local, id, value);
+    if (accepted === 1) entry.record.ops.push([0, id, value]);
+    return accepted;
+  },
+  ext_parameter_target(handle, id) {
+    const entry = extRecords.get(handle);
+    return entry ? entry.mod.manifold_node_parameter_target(entry.local, id) : Number.NaN;
+  },
+  ext_send_event(handle, kind, a, b, c, value) {
+    const entry = extRecords.get(handle);
+    if (!entry) return;
+    entry.mod.manifold_node_send_event(entry.local, kind, a, b, c, value);
+    entry.record.ops.push([2, kind, a, b, c, value]);
+  },
+  ext_reset(handle) {
+    const entry = extRecords.get(handle);
+    if (!entry) return;
+    entry.mod.manifold_node_reset(entry.local);
+    entry.record.ops.push([1]);
+  },
+  ext_meter(handle, band) {
+    const entry = extRecords.get(handle);
+    return entry ? entry.mod.manifold_node_meter(entry.local, band) : Number.NaN;
+  },
+  ext_receive_resource(handle, slot, kind, metaPtr, metaLen, dataPtr, dataLen) {
+    const entry = extRecords.get(handle);
+    if (!entry || typeof entry.mod.manifold_node_receive_resource !== 'function') return 0;
+    const coreF32 = new Float32Array(wasm.memory.buffer);
+    const meta = metaLen ? coreF32.slice(metaPtr >>> 2, (metaPtr >>> 2) + metaLen) : new Float32Array(0);
+    const data = dataLen ? coreF32.slice(dataPtr >>> 2, (dataPtr >>> 2) + dataLen) : new Float32Array(0);
+    const mod = entry.mod;
+    const dst = mod.manifold_node_resource_buffer(metaLen + dataLen);
+    if ((metaLen + dataLen) && !dst) return 0;
+    if (metaLen + dataLen) {
+      const modF32 = new Float32Array(mod.memory.buffer, dst, metaLen + dataLen);
+      if (metaLen) modF32.set(meta, 0);
+      if (dataLen) modF32.set(data, metaLen);
+    }
+    const accepted = mod.manifold_node_receive_resource(entry.local, slot, kind, metaLen, dataLen);
+    if (accepted === 1) entry.record.ops.push([3, slot, kind, meta, data]);
+    return accepted;
+  },
+  ext_apply_command(handle, opcode, argsPtr, argsLen) {
+    const entry = extRecords.get(handle);
+    if (!entry || typeof entry.mod.manifold_node_apply_command !== 'function') return 0;
+    const coreF32 = new Float32Array(wasm.memory.buffer);
+    const args = argsLen ? coreF32.slice(argsPtr >>> 2, (argsPtr >>> 2) + argsLen) : new Float32Array(0);
+    const mod = entry.mod;
+    const dst = mod.manifold_node_resource_buffer(argsLen);
+    if (argsLen && !dst) return 0;
+    if (argsLen) new Float32Array(mod.memory.buffer, dst, argsLen).set(args);
+    const accepted = mod.manifold_node_apply_command(entry.local, opcode, argsLen);
+    if (accepted === 1) entry.record.ops.push([4, opcode, args]);
+    return accepted;
+  },
+};
+
+/** Load one compiled node module at a runtime-assigned index; returns its manifest. */
+async function loadNodeModule(index, module) {
+  if (nodeModules[index]) return nodeModules[index].manifest;
+  const mod = (await WebAssembly.instantiate(module, {})).exports;
+  if (mod.manifold_node_abi_version?.() !== 1) throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
+  const length = mod.manifold_node_manifest_len();
+  const ptr = length ? mod.manifold_node_buffer(length) : 0;
+  if (!ptr || mod.manifold_node_manifest_copy(ptr, length) !== length) throw new Error('Failed to read node module manifest');
+  const bytes = new Uint8Array(mod.memory.buffer, ptr, length).slice();
+  const manifest = JSON.parse(decoder.decode(bytes));
+  const corePtr = wasm.manifold_custom_buffer(length);
+  if (!corePtr) throw new Error('Node module manifest upload failed');
+  new Uint8Array(wasm.memory.buffer, corePtr, length).set(bytes);
+  if (wasm.manifold_register_external_node(corePtr, length) !== 1) throw new Error('manifold-prepared.wasm rejected node module manifest');
+  for (const spec of manifest.nodes ?? []) { externalTypes.set(spec.typeId, index); externalSpecs.set(spec.typeId, spec); }
+  nodeModules[index] = { exports: mod, manifest };
+  return manifest;
+}
+
+/** Hand this preparation's live shadows to the audio owner as replayable records.
+ * Shadows left by an earlier failed preparation stay here until Rust drops them. */
+function handOffNodeRecords() {
+  const records = [];
+  for (const [handle, entry] of extRecords) {
+    if (entry.generation !== generation) continue;
+    entry.mod.manifold_node_destroy(entry.local);
+    records.push(entry.record); handedOff.add(handle); extRecords.delete(handle);
+  }
+  return records;
+}
+
+function addExternalNode(nodeId, typeId, config) {
+  const type = encoder.encode(typeId), bytes = encoder.encode(JSON.stringify(config ?? {}));
+  const ptr = wasm.manifold_custom_buffer(type.length + bytes.length);
+  if (!ptr) throw new Error('Custom node upload failed');
+  const memory = new Uint8Array(wasm.memory.buffer, ptr, type.length + bytes.length);
+  memory.set(type); memory.set(bytes, type.length);
+  return wasm.manifold_graph_custom_node(nodeId, ptr, type.length, ptr + type.length, bytes.length);
+}
+
+function addGraphNode(node) {
+  const packType = `manifold/${node.type}`;
+  if (!node.customSpec && externalTypes.has(packType)) {
+    return addExternalNode(node.id, packType, packNodeConfig(node));
+  }
+  if (externalTypes.has(node.type)) {
+    // An authored spec must describe exactly the node the loaded module exports.
+    if (node.customSpec) assertCustomMatch(validateCustomSpec(externalSpecs.get(node.type)), validateCustomSpec(node.customSpec));
+    return addExternalNode(node.id, node.type, node.config ?? {});
+  }
+  if (node.customSpec) return addCustomNode(node);
+  const entry = PORT_CATALOG[node.type];
+  if (!entry) throw new Error(`Node type "${node.type}" is not loaded; pass its .wasm module in { modules: [...] }`);
+  return wasm.manifold_graph_node(node.id, entry.code, node.a ?? 0, node.b ?? 0);
+}
 
 function discoverCustomNodes() {
   if (wasm.manifold_register_custom_nodes && wasm.manifold_register_custom_nodes() !== 1) {
@@ -44,7 +209,7 @@ self.onmessage = async ({ data }) => {
     if (data.type === 'init') {
       wasm = (await WebAssembly.instantiate(data.module, { env: {
         memory: data.memory, manifold_allocation_probe() {},
-      } })).exports;
+      }, manifold_ext: extImports })).exports;
       if (wasm.memory !== data.memory || wasm.manifold_version?.() !== 5
         || wasm.manifold_prepared_version?.() !== 4) throw new Error('Incompatible shared prepared graph module');
       const tls = wasm.manifold_prepared_allocate(wasm.__tls_size.value, wasm.__tls_align.value);
@@ -54,14 +219,16 @@ self.onmessage = async ({ data }) => {
       if (!stack) throw new Error('Compiler stack allocation failed');
       wasm.__stack_pointer.value = stack + 1048576;
       postMessage({ type: 'initialized', customManifest: discoverCustomNodes() });
+    } else if (data.type === 'load-modules') {
+      const manifests = [];
+      for (const { index, module } of data.modules) manifests.push({ index, manifest: await loadNodeModule(index, module) });
+      postMessage({ type: 'modules-loaded', requestId: data.requestId, manifests });
     } else if (data.type === 'prepare') {
-      const started = performance.now(), graph = data.project.signal;
+      const started = performance.now(), graph = data.project.signal; generation++;
       if (!wasm || wasm.manifold_graph_begin(graph.nodes.length, graph.connections.length) !== 1
         || wasm.manifold_graph_patchable(1) !== 1) throw new Error('Graph capacity exceeded');
       for (const node of graph.nodes) {
-        const added = node.customSpec ? addCustomNode(node)
-          : wasm.manifold_graph_node(node.id, PORT_CATALOG[node.type].code, node.a ?? 0, node.b ?? 0);
-        if (added !== 1) {
+        if (addGraphNode(node) !== 1) {
           throw new Error(`Rust rejected node ${node.id}`);
         }
       }
@@ -140,14 +307,16 @@ self.onmessage = async ({ data }) => {
       } catch (error) {
         handles.delete(handle); wasm.manifold_prepared_release(handle); throw error;
       }
+      const nodeInstances = handOffNodeRecords();
       // No compiler access to this engine follows until an explicit retire.
-      postMessage({ type: 'prepared', requestId: data.requestId, handle,
+      postMessage({ type: 'prepared', requestId: data.requestId, handle, nodeInstances,
         inputPtr: wasm.manifold_prepared_input_ptr(handle), outputPtr: wasm.manifold_prepared_output_ptr(handle),
         preparationMs: performance.now() - started, memoryBytes: wasm.memory.buffer.byteLength });
     } else if (data.type === 'retire') {
       if (!handles.delete(data.handle)) throw new Error('Invalid retired handle');
+      releasedNodes = [];
       wasm.manifold_prepared_release(data.handle);
-      postMessage({ type: 'retired', requestId: data.requestId });
+      postMessage({ type: 'retired', requestId: data.requestId, releasedNodes });
     } else if (data.type === 'close') {
       for (const handle of handles) wasm.manifold_prepared_release(handle);
       handles.clear(); postMessage({ type: 'closed', requestId: data.requestId }); self.close();

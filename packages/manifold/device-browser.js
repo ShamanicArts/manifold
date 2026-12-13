@@ -17,10 +17,10 @@ export class BrowserDeviceHost {
 
   constructor(context, options = {}) {
     this.#context = context;
-    const hasModules = Array.isArray(options.modules) && options.modules.length > 0;
+    // Both modes load manifold-node-v1 packs and `modules` dynamically, so the
+    // choice depends only on whether shared memory is available.
     const execution = options.execution
-      ?? (hasModules ? 'worklet'
-        : (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined' ? 'prepared' : 'worklet'));
+      ?? (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined' ? 'prepared' : 'worklet');
     this.#host = new BrowserGraphHost(context, { ...options, execution });
   }
 

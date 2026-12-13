@@ -182,3 +182,30 @@ export default s;
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('manifold packs reports core + every on-demand pack, and drills into one pack', async () => {
+  const { listPrimitives } = await import('@shamanicarts/manifold');
+  const { PACK_MANIFEST } = await import('../../packages/manifold/pack-manifest.js');
+  const { statSync } = await import('node:fs');
+  const summary = JSON.parse(execFileSync('node', [CLI, 'packs', '--json'], { encoding: 'utf8' }));
+  assert.deepEqual(summary.map((entry) => entry.id), ['core', ...Object.keys(PACK_MANIFEST)]);
+  // Core and packs partition the public primitive set: nothing lost, nothing doubled.
+  const detailed = summary.map((entry) => JSON.parse(execFileSync('node', [CLI, 'packs', entry.id, '--json'], { encoding: 'utf8' })));
+  const core = detailed.find((entry) => entry.id === 'core');
+  const fx = detailed.find((entry) => entry.id === 'manifold-fx');
+  const listed = detailed.flatMap((entry) => entry.primitives).map((p) => p.exportName).sort();
+  assert.deepEqual(listed, listPrimitives().map((p) => p.exportName).sort());
+  assert.equal(summary[0].primitiveCount, core.primitives.length);
+  // Sizes are the real artifacts the browser/headless hosts fetch.
+  const packUrl = new URL('../../packages/manifold/' + fx.wasm, import.meta.url);
+  assert.equal(fx.bytes, statSync(packUrl).size);
+  assert.deepEqual(Object.fromEntries(fx.primitives.map((p) => [p.type, p.typeId])), PACK_MANIFEST['manifold-fx'].types);
+  const reverb = fx.primitives.find((p) => p.exportName === 'reverb');
+  assert.deepEqual(reverb.inputs, [{ name: 'audio', signal: 'audio' }]);
+  assert.ok(reverb.parameterCount > 0);
+
+  const text = execFileSync('node', [CLI, 'packs'], { encoding: 'utf8' });
+  assert.match(text, /manifold-fx/);
+  assert.match(text, /reverb/);
+  assert.throws(() => execFileSync('node', [CLI, 'packs', 'no-such-pack'], { stdio: 'pipe' }), /Unknown pack/);
+});

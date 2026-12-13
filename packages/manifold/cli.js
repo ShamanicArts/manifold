@@ -9,6 +9,7 @@ import { describePrimitive, listPrimitives } from './creative.js';
 import { isDevice, lowerDevice } from './device.js';
 import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from './headless.js';
 import { createDevicePackage, createPluginExportManifest, readProjectPackage } from './package.js';
+import { PACK_MANIFEST } from './pack-manifest.js';
 
 const PKG_DIR = dirname(fileURLToPath(import.meta.url));
 const MIME = {
@@ -27,6 +28,7 @@ const HELP = `manifold — inspect, render, preview, package, export, and scaffo
 
 Usage:
   manifold describe [primitive | list] [--json]
+  manifold packs    [core | <pack-id>] [--json]
   manifold inspect  <device.js> [--json]
   manifold render   <device.js> [--input chord|saw|sine|noise|impulse|silence|<in.wav>]
                     [--seconds 1.5] [--rate 48000] [--note 60,64,67]
@@ -196,6 +198,92 @@ function cmdDescribe(positionals, flags) {
     }
   }
   console.log(`\n  import { createEffect, ${spec.exportName} } from '@shamanicarts/manifold';`);
+  return 0;
+}
+
+async function wasmSize(url) {
+  try { return (await stat(fileURLToPath(url))).size; } catch { return null; }
+}
+
+function packPrimitive(p) {
+  return {
+    type: p.type,
+    exportName: p.exportName,
+    inputs: (p.inputs ?? []).filter((port) => port.parameter === undefined || port.parameter === null)
+      .map((port) => ({ name: port.name, signal: port.signal })),
+    outputs: (p.outputs ?? []).map((port) => ({ name: port.name, signal: port.signal })),
+    parameterCount: (p.parameters ?? []).length,
+  };
+}
+
+/** Core manifold.wasm + every manifold-node-v1 pack, with what each contributes. */
+async function packInventory() {
+  const primitives = listPrimitives();
+  const packed = new Set(Object.values(PACK_MANIFEST).flatMap((pack) => Object.keys(pack.types)));
+  const coreUrl = new URL('./runtime/manifold.wasm', import.meta.url);
+  const entries = [{
+    id: 'core',
+    wasm: relative(PKG_DIR, fileURLToPath(coreUrl)),
+    bytes: await wasmSize(coreUrl),
+    primitives: primitives.filter((p) => !packed.has(p.type)).map(packPrimitive),
+  }];
+  for (const pack of Object.values(PACK_MANIFEST)) {
+    entries.push({
+      id: pack.id,
+      wasm: relative(PKG_DIR, fileURLToPath(pack.url)),
+      bytes: await wasmSize(pack.url),
+      primitives: primitives.filter((p) => p.type in pack.types)
+        .map((p) => ({ ...packPrimitive(p), typeId: pack.types[p.type] })),
+    });
+  }
+  return entries;
+}
+
+const kib = (bytes) => (bytes === null ? 'missing' : `${(bytes / 1024).toFixed(1)} KiB`);
+
+async function cmdPacks(positionals, flags) {
+  if (flags.help) {
+    console.log('Usage: manifold packs [core | <pack-id>] [--json]\n  List core manifold.wasm and the manifold-node-v1 .wasm packs loaded on demand, or every primitive in one of them.');
+    return 0;
+  }
+  const inventory = await packInventory();
+  const target = positionals[0];
+  if (target === undefined) {
+    if (flags.json) {
+      console.log(JSON.stringify(inventory.map(({ primitives, ...entry }) => ({
+        ...entry, primitiveCount: primitives.length,
+        ...(entry.id === 'core' ? {} : { primitives: primitives.map((p) => p.exportName) }),
+      })), null, 2));
+      return 0;
+    }
+    for (const entry of inventory) {
+      const label = entry.id === 'core'
+        ? 'core (always loaded)'
+        : entry.primitives.length
+          ? `${entry.id} (loaded when a graph uses it)`
+          : `${entry.id} (standalone pack module; load explicitly by URL)`;
+      console.log(`${label}\n  ${entry.wasm}  ${kib(entry.bytes)}  ${entry.primitives.length} primitives`);
+      if (entry.id !== 'core' && entry.primitives.length) {
+        console.log(`  ${entry.primitives.map((p) => p.exportName).join(', ')}`);
+      }
+    }
+    console.log("\nRun 'manifold packs <id>' (e.g. 'manifold packs manifold-fx' or 'manifold packs core') for ports.");
+    return 0;
+  }
+  const entry = inventory.find((item) => item.id === target);
+  if (!entry) {
+    throw new Error(`Unknown pack '${target}'. Known: ${inventory.map((item) => item.id).join(', ')}`);
+  }
+  if (flags.json) {
+    console.log(JSON.stringify(entry, null, 2));
+    return 0;
+  }
+  console.log(`${entry.id} — ${entry.wasm}  ${kib(entry.bytes)}  ${entry.primitives.length} primitives\n`);
+  for (const p of entry.primitives) {
+    const ins = p.inputs.map((port) => `${port.name}:${port.signal}`).join(', ') || 'none';
+    const outs = p.outputs.map((port) => `${port.name}:${port.signal}`).join(', ') || 'none';
+    console.log(`  ${p.exportName.padEnd(24)} (${p.type.padEnd(22)})  in:[${ins}]  out:[${outs}]  params:${p.parameterCount}`);
+  }
   return 0;
 }
 
@@ -1079,6 +1167,7 @@ async function main() {
   const { positionals, flags } = parseArgs(rest);
   switch (command) {
     case 'describe': return cmdDescribe(positionals, flags);
+    case 'packs': return await cmdPacks(positionals, flags);
     case 'inspect': return await cmdInspect(positionals, flags);
     case 'render': return await cmdRender(positionals, flags);
     case 'preview': return await cmdPreview(positionals, flags);

@@ -37,10 +37,14 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 ### Rust workspace (`crates/`)
 | Crate | Responsibility |
 |---|---|
-| `crates/manifold-node` | Lightweight zero-bloat node contract (`CustomNode`, `CustomNodeFactory`, `CustomProcessCtx`, `NodeRegistry`, `EventKind`) and `manifold-node-v1` dynamic `.wasm` module ABI (`export_node_module!`). |
-| `crates/manifold-pack-fx` | Modular FX DSP pack (22 effects: reverb, shimmer, delays, chorus, phaser, dynamics, saturation, EQ/filters) — compiles to dynamic `runtime/packs/manifold-fx.wasm` or links statically via `manifold-core`'s `pack-fx` feature. |
-| `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan`, core DSP primitives, `CaptureRing`, `LoopLayer`, `TapeDeck`, `MidiArpeggiator`, and portable graph execution (`native` + `wasm32-unknown-unknown`). |
-| `crates/manifold-web` | Thin `wasm32` ABI for browser `AudioWorklet` (`manifold.wasm` core + dynamic `manifold-node-v1` loader, and `manifold-prepared.wasm`). |
+| `crates/manifold-node` | Lightweight zero-bloat node contract (`CustomNode`, `CustomNodeFactory`, `CustomProcessCtx`, `NodeRegistry`, `EventKind`, typed resource/command port) and `manifold-node-v1` dynamic `.wasm` module ABI (`export_node_module!`). |
+| `crates/manifold-pack-fx` | Modular FX DSP pack (22 effects: reverb, shimmer, delays, chorus, phaser, dynamics, saturation, filters) — dynamic `runtime/packs/manifold-fx.wasm` or statically linked via `pack-fx`. |
+| `crates/manifold-pack-spectral` | Spectral/EQ/granular pack (`eq8`, `three-band-eq`, `legacy-filter`, `granulator`, `spectrum-analyzer`, `fft-spectrum`, `phase_vocoder`, `sine_bank`, `partial_nodes`, `temporal_partials`, `spectral_targets`) — dynamic `runtime/packs/manifold-spectral.wasm` or statically linked via `pack-spectral`. |
+| `crates/manifold-pack-tape` | M-201 varispeed tape deck + Beat Shuffle (`tape_deck`, `manifold/tape-deck`, and standalone `manifold_tape_*` Wasm ABI) — dynamic `runtime/packs/manifold-tape.wasm` or statically linked via `pack-tape`. |
+| `crates/manifold-pack-sampler` | Sample region, sample instrument, and sample analysis library crate. |
+| `crates/manifold-pack-looper` | Loop capture, loop layer, looper control, and capture timing library crate. |
+| `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan`, core DSP primitives, `MidiArpeggiator`, and portable graph execution (`native` + `wasm32-unknown-unknown`). |
+| `crates/manifold-web` | Thin `wasm32` ABI for browser `AudioWorklet` (`manifold.wasm` and `manifold-prepared.wasm`), both loading dynamic `manifold-node-v1` packs & custom nodes on demand. |
 | `crates/manifold-native` | Native project parsing, off-thread preparation, state handoff, sample/loop publication, and Rust `GraphWorkspace`. |
 | `crates/manifold-project-js` | Native QuickJS control-thread runtime (`rquickjs`), bounded execution budgets, and packaged JS project host (strictly off the audio thread). |
 | `crates/manifold-services` | Native host services (OSC, TCP/UDP, clock/Link adapters) — strictly off the audio thread, zero GPL. |

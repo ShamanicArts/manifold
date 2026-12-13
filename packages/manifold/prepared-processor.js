@@ -1,6 +1,143 @@
 // Audio-thread ownership of explicitly prepared Rust engines. No live graph
-// construction, module instantiation, resource allocation or retirement here.
+// construction or retirement here; node-module instantiation and resource
+// allocation happen only in port.onmessage, never inside process().
 const CAPACITY = 2048;
+
+// Audio-owner side of dynamic `manifold-node-v1` modules. Module instances and
+// node instances are created only in port.onmessage (load-modules / publish),
+// from records the compiler Worker prepared. ext_process copies planar blocks
+// with plain index loops over cached views: no closures, views or Rust heap.
+class PreparedNodeModules {
+  constructor() { this.core = null; this.coreBuffer = null; this.coreU32 = null; this.coreF32 = null; this.modules = []; this.slots = new Map(); }
+  bind(memory) { this.memory = memory; }
+  syncCore() {
+    const buffer = this.memory.buffer;
+    if (buffer !== this.coreBuffer) { this.coreBuffer = buffer; this.coreU32 = new Uint32Array(buffer); this.coreF32 = new Float32Array(buffer); }
+  }
+  load(index, module) {
+    if (this.modules[index]) return;
+    const exports = new WebAssembly.Instance(module, {}).exports;
+    if (exports.manifold_node_abi_version?.() !== 1) throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
+    this.modules[index] = { exports, buffer: null, f32: null, u8: null };
+  }
+  views(entry) {
+    const buffer = entry.exports.memory.buffer;
+    if (buffer !== entry.buffer) { entry.buffer = buffer; entry.f32 = new Float32Array(buffer); entry.u8 = new Uint8Array(buffer); }
+    return entry;
+  }
+  /** Replay one compiler record into a fresh audio-owned node (off callback). */
+  create(record) {
+    if (this.slots.has(record.handle)) throw new Error(`Duplicate node module handle ${record.handle}`);
+    const entry = this.modules[record.module];
+    if (!entry) throw new Error(`Node module ${record.module} is not loaded on the audio owner`);
+    // Bytes were encoded by the compiler: worklet scopes need not expose TextEncoder.
+    const mod = entry.exports, typeBytes = record.typeBytes, cfgBytes = record.configBytes;
+    const ptr = mod.manifold_node_buffer(typeBytes.length + cfgBytes.length);
+    if (!ptr) throw new Error('Node module buffer allocation failed');
+    const { u8 } = this.views(entry);
+    u8.set(typeBytes, ptr); u8.set(cfgBytes, ptr + typeBytes.length);
+    const local = mod.manifold_node_create(ptr, typeBytes.length, ptr + typeBytes.length, cfgBytes.length, record.sampleRate, record.maxFrames);
+    if (!local) throw new Error(`Node module refused ${record.typeId}`);
+    for (const op of record.ops) {
+      if (op[0] === 0) mod.manifold_node_set_parameter(local, op[1], op[2]);
+      else if (op[0] === 1) mod.manifold_node_reset(local);
+      else if (op[0] === 2) mod.manifold_node_send_event(local, op[1], op[2], op[3], op[4], op[5]);
+      else if (op[0] === 3 && typeof mod.manifold_node_receive_resource === 'function') {
+        const [, slot, kind, meta, data] = op;
+        const dst = mod.manifold_node_resource_buffer(meta.length + data.length);
+        if (dst || (meta.length + data.length) === 0) {
+          if (meta.length + data.length) {
+            const rf32 = new Float32Array(mod.memory.buffer, dst, meta.length + data.length);
+            if (meta.length) rf32.set(meta, 0);
+            if (data.length) rf32.set(data, meta.length);
+          }
+          mod.manifold_node_receive_resource(local, slot, kind, meta.length, data.length);
+        }
+      } else if (op[0] === 4 && typeof mod.manifold_node_apply_command === 'function') {
+        const [, opcode, args] = op;
+        const dst = mod.manifold_node_resource_buffer(args.length);
+        if (dst || args.length === 0) {
+          if (args.length) new Float32Array(mod.memory.buffer, dst, args.length).set(args);
+          mod.manifold_node_apply_command(local, opcode, args.length);
+        }
+      }
+    }
+    // Audio ports stage two planes; control ports stage one (same as wasm-bridge.js).
+    const ports = (signals, pointer) => {
+      const indices = new Int32Array(signals.length * 2);
+      for (let port = 0; port < signals.length; port++) for (let channel = 0; channel < 2; channel++) {
+        const address = channel === 0 || signals[port] === 'audio' ? pointer(local, port, channel) : 0;
+        indices[port * 2 + channel] = address ? address >>> 2 : -1;
+      }
+      return indices;
+    };
+    this.slots.set(record.handle, { entry, mod, local, inputs: record.inputs.length, outputs: record.outputs.length,
+      inIdx: ports(record.inputs, mod.manifold_node_input_ptr), outIdx: ports(record.outputs, mod.manifold_node_output_ptr) });
+  }
+  release(handle) {
+    const slot = this.slots.get(handle);
+    if (!slot) return;
+    slot.mod.manifold_node_destroy(slot.local); this.slots.delete(handle);
+  }
+  imports() {
+    return {
+      ext_create: () => 0, // Graph construction belongs to the compiler Worker.
+      ext_destroy: () => {}, // Retirement belongs to the compiler Worker.
+      ext_process: (handle, frames, inPtrs, inPorts, outPtrs, outPorts) => {
+        const slot = this.slots.get(handle);
+        if (!slot) return;
+        this.syncCore();
+        const entry = this.views(slot.entry), core = this.coreF32, addresses = this.coreU32, local = entry.f32;
+        const inCount = inPorts < slot.inputs ? inPorts : slot.inputs, inBase = inPtrs >>> 2;
+        for (let index = 0; index < inCount * 2; index++) {
+          const source = addresses[inBase + index] >>> 2, target = slot.inIdx[index];
+          if (source && target >= 0) for (let frame = 0; frame < frames; frame++) local[target + frame] = core[source + frame];
+        }
+        slot.mod.manifold_node_process(slot.local, frames);
+        const after = this.views(slot.entry).f32;
+        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs, outBase = outPtrs >>> 2;
+        for (let index = 0; index < outCount * 2; index++) {
+          const target = addresses[outBase + index] >>> 2, source = slot.outIdx[index];
+          if (target && source >= 0) for (let frame = 0; frame < frames; frame++) core[target + frame] = after[source + frame];
+        }
+      },
+      ext_set_parameter: (handle, id, value) => { const slot = this.slots.get(handle); return slot ? slot.mod.manifold_node_set_parameter(slot.local, id, value) : 0; },
+      ext_parameter_target: (handle, id) => { const slot = this.slots.get(handle); return slot ? slot.mod.manifold_node_parameter_target(slot.local, id) : Number.NaN; },
+      ext_send_event: (handle, kind, a, b, c, value) => { const slot = this.slots.get(handle); if (slot) slot.mod.manifold_node_send_event(slot.local, kind, a, b, c, value); },
+      ext_reset: (handle) => { const slot = this.slots.get(handle); if (slot) slot.mod.manifold_node_reset(slot.local); },
+      ext_meter: (handle, band) => { const slot = this.slots.get(handle); return slot ? slot.mod.manifold_node_meter(slot.local, band) : Number.NaN; },
+      ext_receive_resource: (handle, slotId, kind, metaPtr, metaLen, dataPtr, dataLen) => {
+        const slot = this.slots.get(handle);
+        if (!slot || typeof slot.mod.manifold_node_receive_resource !== 'function') return 0;
+        const dst = slot.mod.manifold_node_resource_buffer(metaLen + dataLen);
+        if ((metaLen + dataLen) && !dst) return 0;
+        this.syncCore();
+        if (metaLen + dataLen) {
+          const modF32 = new Float32Array(slot.mod.memory.buffer, dst, metaLen + dataLen);
+          const mBase = metaPtr >>> 2, dBase = dataPtr >>> 2;
+          for (let i = 0; i < metaLen; i++) modF32[i] = this.coreF32[mBase + i];
+          for (let i = 0; i < dataLen; i++) modF32[metaLen + i] = this.coreF32[dBase + i];
+        }
+        return slot.mod.manifold_node_receive_resource(slot.local, slotId, kind, metaLen, dataLen);
+      },
+      ext_apply_command: (handle, opcode, argsPtr, argsLen) => {
+        const slot = this.slots.get(handle);
+        if (!slot || typeof slot.mod.manifold_node_apply_command !== 'function') return 0;
+        const dst = slot.mod.manifold_node_resource_buffer(argsLen);
+        if (argsLen && !dst) return 0;
+        this.syncCore();
+        if (argsLen) {
+          const modF32 = new Float32Array(slot.mod.memory.buffer, dst, argsLen);
+          const aBase = argsPtr >>> 2;
+          for (let i = 0; i < argsLen; i++) modF32[i] = this.coreF32[aBase + i];
+        }
+        return slot.mod.manifold_node_apply_command(slot.local, opcode, argsLen);
+      },
+    };
+  }
+  close() { for (const handle of [...this.slots.keys()]) this.release(handle); this.modules = []; }
+}
+
 class ManifoldPreparedProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super(); this.closed = false; this.active = null; this.pending = null; this.inProcess = false;
@@ -16,11 +153,12 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.eventVelocities = new Uint8Array(this.eventCapacity);
     this.eventValues = new Float32Array(this.eventCapacity);
     this.eventValueBits = new Int32Array(this.eventValues.buffer);
+    this.nodeModules = new PreparedNodeModules(); this.nodeModules.bind(this.memory);
     this.wasm = new WebAssembly.Instance(options.processorOptions.module, { env: {
       memory: this.memory, manifold_allocation_probe: kind => {
         if (this.inProcess) { if (kind === 1) this.processAllocations++; else this.processDeallocations++; }
       },
-    } }).exports;
+    }, manifold_ext: this.nodeModules.imports() }).exports;
     if (this.wasm.memory !== this.memory || this.wasm.manifold_version?.() !== 5
       || this.wasm.manifold_prepared_version?.() !== 4) throw new Error('Incompatible shared prepared graph module');
     const tls = this.wasm.manifold_prepared_allocate(this.wasm.__tls_size.value, this.wasm.__tls_align.value);
@@ -30,8 +168,19 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.port.onmessage = ({ data }) => {
       try {
         if (this.closed && data.type !== 'close') throw new Error('Prepared audio owner is closed');
-        if (data.type === 'publish') {
+        if (data.type === 'load-modules') {
+          for (const { index, module } of data.modules) this.nodeModules.load(index, module);
+          this.port.postMessage({ type: 'modules-loaded', requestId: data.requestId });
+        } else if (data.type === 'release-nodes') {
+          for (const handle of data.handles) this.nodeModules.release(handle);
+          this.port.postMessage({ type: 'nodes-released', requestId: data.requestId });
+        } else if (data.type === 'publish') {
           if (this.pending) throw new Error('Another publication is pending');
+          // Build this candidate's audio-owned node instances before it can be claimed.
+          const created = [];
+          try {
+            for (const record of data.nodeInstances ?? []) { this.nodeModules.create(record); created.push(record.handle); }
+          } catch (error) { for (const handle of created) this.nodeModules.release(handle); throw error; }
           this.pending = { ...data,
             input: new Float32Array(this.memory.buffer, data.inputPtr, CAPACITY * (data.io ? data.io.inputs.reduce((n,b)=>n+b.channels,0) : 4)),
             output: new Float32Array(this.memory.buffer, data.outputPtr, CAPACITY * (data.io ? Math.max(2,data.io.outputs.reduce((n,b)=>n+b.channels,0)) : 2)),
@@ -182,6 +331,7 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
           Atomics.add(this.control, 13, this.eventCount); Atomics.store(this.control, 15, 0);
           this.eventCount = 0; this.eventNodes.fill(null);
           this.active = null; this.pending = null; this.closed = true;
+          this.nodeModules.close();
           this.wasm = null; this.memory = null;
           this.port.postMessage({ type: 'closed', requestId: data.requestId });
         }
