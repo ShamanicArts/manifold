@@ -15,7 +15,7 @@ await player.setControl(cutoff, 3200);
 await player.noteOn(60, 104);
 setTimeout(() => player.noteOff(60), 220);
 
-// Effect (routes an existing Web Audio node through Rust/WASM and out to destination/analyser)
+// Effect (input already owns an AudioContext, so player.close() tears down the host and leaves ctx open — close ctx yourself on Stop)
 const fxPlayer = await startEffect(fx, { input: sourceNode, output: analyser });
 await fxPlayer.setControl(drive, 6.0);
 ```
@@ -43,7 +43,7 @@ await host.setControl(synth.controls.cutoff, 2800);
 `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically fall back to `worklet` mode (`manifold_filter.wasm` with full declared `signal.io` buses) when `window.crossOriginIsolated === false`.
 
 When serving plain HTML without a bundler:
-1. Serve `.wasm` files with `Content-Type: application/wasm` (or run `npx manifold preview ./my-app`).
+1. Serve `.wasm` files with `Content-Type: application/wasm` — `npx manifold preview .` serves `index.html` and `node_modules/` directly with the right MIME types and an automatic free port.
 2. Map bare package specifiers with an import map:
 
 ```html
@@ -67,6 +67,7 @@ If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl,
 import { mountCompactSlider } from '@shamanicarts/manifold-ui-web/slider';
 
 // Give the container element an explicit CSS height (e.g. height: 34px) before mounting.
+// style is optional (defaults to Manifold blue on dark slate); initial paint runs automatically on mount, call .paint() on resize.
 const slider = mountCompactSlider(document.getElementById('cutoffSlot'), {
   label: 'CUTOFF',
   min: 120,

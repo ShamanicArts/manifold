@@ -101,13 +101,16 @@ test('manifold CLI describe, init, inspect, and render --compare work end-to-end
         fileURLToPath(new URL('../../packages/manifold/examples/filter-instrument.js', import.meta.url)),
         '--seconds', '0.3',
         '--compare', 'cutoff=200:10000',
+        '--compare', 'resonance=0.2:1.8',
         '--out', join(scratch, 'out.wav'),
         '--json',
       ], { encoding: 'utf8' }),
     );
     assert.equal(rendered.ok, true);
     assert.equal(rendered.stats.silent, false);
-    assert.equal(rendered.compare.audibleDifference, true);
+    assert.equal(rendered.comparisons.length, 2);
+    assert.equal(rendered.comparisons[0].audibleDifference, true);
+    assert.equal(rendered.comparisons[1].audibleDifference, true);
     assert.ok(rendered.wav.endsWith('out.wav'));
   } finally {
     rmSync(scratch, { recursive: true, force: true });

@@ -44,7 +44,9 @@ export function drawText(ctx, text, x, y, width, height, color, align, fontSize)
   ctx.restore();
 }
 
-export function mountCompactSlider(element, spec) {
+export function mountCompactSlider(element, spec = {}) {
+  const DEFAULT_STYLE = { colour: "#6e9cd2", bg: "#1b1f26" };
+  let style = { ...DEFAULT_STYLE, ...(spec.style ?? {}) };
   const canvas = document.createElement("canvas");
   canvas.style.display = "block";
   canvas.style.width = "100%";
@@ -93,10 +95,10 @@ export function mountCompactSlider(element, spec) {
     const ctx = canvas.getContext("2d");
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    fillRoundedRect(ctx, 0, 0, width, height, 2, spec.style.bg);
+    fillRoundedRect(ctx, 0, 0, width, height, 2, style.bg);
     const fill = dragging
-      ? brighten(spec.style.colour, 20)
-      : hovered ? brighten(spec.style.colour, 10) : spec.style.colour;
+      ? brighten(style.colour, 20)
+      : hovered ? brighten(style.colour, 10) : style.colour;
     const baseT = clamp(toUnit(value), 0, 1);
     const fontSize = spec.fontSize ?? Math.min(10, Math.max(7, height - 4));
     if (spec.bidirectional) {
@@ -120,12 +122,12 @@ export function mountCompactSlider(element, spec) {
         }
       }
       drawText(ctx, caption, 4, 1, labelWidth, height, 0xb0000000, "left", fontSize);
-      drawText(ctx, caption, 3, 0, labelWidth, height, spec.style.text ?? 0xfff8fafc, "left", fontSize);
+      drawText(ctx, caption, 3, 0, labelWidth, height, style.text ?? 0xfff8fafc, "left", fontSize);
     }
     if (spec.showValue !== false) {
       const formatted = formatValue();
       drawText(ctx, formatted, 4, 1, Math.max(1, width - 6), height, 0xb0000000, "right", fontSize);
-      drawText(ctx, formatted, 3, 0, Math.max(1, width - 6), height, spec.style.text ?? 0xffe2e8f0, "right", fontSize);
+      drawText(ctx, formatted, 3, 0, Math.max(1, width - 6), height, style.text ?? 0xffe2e8f0, "right", fontSize);
     }
   }
 
@@ -191,11 +193,13 @@ export function mountCompactSlider(element, spec) {
   element.setAttribute("aria-valuenow", String(value));
   element.setAttribute("aria-valuetext", formatValue());
   element.setAttribute("aria-label", label);
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => paint());
   return {
     setValue,
     setStyle(next) {
-      if (next.colour === spec.style.colour && next.bg === spec.style.bg && next.text === spec.style.text) return;
-      spec.style = next; paint();
+      const merged = { ...DEFAULT_STYLE, ...(next ?? {}) };
+      if (merged.colour === style.colour && merged.bg === style.bg && merged.text === style.text) return;
+      style = merged; paint();
     },
     setLabel(next) {
       if (label === String(next ?? "")) return;
