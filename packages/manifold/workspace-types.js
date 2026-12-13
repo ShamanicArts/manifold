@@ -53,12 +53,14 @@ const NODE_PRESENTATION = {
   svf: { label: 'SVF filter',
     parameters: [{ id: 0, label: 'Mode', choices: ['Low pass', 'Band pass', 'High pass', 'Notch'] },
       { id: 1, label: 'Cutoff' },
-      { id: 2, label: 'Resonance' }] },
+      { id: 2, label: 'Resonance' },
+      { id: 3, label: 'Drive' }] },
   'modulated-svf': { label: 'CV filter', parameters: [
       { id: 0, label: 'Mode', choices: ['Low pass', 'Band pass', 'High pass', 'Notch'] },
       { id: 1, label: 'Cutoff' },
       { id: 2, label: 'Resonance' },
       { id: 3, label: 'CV depth Hz' },
+      { id: 4, label: 'Drive' },
     ] },
   'effect-slot-legacy': { label: 'Main FX slot', parameters: [
       { id: 0, label: 'Effect', choices: VISUAL_NAMES },

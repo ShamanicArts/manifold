@@ -6,10 +6,10 @@ export interface NamedParameters {
   'gain': 'level';
   /** drive [1..30, def 4], wetMix [0..1, def 0.7], output [0..2, def 0.8] */
   'distortion': 'drive' | 'wetMix' | 'output';
-  /** mode [int 0..3, def 0], cutoff [20..20000, def 3200], resonance [0.1..2, def 0.75] */
-  'svf': 'mode' | 'cutoff' | 'resonance';
-  /** mode [int 0..3, def 0], cutoff [20..20000, def 3200], resonance [0.1..1, def 0.75], cvDepthHz [0..20000, def 2000] */
-  'modulated-svf': 'mode' | 'cutoff' | 'resonance' | 'cvDepthHz';
+  /** mode [int 0..3, def 0], cutoff [20..20000, def 3200], resonance [0.1..2, def 0.75], drive [0..10, def 0] */
+  'svf': 'mode' | 'cutoff' | 'resonance' | 'drive';
+  /** mode [int 0..3, def 0], cutoff [20..20000, def 3200], resonance [0.1..1, def 0.75], cvDepthHz [0..20000, def 2000], drive [0..10, def 0] */
+  'modulated-svf': 'mode' | 'cutoff' | 'resonance' | 'cvDepthHz' | 'drive';
   /** effect [int 0..20, def 0], mix [0..1, def 0], p1 [0..1, def 0.5], p2 [0..1, def 0.5], p3 [0..1, def 0.2], p4 [0..1, def 0.6], p5 [0..1, def 0.4] */
   'effect-slot-legacy': 'effect' | 'mix' | 'p1' | 'p2' | 'p3' | 'p4' | 'p5';
   /** band1Enabled [int 0..1, def 0], band1Curve [int 0..6, def 1], band1Frequency [20..20000, def 60], band1GainDb [-24..24, def 0], band1Q [0.1..24, def 1], band2Enabled [int 0..1, def 0], band2Curve [int 0..6, def 0], band2Frequency [20..20000, def 120], band2GainDb [-24..24, def 0], band2Q [0.1..24, def 1], band3Enabled [int 0..1, def 0], band3Curve [int 0..6, def 0], band3Frequency [20..20000, def 250], band3GainDb [-24..24, def 0], band3Q [0.1..24, def 1], band4Enabled [int 0..1, def 0], band4Curve [int 0..6, def 0], band4Frequency [20..20000, def 500], band4GainDb [-24..24, def 0], band4Q [0.1..24, def 1], band5Enabled [int 0..1, def 0], band5Curve [int 0..6, def 0], band5Frequency [20..20000, def 1000], band5GainDb [-24..24, def 0], band5Q [0.1..24, def 1], band6Enabled [int 0..1, def 0], band6Curve [int 0..6, def 0], band6Frequency [20..20000, def 2500], band6GainDb [-24..24, def 0], band6Q [0.1..24, def 1], band7Enabled [int 0..1, def 0], band7Curve [int 0..6, def 0], band7Frequency [20..20000, def 6000], band7GainDb [-24..24, def 0], band7Q [0.1..24, def 1], band8Enabled [int 0..1, def 0], band8Curve [int 0..6, def 2], band8Frequency [20..20000, def 12000], band8GainDb [-24..24, def 0], band8Q [0.1..24, def 1], outputDb [-24..24, def 0], mix [0..1, def 1] */

@@ -126,18 +126,20 @@ const LEGACY_FILTER: [ParameterSpec; 3] = [
     p(2, 0.0, 1.0, 1.0, false),
 ];
 
-const SVF: [ParameterSpec; 3] = [
+const SVF: [ParameterSpec; 4] = [
     p(0, 0.0, 3.0, 0.0, true),
     p(1, 20.0, 20000.0, 3200.0, false),
     // Legacy authored/UI range. Filter retains its original DSP clamp at 1.
     p(2, 0.1, 2.0, 0.75, false),
+    p(3, 0.0, 10.0, 0.0, false),
 ];
 
-const MODULATED_SVF: [ParameterSpec; 4] = [
+const MODULATED_SVF: [ParameterSpec; 5] = [
     p(0, 0.0, 3.0, 0.0, true),
     p(1, 20.0, 20000.0, 3200.0, false),
     p(2, 0.1, 1.0, 0.75, false),
     p(3, 0.0, 20000.0, 2000.0, false),
+    p(4, 0.0, 10.0, 0.0, false),
 ];
 
 const EFFECT_SLOT_LEGACY: [ParameterSpec; 7] = [
