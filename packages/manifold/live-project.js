@@ -8,8 +8,6 @@ import { isDevice, lowerDevice } from './device.js';
 import { devicePresentation } from './device-presentation.js';
 import { evaluateSource } from './project-source.js';
 import { defineNetwork, unpackNetwork } from './network-definition.js';
-import { chooseMainVoice } from './examples/main-voice-control.mjs';
-import { oscillatorPreviewCurves } from './examples/oscillator-preview.mjs';
 import { PORT_CATALOG } from './catalog.generated.js';
 import { configuredWorkspaceType } from './workspace-types.js';
 import { decodeMidiControl } from './midi-control.js';
@@ -250,10 +248,6 @@ export function evaluateProjectSource(source, { previous } = {}) {
     '@shamanicarts/manifold/host-services': Object.freeze({ defineNetwork }),
     'manifold/studio-graph': Object.freeze({ applyStudioGraph }),
     '@shamanicarts/manifold/studio-graph': Object.freeze({ applyStudioGraph }),
-    'manifold/examples/main-voice-control': Object.freeze({ chooseMainVoice }),
-    '@shamanicarts/manifold/examples/main-voice-control': Object.freeze({ chooseMainVoice }),
-    'manifold/examples/oscillator-preview': Object.freeze({ oscillatorPreviewCurves }),
-    '@shamanicarts/manifold/examples/oscillator-preview': Object.freeze({ oscillatorPreviewCurves }),
   }, author, failure);
   refreshCustomCatalog();
   const result = isDevice(authoredDevice) ? lowerDevice(authoredDevice, { previous }) : authoredDevice;

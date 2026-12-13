@@ -8,7 +8,7 @@
     "build": "vite build",
     "test": "../scripts/check-port-catalog.sh && ../scripts/check-project-packages.sh && tsc --project ../packages/manifold/tsconfig.json && node --test tests/*.test.js",
     "preview": "vite preview --host 127.0.0.1",
-    "prebuild": "node ../scripts/generate-rack-oscillator-source.mjs --check && node ../scripts/generate-main-wave-creator-source.mjs --check && node ../scripts/generate-live-primitive-sources.mjs --check"
+    "prebuild": "node ../scripts/generate-live-primitive-sources.mjs --check"
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.3",

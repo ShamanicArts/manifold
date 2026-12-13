@@ -3,8 +3,6 @@
 import { source as networkSource } from './network-services.mjs';
 import { WORKSPACE_TYPES } from '@shamanicarts/manifold/workspace-types';
 import { PORT_CATALOG } from '@shamanicarts/manifold/catalog';
-import { source as defaultSource } from './dsp-live-scripting.mjs';
-import { source as slotsSource } from './fx-slot-swap.mjs';
 import { source as orbitSource } from './ui-orbit-source.generated.mjs';
 import { source as threeToneSource } from './ui-three-tone-source.generated.mjs';
 import { source as styledToneSource } from './ui-styled-tone-source.generated.mjs';
@@ -211,21 +209,6 @@ export const programs = Object.freeze([
       'TCP/UDP and OSC control a sounding graph; OSCQuery discovers accepted controls; Link tempo sets the Rust LFO rate.',
     reference: 'Public host-service integration example',
     source: networkSource,
-  }),
-  Object.freeze({
-    id: 'default',
-    label: 'Original live graph',
-    description: 'Original Gain → Width, with a live authored distortion insert.',
-    reference: 'DspLiveScripting/dsp/default_dsp.lua',
-    source: defaultSource,
-  }),
-  Object.freeze({
-    id: 'fx-slots',
-    label: 'Original lazy FX slots',
-    description:
-      'Two serial slots. Selecting Width creates its primitive and gate; inactive amounts are remembered.',
-    reference: 'DspLiveScripting/dsp/fx_slot_swap_harness.lua',
-    source: slotsSource,
   }),
   program('gain', 'Gain', 'Scale the incoming audio.', [node('gain', { 0: 1 }, { name: 'level' })], serial),
   program(

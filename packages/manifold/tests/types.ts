@@ -1,10 +1,6 @@
 import { createGraphWorkspace } from '../graph-workspace.js';
 import { BrowserGraphHost } from '../browser.js';
-import { createProject as createLegacyProject } from '../examples/dsp-live-scripting.mjs';
-import { createProject as createRackProject } from '../examples/rack-filter-eq.mjs';
 import type { EventAdmission, GraphEvent, MidiTrace } from '../browser.js';
-import { createProject as createMainWave } from '../examples/main-wave-graph.mjs';
-import { createMainVoiceControl } from '../examples/main-voice-control.mjs';
 import { defineNetwork } from '../host-services.js';
 import * as manifold from '../graph.js';
 
@@ -12,7 +8,6 @@ const namespaceGraph = manifold.createGraphWorkspace();
 namespaceGraph.add(manifold.svf.type, { id: 89 }).parameter('cutoff').set(1000);
 namespaceGraph.add(manifold.eq8.type, { id: 88 }).parameter('band4Frequency').set(500);
 manifold.defineNetwork({ udp: '127.0.0.1:0' }).onEvent(() => null);
-manifold.oscillatorPreviewCurves({ waveform: 1 }).wave;
 // @ts-expect-error A filter has no oscillator frequency parameter.
 namespaceGraph.add(manifold.svf.type, { id: 87 }).parameter('frequency');
 
@@ -25,9 +20,6 @@ defineNetwork({}).onEvent('onNetwork');
 defineNetwork({ link: { tempo: 'fast' } });
 
 declare const host: BrowserGraphHost;
-const mainWave = createMainWave(host);
-createMainVoiceControl(mainWave).on(60, 100);
-mainWave.session.parameters([{ nodeId: 10, id: 2, value: 0.4 }]);
 const configuredGraph = createGraphWorkspace();
 const configuredMixer = configuredGraph.add('mixer', { id: 4, config: { inputs: 13 } });
 configuredMixer.input('in-13');
@@ -42,26 +34,6 @@ host.sendEventBatch([bend]);
 const trace: Promise<MidiTrace> = host.readMidiTrace();
 // @ts-expect-error Unknown MIDI event kind.
 host.sendEventBatch([{ nodeId: 4, kind: 4, note: 60 }]);
-const liveLegacy = createLegacyProject(host);
-liveLegacy.set('/dsp/live/width', 0.5);
-liveLegacy.adoptPublishedParameters(host.readPublishedParameters());
-liveLegacy.synchronizeParameters();
-liveLegacy.setDistortion(true);
-liveLegacy.session.transaction(graph => { graph.add('stereo-widener', { id: 7 }); });
-liveLegacy.session.routeWithControl({ to: 3, input: 'in', from: 4, output: 'out' },
-  { path: '/rack_host/module/index', value: 4 });
-// @ts-expect-error Unknown project endpoint.
-liveLegacy.set('/dsp/live/missing', 0.5);
-
-const rack = createRackProject({ setRoute: route => host.setRoute(route),
-  setParameter: edit => host.setParameter(edit) });
-rack.set('/rack_host/module/index', 6);
-rack.set('/rack_host/input_a/pitch', 69);
-rack.set('/rack_host/input_a/mode', 4);
-rack.set('/midi/synth/rack/fx/1/mix', 0.5);
-rack.set('/midi/synth/rack/filter/1/cutoff', 800);
-// @ts-expect-error The Rack slice does not expose an invented control.
-rack.set('/rack_host/unknown', 1);
 
 const graph = createGraphWorkspace();
 const oscillator = graph.add('oscillator', { id: 4 });
@@ -97,15 +69,15 @@ async function eventOnlyPackage(host: BrowserGraphHost, bytes: string) {
   await controller.event({ kind: 0, note: 60, velocity: 100 });
   controller.toProject();
 }
-import {LiveProjectRuntime, type EventMappingSession, type ProjectEvent} from '../live-project.js';
-import {decodeMidiControl} from '../midi-control.js';
-import {source as oscillatorCreatorSource} from '../examples/standalone-oscillator.mjs';
-const playableCreator = new LiveProjectRuntime(null,oscillatorCreatorSource);
-const note:ProjectEvent|null=decodeMidiControl(new Uint8Array([0x90,60,100]));
-if(note)playableCreator.request({operation:'event.send',event:note});
-declare const eventSession:EventMappingSession;
-eventSession.parameters([{nodeId:31,id:4,value:1}]);
-playableCreator.presentation().components.filter(c=>c.type==='keyboard').map(c=>c.firstNote);
+import { LiveProjectRuntime, type EventMappingSession, type ProjectEvent } from '../live-project.js';
+import { decodeMidiControl } from '../midi-control.js';
+import { getProgram } from '../examples/primitive-library.mjs';
+const playableCreator = new LiveProjectRuntime(null, getProgram('voice-synth').source);
+const note: ProjectEvent | null = decodeMidiControl(new Uint8Array([0x90, 60, 100]));
+if (note) playableCreator.request({ operation: 'event.send', event: note });
+declare const eventSession: EventMappingSession;
+eventSession.parameters([{ nodeId: 31, id: 4, value: 1 }]);
+playableCreator.presentation().components.filter(c => c.type === 'keyboard').map(c => c.firstNote);
 
 import type {PaintUI, ComponentStyle} from '../live-project.js';
 declare const painter:PaintUI;
