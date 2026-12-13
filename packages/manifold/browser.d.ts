@@ -25,15 +25,15 @@ export interface StartedInstrument extends StartedDevice {
   noteOff(note: number): ReturnType<BrowserDeviceHost['sendMidi']>;
 }
 
-/** Start from a user gesture on a cross-origin isolated page.
- * close() also closes the context if this call created it. */
+/** Start from a user gesture. Uses prepared execution when cross-origin isolated,
+ *  and falls back to AudioWorklet execution otherwise. close() also closes the context if this call created it. */
 export function startInstrument(
   instrument: ReturnType<typeof createInstrument>,
   options?: StartInstrumentOptions,
 ): Promise<StartedInstrument>;
 
-/** Route an existing Web Audio source through an effect on a cross-origin
- * isolated page. close() leaves the source and its context running. */
+/** Route an existing Web Audio source through an effect. Uses prepared execution when cross-origin isolated,
+ *  and falls back to AudioWorklet execution otherwise. close() leaves the source and its context running. */
 export function startEffect(
   effect: ReturnType<typeof createEffect>,
   options: StartEffectOptions,

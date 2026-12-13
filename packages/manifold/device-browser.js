@@ -17,7 +17,9 @@ export class BrowserDeviceHost {
 
   constructor(context, options = {}) {
     this.#context = context;
-    this.#host = new BrowserGraphHost(context, { ...options, execution: 'prepared' });
+    const execution = options.execution
+      ?? (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined' ? 'prepared' : 'worklet');
+    this.#host = new BrowserGraphHost(context, { ...options, execution });
   }
 
   get ready() {

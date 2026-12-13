@@ -1,11 +1,11 @@
 ---
 name: manifold
-description: Build audio engines, websites, self-contained HTML / T3 / BB audio widgets, and native CLAP/VST3 plug-ins powered by Manifold (`manifold`, `manifold/browser`, `manifold/live-project`, `@shamanicarts/manifold-ui-web`). Use whenever installing Manifold as a library, embedding Rust/WASM audio in a website or T3/BB widget, authoring live DSP graphs, or exporting native VST3/CLAP plug-ins.
+description: Build audio engines, websites, embedded HTML/iframe audio widgets, custom Rust DSP nodes, and native CLAP/VST3 plug-ins powered by Manifold (`@shamanicarts/manifold`, `@shamanicarts/manifold/browser`, `@shamanicarts/manifold/live-project`, `@shamanicarts/manifold-ui-web`). Use whenever installing Manifold as a library, embedding Rust/WASM audio in a website or iframe, authoring live DSP graphs or custom Rust nodes, or exporting native VST3/CLAP plug-ins.
 ---
 
 # Manifold — Agent Skill
 
-Manifold (`ShamanicArts/manifold`, MIT) is an importable Rust/WASM + JavaScript audio library. You do **not** need to run Manifold's own dev server or clone the workbench to build with it — install the packages directly and embed them in your own website, T3/BB inline HTML widget, Electron/Tauri app, or native CLAP/VST3 plug-in.
+Manifold (`ShamanicArts/manifold`, MIT) is an importable Rust/WASM + JavaScript audio library. You do **not** need to run Manifold's own dev server or clone the repo to build with it — install the packages directly and embed them in your own website, iframe/webview, Electron/Tauri app, or native CLAP/VST3 plug-in.
 
 ## 1. Install
 
@@ -25,28 +25,27 @@ bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.0/shaman
 
 | Entrypoint | Purpose |
 |---|---|
-| `'@shamanicarts/manifold'` | Primary creative API: `createDevice`, `createEffect`, `createInstrument`, `audio`, `midi`, and 110 Rust/WASM DSP primitives |
-| `'@shamanicarts/manifold/browser'` | `BrowserDeviceHost` and `BrowserGraphHost` — runs `manifold_filter.wasm` on the `AudioWorklet` thread |
+| `'@shamanicarts/manifold'` | Primary creative API: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `audio`, `midi`, and 110 Rust/WASM DSP primitives |
+| `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, and `BrowserGraphHost` — runs Rust/WASM DSP on the `AudioWorklet` thread |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live ES module compilation, rollback on syntax error, parameter retention, AST `nodeSources` |
-| `'@shamanicarts/manifold/graph'` | Expert `createGraphWorkspace`, `parameterValue`, deterministic `.manifold.json` serialization |
 | `'@shamanicarts/manifold-ui-web/project-view'` | `mountProjectView` — renders a Device's full declared face (`group`, `style.accent`, `label`, `curve`, `keyboard`) using the exact same model as native `egui` |
 | `'@shamanicarts/manifold-ui-web/slider'` | `mountCompactSlider` — standalone retained-canvas flat parameter bar (call `.paint()` after mount & resize) |
 
 ## 2. Core Rules
 
-1. **Author through `manifold`.** Use `createDevice`, `createEffect`, or `createInstrument`. Only drop to `manifold/graph` for low-level graph surgery.
-2. **Audio stays lock-free in Rust/WASM.** Never process audio on the main thread with `ScriptProcessorNode`. All DSP runs in `manifold_filter.wasm` inside an `AudioWorklet`.
-3. **Host owns `AudioContext` lifetime.** Create/resume `AudioContext` inside a user gesture (`click` / `pointerdown`), then call `await host.prepare(...)`.
-4. **Parameters vs structure.** Moving a slider or sending MIDI is a real-time performance message (`setControl` / `setParameter` / `sendMidi` / `sendEvent`) — never tear down the `AudioContext`. Structural graph edits hot-swap via `host.replaceGraph(project)`.
-5. **Know the two browser execution modes:**
-   - **`execution: 'prepared'` (`BrowserDeviceHost` or `BrowserGraphHost(ctx, { execution: 'prepared' })`):** uses `SharedArrayBuffer` + named buses (`connectInput('audio', src)`, `connectOutput('audio', dst)`). Requires `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers.
-   - **`execution: 'worklet'` (default `new BrowserGraphHost(ctx)`):** runs `manifold_filter.wasm` directly in the AudioWorklet with **zero special HTTP headers** — ideal for ordinary static sites and **T3 / BB inline HTML widgets** where `window.crossOriginIsolated` is `false`.
+1. **Always author through `Device` (`createDevice`, `createEffect`, `createInstrument`).** Declare nodes, typed connections, controls, and presentation once; the exact same Device runs across web, iframes, and native CLAP/VST3 hosts. Never drop to internal low-level graph workspace APIs for authoring.
+2. **Audio stays lock-free in Rust/WASM.** Never process audio on the main thread with `ScriptProcessorNode`. All DSP runs in Rust/WASM inside an `AudioWorklet`.
+3. **Host owns `AudioContext` lifetime.** Call `startInstrument` / `startEffect` or `await host.prepare(...)` inside a user gesture (`click` / `pointerdown`), and clean up with `await player.close()`.
+4. **Parameters vs structure.** Moving a slider or sending MIDI is a real-time performance message (`setControl` / `noteOn` / `noteOff` / `sendMidi`) — never tear down the `AudioContext`. Structural graph edits hot-swap via `LiveProjectRuntime` / `replaceGraph`.
+5. **Browser execution adapts automatically (COOP/COEP optional):**
+   - **Cross-origin isolated pages (`COOP: same-origin` + `COEP: require-corp`):** `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically run **`prepared` mode** (`manifold_prepared.wasm` + off-thread compiler Worker + `SharedArrayBuffer`) — full zero-alloc off-thread live hot-swap, arbitrary buses, and custom Rust Wasm nodes.
+   - **Plain iframes & static pages (no COOP/COEP headers):** the exact same `startInstrument`, `startEffect`, and `BrowserDeviceHost` calls automatically fall back to **`worklet` mode** (`manifold_filter.wasm` inside `AudioWorklet`, with full `signal.io` declared bus support) — zero header requirements, zero API changes. *(Only off-thread live structural hot-swapping and custom Rust Wasm nodes require COOP/COEP.)*
 
-## 3. Embed in a Website (`BrowserDeviceHost`)
+## 3. Embed in a Website (`startInstrument`, `startEffect`, `BrowserDeviceHost`)
 
 ```js
 import { createInstrument, voiceSynth, lowPassFilter, stereoDelay, reverb } from '@shamanicarts/manifold';
-import { BrowserDeviceHost } from '@shamanicarts/manifold/browser';
+import { startInstrument, BrowserDeviceHost } from '@shamanicarts/manifold/browser';
 import { mountCompactSlider } from '@shamanicarts/manifold-ui-web/slider';
 
 const synth = createInstrument({ id: 'web-synth', name: 'Web Synth' });
@@ -70,6 +69,13 @@ synth.connect(filter.outputs.out, delay.inputs.audio);
 synth.connect(delay.outputs.out, space.inputs.audio);
 synth.connect(space.outputs.out, synth.outputs.audio);
 
+// Quickest path — call inside a user click / pointerdown gesture:
+const player = await startInstrument(synth); // or { output: analyser }
+await player.setControl(brightness, 3200);
+await player.noteOn(60, 104);
+setTimeout(() => player.noteOff(60), 220);
+
+// Or manage AudioContext & explicit bus routing directly with BrowserDeviceHost:
 let ctx, host;
 async function startAudio() {
   if (host?.ready) return;
@@ -101,7 +107,7 @@ function triggerNote(midi = 60, ms = 220) {
 
 ```js
 import { createEffect, distortion, stereoDelay, lowPassFilter } from '@shamanicarts/manifold';
-import { BrowserDeviceHost } from '@shamanicarts/manifold/browser';
+import { startEffect } from '@shamanicarts/manifold/browser';
 
 const fx = createEffect({ id: 'tape-fx', name: 'Tape FX' });
 const drive = fx.add('drive', distortion);
@@ -113,45 +119,26 @@ fx.connect(drive.outputs.out, delay.inputs.audio);
 fx.connect(delay.outputs.out, tone.inputs.audio);
 fx.connect(tone.outputs.out, fx.outputs.audio);
 
-const host = new BrowserDeviceHost(ctx);
-await host.prepare(fx);
-host.connectInput('audio', myAudioSourceNode);
-host.connectOutput('audio', ctx.destination);
+const fxPlayer = await startEffect(fx, { input: myAudioSourceNode, output: ctx.destination });
 ```
 
-## 4. Build T3 Code & BB Inline HTML Audio Widgets
+## 4. Plain Iframes, Reusable Sub-Devices & Live Scripting
 
-T3 Code inline HTML visualizations, BB inline HTML widgets (`::inline-vis`), and embedded webviews render self-contained HTML inside fluid-width, content-height iframes that usually do **not** have COOP/COEP headers (`window.crossOriginIsolated === false`).
-
-1. **Use `BrowserGraphHost(ctx)` (default `execution: 'worklet'`)** so `manifold_filter.wasm` runs directly in the `AudioWorklet` without requiring `SharedArrayBuffer`:
+1. **Embedding in a plain iframe or static page (no COOP/COEP):**
+   Use the exact same `startInstrument`, `startEffect`, or `BrowserDeviceHost` with your `Device` — they automatically select `worklet` mode when `window.crossOriginIsolated` is `false`. If self-hosting runtime assets (or inlining via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing at `packages/manifold/runtime/filter-processor.js` and `manifold_filter.wasm`:
    ```js
-   import { createGraphWorkspace, voiceSynth, lowPassFilter } from '@shamanicarts/manifold/graph';
-   import { BrowserGraphHost } from '@shamanicarts/manifold/browser';
-
-   const graph = createGraphWorkspace();
-   const midiIn = graph.add('midi-input');
-   const voice = graph.add(voiceSynth.type, { waveform: 1, attack: 0.01, decay: 0.2, sustain: 0.4, release: 0.35, level: 0.22 });
-   const filter = graph.add(lowPassFilter.type, { cutoff: 1800, resonance: 0.55 });
-   graph.connect(midiIn, voice, 0);
-   graph.connect(voice, filter, 0);
-   graph.connect(filter, graph.output, 0);
-
-   // Point workletUrl & wasmUrl at your hosted/local copy of packages/manifold/runtime/
-   // (or Blob URLs created from inlined filter-processor.js + base64 manifold_filter.wasm):
-   const host = new BrowserGraphHost(ctx, {
+   const player = await startEffect(fx, {
+     input: sourceNode,
+     output: ctx.destination,
      workletUrl: '/manifold/filter-processor.js',
      wasmUrl: '/manifold/manifold_filter.wasm',
    });
-   await host.prepare(graph.toProject('inline-widget'));
-   host.node.connect(ctx.destination);
-
-   // Low-level sendEvent uses numeric kind: 0 = noteOn, 1 = noteOff, 2 = allNotesOff
-   host.sendEvent({ nodeId: midiIn.id, offset: 0, kind: 0, channel: 0, note: 60, velocity: 104, value: 0 });
-   // Update parameters lock-free:
-   await host.setParameter({ nodeId: filter.id, id: 1, value: 2800 });
    ```
-2. **Inline widget layout rules (T3 Code / BB):** fluid width (`width: 100%`), content-driven height (avoid `100vh`), follow host theme CSS variables, no decorative outer card banner, and gate `AudioContext` boot on a single unmistakable `Play / Stop` click.
-3. **Interactive live-scripting widgets:** pair `LiveProjectRuntime` (`@shamanicarts/manifold/live-project`) with `BrowserGraphHost`:
+2. **Reusable nested sub-devices:**
+   Wrap any sub-graph in `createEffect` / `createDevice` and instantiate it inside a parent Device with `const stage = parent.add('stage', subDevice)`. Note that a sub-device instance exposes its **declared boundary names** (`stage.inputs.audio`, `stage.outputs.audio`, `stage.controls.<name>`), whereas built-in DSP primitives expose `outputs.out`. Forward inner controls with `parent.control('drive', stage.controls.drive)`.
+3. **Export portable `.manifold.json`:**
+   Call `device.toProjectJson()` on any `Device` (or `runtime.save()` from `LiveProjectRuntime`) to produce a portable `.manifold.json` document that loads identically across browser and native Rust hosts.
+4. **Interactive live-scripting surfaces:** pair `LiveProjectRuntime` (`@shamanicarts/manifold/live-project`) with `BrowserGraphHost` (with COOP/COEP for off-thread hot-swap):
    - Read auto-generated slider specs from `runtime.presentation().parameters`.
    - Drive parameters with `runtime.request({ operation: ctrl.operation || 'parameter.set', path: ctrl.path, value })`.
    - Jump from compiled node IDs to source offsets via `runtime.snapshot().nodeSources[nodeId]`.
@@ -176,7 +163,20 @@ cargo test -p manifold-core
 
 Portable graph documents saved via `runtime.save()` or `graph.toProject(...)` (`.manifold.json`) load identically across the browser AudioWorklet and native Rust hosts.
 
-## 6. Available `manifold` Primitives (110 Rust/WASM Nodes)
+## 6. Discovering Exact Port Names, Parameters & Primitives (110 Rust/WASM Nodes)
+
+**Never guess port names, parameter keys, or ranges** — the installed package ships exact generated TypeScript definitions derived straight from `manifold-core`:
+- **Exact ports & signal types:** `node_modules/@shamanicarts/manifold/catalog.generated.d.ts` (and runtime `PORT_CATALOG` from `@shamanicarts/manifold/catalog`)
+- **Exact parameter names, min/max & defaults:** `node_modules/@shamanicarts/manifold/parameter-names.generated.d.ts` (and `WORKSPACE_TYPES` from `@shamanicarts/manifold/workspace-types`)
+- **Device & browser API types:** `node_modules/@shamanicarts/manifold/device.d.ts`, `browser.d.ts`, `primitives.d.ts`
+
+Common conventions worth knowing upfront:
+- `device.control(name, param, opts)` requires `{ label: '...' }` whenever passing an options object.
+- **CV modulation:** wire `lfo.outputs.uni` (0..1) or `lfo.outputs.out` (-1..+1) into `modulatedSvf.inputs.cv` or `modulatedGain.inputs.cv`.
+- **Dry/wet blending:** `crossfader` takes `inputs.a` and `inputs.b` and blends via `parameters.position` in **`-1..+1`** (`-1` = A/dry, `0` = equal, `+1` = B/wet).
+- **Primitive outputs vs. sub-devices:** built-in DSP nodes use `outputs.out`; nested `createEffect`/`createDevice` instances use their declared boundary names (`sub.inputs.audio`, `sub.outputs.audio`).
+
+Available primitives exported from `@shamanicarts/manifold`:
 
 - **Generators & Instruments:** `sineOscillator`, `sawOscillator`, `pulseOscillator`, `oscillator`, `extendedOscillator`, `noise`, `sineBank`, `voiceSynth`, `mainVoiceBank`, `sampleInstrument`, `sampleRegion`, `granulator`, `temporalResynth`
 - **Filters & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `legacyFilter`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
@@ -214,5 +214,6 @@ for build instructions and the Device and Rust node package conventions.
 
 ## 8. Further Docs
 
-- Machine-readable doc index: `/llms.txt` and `/learn/manifest.json`
-- Interactive handbook: `/learn/` (audio sources, playable instruments, ring modulation, spectral pitch, browser host lifecycle, reusable devices)
+- Architecture & real-time boundaries: [`docs/architecture.md`](https://github.com/ShamanicArts/manifold/blob/main/docs/architecture.md)
+- Custom Rust DSP nodes & packaging: [`docs/custom-nodes.md`](https://github.com/ShamanicArts/manifold/blob/main/docs/custom-nodes.md) and [`examples/custom-tape-saturator/`](https://github.com/ShamanicArts/manifold/tree/main/examples/custom-tape-saturator)
+- Contributor guide (working inside the Manifold repo): [`AGENTS.md`](https://github.com/ShamanicArts/manifold/blob/main/AGENTS.md)

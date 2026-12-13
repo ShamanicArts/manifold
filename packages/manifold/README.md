@@ -103,15 +103,15 @@ Both helpers accept the prepared runtime URL options of `BrowserDeviceHost`, inc
 
 ## Hosting Modes
 
-The two start helpers use the prepared engine. Serve the page over HTTPS or localhost with AudioWorklet support and these response headers. Include the package’s Wasm, worker and worklet files in your build.
+`startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically adapt to the browser environment:
+
+- **Cross-origin isolated pages (`COOP: same-origin` + `COEP: require-corp`):** runs the shared-memory prepared engine (`manifold_prepared.wasm` + off-thread compiler Worker) with zero-alloc live structural hot-swapping and custom Rust Wasm nodes.
+- **Plain iframes & static pages (no COOP/COEP):** automatically runs the exact same `Device` inside `AudioWorklet` (`manifold_filter.wasm`) with full declared bus support — no header requirements and no API changes.
 
 ```http
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
-
-- **COOP/COEP web apps:** `new BrowserDeviceHost(ctx)` runs the lock-free `SharedArrayBuffer` prepared engine (`manifold_prepared.wasm`) with named stereo audio buses (`connectInput`, `connectOutput`) and `sendMidi('midi', { type: 'noteOn', channel: 0, note: 60, velocity: 104 })`.
-- **No COOP/COEP (inline HTML / embedded widgets):** `new BrowserGraphHost(ctx)` (default `execution: 'worklet'`) runs `manifold_filter.wasm` inside an `AudioWorklet` for graphs without declared buses or custom nodes. See [`SKILL.md`](SKILL.md) for the complete recipe.
 
 ## Companion UI Kit
 

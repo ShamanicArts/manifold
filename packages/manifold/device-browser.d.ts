@@ -3,10 +3,11 @@ import type { BrowserGraphHost, EventAdmission } from './graph-host.js';
 
 export type BrowserDeviceOptions = Pick<
   NonNullable<ConstructorParameters<typeof BrowserGraphHost>[1]>,
-  'preparedWasmUrl' | 'preparedWorkletUrl' | 'preparedCompilerUrl'
+  'execution' | 'workletUrl' | 'wasmUrl' | 'preparedWasmUrl' | 'preparedWorkletUrl' | 'preparedCompilerUrl'
 >;
 
-/** Uses the shared prepared runtime. Requires cross-origin isolation and AudioWorklet. */
+/** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,
+ *  and automatically falls back to AudioWorklet execution in non-isolated pages/iframes. */
 export class BrowserDeviceHost {
   constructor(context: AudioContext, options?: BrowserDeviceOptions);
   readonly ready: boolean;

@@ -120,8 +120,7 @@ Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/ma
 | Target | How you run or export it |
 |---|---|
 | **Native Rust hosts** | `manifold-core`, `manifold-native`, and `manifold-services` via Cargo |
-| **Websites & web apps (COOP/COEP)** | `startInstrument(keys)` or `startEffect(fx, { input })`. Use `BrowserDeviceHost` for explicit bus routing. |
-| **Inline HTML / T3 / BB widgets (no COOP/COEP)** | `new BrowserGraphHost(ctx)` (default `execution: 'worklet'`) — runs `manifold_filter.wasm` inside `AudioWorklet` with zero special HTTP headers. Full recipe in [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md). |
+| **Websites, apps & plain iframes** | `startInstrument(keys)` or `startEffect(fx, { input })` (or `BrowserDeviceHost` for explicit bus routing). Auto-selects `prepared` off-thread execution with COOP/COEP, or `AudioWorklet` execution in plain iframes with zero special headers. |
 | **Native CLAP plug-in (Linux x86_64)** | `./scripts/build-clap.sh` → `target/clap/ManifoldFX.clap` |
 | **Native VST3 plug-in (Linux x86_64)** | `./scripts/build-vst3.sh` → `target/vst3/ManifoldFX.vst3` |
 
@@ -131,7 +130,7 @@ Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/ma
 
 Don't grep the whole repo — start at the right door:
 
-1. **Building *with* Manifold:** [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md) — install via `npx skills add ShamanicArts/manifold` (also bundled at `node_modules/@shamanicarts/manifold/SKILL.md`). Covers verified imports, all 110 primitive names, `startInstrument` / `startEffect`, `BrowserDeviceHost` vs `BrowserGraphHost` (`prepared` vs `worklet`), `mountProjectView` / `mountCompactSlider`, custom Rust nodes, and CLAP/VST3 export.
+1. **Building *with* Manifold:** [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md) — install via `npx skills add ShamanicArts/manifold` (also bundled at `node_modules/@shamanicarts/manifold/SKILL.md`). Covers verified imports, all 110 primitive names, `startInstrument` / `startEffect`, `BrowserDeviceHost` (auto-adapting across COOP/COEP and plain iframes), `mountProjectView` / `mountCompactSlider`, custom Rust nodes, and CLAP/VST3 export.
 2. **Contributing *to* Manifold:** [`AGENTS.md`](AGENTS.md) — crate ownership, real-time audio invariants, MIT-only dependency boundaries, build/test commands, and commit policy.
 3. **WebMCP (`navigator.modelContext`):** the experiment workbench registers 7 live JSON-Schema tools (`manifold_get_source`, `manifold_apply_source`, `manifold_list_primitives`, `manifold_get_graph`, `manifold_set_parameter`, `manifold_send_note`, `manifold_get_skill`) directly onto `navigator.modelContext` and exposes the same registry in its interactive console.
 
