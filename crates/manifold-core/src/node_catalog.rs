@@ -514,9 +514,11 @@ impl NodeKind {
             Self::ModulatedSvf { .. } => "modulated-svf",
             #[cfg(feature = "pack-fx")]
             Self::EffectSlotLegacy { .. } => "effect-slot-legacy",
+            #[cfg(feature = "pack-spectral")]
             Self::Eq8 { .. } => "eq8",
             #[cfg(feature = "pack-fx")]
             Self::WaveShaper { .. } => "wave-shaper",
+            #[cfg(feature = "pack-spectral")]
             Self::LegacyFilter { .. } => "legacy-filter",
             Self::Sum2 { .. } => "sum2",
             Self::Mixer { inputs: 9, .. } => "mixer9",
@@ -587,6 +589,7 @@ impl NodeKind {
             Self::SampleInstrument => "sample-instrument",
             Self::SampleRegion => "sample-region",
             Self::PhaseVocoder { .. } => "phase-vocoder",
+            #[cfg(feature = "pack-spectral")]
             Self::Granulator { .. } => "granulator",
             Self::MainVoiceBank { .. } => "main-voice-bank",
             Self::SineBank { .. } => "sine-bank",
@@ -608,6 +611,7 @@ impl NodeKind {
             Self::TransientShaper { .. } => "transient-shaper",
             #[cfg(feature = "pack-fx")]
             Self::BitCrusher { .. } => "bit-crusher",
+            #[cfg(feature = "pack-spectral")]
             Self::LegacyEq { .. } => "three-band-eq",
             #[cfg(feature = "pack-fx")]
             Self::FormantFilter { .. } => "formant-filter",
@@ -621,7 +625,9 @@ impl NodeKind {
             Self::PitchShifter { .. } => "pitch-shifter",
             #[cfg(feature = "pack-fx")]
             Self::Shimmer { .. } => "shimmer",
+            #[cfg(feature = "pack-spectral")]
             Self::SpectrumAnalyzer { .. } => "spectrum-analyzer",
+            #[cfg(feature = "pack-spectral")]
             Self::FftSpectrum { .. } => "fft-spectrum",
             Self::EnvelopeFollower { .. } => "envelope-follower",
             Self::EnvelopeControl { .. } => "envelope-control",
@@ -803,6 +809,7 @@ impl NodeKind {
             108 => Self::LinkClock { params: crate::remote_control::LINK_CLOCK_DEFAULTS },
             109 => Self::MidiSwitch { select: a as u32 },
             67 => Self::FixedGain { gain: a },
+            #[cfg(feature = "pack-spectral")]
             21 => Self::SpectrumAnalyzer {
                 sensitivity: a,
                 smoothing: b,
@@ -840,6 +847,7 @@ impl NodeKind {
             }
             26 => Self::SampleRegion,
             27 => Self::SampleInstrument,
+            #[cfg(feature = "pack-spectral")]
             28 => Self::FftSpectrum {
                 smoothing: a,
                 floor_db: b,
@@ -872,6 +880,7 @@ impl NodeKind {
                 #[cfg(feature = "pack-fx")]
                 Self::Chorus { params }
             }
+            #[cfg(feature = "pack-spectral")]
             36 => Self::Eq8 {
                 params: crate::eq8::defaults(),
             },
@@ -883,6 +892,7 @@ impl NodeKind {
             38 => Self::StereoWidener {
                 params: crate::stereo_widener::DEFAULTS,
             },
+            #[cfg(feature = "pack-spectral")]
             39 => Self::LegacyFilter {
                 params: crate::biquad_filter::DEFAULTS,
             },
@@ -911,6 +921,7 @@ impl NodeKind {
             44 => Self::BitCrusher {
                 params: crate::bitcrusher::DEFAULTS,
             },
+            #[cfg(feature = "pack-spectral")]
             45 => Self::LegacyEq {
                 params: crate::three_band_eq::DEFAULTS,
             },
@@ -954,6 +965,7 @@ impl NodeKind {
             50 => Self::Shimmer {
                 params: crate::shimmer::DEFAULTS,
             },
+            #[cfg(feature = "pack-spectral")]
             51 => Self::Granulator {
                 params: crate::granulator::DEFAULTS,
             },

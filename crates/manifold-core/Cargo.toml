@@ -3,7 +3,7 @@ name = "manifold-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Real-time-safe Rust audio DSP kernels, shared graph contract, CaptureRing, LoopLayer, and TapeDeck for native and WebAssembly hosts."
+description = "Real-time-safe Rust audio DSP kernels and shared graph contract for native and WebAssembly hosts; composes the modular sampler, looper, spectral, FX and tape packs."
 repository = "https://github.com/ShamanicArts/manifold"
 keywords = ["audio", "dsp", "wasm", "synthesizer", "looper"]
 categories = ["multimedia::audio"]
@@ -12,10 +12,22 @@ categories = ["multimedia::audio"]
 name = "manifold_core"
 
 [features]
-default = ["pack-fx"]
+default = ["pack-fx", "pack-spectral", "pack-tape"]
 pack-fx = ["dep:manifold-pack-fx"]
+# Built-in graph variants for the pure spectral audio nodes (granulator,
+# fft-spectrum, spectrum-analyzer, eq8, three-band-eq, legacy-filter). Off in
+# the lean manifold.wasm, which loads them from manifold-spectral.wasm instead.
+# The spectral crate itself is always linked: the voice bank, sine bank,
+# partial nodes and temporal/analysis host ABIs are built on it.
+pack-spectral = []
+# Re-export the M-201 TapeDeck (manifold_core::tape_deck) for native hosts.
+pack-tape = ["dep:manifold-pack-tape"]
 
 [dependencies]
 manifold-node = { version = "0.1.0", path = "../manifold-node" }
 manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", optional = true }
+manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler" }
+manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper" }
+manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false }
+manifold-pack-tape = { version = "0.1.0", path = "../manifold-pack-tape", default-features = false, optional = true }
 serde_json = "1"

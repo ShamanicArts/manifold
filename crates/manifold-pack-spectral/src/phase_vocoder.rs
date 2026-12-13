@@ -196,7 +196,7 @@ impl PhaseVocoder {
 
     /// Transfer spectral rings and cursors in constant storage work; the retired
     /// plan owns the candidate's unused buffers until off-callback disposal.
-    pub(crate) fn transfer_owned_history(&mut self, old: &mut Self) -> bool {
+    pub fn transfer_owned_history(&mut self, old: &mut Self) -> bool {
         if self.size != old.size {
             return false;
         }

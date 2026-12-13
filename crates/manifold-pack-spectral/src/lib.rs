@@ -1,0 +1,23 @@
+//! Spectral / additive DSP pack for Manifold.
+//!
+//! Owns the phase vocoder, granulator, sine bank, partial and temporal
+//! resynthesis kernels, spectral targets, FFT/spectrum analysis and the EQ
+//! family. `manifold-core` links these modules statically (its voice bank and
+//! partial host ABIs depend on the additive engine); the pure audio nodes are
+//! additionally exported through the `manifold-node-v1` ABI as
+//! `manifold-spectral.wasm` so the lean core `manifold.wasm` can omit them.
+
+pub mod biquad_filter;
+pub mod eq8;
+pub mod fft_spectrum;
+pub mod granulator;
+pub mod partial_nodes;
+pub mod phase_vocoder;
+pub mod sine_bank;
+pub mod spectral_targets;
+pub mod spectrum_analyzer;
+pub mod temporal_partials;
+pub mod three_band_eq;
+
+pub mod pack;
+pub use pack::register_all;

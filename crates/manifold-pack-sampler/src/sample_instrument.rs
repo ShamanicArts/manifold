@@ -1,6 +1,6 @@
 //! Eight note voices read one shared, immutable decoded sample buffer.
 
-use crate::events::EventKind;
+use manifold_node::events::EventKind;
 use crate::sample_region::{SampleRegion, ValidatedStereo};
 
 const VOICES: usize = 8;
@@ -107,7 +107,7 @@ impl SampleInstrument {
         self.publish_validated(source)
     }
 
-    pub(crate) fn publish_validated(&mut self, source: ValidatedStereo) -> bool {
+    pub fn publish_validated(&mut self, source: ValidatedStereo) -> bool {
         let mut next = self.source.clone();
         next.load_validated(source);
         let previous = std::mem::replace(&mut self.source, next);
@@ -130,7 +130,7 @@ impl SampleInstrument {
         true
     }
 
-    pub(crate) fn target_parameter(&self, id: u32) -> Option<f32> {
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
         Some(match id {
             0 => self.root_note as f32,
             1 => self.key_track,
@@ -154,7 +154,7 @@ impl SampleInstrument {
 
     /// Move held/releasing voices, their PCM, and all retirement owners together.
     /// MIDI ownership must match; newly prepared PCM belongs to future notes.
-    pub(crate) fn transfer_owned_history(&mut self, old: &mut Self) -> bool {
+    pub fn transfer_owned_history(&mut self, old: &mut Self) -> bool {
         // Candidates come from preparation, before any note owns their PCM.
         // Reserve retirement storage there, so source replacement is bounded.
         if self.output_rate != old.output_rate

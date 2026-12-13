@@ -1974,6 +1974,10 @@ version = "0.1.0"
 dependencies = [
  "manifold-node",
  "manifold-pack-fx",
+ "manifold-pack-looper",
+ "manifold-pack-sampler",
+ "manifold-pack-spectral",
+ "manifold-pack-tape",
  "serde_json",
 ]
 
@@ -2021,6 +2025,36 @@ name = "manifold-pack-fx"
 version = "0.1.0"
 dependencies = [
  "manifold-node",
+]
+
+[[package]]
+name = "manifold-pack-looper"
+version = "0.1.0"
+dependencies = [
+ "manifold-node",
+]
+
+[[package]]
+name = "manifold-pack-sampler"
+version = "0.1.0"
+dependencies = [
+ "manifold-node",
+]
+
+[[package]]
+name = "manifold-pack-spectral"
+version = "0.1.0"
+dependencies = [
+ "manifold-node",
+ "manifold-pack-sampler",
+]
+
+[[package]]
+name = "manifold-pack-tape"
+version = "0.1.0"
+dependencies = [
+ "manifold-node",
+ "manifold-pack-looper",
 ]
 
 [[package]]

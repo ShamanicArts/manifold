@@ -10,8 +10,8 @@
 //! - Zero heap allocation inside `process()`; tracks allocate/swap storage only
 //!   during off-callback preparation or explicit load/commit commands.
 
-use crate::loop_layer::CaptureRing;
-use crate::looper_control::infer_tempo;
+use manifold_pack_looper::loop_layer::CaptureRing;
+use manifold_pack_looper::looper_control::infer_tempo;
 use std::f64::consts::TAU;
 
 /// Compressing capture plane strip edges in bars (16 bars down to 1/16 bar).

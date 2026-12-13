@@ -97,11 +97,13 @@ pub(super) enum Kernel {
     Phaser(Phaser),
     #[cfg(feature = "pack-fx")]
     Chorus(Chorus),
+    #[cfg(feature = "pack-spectral")]
     Eq8(Eq8),
     #[cfg(feature = "pack-fx")]
     WaveShaper(WaveShaper),
     #[cfg(feature = "pack-fx")]
     StereoWidener(StereoWidener),
+    #[cfg(feature = "pack-spectral")]
     LegacyFilter(LegacyFilter),
     #[cfg(feature = "pack-fx")]
     Reverb(Reverb),
@@ -114,6 +116,7 @@ pub(super) enum Kernel {
     TransientShaper(TransientShaper),
     #[cfg(feature = "pack-fx")]
     BitCrusher(BitCrusher),
+    #[cfg(feature = "pack-spectral")]
     LegacyEq(LegacyEq),
     #[cfg(feature = "pack-fx")]
     FormantFilter(FormantFilter),
@@ -129,6 +132,7 @@ pub(super) enum Kernel {
     PhaseVocoder(PhaseVocoder),
     #[cfg(feature = "pack-fx")]
     Shimmer(Shimmer),
+    #[cfg(feature = "pack-spectral")]
     Granulator(Granulator),
     #[cfg(feature = "pack-fx")]
     EffectSlot(EffectSlot),
@@ -136,7 +140,9 @@ pub(super) enum Kernel {
     SampleRegion(SampleRegion),
     SampleInstrument(SampleInstrument),
     MainVoiceBank(Box<MainVoiceBank>),
+    #[cfg(feature = "pack-spectral")]
     SpectrumAnalyzer(SpectrumAnalyzer),
+    #[cfg(feature = "pack-spectral")]
     FftSpectrum(Box<FftSpectrum>),
     EnvelopeFollower(EnvelopeFollower),
     EnvelopeControl(EnvelopeFollower),
@@ -263,11 +269,13 @@ impl Kernel {
             Self::Phaser(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::Chorus(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::Eq8(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::WaveShaper(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::StereoWidener(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::LegacyFilter(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::Reverb(node) => node.reset(),
@@ -280,6 +288,7 @@ impl Kernel {
             Self::TransientShaper(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::BitCrusher(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::LegacyEq(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::FormantFilter(node) => node.reset(),
@@ -295,6 +304,7 @@ impl Kernel {
             Self::PhaseVocoder(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::Shimmer(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::Granulator(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::EffectSlot(node) => node.reset_processing(),
@@ -302,7 +312,9 @@ impl Kernel {
             Self::SampleRegion(node) => node.reset(),
             Self::SampleInstrument(node) => node.reset(),
             Self::MainVoiceBank(node) => node.reset_processing(),
+            #[cfg(feature = "pack-spectral")]
             Self::SpectrumAnalyzer(node) => node.reset(),
+            #[cfg(feature = "pack-spectral")]
             Self::FftSpectrum(node) => node.reset(),
             Self::EnvelopeFollower(node) | Self::EnvelopeControl(node) => node.reset(),
             Self::VoiceSynth(node) => node.reset(),
@@ -565,6 +577,7 @@ impl Kernel {
                 #[cfg(feature = "pack-fx")]
                 Self::Chorus(Chorus::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-spectral")]
             NodeKind::Eq8 { params } => Self::Eq8(Eq8::new(sample_rate, *params)),
             #[cfg(feature = "pack-fx")]
             NodeKind::WaveShaper { params } => {
@@ -576,7 +589,9 @@ impl Kernel {
                 #[cfg(feature = "pack-fx")]
                 Self::StereoWidener(StereoWidener::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-spectral")]
             NodeKind::LegacyFilter { params } => {
+                #[cfg(feature = "pack-spectral")]
                 Self::LegacyFilter(LegacyFilter::new(sample_rate, *params))
             }
             #[cfg(feature = "pack-fx")]
@@ -605,6 +620,7 @@ impl Kernel {
                 #[cfg(feature = "pack-fx")]
                 Self::BitCrusher(BitCrusher::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-spectral")]
             NodeKind::LegacyEq { params } => Self::LegacyEq(LegacyEq::new(sample_rate, *params)),
             #[cfg(feature = "pack-fx")]
             NodeKind::FormantFilter { params } => {
@@ -652,7 +668,9 @@ impl Kernel {
                 #[cfg(feature = "pack-fx")]
                 Self::Shimmer(Shimmer::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-spectral")]
             NodeKind::Granulator { params } => {
+                #[cfg(feature = "pack-spectral")]
                 Self::Granulator(Granulator::new(sample_rate, max_frames, *params))
             }
             #[cfg(feature = "pack-fx")]
@@ -705,6 +723,7 @@ impl Kernel {
             NodeKind::MainVoiceBank { fft_order } => Self::MainVoiceBank(Box::new(
                 MainVoiceBank::new(sample_rate, max_frames, *fft_order),
             )),
+            #[cfg(feature = "pack-spectral")]
             NodeKind::SpectrumAnalyzer {
                 sensitivity,
                 smoothing,
@@ -715,6 +734,7 @@ impl Kernel {
                 *smoothing,
                 *floor_db,
             )),
+            #[cfg(feature = "pack-spectral")]
             NodeKind::FftSpectrum {
                 smoothing,
                 floor_db,
@@ -905,11 +925,13 @@ impl Kernel {
             (Self::Phaser(phaser), id) => return phaser.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::Chorus(chorus), id) => return chorus.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::Eq8(eq), id) => return eq.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::WaveShaper(shaper), id) => return shaper.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::StereoWidener(widener), id) => return widener.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::LegacyFilter(filter), id) => return filter.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::Reverb(reverb), id) => return reverb.set_parameter(id, value),
@@ -922,6 +944,7 @@ impl Kernel {
             (Self::TransientShaper(transient), id) => return transient.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::BitCrusher(crusher), id) => return crusher.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::LegacyEq(eq), id) => return eq.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::FormantFilter(formant), id) => return formant.set_parameter(id, value),
@@ -937,6 +960,7 @@ impl Kernel {
             (Self::PhaseVocoder(vocoder), id) => return vocoder.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::Shimmer(shimmer), id) => return shimmer.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::Granulator(granulator), id) => return granulator.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::EffectSlot(slot), id) => return slot.set_parameter(id, value),
@@ -944,7 +968,9 @@ impl Kernel {
             (Self::SampleRegion(player), id) => return player.set_parameter(id, value),
             (Self::SampleInstrument(instrument), id) => return instrument.set_parameter(id, value),
             (Self::MainVoiceBank(bank), id) => return bank.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::SpectrumAnalyzer(analyzer), id) => return analyzer.set_parameter(id, value),
+            #[cfg(feature = "pack-spectral")]
             (Self::FftSpectrum(analyzer), id) => return analyzer.set_parameter(id, value),
             (Self::EnvelopeFollower(follower), id) => return follower.set_parameter(id, value),
             (Self::EnvelopeControl(follower), id) => return follower.set_parameter(id, value),
@@ -1049,9 +1075,11 @@ impl Kernel {
             (Kernel::Svf(filter), 1) => Some(filter.cutoff()),
             (Kernel::Svf(filter), 2) => Some(filter.resonance()),
             (Kernel::Svf(filter), 3) => Some(filter.drive()),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::Eq8(eq), id) => eq.control_snapshot().get(id as usize).copied(),
             #[cfg(feature = "pack-fx")]
             (Kernel::WaveShaper(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::LegacyFilter(node), id) => node.target_parameter(id),
             (Kernel::ModulatedSvf{filter,..},0)=>Some(filter.mode() as u32 as f32),
             (Kernel::ModulatedSvf{filter,..},1)=>Some(filter.cutoff()),
@@ -1114,6 +1142,7 @@ impl Kernel {
             (Kernel::SampleRegion(node), id) => node.target_parameter(id),
             (Kernel::SampleInstrument(node), id) => node.target_parameter(id),
             (Kernel::PhaseVocoder(node), id) if id < 5 => Some(node.target_parameter(id as usize)),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::Granulator(node), id) => node.target_parameter(id),
             #[cfg(feature = "pack-fx")]
             (Kernel::Compressor(node), id) => node.target_parameter(id),
@@ -1133,6 +1162,7 @@ impl Kernel {
             (Kernel::TransientShaper(node), id) => node.target_parameter(id),
             #[cfg(feature = "pack-fx")]
             (Kernel::BitCrusher(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::LegacyEq(node), id) => node.target_parameter(id),
             #[cfg(feature = "pack-fx")]
             (Kernel::FormantFilter(node), id) => node.target_parameter(id),
@@ -1146,7 +1176,9 @@ impl Kernel {
             (Kernel::PitchShifter(node), id) => node.target_parameter(id),
             #[cfg(feature = "pack-fx")]
             (Kernel::Shimmer(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::SpectrumAnalyzer(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-spectral")]
             (Kernel::FftSpectrum(node), id) => node.target_parameter(id),
             (Kernel::EnvelopeFollower(node), id) => node.target_parameter(id),
             (Kernel::EnvelopeControl(node), id) => node.target_parameter(id),

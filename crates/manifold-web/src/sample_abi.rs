@@ -445,3 +445,94 @@ pub extern "C" fn manifold_main_temporal_speed(node_id: u32, speed: f32) -> u32 
     })
 }
 
+
+/// Maximum f32 values in one staged resource (meta + data): 10 minutes of
+/// 48 kHz stereo. Larger assets must be streamed by the node's own protocol.
+const MAX_RESOURCE_FLOATS: usize = 48_000 * 600 * 2;
+/// Maximum f32 arguments for one node command.
+const MAX_COMMAND_ARGS: usize = 64;
+
+/// Stage a typed resource (`manifold_node::resource` kind) for a pack/custom
+/// node. Returns a pointer to `meta_len + data_len` floats (meta first), or null.
+/// Control path only: allocates here, never in `manifold_process`.
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_resource_begin(
+    node_id: u32,
+    slot: u32,
+    kind: u32,
+    meta_len: u32,
+    data_len: u32,
+) -> *mut f32 {
+    let Some(total) = (meta_len as usize).checked_add(data_len as usize) else {
+        return std::ptr::null_mut();
+    };
+    if total > MAX_RESOURCE_FLOATS {
+        return std::ptr::null_mut();
+    }
+    ENGINE.with(|slot_cell| {
+        slot_cell.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |engine| {
+            let Ok(payload) = prepare_planar_buffer(1, total) else {
+                return std::ptr::null_mut();
+            };
+            let upload = engine.resource_upload.insert(ResourceUpload {
+                node: node_id,
+                slot,
+                kind,
+                meta_len: meta_len as usize,
+                payload,
+            });
+            upload.payload.as_mut_ptr()
+        })
+    })
+}
+
+/// Deliver the staged resource to its node between process calls.
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_resource_commit() -> u32 {
+    ENGINE.with(|slot| {
+        slot.borrow_mut().as_mut().map_or(0, |engine| {
+            let Some(upload) = engine.resource_upload.take() else {
+                return 0;
+            };
+            let (meta, data) = upload.payload.split_at(upload.meta_len);
+            u32::from(engine.plan.load_node_resource(
+                upload.node.into(),
+                upload.slot,
+                upload.kind,
+                meta,
+                data,
+            ))
+        })
+    })
+}
+
+/// Reusable argument staging for [`manifold_command`]; returns null if too long.
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_command_args(len: u32) -> *mut f32 {
+    if len as usize > MAX_COMMAND_ARGS {
+        return std::ptr::null_mut();
+    }
+    ENGINE.with(|slot| {
+        slot.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |engine| {
+            if engine.command_args.len() < MAX_COMMAND_ARGS {
+                engine.command_args.resize(MAX_COMMAND_ARGS, 0.0);
+            }
+            engine.command_args.as_mut_ptr()
+        })
+    })
+}
+
+/// Apply a node-defined command (`CustomNode::apply_command`) between process calls.
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_command(node_id: u32, opcode: u32, args_len: u32) -> u32 {
+    ENGINE.with(|slot| {
+        slot.borrow_mut().as_mut().map_or(0, |engine| {
+            let len = args_len as usize;
+            if len > engine.command_args.len() {
+                return 0;
+            }
+            let WorkletEngine { plan, command_args, .. } = engine;
+            u32::from(plan.apply_node_command(node_id.into(), opcode, &command_args[..len]))
+        })
+    })
+}

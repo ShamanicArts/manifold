@@ -1,6 +1,6 @@
 //! File-backed stereo region playback. Decoding and storage replacement happen before processing.
 
-use crate::events::EventKind;
+use manifold_node::events::EventKind;
 use std::sync::Arc;
 
 pub const MAX_SAMPLE_SECONDS: usize = 30;
@@ -233,7 +233,7 @@ impl SampleRegion {
         self.playing = false;
     }
 
-    pub(crate) fn load_validated(&mut self, source: ValidatedStereo) {
+    pub fn load_validated(&mut self, source: ValidatedStereo) {
         self.stereo = Arc::new(source.stereo);
         self.source_rate = source.source_rate;
         self.playing = false;
@@ -243,7 +243,7 @@ impl SampleRegion {
         self.reset_unison_voice_gains();
     }
 
-    pub(crate) fn replace_prepared(&mut self, source: &PreparedStereo) -> RetiredStereo {
+    pub fn replace_prepared(&mut self, source: &PreparedStereo) -> RetiredStereo {
         let old = std::mem::replace(&mut self.stereo, Arc::clone(&source.stereo));
         self.source_rate = source.source_rate;
         self.playing = false;
@@ -254,7 +254,7 @@ impl SampleRegion {
         RetiredStereo { stereo: old }
     }
 
-    pub(crate) fn prepared_source(&self) -> Option<PreparedStereo> {
+    pub fn prepared_source(&self) -> Option<PreparedStereo> {
         (!self.stereo.is_empty()).then(|| PreparedStereo {
             stereo: Arc::clone(&self.stereo),
             source_rate: self.source_rate,
@@ -262,7 +262,7 @@ impl SampleRegion {
     }
 
     /// Author targets are distinct from display meters and trigger actions.
-    pub(crate) fn target_parameter(&self, id: u32) -> Option<f32> {
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
         Some(match id {
             0 => self.speed,
             1 => self.reverse as u32 as f32,
@@ -282,7 +282,7 @@ impl SampleRegion {
 
     /// Move PCM and bounded playback history without dropping an Arc in audio.
     /// The host establishes equal authored PCM before selecting this transfer.
-    pub(crate) fn transfer_owned_history(&mut self, old: &mut Self) -> bool {
+    pub fn transfer_owned_history(&mut self, old: &mut Self) -> bool {
         if self.output_rate != old.output_rate {
             return false;
         }
@@ -407,7 +407,7 @@ impl SampleRegion {
         self.position.floor().clamp(0.0, (frames - 1) as f64) as f32 / frames as f32
     }
 
-    pub(crate) fn share_sample_from(&mut self, source: &Self) {
+    pub fn share_sample_from(&mut self, source: &Self) {
         self.stereo = Arc::clone(&source.stereo);
         self.source_rate = source.source_rate;
         self.position = 0.0;
@@ -417,7 +417,7 @@ impl SampleRegion {
         self.playing = false;
     }
 
-    pub(crate) fn shares_sample_with(&self, source: &Self) -> bool {
+    pub fn shares_sample_with(&self, source: &Self) -> bool {
         Arc::ptr_eq(&self.stereo, &source.stereo)
     }
 

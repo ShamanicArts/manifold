@@ -17,18 +17,25 @@ use crate::distortion::Distortion;
 use crate::effect_slot::{self, EffectSlot};
 use crate::envelope::AdsrEnvelope;
 use crate::envelope_follower::EnvelopeFollower;
+#[cfg(feature = "pack-spectral")]
 use crate::eq8::{self, Eq8};
 use crate::events::{EventError, EventKind, TimedEvent};
+#[cfg(feature = "pack-spectral")]
 use crate::fft_spectrum::FftSpectrum;
 #[cfg(feature = "pack-fx")]
 use crate::formant_filter::{self, FormantFilter};
+#[cfg(feature = "pack-spectral")]
 use crate::granulator::{self, Granulator};
 use crate::io::{
     CompiledIo, InputBuffers, InputBus, InputChannel, IoError, IoLayout, OutputBuffers, OutputBus,
 };
+#[cfg(feature = "pack-spectral")]
 use crate::three_band_eq as legacy_eq;
+#[cfg(feature = "pack-spectral")]
 use crate::three_band_eq::LegacyEq;
+#[cfg(feature = "pack-spectral")]
 use crate::biquad_filter as legacy_filter;
+#[cfg(feature = "pack-spectral")]
 use crate::biquad_filter::LegacyFilter;
 use crate::lfo::Lfo;
 #[cfg(feature = "pack-fx")]
@@ -94,6 +101,7 @@ use crate::sample_region::{SampleRegion, ValidatedStereo};
 use crate::shimmer::{self, Shimmer};
 use crate::sine_bank::{self, PartialSet, SineBank};
 use crate::slew_limiter::SlewLimiter;
+#[cfg(feature = "pack-spectral")]
 use crate::spectrum_analyzer::SpectrumAnalyzer;
 #[cfg(feature = "pack-fx")]
 use crate::stereo_delay::StereoDelay;
@@ -332,6 +340,7 @@ pub enum NodeKind {
     Chorus {
         params: [f32; chorus::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-spectral")]
     Eq8 {
         params: [f32; eq8::PARAM_COUNT],
     },
@@ -343,6 +352,7 @@ pub enum NodeKind {
     StereoWidener {
         params: [f32; stereo_widener::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-spectral")]
     LegacyFilter {
         params: [f32; legacy_filter::PARAM_COUNT],
     },
@@ -371,6 +381,7 @@ pub enum NodeKind {
     BitCrusher {
         params: [f32; bitcrusher::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-spectral")]
     LegacyEq {
         params: [f32; legacy_eq::PARAM_COUNT],
     },
@@ -404,6 +415,7 @@ pub enum NodeKind {
     Shimmer {
         params: [f32; shimmer::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-spectral")]
     Granulator {
         params: [f32; granulator::PARAM_COUNT],
     },
@@ -437,11 +449,13 @@ pub enum NodeKind {
     MainVoiceBank {
         fft_order: u32,
     },
+    #[cfg(feature = "pack-spectral")]
     SpectrumAnalyzer {
         sensitivity: f32,
         smoothing: f32,
         floor_db: f32,
     },
+    #[cfg(feature = "pack-spectral")]
     FftSpectrum {
         smoothing: f32,
         floor_db: f32,
@@ -757,23 +771,24 @@ impl NodeKind {
             | Self::MainVoiceBank { .. }
             | Self::Svf
             | Self::SlewAudio { .. }
-            | Self::LegacyEq { .. }
             | Self::PhaseVocoder { .. }
-            | Self::Granulator { .. }
             | Self::SlewControl { .. }
             | Self::AttenuverterBias { .. }
             | Self::CvCompare
             | Self::CvRange
             | Self::AdsrEnvelope
-            | Self::Eq8 { .. }
-            | Self::LegacyFilter { .. }
             | Self::LoopCapture { .. }
             | Self::RetrospectiveCapture { .. }
-            | Self::SpectrumAnalyzer { .. }
-            | Self::FftSpectrum { .. }
             | Self::EnvelopeFollower { .. }
             | Self::EnvelopeControl { .. }
             | Self::Output => 1,
+            #[cfg(feature = "pack-spectral")]
+            Self::LegacyEq { .. }
+            | Self::Granulator { .. }
+            | Self::Eq8 { .. }
+            | Self::LegacyFilter { .. }
+            | Self::SpectrumAnalyzer { .. }
+            | Self::FftSpectrum { .. } => 1,
             #[cfg(feature = "pack-fx")]
             Self::FormantFilter { .. }
             | Self::Resonator { .. }
@@ -1129,11 +1144,13 @@ impl NodeKind {
             Self::Phaser { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::Chorus { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-spectral")]
             Self::Eq8 { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::WaveShaper { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::StereoWidener { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-spectral")]
             Self::LegacyFilter { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::Reverb { params } => params.iter().all(|value| value.is_finite()),
@@ -1147,6 +1164,7 @@ impl NodeKind {
             Self::TransientShaper { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::BitCrusher { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-spectral")]
             Self::LegacyEq { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::FormantFilter { params } => params.iter().all(|value| value.is_finite()),
@@ -1162,6 +1180,7 @@ impl NodeKind {
             Self::PhaseVocoder { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::Shimmer { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-spectral")]
             Self::Granulator { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::EffectSlot {
@@ -1194,11 +1213,13 @@ impl NodeKind {
             Self::RetrospectiveCapture { capacity_seconds } => {
                 capacity_seconds.is_finite() && *capacity_seconds > 0.0
             }
+            #[cfg(feature = "pack-spectral")]
             Self::SpectrumAnalyzer {
                 sensitivity,
                 smoothing,
                 floor_db,
             } => sensitivity.is_finite() && smoothing.is_finite() && floor_db.is_finite(),
+            #[cfg(feature = "pack-spectral")]
             Self::FftSpectrum {
                 smoothing,
                 floor_db,

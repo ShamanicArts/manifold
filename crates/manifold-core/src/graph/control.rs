@@ -267,6 +267,7 @@ impl ExecutionPlan {
                 (Kernel::Svf(next), Some(Kernel::Svf(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
+                #[cfg(feature = "pack-spectral")]
                 (Kernel::Eq8(next), Some(Kernel::Eq8(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
@@ -274,6 +275,7 @@ impl ExecutionPlan {
                 (Kernel::WaveShaper(next), Some(Kernel::WaveShaper(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
+                #[cfg(feature = "pack-spectral")]
                 (Kernel::LegacyFilter(next), Some(Kernel::LegacyFilter(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
@@ -516,6 +518,7 @@ impl ExecutionPlan {
                 (Kernel::PhaseVocoder(next), Kernel::PhaseVocoder(old)) => {
                     next.transfer_owned_history(old)
                 }
+                #[cfg(feature = "pack-spectral")]
                 (Kernel::Granulator(next), Kernel::Granulator(old)) => {
                     next.transfer_owned_history(old)
                 }
@@ -1008,7 +1011,9 @@ impl ExecutionPlan {
             .iter()
             .find(|entry| entry.id == node)
             .and_then(|entry| match &entry.kernel {
+                #[cfg(feature = "pack-spectral")]
                 Kernel::SpectrumAnalyzer(analyzer) => analyzer.band(band),
+                #[cfg(feature = "pack-spectral")]
                 Kernel::FftSpectrum(analyzer) => analyzer.meter(band),
                 Kernel::AttenuverterBias(control) if band == 0 => Some(control.meter()),
                 Kernel::SampleHold(control) if band == 0 => Some(control.meter()),
@@ -1067,11 +1072,16 @@ impl ExecutionPlan {
             })
     }
 
+    /// Built-in EQ8 response. A pack-served eq8 (`manifold-spectral.wasm`)
+    /// publishes the same curve as meter bands instead.
     pub fn eq8_response_db(&self, node: NodeId, frequency: f32) -> Option<f32> {
+        #[cfg(not(feature = "pack-spectral"))]
+        let _ = frequency;
         self.nodes
             .iter()
             .find(|entry| entry.id == node)
             .and_then(|entry| match &entry.kernel {
+                #[cfg(feature = "pack-spectral")]
                 Kernel::Eq8(eq) => eq.response_db_at(frequency),
                 _ => None,
             })
