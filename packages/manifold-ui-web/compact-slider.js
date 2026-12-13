@@ -195,6 +195,7 @@ export function mountCompactSlider(element, spec = {}) {
   element.setAttribute("aria-label", label);
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => paint());
   return {
+    getValue: () => value,
     setValue,
     setStyle(next) {
       const merged = { ...DEFAULT_STYLE, ...(next ?? {}) };

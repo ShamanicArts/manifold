@@ -17,7 +17,10 @@ export interface StartEffectOptions extends StartInstrumentOptions {
   input: AudioNode;
 }
 
-export type StartedDevice = Pick<BrowserDeviceHost, 'setControl' | 'close'>;
+export interface StartedDevice extends Pick<BrowserDeviceHost, 'setControl' | 'close'> {
+  /** The AudioContext driving this device (either supplied or created by startInstrument). */
+  readonly context: AudioContext;
+}
 
 export interface StartedInstrument extends StartedDevice {
   /** MIDI note and velocity are 0–127. Velocity defaults to 100. */

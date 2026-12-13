@@ -9,13 +9,22 @@ import { startInstrument, startEffect } from '@shamanicarts/manifold/browser';
 import synth, { cutoff } from './instrument.js';
 import fx, { drive } from './effect.js';
 
-// Instrument (creates or reuses AudioContext; player.close() closes only a self-created context)
-const player = await startInstrument(synth); // or { context, output: analyser }
-await player.setControl(cutoff, 3200);
+// Instrument — standalone (auto-creates AudioContext; player.close() closes that self-created context)
+// Returns: { context, noteOn(note, vel?), noteOff(note), setControl(controlRef, value), close() }
+const player = await startInstrument(synth);
+await player.setControl(cutoff, 3200);          // pass the typed control handle (or synth.controls.cutoff), NOT a string path
 await player.noteOn(60, 104);
 setTimeout(() => player.noteOff(60), 220);
 
-// Effect (input already owns an AudioContext, so player.close() tears down the host and leaves ctx open — close ctx yourself on Stop)
+// Instrument routed through a custom AnalyserNode (options object is 2nd arg; connect analyser -> destination yourself)
+const ctx = new AudioContext();
+const analyser = ctx.createAnalyser();
+analyser.connect(ctx.destination);
+const scoped = await startInstrument(synth, { context: ctx, output: analyser });
+// When you supply { context }, scoped.close() tears down the worklet host and leaves ctx open — close ctx yourself on Stop.
+
+// Effect — input already owns an AudioContext, so fxPlayer.close() tears down the host and leaves ctx open
+// Returns: { context, setControl(controlRef, value), close() }
 const fxPlayer = await startEffect(fx, { input: sourceNode, output: analyser });
 await fxPlayer.setControl(drive, 6.0);
 ```
@@ -79,7 +88,11 @@ const slider = mountCompactSlider(document.getElementById('cutoffSlot'), {
   style: { colour: '#6e9cd2', bg: '#1b1f26' },
 });
 slider.onChange((v) => fxPlayer?.setControl(fx.controls.cutoff, v));
-slider.paint(); // Call .paint() after mount and on container resize
+// Handle methods:
+//   slider.getValue()              -> current numeric value
+//   slider.setValue(v, emit=false) -> update programmatically (pass emit=true to also invoke onChange)
+//   slider.setLabel(text) / slider.setStyle({ colour, bg, text? })
+//   slider.paint()                 -> call on container resize (initial paint runs automatically on mount)
 ```
 
 ## 5. Interactive Live-Scripting Surfaces (`LiveProjectRuntime`)

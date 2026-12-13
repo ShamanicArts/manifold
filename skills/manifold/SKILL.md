@@ -27,7 +27,7 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 |---|---|
 | `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 103 DSP primitives |
 | `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost` |
-| `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold_filter.wasm` DSP in Node |
+| `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold_filter.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
 | `'@shamanicarts/manifold-ui-web/slider'` | `mountCompactSlider` — retained-canvas fill-bar slider (call `.paint()` after mount & resize) |
 | `'@shamanicarts/manifold-ui-web/project-view'` | `mountProjectView` — renders a Device's declared face (`group`, `style`, `label`, `curve`, `keyboard`) |
@@ -50,7 +50,7 @@ npx manifold inspect effect.js --json
 # 4. Render real Rust/WASM audio headlessly in Node (~0.2s, zero browser):
 #    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves controls change the sound:
 npx manifold render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
-npx manifold render instrument.js --note 60,64,67 --out take.wav
+npx manifold render instrument.js --note 60,64,67 --analyze pitches --out take.wav
 
 # 5. Audition live in a browser (auto free port, application/wasm MIME):
 #    Passing a bare .js serves an auto-generated slider UI; passing a directory serves its index.html + node_modules/.
@@ -69,10 +69,15 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
    - `device.control(name, param, opts?)` inherits `label`, `min`, `max`, and `default` automatically when omitted (or merges partial overrides on both built-in primitives and forwarded nested child controls).
    - Custom `min`/`max` must stay inside the native Rust parameter range (values are in the native domain, not remapped). Invalid ranges or defaults throw immediately with the exact allowed `[min, max]`.
    - Read declared controls back anytime via `device.controls.<name>`.
-5. **Reusable nested sub-devices:** instantiate a sub-Device with `const stage = fx.add('stage', driveStage)`. Sub-device instances expose their **declared boundary names** (`stage.inputs.audio`, `stage.outputs.audio`, `stage.controls.<name>`), whereas built-in DSP primitives expose `outputs.out`.
-6. **Common signal conventions:**
+5. **Reusable nested sub-devices & forwarding controls:** instantiate a sub-Device with `const space = synth.add('space', spaceRack)`. Sub-device instances expose their **declared boundary names** (`space.inputs.audio`, `space.outputs.audio`, `space.controls.<name>`), whereas built-in DSP primitives expose `outputs.out`. Forward any child control onto the parent device directly — ranges, defaults, and labels are inherited automatically (and can be narrowed or re-grouped):
+   ```js
+   const space = synth.add('space', spaceRack);
+   synth.control('fxMix', space.controls.fxMix, { group: 'Space FX' }); // exposed at synth.controls.fxMix
+   ```
+6. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
+7. **Common signal conventions:**
    - **CV modulation:** wire `lfo.outputs.uni` (`0..1`) or `lfo.outputs.out` (`-1..+1`) into `modulatedSvf.inputs.cv` or `modulatedGain.inputs.cv`.
-   - **Dry/wet blending:** `crossfader` blends `inputs.a` and `inputs.b` via `parameters.position` in **`-1..+1`**; use `linearBlend` if you want a **`0..1`** blend parameter.
+   - **Dry/wet blending & summing:** `crossfader` blends `inputs.a` and `inputs.b` via `parameters.position` in **`-1..+1`**; `linearBlend` uses **`0..1`**; `sum2` sums two stereo buses cleanly (`mixer` defaults to 32 inputs — pass `{ config: { inputs: 2 } }` if using `mixer` for 2 channels).
    - **Portable JSON:** `device.toProjectJson()` returns a JSON **string** (use `lowerDevice` from `@shamanicarts/manifold/graph` if you need `{ graph, project, view }`).
 
 ## 4. Authoring a Device (Quick Example)
