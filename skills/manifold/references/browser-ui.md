@@ -70,18 +70,18 @@ When serving plain HTML without a bundler:
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `filter-processor.js` and `manifold_filter.wasm`.
 
-## 4. Building Your UI (Bespoke UI vs. Optional `mountCompactSlider`)
+## 4. Building Your UI (Any Style Kit + Optional `mountCompactSlider`)
 
-**Manifold is UI-agnostic.** Drive `player.setControl(ref, value)`, `player.noteOn`, and `player.noteOff` from whatever front-end fits the instrument and the user's aesthetic — bespoke HTML/CSS, SVG knobs, Canvas scopes, WebGL/Three.js scenes, or React/Solid.
+**Manifold is completely UI-agnostic.** Hook `player.setControl(ref, value)`, `player.noteOn`, and `player.noteOff` into whatever UI technology and visual language fits what the user asked for — bespoke HTML/CSS, SVG rotary knobs, XY pads, animated Canvas scopes, WebGL/Three.js scenes, React/Solid, or minimalist hardware panels. Be creative and let the instrument's identity and the user's brief drive the layout and palette.
 
-`@shamanicarts/manifold-ui-web/slider` (`mountCompactSlider`) is an **optional house-style utility** for fast, compact studio fill-bar faders — use it when it fits, or adapt/replace it freely when the user asks for a custom look:
+`@shamanicarts/manifold-ui-web/slider` (`mountCompactSlider`) is an **optional compact fill-bar widget** when you want quick studio faders. Give different control groups distinct colors when appropriate rather than one monochrome bar everywhere:
 
 ```js
 import { mountCompactSlider } from '@shamanicarts/manifold-ui-web/slider';
 
 // Give the container element an explicit CSS height (e.g. height: 34px) before mounting.
-// style is optional (defaults to Manifold blue on dark slate); initial paint runs automatically on mount, call .paint() on resize.
-const slider = mountCompactSlider(document.getElementById('cutoffSlot'), {
+// style is optional; pass distinct per-section colours to suit your instrument's palette.
+const cutoffSlider = mountCompactSlider(document.getElementById('cutoffSlot'), {
   label: 'CUTOFF',
   min: 120,
   max: 12000,
@@ -89,9 +89,9 @@ const slider = mountCompactSlider(document.getElementById('cutoffSlot'), {
   value: 1400,
   scale: 'log',
   format: (v) => `${Math.round(v)} Hz`,
-  style: { colour: '#6e9cd2', bg: '#1b1f26' },
+  style: { colour: '#a78bfa', bg: '#1b1f26' }, // e.g. lilac for Filter, '#38bdf8' cyan for Mod, '#f59e0b' amber for Arp
 });
-slider.onChange((v) => fxPlayer?.setControl(fx.controls.cutoff, v));
+cutoffSlider.onChange((v) => fxPlayer?.setControl(fx.controls.cutoff, v));
 // Handle methods:
 //   slider.getValue()              -> current numeric value
 //   slider.setValue(v, emit=false) -> update programmatically (pass emit=true to also invoke onChange)
