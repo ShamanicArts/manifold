@@ -95,11 +95,29 @@ mod tests {
 
     #[test]
     fn preset_keeps_the_packaged_controller_and_graph_bytes() {
-        let package = include_bytes!("../../../web/public/packages/fx-slot-swap.manifold.json");
-        let preset = export_graph_preset(package).unwrap();
+        use sha2::{Digest, Sha256};
+
+        let bundle = "var ManifoldProject = { createProject(){}, restoreProject(){} };";
+        let sha = format!("{:x}", Sha256::digest(bundle.as_bytes()));
+        let state: serde_json::Value = serde_json::from_slice(DEFAULT_PROJECT).unwrap();
+        let package = serde_json::to_vec(&serde_json::json!({
+            "format": "manifold.package",
+            "schemaVersion": 1,
+            "packageId": "test.preset-package",
+            "packageVersion": "1.0.0",
+            "control": {
+                "language": "javascript",
+                "format": "iife",
+                "bundle": bundle,
+                "sha256": sha,
+            },
+            "state": state,
+        }))
+        .unwrap();
+        let preset = export_graph_preset(&package).unwrap();
         let list = u64::from_le_bytes(preset[40..48].try_into().unwrap()) as usize;
-        assert_eq!(&preset[48..list], package);
-        let mut damaged: serde_json::Value = serde_json::from_slice(package).unwrap();
+        assert_eq!(&preset[48..list], package.as_slice());
+        let mut damaged: serde_json::Value = serde_json::from_slice(&package).unwrap();
         damaged["control"]["bundle"] = "tampered".into();
         assert!(export_graph_preset(&serde_json::to_vec(&damaged).unwrap()).is_err());
     }
