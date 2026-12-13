@@ -10,11 +10,9 @@ mod custom_node_tests;
 #[cfg(feature = "pack-fx")]
 pub use manifold_pack_fx::{
     allpass, bitcrusher, chorus, comb, compressor, distortion, formant_filter, frequency_shift,
-    fx_routing, limiter, mid_side, multitap_delay, phaser, pitch_shifter, resonator, reverb,
-    reverse_delay, shimmer, stereo_delay, stereo_widener, stutter, transient_shaper, waveshaper,
+    limiter, mid_side, multitap_delay, phaser, pitch_shifter, resonator, reverb, reverse_delay,
+    shimmer, stereo_delay, stereo_widener, stutter, transient_shaper, waveshaper,
 };
-#[cfg(feature = "pack-fx")]
-pub mod effect_slot;
 
 // Modular packs, re-exported at their historical `manifold_core::*` paths.
 pub use manifold_pack_looper::{capture_timing, loop_capture, loop_layer, looper_control};

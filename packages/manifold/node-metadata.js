@@ -296,10 +296,6 @@ export const NODE_METADATA = {
     category: 'Shape & FX',
     description: 'Adds nonlinear saturation with drive and wet mix controls.',
   },
-  'effect-slot-legacy': {
-    category: 'Shape & FX',
-    description: 'Hosts a selectable effect in the legacy Main FX slot.',
-  },
   'ring-modulator': {
     category: 'Shape & FX',
     description: 'Multiplies audio by a carrier to create sidebands.',

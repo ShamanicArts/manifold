@@ -12,7 +12,6 @@ pub mod compressor;
 pub mod distortion;
 pub mod formant_filter;
 pub mod frequency_shift;
-pub mod fx_routing;
 pub mod limiter;
 pub mod mid_side;
 pub mod multitap_delay;

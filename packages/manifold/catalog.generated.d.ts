@@ -200,14 +200,6 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "rise"; readonly signal: "control" }, { readonly name: "fall"; readonly signal: "control" }, { readonly name: "state"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
-  readonly "effect-slot-legacy": {
-    readonly code: 52;
-    readonly args: { readonly a: 0; readonly b: 0; };
-    readonly configuration: {  };
-    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }];
-    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
-    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
-  };
   readonly "envelope-control": {
     readonly code: 23;
     readonly args: { readonly a: 10; readonly b: 120; };

@@ -112,6 +112,29 @@ const extImports = {
     if (accepted === 1) entry.record.ops.push([4, opcode, args]);
     return accepted;
   },
+  ext_export_resource(handle, slot, kind, offset, metaPtr, metaCap, dataPtr, dataCap, outLensPtr) {
+    const entry = extRecords.get(handle);
+    if (!entry || typeof entry.mod.manifold_node_export_resource !== 'function') return 0;
+    const mod = entry.mod;
+    if (mod.manifold_node_export_resource(entry.local, slot, kind, offset, metaCap, dataCap) !== 1) return 0;
+    const metaLen = mod.manifold_node_export_meta_len();
+    const dataLen = mod.manifold_node_export_data_len();
+    const coreF32 = new Float32Array(wasm.memory.buffer);
+    const coreU32 = new Uint32Array(wasm.memory.buffer);
+    const srcBase = mod.manifold_node_export_ptr() >>> 2;
+    const modF32 = new Float32Array(mod.memory.buffer);
+    if (metaCap > 0 && metaLen > 0) {
+      coreF32.set(modF32.subarray(srcBase, srcBase + Math.min(metaLen, metaCap)), metaPtr >>> 2);
+    }
+    if (dataCap > 0 && dataLen > 0) {
+      coreF32.set(modF32.subarray(srcBase + metaLen, srcBase + metaLen + Math.min(dataLen, dataCap)), dataPtr >>> 2);
+    }
+    coreU32[outLensPtr >>> 2] = metaLen >>> 0;
+    coreU32[(outLensPtr >>> 2) + 1] = dataLen >>> 0;
+    return 1;
+  },
+  // Hot-swap state transfer runs only on the audio owner (prepared-processor.js).
+  ext_transfer_state() { return 0; },
 };
 
 /** Load one compiled node module at a runtime-assigned index; returns its manifest. */

@@ -536,3 +536,100 @@ pub extern "C" fn manifold_command(node_id: u32, opcode: u32, args_len: u32) -> 
         })
     })
 }
+
+/// Export a typed resource (or probe `(total_meta, total_data)` when `max_meta == 0 && max_data == 0`)
+/// from a pack/custom node between process calls. Result is packed contiguously as `[meta..., data...]`
+/// at [`manifold_resource_export_ptr`].
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_resource_export(
+    node_id: u32,
+    slot: u32,
+    kind: u32,
+    offset: u32,
+    max_meta: u32,
+    max_data: u32,
+) -> u32 {
+    let Some(total) = (max_meta as usize).checked_add(max_data as usize) else {
+        return 0;
+    };
+    if total > MAX_RESOURCE_FLOATS {
+        return 0;
+    }
+    ENGINE.with(|cell| {
+        cell.borrow_mut().as_mut().map_or(0, |engine| {
+            engine.resource_export_meta_len = 0;
+            engine.resource_export_data_len = 0;
+            if total == 0 {
+                let Some((meta_len, data_len)) = engine.plan.export_node_resource(
+                    node_id.into(),
+                    slot,
+                    kind,
+                    offset,
+                    &mut [],
+                    &mut [],
+                ) else {
+                    return 0;
+                };
+                engine.resource_export_meta_len = meta_len;
+                engine.resource_export_data_len = data_len;
+                return 1;
+            }
+            if engine.resource_export.len() < total {
+                engine.resource_export.resize(total, 0.0);
+            }
+            let WorkletEngine {
+                plan,
+                resource_export,
+                resource_export_meta_len,
+                resource_export_data_len,
+                ..
+            } = engine;
+            let (meta_buf, rest) = resource_export.split_at_mut(max_meta as usize);
+            let data_buf = &mut rest[..max_data as usize];
+            let Some((meta_len, data_len)) =
+                plan.export_node_resource(node_id.into(), slot, kind, offset, meta_buf, data_buf)
+            else {
+                return 0;
+            };
+            if meta_len > max_meta as usize || data_len > max_data as usize {
+                return 0;
+            }
+            if meta_len < max_meta as usize && data_len > 0 {
+                resource_export.copy_within(
+                    max_meta as usize..max_meta as usize + data_len,
+                    meta_len,
+                );
+            }
+            *resource_export_meta_len = meta_len;
+            *resource_export_data_len = data_len;
+            1
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_resource_export_meta_len() -> u32 {
+    ENGINE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(0, |engine| engine.resource_export_meta_len as u32)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_resource_export_data_len() -> u32 {
+    ENGINE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(0, |engine| engine.resource_export_data_len as u32)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_resource_export_ptr() -> *const f32 {
+    ENGINE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(std::ptr::null(), |engine| engine.resource_export.as_ptr())
+    })
+}

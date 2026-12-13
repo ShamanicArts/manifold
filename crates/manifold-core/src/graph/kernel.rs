@@ -134,8 +134,6 @@ pub(super) enum Kernel {
     Shimmer(Shimmer),
     #[cfg(feature = "pack-spectral")]
     Granulator(Granulator),
-    #[cfg(feature = "pack-fx")]
-    EffectSlot(EffectSlot),
     LoopCapture(LoopCapture),
     SampleRegion(SampleRegion),
     SampleInstrument(SampleInstrument),
@@ -306,8 +304,6 @@ impl Kernel {
             Self::Shimmer(node) => node.reset(),
             #[cfg(feature = "pack-spectral")]
             Self::Granulator(node) => node.reset(),
-            #[cfg(feature = "pack-fx")]
-            Self::EffectSlot(node) => node.reset_processing(),
             Self::LoopCapture(node) => node.reset_processing(),
             Self::SampleRegion(node) => node.reset(),
             Self::SampleInstrument(node) => node.reset(),
@@ -673,42 +669,6 @@ impl Kernel {
                 #[cfg(feature = "pack-spectral")]
                 Self::Granulator(Granulator::new(sample_rate, max_frames, *params))
             }
-            #[cfg(feature = "pack-fx")]
-            NodeKind::EffectSlot {
-                selected,
-                mix,
-                params,
-            } => Self::EffectSlot(EffectSlot::new(
-                sample_rate,
-                max_frames,
-                *selected,
-                *mix,
-                *params,
-            )),
-            #[cfg(feature = "pack-fx")]
-            NodeKind::EffectSlotLegacy {
-                selected,
-                mix,
-                params,
-            } => Self::EffectSlot(EffectSlot::new_legacy(
-                sample_rate,
-                max_frames,
-                *selected,
-                *mix,
-                *params,
-            )),
-            #[cfg(feature = "pack-fx")]
-            NodeKind::EffectSlotHostSwitch {
-                selected,
-                mix,
-                params,
-            } => Self::EffectSlot(EffectSlot::new_host_switch(
-                sample_rate,
-                max_frames,
-                *selected,
-                *mix,
-                *params,
-            )),
             NodeKind::LoopCapture {
                 capacity_seconds,
                 mix,
@@ -962,8 +922,6 @@ impl Kernel {
             (Self::Shimmer(shimmer), id) => return shimmer.set_parameter(id, value),
             #[cfg(feature = "pack-spectral")]
             (Self::Granulator(granulator), id) => return granulator.set_parameter(id, value),
-            #[cfg(feature = "pack-fx")]
-            (Self::EffectSlot(slot), id) => return slot.set_parameter(id, value),
             (Self::LoopCapture(loop_node), id) => return loop_node.set_parameter(id, value),
             (Self::SampleRegion(player), id) => return player.set_parameter(id, value),
             (Self::SampleInstrument(instrument), id) => return instrument.set_parameter(id, value),
@@ -1186,8 +1144,6 @@ impl Kernel {
             (Kernel::AudioFm(node), id) => node.target_parameter(id),
             (Kernel::AudioSync(node), id) => node.target_parameter(id),
             (Kernel::SineBank(node), id) => node.target_parameter(id),
-            #[cfg(feature = "pack-fx")]
-            (Kernel::EffectSlot(node), id) => node.target_parameter(id),
             (Kernel::MainVoiceBank(node), id) => node.target_parameter(id),
             (Kernel::MidiNoteFilter(node), id) => node.target_parameter(id),
             (Kernel::MidiScaleQuantizer(node), id) => node.target_parameter(id),

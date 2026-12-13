@@ -33,8 +33,6 @@ test('all browser node types use generated Rust port descriptors and core/pack W
     if (packType) {
       assert.equal(engine.manifold_graph_node(10, spec.code, spec.args?.a ?? 0, spec.args?.b ?? 0), 0, `${id} should live in dynamic pack, not core manifold.wasm`);
       assert.equal(bridge.addCustomNode(10, packType, {}), true, `${id} via ${packType}`);
-    } else if (id.startsWith('effect-slot')) {
-      assert.equal(engine.manifold_graph_node(10, spec.code, spec.args?.a ?? 0, spec.args?.b ?? 0), 0, `${id} is pack-fx / native legacy only`);
     } else {
       assert.equal(engine.manifold_graph_node(10, spec.code, spec.args?.a ?? 0, spec.args?.b ?? 0), 1, id);
     }

@@ -74,17 +74,6 @@ impl PreparedNativeProject {
                 None,
             )?;
         }
-        if self.document["id"] == "manifold.standalone-fx-module" {
-            let mut table = serde_json::Map::new();
-            for effect_type in 0..21 {
-                let values = self
-                    .processor
-                    .effect_slot_params(2_u32.into(), effect_type)
-                    .ok_or(ProjectError::Invalid("FX type controls"))?;
-                table.insert(effect_type.to_string(), serde_json::json!(values));
-            }
-            self.document["typeParameters"] = Value::Object(table);
-        }
         let bytes =
             serde_json::to_vec(&self.document).map_err(|_| ProjectError::Invalid("JSON"))?;
         Ok(bytes)

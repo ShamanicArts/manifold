@@ -23,7 +23,12 @@ export function instantiateManifoldEngine(
   readonly manifests: readonly CustomNodeManifest[];
 }>;
 
-export const NODE_RESOURCE: Readonly<{ STEREO_PCM: 1 }>;
+export const NODE_RESOURCE: Readonly<{
+  STEREO_PCM: 1;
+  PARTIAL_SET: 2;
+  TEMPORAL_FRAMES: 3;
+  TEMPORAL_RAW_FRAMES: 4;
+}>;
 
 export interface NodeResource {
   readonly slot?: number;
@@ -32,5 +37,21 @@ export interface NodeResource {
   readonly data: ArrayLike<number>;
 }
 
+export interface NodeResourceExportQuery {
+  readonly slot?: number;
+  readonly kind: number;
+  readonly offset?: number;
+  readonly maxMeta?: number;
+  readonly maxData?: number;
+}
+
+export interface NodeResourceExport {
+  readonly meta: Float32Array;
+  readonly data: Float32Array;
+  readonly metaLen: number;
+  readonly dataLen: number;
+}
+
 export function uploadNodeResource(engine: any, nodeId: number, resource: NodeResource): boolean;
 export function sendNodeCommand(engine: any, nodeId: number, opcode: number, args?: ArrayLike<number>): boolean;
+export function exportNodeResource(engine: any, nodeId: number, query: NodeResourceExportQuery): NodeResourceExport | null;

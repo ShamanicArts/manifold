@@ -9,8 +9,8 @@ mkdir -p "$project_root/target/clap"
 
 case "$(uname -s)" in
   Linux)
-    cp "$target_dir/release/libmanifold_clap.so" "$project_root/target/clap/ManifoldFX.clap"
-    cp "$target_dir/release/manifold-editor" "$project_root/target/clap/ManifoldFX-editor"
+    cp "$target_dir/release/libmanifold_clap.so" "$project_root/target/clap/Manifold.clap"
+    cp "$target_dir/release/manifold-editor" "$project_root/target/clap/manifold-editor"
     rm -rf "$project_root/target/clap/assets"
     mkdir -p "$project_root/target/clap/assets"
     [ -f "$project_root/web/dist/index.html" ] && cp "$project_root/web/dist/index.html" "$project_root/target/clap/assets/"
@@ -30,4 +30,4 @@ case "$(uname -s)" in
     ;;
 esac
 
-echo "$project_root/target/clap/ManifoldFX.clap"
+echo "$project_root/target/clap/Manifold.clap"

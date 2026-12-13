@@ -233,20 +233,6 @@ export class BrowserAudioHost {
           value: values.get(parameter.id) ?? parameter.default }));
       const graph = { ...project.signal, patchable,
         initialParameters: [...(project.signal.initialParameters ?? []), ...prepareValues] };
-      const slot = project.signal.nodes.find((node) => ['effect-slot', 'effect-slot-legacy', 'effect-slot-host-switch'].includes(node.type));
-      // Standalone FX projects expose the slot's type/mix as project controls.
-      // Graph projects already carry every slot's authored parameters in signal.
-      if (slot && project.id !== 'manifold.graph-workspace') {
-        const controls = project.parameters.filter((parameter) => parameter.nodeId === slot.id);
-        const type = controls.find((parameter) => parameter.nodeParameterId === 0);
-        const mix = controls.find((parameter) => parameter.nodeParameterId === 1);
-        graph.nodes = project.signal.nodes.map((node) => node.id === slot.id
-          ? { ...node, a: values.get(type.id) ?? type.default, b: values.get(mix.id) ?? mix.default }
-          : node);
-        graph.initialParameters.push(...controls.filter((parameter) => parameter.nodeParameterId >= 2)
-          .map((parameter) => ({ nodeId: slot.id, id: parameter.nodeParameterId,
-            value: values.get(parameter.id) ?? parameter.default })));
-      }
       const reachable = new Set(graph.nodes.filter((node) => node.type === 'output').map((node) => node.id));
       for (let changed = true; changed;) {
         changed = false;

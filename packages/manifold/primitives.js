@@ -26,7 +26,6 @@ export const cvRange = getPrimitive('cv-range');
 export const cvSelect = getPrimitive('cv-select');
 export const distortion = getPrimitive('distortion');
 export const edgeDetector = getPrimitive('edge-detector');
-export const effectSlotLegacy = getPrimitive('effect-slot-legacy');
 export const envelopeControl = getPrimitive('envelope-control');
 export const envelopeFollower = getPrimitive('envelope-follower');
 export const eq8 = getPrimitive('eq8');

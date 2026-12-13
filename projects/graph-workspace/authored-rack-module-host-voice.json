@@ -31,9 +31,9 @@
       },
       {
         "id": 7,
-        "type": "effect-slot-legacy",
-        "a": 0,
-        "b": 0
+        "type": "chorus",
+        "a": 0.6,
+        "b": 0.45
       },
       {
         "id": 8,
@@ -689,37 +689,37 @@
       {
         "nodeId": 7,
         "id": 0,
-        "value": 0
-      },
-      {
-        "nodeId": 7,
-        "id": 1,
-        "value": 0
-      },
-      {
-        "nodeId": 7,
-        "id": 2,
-        "value": 0.5
-      },
-      {
-        "nodeId": 7,
-        "id": 3,
-        "value": 0.5
-      },
-      {
-        "nodeId": 7,
-        "id": 4,
-        "value": 0.2
-      },
-      {
-        "nodeId": 7,
-        "id": 5,
         "value": 0.6
       },
       {
         "nodeId": 7,
+        "id": 1,
+        "value": 0.45
+      },
+      {
+        "nodeId": 7,
+        "id": 2,
+        "value": 3
+      },
+      {
+        "nodeId": 7,
+        "id": 3,
+        "value": 0.7
+      },
+      {
+        "nodeId": 7,
+        "id": 4,
+        "value": 0.1
+      },
+      {
+        "nodeId": 7,
+        "id": 5,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
         "id": 6,
-        "value": 0.4
+        "value": 0.5
       },
       {
         "nodeId": 8,
@@ -1794,67 +1794,67 @@
       "default": 0
     },
     {
-      "path": "/midi/synth/rack/fx/1/mix",
-      "kind": "parameter",
-      "nodeId": 7,
+      "default": 0.45,
       "id": 1,
-      "min": 0,
+      "kind": "parameter",
       "max": 1,
-      "default": 0
+      "min": 0,
+      "nodeId": 7,
+      "path": "/midi/synth/rack/fx/1/depth"
     },
     {
-      "path": "/midi/synth/rack/fx/1/p/0",
-      "kind": "parameter",
-      "nodeId": 7,
-      "id": 2,
-      "min": 0,
-      "max": 1,
-      "default": 0.5
-    },
-    {
-      "path": "/midi/synth/rack/fx/1/p/1",
-      "kind": "parameter",
-      "nodeId": 7,
-      "id": 3,
-      "min": 0,
-      "max": 1,
-      "default": 0.5
-    },
-    {
-      "path": "/midi/synth/rack/fx/1/p/2",
-      "kind": "parameter",
-      "nodeId": 7,
+      "default": 0.1,
       "id": 4,
+      "kind": "parameter",
+      "max": 0.95,
       "min": 0,
-      "max": 1,
-      "default": 0.2
+      "nodeId": 7,
+      "path": "/midi/synth/rack/fx/1/feedback"
     },
     {
-      "path": "/midi/synth/rack/fx/1/p/3",
-      "kind": "parameter",
-      "nodeId": 7,
-      "id": 5,
-      "min": 0,
-      "max": 1,
-      "default": 0.6
-    },
-    {
-      "path": "/midi/synth/rack/fx/1/p/4",
-      "kind": "parameter",
-      "nodeId": 7,
+      "default": 0.5,
       "id": 6,
-      "min": 0,
+      "kind": "parameter",
       "max": 1,
-      "default": 0.4
+      "min": 0,
+      "nodeId": 7,
+      "path": "/midi/synth/rack/fx/1/mix"
     },
     {
-      "path": "/midi/synth/rack/fx/1/type",
-      "kind": "parameter",
-      "nodeId": 7,
+      "default": 0.6,
       "id": 0,
+      "kind": "parameter",
+      "max": 10,
+      "min": 0.05,
+      "nodeId": 7,
+      "path": "/midi/synth/rack/fx/1/rate"
+    },
+    {
+      "default": 0.7,
+      "id": 3,
+      "kind": "parameter",
+      "max": 1,
       "min": 0,
-      "max": 20,
-      "default": 0
+      "nodeId": 7,
+      "path": "/midi/synth/rack/fx/1/spread"
+    },
+    {
+      "default": 3,
+      "id": 2,
+      "kind": "parameter",
+      "max": 4,
+      "min": 1,
+      "nodeId": 7,
+      "path": "/midi/synth/rack/fx/1/voices"
+    },
+    {
+      "default": 0,
+      "id": 5,
+      "kind": "parameter",
+      "max": 1,
+      "min": 0,
+      "nodeId": 7,
+      "path": "/midi/synth/rack/fx/1/waveform"
     },
     {
       "path": "/rack_host/input_a/level",
@@ -2559,31 +2559,31 @@
     },
     {
       "slot": 5,
-      "path": "/midi/synth/rack/fx/1/type"
+      "path": "/midi/synth/rack/fx/1/rate"
     },
     {
       "slot": 6,
-      "path": "/midi/synth/rack/fx/1/mix"
+      "path": "/midi/synth/rack/fx/1/depth"
     },
     {
       "slot": 7,
-      "path": "/midi/synth/rack/fx/1/p/0"
+      "path": "/midi/synth/rack/fx/1/voices"
     },
     {
       "slot": 8,
-      "path": "/midi/synth/rack/fx/1/p/1"
+      "path": "/midi/synth/rack/fx/1/spread"
     },
     {
       "slot": 9,
-      "path": "/midi/synth/rack/fx/1/p/2"
+      "path": "/midi/synth/rack/fx/1/feedback"
     },
     {
       "slot": 10,
-      "path": "/midi/synth/rack/fx/1/p/3"
+      "path": "/midi/synth/rack/fx/1/waveform"
     },
     {
       "slot": 11,
-      "path": "/midi/synth/rack/fx/1/p/4"
+      "path": "/midi/synth/rack/fx/1/mix"
     },
     {
       "slot": 12,

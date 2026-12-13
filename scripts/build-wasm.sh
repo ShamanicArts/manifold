@@ -12,8 +12,8 @@ cargo build --manifest-path "$repo_dir/Cargo.toml" -p manifold-web --no-default-
 mkdir -p "$packs_dir"
 cp "$release_dir/manifold_web.wasm" "$repo_dir/packages/manifold/runtime/manifold.wasm"
 
-# Dynamic manifold-node-v1 packs: crate name -> runtime/packs/<file>.
-for pack in fx spectral tape; do
+# Dynamic manifold-node-v1 & standalone packs: crate name -> runtime/packs/<file>.
+for pack in fx spectral tape analysis; do
   cargo build --manifest-path "$repo_dir/Cargo.toml" -p "manifold-pack-$pack" --target wasm32-unknown-unknown --release
   cp "$release_dir/manifold_pack_$pack.wasm" "$packs_dir/manifold-$pack.wasm"
 done

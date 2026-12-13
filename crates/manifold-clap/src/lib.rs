@@ -19,7 +19,7 @@ use clap_sys::plugin_features::{CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FE
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
 
 /// Path of the loaded `.clap` module, recorded by `clap_entry.init` so the
-/// editor can locate the sibling `ManifoldFX-editor` binary and assets.
+/// editor can locate the sibling `manifold-editor` binary and assets.
 pub(crate) static PLUGIN_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 struct Features([*const c_char; 3]);
