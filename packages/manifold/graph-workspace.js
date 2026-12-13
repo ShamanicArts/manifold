@@ -194,11 +194,27 @@ export function validateParameterEndpoints(signal, endpoints) {
     const target = `${entry.nodeId}:${entry.id}`;
     const node = nodes.get(entry.nodeId);
     const spec = node && nodeParameters(node).find(parameter => parameter.id === entry.id);
-    if (!spec || !parameters.has(target) || entry.min < spec.min || entry.max > spec.max
-      || Math.fround(parameters.get(target)) < Math.fround(entry.min)
-      || Math.fround(parameters.get(target)) > Math.fround(entry.max)
-      || (spec.discrete && [entry.min, entry.max, entry.default].some(value => !Number.isInteger(value)))) {
-      fail('invalid-endpoint-target', `Endpoint ${entry.path} does not bind a compatible graph parameter`);
+    if (!spec || !parameters.has(target)) {
+      fail('invalid-endpoint-target', `Endpoint ${entry.path} targets missing parameter ${entry.nodeId}:${entry.id}`);
+    }
+    if (entry.min < spec.min || entry.max > spec.max) {
+      fail(
+        'invalid-endpoint-target',
+        `Endpoint ${entry.path} range [${entry.min}, ${entry.max}] is outside ${node.type}.${spec.name ?? spec.id} allowed range [${spec.min}, ${spec.max}]`,
+      );
+    }
+    const current = parameters.get(target);
+    if (Math.fround(current) < Math.fround(entry.min) || Math.fround(current) > Math.fround(entry.max)) {
+      fail(
+        'invalid-endpoint-target',
+        `Endpoint ${entry.path} initial value ${current} is outside [${entry.min}, ${entry.max}]`,
+      );
+    }
+    if (spec.discrete && [entry.min, entry.max, entry.default].some(value => !Number.isInteger(value))) {
+      fail(
+        'invalid-endpoint-target',
+        `Endpoint ${entry.path} targets discrete parameter ${node.type}.${spec.name ?? spec.id}; min, max, and default must be integers`,
+      );
     }
     if (paths.has(entry.path) || targets.has(target)) {
       fail('duplicate-endpoint', 'Endpoint paths and parameter targets must be unique');

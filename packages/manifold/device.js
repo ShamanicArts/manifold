@@ -157,6 +157,11 @@ export function createDevice({ id, name } = {}) {
     get outputs() {
       return Object.freeze(Object.fromEntries(state.outputs));
     },
+    get controls() {
+      return Object.freeze(
+        Object.fromEntries([...state.controls.entries()].map(([k, entry]) => [k, entry.control])),
+      );
+    },
     input: (key, kind, options) => boundary('inputs', key, kind, options),
     output: (key, kind, options) => boundary('outputs', key, kind, options),
     toProjectJson() {
@@ -217,7 +222,10 @@ export function createDevice({ id, name } = {}) {
           if (!values || Array.isArray(values) || typeof values !== 'object')
             fail('configure expects named initial parameter values');
           for (const name of Object.keys(values))
-            if (!Object.hasOwn(parameters, name)) fail(`Unknown ${key} parameter: ${name}`);
+            if (!Object.hasOwn(parameters, name)) {
+              const available = Object.keys(parameters).join(', ') || 'none';
+              fail(`Unknown ${key} (${canonical.type}) parameter "${name}". Available parameters: ${available}`);
+            }
           node.values = { ...node.values, ...values };
           return instance;
         },
@@ -249,56 +257,76 @@ export function createDevice({ id, name } = {}) {
       if (state.controls.has(key)) fail(`Duplicate control name: ${key}`);
       const target = ownerOf(parameter, device);
       if (!target.parameter) fail('Controls target processor parameters');
-      if (!options && target.node.definition?.customSpec) {
-        const { label, min, max, unit, name } = parameter;
-        const initial = Object.hasOwn(target.node.values, name) ? target.node.values[name] : parameter.default;
-        options = { label, min, max, unit, default: initial };
-      }
-      options ??= references.get(parameter)?.options;
-      if (options && references.get(parameter)?.options === options)
-        options = Object.fromEntries(
-          Object.entries(options).filter(([key]) =>
-            ['label', 'min', 'max', 'default', 'unit', 'group', 'style'].includes(key),
-          ),
-        );
       if (
         [...state.controls.values()].some(
           (c) => c.target.node === target.node && c.target.parameter === target.parameter,
         )
       )
         fail('Reuse the existing control reference for this parameter');
-      if (!options || typeof options.label !== 'string' || !options.label.trim())
-        fail('Give the control a label');
-      if (
-        Object.keys(options).some(
-          (k) => !['label', 'min', 'max', 'default', 'unit', 'group', 'style'].includes(k),
-        )
-      )
+      if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)))
+        fail('Control options must be an object');
+      const allowedKeys = ['label', 'min', 'max', 'default', 'unit', 'group', 'style'];
+      if (options && Object.keys(options).some((k) => !allowedKeys.includes(k)))
         fail('Unknown control option');
-      if (options.unit !== undefined && typeof options.unit !== 'string')
+      const inherited = references.get(parameter)?.options;
+      const paramSpec = inherited ?? parameter;
+      const baseOptions = inherited
+        ? Object.fromEntries(
+            Object.entries(inherited).filter(([k, v]) => allowedKeys.includes(k) && v !== undefined),
+          )
+        : {
+            label: parameter.label ?? parameter.name,
+            min: parameter.min,
+            max: parameter.max,
+            default: Object.hasOwn(target.node.values, parameter.name)
+              ? target.node.values[parameter.name]
+              : parameter.default,
+            ...(parameter.unit ? { unit: parameter.unit } : {}),
+          };
+      const merged = { ...baseOptions, ...(options ?? {}) };
+      if (typeof merged.label !== 'string' || !merged.label.trim())
+        fail('Give the control a label');
+      if (merged.unit !== undefined && typeof merged.unit !== 'string')
         fail('Control units must be text');
-      if (options.group !== undefined && (typeof options.group !== 'string' || !options.group.trim()))
+      if (merged.group !== undefined && (typeof merged.group !== 'string' || !merged.group.trim()))
         fail('Control groups must be non-empty text');
       if (
-        options.style !== undefined &&
-        (!options.style ||
-          typeof options.style !== 'object' ||
-          Array.isArray(options.style) ||
-          Object.entries(options.style).some(
-            ([key, value]) =>
-              !['accent', 'background', 'text'].includes(key) ||
+        merged.style !== undefined &&
+        (!merged.style ||
+          typeof merged.style !== 'object' ||
+          Array.isArray(merged.style) ||
+          Object.entries(merged.style).some(
+            ([k, value]) =>
+              !['accent', 'background', 'text'].includes(k) ||
               typeof value !== 'string' ||
               !/^#[0-9a-f]{6}$/i.test(value),
           ))
       )
         fail('Style accepts accent, background and text as six-digit hex colors');
-      options = {
-        ...options,
-        ...(options.style ? { style: Object.freeze({ ...options.style }) } : {}),
+      const min = merged.min;
+      const max = merged.max;
+      const def = merged.default;
+      const targetName = target.node.definition
+        ? `${target.node.definition.type}.${target.parameter}`
+        : `${target.node.key}.${target.parameter}`;
+      if (!Number.isFinite(min) || !Number.isFinite(max) || min > max)
+        fail(`Control "${key}" requires finite min <= max (got [${min}, ${max}])`);
+      if (Number.isFinite(paramSpec.min) && Number.isFinite(paramSpec.max)) {
+        if (min < paramSpec.min || max > paramSpec.max)
+          fail(`Control "${key}" range [${min}, ${max}] must stay within ${targetName} allowed range [${paramSpec.min}, ${paramSpec.max}]`);
+      }
+      if (!Number.isFinite(def) || def < min || def > max)
+        fail(`Control "${key}" default ${def} must be within [${min}, ${max}]`);
+      const isDiscrete = Boolean(paramSpec.discrete ?? paramSpec.parameter?.discrete);
+      if (isDiscrete && [min, max, def].some((value) => !Number.isInteger(value)))
+        fail(`Control "${key}" targets discrete parameter ${targetName}; min, max, and default must be integers`);
+      const normalized = {
+        ...merged,
+        ...(merged.style ? { style: Object.freeze({ ...merged.style }) } : {}),
       };
       const control = reference(
         { owner: device, target },
-        { id: key, path: `/${key}`, parameter, ...options },
+        { id: key, path: `/${key}`, parameter, ...normalized },
       );
       state.controls.set(key, { target, control });
       state.face.push({ control: key });
@@ -471,11 +499,11 @@ function addDevice(owner, state, key, definition) {
         typeof values !== 'object' ||
         Object.keys(values).some((name) => !Object.hasOwn(controls, name))
       )
-        fail('Configure a nested Device using its declared control names');
+        fail(`Configure ${key} using its declared controls: ${Object.keys(controls).join(', ') || 'none'}`);
       for (const [name, value] of Object.entries(values)) {
         const control = controls[name];
         if (!Number.isFinite(value) || value < control.min || value > control.max)
-          fail(`Invalid initial value for ${name}`);
+          fail(`Invalid initial value ${value} for ${name}; expected [${control.min}, ${control.max}]`);
       }
       Object.assign(node.values, values);
       return instance;
