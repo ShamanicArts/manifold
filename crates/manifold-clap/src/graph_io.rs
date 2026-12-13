@@ -159,11 +159,7 @@ impl PortLayout {
     }
 
     pub fn same_shape(&self, next: &Self) -> bool {
-        match (&self.layout, &next.layout) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.inputs == b.inputs && a.outputs == b.outputs,
-            _ => false,
-        }
+        manifold_plugin_host::same_bus_shape(self.layout.as_ref(), next.layout.as_ref())
     }
 
     pub fn changes(&self, next: &Self) -> u32 {

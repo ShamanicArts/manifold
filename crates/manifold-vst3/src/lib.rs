@@ -1,18 +1,14 @@
 #[allow(dead_code)]
 mod product { include!(concat!(env!("OUT_DIR"), "/plugin-export.rs")); }
-// VST3 host adapter for the authored Manifold Standalone FX project.
+// VST3 host adapter for an authored Manifold graph product.
 // The browser Wasm and native host paths both execute manifold-core DSP.
 
-mod controller;
-#[cfg(target_os = "linux")]
-mod editor;
 mod graph_contract;
 mod graph_controller;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod graph_editor;
 mod graph_processor;
 mod preset;
-mod processor;
 mod util;
 
 pub use preset::export_graph_preset;
@@ -26,6 +22,29 @@ struct Factory;
 
 impl Class for Factory {
     type Interfaces = (IPluginFactory2,);
+}
+
+/// Class index 0 is the audio component, 1 its edit controller.
+fn class_cid(index: i32) -> Option<TUID> {
+    match index {
+        0 => Some(graph_processor::GraphProcessor::CID),
+        1 => Some(graph_controller::GraphController::CID),
+        _ => None,
+    }
+}
+
+fn fill_class_info(index: i32, info: &mut PClassInfo) -> tresult {
+    let Some(cid) = class_cid(index) else {
+        return kInvalidArgument;
+    };
+    info.cid = cid;
+    info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as i32;
+    copy_cstring(
+        if index == 0 { "Audio Module Class" } else { "Component Controller Class" },
+        &mut info.category,
+    );
+    copy_cstring(product::NAME, &mut info.name);
+    kResultOk
 }
 
 impl IPluginFactoryTrait for Factory {
@@ -42,41 +61,14 @@ impl IPluginFactoryTrait for Factory {
     }
 
     unsafe fn countClasses(&self) -> i32 {
-        if product::EXPORTED { 2 } else { 4 }
+        2
     }
 
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
         if info.is_null() {
             return kInvalidArgument;
         }
-        let info = unsafe { &mut *info };
-        if product::EXPORTED && !(0..2).contains(&index) { return kInvalidArgument; }
-        let index = if product::EXPORTED { index + 2 } else { index };
-        info.cid = match index {
-            0 => processor::Processor::CID,
-            1 => controller::Controller::CID,
-            2 => graph_processor::GraphProcessor::CID,
-            3 => graph_controller::GraphController::CID,
-            _ => return kInvalidArgument,
-        };
-        info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as i32;
-        copy_cstring(
-            if index % 2 == 0 {
-                "Audio Module Class"
-            } else {
-                "Component Controller Class"
-            },
-            &mut info.category,
-        );
-        copy_cstring(
-            if index < 2 {
-                "Manifold Standalone FX"
-            } else {
-                product::NAME
-            },
-            &mut info.name,
-        );
-        kResultOk
+        fill_class_info(index, unsafe { &mut *info })
     }
 
     unsafe fn createInstance(
@@ -89,35 +81,15 @@ impl IPluginFactoryTrait for Factory {
             return kInvalidArgument;
         }
         let cid = unsafe { *(cid as *const TUID) };
-        if product::EXPORTED && cid != graph_processor::GraphProcessor::CID && cid != graph_controller::GraphController::CID { return kInvalidArgument; }
-        let instance = if cid == processor::Processor::CID {
-            Some(
-                ComWrapper::new(processor::Processor::new())
-                    .to_com_ptr::<FUnknown>()
-                    .unwrap(),
-            )
-        } else if cid == controller::Controller::CID {
-            Some(
-                ComWrapper::new(controller::Controller::new())
-                    .to_com_ptr::<FUnknown>()
-                    .unwrap(),
-            )
-        } else if cid == graph_processor::GraphProcessor::CID {
-            Some(
-                ComWrapper::new(graph_processor::GraphProcessor::new())
-                    .to_com_ptr::<FUnknown>()
-                    .unwrap(),
-            )
+        let instance = if cid == graph_processor::GraphProcessor::CID {
+            ComWrapper::new(graph_processor::GraphProcessor::new())
+                .to_com_ptr::<FUnknown>()
+                .unwrap()
         } else if cid == graph_controller::GraphController::CID {
-            Some(
-                ComWrapper::new(graph_controller::GraphController::new())
-                    .to_com_ptr::<FUnknown>()
-                    .unwrap(),
-            )
+            ComWrapper::new(graph_controller::GraphController::new())
+                .to_com_ptr::<FUnknown>()
+                .unwrap()
         } else {
-            None
-        };
-        let Some(instance) = instance else {
             return kInvalidArgument;
         };
         let pointer = instance.as_ptr();
@@ -131,40 +103,24 @@ impl IPluginFactory2Trait for Factory {
             return kInvalidArgument;
         }
         let info = unsafe { &mut *info };
-        if product::EXPORTED && !(0..2).contains(&index) { return kInvalidArgument; }
-        let index = if product::EXPORTED { index + 2 } else { index };
-        info.cid = match index {
-            0 => processor::Processor::CID,
-            1 => controller::Controller::CID,
-            2 => graph_processor::GraphProcessor::CID,
-            3 => graph_controller::GraphController::CID,
-            _ => return kInvalidArgument,
+        let Some(cid) = class_cid(index) else {
+            return kInvalidArgument;
         };
+        info.cid = cid;
         info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as i32;
         copy_cstring(
-            if index % 2 == 0 {
-                "Audio Module Class"
-            } else {
-                "Component Controller Class"
-            },
+            if index == 0 { "Audio Module Class" } else { "Component Controller Class" },
             &mut info.category,
         );
-        copy_cstring(
-            if index < 2 {
-                "Manifold Standalone FX"
-            } else {
-                product::NAME
-            },
-            &mut info.name,
-        );
+        copy_cstring(product::NAME, &mut info.name);
         info.classFlags = 0;
         copy_cstring(
-            if product::EXPORTED && index == 2 {
-                product::CATEGORY
-            } else if index % 2 == 0 {
-                "Fx"
-            } else {
+            if index != 0 {
                 ""
+            } else if product::EXPORTED {
+                product::CATEGORY
+            } else {
+                "Fx"
             },
             &mut info.subCategories,
         );
@@ -222,7 +178,6 @@ pub extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_native::DEFAULT_TYPE_PARAMETERS;
     use std::ptr::null_mut;
     use std::sync::{Arc, Mutex};
     use vst3::{
@@ -302,12 +257,10 @@ mod tests {
     }
 
     #[test]
-    fn exported_factory_creates_processor_and_controller() {
+    fn factory_creates_graph_processor_and_controller() {
         let factory = unsafe { ComPtr::from_raw(GetPluginFactory()) }.unwrap();
-        assert_eq!(unsafe { factory.countClasses() }, 4);
+        assert_eq!(unsafe { factory.countClasses() }, 2);
         for (cid, iid) in [
-            (processor::Processor::CID, IComponent::IID),
-            (controller::Controller::CID, IEditController::IID),
             (graph_processor::GraphProcessor::CID, IComponent::IID),
             (graph_controller::GraphController::CID, IEditController::IID),
         ] {
@@ -324,61 +277,6 @@ mod tests {
             let unknown = unsafe { ComPtr::<FUnknown>::from_raw(object as *mut FUnknown) }.unwrap();
             drop(unknown);
         }
-    }
-
-    #[test]
-    fn processor_state_roundtrips_to_controller() {
-        let mut document: serde_json::Value = serde_json::from_slice(util::SOURCE_PROJECT).unwrap();
-        let values = [7., 0.72, 0.8, 0.3, 0.4, 0.5, 0.6];
-        document["signal"]["initialParameters"] = serde_json::Value::Array(
-            values
-                .iter()
-                .enumerate()
-                .map(|(id, value)| serde_json::json!({"nodeId": 2, "id": id, "value": value}))
-                .collect(),
-        );
-        document["typeParameters"] = serde_json::Value::Object(
-            DEFAULT_TYPE_PARAMETERS
-                .iter()
-                .enumerate()
-                .map(|(index, row)| (index.to_string(), serde_json::json!(row)))
-                .collect(),
-        );
-        let bytes = serde_json::to_vec(&document).unwrap();
-        let (input, _) = stream(bytes);
-        let effect = processor::Processor::new();
-        assert_eq!(unsafe { effect.setState(input.as_ptr()) }, kResultOk);
-        let (output, output_data) = stream(Vec::new());
-        assert_eq!(unsafe { effect.getState(output.as_ptr()) }, kResultOk);
-        let saved = output_data.lock().unwrap().bytes.clone();
-        let restored = manifold_native::project::NativeProject::parse_fx_module(&saved).unwrap();
-        let host = restored.host_parameters();
-        assert_eq!(
-            host.iter()
-                .find(|param| param.local_id == 0)
-                .unwrap()
-                .initial,
-            7.
-        );
-        assert!(
-            (host
-                .iter()
-                .find(|param| param.local_id == 1)
-                .unwrap()
-                .initial
-                - 0.72)
-                .abs()
-                < 1e-5
-        );
-        assert_eq!(restored.fx_type_parameters()[7], [0.8, 0.3, 0.4, 0.5, 0.6]);
-        let controller = controller::Controller::new();
-        let (input_again, _) = stream(saved);
-        assert_eq!(
-            unsafe { controller.setComponentState(input_again.as_ptr()) },
-            kResultOk
-        );
-        assert!((unsafe { controller.getParamNormalized(0) } - 7. / 20.).abs() < 1e-5);
-        assert!((unsafe { controller.getParamNormalized(1) } - 0.72).abs() < 1e-5);
     }
 
     #[test]
@@ -500,5 +398,4 @@ mod tests {
         assert_eq!(rendered_right, side_right);
         assert_eq!(unsafe { graph.setActive(0) }, kResultOk);
     }
-
 }

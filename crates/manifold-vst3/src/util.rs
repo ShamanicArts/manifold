@@ -6,44 +6,6 @@ use vst3::{
     Steinberg::{IBStream, IBStreamTrait, kResultOk},
 };
 
-const MAX_STATE_BYTES: usize = 45 * 1024 * 1024;
-
-pub(crate) const SOURCE_PROJECT: &[u8] =
-    include_bytes!("../../../projects/standalone-fx-module/project.json");
-pub(crate) const DEFAULTS: [f32; 7] = [0., 0., 0.5, 0.5, 0.2, 0.6, 0.4];
-pub(crate) const LABELS: [&str; 7] = [
-    "Effect type",
-    "Wet mix",
-    "Param 1",
-    "Param 2",
-    "Param 3",
-    "Param 4",
-    "Param 5",
-];
-pub(crate) const TYPES: [&str; 21] = [
-    "Chorus",
-    "Phaser",
-    "WaveShaper",
-    "Compressor",
-    "StereoWidener",
-    "Filter",
-    "SVF Filter",
-    "Reverb",
-    "Stereo Delay",
-    "Multitap",
-    "Pitch Shift",
-    "Granulator",
-    "Ring Mod",
-    "Formant",
-    "EQ",
-    "Limiter",
-    "Transient",
-    "Bitcrusher",
-    "Shimmer",
-    "Reverse Delay",
-    "Stutter",
-];
-
 pub(crate) fn copy_cstring(source: &str, destination: &mut [c_char]) {
     destination.fill(0);
     for (target, byte) in destination.iter_mut().zip(source.bytes()) {
@@ -70,19 +32,8 @@ pub(crate) unsafe fn utf16_string(pointer: *const TChar, limit: usize) -> Option
     String::from_utf16(units).ok()
 }
 
-pub(crate) unsafe fn read_stream(pointer: *mut IBStream) -> Option<Vec<u8>> {
-    unsafe { read_stream_limited(pointer, MAX_STATE_BYTES) }
-}
-
+/// Read a whole host state stream.
 pub(crate) unsafe fn read_project_stream(pointer: *mut IBStream) -> Option<Vec<u8>> {
-    unsafe { read_stream_inner(pointer, None) }
-}
-
-pub(crate) unsafe fn read_stream_limited(pointer: *mut IBStream, limit: usize) -> Option<Vec<u8>> {
-    unsafe { read_stream_inner(pointer, Some(limit)) }
-}
-
-unsafe fn read_stream_inner(pointer: *mut IBStream, limit: Option<usize>) -> Option<Vec<u8>> {
     let stream = unsafe { ComRef::from_raw(pointer) }?;
     let mut result = Vec::new();
     let mut chunk = [0_u8; 4096];
@@ -95,9 +46,6 @@ unsafe fn read_stream_inner(pointer: *mut IBStream, limit: Option<usize>) -> Opt
         }
         if count == 0 {
             break;
-        }
-        if limit.is_some_and(|limit| result.len().saturating_add(count as usize) > limit) {
-            return None;
         }
         result.extend_from_slice(&chunk[..count as usize]);
     }

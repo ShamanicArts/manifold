@@ -19,7 +19,7 @@ use manifold_plugin_host::editor::{
 };
 
 use crate::graph::{Instance, get};
-use crate::instance::PLUGIN_PATH;
+use crate::PLUGIN_PATH;
 
 #[cfg(target_os="linux")]
 use clap_sys::ext::gui::CLAP_WINDOW_API_X11 as WINDOW_API;
