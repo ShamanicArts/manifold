@@ -96,6 +96,7 @@ export function mountCompactSlider(element, spec = {}) {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     fillRoundedRect(ctx, 0, 0, width, height, 2, style.bg);
+    fillRoundedRect(ctx, 0, 0, width, height, 2, hovered ? 0x20000000 : 0x38000000);
     const fill = dragging
       ? brighten(style.colour, 20)
       : hovered ? brighten(style.colour, 10) : style.colour;
@@ -110,7 +111,6 @@ export function mountCompactSlider(element, spec = {}) {
     } else {
       fillRoundedRect(ctx, 0, 0, Math.max(0, round(width * baseT)), height, 2, fill);
     }
-    fillRoundedRect(ctx, 0, 0, width, height, 2, hovered ? 0x50000000 : 0x44000000);
     if (label) {
       let caption = label, labelWidth = Math.max(1, width - 6);
       if (spec.fitLabel && spec.showValue !== false) {

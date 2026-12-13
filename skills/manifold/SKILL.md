@@ -29,7 +29,7 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 | `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold_filter.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
-| `'@shamanicarts/manifold-ui-web/slider'` | Optional house-style `mountCompactSlider` fill-bar slider (use any bespoke HTML/CSS/Canvas/SVG/WebGL UI you want — Manifold is UI-agnostic) |
+| `'@shamanicarts/manifold-ui-web/slider'` | Optional compact fill-bar slider widget — Manifold hooks into any UI framework or visual style kit (bespoke HTML/CSS/SVG/Canvas/WebGL/Three.js, React/Solid, etc.); adapt the UI creatively to what the user asks for |
 | `'@shamanicarts/manifold-ui-web/project-view'` | `mountProjectView` — renders a Device's declared face (`group`, `style`, `label`, `curve`, `keyboard`) |
 
 ## 2. The Fast Loop (`npx manifold`)
