@@ -20,5 +20,6 @@ serde_json = "1"
 default = ["pack-fx", "pack-spectral"]
 pack-fx = ["manifold-core/pack-fx"]
 pack-spectral = ["manifold-core/pack-spectral"]
-# Experimental explicit ownership ABI for off-audio-thread preparation.
-prepared-worklet = ["pack-fx", "pack-spectral"]
+# Explicit ownership ABI for off-audio-thread preparation. Packs load
+# dynamically through `manifold-node-v1` (same as `manifold.wasm`), never baked in.
+prepared-worklet = []

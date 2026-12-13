@@ -1,0 +1,204 @@
+// Prepared execution (shared-memory manifold-prepared.wasm) loads manifold-node-v1
+// packs dynamically. Runs the real BrowserDeviceHost -> PreparedGraphRuntime ->
+// prepared-compiler.js -> prepared-processor.js chain; only the browser shells
+// (Worker, AudioWorkletNode, audioWorklet.addModule, file fetch) are stand-ins.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createEffect, chorus, reverb, limiter, defineCustomNode } from '../../packages/manifold/index.js';
+import { BrowserDeviceHost } from '../../packages/manifold/device-browser.js';
+
+const registered = new Map();
+const processors = [];
+let compilerImports = 0;
+// Module-level: the cached processor class extends the first shim installed.
+let nextPort = null;
+
+function installBrowserShells() {
+  globalThis.crossOriginIsolated = true;
+  globalThis.currentFrame = 0;
+  globalThis.AudioWorkletProcessor = class { constructor() { this.port = nextPort; } };
+  globalThis.registerProcessor = (name, Ctor) => registered.set(name, Ctor);
+  globalThis.AudioWorkletNode = class {
+    constructor(context, name, options) {
+      const { port1, port2 } = new MessageChannel();
+      const Processor = registered.get(name);
+      // The real processor posts from its constructor; give it its port first.
+      nextPort = port2;
+      const processor = new Processor(options);
+      processors.push(processor);
+      this.port = port1; this.processor = processor;
+    }
+    connect() {}
+    disconnect() {}
+  };
+  // In-thread compiler Worker: the real module, with its global scope shimmed.
+  globalThis.Worker = class {
+    constructor(url) {
+      this.onmessage = null; this.onerror = null;
+      this.loaded = (async () => {
+        globalThis.self = { close() {} };
+        globalThis.postMessage = data => setImmediate(() => this.onmessage?.({ data }));
+        await import(`${url}?worker=${compilerImports++}`);
+        this.handler = globalThis.self.onmessage;
+      })();
+    }
+    postMessage(data) { this.loaded.then(() => this.handler({ data })); }
+    terminate() {}
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, ...rest) => {
+    const href = String(url);
+    if (!href.startsWith('file:')) return realFetch(url, ...rest);
+    const bytes = readFileSync(fileURLToPath(href));
+    return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+  };
+}
+
+function fakeAudioNode() {
+  return { offset: { value: 0 }, connect() {}, disconnect() {}, start() {}, stop() {} };
+}
+
+function fakeContext() {
+  return {
+    sampleRate: 48000, state: 'suspended', destination: {},
+    createConstantSource: fakeAudioNode, createGain: fakeAudioNode,
+    audioWorklet: { addModule: async url => { await import(String(url)); } },
+  };
+}
+
+function render(processor, blocks, phase = 0) {
+  const frames = 128, left = [], right = [];
+  for (let block = 0; block < blocks; block++) {
+    const inL = new Float32Array(frames), inR = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      const t = (phase + block * frames + i) / 48000;
+      inL[i] = 0.5 * Math.sin(2 * Math.PI * 220 * t) * (block % 8 < 2 ? 1 : 0);
+      inR[i] = 0.5 * Math.sin(2 * Math.PI * 330 * t) * (block % 8 < 2 ? 1 : 0);
+    }
+    const outputs = [[new Float32Array(frames), new Float32Array(frames)]];
+    assert.equal(processor.process([[inL, inR], []], outputs), true);
+    left.push(...outputs[0][0]); right.push(...outputs[0][1]);
+  }
+  return { left: Float32Array.from(left), right: Float32Array.from(right) };
+}
+
+const energy = samples => samples.reduce((sum, s) => sum + s * s, 0);
+const difference = (a, b) => a.reduce((sum, s, i) => sum + (s - b[i]) ** 2, 0);
+
+test('prepared mode loads manifold-fx.wasm dynamically, renders stereo FX with zero callback allocations, and applies live edits', async () => {
+  installBrowserShells();
+  const fx = createEffect({ id: 'prepared-dyn-fx', name: 'Prepared Dynamic FX' });
+  const ch = fx.add('chorus', chorus);
+  const rev = fx.add('reverb', reverb);
+  const lim = fx.add('limiter', limiter);
+  fx.connect(fx.inputs.audio, ch.inputs.audio);
+  fx.connect(ch.outputs.out, rev.inputs.audio);
+  fx.connect(rev.outputs.out, lim.inputs.audio);
+  fx.connect(lim.outputs.out, fx.outputs.audio);
+  const wetControl = fx.control('wet', rev.parameters.wet, { label: 'Wet' });
+
+  const context = fakeContext();
+  const host = new BrowserDeviceHost(context);
+  assert.equal(host.diagnostics.execution, 'prepared', 'cross-origin isolated hosts choose prepared even for pack graphs');
+  try {
+  await host.prepare(fx);
+  const processor = processors.at(-1);
+  // Every FX node became a dynamic pack instance owned by the audio thread.
+  assert.equal(processor.nodeModules.modules.length, 1);
+  assert.equal(processor.nodeModules.slots.size, 3);
+
+  const pack = processor.nodeModules.modules[0].exports.memory;
+  const packBytesBefore = pack.buffer.byteLength;
+  await host.setControl(wetControl, 0);
+  const dry = render(processor, 64);
+  await host.setControl(wetControl, 1);
+  const wet = render(processor, 64);
+  for (const out of [dry, wet]) {
+    assert.ok(out.left.every(Number.isFinite) && out.right.every(Number.isFinite));
+  }
+  assert.ok(energy(wet.left) > 1e-3 && energy(wet.right) > 1e-3, 'stereo pack output is audible');
+  assert.notDeepEqual(wet.left, wet.right, 'left and right carry distinct signals');
+  assert.ok(difference(dry.left, wet.left) > 1e-3, 'live reverb wet edit changes the rendered output');
+
+  const diagnostics = host.diagnostics;
+  assert.equal(diagnostics.rustProcessingFailures, 0);
+  assert.ok(diagnostics.rustProcessedBlocks >= 128);
+  assert.equal(diagnostics.rustCallbackAllocations, 0, 'no Rust heap allocation inside process()');
+  assert.equal(diagnostics.rustCallbackDeallocations, 0);
+  assert.equal(pack.buffer.byteLength, packBytesBefore, 'pack linear memory never grows while rendering');
+
+  await host.close();
+  assert.equal(processor.nodeModules.slots.size, 0, 'close releases audio-owned pack nodes');
+  } finally { await host.close(); }
+});
+
+test('prepared graph replacement adds a pack node on the audio owner and retires the old pack instance', async () => {
+  installBrowserShells();
+  const { BrowserGraphHost } = await import('../../packages/manifold/graph-host.js');
+  const { lowerDevice } = await import('../../packages/manifold/device.js');
+  const build = withChorus => {
+    const fx = createEffect({ id: 'prepared-swap', name: 'Prepared Swap' });
+    const rev = fx.add('reverb', reverb);
+    if (withChorus) {
+      const ch = fx.add('chorus', chorus);
+      fx.connect(fx.inputs.audio, ch.inputs.audio);
+      fx.connect(ch.outputs.out, rev.inputs.audio);
+    } else fx.connect(fx.inputs.audio, rev.inputs.audio);
+    fx.connect(rev.outputs.out, fx.outputs.audio);
+    return lowerDevice(fx).project;
+  };
+  const reverbId = project => project.instances.find(entry => entry.path.endsWith('/processors/reverb')).nodeId;
+  const host = new BrowserGraphHost(fakeContext(), { execution: 'prepared' });
+  try {
+    await host.prepare(build(false));
+    const processor = processors.at(-1);
+    assert.equal(processor.nodeModules.slots.size, 1);
+    const [firstHandle] = processor.nodeModules.slots.keys();
+    render(processor, 4);
+
+    const second = build(true);
+    await host.replaceGraph(second);
+    render(processor, 4);
+    // The compiler retired the previous engine and forwarded its pack handle.
+    assert.equal(processor.nodeModules.slots.size, 2);
+    assert.equal(processor.nodeModules.slots.has(firstHandle), false);
+
+    // Live edits reach the new audio-owned reverb instance and read back.
+    await host.setParameter({ nodeId: reverbId(second), id: 2, value: 0.9 }); // reverb wet
+    const wet = host.readPublishedParameters().find(p => p.nodeId === reverbId(second) && p.id === 2);
+    assert.ok(Math.abs(wet.value - 0.9) < 1e-6);
+    const out = render(processor, 16);
+    assert.ok(out.left.every(Number.isFinite) && energy(out.left) > 1e-4);
+    assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+  } finally { await host.close(); }
+});
+
+test('BrowserDeviceHost runs caller `modules` (manifold-node-v1) in prepared mode', async () => {
+  installBrowserShells();
+  const bytes = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-fx.wasm', import.meta.url));
+  // Read the module's own manifest, exactly as an author would ship spec.json.
+  const mod = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
+  const length = mod.manifold_node_manifest_len(), ptr = mod.manifold_node_buffer(length);
+  mod.manifold_node_manifest_copy(ptr, length);
+  const manifest = JSON.parse(new TextDecoder().decode(new Uint8Array(mod.memory.buffer, ptr, length)));
+  const shaper = defineCustomNode(manifest.nodes.find(spec => spec.typeId === 'manifold/wave-shaper'));
+
+  const fx = createEffect({ id: 'prepared-user-module', name: 'Prepared User Module' });
+  const node = fx.add('shape', shaper);
+  fx.connect(fx.inputs.audio, node.inputs[Object.keys(node.inputs)[0]]);
+  fx.connect(node.outputs[Object.keys(node.outputs)[0]], fx.outputs.audio);
+
+  const host = new BrowserDeviceHost(fakeContext(), { modules: [bytes] });
+  try {
+    assert.equal(host.diagnostics.execution, 'prepared', '`modules` no longer forces worklet execution');
+    await host.prepare(fx);
+    const processor = processors.at(-1);
+    assert.equal(processor.nodeModules.slots.size, 1);
+    const out = render(processor, 16);
+    assert.ok(out.left.every(Number.isFinite) && energy(out.left) > 1e-3 && energy(out.right) > 1e-3);
+    assert.equal(host.diagnostics.rustProcessingFailures, 0);
+    assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+  } finally { await host.close(); }
+});

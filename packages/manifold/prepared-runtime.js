@@ -2,6 +2,7 @@ import { registerCustomManifest } from './custom-nodes.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { WORKSPACE_TYPES, configuredWorkspaceType } from './workspace-types.js';
 import { resourceTransfers } from './resource-history.js';
+import { resolveRequiredPackUrls } from './pack-manifest.js';
 // The caller owns its source and may already have disconnected this exact route.
 function disconnectOwnedRoute(source, destination, ...ports) {
   try { source.disconnect(destination, ...ports); }
@@ -75,8 +76,13 @@ function loopTransfers(previous, next, identity, inherited, sampleRate) {
 /** Internal device/scheduling adapter used by the public BrowserGraphHost. */
 const PREPARED_EVENT_TARGETS = new Set(['midi-input', 'midi-transpose', 'voice-synth', 'sample-region', 'sample-instrument', 'control-input', 'link-clock']);
 export class PreparedGraphRuntime {
-  constructor(context, { wasmUrl, workletUrl = new URL('./prepared-processor.js', import.meta.url), compilerUrl = null } = {}) {
+  constructor(context, { wasmUrl, workletUrl = new URL('./prepared-processor.js', import.meta.url), compilerUrl = null, modules = [] } = {}) {
     this.context = context; this.wasmUrl = wasmUrl; this.workletUrl = workletUrl; this.compilerUrl = compilerUrl;
+    // manifold-node-v1 modules: caller `modules` plus packs resolved per graph.
+    // Each is compiled once here, then instantiated by the compiler Worker
+    // (shadow, for preparation) and by the AudioWorklet (audio owner).
+    this.userModules = Array.isArray(modules) ? [...modules] : [];
+    this.nodeModules = []; this.nodeModuleKeys = new Map(); this.externalTypes = new Set();
     this.requests = new Map(); this.nextRequest = 1; this.busy = false; this.routePending = false; this.closed = false; this.ready = false;
     this.current = null; this.pendingPublication = null; this.commandTail = Promise.resolve();
     this.control = new Int32Array(new SharedArrayBuffer(18 * 4));
@@ -128,7 +134,41 @@ export class PreparedGraphRuntime {
     }
     if ((project.assets ?? []).some(asset => !['loop-capture', 'loop-layer', 'sample-region', 'sample-instrument', 'granulator'].includes(project.signal.nodes.find(node => node.id === asset.nodeId)?.type))
       || project.signal.directional
-      || project.signal.nodes.some(node => !node.customSpec && !LIVE_KINDS.has(node.type))) throw new Error('Prepared execution does not yet support this graph state/resource kind');
+      || project.signal.nodes.some(node => !node.customSpec && !LIVE_KINDS.has(node.type)
+        && !this.externalTypes.has(node.type) && !(this.userModules.length && !this.nodeModules.length))) throw new Error('Prepared execution does not yet support this graph state/resource kind');
+  }
+  /** Fetch/compile any newly required node modules and load them into both owners. */
+  async ensureNodeModules(project) {
+    const sources = [...this.userModules.map((source, index) => [`user:${index}`, source]),
+      ...resolveRequiredPackUrls(project.signal).map(url => [String(url), url])];
+    const added = [];
+    for (const [key, source] of sources) {
+      if (this.nodeModuleKeys.has(key)) continue;
+      let module;
+      if (source instanceof WebAssembly.Module) module = source;
+      else if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) module = await WebAssembly.compile(source);
+      else {
+        const response = await fetch(source);
+        if (!response.ok) throw new Error(`Node module Wasm fetch failed (${source}): ${response.status}`);
+        module = await WebAssembly.compile(await response.arrayBuffer());
+      }
+      const index = this.nodeModules.length;
+      this.nodeModules.push(module); this.nodeModuleKeys.set(key, index);
+      added.push({ index, module, user: key.startsWith('user:') });
+    }
+    if (!added.length) return;
+    const modules = added.map(({ index, module }) => ({ index, module }));
+    const { manifests } = await this.send(this.compiler, { type: 'load-modules', modules });
+    await this.send(this.node.port, { type: 'load-modules', modules });
+    for (const { index, manifest } of manifests) {
+      for (const spec of manifest.nodes ?? []) this.externalTypes.add(spec.typeId);
+      // User nodes join the authoring registry; official packs stay catalog types.
+      if (added.find(entry => entry.index === index)?.user) registerCustomManifest(manifest);
+    }
+  }
+  async retire(handle) {
+    const { releasedNodes } = await this.send(this.compiler, { type: 'retire', handle });
+    if (releasedNodes?.length && this.node && !this.processorFailed) await this.send(this.node.port, { type: 'release-nodes', handles: releasedNodes });
   }
   async prepare(project) {
     if (this.node || this.closed) throw new Error('Prepared runtime already initialized or closed');
@@ -190,9 +230,11 @@ export class PreparedGraphRuntime {
   }
   async replaceGraph(project) {
     if (this.busy || this.routePending || this.closed || this.compilerFailed) throw new Error('Prepared graph replacement unavailable');
-    this.validate(project); this.busy = true;
+    this.busy = true;
     const started = performance.now(); let candidate = null, claimed = false;
     try {
+      await this.ensureNodeModules(project);
+      this.validate(project);
       // Capture the accepted authoring baseline; later scalar automation is
       // read from Rust at publication, never from this frozen snapshot.
       if (this.ready) this.readPublishedParameters();
@@ -232,7 +274,7 @@ export class PreparedGraphRuntime {
       claimed = true; this.adoptPublished();
       if (this.closed) throw new Error('Graph host closed during publication');
       const retired = Atomics.load(this.control, 2);
-      if (retired) await this.send(this.compiler, { type: 'retire', handle: retired });
+      if (retired) await this.retire(retired);
       this.lastEdit = { preparationMs: candidate.preparationMs, totalMs: performance.now() - started };
       // Initial publication is also an accepted snapshot, even before ready.
       const current = this.current, version = Atomics.load(current.parameterControl, 0) >>> 0;
@@ -244,7 +286,7 @@ export class PreparedGraphRuntime {
         const result = await this.send(this.node.port, { type: 'cancel-publication', publicationId: candidate.requestId }).catch(() => null);
         if (result?.cancelled || result && !result.published) {
           this.pendingPublication = null;
-          await this.send(this.compiler, { type: 'retire', handle: candidate.handle }).catch(() => {});
+          await this.retire(candidate.handle).catch(() => {});
         } else if (result?.published) { this.adoptPublished(); }
       }
       throw error;

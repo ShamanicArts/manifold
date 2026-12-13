@@ -3,6 +3,7 @@ import { midiFrame } from './midi-timing.js';
 import { parameterRoutes } from './parameter-routing.js';
 import { analyzeMainTemporal } from '../graph/main-source.js';
 import { PORT_CATALOG } from 'manifold/catalog';
+import { resolveRequiredPackUrls } from 'manifold/pack-manifest';
 const AUTHOR_KIND_CODES = Object.fromEntries(Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]));
 export class BrowserAudioHost {
   constructor(onStatus, onMeters = () => {}, onEqResponse = () => {}, onMidiTrace = () => {}) {
@@ -45,6 +46,13 @@ export class BrowserAudioHost {
       const response = await fetch(`${import.meta.env?.BASE_URL ?? '/'}manifold.wasm`);
       if (!response.ok) throw new Error('Wasm filter missing: run ./scripts/build-wasm.sh');
       const wasmBytes = await response.arrayBuffer();
+      const packUrls = resolveRequiredPackUrls(project.signal);
+      const nodeModules = await Promise.all(packUrls.map(async (url) => {
+        const filename = url.pathname.split('/').pop();
+        const res = await fetch(`${import.meta.env?.BASE_URL ?? '/'}packs/${filename}`);
+        if (!res.ok) throw new Error(`Wasm pack missing: packs/${filename}`);
+        return res.arrayBuffer();
+      }));
       const temporalReachable = new Set(project.signal.nodes.filter((node) => node.type === 'output').map((node) => node.id));
       for (let changed = true; changed;) {
         changed = false;
@@ -258,9 +266,9 @@ export class BrowserAudioHost {
       const partials = project.id === 'manifold.graph-workspace'
         ? (project.graphTargets ?? []).filter((target) => reachable.has(target.nodeId))
         : project.extraPartials?.length ? [project.partials, ...project.extraPartials] : project.partials ?? null;
-      processor.port.postMessage({ type: 'init', wasmBytes, graph, kindCodes: AUTHOR_KIND_CODES,
+      processor.port.postMessage({ type: 'init', wasmBytes, nodeModules, graph, kindCodes: AUTHOR_KIND_CODES,
         samples: uploads, sampleBindings, partials, temporals },
-        [wasmBytes, ...uploads.map((asset) => asset.stereo.buffer),
+        [wasmBytes, ...nodeModules, ...uploads.map((asset) => asset.stereo.buffer),
           ...temporals.flatMap((entry) => [entry.rawFrames.buffer, entry.rawRecipe.buffer])]);
       await ready;
       this.ready = true;
