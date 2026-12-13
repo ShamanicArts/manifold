@@ -55,6 +55,7 @@ pub(super) enum Kernel {
     ControlValue {
         value: f32,
     },
+    #[cfg(feature = "pack-fx")]
     MidSide(MidSide),
     CvMath(CvMath),
     CvCurve(CvCurve),
@@ -66,8 +67,11 @@ pub(super) enum Kernel {
     Ramp(Ramp),
     EdgeDetector(EdgeDetector),
     SignalAnalysis(SignalAnalysis),
+    #[cfg(feature = "pack-fx")]
     Comb(Comb),
+    #[cfg(feature = "pack-fx")]
     Allpass(Allpass),
+    #[cfg(feature = "pack-fx")]
     FrequencyShift(FrequencyShift),
     VoiceAllocator(VoiceAllocator),
     CvFeedback,
@@ -81,33 +85,52 @@ pub(super) enum Kernel {
     MidiCv(MidiCv),
     ControlInput(ControlInput),
     LinkClock(LinkClock),
+    #[cfg(feature = "pack-fx")]
     Distortion(Distortion),
+    #[cfg(feature = "pack-fx")]
     Compressor(Compressor),
+    #[cfg(feature = "pack-fx")]
     Limiter(Limiter),
+    #[cfg(feature = "pack-fx")]
     StereoDelay(StereoDelay),
+    #[cfg(feature = "pack-fx")]
     Phaser(Phaser),
+    #[cfg(feature = "pack-fx")]
     Chorus(Chorus),
     Eq8(Eq8),
+    #[cfg(feature = "pack-fx")]
     WaveShaper(WaveShaper),
+    #[cfg(feature = "pack-fx")]
     StereoWidener(StereoWidener),
     LegacyFilter(LegacyFilter),
+    #[cfg(feature = "pack-fx")]
     Reverb(Reverb),
+    #[cfg(feature = "pack-fx")]
     MultitapDelay(MultitapDelay),
     RingModulator(RingModulator),
     AudioFm(AudioFm),
     AudioSync(AudioSync),
+    #[cfg(feature = "pack-fx")]
     TransientShaper(TransientShaper),
+    #[cfg(feature = "pack-fx")]
     BitCrusher(BitCrusher),
     LegacyEq(LegacyEq),
+    #[cfg(feature = "pack-fx")]
     FormantFilter(FormantFilter),
+    #[cfg(feature = "pack-fx")]
     Resonator(Resonator),
     SineBank(SineBank),
+    #[cfg(feature = "pack-fx")]
     ReverseDelay(ReverseDelay),
+    #[cfg(feature = "pack-fx")]
     Stutter(Stutter),
+    #[cfg(feature = "pack-fx")]
     PitchShifter(PitchShifter),
     PhaseVocoder(PhaseVocoder),
+    #[cfg(feature = "pack-fx")]
     Shimmer(Shimmer),
     Granulator(Granulator),
+    #[cfg(feature = "pack-fx")]
     EffectSlot(EffectSlot),
     LoopCapture(LoopCapture),
     SampleRegion(SampleRegion),
@@ -198,6 +221,7 @@ impl Kernel {
             Self::TempoInference(node) => node.reset(),
             Self::ForwardCommitScheduler(node) => node.reset(),
             Self::ControlValue { .. } => {}
+            #[cfg(feature = "pack-fx")]
             Self::MidSide(node) => node.reset(),
             Self::CvMath(node) => node.reset(),
             Self::CvCurve(node) => node.reset(),
@@ -209,8 +233,11 @@ impl Kernel {
             Self::Ramp(node) => node.reset(),
             Self::EdgeDetector(node) => node.reset(),
             Self::SignalAnalysis(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Comb(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Allpass(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::FrequencyShift(node) => node.reset(),
             Self::VoiceAllocator(node) => node.reset(),
             Self::CvFeedback
@@ -224,33 +251,52 @@ impl Kernel {
             Self::MidiCv(node) => node.reset(),
             Self::ControlInput(node) => node.reset(),
             Self::LinkClock(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Distortion(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Compressor(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Limiter(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::StereoDelay(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Phaser(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Chorus(node) => node.reset(),
             Self::Eq8(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::WaveShaper(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::StereoWidener(node) => node.reset(),
             Self::LegacyFilter(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Reverb(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::MultitapDelay(node) => node.reset(),
             Self::RingModulator(node) => node.reset(),
             Self::AudioFm(node) => node.reset(),
             Self::AudioSync(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::TransientShaper(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::BitCrusher(node) => node.reset(),
             Self::LegacyEq(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::FormantFilter(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Resonator(node) => node.reset(),
             Self::SineBank(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::ReverseDelay(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Stutter(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::PitchShifter(node) => node.reset(),
             Self::PhaseVocoder(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::Shimmer(node) => node.reset(),
             Self::Granulator(node) => node.reset(),
+            #[cfg(feature = "pack-fx")]
             Self::EffectSlot(node) => node.reset_processing(),
             Self::LoopCapture(node) => node.reset_processing(),
             Self::SampleRegion(node) => node.reset(),
@@ -429,7 +475,9 @@ impl Kernel {
                 Self::ForwardCommitScheduler(ForwardCommitSchedulerNode::new(sample_rate))
             }
             NodeKind::ControlValue { value } => Self::ControlValue { value: *value },
+            #[cfg(feature = "pack-fx")]
             NodeKind::MidSide { mode, width } => {
+                #[cfg(feature = "pack-fx")]
                 Self::MidSide(MidSide::new(sample_rate, *mode, *width))
             }
             NodeKind::CvMath {
@@ -455,15 +503,19 @@ impl Kernel {
             NodeKind::SignalAnalysis { params } => {
                 Self::SignalAnalysis(SignalAnalysis::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Comb {
                 max_delay_ms,
                 params,
             } => Self::Comb(Comb::new(sample_rate, *max_delay_ms, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::Allpass {
                 max_delay_ms,
                 params,
             } => Self::Allpass(Allpass::new(sample_rate, *max_delay_ms, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::FrequencyShift { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::FrequencyShift(FrequencyShift::new(sample_rate, *params))
             }
             NodeKind::VoiceAllocator { voices } => Self::VoiceAllocator(VoiceAllocator::new(*voices)),
@@ -489,32 +541,49 @@ impl Kernel {
                 Self::ControlInput(ControlInput::new(sample_rate, *params))
             }
             NodeKind::LinkClock { params } => Self::LinkClock(LinkClock::new(sample_rate, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::Distortion { drive, mix, output } => {
+                #[cfg(feature = "pack-fx")]
                 Self::Distortion(Distortion::new(sample_rate, *drive, *mix, *output))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Compressor { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::Compressor(Compressor::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Limiter { params } => Self::Limiter(Limiter::new(sample_rate, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::StereoDelay { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::StereoDelay(StereoDelay::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Phaser { params } => Self::Phaser(Phaser::new(sample_rate, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::Chorus { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::Chorus(Chorus::new(sample_rate, max_frames, *params))
             }
             NodeKind::Eq8 { params } => Self::Eq8(Eq8::new(sample_rate, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::WaveShaper { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::WaveShaper(WaveShaper::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::StereoWidener { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::StereoWidener(StereoWidener::new(sample_rate, *params))
             }
             NodeKind::LegacyFilter { params } => {
                 Self::LegacyFilter(LegacyFilter::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Reverb { params } => Self::Reverb(Reverb::new(sample_rate, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::MultitapDelay { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::MultitapDelay(MultitapDelay::new(sample_rate, max_frames, *params))
             }
             NodeKind::RingModulator { params } => {
@@ -526,16 +595,23 @@ impl Kernel {
             NodeKind::AudioSync { params } => {
                 Self::AudioSync(AudioSync::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::TransientShaper { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::TransientShaper(TransientShaper::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::BitCrusher { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::BitCrusher(BitCrusher::new(sample_rate, *params))
             }
             NodeKind::LegacyEq { params } => Self::LegacyEq(LegacyEq::new(sample_rate, *params)),
+            #[cfg(feature = "pack-fx")]
             NodeKind::FormantFilter { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::FormantFilter(FormantFilter::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Resonator { params } => Self::Resonator(Resonator::new(sample_rate, *params)),
             NodeKind::SineBank { params } => {
                 // A bank without an authored partial set is a single sine at
@@ -553,24 +629,33 @@ impl Kernel {
                 bank.load_partials(partials);
                 Self::SineBank(bank)
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::ReverseDelay { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::ReverseDelay(ReverseDelay::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Stutter { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::Stutter(Stutter::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::PitchShifter { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::PitchShifter(PitchShifter::new(sample_rate, max_frames, *params))
             }
             NodeKind::PhaseVocoder { params } => {
                 Self::PhaseVocoder(PhaseVocoder::new(sample_rate, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::Shimmer { params } => {
+                #[cfg(feature = "pack-fx")]
                 Self::Shimmer(Shimmer::new(sample_rate, max_frames, *params))
             }
             NodeKind::Granulator { params } => {
                 Self::Granulator(Granulator::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-fx")]
             NodeKind::EffectSlot {
                 selected,
                 mix,
@@ -582,6 +667,7 @@ impl Kernel {
                 *mix,
                 *params,
             )),
+            #[cfg(feature = "pack-fx")]
             NodeKind::EffectSlotLegacy {
                 selected,
                 mix,
@@ -593,6 +679,7 @@ impl Kernel {
                 *mix,
                 *params,
             )),
+            #[cfg(feature = "pack-fx")]
             NodeKind::EffectSlotHostSwitch {
                 selected,
                 mix,
@@ -779,6 +866,7 @@ impl Kernel {
             (Self::TempoInference(node), 0) => return node.set_target_bpm(value),
             (Self::ForwardCommitScheduler(node), 0) => return node.set_tempo(value),
             (Self::ControlValue { value: current }, 0) => *current = value,
+            #[cfg(feature = "pack-fx")]
             (Self::MidSide(node), id) => return node.set_parameter(id, value),
             (Self::CvMath(node), id) => return node.set_parameter(id, value),
             (Self::CvCurve(node), id) => return node.set_parameter(id, value),
@@ -789,8 +877,11 @@ impl Kernel {
             (Self::Ramp(node), id) => return node.set_parameter(id, value),
             (Self::EdgeDetector(node), id) => return node.set_parameter(id, value),
             (Self::SignalAnalysis(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Comb(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Allpass(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::FrequencyShift(node), id) => return node.set_parameter(id, value),
             (Self::VoiceAllocator(node), id) => return node.set_parameter(id, value),
             (Self::PartialShape(node), id) => return node.set_parameter(id, value),
@@ -802,33 +893,52 @@ impl Kernel {
             (Self::MidiCv(node), id) => return node.set_parameter(id, value),
             (Self::ControlInput(node), id) => return node.set_parameter(id, value),
             (Self::LinkClock(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Distortion(distortion), id) => return distortion.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Compressor(compressor), id) => return compressor.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Limiter(limiter), id) => return limiter.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::StereoDelay(delay), id) => return delay.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Phaser(phaser), id) => return phaser.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Chorus(chorus), id) => return chorus.set_parameter(id, value),
             (Self::Eq8(eq), id) => return eq.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::WaveShaper(shaper), id) => return shaper.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::StereoWidener(widener), id) => return widener.set_parameter(id, value),
             (Self::LegacyFilter(filter), id) => return filter.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Reverb(reverb), id) => return reverb.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::MultitapDelay(delay), id) => return delay.set_parameter(id, value),
             (Self::RingModulator(ring), id) => return ring.set_parameter(id, value),
             (Self::AudioFm(fm), id) => return fm.set_parameter(id, value),
             (Self::AudioSync(sync), id) => return sync.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::TransientShaper(transient), id) => return transient.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::BitCrusher(crusher), id) => return crusher.set_parameter(id, value),
             (Self::LegacyEq(eq), id) => return eq.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::FormantFilter(formant), id) => return formant.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Resonator(resonator), id) => return resonator.set_parameter(id, value),
             (Self::SineBank(bank), id) => return bank.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::ReverseDelay(delay), id) => return delay.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Stutter(stutter), id) => return stutter.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::PitchShifter(shifter), id) => return shifter.set_parameter(id, value),
             (Self::PhaseVocoder(vocoder), id) => return vocoder.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::Shimmer(shimmer), id) => return shimmer.set_parameter(id, value),
             (Self::Granulator(granulator), id) => return granulator.set_parameter(id, value),
+            #[cfg(feature = "pack-fx")]
             (Self::EffectSlot(slot), id) => return slot.set_parameter(id, value),
             (Self::LoopCapture(loop_node), id) => return loop_node.set_parameter(id, value),
             (Self::SampleRegion(player), id) => return player.set_parameter(id, value),
@@ -940,6 +1050,7 @@ impl Kernel {
             (Kernel::Svf(filter), 2) => Some(filter.resonance()),
             (Kernel::Svf(filter), 3) => Some(filter.drive()),
             (Kernel::Eq8(eq), id) => eq.control_snapshot().get(id as usize).copied(),
+            #[cfg(feature = "pack-fx")]
             (Kernel::WaveShaper(node), id) => node.target_parameter(id),
             (Kernel::LegacyFilter(node), id) => node.target_parameter(id),
             (Kernel::ModulatedSvf{filter,..},0)=>Some(filter.mode() as u32 as f32),
@@ -960,6 +1071,7 @@ impl Kernel {
             (Kernel::TempoInference(node), 0) => Some(node.target_bpm()),
             (Kernel::ForwardCommitScheduler(node), 0) => Some(node.tempo()),
             (Kernel::ControlValue { value }, 0) => Some(*value),
+            #[cfg(feature = "pack-fx")]
             (Kernel::MidSide(node), id) => node.target_parameter(id),
             (Kernel::CvMath(node), id) => node.target_parameter(id),
             (Kernel::CvCurve(node), id) => node.target_parameter(id),
@@ -971,8 +1083,11 @@ impl Kernel {
             (Kernel::Ramp(node), id) => node.target_parameter(id),
             (Kernel::EdgeDetector(node), id) => node.target_parameter(id),
             (Kernel::SignalAnalysis(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Comb(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Allpass(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::FrequencyShift(node), id) => node.target_parameter(id),
             (Kernel::VoiceAllocator(node), id) => node.target_parameter(id),
             (Kernel::PartialShape(node), id) => node.target_parameter(id),
@@ -986,7 +1101,9 @@ impl Kernel {
             (Kernel::LinkClock(node), id) => node.target_parameter(id),
             (Kernel::NoiseGenerator(node),id)=>node.target_parameter(id),
             (Kernel::RingModulator(node),id)=>node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::StereoWidener(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Distortion(node), id) => node.target_parameter(id),
             (Kernel::Oscillator(node), id) => node.target_parameter(id),
             (Kernel::AdsrEnvelope(node), id) => node.target_parameter(id),
@@ -998,21 +1115,36 @@ impl Kernel {
             (Kernel::SampleInstrument(node), id) => node.target_parameter(id),
             (Kernel::PhaseVocoder(node), id) if id < 5 => Some(node.target_parameter(id as usize)),
             (Kernel::Granulator(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Compressor(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Limiter(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::StereoDelay(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Phaser(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Chorus(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Reverb(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::MultitapDelay(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::TransientShaper(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::BitCrusher(node), id) => node.target_parameter(id),
             (Kernel::LegacyEq(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::FormantFilter(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Resonator(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::ReverseDelay(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Stutter(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::PitchShifter(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::Shimmer(node), id) => node.target_parameter(id),
             (Kernel::SpectrumAnalyzer(node), id) => node.target_parameter(id),
             (Kernel::FftSpectrum(node), id) => node.target_parameter(id),
@@ -1022,6 +1154,7 @@ impl Kernel {
             (Kernel::AudioFm(node), id) => node.target_parameter(id),
             (Kernel::AudioSync(node), id) => node.target_parameter(id),
             (Kernel::SineBank(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-fx")]
             (Kernel::EffectSlot(node), id) => node.target_parameter(id),
             (Kernel::MainVoiceBank(node), id) => node.target_parameter(id),
             (Kernel::MidiNoteFilter(node), id) => node.target_parameter(id),

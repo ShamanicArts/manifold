@@ -3,11 +3,13 @@ import { PORT_CATALOG } from './catalog.generated.js';
 import { isDevice, lowerDevice } from './device.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { decodeSampleAsset } from './sample-assets.js';
+import { resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
+import { instantiateManifoldEngine } from './wasm-bridge.js';
 
 const KIND_CODES = Object.fromEntries(
   Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]),
 );
-const DEFAULT_WASM_URL = new URL('./runtime/manifold_filter.wasm', import.meta.url);
+const DEFAULT_WASM_URL = new URL('./runtime/manifold.wasm', import.meta.url);
 const BLOCK_FRAMES = 128;
 const CAPACITY = 2048;
 
@@ -406,7 +408,7 @@ export function compareAudio(channelsA, channelsB, sampleRate = 48000) {
 }
 
 /**
- * Render a Manifold Device (or project JSON) headlessly through real manifold_filter.wasm in Node.
+ * Render a Manifold Device (or project JSON) headlessly through real manifold.wasm in Node.
  */
 export async function renderDevice(deviceOrProject, {
   sampleRate = 48000,
@@ -415,18 +417,27 @@ export async function renderDevice(deviceOrProject, {
   controls = {},
   notes = null,
   wasmUrl = DEFAULT_WASM_URL,
+  modules = [],
 } = {}) {
   const project = isDevice(deviceOrProject)
     ? lowerDevice(deviceOrProject).project
     : GraphWorkspace.fromProject(deviceOrProject).toProject();
-  if (project.signal.nodes.some((n) => n.customSpec)) {
-    throw new Error('Headless render currently supports built-in Rust/WASM nodes; custom Rust nodes require a custom-compiled Wasm engine.');
+
+  const loadedModules = [];
+  for (const packUrl of resolveRequiredPackUrls(project.signal)) {
+    loadedModules.push(await readFile(packUrl));
+  }
+  for (const mod of modules ?? []) {
+    if (mod instanceof WebAssembly.Module || mod instanceof Uint8Array || mod instanceof ArrayBuffer || ArrayBuffer.isView(mod)) {
+      loadedModules.push(mod);
+    } else {
+      loadedModules.push(await readFile(mod));
+    }
   }
 
-  const module = await compileWasm(wasmUrl);
-  const instance = await WebAssembly.instantiate(module, {});
-  const engine = instance.exports;
-  if (engine.manifold_version() !== 5) throw new Error('Incompatible manifold_filter.wasm ABI version');
+  const coreModule = await compileWasm(wasmUrl);
+  const { engine, bridge } = await instantiateManifoldEngine(coreModule, loadedModules);
+  if (engine.manifold_version() !== 5) throw new Error('Incompatible manifold.wasm ABI version');
 
   const graph = project.signal;
   if (engine.manifold_graph_begin(graph.nodes.length, graph.connections.length) !== 1) {
@@ -435,7 +446,19 @@ export async function renderDevice(deviceOrProject, {
   engine.manifold_graph_patchable(1);
   for (const node of graph.nodes) {
     const code = KIND_CODES[node.type];
-    if (code === undefined || engine.manifold_graph_node(node.id, code, node.a ?? 0, node.b ?? 0) !== 1) {
+    const packType = resolvePackTypeId(node.type);
+    if (node.customSpec || (code === undefined && bridge.hasExternalType(node.type))) {
+      if (!bridge.addCustomNode(node.id, node.type, node.config ?? {})) {
+        throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module via { modules: [...] } or --module <path.wasm>`);
+      }
+    } else if (packType && bridge.hasExternalType(packType)) {
+      const cfg = (node.type === 'allpass' || node.type === 'comb') && Number.isFinite(node.a)
+        ? { ...(node.config ?? {}), maxDelayMs: node.a }
+        : (node.config ?? {});
+      if (!bridge.addCustomNode(node.id, packType, cfg)) {
+        throw new Error(`Failed to instantiate pack node ${node.id} (${packType})`);
+      }
+    } else if (code === undefined || engine.manifold_graph_node(node.id, code, node.a ?? 0, node.b ?? 0) !== 1) {
       throw new Error(`Invalid graph node ${node.id} (${node.type})`);
     }
   }

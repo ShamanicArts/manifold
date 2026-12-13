@@ -40,6 +40,14 @@
       "types": "./headless.d.ts",
       "default": "./headless.js"
     },
+    "./wasm-bridge": {
+      "types": "./wasm-bridge.d.ts",
+      "default": "./wasm-bridge.js"
+    },
+    "./pack-manifest": {
+      "types": "./pack-manifest.d.ts",
+      "default": "./pack-manifest.js"
+    },
     "./browser": {
       "types": "./browser.d.ts",
       "default": "./browser.js"
@@ -180,6 +188,10 @@
     "cli.js",
     "headless.js",
     "headless.d.ts",
+    "wasm-bridge.js",
+    "wasm-bridge.d.ts",
+    "pack-manifest.js",
+    "pack-manifest.d.ts",
     "midi-control.js",
     "midi-control.d.ts",
     "web-view.js",

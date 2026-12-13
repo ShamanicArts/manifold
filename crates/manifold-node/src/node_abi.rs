@@ -1,0 +1,646 @@
+//! Portable C ABI (`manifold-node-v1`) for dynamically loadable DSP node modules.
+//!
+//! Any crate implementing [`CustomNode`] + [`CustomNodeFactory`] — whether an
+//! official pack or a user-authored custom node — can compile with **stable Rust**
+//! (`cargo build --release --target wasm32-unknown-unknown`) into a standalone
+//! `.wasm` module by invoking [`crate::export_node_module!`]:
+//!
+//! ```ignore
+//! manifold_core::export_node_module!(factory);
+//! // or multiple nodes in one pack:
+//! manifold_core::export_node_module!(reverb::factory, shimmer::factory);
+//! ```
+//!
+//! Real-time contract:
+//! - `create` allocates the prepared [`CustomNode`] plus fixed planar staging
+//!   buffers (`max_frames`) once off the audio thread.
+//! - `process`, `set_parameter`, `parameter_target`, `send_event`, `reset`, and
+//!   `meter` never allocate, lock, or perform I/O.
+
+use std::cell::RefCell;
+
+use crate::custom_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomProcessCtx,
+    MAX_CUSTOM_PORTS, NodeRegistry,
+};
+use crate::events::EventKind;
+use crate::SignalKind;
+
+/// ABI version exported by `manifold_node_abi_version`.
+pub const NODE_ABI_VERSION: u32 = 1;
+
+struct NodeSlot {
+    node: Box<dyn CustomNode>,
+    spec: CustomNodeSpec,
+    sample_rate: f32,
+    max_frames: usize,
+    in_left: Vec<Vec<f32>>,
+    in_right: Vec<Vec<f32>>,
+    out0_left: Vec<f32>,
+    out0_right: Vec<f32>,
+    extra_outputs: Vec<Vec<f32>>,
+    silence: Vec<f32>,
+}
+
+/// Thread-local runtime backing a dynamically loaded `manifold-node-v1` module.
+pub struct ModuleHost {
+    registry: NodeRegistry,
+    initialized: bool,
+    slots: Vec<Option<NodeSlot>>,
+    staging: Vec<u8>,
+}
+
+impl Default for ModuleHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ModuleHost {
+    pub const fn new_uninit() -> Self {
+        Self {
+            registry: NodeRegistry::new_const(),
+            initialized: false,
+            slots: Vec::new(),
+            staging: Vec::new(),
+        }
+    }
+
+    pub fn new() -> Self {
+        Self {
+            registry: NodeRegistry::new(),
+            initialized: false,
+            slots: Vec::new(),
+            staging: Vec::new(),
+        }
+    }
+
+    pub fn ensure_init(&mut self, register: impl FnOnce(&mut NodeRegistry)) {
+        if !self.initialized {
+            register(&mut self.registry);
+            self.initialized = true;
+        }
+    }
+
+    pub fn register<F: CustomNodeFactory>(&mut self, factory: F) -> bool {
+        self.initialized = true;
+        self.registry.register(factory).is_ok()
+    }
+
+    /// Reusable byte buffer for host->module string transfers off the audio thread.
+    pub fn buffer_ptr(&mut self, len: usize) -> *mut u8 {
+        self.staging.resize(len, 0);
+        self.staging.as_mut_ptr()
+    }
+
+    pub fn manifest_json(&self) -> String {
+        self.registry.manifest_json().to_string()
+    }
+
+    pub fn manifest_len(&self) -> usize {
+        self.manifest_json().len()
+    }
+
+    /// Copy UTF-8 manifest JSON into `ptr[..cap]`. Returns byte length or `0` on error.
+    ///
+    /// # Safety
+    /// `ptr` must be valid for writes of `cap` bytes.
+    pub unsafe fn manifest_copy(&self, ptr: *mut u8, cap: usize) -> usize {
+        let json = self.manifest_json();
+        if ptr.is_null() || cap < json.len() {
+            return 0;
+        }
+        unsafe { ptr.copy_from_nonoverlapping(json.as_ptr(), json.len()) };
+        json.len()
+    }
+
+    /// Prepare a node instance and pre-allocate its planar I/O staging buffers.
+    /// Returns a 1-based handle, or `0` on failure.
+    pub fn create(
+        &mut self,
+        type_id: &str,
+        config_json: &str,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> u32 {
+        if !sample_rate.is_finite()
+            || !(8_000.0..=384_000.0).contains(&sample_rate)
+            || max_frames == 0
+            || max_frames > 8192
+        {
+            return 0;
+        }
+        let Some(factory) = self.registry.get(type_id) else {
+            return 0;
+        };
+        let config = if config_json.trim().is_empty() {
+            CustomNodeConfig::new()
+        } else {
+            let Ok(value) = config_json.parse() else {
+                return 0;
+            };
+            let Ok(cfg) = CustomNodeConfig::from_json(&value) else {
+                return 0;
+            };
+            cfg
+        };
+        let spec = factory.spec().clone();
+        let Ok(node) = factory.prepare(&config, sample_rate, max_frames) else {
+            return 0;
+        };
+
+        let mut in_left = Vec::with_capacity(spec.inputs.len());
+        let mut in_right = Vec::with_capacity(spec.inputs.len());
+        for port in &spec.inputs {
+            in_left.push(vec![0.0_f32; max_frames]);
+            if port.signal == SignalKind::Audio {
+                in_right.push(vec![0.0_f32; max_frames]);
+            } else {
+                in_right.push(Vec::new());
+            }
+        }
+        let out0_left = vec![0.0_f32; max_frames];
+        let out0_right = vec![0.0_f32; max_frames];
+        let extra_count = spec.outputs.len().saturating_sub(1);
+        let mut extra_outputs = Vec::with_capacity(extra_count);
+        for _ in 0..extra_count {
+            extra_outputs.push(vec![0.0_f32; max_frames * 2]);
+        }
+        let silence = vec![0.0_f32; max_frames];
+
+        let slot = NodeSlot {
+            node,
+            spec,
+            sample_rate,
+            max_frames,
+            in_left,
+            in_right,
+            out0_left,
+            out0_right,
+            extra_outputs,
+            silence,
+        };
+        for (index, entry) in self.slots.iter_mut().enumerate() {
+            if entry.is_none() {
+                *entry = Some(slot);
+                return (index + 1) as u32;
+            }
+        }
+        self.slots.push(Some(slot));
+        self.slots.len() as u32
+    }
+
+    pub fn destroy(&mut self, handle: u32) {
+        if let Some(index) = handle.checked_sub(1).map(|i| i as usize) {
+            if let Some(entry) = self.slots.get_mut(index) {
+                *entry = None;
+            }
+        }
+    }
+
+    fn slot(&self, handle: u32) -> Option<&NodeSlot> {
+        let index = handle.checked_sub(1)? as usize;
+        self.slots.get(index)?.as_ref()
+    }
+
+    fn slot_mut(&mut self, handle: u32) -> Option<&mut NodeSlot> {
+        let index = handle.checked_sub(1)? as usize;
+        self.slots.get_mut(index)?.as_mut()
+    }
+
+    pub fn input_ptr(&mut self, handle: u32, port: usize, channel: usize) -> *mut f32 {
+        let Some(slot) = self.slot_mut(handle) else {
+            return std::ptr::null_mut();
+        };
+        if port >= slot.spec.inputs.len() {
+            return std::ptr::null_mut();
+        }
+        match (slot.spec.inputs[port].signal, channel) {
+            (SignalKind::Audio | SignalKind::Control, 0) => slot.in_left[port].as_mut_ptr(),
+            (SignalKind::Audio, 1) => slot.in_right[port].as_mut_ptr(),
+            _ => std::ptr::null_mut(),
+        }
+    }
+
+    pub fn output_ptr(&self, handle: u32, port: usize, channel: usize) -> *const f32 {
+        let Some(slot) = self.slot(handle) else {
+            return std::ptr::null();
+        };
+        if port >= slot.spec.outputs.len() {
+            return std::ptr::null();
+        }
+        let signal = slot.spec.outputs[port].signal;
+        if port == 0 {
+            match (signal, channel) {
+                (SignalKind::Audio | SignalKind::Control, 0) => slot.out0_left.as_ptr(),
+                (SignalKind::Audio, 1) => slot.out0_right.as_ptr(),
+                _ => std::ptr::null(),
+            }
+        } else {
+            let extra = &slot.extra_outputs[port - 1];
+            match (signal, channel) {
+                (SignalKind::Audio | SignalKind::Control, 0) => extra.as_ptr(),
+                (SignalKind::Audio, 1) => unsafe { extra.as_ptr().add(slot.max_frames) },
+                _ => std::ptr::null(),
+            }
+        }
+    }
+
+    pub fn process(&mut self, handle: u32, frames: usize) -> u32 {
+        let Some(slot) = self.slot_mut(handle) else {
+            return 0;
+        };
+        if frames == 0 || frames > slot.max_frames {
+            return 0;
+        }
+        let silence_slice = &slot.silence[..frames];
+        let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let mut input_left = [silence_slice; MAX_CUSTOM_PORTS];
+        let mut input_right = [silence_slice; MAX_CUSTOM_PORTS];
+        let in_count = slot.spec.inputs.len().min(MAX_CUSTOM_PORTS);
+        for port in 0..in_count {
+            let sig = slot.spec.inputs[port].signal;
+            input_signals[port] = sig;
+            input_left[port] = &slot.in_left[port][..frames];
+            input_right[port] = if sig == SignalKind::Audio {
+                &slot.in_right[port][..frames]
+            } else {
+                silence_slice
+            };
+        }
+
+        let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_count = slot.spec.outputs.len().min(MAX_CUSTOM_PORTS);
+        for port in 0..out_count {
+            output_signals[port] = slot.spec.outputs[port].signal;
+        }
+
+        slot.out0_left[..frames].fill(0.0);
+        slot.out0_right[..frames].fill(0.0);
+        for extra in &mut slot.extra_outputs {
+            extra[..frames].fill(0.0);
+            extra[slot.max_frames..slot.max_frames + frames].fill(0.0);
+        }
+
+        let mut ctx = CustomProcessCtx::new(
+            frames,
+            slot.sample_rate,
+            slot.max_frames,
+            in_count,
+            input_signals,
+            input_left,
+            input_right,
+            out_count,
+            output_signals,
+            &mut slot.out0_left[..frames],
+            &mut slot.out0_right[..frames],
+            &mut slot.extra_outputs,
+        );
+        slot.node.process(&mut ctx);
+        1
+    }
+
+    pub fn set_parameter(&mut self, handle: u32, id: u32, value: f32) -> u32 {
+        let Some(slot) = self.slot_mut(handle) else {
+            return 0;
+        };
+        u32::from(slot.node.set_parameter(id, value))
+    }
+
+    pub fn parameter_target(&self, handle: u32, id: u32) -> f32 {
+        self.slot(handle)
+            .and_then(|slot| slot.node.parameter_target(id))
+            .unwrap_or(f32::NAN)
+    }
+
+    pub fn send_event(&mut self, handle: u32, kind: u32, a: u32, b: u32, c: u32, value: f32) -> u32 {
+        let Some(slot) = self.slot_mut(handle) else {
+            return 0;
+        };
+        let Some(event) = decode_event(kind, a, b, c, value) else {
+            return 0;
+        };
+        slot.node.send_event(event);
+        1
+    }
+
+    pub fn reset(&mut self, handle: u32) {
+        if let Some(slot) = self.slot_mut(handle) {
+            slot.node.reset();
+        }
+    }
+
+    pub fn meter(&self, handle: u32, band: usize) -> f32 {
+        self.slot(handle)
+            .and_then(|slot| slot.node.meter(band))
+            .unwrap_or(f32::NAN)
+    }
+}
+
+pub fn encode_event(event: EventKind) -> (u32, u32, u32, u32, f32) {
+    match event {
+        EventKind::NoteOn {
+            channel,
+            note,
+            velocity,
+        } => (0, u32::from(channel), u32::from(note), u32::from(velocity), 0.0),
+        EventKind::NoteOff { channel, note } => (1, u32::from(channel), u32::from(note), 0, 0.0),
+        EventKind::AllNotesOff => (2, 0, 0, 0, 0.0),
+        EventKind::PitchBend { channel, value } => (3, u32::from(channel), u32::from(value), 0, 0.0),
+        EventKind::ControlChange {
+            channel,
+            controller,
+            value,
+        } => (4, u32::from(channel), u32::from(controller), u32::from(value), 0.0),
+        EventKind::Control { index, value } => (5, u32::from(index), 0, 0, value),
+    }
+}
+
+pub fn decode_event(kind: u32, a: u32, b: u32, c: u32, value: f32) -> Option<EventKind> {
+    match kind {
+        0 => Some(EventKind::NoteOn {
+            channel: u8::try_from(a).ok()?,
+            note: u8::try_from(b).ok()?,
+            velocity: u8::try_from(c).ok()?,
+        }),
+        1 => Some(EventKind::NoteOff {
+            channel: u8::try_from(a).ok()?,
+            note: u8::try_from(b).ok()?,
+        }),
+        2 => Some(EventKind::AllNotesOff),
+        3 => Some(EventKind::PitchBend {
+            channel: u8::try_from(a).ok()?,
+            value: u16::try_from(b).ok()?,
+        }),
+        4 => Some(EventKind::ControlChange {
+            channel: u8::try_from(a).ok()?,
+            controller: u8::try_from(b).ok()?,
+            value: u8::try_from(c).ok()?,
+        }),
+        5 if value.is_finite() => Some(EventKind::Control {
+            index: u8::try_from(a).ok()?,
+            value,
+        }),
+        _ => None,
+    }
+}
+
+/// Internal helper invoked by [`crate::export_node_module!`] to borrow a thread-local [`ModuleHost`].
+pub fn with_host<R>(
+    cell: &'static std::thread::LocalKey<RefCell<ModuleHost>>,
+    register: impl FnOnce(&mut NodeRegistry),
+    f: impl FnOnce(&mut ModuleHost) -> R,
+) -> R {
+    cell.with_borrow_mut(|host| {
+        host.ensure_init(register);
+        f(host)
+    })
+}
+
+/// Export one or more [`CustomNodeFactory`] constructors as a dynamically loadable
+/// `manifold-node-v1` Wasm (or C-ABI) node module.
+///
+/// ```ignore
+/// manifold_core::export_node_module!(factory);
+/// // Or a multi-node pack:
+/// manifold_core::export_node_module!(node_a::factory, node_b::factory);
+/// ```
+#[macro_export]
+macro_rules! export_node_module {
+    ($($factory:expr),+ $(,)?) => {
+        #[cfg(target_arch = "wasm32")]
+        mod __manifold_node_v1_exports {
+            use super::*;
+            use std::cell::RefCell;
+            use $crate::custom_node::NodeRegistry;
+            use $crate::node_abi::{ModuleHost, NODE_ABI_VERSION, with_host};
+
+            thread_local! {
+                static HOST: RefCell<ModuleHost> = const { RefCell::new(ModuleHost::new_uninit()) };
+            }
+
+            fn init(registry: &mut NodeRegistry) {
+                $(
+                    let _ = registry.register($factory());
+                )+
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_abi_version() -> u32 {
+                NODE_ABI_VERSION
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_buffer(len: usize) -> *mut u8 {
+                with_host(&HOST, init, |host| host.buffer_ptr(len))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_manifest_len() -> usize {
+                with_host(&HOST, init, |host| host.manifest_len())
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn manifold_node_manifest_copy(ptr: *mut u8, cap: usize) -> usize {
+                with_host(&HOST, init, |host| unsafe { host.manifest_copy(ptr, cap) })
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn manifold_node_create(
+                type_ptr: *const u8,
+                type_len: usize,
+                cfg_ptr: *const u8,
+                cfg_len: usize,
+                sample_rate: f32,
+                max_frames: usize,
+            ) -> u32 {
+                if type_ptr.is_null() || (cfg_len > 0 && cfg_ptr.is_null()) {
+                    return 0;
+                }
+                let type_bytes = unsafe { std::slice::from_raw_parts(type_ptr, type_len) };
+                let cfg_bytes = if cfg_len == 0 {
+                    &[][..]
+                } else {
+                    unsafe { std::slice::from_raw_parts(cfg_ptr, cfg_len) }
+                };
+                let (Ok(type_id), Ok(cfg_json)) = (
+                    std::str::from_utf8(type_bytes),
+                    std::str::from_utf8(cfg_bytes),
+                ) else {
+                    return 0;
+                };
+                let type_owned = type_id.to_owned();
+                let cfg_owned = cfg_json.to_owned();
+                with_host(&HOST, init, |host| {
+                    host.create(&type_owned, &cfg_owned, sample_rate, max_frames)
+                })
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_destroy(handle: u32) {
+                with_host(&HOST, init, |host| host.destroy(handle))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_input_ptr(handle: u32, port: usize, channel: usize) -> *mut f32 {
+                with_host(&HOST, init, |host| host.input_ptr(handle, port, channel))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_output_ptr(handle: u32, port: usize, channel: usize) -> *const f32 {
+                with_host(&HOST, init, |host| host.output_ptr(handle, port, channel))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_process(handle: u32, frames: usize) -> u32 {
+                with_host(&HOST, init, |host| host.process(handle, frames))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_set_parameter(handle: u32, id: u32, value: f32) -> u32 {
+                with_host(&HOST, init, |host| host.set_parameter(handle, id, value))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_parameter_target(handle: u32, id: u32) -> f32 {
+                with_host(&HOST, init, |host| host.parameter_target(handle, id))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_send_event(
+                handle: u32,
+                kind: u32,
+                a: u32,
+                b: u32,
+                c: u32,
+                value: f32,
+            ) -> u32 {
+                with_host(&HOST, init, |host| host.send_event(handle, kind, a, b, c, value))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_reset(handle: u32) {
+                with_host(&HOST, init, |host| host.reset(handle))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_meter(handle: u32, band: usize) -> f32 {
+                with_host(&HOST, init, |host| host.meter(handle, band))
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::custom_node::{CustomParamSpec, CustomPortSpec};
+    use crate::GraphError;
+
+    struct GainNode {
+        gain: f32,
+        peak: f32,
+    }
+
+    impl CustomNode for GainNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            let [in_l, in_r] = ctx.input_audio(0).unwrap();
+            let [out_l, out_r] = ctx.output_audio(0).unwrap();
+            let mut peak = 0.0_f32;
+            for i in 0..frames {
+                out_l[i] = in_l[i] * self.gain;
+                out_r[i] = in_r[i] * self.gain;
+                peak = peak.max(out_l[i].abs()).max(out_r[i].abs());
+            }
+            self.peak = peak;
+        }
+
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id == 0 && value.is_finite() && (0.0..=4.0).contains(&value) {
+                self.gain = value;
+                true
+            } else {
+                false
+            }
+        }
+
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.gain)
+        }
+
+        fn meter(&self, band: usize) -> Option<f32> {
+            (band == 0).then_some(self.peak)
+        }
+
+        fn reset(&mut self) {
+            self.peak = 0.0;
+        }
+    }
+
+    struct GainFactory(CustomNodeSpec);
+
+    impl CustomNodeFactory for GainFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+
+        fn prepare(
+            &self,
+            config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(GainNode {
+                gain: config.get_f32("gain").unwrap_or(1.0),
+                peak: 0.0,
+            }))
+        }
+    }
+
+    fn gain_factory() -> GainFactory {
+        GainFactory(CustomNodeSpec {
+            type_id: "acme/gain".into(),
+            display_name: "Gain".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 4.0, 1.0, "x")],
+        })
+    }
+
+    #[test]
+    fn module_host_runs_full_node_lifecycle_via_c_abi_buffers() {
+        let mut host = ModuleHost::new();
+        assert!(host.register(gain_factory()));
+        assert!(host.manifest_json().contains("acme/gain"));
+
+        let handle = host.create("acme/gain", r#"{"gain": 2.0}"#, 48_000.0, 64);
+        assert_ne!(handle, 0);
+        assert_eq!(host.parameter_target(handle, 0), 2.0);
+
+        let in_l = host.input_ptr(handle, 0, 0);
+        let in_r = host.input_ptr(handle, 0, 1);
+        assert!(!in_l.is_null() && !in_r.is_null());
+        unsafe {
+            std::slice::from_raw_parts_mut(in_l, 8).fill(0.25);
+            std::slice::from_raw_parts_mut(in_r, 8).fill(-0.125);
+        }
+        assert_eq!(host.process(handle, 8), 1);
+
+        let out_l = unsafe { std::slice::from_raw_parts(host.output_ptr(handle, 0, 0), 8) };
+        let out_r = unsafe { std::slice::from_raw_parts(host.output_ptr(handle, 0, 1), 8) };
+        assert!(out_l.iter().all(|&s| (s - 0.5).abs() < 1e-6));
+        assert!(out_r.iter().all(|&s| (s + 0.25).abs() < 1e-6));
+        assert!((host.meter(handle, 0) - 0.5).abs() < 1e-6);
+
+        assert_eq!(host.set_parameter(handle, 0, 3.0), 1);
+        assert_eq!(host.set_parameter(handle, 0, 99.0), 0);
+        host.reset(handle);
+        assert_eq!(host.meter(handle, 0), 0.0);
+        assert_eq!(host.parameter_target(handle, 0), 3.0);
+
+        host.destroy(handle);
+        assert_eq!(host.process(handle, 8), 0);
+    }
+}

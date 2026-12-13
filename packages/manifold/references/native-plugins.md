@@ -24,10 +24,10 @@ In JavaScript, you can also build the same validated contracts directly from `@s
 # Run core Rust DSP tests
 cargo test -p manifold-core
 
-# Build WebAssembly runtime (packages/manifold/runtime/manifold_filter.wasm)
+# Build WebAssembly runtime (packages/manifold/runtime/manifold.wasm)
 ./scripts/build-wasm.sh
 
-# Build prepared WebAssembly runtime (packages/manifold/runtime/manifold_prepared.wasm)
+# Build prepared WebAssembly runtime (packages/manifold/runtime/manifold-prepared.wasm)
 ./scripts/build-prepared-wasm.sh
 
 # Build default Linux x86_64 CLAP / VST3 bundles -> target/clap/ManifoldFX.clap, target/vst3/ManifoldFX.vst3

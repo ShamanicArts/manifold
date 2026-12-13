@@ -2,7 +2,7 @@
 
 MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/native host runtime.
 
-- **110 real-time-safe Rust DSP processors** compiled to WebAssembly (`manifold_filter.wasm` and `manifold_prepared.wasm` bundled in `runtime/`).
+- **Lean Rust/WASM core (`manifold.wasm`) + modular dynamic packs (`runtime/packs/manifold-fx.wasm`)**: 104+ real-time-safe DSP processors loaded on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`).
 - **One declarative JS/TS Device file** describes DSP graph, parameters, controls, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
 - **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT CLAP / VST3 plug-in.
 - **Agent-ready:** ships with [`SKILL.md`](SKILL.md) bundled directly inside the package (`@shamanicarts/manifold/SKILL.md`).
@@ -105,8 +105,8 @@ Both helpers accept the prepared runtime URL options of `BrowserDeviceHost`, inc
 
 `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically adapt to the browser environment:
 
-- **Cross-origin isolated pages (`COOP: same-origin` + `COEP: require-corp`):** runs the shared-memory prepared engine (`manifold_prepared.wasm` + off-thread compiler Worker) with zero-alloc live structural hot-swapping and custom Rust Wasm nodes.
-- **Plain iframes & static pages (no COOP/COEP):** automatically runs the exact same `Device` inside `AudioWorklet` (`manifold_filter.wasm`) with full declared bus support — no header requirements and no API changes.
+- **Cross-origin isolated pages (`COOP: same-origin` + `COEP: require-corp`):** runs the shared-memory prepared engine (`manifold-prepared.wasm` + off-thread compiler Worker) with zero-alloc live structural hot-swapping and custom Rust Wasm nodes.
+- **Plain iframes & static pages (no COOP/COEP):** automatically runs the exact same `Device` inside `AudioWorklet` (`manifold.wasm`) with full declared bus support — no header requirements and no API changes.
 
 ```http
 Cross-Origin-Opener-Policy: same-origin

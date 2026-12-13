@@ -25,7 +25,7 @@ const scoped = await startInstrument(synth, { context: ctx, output: analyser });
 
 // Effect — input already owns an AudioContext, so fxPlayer.close() tears down the host and leaves ctx open
 // Returns: { context, setControl(controlRef, value), close() }
-const fxPlayer = await startEffect(fx, { input: sourceNode, output: analyser });
+const fxPlayer = await startEffect(fx, { input: sourceNode, output: analyser, modules: ['./my_node.wasm'] /* optional dynamic manifold-node-v1 modules */ });
 await fxPlayer.setControl(drive, 6.0);
 ```
 
@@ -49,7 +49,7 @@ await host.setControl(synth.controls.cutoff, 2800);
 
 ## 3. Plain Static HTML & Iframes (No Bundler, No COOP/COEP)
 
-`startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically fall back to `worklet` mode (`manifold_filter.wasm` with full declared `signal.io` buses) when `window.crossOriginIsolated === false`.
+`startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically fall back to `worklet` mode (`manifold.wasm` with full declared `signal.io` buses) when `window.crossOriginIsolated === false`.
 
 When serving plain HTML without a bundler:
 1. Serve `.wasm` files with `Content-Type: application/wasm` — `npx manifold preview .` serves `index.html` and `node_modules/` directly with the right MIME types and an automatic free port.
@@ -68,7 +68,7 @@ When serving plain HTML without a bundler:
 </script>
 ```
 
-If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `filter-processor.js` and `manifold_filter.wasm`.
+If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
 ## 4. Building Your UI (Any Style Kit + Optional `mountCompactSlider`)
 

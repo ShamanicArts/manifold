@@ -2,6 +2,7 @@ import { PORT_CATALOG } from './catalog.generated.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { PreparedGraphRuntime } from './prepared-runtime.js';
 import { decodeSampleAsset } from './sample-assets.js';
+import { resolveRequiredPackUrls } from './pack-manifest.js';
 
 const KIND_CODES = Object.fromEntries(Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]));
 
@@ -10,6 +11,7 @@ export class BrowserGraphHost {
   #context;
   #workletUrl;
   #wasmUrl;
+  #modules;
   #node = null;
   #source = null;
   #sidechainSource = null;
@@ -21,10 +23,11 @@ export class BrowserGraphHost {
   #currentProject = null;
   #preparedRuntime = null;
 
-  constructor(context, { workletUrl = new URL('./runtime/filter-processor.js', import.meta.url),
-    wasmUrl = new URL('./runtime/manifold_filter.wasm', import.meta.url),
+  constructor(context, { workletUrl = new URL('./runtime/worklet-processor.js', import.meta.url),
+    wasmUrl = new URL('./runtime/manifold.wasm', import.meta.url),
+    modules = [],
     execution = 'worklet',
-    preparedWasmUrl = new URL('./runtime/manifold_prepared.wasm', import.meta.url),
+    preparedWasmUrl = new URL('./runtime/manifold-prepared.wasm', import.meta.url),
     preparedWorkletUrl = new URL('./prepared-processor.js', import.meta.url), preparedCompilerUrl = null } = {}) {
     if (!context?.audioWorklet) {
       throw new TypeError('An AudioContext is required');
@@ -35,6 +38,7 @@ export class BrowserGraphHost {
     this.#context = context;
     this.#workletUrl = workletUrl;
     this.#wasmUrl = wasmUrl;
+    this.#modules = Array.isArray(modules) ? [...modules] : [];
     if (execution === 'prepared') {
       if (typeof SharedArrayBuffer === 'undefined' || !globalThis.crossOriginIsolated) throw new Error('Prepared execution requires a cross-origin isolated document');
       this.#preparedRuntime = new PreparedGraphRuntime(context, { wasmUrl: preparedWasmUrl, workletUrl: preparedWorkletUrl, compilerUrl: preparedCompilerUrl });
@@ -80,12 +84,28 @@ export class BrowserGraphHost {
     if (this.#preparedRuntime) { await this.#preparedRuntime.prepare(project); return this; }
     if (this.#node) throw new Error('Graph host is already prepared');
     GraphWorkspace.fromProject(project).captureRingBytes(this.#context.sampleRate);
-    if (project.signal.nodes.some(node => node.customSpec)) throw new Error('Custom nodes require prepared browser execution (cross-origin isolated COOP/COEP)');
     const samples = (project.assets ?? []).map(decodeSampleAsset);
     await this.#context.audioWorklet.addModule(this.#workletUrl);
     const response = await fetch(this.#wasmUrl);
     if (!response.ok) throw new Error(`Wasm fetch failed: ${response.status}`);
     const wasmBytes = await response.arrayBuffer();
+    const nodeModules = [];
+    for (const packUrl of resolveRequiredPackUrls(project.signal)) {
+      const packRes = await fetch(packUrl);
+      if (!packRes.ok) throw new Error(`Pack module Wasm fetch failed (${packUrl}): ${packRes.status}`);
+      nodeModules.push(await packRes.arrayBuffer());
+    }
+    for (const mod of this.#modules) {
+      if (mod instanceof ArrayBuffer) {
+        nodeModules.push(mod.slice(0));
+      } else if (ArrayBuffer.isView(mod)) {
+        nodeModules.push(mod.buffer.slice(mod.byteOffset, mod.byteOffset + mod.byteLength));
+      } else {
+        const modRes = await fetch(mod);
+        if (!modRes.ok) throw new Error(`Node module Wasm fetch failed (${mod}): ${modRes.status}`);
+        nodeModules.push(await modRes.arrayBuffer());
+      }
+    }
     const io = project.signal.io ?? null;
     const ioBytes = io ? new TextEncoder().encode(JSON.stringify(io)) : null;
     const node = new AudioWorkletNode(this.#context, 'manifold-project', io
@@ -135,10 +155,10 @@ export class BrowserGraphHost {
             data.accepted ? pending.resolve() : pending.reject(new Error('Rust rejected the graph edit'));
           }
         };
-        node.port.postMessage({ type: 'init', wasmBytes, graph: { ...project.signal, patchable },
+        node.port.postMessage({ type: 'init', wasmBytes, nodeModules, graph: { ...project.signal, patchable },
         ...(ioBytes ? { ioBytes } : {}),
         kindCodes: KIND_CODES, samples, sampleBindings: project.sampleBindings ?? [], partials: project.targets ?? [] },
-        [wasmBytes, ...(ioBytes ? [ioBytes.buffer] : []), ...samples.map(asset => asset.stereo.buffer)]);
+        [wasmBytes, ...nodeModules, ...(ioBytes ? [ioBytes.buffer] : []), ...samples.map(asset => asset.stereo.buffer)]);
       });
     } catch (error) {
       this.close();

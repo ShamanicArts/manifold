@@ -158,7 +158,7 @@ The audio-thread guarantee is enforced at the crate boundary:
 
 - **Rust workspace (`crates/`):**
   - `manifold-core` — 110 real-time-safe DSP kernels, `ExecutionPlan`, `CaptureRing`, `LoopLayer`, `TapeDeck`, `MidiArpeggiator`, and the portable graph contract (`native` + `wasm32-unknown-unknown`).
-  - `manifold-web` — thin WebAssembly `AudioWorklet` ABI (`manifold_filter.wasm`, `manifold_prepared.wasm`).
+  - `manifold-web` — thin WebAssembly `AudioWorklet` ABI (`manifold.wasm`, `manifold-prepared.wasm`).
   - `manifold-native`, `manifold-plugin-host`, `manifold-clap`, `manifold-vst3` — native audio preparation, shared lock-free plug-in host runtime, and thin CLAP / VST3 format adapters.
   - `manifold-services` — OSC / TCP / UDP / Link clock adapters (strictly off the audio thread).
   - `manifold-ui` — presentation-only `egui` client.

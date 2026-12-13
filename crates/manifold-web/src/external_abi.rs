@@ -1,0 +1,478 @@
+//! Dynamic `manifold-node-v1` external module adapter for `manifold-web`.
+//!
+//! Allows the core `manifold.wasm` runtime to load and execute standalone
+//! `.wasm` node modules (official packs or user-authored custom Rust nodes)
+//! through the standard [`CustomNode`] / [`CustomNodeFactory`] port without
+//! rebuilding `manifold.wasm`.
+
+use manifold_core::custom_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomProcessCtx,
+    MAX_CUSTOM_PORTS,
+};
+use manifold_core::events::EventKind;
+use manifold_core::graph::{GraphError, SignalKind};
+use manifold_core::node_abi::encode_event;
+use serde_json::Value;
+
+#[cfg(all(target_arch = "wasm32", not(feature = "prepared-worklet")))]
+#[link(wasm_import_module = "manifold_ext")]
+unsafe extern "C" {
+    fn ext_create(
+        type_ptr: *const u8,
+        type_len: usize,
+        cfg_ptr: *const u8,
+        cfg_len: usize,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> u32;
+    fn ext_destroy(handle: u32);
+    fn ext_process(
+        handle: u32,
+        frames: usize,
+        in_ptrs: *const u32,
+        in_ports: usize,
+        out_ptrs: *const u32,
+        out_ports: usize,
+    );
+    fn ext_set_parameter(handle: u32, id: u32, value: f32) -> u32;
+    fn ext_parameter_target(handle: u32, id: u32) -> f32;
+    fn ext_send_event(handle: u32, kind: u32, a: u32, b: u32, c: u32, value: f32);
+    fn ext_reset(handle: u32);
+    fn ext_meter(handle: u32, band: u32) -> f32;
+}
+
+// Native / prepared-worklet fallback bridge (allows full native unit tests via ModuleHost).
+#[cfg(not(all(target_arch = "wasm32", not(feature = "prepared-worklet"))))]
+mod native_bridge {
+    use manifold_core::node_abi::ModuleHost;
+    use std::cell::RefCell;
+
+    thread_local! {
+        pub(super) static NATIVE_HOST: RefCell<ModuleHost> = RefCell::new(ModuleHost::new());
+    }
+
+    pub(super) unsafe fn ext_create(
+        type_ptr: *const u8,
+        type_len: usize,
+        cfg_ptr: *const u8,
+        cfg_len: usize,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> u32 {
+        let type_id = std::str::from_utf8(unsafe { std::slice::from_raw_parts(type_ptr, type_len) })
+            .unwrap_or("");
+        let cfg = std::str::from_utf8(unsafe { std::slice::from_raw_parts(cfg_ptr, cfg_len) })
+            .unwrap_or("{}");
+        NATIVE_HOST.with_borrow_mut(|h| h.create(type_id, cfg, sample_rate, max_frames))
+    }
+
+    pub(super) unsafe fn ext_destroy(handle: u32) {
+        NATIVE_HOST.with_borrow_mut(|h| h.destroy(handle));
+    }
+
+    pub(super) unsafe fn ext_process(
+        handle: u32,
+        frames: usize,
+        in_ptrs: *const usize,
+        in_ports: usize,
+        out_ptrs: *const usize,
+        out_ports: usize,
+    ) {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            let in_slice = unsafe { std::slice::from_raw_parts(in_ptrs, in_ports * 2) };
+            for port in 0..in_ports {
+                for ch in 0..2 {
+                    let src_addr = in_slice[port * 2 + ch];
+                    if src_addr == 0 {
+                        continue;
+                    }
+                    let dst = h.input_ptr(handle, port, ch);
+                    if !dst.is_null() {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(src_addr as *const f32, dst, frames);
+                        }
+                    }
+                }
+            }
+            if h.process(handle, frames) != 1 {
+                return;
+            }
+            let out_slice = unsafe { std::slice::from_raw_parts(out_ptrs, out_ports * 2) };
+            for port in 0..out_ports {
+                for ch in 0..2 {
+                    let dst_addr = out_slice[port * 2 + ch];
+                    if dst_addr == 0 {
+                        continue;
+                    }
+                    let src = h.output_ptr(handle, port, ch);
+                    if !src.is_null() {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(src, dst_addr as *mut f32, frames);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) unsafe fn ext_set_parameter(handle: u32, id: u32, value: f32) -> u32 {
+        NATIVE_HOST.with_borrow_mut(|h| h.set_parameter(handle, id, value))
+    }
+
+    pub(super) unsafe fn ext_parameter_target(handle: u32, id: u32) -> f32 {
+        NATIVE_HOST.with_borrow(|h| h.parameter_target(handle, id))
+    }
+
+    pub(super) unsafe fn ext_send_event(
+        handle: u32,
+        kind: u32,
+        a: u32,
+        b: u32,
+        c: u32,
+        value: f32,
+    ) {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            h.send_event(handle, kind, a, b, c, value);
+        });
+    }
+
+    pub(super) unsafe fn ext_reset(handle: u32) {
+        NATIVE_HOST.with_borrow_mut(|h| h.reset(handle));
+    }
+
+    pub(super) unsafe fn ext_meter(handle: u32, band: u32) -> f32 {
+        NATIVE_HOST.with_borrow(|h| h.meter(handle, band as usize))
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(feature = "prepared-worklet"))))]
+use native_bridge::{
+    ext_create, ext_destroy, ext_meter, ext_parameter_target, ext_process, ext_reset,
+    ext_send_event, ext_set_parameter,
+};
+
+struct DynamicWasmNode {
+    handle: u32,
+}
+
+// Single-threaded Wasm audio engine / native test harness owns DynamicWasmNode inside ExecutionPlan.
+unsafe impl Send for DynamicWasmNode {}
+unsafe impl Sync for DynamicWasmNode {}
+
+impl Drop for DynamicWasmNode {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe { ext_destroy(self.handle) };
+        }
+    }
+}
+
+impl CustomNode for DynamicWasmNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let in_ports = ctx.input_count().min(MAX_CUSTOM_PORTS);
+        let out_ports = ctx.output_count().min(MAX_CUSTOM_PORTS);
+
+        #[cfg(all(target_arch = "wasm32", not(feature = "prepared-worklet")))]
+        type Addr = u32;
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "prepared-worklet"))))]
+        type Addr = usize;
+
+        let mut in_ptrs = [0 as Addr; MAX_CUSTOM_PORTS * 2];
+        for port in 0..in_ports {
+            match ctx.input_signal(port) {
+                Some(SignalKind::Audio) => {
+                    if let Some([l, r]) = ctx.input_audio(port) {
+                        in_ptrs[port * 2] = l.as_ptr() as Addr;
+                        in_ptrs[port * 2 + 1] = r.as_ptr() as Addr;
+                    }
+                }
+                Some(SignalKind::Control) => {
+                    if let Some(c) = ctx.input_control(port) {
+                        in_ptrs[port * 2] = c.as_ptr() as Addr;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut out_ptrs = [0 as Addr; MAX_CUSTOM_PORTS * 2];
+        for port in 0..out_ports {
+            match ctx.output_signal(port) {
+                Some(SignalKind::Audio) => {
+                    if let Some([l, r]) = ctx.output_audio(port) {
+                        out_ptrs[port * 2] = l.as_mut_ptr() as Addr;
+                        out_ptrs[port * 2 + 1] = r.as_mut_ptr() as Addr;
+                    }
+                }
+                Some(SignalKind::Control) => {
+                    if let Some(c) = ctx.output_control(port) {
+                        out_ptrs[port * 2] = c.as_mut_ptr() as Addr;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        unsafe {
+            ext_process(
+                self.handle,
+                frames,
+                in_ptrs.as_ptr(),
+                in_ports,
+                out_ptrs.as_ptr(),
+                out_ports,
+            );
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        unsafe { ext_set_parameter(self.handle, id, value) == 1 }
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        let value = unsafe { ext_parameter_target(self.handle, id) };
+        value.is_finite().then_some(value)
+    }
+
+    fn send_event(&mut self, event: EventKind) {
+        let (kind, a, b, c, value) = encode_event(event);
+        unsafe { ext_send_event(self.handle, kind, a, b, c, value) };
+    }
+
+    fn meter(&self, band: usize) -> Option<f32> {
+        let value = unsafe { ext_meter(self.handle, band as u32) };
+        value.is_finite().then_some(value)
+    }
+
+    fn reset(&mut self) {
+        unsafe { ext_reset(self.handle) };
+    }
+}
+
+struct DynamicWasmFactory {
+    spec: CustomNodeSpec,
+}
+
+impl CustomNodeFactory for DynamicWasmFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.spec
+    }
+
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let type_id = self.spec.type_id.as_bytes();
+        let cfg_json = config.to_json().to_string();
+        let cfg_bytes = cfg_json.as_bytes();
+        let handle = unsafe {
+            ext_create(
+                type_id.as_ptr(),
+                type_id.len(),
+                cfg_bytes.as_ptr(),
+                cfg_bytes.len(),
+                sample_rate,
+                max_frames,
+            )
+        };
+        if handle == 0 {
+            return Err(GraphError::InvalidPreparation);
+        }
+        Ok(Box::new(DynamicWasmNode { handle }))
+    }
+}
+
+/// Register one external [`CustomNodeSpec`] or a `{ schemaVersion: 1, nodes: [...] }`
+/// manifest JSON from a dynamically loaded `manifold-node-v1` module.
+///
+/// Returns `1` on success, `0` on invalid JSON/spec or conflicting type ID.
+///
+/// # Safety
+/// `json_ptr` must be valid for reads of `json_len` UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_register_external_node(
+    json_ptr: *const u8,
+    json_len: usize,
+) -> u32 {
+    if json_ptr.is_null() || json_len == 0 {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(json_ptr, json_len) };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return 0;
+    };
+    let Ok(value) = text.parse::<Value>() else {
+        return 0;
+    };
+    let specs: Vec<CustomNodeSpec> = if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
+        let mut parsed = Vec::with_capacity(nodes.len());
+        for entry in nodes {
+            let Ok(spec) = CustomNodeSpec::from_json(entry) else {
+                return 0;
+            };
+            parsed.push(spec);
+        }
+        parsed
+    } else {
+        let Ok(spec) = CustomNodeSpec::from_json(&value) else {
+            return 0;
+        };
+        vec![spec]
+    };
+
+    for spec in specs {
+        if super::custom_abi::register_custom_node_factory_or_match(DynamicWasmFactory { spec })
+            .is_err()
+        {
+            return 0;
+        }
+    }
+    1
+}
+
+/// Add a registered custom/external node to the active `manifold_graph_begin` builder.
+/// Clean alias of `manifold_prepared_add_custom_node(0, ...)`.
+///
+/// # Safety
+/// Both pointers must be readable for their corresponding byte lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_graph_custom_node(
+    id: u32,
+    type_ptr: *const u8,
+    type_len: usize,
+    config_ptr: *const u8,
+    config_len: usize,
+) -> u32 {
+    unsafe {
+        super::custom_abi::manifold_prepared_add_custom_node(
+            0, id, type_ptr, type_len, config_ptr, config_len,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        manifold_graph_begin, manifold_graph_edge_ports, manifold_graph_node, manifold_input_ptr,
+        manifold_get_node_meter, manifold_output_ptr, manifold_prepare, manifold_process,
+        manifold_set_node_parameter,
+    };
+    use manifold_core::custom_node::{CustomParamSpec, CustomPortSpec};
+
+    struct ScaleNode {
+        gain: f32,
+        peak: f32,
+    }
+
+    impl CustomNode for ScaleNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            let [in_l, in_r] = ctx.input_audio(0).unwrap();
+            let [out_l, out_r] = ctx.output_audio(0).unwrap();
+            let mut peak = 0.0_f32;
+            for i in 0..frames {
+                out_l[i] = in_l[i] * self.gain;
+                out_r[i] = in_r[i] * self.gain;
+                peak = peak.max(out_l[i].abs()).max(out_r[i].abs());
+            }
+            self.peak = peak;
+        }
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id == 0 && value.is_finite() && (0.0..=8.0).contains(&value) {
+                self.gain = value;
+                true
+            } else {
+                false
+            }
+        }
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.gain)
+        }
+        fn meter(&self, band: usize) -> Option<f32> {
+            (band == 0).then_some(self.peak)
+        }
+    }
+
+    struct ScaleFactory(CustomNodeSpec);
+    impl CustomNodeFactory for ScaleFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(
+            &self,
+            config: &CustomNodeConfig,
+            _sr: f32,
+            _frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(ScaleNode {
+                gain: config.get_f32("gain").unwrap_or(1.0),
+                peak: 0.0,
+            }))
+        }
+    }
+
+    #[test]
+    fn dynamic_external_node_runs_end_to_end_inside_graph() {
+        let factory = ScaleFactory(CustomNodeSpec {
+            type_id: "acme/ext-scale".into(),
+            display_name: "Ext Scale".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 8.0, 1.0, "x")],
+        });
+        let manifest = native_bridge::NATIVE_HOST.with_borrow_mut(|host| {
+            assert!(host.register(factory));
+            host.manifest_json()
+        });
+        unsafe {
+            assert_eq!(
+                manifold_register_external_node(manifest.as_ptr(), manifest.len()),
+                1
+            );
+            // Re-registering identical manifest is idempotent.
+            assert_eq!(
+                manifold_register_external_node(manifest.as_ptr(), manifest.len()),
+                1
+            );
+        }
+
+        assert_eq!(manifold_graph_begin(3, 2), 1);
+        assert_eq!(manifold_graph_node(1, 0, 0.0, 0.0), 1); // input.raw
+        let type_id = b"acme/ext-scale";
+        let cfg = br#"{"gain": 2.5}"#;
+        unsafe {
+            assert_eq!(
+                manifold_graph_custom_node(2, type_id.as_ptr(), type_id.len(), cfg.as_ptr(), cfg.len()),
+                1
+            );
+        }
+        assert_eq!(manifold_graph_node(3, 7, 0.0, 0.0), 1); // output
+        assert_eq!(manifold_graph_edge_ports(1, 0, 2, 0), 1);
+        assert_eq!(manifold_graph_edge_ports(2, 0, 3, 0), 1);
+        assert_eq!(manifold_prepare(48_000.0, 128), 1);
+
+        let frames = 16usize;
+        unsafe {
+            let input = std::slice::from_raw_parts_mut(manifold_input_ptr(), 128 * 4);
+            input[..frames].fill(0.2);
+            input[128..128 + frames].fill(-0.1);
+        }
+        assert_eq!(manifold_process(frames as u32), 1);
+        let output = unsafe { std::slice::from_raw_parts(manifold_output_ptr(), 128 * 2) };
+        assert!(output[..frames].iter().all(|&s| (s - 0.5).abs() < 1e-6));
+        assert!(output[128..128 + frames].iter().all(|&s| (s + 0.25).abs() < 1e-6));
+        assert!((manifold_get_node_meter(2, 0) - 0.5).abs() < 1e-6);
+
+        // Live parameter change flows across the dynamic ABI.
+        assert_eq!(manifold_set_node_parameter(2, 0, 4.0), 1);
+        assert_eq!(manifold_set_node_parameter(2, 0, 99.0), 0);
+        assert_eq!(manifold_process(frames as u32), 1);
+        let output = unsafe { std::slice::from_raw_parts(manifold_output_ptr(), 128 * 2) };
+        assert!(output[..frames].iter().all(|&s| (s - 0.8).abs() < 1e-6));
+    }
+}

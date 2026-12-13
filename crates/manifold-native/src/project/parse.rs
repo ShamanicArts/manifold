@@ -42,14 +42,14 @@ fn uint(value: &Value, maximum: u64) -> Result<u32, ProjectError> {
 
 fn float(value: &Value, min: f32, max: f32) -> Result<f32, ProjectError> {
     let value = value.as_f64().ok_or(ProjectError::Invalid("number"))?;
-    if !value.is_finite()
-        || value < min as f64
-        || value > max as f64
-        || value.abs() > f32::MAX as f64
-    {
+    if !value.is_finite() || value.abs() > f32::MAX as f64 {
         return Err(ProjectError::Invalid("number range"));
     }
-    Ok(value as f32)
+    let narrowed = value as f32;
+    if !narrowed.is_finite() || narrowed < min || narrowed > max {
+        return Err(ProjectError::Invalid("number range"));
+    }
+    Ok(narrowed)
 }
 
 fn required<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> &'a Value {
@@ -726,6 +726,8 @@ impl NativeProject {
                 configured_parameter_range(kind, constructed, id).is_some()
                     && !seen.contains(&(node, id))
                     && !(kind == "sample-region" && (9..=11).contains(&id))
+                    && !(kind == "svf" && id == 3)
+                    && !(kind == "modulated-svf" && id == 4)
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));
             }

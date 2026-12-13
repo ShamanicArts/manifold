@@ -6,7 +6,6 @@ export RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C li
 cargo +nightly build -Z build-std=std,panic_abort --manifest-path "$repo_dir/Cargo.toml" \
   -p manifold-web --features prepared-worklet --target wasm32-unknown-unknown --release \
   --target-dir "$repo_dir/target/prepared-worklet"
-mkdir -p "$repo_dir/packages/manifold/runtime" "$repo_dir/web/public"
+mkdir -p "$repo_dir/packages/manifold/runtime"
 cp "$repo_dir/target/prepared-worklet/wasm32-unknown-unknown/release/manifold_web.wasm" \
-  "$repo_dir/packages/manifold/runtime/manifold_prepared.wasm"
-cp "$repo_dir/packages/manifold/runtime/manifold_prepared.wasm" "$repo_dir/web/public/manifold_prepared.wasm"
+  "$repo_dir/packages/manifold/runtime/manifold-prepared.wasm"

@@ -167,6 +167,7 @@ impl ExecutionPlan {
                     values[0] = *current;
                     (1, values)
                 }
+                #[cfg(feature = "pack-fx")]
                 Kernel::StereoWidener(widener) => (2, widener.processing_state()),
                 _ => continue,
             };
@@ -202,6 +203,7 @@ impl ExecutionPlan {
                     transferred += 1;
                 }
                 (Kernel::Gain { current, .. }, _) => *current = 0.0,
+                #[cfg(feature = "pack-fx")]
                 (Kernel::StereoWidener(widener), Some(record)) if record.kind == 2 => {
                     transferred += usize::from(widener.restore_processing_state(record.values));
                 }
@@ -268,6 +270,7 @@ impl ExecutionPlan {
                 (Kernel::Eq8(next), Some(Kernel::Eq8(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
+                #[cfg(feature = "pack-fx")]
                 (Kernel::WaveShaper(next), Some(Kernel::WaveShaper(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
@@ -279,6 +282,7 @@ impl ExecutionPlan {
                     transferred += 1;
                 }
                 (Kernel::Gain { current, .. }, _) => *current = 0.0,
+                #[cfg(feature = "pack-fx")]
                 (Kernel::StereoWidener(next), Some(Kernel::StereoWidener(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
@@ -333,6 +337,7 @@ impl ExecutionPlan {
                 }
                 (Kernel::NoiseGenerator(next),Some(Kernel::NoiseGenerator(old))) => {transferred+=usize::from(next.transfer_processing_state_from(old));}
                 (Kernel::RingModulator(next),Some(Kernel::RingModulator(old))) => {transferred+=usize::from(next.transfer_processing_state_from(old));}
+                #[cfg(feature = "pack-fx")]
                 (Kernel::Distortion(next), Some(Kernel::Distortion(old))) => {
                     next.transfer_processing_state_from(old);
                     transferred += 1;
@@ -1044,9 +1049,13 @@ impl ExecutionPlan {
                 Kernel::PhraseGain(gain) if band == 0 => Some(gain.last_gain()),
                 Kernel::EnvelopeFollower(follower) if band == 0 => Some(follower.meter()),
                 Kernel::EnvelopeControl(follower) if band == 0 => Some(follower.meter()),
+                #[cfg(feature = "pack-fx")]
                 Kernel::Compressor(compressor) if band == 0 => Some(compressor.gain_reduction_db()),
+                #[cfg(feature = "pack-fx")]
                 Kernel::TransientShaper(transient) if band == 0 => Some(transient.meter()),
+                #[cfg(feature = "pack-fx")]
                 Kernel::Limiter(limiter) if band == 0 => Some(limiter.gain_reduction_db()),
+                #[cfg(feature = "pack-fx")]
                 Kernel::StereoWidener(widener) if band == 0 => Some(widener.correlation()),
                 Kernel::SampleRegion(player) => player.meter(band),
                 Kernel::Oscillator(oscillator) => oscillator.meter(band),
@@ -1069,10 +1078,12 @@ impl ExecutionPlan {
     }
 
     pub fn effect_slot_params(&self, node: NodeId, effect_type: u32) -> Option<[f32; 5]> {
+        let _ = effect_type;
         self.nodes
             .iter()
             .find(|entry| entry.id == node)
             .and_then(|entry| match &entry.kernel {
+                #[cfg(feature = "pack-fx")]
                 Kernel::EffectSlot(slot) => slot.params_for_type(effect_type),
                 _ => None,
             })
@@ -1084,10 +1095,12 @@ impl ExecutionPlan {
         effect_type: u32,
         values: [f32; 5],
     ) -> bool {
+        let _ = (effect_type, values);
         self.nodes
             .iter_mut()
             .find(|entry| entry.id == node)
             .is_some_and(|entry| match &mut entry.kernel {
+                #[cfg(feature = "pack-fx")]
                 Kernel::EffectSlot(slot) => slot.restore_stored_params(effect_type, values),
                 _ => false,
             })
@@ -1098,6 +1111,7 @@ impl ExecutionPlan {
             .iter_mut()
             .find(|entry| entry.id == node)
             .is_some_and(|entry| match &mut entry.kernel {
+                #[cfg(feature = "pack-fx")]
                 Kernel::EffectSlot(slot) => {
                     slot.reset_processing();
                     true

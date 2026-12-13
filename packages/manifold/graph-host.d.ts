@@ -23,6 +23,7 @@ export class BrowserGraphHost {
   connectInput(busId: string, source: AudioNode | null, sourceOutput?: number): this;
   connectOutput(busId: string, destination: AudioNode, destinationInput?: number): this;
   constructor(context: AudioContext, options?: { workletUrl?: string | URL; wasmUrl?: string | URL;
+    modules?: readonly (string | URL | ArrayBuffer | Uint8Array)[];
     execution?: 'worklet' | 'prepared';
     preparedWasmUrl?: string | URL; preparedWorkletUrl?: string | URL; preparedCompilerUrl?: string | URL });
   readonly ready: boolean;

@@ -1,3 +1,4 @@
+import { createExternalNodeBridge } from '../../packages/manifold/wasm-bridge.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { PORT_CATALOG } from 'manifold/catalog';
 import { evaluateProjectSource } from 'manifold/live-project';
 import { programs } from 'manifold/examples/primitive-library';
 
-const wasm = readFileSync(new URL('../public/manifold_filter.wasm', import.meta.url));
+const wasm = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../projects/graph-workspace/${name}.json`, import.meta.url)));
 const invertedLfo = `import { createDevice, audio, oscillator, lfo, modulatedGain } from 'manifold';
 
@@ -33,7 +34,7 @@ const cases = [
 ];
 
 async function render(source, blocks = 192) {
-  const { instance: { exports: engine } } = await WebAssembly.instantiate(wasm, {});
+  const { instance: { exports: engine } } = await WebAssembly.instantiate(wasm, createExternalNodeBridge().imports);
   const { signal } = evaluateProjectSource(source).project;
   assert.equal(engine.manifold_graph_begin(signal.nodes.length, signal.connections.length), 1);
   for (const node of signal.nodes)

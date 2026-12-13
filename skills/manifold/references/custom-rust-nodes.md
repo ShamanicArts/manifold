@@ -1,27 +1,38 @@
 # Custom Rust DSP Nodes Reference
 
-Users can author external Rust DSP nodes without editing Manifold core, verify them natively through `NativeProject::parse_with_registry`, link them into native CLAP/VST3 plug-ins, or compile a custom prepared Wasm engine, and wire them directly inside JS/TS `Device` declarations.
-
-> **Important:** `defineCustomNode(spec)` registers **metadata only** on the JS side so `Device` authoring and `npx manifold inspect effect.js` work cleanly. The stock `npx manifold render` Wasm runtime only executes built-in nodes — verify custom Rust DSP audio in Rust via `NativeProject::parse_with_registry` (`cargo test`) or via a custom prepared Wasm build (`preparedWasmUrl`).
+External Rust DSP nodes compile with **stable Rust** to standalone dynamic `.wasm` modules (`manifold-node-v1`) that load directly into stock `manifold.wasm` in browsers (plain HTTP & iframes), Node (`npx manifold render --module`), and native CLAP/VST3/Rust hosts — **no rebuilding `manifold.wasm`, no Rust nightly, no COOP/COEP required.**
 
 ---
 
-## 1. Rust Contract (`manifold_core::custom_node`)
+## 1. Rust Contract (`manifold-node` / `manifold_core::custom_node`)
+
+Depend ONLY on the lightweight **`manifold-node`** crate (not the full `manifold-core` runtime) for fast builds and small `.wasm` modules (`manifold-core` re-exports all the same types for native hosts):
+
+```toml
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+manifold-node = { path = "../manifold/crates/manifold-node" }
+```
 
 ### Imports & Limits
 ```rust
-use manifold_core::custom_node::{
+use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec,
-    CustomParamSpec, CustomPortSpec, CustomProcessCtx, NodeRegistry,
+    CustomParamSpec, CustomPortSpec, CustomProcessCtx, EventKind,
+    GraphError, NodeRegistry,
 };
-use manifold_core::events::EventKind;
-use manifold_core::graph::GraphError; // lives in manifold_core::graph, not custom_node
+// (Equivalent when using manifold-core: manifold_core::custom_node::*, manifold_core::events::EventKind, manifold_core::graph::GraphError)
 ```
 
 - **Hard limits** (violations return `GraphError::InvalidPreparation`): `MAX_CUSTOM_PORTS = 8`, `MAX_CUSTOM_PARAMETERS = 64`, `MAX_CUSTOM_CONFIG_ENTRIES = 32`.
 - **Naming rules:** `type_id` is namespaced ASCII (`vendor/node-name`, e.g. `"acme/clip"`); port and parameter names match `[A-Za-z0-9_-]+` (max 64 chars) and must be unique per direction/node.
-- **Port indexing:** signal inputs are indexed in declaration order (`0..inputs.len()`). Parameter-modulation inputs are appended automatically after signal inputs (`inputs.len() + param_index`, named `parameter:<id>` in JS).
+- **Port indexing & JS modulation ports:**
+  - `ctx.input_count()` and `ctx.input_audio(port)` / `ctx.input_control(port)` index **declared signal ports only** (`0..inputs.len()`). Parameter-modulation connections never shift signal port indices.
+  - In JS `defineCustomNode(spec)`, parameter-modulation inputs appear on `node.inputs.<paramName>` (e.g. `sat.inputs.drive`), falling back to `node.inputs['parameter:<id>']` only if a parameter name collides with a signal port name.
 - **Unconnected declared inputs** are passed as **zero-filled silence slices**, not `None` (`None` only occurs if `port >= input_count` or the signal kind doesn't match).
+- **Borrow rule in `process`:** `ctx.output_audio(&mut self, ...)` borrows `ctx` mutably. Always read `ctx.frames()`, `ctx.input_audio(...)`, and `ctx.input_control(...)` **before** calling `ctx.output_audio(...)` (their returned slices carry `'a` and stay live while writing outputs, or copy into pre-allocated scratch buffers).
 - **Real-time rules:** allocate all scratch buffers inside `CustomNodeFactory::prepare(...)`. Keep `process`, `set_parameter`, `parameter_target`, `send_event`, `meter`, and `reset` completely lock-free and allocation-free. `reset()` must clear filter/delay/DC state while **preserving** accepted parameter targets.
 
 ### Trait & Context Signatures
@@ -57,16 +68,18 @@ Key `CustomProcessCtx<'a>` methods:
 - `ctx.output_control(port: usize) -> Option<&mut [f32]>`
 - `ctx.input_count() / output_count() / input_signal(port) / output_signal(port)`
 
-Key spec constructors:
+Key spec & config constructors:
 - `CustomPortSpec::audio("audio")` · `CustomPortSpec::control("cv")` · `CustomPortSpec::midi("midi")`
-- `CustomParamSpec::float(id, name, label, min, max, default, unit)` — note argument order (`label` 3rd, `default` before `unit`; set `discrete: true` via struct literal if discrete)
-- `spec.to_json() -> serde_json::Value` (add `serde_json = "1"` in `Cargo.toml` to serialize `spec.json`)
-- `registry.manifest_json() -> serde_json::Value` (multi-node bundle `{ schemaVersion: 1, nodes: [...] }`)
+- `CustomParamSpec::float(id, name, label, min, max, default, unit)` — argument order: `label` 3rd, `default` before `unit`; set `discrete: true` if discrete.
+- `CustomNodeConfig::new().with("drive", 4.0)` — builder for constructor config & direct unit tests (`config.get_f32("drive")`, `config.get("drive")`).
+- `spec.to_json() -> serde_json::Value` and `registry.manifest_json() -> serde_json::Value`.
 
 ### Complete Minimal External Node (`src/lib.rs`)
 ```rust
-use manifold_core::custom_node::*;
-use manifold_core::graph::GraphError;
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec,
+    CustomParamSpec, CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+};
 
 pub const DRIVE: u32 = 0;
 
@@ -78,17 +91,16 @@ struct Clip {
 
 impl CustomNode for Clip {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        // Read frames and inputs BEFORE taking &mut output slices from ctx:
         let n = ctx.frames().min(self.scratch[0].len());
         let Some([in_l, in_r]) = ctx.input_audio(0) else { return };
         let cv = ctx.input_control(1); // port 1 = "cv" (silence slice if unconnected)
-        self.scratch[0][..n].copy_from_slice(&in_l[..n]);
-        self.scratch[1][..n].copy_from_slice(&in_r[..n]);
         let Some([out_l, out_r]) = ctx.output_audio(0) else { return };
         let mut peak = 0.0f32;
         for i in 0..n {
             let d = (self.drive + cv.map_or(0.0, |c| c[i])).clamp(0.5, 12.0);
-            out_l[i] = (self.scratch[0][i] * d).tanh();
-            out_r[i] = (self.scratch[1][i] * d).tanh();
+            out_l[i] = (in_l[i] * d).tanh();
+            out_r[i] = (in_r[i] * d).tanh();
             peak = peak.max(out_l[i].abs()).max(out_r[i].abs());
         }
         self.peak = peak;
@@ -135,20 +147,39 @@ impl CustomNodeFactory for Factory {
         }))
     }
 }
+
+// Export as a dynamically loadable `manifold-node-v1` Wasm module (gated to wasm32 automatically,
+// so native static linking never collides across multiple crates/packs):
+manifold_node::export_node_module!(factory);
+```
+
+### Emit `spec.json` & Compile Standalone `.wasm` (Stable Rust)
+```rust
+// examples/emit_spec.rs — remember to import CustomNodeFactory for .spec()
+use manifold_node::CustomNodeFactory;
+fn main() {
+    std::fs::write("spec.json", serde_json::to_string_pretty(&acme_clip::factory().spec().to_json()).unwrap()).unwrap();
+}
+```
+```bash
+# 1. Emit spec.json (run before `npx manifold inspect effect.js`)
+cargo run --example emit_spec
+
+# 2. Build standalone dynamic .wasm module with STABLE Rust (no nightly, no COOP/COEP!)
+cargo build --release --target wasm32-unknown-unknown --lib
+# Output: target/wasm32-unknown-unknown/release/acme_clip.wasm
 ```
 
 ---
 
-## 2. JavaScript / TypeScript Device Authoring
-
-Load the exact JSON emitted by `factory().spec().to_json()` (single source of truth):
+## 2. JavaScript / TypeScript Device Authoring & Dynamic Wasm Loading
 
 ```js
 import { readFileSync } from 'node:fs';
 import { createEffect, defineCustomNode, lfo } from '@shamanicarts/manifold';
 
 const spec = JSON.parse(readFileSync(new URL('./spec.json', import.meta.url), 'utf8'));
-const clip = defineCustomNode(spec); // or registerCustomManifest(manifestJson) + getCustomNode('acme/clip')
+const clip = defineCustomNode(spec);
 
 const fx = createEffect({ id: 'warm', name: 'Warm' });
 const sat = fx.add('sat', clip).configure({ drive: 2.8 });
@@ -158,44 +189,61 @@ fx.connect(fx.inputs.audio, sat.inputs.audio);
 fx.connect(mod.outputs.out, sat.inputs.cv);
 fx.connect(sat.outputs.out, fx.outputs.audio);
 
-// Controls inherit label, min, max, default, and unit from spec.json automatically:
 export const drive = fx.control('drive', sat.parameters.drive);
 fx.present((ui) => ui.control(drive));
 
 export default fx;
-// Serialize for native Rust / CLAP / VST3 hosts:
-// writeFileSync('project.json', fx.toProjectJson());
 ```
 
-Run `npx manifold inspect effect.js` to validate topology, ports, and control ranges (`0` warnings).
+### Headless CLI Render & Browser Hosting (Zero Runtime Rebuild)
+```bash
+# Validate topology & control ranges:
+npx manifold inspect effect.js
+
+# Render real audio headlessly through stock manifold.wasm + your dynamic .wasm module:
+npx manifold render effect.js --module ./acme_clip.wasm --input sine --compare drive=1:10
+```
+
+In the browser (plain HTTP, iframes, or Studio — no COOP/COEP needed):
+```js
+import { startEffect } from '@shamanicarts/manifold/browser';
+const player = await startEffect(fx, { input: source, modules: ['./acme_clip.wasm'] });
+```
 
 ---
 
 ## 3. Native Host & End-to-End Rust Testing (`manifold_native`)
 
-**Critical gotcha:** Any JS `createEffect` or `createInstrument` project declares named `signal.io` buses. On a project with declared I/O buses, `NativeProcessor::process(AudioBlock)` returns `Err(NativeError::Io(DeclaredBusesRequired))`. Always use **`process_io`** or **`process_io_planar`**:
+**Critical gotchas:**
+1. Any JS `createEffect` / `createInstrument` project declares named `signal.io` buses — always use **`process_io(&inputs, &mut outputs, frames, &[] as &[TimedEvent])`** or **`process_io_planar`** (not `process(AudioBlock)`).
+2. `project.endpoint(...)` and `project.instance(...)` **borrow `project`**. Copy `(u64::from(ep.node), ep.id)` into owned local values **before** `project.prepare(...)` consumes `project` and returns `manifold_native::NativeProcessor`.
+3. `NativeProcessor::set_parameter` pre-validates against descriptor ranges before reaching your node. To unit-test your node's own `set_parameter` / `parameter_target` / `reset` validation directly, construct the node via `factory().prepare(&CustomNodeConfig::new().with("drive", 4.0), 48_000.0, 256)`.
+4. To inspect host-level parameter targets on a prepared `NativeProcessor`, use `proc.host_parameters()` (`HostParameter { id, node, local_id, min, max, discrete, initial }`) index-aligned with `proc.current_parameter_values()`.
 
 ```rust
 use std::sync::Arc;
 use manifold_core::custom_node::NodeRegistry;
+use manifold_core::events::TimedEvent;
 use manifold_core::io::{InputBus, OutputBus};
+use manifold_native::NativeProcessor;
 use manifold_native::project::NativeProject;
 
 let mut registry = NodeRegistry::new();
 acme_clip::register(&mut registry).unwrap();
-let registry = Arc::new(registry); // parse_with_registry takes &Arc<NodeRegistry>
+let registry = Arc::new(registry);
 
 let bytes = std::fs::read("project.json").unwrap();
 let project = NativeProject::parse_with_registry(&bytes, &registry).unwrap();
 
-// Look up authored endpoints & node IDs before consuming project in prepare():
-// Note: endpoint.node and instance.node are u32; NativeProcessor methods take NodeId (u64).
-let drive_ep = project.endpoint("/drive").unwrap();
+// Copy owned IDs before consuming project in prepare():
+let (drive_node, drive_id) = {
+    let ep = project.endpoint("/drive").unwrap();
+    (u64::from(ep.node), ep.id)
+};
 let sat_node_id = u64::from(project.instance("/device/warm/processors/sat").unwrap().node);
 
-let mut proc = project.prepare(48_000.0, 256).unwrap();
+let mut proc: NativeProcessor = project.prepare(48_000.0, 256).unwrap();
 
-// Process stereo declared-bus audio with process_io:
 let in_l = vec![0.25f32; 256];
 let in_r = vec![0.25f32; 256];
 let mut out_l = vec![0.0f32; 256];
@@ -204,37 +252,13 @@ let in_channels: [&[f32]; 2] = [&in_l, &in_r];
 let mut out_channels: [&mut [f32]; 2] = [&mut out_l, &mut out_r];
 let inputs = [InputBus { channels: &in_channels }];
 let mut outputs = [OutputBus { channels: &mut out_channels }];
+let no_events: &[TimedEvent] = &[];
 
-proc.process_io(&inputs, &mut outputs, 256, &[]).unwrap();
+proc.process_io(&inputs, &mut outputs, 256, no_events).unwrap();
 
-// Live parameter changes, metering, and state reset:
-assert!(proc.set_parameter(u64::from(drive_ep.node), drive_ep.id, 6.0));
+assert!(proc.set_parameter(drive_node, drive_id, 6.0));
 let peak = proc.node_meter(sat_node_id, 0);
-proc.reset_processing(); // clears DSP state while retaining accepted parameter targets
+proc.reset_processing();
 ```
-
-*(Alternatively, `proc.process_io_planar(&in_buf, &mut out_buf, stride, frames, &[])` takes flat planar slices where channel `c` sits at `[c * stride .. (c + 1) * stride]`.)*
 
 For **CLAP / VST3 binaries**, link your node crate into the plug-in binary and call `manifold_plugin_host::install_node_registry(Arc::clone(&registry))` once at startup before any host reads the default registry.
-
----
-
-## 4. Custom Prepared Wasm Engine (Browser)
-
-To run custom Rust nodes in the browser, build a thin `cdylib` crate depending on your node crate, `manifold-core`, and `manifold-web` (`features = ["prepared-worklet"]`):
-
-```rust
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_register_custom_nodes() -> u32 {
-    u32::from(manifold_web::register_custom_node_factory(acme_clip::factory()).is_ok())
-}
-```
-
-Build with nightly (`rustup component add rust-src --toolchain nightly`):
-
-```bash
-export RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=16777216 -C link-arg=--max-memory=536870912 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__stack_pointer'
-cargo +nightly build -Z build-std=std,panic_abort --release --target wasm32-unknown-unknown
-```
-
-Serve the built `.wasm` with COOP (`same-origin`) + COEP (`require-corp`) headers and pass `{ preparedWasmUrl: '/my_engine.wasm' }` to `startEffect`, `startInstrument`, or `BrowserDeviceHost`.

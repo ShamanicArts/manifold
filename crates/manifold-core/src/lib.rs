@@ -2,42 +2,41 @@
 
 pub mod node_catalog;
 pub mod parameter_catalog;
-pub mod custom_node;
+pub use manifold_node::{custom_node, events, export_node_module, node_abi};
 
-pub mod allpass;
+#[cfg(test)]
+mod custom_node_tests;
+
+#[cfg(feature = "pack-fx")]
+pub use manifold_pack_fx::{
+    allpass, bitcrusher, chorus, comb, compressor, distortion, formant_filter, frequency_shift,
+    fx_routing, limiter, mid_side, multitap_delay, phaser, pitch_shifter, resonator, reverb,
+    reverse_delay, shimmer, stereo_delay, stereo_widener, stutter, transient_shaper, waveshaper,
+};
+#[cfg(feature = "pack-fx")]
+pub mod effect_slot;
+
 pub mod audio_fm;
 pub mod audio_switch;
 pub mod audio_sync;
 pub mod biquad_filter;
-pub mod bitcrusher;
 pub mod capture_timing;
-pub mod chorus;
-pub mod comb;
-pub mod compressor;
 pub mod control_math;
 pub mod cv_compare;
 pub mod cv_range;
 pub mod cv_utilities;
-pub mod distortion;
-pub mod effect_slot;
 pub mod envelope;
 pub mod envelope_follower;
 pub mod eq8;
-pub mod events;
 pub mod extended_additive;
 pub mod fft_spectrum;
-pub mod formant_filter;
-pub mod frequency_shift;
-pub mod fx_routing;
 pub mod granulator;
 pub mod graph;
 pub mod io;
 pub mod lfo;
-pub mod limiter;
 pub mod loop_capture;
 pub mod loop_layer;
 pub mod looper_control;
-pub mod mid_side;
 pub mod midi_arpeggiator;
 pub mod midi_note_filter;
 pub mod midi_note_router;
@@ -45,35 +44,24 @@ pub mod midi_scale_quantizer;
 pub mod midi_switch;
 pub mod midi_transpose;
 pub mod midi_velocity_mapper;
-pub mod multitap_delay;
 pub mod noise;
 pub mod oscillator;
 pub mod phase_vocoder;
-pub mod phaser;
 pub mod phrase_gain;
 pub mod pitch_motion;
 pub mod pitch_routing;
-pub mod pitch_shifter;
-pub mod resonator;
-pub mod reverb;
-pub mod reverse_delay;
 pub mod ring_modulator;
 pub mod sample_analysis;
 pub mod sample_instrument;
 pub mod sample_region;
-pub mod shimmer;
 pub mod signal_analysis;
 pub mod sine_bank;
 pub mod slew_limiter;
 pub mod spectral_targets;
 pub mod spectrum_analyzer;
-pub mod stereo_delay;
-pub mod stereo_widener;
-pub mod stutter;
 pub mod tape_deck;
 pub mod temporal_partials;
 pub mod three_band_eq;
-pub mod transient_shaper;
 pub mod voice;
 pub mod voice_allocator;
 pub mod voice_bank;
@@ -82,7 +70,6 @@ pub mod pitch_nodes;
 pub mod midi_cv;
 pub mod remote_control;
 pub mod wave_add_oscillator;
-pub mod waveshaper;
 
 use std::f32::consts::PI;
 

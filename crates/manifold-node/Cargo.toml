@@ -1,0 +1,15 @@
+[package]
+name = "manifold-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight real-time-safe node contract and manifold-node-v1 dynamic Wasm ABI for Manifold DSP nodes and packs."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "wasm", "plugin", "manifold"]
+categories = ["multimedia::audio", "wasm"]
+
+[lib]
+name = "manifold_node"
+
+[dependencies]
+serde_json = "1"

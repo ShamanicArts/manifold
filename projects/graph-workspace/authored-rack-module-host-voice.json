@@ -472,6 +472,11 @@
         "value": 0.75
       },
       {
+        "nodeId": 5,
+        "id": 3,
+        "value": 0
+      },
+      {
         "nodeId": 6,
         "id": 0,
         "value": 0

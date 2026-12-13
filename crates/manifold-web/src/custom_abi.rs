@@ -16,6 +16,12 @@ pub fn register_custom_node_factory(factory: impl CustomNodeFactory) -> Result<(
     REGISTRY.with_borrow_mut(|registry| registry.register(factory))
 }
 
+pub(crate) fn register_custom_node_factory_or_match(
+    factory: impl CustomNodeFactory,
+) -> Result<(), GraphError> {
+    REGISTRY.with_borrow_mut(|registry| registry.register_or_match(factory))
+}
+
 /// Inspect the calling compiler's registered factories. Do not register inside the callback.
 pub fn with_custom_registry<R>(inspect: impl FnOnce(&NodeRegistry) -> R) -> R {
     REGISTRY.with_borrow(inspect)

@@ -2448,3 +2448,32 @@
             Err(ProjectError::Invalid("PCM sample"))
         ));
     }
+
+    #[test]
+    fn accepts_f32_decimal_minimum_boundary_from_json() {
+        // f32 0.1 widens to 0.10000000149011612_f64; JSON 0.1 must pass boundary validation.
+        let mut project = fixture();
+        project["signal"]["nodes"] = json!([
+            { "id": 1, "type": "input.raw" },
+            { "id": 2, "type": "svf" },
+            { "id": 3, "type": "output" }
+        ]);
+        project["signal"]["connections"] = json!([
+            { "from": 1, "outputPort": 0, "to": 2, "inputPort": 0 },
+            { "from": 2, "outputPort": 0, "to": 3, "inputPort": 0 }
+        ]);
+        project["signal"]["initialParameters"] = json!([
+            { "nodeId": 2, "id": 0, "value": 0 },
+            { "nodeId": 2, "id": 1, "value": 1000 },
+            { "nodeId": 2, "id": 2, "value": 0.1 },
+            { "nodeId": 2, "id": 3, "value": 0 }
+        ]);
+        let parsed = parse(&project).expect("JSON 0.1 resonance should match f32 min 0.1");
+        assert!(parsed.prepare(48_000.0, 256).is_ok());
+
+        project["signal"]["initialParameters"][2]["value"] = json!(0.099);
+        assert!(matches!(
+            parse(&project),
+            Err(ProjectError::Invalid("number range"))
+        ));
+    }

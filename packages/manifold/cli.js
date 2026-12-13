@@ -31,7 +31,7 @@ Usage:
   manifold render   <device.js> [--input chord|saw|sine|noise|impulse|silence|<in.wav>]
                     [--seconds 1.5] [--rate 48000] [--note 60,64,67]
                     [--set key=val,...] [--compare key=a:b] [--analyze pitches]
-                    [--out out.wav] [--json]
+                    [--module <node.wasm>] [--out out.wav] [--json]
   manifold preview  <device.js | dir> [--port 0] [--isolated]
   manifold package  <device.js> [--out <dir>] [--id <reverse.dns>] [--name <Name>]
                     [--vendor <Vendor>] [--plugin-version 0.1.0] [--category Fx|Instrument] [--json]
@@ -44,7 +44,7 @@ Run 'manifold <command> --help' for command options.`;
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
-  const repeatable = new Set(['compare']);
+  const repeatable = new Set(['compare', 'module']);
   const setFlag = (key, value) => {
     if (repeatable.has(key)) {
       if (!Array.isArray(flags[key])) flags[key] = [];
@@ -356,17 +356,22 @@ async function cmdRender(positionals, flags) {
       }))
     : null;
 
+  const modules = []
+    .concat(flags.module ?? [])
+    .filter((v) => typeof v === 'string' && v.trim())
+    .map((p) => resolve(p));
+
   const t0 = performance.now();
-  const base = await renderDevice(target, { sampleRate, seconds, input, controls, notes });
+  const base = await renderDevice(target, { sampleRate, seconds, input, controls, notes, modules });
   const elapsedMs = +(performance.now() - t0).toFixed(1);
 
   const comparisons = [];
   for (const cmp of parseCompares(flags.compare)) {
     const takeA = await renderDevice(target, {
-      sampleRate, seconds, input, controls: { ...controls, [cmp.key]: cmp.a }, notes,
+      sampleRate, seconds, input, controls: { ...controls, [cmp.key]: cmp.a }, notes, modules,
     });
     const takeB = await renderDevice(target, {
-      sampleRate, seconds, input, controls: { ...controls, [cmp.key]: cmp.b }, notes,
+      sampleRate, seconds, input, controls: { ...controls, [cmp.key]: cmp.b }, notes, modules,
     });
     comparisons.push({
       control: cmp.key,
@@ -1089,6 +1094,11 @@ async function main() {
 main()
   .then((code) => { process.exitCode = code ?? 0; })
   .catch((err) => {
-    console.error(err?.message ?? String(err));
+    const message = err?.message ?? String(err);
+    if (process.argv.includes('--json')) {
+      console.log(JSON.stringify({ ok: false, error: message }, null, 2));
+    } else {
+      console.error(message);
+    }
     process.exitCode = 2;
   });

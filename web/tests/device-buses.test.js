@@ -1,10 +1,11 @@
+import { createExternalNodeBridge } from '../../packages/manifold/wasm-bridge.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PORT_CATALOG } from 'manifold/catalog';
 import { evaluateProjectSource } from 'manifold/live-project';
 
-const wasm = readFileSync(new URL('../public/manifold_filter.wasm', import.meta.url));
+const wasm = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
 const example = readFileSync(new URL('../../packages/manifold/examples/arbitrary-io.js', import.meta.url), 'utf8');
 // The flat graph the native, VST3 and CLAP bus tests run.
 const fixture = JSON.parse(readFileSync(new URL('../../projects/graph-workspace/arbitrary-io-project.json', import.meta.url)));
@@ -17,7 +18,7 @@ export default device;
 
 // One block of constant channels in, every declared output channel out.
 async function render(project, inputs) {
-  const { instance: { exports: engine } } = await WebAssembly.instantiate(wasm, {});
+  const { instance: { exports: engine } } = await WebAssembly.instantiate(wasm, createExternalNodeBridge().imports);
   const { signal } = project;
   assert.equal(engine.manifold_graph_begin(signal.nodes.length, signal.connections.length), 1);
   for (const node of signal.nodes)

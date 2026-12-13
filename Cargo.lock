@@ -1972,6 +1972,8 @@ dependencies = [
 name = "manifold-core"
 version = "0.1.0"
 dependencies = [
+ "manifold-node",
+ "manifold-pack-fx",
  "serde_json",
 ]
 
@@ -2005,6 +2007,20 @@ dependencies = [
  "crossbeam-queue",
  "manifold-core",
  "serde_json",
+]
+
+[[package]]
+name = "manifold-node"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "manifold-pack-fx"
+version = "0.1.0"
+dependencies = [
+ "manifold-node",
 ]
 
 [[package]]
@@ -2079,6 +2095,7 @@ name = "manifold-web"
 version = "0.1.0"
 dependencies = [
  "manifold-core",
+ "serde_json",
 ]
 
 [[package]]
