@@ -76,6 +76,7 @@ export class BrowserGraphHost {
   #node = null;
   #source = null;
   #sidechainSource = null;
+  #busSources = new Map();
   #pending = new Map();
   #nextRequest = 1;
   #ready = false;
@@ -126,14 +127,33 @@ export class BrowserGraphHost {
   }
 
   get ready() { return this.#preparedRuntime?.ready ?? this.#ready; }
-  get ioLayout() { return this.#preparedRuntime?.current?.project.signal.io ?? null; }
+  get ioLayout() { return this.#preparedRuntime?.current?.project.signal.io ?? this.#currentProject?.signal.io ?? null; }
   connectInput(busId, source, sourceOutput = 0) {
-    if (!this.#preparedRuntime) throw new Error('Declared buses require prepared browser execution');
-    this.#preparedRuntime.connectInput(busId,source,sourceOutput); return this;
+    if (this.#preparedRuntime) { this.#preparedRuntime.connectInput(busId, source, sourceOutput); return this; }
+    if (!this.#ready || !this.#node) throw new Error('Prepare the graph before connecting audio');
+    const index = this.#currentProject?.signal.io?.inputs.findIndex(bus => bus.id === busId) ?? -1;
+    if (index < 0 || !Number.isInteger(sourceOutput) || sourceOutput < 0) {
+      throw new Error('Unknown input bus or source output');
+    }
+    const previous = this.#busSources.get(busId);
+    if (source) source.connect(this.#node, sourceOutput, index);
+    if (previous && (previous.source !== source || previous.output !== sourceOutput)) {
+      try { previous.source.disconnect(this.#node, previous.output, index); }
+      catch (error) { if (error.name !== 'InvalidAccessError') throw error; }
+    }
+    if (source) this.#busSources.set(busId, { source, output: sourceOutput, index });
+    else this.#busSources.delete(busId);
+    return this;
   }
   connectOutput(busId, destination, destinationInput = 0) {
-    if (!this.#preparedRuntime) throw new Error('Declared buses require prepared browser execution');
-    this.#preparedRuntime.connectOutput(busId,destination,destinationInput); return this;
+    if (this.#preparedRuntime) { this.#preparedRuntime.connectOutput(busId, destination, destinationInput); return this; }
+    if (!this.#ready || !this.#node) throw new Error('Prepare the graph before connecting audio');
+    const index = this.#currentProject?.signal.io?.outputs.findIndex(bus => bus.id === busId) ?? -1;
+    if (index < 0 || !Number.isInteger(destinationInput) || destinationInput < 0) {
+      throw new Error('Unknown output bus or destination input');
+    }
+    this.#node.connect(destination, index, destinationInput);
+    return this;
   }
 
   get diagnostics() {
@@ -178,17 +198,27 @@ export class BrowserGraphHost {
     if (this.#preparedRuntime) { await this.#preparedRuntime.prepare(project); return this; }
     if (this.#node) throw new Error('Graph host is already prepared');
     GraphWorkspace.fromProject(project).captureRingBytes(this.#context.sampleRate);
-    if (project.signal.io) throw new Error('Declared buses require prepared browser execution');
-    if (project.signal.nodes.some(node => node.customSpec)) throw new Error('Custom nodes require prepared browser execution');
-    if (this.#workerMode) return this.#prepareWorker(project);
+    if (project.signal.nodes.some(node => node.customSpec)) throw new Error('Custom nodes require prepared browser execution (cross-origin isolated COOP/COEP)');
+    if (this.#workerMode) {
+      if (project.signal.io) throw new Error('Declared buses require prepared or worklet browser execution');
+      return this.#prepareWorker(project);
+    }
     const samples = (project.assets ?? []).map(decodeSampleAsset);
     await this.#context.audioWorklet.addModule(this.#workletUrl);
     const response = await fetch(this.#wasmUrl);
     if (!response.ok) throw new Error(`Wasm fetch failed: ${response.status}`);
     const wasmBytes = await response.arrayBuffer();
-    const node = new AudioWorkletNode(this.#context, 'manifold-project', {
-      numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [2],
-    });
+    const io = project.signal.io ?? null;
+    const ioBytes = io ? new TextEncoder().encode(JSON.stringify(io)) : null;
+    const node = new AudioWorkletNode(this.#context, 'manifold-project', io
+      ? {
+          numberOfInputs: io.inputs.length,
+          numberOfOutputs: io.outputs.length,
+          ...(io.outputs.length === 0 ? {} : { outputChannelCount: io.outputs.map(bus => bus.channels) }),
+          channelCountMode: 'max',
+          channelInterpretation: 'discrete',
+        }
+      : { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [2] });
     this.#node = node;
     try {
       await new Promise((resolve, reject) => {
@@ -228,8 +258,9 @@ export class BrowserGraphHost {
           }
         };
         node.port.postMessage({ type: 'init', wasmBytes, graph: { ...project.signal, patchable },
+        ...(ioBytes ? { ioBytes } : {}),
         kindCodes: KIND_CODES, samples, sampleBindings: project.sampleBindings ?? [], partials: project.targets ?? [] },
-        [wasmBytes, ...samples.map(asset => asset.stereo.buffer)]);
+        [wasmBytes, ...(ioBytes ? [ioBytes.buffer] : []), ...samples.map(asset => asset.stereo.buffer)]);
       });
     } catch (error) {
       this.close();
@@ -835,6 +866,13 @@ export class BrowserGraphHost {
     this.cancelFreeCapture();
     if (this.#source && this.#node) this.#source.disconnect(this.#node);
     if (this.#sidechainSource && this.#node) this.#sidechainSource.disconnect(this.#node);
+    for (const previous of this.#busSources.values()) {
+      if (this.#node) {
+        try { previous.source.disconnect(this.#node, previous.output, previous.index); }
+        catch (error) { if (error.name !== 'InvalidAccessError') throw error; }
+      }
+    }
+    this.#busSources.clear();
     this.#node?.disconnect();
     this.#node?.port.close();
     for (const worker of [this.#activeWorker, this.#candidateWorker, ...this.#retiredWorkers.values()]) {

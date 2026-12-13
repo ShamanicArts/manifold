@@ -756,7 +756,7 @@ const TOOL_DEFS = [
   },
   {
     name: 'manifold_get_skill',
-    description: 'Return the complete Manifold Agent Skill (SKILL.md) covering npm usage, websites, T3/BB HTML audio widgets, and CLAP/VST3 export.',
+    description: 'Return the complete Manifold Agent Skill (SKILL.md) covering installation, Device authoring, browser/iframe hosting, custom Rust nodes, and CLAP/VST3 export.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true },
     execute: () => manifoldSkillMd,
@@ -922,7 +922,7 @@ async function runConsoleCommand(raw) {
     const q = arg.toLowerCase();
     const matches = topics.filter((t) => !q || (t.title || '').toLowerCase().includes(q) || (t.slug || '').toLowerCase().includes(q));
     if (!matches.length) {
-      logLine('Open /learn/ for the full Interactive Handbook or /llms.txt for the agent index.', { tag: 'DOCS' });
+    logLine('Open skills/manifold/SKILL.md or docs/custom-nodes.md in the repository for full documentation.', { tag: 'DOCS' });
       return;
     }
     for (const item of matches.slice(0, 6)) {
@@ -944,7 +944,7 @@ async function runConsoleCommand(raw) {
   if (cmd === 'skill') {
     btnCopySkill.click();
     logLine('Install directly without dev server: npm install @shamanicarts/manifold @shamanicarts/manifold-ui-web', { tag: 'SKILL', cls: 'dim' });
-    logLine('T3/BB inline widgets: BrowserGraphHost(ctx) (execution: "worklet", zero COOP/COEP). VST3: ./scripts/build-vst3.sh', { tag: 'SKILL', cls: 'dim' });
+    logLine('Web & iframes: startInstrument(device) / startEffect(fx, { input }). Native: ./scripts/build-clap.sh / build-vst3.sh', { tag: 'SKILL', cls: 'dim' });
     return;
   }
   if (cmd === 'mcp' || cmd === 'webmcp') {
