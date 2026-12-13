@@ -24,7 +24,7 @@ It is also a different philosophy for how audio plug-ins and instruments are put
 - **Plug-in & instrument builders:** Ship commercial or open-source CLAP/VST3 plug-ins under **MIT** — no per-seat fees, no revenue ceilings, no AGPL network clause. Live-edit and hot-swap graphs while audio is running, drop into Rust whenever you need custom sample-level DSP, and share a browser build running the exact same engine as the DAW plug-in.
 - **Builders making tools & plug-ins that make plug-ins:** Because both Manifold (`MIT`) and CLAP (`MIT`) are permissive, you can build live patching environments, DAW tools, or user-facing instrument makers (like Manifold Studio) whose users can author, share, and export real plug-ins without inheriting copyleft or commercial SDK traps.
 - **Web, creative coding & app developers:** Embed it anywhere Rust or JS runs — websites, portfolios, Three.js / WebGL scenes, live-coding audio rigs, interactive explainers, or desktop apps. You get 110 lock-free Rust processors (phase vocoders, granulators, shimmer reverb, stereo/reverse/multitap delays, retrospective capture rings, `TapeDeck`, sample-accurate `MidiArpeggiator`) in a `925 KB` package, without hand-writing `AudioWorklet` ring buffers or WASM bindings.
-- **Agent-first authoring & tooling:** A Manifold Device is one small, typed, declarative ES module (DSP graph + UI face together) with live hot-swap and atomic rollback on syntax errors, paired with [`SKILL.md`](SKILL.md), `/llms.txt`, and WebMCP. Both humans and coding agents get an explicit, inspectable DSL to write, audition, and iterate on instruments and HTML audio widgets.
+- **Agent-first authoring & tooling:** A Manifold Device is one small, typed, declarative ES module (DSP graph + UI face together) with live hot-swap and atomic rollback on syntax errors, paired with [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md) (`npx skills add ShamanicArts/manifold`) and WebMCP. Both humans and coding agents get an explicit, inspectable DSL to write, audition, and iterate on instruments and HTML audio widgets.
 
 ---
 
@@ -121,7 +121,7 @@ Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/ma
 |---|---|
 | **Native Rust hosts** | `manifold-core`, `manifold-native`, and `manifold-services` via Cargo |
 | **Websites & web apps (COOP/COEP)** | `startInstrument(keys)` or `startEffect(fx, { input })`. Use `BrowserDeviceHost` for explicit bus routing. |
-| **Inline HTML / T3 / BB widgets (no COOP/COEP)** | `new BrowserGraphHost(ctx)` (default `execution: 'worklet'`) — runs `manifold_filter.wasm` inside `AudioWorklet` with zero special HTTP headers. Full recipe in [`SKILL.md`](SKILL.md). |
+| **Inline HTML / T3 / BB widgets (no COOP/COEP)** | `new BrowserGraphHost(ctx)` (default `execution: 'worklet'`) — runs `manifold_filter.wasm` inside `AudioWorklet` with zero special HTTP headers. Full recipe in [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md). |
 | **Native CLAP plug-in (Linux x86_64)** | `./scripts/build-clap.sh` → `target/clap/ManifoldFX.clap` |
 | **Native VST3 plug-in (Linux x86_64)** | `./scripts/build-vst3.sh` → `target/vst3/ManifoldFX.vst3` |
 
@@ -129,15 +129,15 @@ Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/ma
 
 ## For Coding Agents
 
-Don't grep 1,200 files — start at the front door:
+Don't grep the whole repo — start at the right door:
 
-1. **[`SKILL.md`](SKILL.md)** *(also bundled at `node_modules/@shamanicarts/manifold/SKILL.md`)* — verified imports, all 110 primitive names, `BrowserDeviceHost` vs `BrowserGraphHost` (`prepared` vs `worklet`), `mountProjectView` / `mountCompactSlider`, T3/BB inline HTML widget patterns, and CLAP/VST3 export commands.
-2. **`/llms.txt` & `/learn/manifest.json`** — machine-readable handbook index (every chapter is served as clean Markdown at `/learn/<topic>/index.md`).
-3. **WebMCP (`navigator.modelContext`)** — the experiment workbench registers 7 live JSON-Schema tools (`manifold_get_source`, `manifold_apply_source`, `manifold_list_primitives`, `manifold_get_graph`, `manifold_set_parameter`, `manifold_send_note`, `manifold_get_skill`) directly onto `navigator.modelContext` and exposes the same registry in its interactive console.
+1. **Building *with* Manifold:** [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md) — install via `npx skills add ShamanicArts/manifold` (also bundled at `node_modules/@shamanicarts/manifold/SKILL.md`). Covers verified imports, all 110 primitive names, `startInstrument` / `startEffect`, `BrowserDeviceHost` vs `BrowserGraphHost` (`prepared` vs `worklet`), `mountProjectView` / `mountCompactSlider`, custom Rust nodes, and CLAP/VST3 export.
+2. **Contributing *to* Manifold:** [`AGENTS.md`](AGENTS.md) — crate ownership, real-time audio invariants, MIT-only dependency boundaries, build/test commands, and commit policy.
+3. **WebMCP (`navigator.modelContext`):** the experiment workbench registers 7 live JSON-Schema tools (`manifold_get_source`, `manifold_apply_source`, `manifold_list_primitives`, `manifold_get_graph`, `manifold_set_parameter`, `manifold_send_note`, `manifold_get_skill`) directly onto `navigator.modelContext` and exposes the same registry in its interactive console.
 
 ---
 
-## Local Experiment Workbench & Handbook
+## Local Experiment Workbench
 
 Requires Rust (`rustup target add wasm32-unknown-unknown`) and Node 20+:
 
@@ -150,7 +150,6 @@ npm --prefix web run dev
 ```
 
 - **`/`** — Live Device scripting bench: CodeMirror 6 with Manifold autocomplete, `mountProjectView` Device Face driven 100% by the left-hand script, live Rust/WASM oscilloscope + FFT, interactive console + WebMCP (`type help`), Tokyo Night / Slate / Paper themes, and one-click `Copy Skill`.
-- **`/learn/`** — Interactive Handbook with runnable audio examples (instruments, filters, ring modulation, spectral pitch, reusable devices, browser host lifecycle).
 
 ---
 

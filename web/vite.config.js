@@ -36,6 +36,7 @@ export default defineConfig({
     fs: {
       allow: [
         resolve(import.meta.dirname),
+        resolve(import.meta.dirname, '../skills'),
         resolve(import.meta.dirname, '../packages/manifold'),
         resolve(import.meta.dirname, '../packages/manifold-ui-web'),
       ].filter(existsSync),
