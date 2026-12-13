@@ -1,12 +1,14 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describePrimitive, listPrimitives } from './creative.js';
 import { isDevice, lowerDevice } from './device.js';
 import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from './headless.js';
+import { createDevicePackage, createPluginExportManifest, readProjectPackage } from './package.js';
 
 const PKG_DIR = dirname(fileURLToPath(import.meta.url));
 const MIME = {
@@ -21,7 +23,7 @@ const MIME = {
   '.wav': 'audio/wav',
 };
 
-const HELP = `manifold — inspect, render, preview, and scaffold Manifold audio devices
+const HELP = `manifold — inspect, render, preview, package, export, and scaffold Manifold audio devices
 
 Usage:
   manifold describe [primitive | list] [--json]
@@ -31,6 +33,10 @@ Usage:
                     [--set key=val,...] [--compare key=a:b] [--analyze pitches]
                     [--out out.wav] [--json]
   manifold preview  <device.js | dir> [--port 0] [--isolated]
+  manifold package  <device.js> [--out <dir>] [--id <reverse.dns>] [--name <Name>]
+                    [--vendor <Vendor>] [--plugin-version 0.1.0] [--category Fx|Instrument] [--json]
+  manifold export   <device.js | export.json> [--out <dir>] [--format clap,vst3]
+                    [--repo <manifold-checkout>] [--target <triple>] [--no-web-build] [--json]
   manifold init     <dir> [--effect | --instrument]
 
 Run 'manifold <command> --help' for command options.`;
@@ -57,7 +63,7 @@ function parseArgs(argv) {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--') && !['json', 'help', 'isolated', 'effect', 'instrument'].includes(key)) {
+        if (next !== undefined && !next.startsWith('--') && !['json', 'help', 'isolated', 'effect', 'instrument', 'no-web-build', 'no-editor'].includes(key)) {
           setFlag(key, next);
           i++;
         } else {
@@ -764,6 +770,297 @@ export default fx;
   return 0;
 }
 
+async function writePackageFiles(devicePath, outDir, flags) {
+  const { abs, device, foreignDevice, project: rawProject } = await loadDeviceModule(devicePath);
+  const loaded = device ?? foreignDevice ?? rawProject;
+  const lowered = device ? lowerDevice(device) : null;
+  const project = lowered ? lowered.project : rawProject;
+  const identity = lowered?.identity
+    ?? (foreignDevice ? { id: foreignDevice.id, name: foreignDevice.name } : { id: project?.id ?? 'device', name: project?.name ?? basename(abs, extname(abs)) });
+
+  const hasMidi = Boolean((project?.signal?.nodes ?? []).some((n) => n.type === 'midi-input'));
+  const slug = String(identity.id || 'device').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'device';
+  const name = String(flags.name ?? identity.name ?? slug).trim();
+  const id = String(flags.id ?? `arts.shamanic.manifold.${slug}`).trim();
+  const vendor = String(flags.vendor ?? 'Shamanic Arts').trim();
+  const pluginVersion = String(flags['plugin-version'] ?? flags.version ?? '0.1.0').trim();
+  const category = String(flags.category ?? (hasMidi ? 'Instrument' : 'Fx')).trim();
+
+  const pkg = await createDevicePackage(loaded, { packageId: id, packageVersion: pluginVersion });
+  const packageFile = 'project.package.json';
+  const manifest = createPluginExportManifest({
+    name,
+    id,
+    vendor,
+    pluginVersion,
+    category,
+    package: packageFile,
+  });
+
+  await mkdir(outDir, { recursive: true });
+  const packagePath = join(outDir, packageFile);
+  const manifestPath = join(outDir, 'export.json');
+  await writeFile(packagePath, JSON.stringify(pkg, null, 2) + '\n');
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  return {
+    outDir,
+    packagePath,
+    manifestPath,
+    manifest,
+    nodes: pkg.state.signal.nodes.length,
+    connections: pkg.state.signal.connections.length,
+    controls: (pkg.state.endpoints ?? []).length,
+  };
+}
+
+function findManifoldRepo(explicitRepo) {
+  const candidates = [];
+  if (explicitRepo) candidates.push(resolve(String(explicitRepo)));
+  if (process.env.MANIFOLD_REPO) candidates.push(resolve(process.env.MANIFOLD_REPO));
+  // Walk up from installed package dir and current working directory
+  for (let start of [PKG_DIR, process.cwd()]) {
+    let cur = resolve(start);
+    for (let depth = 0; depth < 6; depth++) {
+      candidates.push(cur);
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  for (const dir of candidates) {
+    if (
+      existsSync(join(dir, 'Cargo.toml'))
+      && existsSync(join(dir, 'build', 'plugin-export.rs'))
+      && existsSync(join(dir, 'crates', 'manifold-clap', 'Cargo.toml'))
+    ) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function plistXml(manifest, ext) {
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>${esc(manifest.name)}</string>
+  <key>CFBundleIdentifier</key><string>${esc(manifest.id)}.${ext}</string>
+  <key>CFBundleName</key><string>${esc(manifest.name)}</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleVersion</key><string>${esc(manifest.pluginVersion)}</string>
+  <key>CFBundleShortVersionString</key><string>${esc(manifest.pluginVersion)}</string>
+</dict>
+</plist>
+`;
+}
+
+async function cmdPackage(positionals, flags) {
+  if (flags.help || !positionals[0]) {
+    console.log(
+      'Usage: manifold package <device.js> [options]\n'
+      + '  Package a Device into a validated manifold.package + manifold.plugin-export manifest.\n'
+      + '  --out <dir>               Output directory (default: ./manifold-package)\n'
+      + '  --id <reverse.dns.id>     Permanent plug-in ID (default: arts.shamanic.manifold.<id>)\n'
+      + '  --name <title>            Display name (default: device name)\n'
+      + '  --vendor <vendor>         Vendor name (default: Shamanic Arts)\n'
+      + '  --plugin-version <ver>    Plug-in version (default: 0.1.0)\n'
+      + '  --category <Fx|Instrument> Override auto-detected category\n'
+      + '  --json                    Machine-readable JSON output',
+    );
+    return positionals[0] ? 0 : 2;
+  }
+  const outDir = resolve(String(flags.out ?? 'manifold-package'));
+  const result = await writePackageFiles(positionals[0], outDir, flags);
+  if (flags.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  }
+  console.log(`Packaged ${result.manifest.name} (${result.manifest.id}) [${result.manifest.category}]`);
+  console.log(`  Graph:    ${result.nodes} nodes, ${result.connections} connections, ${result.controls} controls`);
+  console.log(`  Package:  ${result.packagePath}`);
+  console.log(`  Manifest: ${result.manifestPath}`);
+  console.log(`\nNext: manifold export ${result.manifestPath} --out <dist-dir>`);
+  return 0;
+}
+
+async function cmdExport(positionals, flags) {
+  if (flags.help || !positionals[0]) {
+    console.log(
+      'Usage: manifold export <device.js | export.json> [options]\n'
+      + '  Compile a Manifold Device into native CLAP and/or VST3 plug-in bundles.\n'
+      + '  --out <dir>               Output directory (default: ./manifold-export)\n'
+      + '  --format <clap,vst3>      Comma-separated formats to build (default: clap,vst3)\n'
+      + '  --repo <dir>              Path to Manifold Rust source checkout (or set MANIFOLD_REPO)\n'
+      + '  --target <triple>         Rust target triple (default: current host)\n'
+      + '  --no-web-build            Skip rebuilding web/dist editor assets\n'
+      + '  --no-editor               Skip building/bundling the native WebView editor\n'
+      + '  --id / --name / --vendor / --plugin-version / --category  Override metadata when exporting a .js Device\n'
+      + '  --json                    Machine-readable JSON output',
+    );
+    return positionals[0] ? 0 : 2;
+  }
+
+  const inputPath = resolve(positionals[0]);
+  if (!existsSync(inputPath)) throw new Error(`File not found: ${inputPath}`);
+  const outDir = resolve(String(flags.out ?? 'manifold-export'));
+  await mkdir(outDir, { recursive: true });
+
+  let manifestPath;
+  let manifest;
+  if (inputPath.endsWith('.json')) {
+    manifestPath = inputPath;
+    manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    if (manifest.format !== 'manifold.plugin-export' || manifest.version !== 1) {
+      throw new Error(`Expected a manifold.plugin-export v1 JSON manifest at ${manifestPath}`);
+    }
+    const pkgPath = resolve(dirname(manifestPath), manifest.package);
+    await readProjectPackage(await readFile(pkgPath, 'utf8'));
+  } else {
+    const packaged = await writePackageFiles(inputPath, outDir, flags);
+    manifestPath = packaged.manifestPath;
+    manifest = packaged.manifest;
+  }
+
+  const repoRoot = findManifoldRepo(flags.repo);
+  if (!repoRoot) {
+    throw new Error(
+      `Manifest ready at ${manifestPath}, but no Manifold Rust workspace was found to compile native binaries. `
+      + `Pass --repo /path/to/manifold (or set MANIFOLD_REPO).`,
+    );
+  }
+
+  const formats = new Set(
+    String(flags.format ?? 'clap,vst3').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  );
+  for (const fmt of formats) {
+    if (fmt !== 'clap' && fmt !== 'vst3') throw new Error(`Unsupported export format "${fmt}". Expected clap or vst3.`);
+  }
+  const wantClap = formats.has('clap');
+  const wantVst3 = formats.has('vst3');
+
+  const rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
+  const hostLine = rustcInfo.split('\n').find((l) => l.startsWith('host: '));
+  const hostTriple = hostLine ? hostLine.slice('host: '.length).trim() : 'x86_64-unknown-linux-gnu';
+  const target = String(flags.target ?? hostTriple);
+  const isLinux = target.includes('linux');
+  const isApple = target.includes('apple');
+  const isWindows = target.includes('windows');
+  if (!isLinux && !isApple && !isWindows) {
+    throw new Error(`Unsupported Rust target "${target}" for plug-in bundle layout`);
+  }
+
+  const includeEditor = !flags['no-editor'] && existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml'));
+  const webDist = join(repoRoot, 'web', 'dist');
+  if (includeEditor && !flags['no-web-build']) {
+    execFileSync('npm', ['--prefix', join(repoRoot, 'web'), 'run', 'build'], { stdio: flags.json ? 'pipe' : 'inherit' });
+  }
+
+  const cargoArgs = ['build', '--release', '--manifest-path', join(repoRoot, 'Cargo.toml')];
+  if (wantClap) cargoArgs.push('-p', 'manifold-clap');
+  if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
+  if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
+  if (target !== hostTriple) cargoArgs.push('--target', target);
+
+  const t0 = performance.now();
+  execFileSync('cargo', cargoArgs, {
+    cwd: repoRoot,
+    env: { ...process.env, MANIFOLD_EXPORT_CONFIG: manifestPath },
+    stdio: flags.json ? 'pipe' : 'inherit',
+  });
+  const buildMs = +(performance.now() - t0).toFixed(1);
+
+  const targetRoot = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(repoRoot, 'target');
+  const buildDir = target === hostTriple ? join(targetRoot, 'release') : join(targetRoot, target, 'release');
+  const safeName = manifest.name.replace(/[^A-Za-z0-9 _-]+/g, '').trim() || 'ManifoldPlugin';
+
+  const artifacts = {};
+  const assetDestinations = [];
+
+  if (wantClap) {
+    if (isLinux) {
+      const dst = join(outDir, `${safeName}.clap`);
+      await copyFile(join(buildDir, 'libmanifold_clap.so'), dst);
+      artifacts.clap = dst;
+      if (includeEditor) {
+        const ed = join(outDir, 'ManifoldFX-editor');
+        await copyFile(join(buildDir, 'manifold-editor'), ed);
+        await chmod(ed, 0o755);
+        assetDestinations.push(join(outDir, 'assets'));
+      }
+    } else if (isApple) {
+      const bundle = join(outDir, `${safeName}.clap`);
+      await mkdir(join(bundle, 'Contents', 'MacOS'), { recursive: true });
+      await copyFile(join(buildDir, 'libmanifold_clap.dylib'), join(bundle, 'Contents', 'MacOS', safeName));
+      await writeFile(join(bundle, 'Contents', 'Info.plist'), plistXml(manifest, 'clap'));
+      artifacts.clap = bundle;
+      if (includeEditor) assetDestinations.push(join(bundle, 'Contents', 'Resources', 'assets'));
+    } else {
+      const dst = join(outDir, `${safeName}.clap`);
+      await copyFile(join(buildDir, 'manifold_clap.dll'), dst);
+      artifacts.clap = dst;
+      if (includeEditor) assetDestinations.push(join(outDir, 'assets'));
+    }
+  }
+
+  if (wantVst3) {
+    const vstBundle = join(outDir, `${safeName}.vst3`);
+    const moduleDir = isLinux ? 'x86_64-linux' : isApple ? 'MacOS' : 'x86_64-win';
+    const moduleFile = isLinux ? `${safeName}.so` : isApple ? safeName : `${safeName}.vst3`;
+    const libName = isLinux ? 'libmanifold_vst3.so' : isApple ? 'libmanifold_vst3.dylib' : 'manifold_vst3.dll';
+    const binDir = join(vstBundle, 'Contents', moduleDir);
+    await mkdir(binDir, { recursive: true });
+    await copyFile(join(buildDir, libName), join(binDir, moduleFile));
+    if (isApple) {
+      await writeFile(join(vstBundle, 'Contents', 'Info.plist'), plistXml(manifest, 'vst3'));
+    }
+    if (includeEditor && isLinux) {
+      const ed = join(binDir, 'ManifoldFX-editor');
+      await copyFile(join(buildDir, 'manifold-editor'), ed);
+      await chmod(ed, 0o755);
+    }
+    if (includeEditor) assetDestinations.push(join(vstBundle, 'Contents', 'Resources', 'assets'));
+    artifacts.vst3 = vstBundle;
+  }
+
+  // Copy clean web editor assets (index.html + assets/ + fonts/)
+  if (includeEditor && existsSync(join(webDist, 'index.html'))) {
+    const uniqueAssetDirs = [...new Set(assetDestinations)];
+    for (const dst of uniqueAssetDirs) {
+      await rm(dst, { recursive: true, force: true });
+      await mkdir(dst, { recursive: true });
+      await copyFile(join(webDist, 'index.html'), join(dst, 'index.html'));
+      for (const sub of ['assets', 'fonts']) {
+        if (existsSync(join(webDist, sub))) {
+          await cp(join(webDist, sub), join(dst, sub), { recursive: true });
+        }
+      }
+    }
+  }
+
+  const summary = {
+    ok: true,
+    name: manifest.name,
+    id: manifest.id,
+    category: manifest.category,
+    target,
+    buildMs,
+    manifest: manifestPath,
+    editorBundled: includeEditor && existsSync(join(webDist, 'index.html')),
+    artifacts,
+  };
+  if (flags.json) {
+    console.log(JSON.stringify(summary, null, 2));
+    return 0;
+  }
+  console.log(`Exported ${summary.name} (${summary.id}) [${summary.category}] for ${target} in ${(buildMs / 1000).toFixed(1)}s`);
+  if (artifacts.clap) console.log(`  CLAP:   ${artifacts.clap}`);
+  if (artifacts.vst3) console.log(`  VST3:   ${artifacts.vst3}`);
+  console.log(`  Editor: ${summary.editorBundled ? 'bundled (index.html + assets)' : 'omitted'}`);
+  return 0;
+}
+
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   if (!command || command === '--help' || command === '-h' || command === 'help') {
@@ -776,6 +1073,8 @@ async function main() {
     case 'inspect': return await cmdInspect(positionals, flags);
     case 'render': return await cmdRender(positionals, flags);
     case 'preview': return await cmdPreview(positionals, flags);
+    case 'package': return await cmdPackage(positionals, flags);
+    case 'export': return await cmdExport(positionals, flags);
     case 'init': return await cmdInit(positionals, flags);
     default:
       console.error(`Unknown manifold command: ${command}\n\n${HELP}`);

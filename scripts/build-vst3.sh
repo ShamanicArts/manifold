@@ -2,6 +2,7 @@
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+target_dir="${CARGO_TARGET_DIR:-$project_root/target}"
 if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   echo "The first VST3 bundle target is Linux x86_64." >&2
   exit 1
@@ -11,17 +12,14 @@ npm --prefix "$project_root/web" run build
 cargo build --manifest-path "$project_root/Cargo.toml" -p manifold-vst3 -p manifold-editor --release
 bundle="$project_root/target/vst3/ManifoldFX.vst3"
 mkdir -p "$bundle/Contents/x86_64-linux" "$bundle/Contents/Resources"
-cp "$project_root/target/release/libmanifold_vst3.so" "$bundle/Contents/x86_64-linux/ManifoldFX.so"
-cp "$project_root/target/release/manifold-editor" "$bundle/Contents/x86_64-linux/ManifoldFX-editor"
-mkdir -p "$bundle/Contents/Resources/assets/assets"
-for page in index.html fx-module.html graph-module.html filter.html main-looper.html; do
-  [ -f "$project_root/web/dist/$page" ] && cp "$project_root/web/dist/$page" "$bundle/Contents/Resources/assets/"
+cp "$target_dir/release/libmanifold_vst3.so" "$bundle/Contents/x86_64-linux/ManifoldFX.so"
+cp "$target_dir/release/manifold-editor" "$bundle/Contents/x86_64-linux/ManifoldFX-editor"
+rm -rf "$bundle/Contents/Resources/assets"
+mkdir -p "$bundle/Contents/Resources/assets"
+[ -f "$project_root/web/dist/index.html" ] && cp "$project_root/web/dist/index.html" "$bundle/Contents/Resources/assets/"
+for dir in assets fonts; do
+  if [ -d "$project_root/web/dist/$dir" ]; then
+    cp -a "$project_root/web/dist/$dir" "$bundle/Contents/Resources/assets/$dir"
+  fi
 done
-if [ -d "$project_root/web/dist/ui" ]; then
-  mkdir -p "$bundle/Contents/Resources/assets/ui"
-  cp -a "$project_root/web/dist/ui/." "$bundle/Contents/Resources/assets/ui/"
-fi
-if [ -d "$project_root/web/dist/assets" ]; then
-  cp -a "$project_root/web/dist/assets/." "$bundle/Contents/Resources/assets/assets/"
-fi
 echo "$bundle"

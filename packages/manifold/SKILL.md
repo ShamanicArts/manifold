@@ -56,6 +56,10 @@ npx manifold render instrument.js --note 60,64,67 --analyze pitches --out take.w
 #    Passing a bare .js serves an auto-generated slider UI; passing a directory serves its index.html + node_modules/.
 npx manifold preview effect.js
 npx manifold preview . --port 0
+
+# 6. Package & export any Device straight into native CLAP + VST3 plug-in bundles:
+npx manifold package instrument.js --out ./dist-pkg
+npx manifold export instrument.js --out ./dist-plugin --repo /path/to/manifold
 ```
 
 At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `listPrimitives()` directly from `@shamanicarts/manifold`, or check `node_modules/@shamanicarts/manifold/parameter-names.generated.d.ts` (includes `[min..max, def]` inline) and `catalog.generated.d.ts`.

@@ -277,16 +277,17 @@ pub struct EditorBundle {
     pub assets: PathBuf,
 }
 
-/// Linux child editor: `ManifoldFX-editor` in `module_dir` plus graph assets.
+/// Linux child editor: `ManifoldFX-editor` in `module_dir` plus web editor assets.
 pub fn child_editor_bundle(module_dir: &Path, assets: PathBuf) -> Option<EditorBundle> {
     let program = module_dir.join(CHILD_EDITOR_BINARY);
-    (program.is_file() && assets.join("graph-module.html").is_file())
-        .then_some(EditorBundle { program, assets })
+    let has_entry = assets.join("index.html").is_file() || assets.join("graph-module.html").is_file();
+    (program.is_file() && has_entry).then_some(EditorBundle { program, assets })
 }
 
 /// Embedded native editor: the WebView loads the shared asset root.
 pub fn native_editor_bundle(module: PathBuf, assets: PathBuf) -> Option<EditorBundle> {
-    assets.join("filter.html").is_file().then_some(EditorBundle {
+    let has_entry = assets.join("index.html").is_file() || assets.join("filter.html").is_file();
+    has_entry.then_some(EditorBundle {
         program: module,
         assets,
     })
