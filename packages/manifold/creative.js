@@ -4,6 +4,11 @@ import { GraphContractError, getPrimitive, listPrimitives as listAllPrimitives }
 export { GraphContractError };
 
 const BOUNDARY_TYPES = new Set(['input.raw', 'input.sidechain', 'midi-input', 'output']);
+const PRIMITIVE_ALIASES = Object.freeze({
+  lowPassFilter: 'svf',
+  sawOscillator: 'oscillator',
+  sineOscillator: 'oscillator',
+});
 const toExportName = (type) => type.replace(/[.-]([a-z])/g, (_, letter) => letter.toUpperCase());
 
 function editDistance(a, b) {
@@ -46,8 +51,9 @@ export function describePrimitive(typeOrDefinition) {
     return Object.freeze({ ...spec, exportName: toExportName(spec.type) });
   }
   if (typeof typeOrDefinition === 'string') {
+    const resolved = PRIMITIVE_ALIASES[typeOrDefinition] ?? typeOrDefinition;
     const all = listAllPrimitives();
-    const match = all.find((p) => p.type === typeOrDefinition || toExportName(p.type) === typeOrDefinition);
+    const match = all.find((p) => p.type === resolved || toExportName(p.type) === resolved);
     if (match) return Object.freeze({ ...match, exportName: toExportName(match.type) });
     const suggestions = suggestPrimitives(typeOrDefinition, all);
     const hint = suggestions.length ? ` Did you mean: ${suggestions.join(', ')}?` : '';

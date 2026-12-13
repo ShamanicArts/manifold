@@ -765,6 +765,7 @@ impl Kernel {
             (Self::ModulatedSvf { depth_hz, .. }, 3) => {
                 *depth_hz = value.clamp(-20_000.0, 20_000.0)
             }
+            (Self::ModulatedSvf { filter, .. }, 4) => return filter.set_parameter(3, value),
             (Self::Slew(slew), id) => return slew.set_parameter(id, value),
             (Self::AttenuverterBias(control), id) => return control.set_parameter(id, value),
             (Self::SampleHold(control), id) => return control.set_parameter(id, value),
@@ -937,6 +938,7 @@ impl Kernel {
             (Kernel::Svf(filter), 0) => Some(filter.mode() as u32 as f32),
             (Kernel::Svf(filter), 1) => Some(filter.cutoff()),
             (Kernel::Svf(filter), 2) => Some(filter.resonance()),
+            (Kernel::Svf(filter), 3) => Some(filter.drive()),
             (Kernel::Eq8(eq), id) => eq.control_snapshot().get(id as usize).copied(),
             (Kernel::WaveShaper(node), id) => node.target_parameter(id),
             (Kernel::LegacyFilter(node), id) => node.target_parameter(id),
@@ -944,6 +946,7 @@ impl Kernel {
             (Kernel::ModulatedSvf{filter,..},1)=>Some(filter.cutoff()),
             (Kernel::ModulatedSvf{filter,..},2)=>Some(filter.resonance()),
             (Kernel::ModulatedSvf{depth_hz,..},3)=>Some(*depth_hz),
+            (Kernel::ModulatedSvf{filter,..},4)=>Some(filter.drive()),
             (Kernel::Slew(node),id)=>node.target_parameter(id),
             (Kernel::AttenuverterBias(node),id)=>node.target_parameter(id),
             (Kernel::SampleHold(node),id)=>node.target_parameter(id),

@@ -667,7 +667,10 @@ export class GraphWorkspace {
     for (const key of graph.#parameters.keys()) {
       if (parameters.has(key)) continue;
       const [nodeId, id] = key.split(':').map(Number);
-      if (graph.find(nodeId)?.type === 'sample-region' && id >= 9 && id <= 11) {
+      const nodeType = graph.find(nodeId)?.type;
+      if ((nodeType === 'sample-region' && id >= 9 && id <= 11)
+        || (nodeType === 'svf' && id === 3)
+        || (nodeType === 'modulated-svf' && id === 4)) {
         graph.#omittedParameters.add(key);
       } else {
         fail('missing-project-parameter', 'Project must specify every initial parameter');

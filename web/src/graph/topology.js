@@ -140,7 +140,9 @@ export function validateTopology(signal) {
   for (const node of signal.nodes) {
     for (const parameter of configuredWorkspaceType(node).parameters ?? []) {
       if (!parameterKeys.has(`${node.id}:${parameter.id}`)
-        && !(node.type === 'sample-region' && parameter.id >= 9 && parameter.id <= 11)) {
+        && !(node.type === 'sample-region' && parameter.id >= 9 && parameter.id <= 11)
+        && !(node.type === 'svf' && parameter.id === 3)
+        && !(node.type === 'modulated-svf' && parameter.id === 4)) {
         throw new Error('Graph parameter missing.');
       }
     }

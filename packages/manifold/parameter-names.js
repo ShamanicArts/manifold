@@ -20,13 +20,15 @@ export const PARAMETER_NAMES = {
   "svf": {
     "0": "mode",
     "1": "cutoff",
-    "2": "resonance"
+    "2": "resonance",
+    "3": "drive"
   },
   "modulated-svf": {
     "0": "mode",
     "1": "cutoff",
     "2": "resonance",
-    "3": "cvDepthHz"
+    "3": "cvDepthHz",
+    "4": "drive"
   },
   "effect-slot-legacy": {
     "0": "effect",

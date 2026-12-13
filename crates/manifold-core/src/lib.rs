@@ -144,8 +144,8 @@ impl Filter {
             target_cutoff: 3200.0,
             resonance: 0.75,
             target_resonance: 0.75,
-            drive: 1.0,
-            target_drive: 1.0,
+            drive: 0.0,
+            target_drive: 0.0,
             mix: 1.0,
             cutoff_smoothing: (1.0 - (-1.0 / (0.020 * sample_rate)).exp()).clamp(0.0001, 1.0),
             resonance_smoothing: (1.0 - (-1.0 / (0.010 * sample_rate)).exp()).clamp(0.0001, 1.0),
@@ -173,6 +173,9 @@ impl Filter {
     }
     pub fn resonance(&self) -> f32 {
         self.target_resonance
+    }
+    pub fn drive(&self) -> f32 {
+        self.target_drive
     }
 
     /// Stable project parameter IDs: 0 mode, 1 cutoff Hz, 2 resonance, 3 drive.
@@ -256,14 +259,9 @@ impl Filter {
         a2: f32,
         a3: f32,
     ) -> f32 {
-        // Legacy input drive: x / (1 + |x| * (1 + |x| / 3)).
-        let input = if self.drive > 0.0 {
-            let driven = dry * self.drive;
-            let magnitude = driven.abs();
-            driven / (1.0 + magnitude * (1.0 + magnitude / 3.0)) / self.drive.max(0.001)
-        } else {
-            dry
-        };
+        // Continuous soft input drive: x / (1 + |d*x| * (1 + |d*x| / 3)); unity when drive == 0.
+        let magnitude = (dry * self.drive).abs();
+        let input = dry / (1.0 + magnitude * (1.0 + magnitude / 3.0));
         let state = &mut self.state[channel];
         let v3 = input - state.ic2eq;
         let v1 = a1 * state.ic1eq + a2 * v3;

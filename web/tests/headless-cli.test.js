@@ -111,6 +111,11 @@ test('manifold CLI describe, init, inspect, and render --compare work end-to-end
   assert.match(quantText, /Inputs:\s+midi \(midi\)/);
   assert.match(quantText, /Mod in:\s+root, scale, direction/);
 
+  // Verify alias resolution (lowPassFilter -> svf) and exposed drive parameter (default 0)
+  const lpfText = execFileSync('node', [CLI, 'describe', 'lowPassFilter'], { encoding: 'utf8' });
+  assert.match(lpfText, /type: 'svf'/);
+  assert.match(lpfText, /drive\s+\[0\.\.10, def 0\]/);
+
   // Verify fuzzy suggestion on misspelled primitive names
   assert.throws(
     () => execFileSync('node', [CLI, 'describe', 'attenverterBias'], { encoding: 'utf8', stdio: 'pipe' }),
