@@ -6,6 +6,39 @@ export { GraphContractError };
 const BOUNDARY_TYPES = new Set(['input.raw', 'input.sidechain', 'midi-input', 'output']);
 const toExportName = (type) => type.replace(/[.-]([a-z])/g, (_, letter) => letter.toUpperCase());
 
+function editDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const prev = Array.from({ length: n + 1 }, (_, j) => j);
+  const curr = new Array(n + 1);
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= n; j++) prev[j] = curr[j];
+  }
+  return prev[n];
+}
+
+function suggestPrimitives(query, all) {
+  const q = query.toLowerCase();
+  const scored = all
+    .filter((p) => !BOUNDARY_TYPES.has(p.type))
+    .map((p) => {
+      const exp = toExportName(p.type);
+      const d = Math.min(editDistance(q, exp.toLowerCase()), editDistance(q, p.type.toLowerCase()));
+      const sub = exp.toLowerCase().includes(q) || p.type.toLowerCase().includes(q) ? -2 : 0;
+      return { name: exp, score: d + sub };
+    })
+    .filter((entry) => entry.score <= Math.max(3, Math.floor(q.length * 0.4)))
+    .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
+    .slice(0, 3)
+    .map((entry) => entry.name);
+  return scored;
+}
+
 /** Inspect any built-in or registered custom primitive's ports, parameters, ranges, and defaults. */
 export function describePrimitive(typeOrDefinition) {
   if (typeOrDefinition && typeof typeOrDefinition === 'object' && typeof typeOrDefinition.type === 'string') {
@@ -16,8 +49,9 @@ export function describePrimitive(typeOrDefinition) {
     const all = listAllPrimitives();
     const match = all.find((p) => p.type === typeOrDefinition || toExportName(p.type) === typeOrDefinition);
     if (match) return Object.freeze({ ...match, exportName: toExportName(match.type) });
-    const spec = getPrimitive(typeOrDefinition);
-    return Object.freeze({ ...spec, exportName: toExportName(spec.type) });
+    const suggestions = suggestPrimitives(typeOrDefinition, all);
+    const hint = suggestions.length ? ` Did you mean: ${suggestions.join(', ')}?` : '';
+    throw new RangeError(`Unknown primitive: ${typeOrDefinition}.${hint} Run 'manifold describe list' to see all primitives.`);
   }
   throw new TypeError('describePrimitive expects a primitive definition, type id, or export name');
 }

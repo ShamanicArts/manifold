@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -16,6 +16,7 @@ import {
 } from '@shamanicarts/manifold';
 import {
   renderDevice,
+  analyzePitches,
   compareAudio,
   encodeWav,
   decodeWav,
@@ -71,9 +72,11 @@ test('headless renderDevice runs real Rust/WASM DSP for effects and instruments 
   const voice = synth.add('voice', voiceSynth).configure({ waveform: 1, level: 0.3 });
   synth.connect(synth.inputs.midi, voice.inputs.midi);
   synth.connect(voice.outputs.out, synth.outputs.audio);
-  const noteTake = await renderDevice(synth, { seconds: 0.35, notes: [{ note: 60, velocity: 110, start: 0.01, duration: 0.25 }] });
+  const noteTake = await renderDevice(synth, { seconds: 0.45, notes: [{ note: 69, velocity: 110, start: 0.01, duration: 0.35 }] });
   assert.equal(noteTake.stats.nanCount, 0);
   assert.equal(noteTake.stats.silent, false);
+  const pitches = analyzePitches(noteTake.outputs, noteTake.sampleRate);
+  assert.ok(pitches.uniqueMidi.includes(69), `expected MIDI 69 (A4), got ${JSON.stringify(pitches.uniqueMidi)}`);
 });
 
 test('manifold CLI describe, init, inspect, and render --compare work end-to-end', () => {
@@ -82,24 +85,53 @@ test('manifold CLI describe, init, inspect, and render --compare work end-to-end
   assert.equal(desc.exportName, 'modulatedSvf');
   assert.ok(desc.parameters.some((p) => p.name === 'resonance' && p.min === 0.1 && p.max === 1));
 
+  // Verify non-zero-based discrete choice values (e.g. midiScaleQuantizer 1..6) and signal/mod input separation
+  const quantText = execFileSync('node', [CLI, 'describe', 'midiScaleQuantizer'], { encoding: 'utf8' });
+  assert.match(quantText, /1:Major.*6:Chromatic/);
+  assert.match(quantText, /1:Nearest.*3:Down/);
+  assert.doesNotMatch(quantText, /0:Major/);
+  assert.match(quantText, /Inputs:\s+midi \(midi\)/);
+  assert.match(quantText, /Mod in:\s+root, scale, direction/);
+
+  // Verify fuzzy suggestion on misspelled primitive names
+  assert.throws(
+    () => execFileSync('node', [CLI, 'describe', 'attenverterBias'], { encoding: 'utf8', stdio: 'pipe' }),
+    (err) => /Did you mean:.*attenuverterBias/.test(String(err.stderr)),
+  );
+
+  const instPath = fileURLToPath(new URL('../../packages/manifold/examples/filter-instrument.js', import.meta.url));
+
   const scratch = mkdtempSync(join(TEST_DIR, '.tmp-cli-'));
   try {
     const projDir = join(scratch, 'demo-fx');
     execFileSync('node', [CLI, 'init', projDir, '--effect'], { encoding: 'utf8' });
-    const effectPath = join(projDir, 'effect.js');
-    // Symlink node_modules so the scaffolded file resolves @shamanicarts/manifold from the repo package.
     const inspected = JSON.parse(
-      execFileSync('node', [CLI, 'inspect', fileURLToPath(new URL('../../packages/manifold/examples/filter-instrument.js', import.meta.url)), '--json'], { encoding: 'utf8' }),
+      execFileSync('node', [CLI, 'inspect', instPath, '--json'], { encoding: 'utf8' }),
     );
     assert.equal(inspected.valid, true);
     assert.equal(inspected.warnings.length, 0);
     assert.ok(inspected.controls.some((c) => c.path === '/cutoff'));
 
+    // Verify MIDI-only instrument inspect prints "Inputs:  midi" (not "none + midi")
+    const midiFile = join(scratch, 'mini-synth.js');
+    writeFileSync(midiFile, `import { createInstrument, voiceSynth } from '@shamanicarts/manifold';
+const s = createInstrument({ id: 'mini', name: 'Mini' });
+const v = s.add('v', voiceSynth);
+s.connect(s.inputs.midi, v.inputs.midi);
+s.connect(v.outputs.out, s.outputs.audio);
+export default s;
+`);
+    const midiInspectText = execFileSync('node', [CLI, 'inspect', midiFile], { encoding: 'utf8' });
+    assert.match(midiInspectText, /Inputs:\s+midi\b/);
+    assert.doesNotMatch(midiInspectText, /none \+ midi/);
+
     const rendered = JSON.parse(
       execFileSync('node', [
         CLI, 'render',
-        fileURLToPath(new URL('../../packages/manifold/examples/filter-instrument.js', import.meta.url)),
-        '--seconds', '0.3',
+        instPath,
+        '--seconds', '0.4',
+        '--input', 'sine',
+        '--analyze', 'pitches',
         '--compare', 'cutoff=200:10000',
         '--compare', 'resonance=0.2:1.8',
         '--out', join(scratch, 'out.wav'),
@@ -111,6 +143,7 @@ test('manifold CLI describe, init, inspect, and render --compare work end-to-end
     assert.equal(rendered.comparisons.length, 2);
     assert.equal(rendered.comparisons[0].audibleDifference, true);
     assert.equal(rendered.comparisons[1].audibleDifference, true);
+    assert.ok(rendered.pitchAnalysis.uniqueMidi.includes(57), `expected 220Hz sine = MIDI 57 (A3), got ${JSON.stringify(rendered.pitchAnalysis.uniqueMidi)}`);
     assert.ok(rendered.wav.endsWith('out.wav'));
   } finally {
     rmSync(scratch, { recursive: true, force: true });

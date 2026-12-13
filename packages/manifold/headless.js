@@ -253,6 +253,123 @@ export function analyzeAudio(channels, sampleRate = 48000) {
   };
 }
 
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const midiToName = (midi) => `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`;
+
+/** Estimate windowed dominant pitches via normalized autocorrelation (useful for verifying arps, scales, and tuning). */
+export function analyzePitches(channels, sampleRate = 48000, {
+  windowMs = 200,
+  minHz = 55,
+  maxHz = 2000,
+  minRmsDb = -50,
+  minClarity = 0.35,
+} = {}) {
+  const numChannels = channels.length;
+  const frames = channels[0]?.length ?? 0;
+  const mono = new Float32Array(frames);
+  if (numChannels > 0) {
+    const inv = 1 / numChannels;
+    for (let c = 0; c < numChannels; c++) {
+      const ch = channels[c];
+      for (let i = 0; i < frames; i++) mono[i] += (ch[i] || 0) * inv;
+    }
+  }
+  const winFrames = Math.max(512, Math.round((windowMs / 1000) * sampleRate));
+  const minLag = Math.max(2, Math.floor(sampleRate / maxHz));
+  const maxLag = Math.min(Math.floor(winFrames / 2), Math.ceil(sampleRate / minHz));
+  const windows = [];
+
+  for (let start = 0; start + winFrames <= frames; start += winFrames) {
+    let mean = 0;
+    for (let i = 0; i < winFrames; i++) mean += mono[start + i];
+    mean /= winFrames;
+    let energy = 0;
+    for (let i = 0; i < winFrames; i++) {
+      const v = mono[start + i] - mean;
+      energy += v * v;
+    }
+    const rms = Math.sqrt(energy / winFrames);
+    const rmsDb = toDb(rms);
+    if (rmsDb < minRmsDb || energy < 1e-10) {
+      windows.push({ startSec: +(start / sampleRate).toFixed(3), hz: null, midi: null, note: null, clarity: 0, rmsDb });
+      continue;
+    }
+
+    // Normalized autocorrelation across lags; pick first clear peak >= 0.85 * globalMax to avoid subharmonic octave errors.
+    const acf = new Float32Array(maxLag + 1);
+    let globalMax = 0;
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let num = 0;
+      let denA = 0;
+      let denB = 0;
+      const limit = winFrames - lag;
+      for (let i = 0; i < limit; i++) {
+        const a = mono[start + i] - mean;
+        const b = mono[start + i + lag] - mean;
+        num += a * b;
+        denA += a * a;
+        denB += b * b;
+      }
+      const denom = Math.sqrt(denA * denB);
+      const r = denom > 1e-12 ? num / denom : 0;
+      acf[lag] = r;
+      if (r > globalMax) globalMax = r;
+    }
+
+    let bestLag = -1;
+    let bestVal = 0;
+    const threshold = Math.max(minClarity, globalMax * 0.85);
+    for (let lag = minLag + 1; lag < maxLag; lag++) {
+      if (acf[lag] >= threshold && acf[lag] >= acf[lag - 1] && acf[lag] >= acf[lag + 1]) {
+        bestLag = lag;
+        bestVal = acf[lag];
+        break;
+      }
+    }
+    if (bestLag < 0 && globalMax >= minClarity) {
+      for (let lag = minLag; lag <= maxLag; lag++) {
+        if (acf[lag] === globalMax) { bestLag = lag; bestVal = globalMax; break; }
+      }
+    }
+
+    if (bestLag > 0) {
+      // Parabolic interpolation around bestLag for sub-sample frequency accuracy
+      const y0 = acf[bestLag - 1] ?? bestVal;
+      const y1 = bestVal;
+      const y2 = acf[bestLag + 1] ?? bestVal;
+      const denom = y0 - 2 * y1 + y2;
+      const shift = Math.abs(denom) > 1e-12 ? Math.max(-0.5, Math.min(0.5, 0.5 * (y0 - y2) / denom)) : 0;
+      const hz = sampleRate / (bestLag + shift);
+      const midi = Math.round(69 + 12 * Math.log2(hz / 440));
+      windows.push({
+        startSec: +(start / sampleRate).toFixed(3),
+        hz: +hz.toFixed(1),
+        midi,
+        note: midiToName(midi),
+        clarity: +bestVal.toFixed(3),
+        rmsDb,
+      });
+    } else {
+      windows.push({ startSec: +(start / sampleRate).toFixed(3), hz: null, midi: null, note: null, clarity: +globalMax.toFixed(3), rmsDb });
+    }
+  }
+
+  const voiced = windows.filter((w) => w.midi !== null);
+  const pitchSequence = [];
+  for (const w of voiced) {
+    if (pitchSequence.at(-1) !== w.midi) pitchSequence.push(w.midi);
+  }
+  const uniqueMidi = [...new Set(voiced.map((w) => w.midi))].sort((a, b) => a - b);
+  return {
+    windowMs,
+    windows,
+    pitchSequence,
+    noteSequence: pitchSequence.map(midiToName),
+    uniqueMidi,
+    uniqueNotes: uniqueMidi.map(midiToName),
+  };
+}
+
 /** Quantify audible difference between two rendered takes (same length & channel count). */
 export function compareAudio(channelsA, channelsB, sampleRate = 48000) {
   const statsA = analyzeAudio(channelsA, sampleRate);

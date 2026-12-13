@@ -67,9 +67,36 @@ export interface HeadlessRenderResult {
   readonly stats: AudioStats;
 }
 
+export interface PitchWindow {
+  readonly startSec: number;
+  readonly hz: number | null;
+  readonly midi: number | null;
+  readonly note: string | null;
+  readonly clarity: number;
+  readonly rmsDb: number;
+}
+
+export interface PitchAnalysis {
+  readonly windowMs: number;
+  readonly windows: readonly PitchWindow[];
+  readonly pitchSequence: readonly number[];
+  readonly noteSequence: readonly string[];
+  readonly uniqueMidi: readonly number[];
+  readonly uniqueNotes: readonly string[];
+}
+
+export interface AnalyzePitchesOptions {
+  readonly windowMs?: number;
+  readonly minHz?: number;
+  readonly maxHz?: number;
+  readonly minRmsDb?: number;
+  readonly minClarity?: number;
+}
+
 export function generateTestInput(kind?: TestInputKind, frames?: number, sampleRate?: number): [Float32Array, Float32Array];
 export function encodeWav(channels: readonly Float32Array[], sampleRate?: number): Buffer;
 export function decodeWav(buffer: Uint8Array): { readonly sampleRate: number; readonly channels: Float32Array[] };
 export function analyzeAudio(channels: readonly Float32Array[], sampleRate?: number): AudioStats;
+export function analyzePitches(channels: readonly Float32Array[], sampleRate?: number, options?: AnalyzePitchesOptions): PitchAnalysis;
 export function compareAudio(channelsA: readonly Float32Array[], channelsB: readonly Float32Array[], sampleRate?: number): AudioComparison;
 export function renderDevice(deviceOrProject: Device | GraphWorkspaceProject, options?: HeadlessRenderOptions): Promise<HeadlessRenderResult>;

@@ -6,7 +6,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describePrimitive, listPrimitives } from './creative.js';
 import { isDevice, lowerDevice } from './device.js';
-import { compareAudio, decodeWav, encodeWav, renderDevice } from './headless.js';
+import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from './headless.js';
 
 const PKG_DIR = dirname(fileURLToPath(import.meta.url));
 const MIME = {
@@ -28,7 +28,8 @@ Usage:
   manifold inspect  <device.js> [--json]
   manifold render   <device.js> [--input chord|saw|sine|noise|impulse|silence|<in.wav>]
                     [--seconds 1.5] [--rate 48000] [--note 60,64,67]
-                    [--set key=val,...] [--compare key=a:b] [--out out.wav] [--json]
+                    [--set key=val,...] [--compare key=a:b] [--analyze pitches]
+                    [--out out.wav] [--json]
   manifold preview  <device.js | dir> [--port 0] [--isolated]
   manifold init     <dir> [--effect | --instrument]
 
@@ -162,8 +163,13 @@ function cmdDescribe(positionals, flags) {
     console.log(JSON.stringify(spec, null, 2));
     return 0;
   }
+  const signalInputs = (spec.inputs ?? []).filter((p) => p.parameter === undefined || p.parameter === null);
+  const paramInputs = (spec.inputs ?? []).filter((p) => p.parameter !== undefined && p.parameter !== null);
   console.log(`${spec.label} — export: ${spec.exportName}  (type: '${spec.type}')`);
-  console.log(`  Inputs:  ${(spec.inputs ?? []).map((p) => `${p.name} (${p.signal})`).join(', ') || 'none'}`);
+  console.log(`  Inputs:  ${signalInputs.map((p) => `${p.name} (${p.signal})`).join(', ') || 'none'}`);
+  if (paramInputs.length) {
+    console.log(`  Mod in:  ${paramInputs.map((p) => p.name).join(', ')} (control)`);
+  }
   console.log(`  Outputs: ${(spec.outputs ?? []).map((p) => `${p.name} (${p.signal})`).join(', ') || 'none'}`);
   if (spec.configuration && Object.keys(spec.configuration).length) {
     console.log('  Config:');
@@ -176,7 +182,9 @@ function cmdDescribe(positionals, flags) {
     console.log('    (none)');
   } else {
     for (const p of spec.parameters) {
-      const choices = p.choices ? `  choices=[${p.choices.map((c, i) => `${i}:${c}`).join(', ')}]` : '';
+      const choices = p.choices
+        ? `  choices=[${p.choices.map((c, i) => `${p.choiceValues?.[i] ?? i}:${c}`).join(', ')}]`
+        : '';
       const kind = p.discrete ? 'int ' : '';
       console.log(`    ${(p.name ?? `#${p.id}`).padEnd(18)} [${kind}${p.min}..${p.max}, def ${p.default}]  ${p.label ?? ''}${choices}`);
     }
@@ -281,8 +289,10 @@ async function cmdInspect(positionals, flags) {
     return 0;
   }
 
+  const inputParts = summary.io.inputs.map((b) => `${b.id}(${b.channels}ch${b.optional ? ', opt' : ''})`);
+  if (summary.io.midiInputs) inputParts.push('midi');
   console.log(`Device: ${summary.identity.name} (${summary.identity.id})`);
-  console.log(`  Inputs:  ${summary.io.inputs.map((b) => `${b.id}(${b.channels}ch${b.optional ? ', opt' : ''})`).join(', ') || 'none'}${summary.io.midiInputs ? ' + midi' : ''}`);
+  console.log(`  Inputs:  ${inputParts.join(', ') || 'none'}`);
   console.log(`  Outputs: ${summary.io.outputs.map((b) => `${b.id}(${b.channels}ch)`).join(', ') || 'none'}`);
   console.log(`  Graph:   ${summary.nodes.length} nodes, ${summary.connections} connections`);
   for (const n of summary.nodes) {
@@ -313,6 +323,7 @@ async function cmdRender(positionals, flags) {
       + '  --note <n[,n...]>     MIDI note(s) for instruments (e.g. 60,64,67)\n'
       + '  --set <k=v,...>       Apply live control values before rendering\n'
       + '  --compare <k=a:b>     Compare two values of control k (repeatable or comma-separated)\n'
+      + '  --analyze <pitches>   Run musical analysis (pitches: windowed dominant MIDI pitch sequence)\n'
       + '  --out <file.wav>      Write rendered stereo/multichannel WAV\n'
       + '  --json                Output machine-readable JSON diagnostics',
     );
@@ -366,12 +377,20 @@ async function cmdRender(positionals, flags) {
     await writeFile(outPath, encodeWav(base.outputs, base.sampleRate));
   }
 
+  const analyzeModes = flags.analyze
+    ? String(flags.analyze).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+    : [];
+  const pitchAnalysis = analyzeModes.includes('pitches') || analyzeModes.includes('pitch')
+    ? analyzePitches(base.outputs, base.sampleRate)
+    : null;
+
   const unhealthy = base.stats.nanCount > 0 || base.stats.infCount > 0;
   const report = {
     ok: !unhealthy,
     renderMs: elapsedMs,
     appliedControls: base.appliedControls,
     stats: base.stats,
+    ...(pitchAnalysis ? { pitchAnalysis } : {}),
     ...(comparisons.length === 1 ? { compare: comparisons[0] } : {}),
     ...(comparisons.length > 0 ? { comparisons } : {}),
     ...(outPath ? { wav: outPath } : {}),
@@ -387,6 +406,12 @@ async function cmdRender(positionals, flags) {
   console.log(`  RMS: ${s.rmsDb} dBFS   Peak: ${s.peakDb} dBFS   DC: ${s.dcOffset}   ZCR: ${s.zeroCrossingHz} Hz`);
   if (s.stereoCorrelation !== null) console.log(`  Stereo correlation: ${s.stereoCorrelation}`);
   console.log(`  Health: ${unhealthy ? `FAIL (NaN=${s.nanCount}, Inf=${s.infCount})` : s.silent ? 'SILENT (peak < -120 dBFS)' : s.clippingSamples > 0 ? `CLIPPING (${s.clippingSamples} samples)` : 'OK (finite, non-silent, no clipping)'}`);
+  if (pitchAnalysis) {
+    const seq = pitchAnalysis.pitchSequence.length
+      ? pitchAnalysis.pitchSequence.map((m, idx) => `${m} (${pitchAnalysis.noteSequence[idx]})`).join(' -> ')
+      : '(no voiced pitches detected)';
+    console.log(`  Pitches (${pitchAnalysis.windowMs}ms windows): ${seq}`);
+  }
   for (const comparison of comparisons) {
     console.log(`  Compare ${comparison.control} (${comparison.valueA} vs ${comparison.valueB}):`);
     console.log(`    Diff RMS: ${comparison.diffRmsDb} dBFS   Max Δ: ${comparison.maxAbsDiff}   RMS Δ: ${comparison.rmsDeltaDb} dB   ZCR Δ: ${comparison.zeroCrossingDeltaHz} Hz   Audible: ${comparison.audibleDifference ? 'YES' : 'NO'}`);
@@ -610,6 +635,13 @@ async function cmdPreview(positionals, flags) {
       res.writeHead(200, { ...headers, 'Content-Type': MIME[extname(file)] || 'application/octet-stream' });
       res.end(body);
     } catch {
+      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+      if (urlPath === '/favicon.ico') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      console.error(`[preview] 404 ${urlPath}`);
       res.writeHead(404);
       res.end('Not found');
     }
