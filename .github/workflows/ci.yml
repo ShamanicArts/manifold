@@ -52,6 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
+          diff -ru skills/manifold/references packages/manifold/references
           if [ -d vendor ]; then
             echo "::error::Vendored third-party directory vendor/ is forbidden."
             exit 1

@@ -1,4 +1,5 @@
 import type { AuthorPrimitive } from './graph-workspace.js';
+export { GraphContractError } from './graph-workspace.js';
 import type { PrimitiveType } from './catalog.generated.js';
 import type { CustomNodeDefinition } from './custom-nodes.js';
 

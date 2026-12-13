@@ -25,7 +25,18 @@ async function start(device, { context, output, ...options }, input) {
   try {
     host = new BrowserDeviceHost(audio, options);
     // Resume during the gesture, before fetching or compiling the device.
-    await audio.resume();
+    // Guard against silent hangs when called outside a trusted user gesture (e.g. synthetic .click()).
+    if (audio.state !== 'running') {
+      let timer;
+      await Promise.race([
+        audio.resume(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error('AudioContext.resume() did not complete; call startInstrument/startEffect inside a trusted user gesture (click or pointerdown)'));
+          }, 2_500);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    }
     await host.prepare(device);
     if (input) host.connectInput('audio', input);
     host.connectOutput('audio', output ?? audio.destination);
