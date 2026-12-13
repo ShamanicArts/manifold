@@ -18,7 +18,7 @@ import { LiveProjectRuntime } from '@shamanicarts/manifold/live-project';
 import { BrowserGraphHost } from '@shamanicarts/manifold/browser';
 import { mountProjectView } from '@shamanicarts/manifold-ui-web/project-view';
 
-import manifoldSkillMd from '../../SKILL.md?raw';
+import manifoldSkillMd from '../../skills/manifold/SKILL.md?raw';
 import reactiveToneSource from '../../packages/manifold/examples/reactive-tone.js?raw';
 
 // 100% source of truth across ALL 6 presets: every processor, control, group,

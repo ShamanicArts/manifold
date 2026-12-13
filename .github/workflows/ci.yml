@@ -51,7 +51,7 @@ jobs:
       - name: Verify public hygiene and SKILL.md parity
         run: |
           set -euo pipefail
-          diff -u SKILL.md packages/manifold/SKILL.md
+          diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
           if [ -d vendor ]; then
             echo "::error::Vendored third-party directory vendor/ is forbidden."
             exit 1
@@ -65,7 +65,7 @@ jobs:
             exit 1
           fi
           if grep -rniI "nacre\|manifold-studio\|studio-field-rules\|studio-output-probe\|@manifold/author\|manifold-author\|/home/shamanic\|wubulon" \
-              crates/ packages/ projects/ web/src/ web/tests/ web/vite.config.js docs/ scripts/ README.md SKILL.md 2>/dev/null; then
+              crates/ packages/ projects/ web/src/ web/tests/ web/vite.config.js docs/ scripts/ skills/ README.md AGENTS.md 2>/dev/null; then
             echo "::error::Forbidden downstream product or local path reference found."
             exit 1
           fi

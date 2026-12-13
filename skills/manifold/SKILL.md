@@ -5,7 +5,7 @@ description: Build audio engines, websites, self-contained HTML / T3 / BB audio 
 
 # Manifold — Agent Skill
 
-Manifold (`ShamanicArts/manifold`, MIT) is an importable Rust/WASM + JavaScript audio library. You do **not** need to run Manifold's own dev server or clone the studio workbench to build with it — install the packages directly and embed them in your own website, T3/BB inline HTML widget, Electron/Tauri app, or native CLAP/VST3 plug-in.
+Manifold (`ShamanicArts/manifold`, MIT) is an importable Rust/WASM + JavaScript audio library. You do **not** need to run Manifold's own dev server or clone the workbench to build with it — install the packages directly and embed them in your own website, T3/BB inline HTML widget, Electron/Tauri app, or native CLAP/VST3 plug-in.
 
 ## 1. Install
 
