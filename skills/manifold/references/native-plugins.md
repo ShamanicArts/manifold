@@ -2,6 +2,24 @@
 
 The exact same Rust DSP crate (`crates/manifold-core`) compiles to WebAssembly (`crates/manifold-web`) and native plug-in targets (`crates/manifold-native`, `crates/manifold-plugin-host`, `crates/manifold-clap`, `crates/manifold-vst3`).
 
+## 1. Exporting Any `Device` to Native CLAP & VST3
+
+Any `createEffect` or `createInstrument` module can be packaged into a validated `manifold.package` + `manifold.plugin-export` manifest and compiled straight into standalone CLAP and VST3 plug-ins (no manual Rust DSP glue required):
+
+```bash
+# 1. Package any Device into a portable manifold.package + export.json manifest (works anywhere, no Rust needed):
+npx manifold package instrument.js --out ./dist-pkg \
+  --id arts.example.my-synth --name "My Synth" --vendor "My Studio"
+
+# 2. Compile straight into native CLAP + VST3 bundles (auto-discovers Manifold checkout or uses --repo / MANIFOLD_REPO):
+npx manifold export instrument.js --out ./dist-plugin --repo /path/to/manifold
+# Optional flags: --format clap,vst3 | --no-web-build | --no-editor | --target <triple> | --json
+```
+
+In JavaScript, you can also build the same validated contracts directly from `@shamanicarts/manifold/package` using `createDevicePackage(device, opts)` and `createPluginExportManifest(opts)`.
+
+## 2. Building from the Manifold Source Checkout
+
 ```bash
 # Run core Rust DSP tests
 cargo test -p manifold-core
@@ -12,11 +30,9 @@ cargo test -p manifold-core
 # Build prepared WebAssembly runtime (packages/manifold/runtime/manifold_prepared.wasm)
 ./scripts/build-prepared-wasm.sh
 
-# Export Linux x86_64 CLAP bundle -> target/clap/ManifoldFX.clap
+# Build default Linux x86_64 CLAP / VST3 bundles -> target/clap/ManifoldFX.clap, target/vst3/ManifoldFX.vst3
 ./scripts/build-clap.sh
-
-# Export Linux x86_64 VST3 bundle -> target/vst3/ManifoldFX.vst3
 ./scripts/build-vst3.sh
 ```
 
-Portable project JSON documents serialized via `device.toProjectJson()` or `runtime.save()` load identically across headless Node, browser `AudioWorklet`, and native CLAP/VST3 hosts.
+Portable project JSON documents serialized via `device.toProjectJson()` or `createDevicePackage(device)` load identically across headless Node, browser `AudioWorklet`, and native CLAP/VST3 hosts.

@@ -1,4 +1,5 @@
 import { GraphWorkspace } from './graph-workspace.js';
+import { isDevice, lowerDevice } from './device.js';
 
 const PACKAGE_KEYS = ['format', 'schemaVersion', 'packageId', 'packageVersion', 'control', 'state'];
 const CONTROL_KEYS = ['language', 'format', 'bundle', 'sha256'];
@@ -8,6 +9,126 @@ const exactKeys = (value, keys) => value && typeof value === 'object'
 const label = value => typeof value === 'string' && value.length > 0
   && value.length <= 128 && /^[A-Za-z0-9._-]+$/.test(value);
 const fail = message => { throw new TypeError(`Invalid Manifold package: ${message}`); };
+
+const PORTABLE_CONTROLLER_BUNDLE = `var ManifoldProject = (() => {
+  function makeController(host, initial) {
+    let doc = structuredClone(initial);
+    return {
+      toProject() { return doc; },
+      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },
+      async set(path, value) {
+        const ep = (doc.endpoints || []).find(e => e.path === path);
+        if (!ep) throw new Error('unknown path: ' + path);
+        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });
+        if (!accepted) throw new Error('rejected: ' + path);
+        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);
+        if (entry) entry.value = value;
+        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });
+        return doc;
+      },
+      adoptPublishedParameters(edits) {
+        for (const edit of edits) {
+          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);
+          if (entry) entry.value = edit.value;
+          else doc.signal.initialParameters.push(edit);
+        }
+        return doc;
+      },
+    };
+  }
+  return {
+    createProject() { throw new Error('saved state required'); },
+    restoreProject(host, saved) { return makeController(host, saved); },
+  };
+})();
+`;
+
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Package any Manifold Device (or validated project JSON) into a portable manifold.package v1 document. */
+export async function createDevicePackage(deviceOrProject, {
+  packageId,
+  packageVersion = '0.1.0',
+  bundle = PORTABLE_CONTROLLER_BUNDLE,
+} = {}) {
+  let state;
+  let inferredId = 'device';
+  if (isDevice(deviceOrProject)) {
+    const lowered = lowerDevice(deviceOrProject);
+    state = lowered.project;
+    inferredId = lowered.identity?.id ?? deviceOrProject.id ?? inferredId;
+  } else if (deviceOrProject && typeof deviceOrProject.toProjectJson === 'function') {
+    state = JSON.parse(deviceOrProject.toProjectJson());
+    inferredId = deviceOrProject.id ?? inferredId;
+  } else if (deviceOrProject && typeof deviceOrProject === 'object') {
+    state = structuredClone(deviceOrProject);
+    inferredId = deviceOrProject.id ?? inferredId;
+  } else {
+    fail('expected a Device or project object');
+  }
+
+  const sanitizedId = String(packageId ?? `arts.shamanic.manifold.${inferredId}`)
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'arts.shamanic.manifold.device';
+  const doc = {
+    format: 'manifold.package',
+    schemaVersion: 1,
+    packageId: sanitizedId,
+    packageVersion: String(packageVersion),
+    control: {
+      language: 'javascript',
+      format: 'iife',
+      bundle: String(bundle),
+      sha256: await sha256Hex(String(bundle)),
+    },
+    state,
+  };
+  return await readProjectPackage(doc);
+}
+
+/** Create a validated manifold.plugin-export v1 manifest matching build/plugin-export.rs. */
+export function createPluginExportManifest({
+  name,
+  id,
+  vendor = 'Shamanic Arts',
+  pluginVersion = '0.1.0',
+  category = 'Fx',
+  package: packageFile = 'project.package.json',
+}) {
+  const checkLabel = (key, value) => {
+    const str = String(value ?? '').trim();
+    if (!str || str.length >= 120 || str.includes('\0')) {
+      throw new TypeError(`Invalid plugin export ${key}: "${str}"`);
+    }
+    return str;
+  };
+  const cleanName = checkLabel('name', name);
+  const cleanId = checkLabel('id', id);
+  if (!/^[A-Za-z0-9._-]+$/.test(cleanId)) {
+    throw new TypeError(`Invalid plugin export id "${cleanId}": use only ASCII letters, digits, '.', '-', '_'`);
+  }
+  const cleanVendor = checkLabel('vendor', vendor);
+  const cleanVersion = checkLabel('pluginVersion', pluginVersion);
+  const cleanCategory = checkLabel('category', category);
+  if (cleanCategory !== 'Fx' && cleanCategory !== 'Instrument') {
+    throw new TypeError(`Invalid plugin export category "${cleanCategory}": expected "Fx" or "Instrument"`);
+  }
+  const cleanPackage = checkLabel('package', packageFile);
+  return {
+    format: 'manifold.plugin-export',
+    version: 1,
+    name: cleanName,
+    id: cleanId,
+    vendor: cleanVendor,
+    pluginVersion: cleanVersion,
+    category: cleanCategory,
+    package: cleanPackage,
+  };
+}
 
 /** Validate a self-contained controller and project state before importing code. */
 export async function readProjectPackage(input) {

@@ -1,3 +1,4 @@
+import type { Device } from './device.js';
 import type { GraphWorkspaceProject, ParameterEdit, PreparedRoute } from './graph-workspace.js';
 import type { GraphEvent, EventAdmission } from './graph-host.js';
 
@@ -13,6 +14,32 @@ export interface ProjectPackage {
     sha256: string;
   }>;
   readonly state: GraphWorkspaceProject;
+}
+
+export interface PluginExportManifest {
+  readonly format: 'manifold.plugin-export';
+  readonly version: 1;
+  readonly name: string;
+  readonly id: string;
+  readonly vendor: string;
+  readonly pluginVersion: string;
+  readonly category: 'Fx' | 'Instrument';
+  readonly package: string;
+}
+
+export interface CreateDevicePackageOptions {
+  readonly packageId?: string;
+  readonly packageVersion?: string;
+  readonly bundle?: string;
+}
+
+export interface CreatePluginExportManifestOptions {
+  readonly name: string;
+  readonly id: string;
+  readonly vendor?: string;
+  readonly pluginVersion?: string;
+  readonly category?: 'Fx' | 'Instrument';
+  readonly package?: string;
 }
 
 export interface PackageHost {
@@ -31,6 +58,8 @@ export interface PackageController {
   set?(path: string, value: number): Promise<GraphWorkspaceProject>;
 }
 
+export function createDevicePackage(deviceOrProject: Device | GraphWorkspaceProject, options?: CreateDevicePackageOptions): Promise<ProjectPackage>;
+export function createPluginExportManifest(options: CreatePluginExportManifestOptions): PluginExportManifest;
 export function readProjectPackage(input: string | ProjectPackage): Promise<ProjectPackage>;
 export function instantiateProjectPackage<T extends PackageController = PackageController>(input: string | ProjectPackage, host: PackageHost): Promise<{
   package: ProjectPackage;

@@ -125,6 +125,16 @@ export default s;
     assert.match(midiInspectText, /Inputs:\s+midi\b/);
     assert.doesNotMatch(midiInspectText, /none \+ midi/);
 
+    // Verify manifold package creates a valid manifold.package + manifold.plugin-export manifest
+    const pkgOut = join(scratch, 'mini-pkg');
+    const pkgSummary = JSON.parse(
+      execFileSync('node', [CLI, 'package', midiFile, '--out', pkgOut, '--id', 'arts.test.mini', '--json'], { encoding: 'utf8' }),
+    );
+    assert.equal(pkgSummary.manifest.format, 'manifold.plugin-export');
+    assert.equal(pkgSummary.manifest.id, 'arts.test.mini');
+    assert.equal(pkgSummary.manifest.category, 'Instrument');
+    assert.ok(pkgSummary.nodes >= 2);
+
     const rendered = JSON.parse(
       execFileSync('node', [
         CLI, 'render',
