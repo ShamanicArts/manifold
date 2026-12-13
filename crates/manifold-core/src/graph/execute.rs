@@ -273,6 +273,28 @@ impl ExecutionPlan {
             })
     }
 
+    /// Export a typed resource (or probe `(total_meta, total_data)` when both
+    /// output slices are empty) from a custom/pack node between process calls.
+    pub fn export_node_resource(
+        &self,
+        node: NodeId,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        self.nodes
+            .iter()
+            .find(|entry| entry.id == node)
+            .and_then(|entry| match &entry.kernel {
+                Kernel::Custom { node, .. } => {
+                    node.export_resource(slot, kind, offset, meta_out, data_out)
+                }
+                _ => None,
+            })
+    }
+
     /// Bind another prepared SampleRegion to the same PCM allocation. This is
     /// a control-thread preparation operation; each player keeps its own cursor.
     pub fn share_sample_region(&mut self, source: NodeId, target: NodeId) -> bool {
@@ -1268,10 +1290,6 @@ impl ExecutionPlan {
                 #[cfg(feature = "pack-spectral")]
                 Kernel::Granulator(granulator) => {
                     granulator.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::EffectSlot(slot) => {
-                    slot.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
                 Kernel::LoopCapture(loop_node) => {
                     loop_node.process_planar([source(0, 0), source(0, 1)], [left, right])

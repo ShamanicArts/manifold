@@ -212,6 +212,40 @@ export function createExternalNodeBridge() {
           coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen), dst >>> 2);
         return slot.mod.manifold_node_apply_command(slot.modHandle, opcode, argsLen);
       },
+
+      ext_export_resource(handle, resourceSlot, kind, offset, metaPtr, metaCap, dataPtr, dataCap, outLensPtr) {
+        const slot = slots[handle];
+        if (!slot || !core || typeof slot.mod.manifold_node_export_resource !== 'function') return 0;
+        if (slot.mod.manifold_node_export_resource(slot.modHandle, resourceSlot, kind, offset, metaCap, dataCap) !== 1) return 0;
+        const metaLen = slot.mod.manifold_node_export_meta_len();
+        const dataLen = slot.mod.manifold_node_export_data_len();
+        syncCoreViews();
+        const srcBase = slot.mod.manifold_node_export_ptr() >>> 2;
+        const modF32 = new Float32Array(slot.mod.memory.buffer);
+        if (metaCap > 0 && metaLen > 0) {
+          coreF32.set(modF32.subarray(srcBase, srcBase + Math.min(metaLen, metaCap)), metaPtr >>> 2);
+        }
+        if (dataCap > 0 && dataLen > 0) {
+          coreF32.set(modF32.subarray(srcBase + metaLen, srcBase + metaLen + Math.min(dataLen, dataCap)), dataPtr >>> 2);
+        }
+        coreU32[outLensPtr >>> 2] = metaLen >>> 0;
+        coreU32[(outLensPtr >>> 2) + 1] = dataLen >>> 0;
+        return 1;
+      },
+
+      ext_transfer_state(nextHandle, prevHandle, metaPtr, metaLen) {
+        const nextSlot = slots[nextHandle], prevSlot = slots[prevHandle];
+        if (!nextSlot || !prevSlot || nextSlot.mod !== prevSlot.mod || typeof nextSlot.mod.manifold_node_transfer_state !== 'function') return 0;
+        if (metaLen > 0) {
+          syncCoreViews();
+          const dst = nextSlot.mod.manifold_node_transfer_meta_ptr();
+          if (!dst) return 0;
+          const modF32 = syncModF32(nextSlot);
+          const srcBase = metaPtr >>> 2, dstBase = dst >>> 2;
+          for (let i = 0; i < metaLen; i++) modF32[dstBase + i] = coreF32[srcBase + i];
+        }
+        return nextSlot.mod.manifold_node_transfer_state(nextSlot.modHandle, prevSlot.modHandle, metaLen);
+      },
     },
   };
 
@@ -281,10 +315,16 @@ export function createExternalNodeBridge() {
   return { imports, bindCore, loadModule, hasExternalType, addCustomNode, destroyAll };
 }
 
-/** Resource kinds understood by `CustomNode::receive_resource` (manifold_node::resource). */
+/** Resource kinds understood by `CustomNode::receive_resource` / `export_resource` (manifold_node::resource). */
 export const NODE_RESOURCE = Object.freeze({
   /** Planar stereo PCM `[left..., right...]`; meta `[sourceRate, ...node-specific]`. */
   STEREO_PCM: 1,
+  /** Harmonic partial table; meta `[fundamentalHz, targetIndex]`, data `[ratio, amp, phase, detune, ...]`. */
+  PARTIAL_SET: 2,
+  /** Prepared temporal partial frames; meta `[frameCount]`, data = packed frames. */
+  TEMPORAL_FRAMES: 3,
+  /** Raw temporal frames + recipe; meta `[frameCount, recipeLen]`, data `[recipe..., frames...]`. */
+  TEMPORAL_RAW_FRAMES: 4,
 });
 
 /**
@@ -308,6 +348,26 @@ export function sendNodeCommand(engine, nodeId, opcode, args = []) {
   if (!ptr) return false;
   if (args.length) new Float32Array(engine.memory.buffer, ptr, args.length).set(args);
   return engine.manifold_command(nodeId, opcode, args.length) === 1;
+}
+
+/**
+ * Export a typed resource (or probe `{ metaLen, dataLen }` when `maxMeta === 0 && maxData === 0`)
+ * from a pack/custom node in a prepared core engine. Call between process blocks only.
+ * Returns `{ meta: Float32Array, data: Float32Array, metaLen, dataLen }` or `null`.
+ */
+export function exportNodeResource(engine, nodeId, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
+  if (typeof engine.manifold_resource_export !== 'function') return null;
+  if (engine.manifold_resource_export(nodeId, slot, kind, offset, maxMeta, maxData) !== 1) return null;
+  const metaLen = engine.manifold_resource_export_meta_len();
+  const dataLen = engine.manifold_resource_export_data_len();
+  if (maxMeta === 0 && maxData === 0) {
+    return { meta: new Float32Array(0), data: new Float32Array(0), metaLen, dataLen };
+  }
+  const base = engine.manifold_resource_export_ptr() >>> 2;
+  const f32 = new Float32Array(engine.memory.buffer);
+  const meta = f32.slice(base, base + metaLen);
+  const data = f32.slice(base + metaLen, base + metaLen + dataLen);
+  return { meta, data, metaLen, dataLen };
 }
 
 export async function instantiateManifoldEngine(wasmBytesOrModule, moduleSources = []) {

@@ -1,7 +1,7 @@
 //! Shared editor companion plumbing for the CLAP and VST3 graph editors.
 //!
 //! Both formats show the same `graph-module.html` widgets: on Linux in an
-//! isolated `ManifoldFX-editor` child speaking newline-delimited JSON over
+//! isolated `manifold-editor` child speaking newline-delimited JSON over
 //! stdin/stdout, on macOS/Windows in an embedded `manifold_editor::NativeView`
 //! speaking the same messages. Everything protocol-shaped lives here: request
 //! decoding and validation, chunked project import assembly, the outbound
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
 /// Linux companion executable, installed next to the plug-in module.
-pub const CHILD_EDITOR_BINARY: &str = "ManifoldFX-editor";
+pub const CHILD_EDITOR_BINARY: &str = "manifold-editor";
 
 const PROTOCOL_VERSION: u64 = 1;
 /// Lines above this are dropped unless they carry a creator request, whose
@@ -277,7 +277,7 @@ pub struct EditorBundle {
     pub assets: PathBuf,
 }
 
-/// Linux child editor: `ManifoldFX-editor` in `module_dir` plus web editor assets.
+/// Linux child editor: `manifold-editor` in `module_dir` plus web editor assets.
 pub fn child_editor_bundle(module_dir: &Path, assets: PathBuf) -> Option<EditorBundle> {
     let program = module_dir.join(CHILD_EDITOR_BINARY);
     let has_entry = assets.join("index.html").is_file() || assets.join("graph-module.html").is_file();

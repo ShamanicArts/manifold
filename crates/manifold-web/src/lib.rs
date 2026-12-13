@@ -4,8 +4,6 @@
 use manifold_core::chorus;
 #[cfg(feature = "pack-fx")]
 use manifold_core::compressor;
-#[cfg(feature = "pack-fx")]
-use manifold_core::effect_slot;
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::graph::{
     Connection, ExecutionPlan, GraphDescription, LiveStateRecord, NodeKind, NodeSpec,
@@ -16,19 +14,17 @@ use manifold_core::limiter;
 use manifold_core::voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe};
 #[cfg(feature = "pack-fx")]
 use manifold_core::phaser;
-use manifold_core::sample_analysis::SampleSummary;
 use manifold_core::sample_region::StereoSampleUpload;
 use manifold_core::io::prepare_planar_buffer;
 use manifold_core::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
 use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
 #[cfg(feature = "pack-fx")]
 use manifold_core::stereo_delay;
-use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalAnalysis, TemporalFrame};
+use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
 use std::cell::RefCell;
 
 #[cfg(feature = "prepared-worklet")]
 mod prepared_worklet;
-mod analysis_abi;
 mod custom_abi;
 mod external_abi;
 pub use custom_abi::{register_custom_node_factory, with_custom_registry};
@@ -48,6 +44,9 @@ struct WorkletEngine {
     temporal_upload: Option<(u32, Vec<f32>)>,
     temporal_raw_upload: Option<(u32, Vec<f32>, [f32; 10])>,
     resource_upload: Option<ResourceUpload>,
+    resource_export: Vec<f32>,
+    resource_export_meta_len: usize,
+    resource_export_data_len: usize,
     command_args: Vec<f32>,
 }
 
@@ -69,15 +68,6 @@ struct CapturePublish {
     stereo: Vec<f32>,
 }
 
-struct AnalysisJob {
-    source_rate: f32,
-    stereo: Vec<f32>,
-    result: Option<SampleSummary>,
-    temporal: Option<TemporalAnalysis>,
-    recipe: [f32; 11],
-    target: Option<PartialSet>,
-}
-
 struct GraphBuilder {
     description: GraphDescription,
     expected_nodes: usize,
@@ -90,7 +80,6 @@ struct GraphBuilder {
 thread_local! {
     static ENGINE: RefCell<Option<WorkletEngine>> = const { RefCell::new(None) };
     static GRAPH_BUILDER: RefCell<Option<GraphBuilder>> = const { RefCell::new(None) };
-    static ANALYSIS: RefCell<Option<AnalysisJob>> = const { RefCell::new(None) };
 }
 
 #[unsafe(no_mangle)]
@@ -407,32 +396,6 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
-            #[cfg(feature = "pack-fx")]
-            (
-                NodeKind::EffectSlot { selected, .. }
-                | NodeKind::EffectSlotLegacy { selected, .. }
-                | NodeKind::EffectSlotHostSwitch { selected, .. },
-                0,
-            ) => {
-                let Some(kind) = effect_slot::supported_type(value) else {
-                    return 0;
-                };
-                *selected = kind;
-            }
-            #[cfg(feature = "pack-fx")]
-            (
-                NodeKind::EffectSlot { mix, .. }
-                | NodeKind::EffectSlotLegacy { mix, .. }
-                | NodeKind::EffectSlotHostSwitch { mix, .. },
-                1,
-            ) => *mix = value.clamp(0.0, 1.0),
-            #[cfg(feature = "pack-fx")]
-            (
-                NodeKind::EffectSlot { params, .. }
-                | NodeKind::EffectSlotLegacy { params, .. }
-                | NodeKind::EffectSlotHostSwitch { params, .. },
-                id @ 2..=6,
-            ) => params[id as usize - 2] = value.clamp(0.0, 1.0),
             #[cfg(feature = "pack-spectral")]
             (NodeKind::SpectrumAnalyzer { sensitivity, .. }, 0) => {
                 *sensitivity = value.clamp(0.1, 8.0)
@@ -585,6 +548,9 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
             live_state: vec![LiveStateRecord::default(); description.nodes.len()],
             sample_upload: None,
             resource_upload: None,
+            resource_export: Vec::new(),
+            resource_export_meta_len: 0,
+            resource_export_data_len: 0,
             command_args: Vec::new(),
             sample_replace_upload: None,
             capture_publish: None,

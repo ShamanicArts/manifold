@@ -136,100 +136,6 @@ fn custom_node_kind(
 }
 
 impl NativeProject {
-    /// Read the authored Standalone FX project used by the browser module.
-    /// Translate its public metadata envelope to the graph-workspace contract
-    /// while preserving the original envelope for native state roundtrips.
-    pub fn parse_fx_module(json: &[u8]) -> Result<Self, ProjectError> {
-        let mut authored: Value =
-            serde_json::from_slice(json).map_err(|_| ProjectError::Invalid("JSON"))?;
-        let root = object(
-            &authored,
-            &[
-                "schemaVersion",
-                "id",
-                "name",
-                "source",
-                "signal",
-                "parameters",
-            ],
-            &["typeParameters"],
-        )?;
-        if required(root, "schemaVersion") != 1
-            || required(root, "id") != "manifold.standalone-fx-module"
-        {
-            return Err(ProjectError::Invalid("FX project version"));
-        }
-        let fx_type_parameters = if let Some(table) = root.get("typeParameters") {
-            let entries = table
-                .as_object()
-                .filter(|entries| entries.len() == 21)
-                .ok_or(ProjectError::Invalid("FX type controls"))?;
-            let mut all = [[0.; 5]; 21];
-            for (effect_type, values) in all.iter_mut().enumerate() {
-                let row = entries
-                    .get(&effect_type.to_string())
-                    .and_then(Value::as_array)
-                    .filter(|row| row.len() == 5)
-                    .ok_or(ProjectError::Invalid("FX type controls"))?;
-                for (index, value) in row.iter().enumerate() {
-                    values[index] = float(value, 0., 1.)?;
-                }
-            }
-            Some(all)
-        } else {
-            None
-        };
-        let public = required(root, "parameters")
-            .as_array()
-            .ok_or(ProjectError::Invalid("FX public parameters"))?;
-        if public.len() != 7 {
-            return Err(ProjectError::Invalid("FX public parameters"));
-        }
-        for (index, parameter) in public.iter().enumerate() {
-            let entry = parameter
-                .as_object()
-                .ok_or(ProjectError::Invalid("FX public parameter"))?;
-            if entry.get("id") != Some(&Value::from(index as u64))
-                || entry.get("nodeId") != Some(&Value::from(2))
-                || entry.get("nodeParameterId") != Some(&Value::from(index as u64))
-                || entry.get("hostId").and_then(Value::as_str).is_none()
-            {
-                return Err(ProjectError::Invalid("FX public parameter"));
-            }
-        }
-        let defaults = [public[0]["default"].clone(), public[1]["default"].clone()];
-        let signal = authored["signal"]
-            .as_object_mut()
-            .ok_or(ProjectError::Invalid("FX signal"))?;
-        let parameters = signal["initialParameters"]
-            .as_array_mut()
-            .ok_or(ProjectError::Invalid("FX initial parameters"))?;
-        for id in 0..=1 {
-            if !parameters
-                .iter()
-                .any(|entry| entry["nodeId"] == 2 && entry["id"] == id)
-            {
-                parameters.push(serde_json::json!({
-                    "nodeId": 2, "id": id, "value": defaults[id],
-                }));
-            }
-        }
-        let envelope = serde_json::json!({
-            "format": "manifold.project",
-            "schemaVersion": 1,
-            "projectId": "manifold.graph-workspace",
-            "signal": authored["signal"],
-        });
-        let encoded = serde_json::to_vec(&envelope).map_err(|_| ProjectError::Invalid("JSON"))?;
-        let mut parsed = Self::parse(&encoded)?;
-        parsed.document = authored;
-        parsed.fx_type_parameters = fx_type_parameters;
-        // The authored file lists five controls before type. Host state may
-        // reopen on any type, so select it before applying those controls.
-        parsed.parameters.sort_by_key(|entry| entry.id);
-        Ok(parsed)
-    }
-
     /// Parse a project whose nodes are all built-in catalog types.
     pub fn parse(json: &[u8]) -> Result<Self, ProjectError> {
         Self::parse_with_registry(json, super::empty_registry())
@@ -1251,7 +1157,6 @@ impl NativeProject {
             sample_bindings,
             targets,
             temporal,
-            fx_type_parameters: None,
         })
     }
 }

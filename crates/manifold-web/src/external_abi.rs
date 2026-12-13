@@ -49,6 +49,23 @@ unsafe extern "C" {
         data_len: usize,
     ) -> u32;
     fn ext_apply_command(handle: u32, opcode: u32, args_ptr: *const f32, args_len: usize) -> u32;
+    fn ext_export_resource(
+        handle: u32,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_ptr: *mut f32,
+        meta_cap: usize,
+        data_ptr: *mut f32,
+        data_cap: usize,
+        out_lens_ptr: *mut u32,
+    ) -> u32;
+    fn ext_transfer_state(
+        next_handle: u32,
+        prev_handle: u32,
+        meta_ptr: *const f32,
+        meta_len: usize,
+    ) -> u32;
 }
 
 // Native fallback bridge (allows full native unit tests via ModuleHost).
@@ -191,12 +208,65 @@ mod native_bridge {
             h.apply_command(handle, opcode, args_len)
         })
     }
+
+    pub(super) unsafe fn ext_export_resource(
+        handle: u32,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_ptr: *mut f32,
+        meta_cap: usize,
+        data_ptr: *mut f32,
+        data_cap: usize,
+        out_lens_ptr: *mut u32,
+    ) -> u32 {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            if h.export_resource(handle, slot, kind, offset, meta_cap, data_cap) != 1 {
+                return 0;
+            }
+            let meta_len = h.export_meta_len();
+            let data_len = h.export_data_len();
+            let src = h.export_ptr();
+            if meta_cap > 0 && meta_len > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(src, meta_ptr, meta_len.min(meta_cap)) };
+            }
+            if data_cap > 0 && data_len > 0 {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(src.add(meta_len), data_ptr, data_len.min(data_cap))
+                };
+            }
+            unsafe {
+                *out_lens_ptr = meta_len as u32;
+                *out_lens_ptr.add(1) = data_len as u32;
+            }
+            1
+        })
+    }
+
+    pub(super) unsafe fn ext_transfer_state(
+        next_handle: u32,
+        prev_handle: u32,
+        meta_ptr: *const f32,
+        meta_len: usize,
+    ) -> u32 {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            if meta_len > manifold_core::node_abi::MAX_TRANSFER_META {
+                return 0;
+            }
+            if meta_len > 0 {
+                let dst = h.transfer_meta_ptr();
+                unsafe { std::ptr::copy_nonoverlapping(meta_ptr, dst, meta_len) };
+            }
+            h.transfer_state(next_handle, prev_handle, meta_len)
+        })
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 use native_bridge::{
-    ext_apply_command, ext_create, ext_destroy, ext_meter, ext_parameter_target, ext_process,
-    ext_receive_resource, ext_reset, ext_send_event, ext_set_parameter,
+    ext_apply_command, ext_create, ext_destroy, ext_export_resource, ext_meter,
+    ext_parameter_target, ext_process, ext_receive_resource, ext_reset, ext_send_event,
+    ext_set_parameter, ext_transfer_state,
 };
 
 struct DynamicWasmNode {
@@ -313,6 +383,45 @@ impl CustomNode for DynamicWasmNode {
 
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         unsafe { ext_apply_command(self.handle, opcode, args.as_ptr(), args.len()) == 1 }
+    }
+
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        let mut lens = [0u32; 2];
+        let ok = unsafe {
+            ext_export_resource(
+                self.handle,
+                slot,
+                kind,
+                offset,
+                meta_out.as_mut_ptr(),
+                meta_out.len(),
+                data_out.as_mut_ptr(),
+                data_out.len(),
+                lens.as_mut_ptr(),
+            )
+        };
+        (ok == 1).then_some((lens[0] as usize, lens[1] as usize))
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, meta: &[f32]) -> bool {
+        let Some(prev) = previous
+            .as_any_mut()
+            .and_then(|any| any.downcast_mut::<DynamicWasmNode>())
+        else {
+            return false;
+        };
+        unsafe { ext_transfer_state(self.handle, prev.handle, meta.as_ptr(), meta.len()) == 1 }
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 

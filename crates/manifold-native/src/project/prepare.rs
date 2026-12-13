@@ -164,13 +164,6 @@ impl NativeProject {
                 loop_specs.push((node.id as u32, frames));
             }
         }
-        if let Some(table) = self.fx_type_parameters {
-            for (effect_type, values) in table.into_iter().enumerate() {
-                if !processor.restore_effect_slot_params(2_u32.into(), effect_type as u32, values) {
-                    return Err(ProjectError::Invalid("FX type controls"));
-                }
-            }
-        }
         let loop_asset_nodes: BTreeSet<u32> = self
             .assets
             .iter()

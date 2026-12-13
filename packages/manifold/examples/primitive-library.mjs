@@ -979,23 +979,6 @@ export const programs = Object.freeze([
     ],
   ),
   program(
-    'effect-slot-legacy',
-    'Main FX slot',
-    'The original Main effect slot on a chopped tone, with its effect choice and five mapped parameters.',
-    [
-      tone('oscillator', { label: 'Tone' }),
-      a(5, 'lfo', 'pattern', { 0: 2, 1: 3 }, { label: 'Pattern' }),
-      a(6, 'modulated-gain', 'chop', { 0: 0, 1: 1 }, { label: 'Chop', expose: [] }),
-      a(7, 'effect-slot-legacy', 'slot', { 0: 1, 1: 1 }, { label: 'FX slot' }),
-    ],
-    [
-      [4, 'out', 6, 'audio'],
-      [5, 'uni', 6, 'cv'],
-      [6, 'out', 7, 'audio'],
-      [7, 'out', 3, 'in'],
-    ],
-  ),
-  program(
     'partial-shape',
     'Partial shape',
     'A flat eight-partial set driven by a waveform\'s harmonic series, then stretched, tilted or normalised, into a sine bank: partial sets as a signal between nodes.',

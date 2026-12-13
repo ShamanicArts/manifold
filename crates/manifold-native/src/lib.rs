@@ -1,7 +1,6 @@
 //! Native host boundary for the same prepared graph used by the browser.
 //! The host owns device I/O and calls this adapter with planar f32 blocks.
 
-pub use manifold_core::effect_slot::DEFAULT_TYPE_PARAMETERS;
 pub use manifold_core::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, NodeRegistry,
@@ -325,26 +324,6 @@ impl NativeProcessor {
             .map_err(Into::into)
     }
 
-    pub fn effect_slot_params(&self, node: NodeId, effect_type: u32) -> Option<[f32; 5]> {
-        self.plan.effect_slot_params(node, effect_type)
-    }
-
-    /// Restore inactive effect memories during project preparation, before
-    /// normal active parameter setup applies live DSP settings.
-    pub fn restore_effect_slot_params(
-        &mut self,
-        node: NodeId,
-        effect_type: u32,
-        values: [f32; 5],
-    ) -> bool {
-        self.plan
-            .restore_effect_slot_params(node, effect_type, values)
-    }
-
-    pub fn reset_effect_slot(&mut self, node: NodeId) -> bool {
-        self.plan.reset_effect_slot(node)
-    }
-
     /// Host control transaction: call only with exclusive access to this
     /// processor. Subsequent process blocks freeze the requested window.
     pub fn begin_capture_staging(&mut self, node: NodeId, requested_frames: usize) -> bool {
@@ -468,15 +447,6 @@ impl NativeProcessor {
             self.current_parameter_values[index] = value;
         }
         self.refresh_loop_parameter_values(node);
-        if parameter == 0 {
-            Self::sync_effect_slot_public_values(
-                &self.plan,
-                &self.host_parameters,
-                &mut self.current_parameter_values,
-                node,
-                value as u32,
-            );
-        }
         true
     }
 
@@ -510,23 +480,6 @@ impl NativeProcessor {
         self.plan
             .validate_events(events, frames)
             .map_err(NativeError::Event)
-    }
-
-    fn sync_effect_slot_public_values(
-        plan: &ExecutionPlan,
-        host_parameters: &[HostParameter],
-        current_parameter_values: &mut [f32],
-        node: NodeId,
-        effect_type: u32,
-    ) {
-        let Some(params) = plan.effect_slot_params(node, effect_type) else {
-            return;
-        };
-        for (index, descriptor) in host_parameters.iter().enumerate() {
-            if descriptor.node == node && (2..=6).contains(&descriptor.local_id) {
-                current_parameter_values[index] = params[(descriptor.local_id - 2) as usize];
-            }
-        }
     }
 
     pub fn load_sample_stereo(&mut self, node: NodeId, stereo: Vec<f32>, source_rate: f32) -> bool {
@@ -693,15 +646,6 @@ impl NativeProcessor {
                     &mut self.current_parameter_values,
                     node,
                 );
-                if local_id == 0 {
-                    Self::sync_effect_slot_public_values(
-                        &self.plan,
-                        &self.host_parameters,
-                        &mut self.current_parameter_values,
-                        node,
-                        value as u32,
-                    );
-                }
                 point_index += 1;
             }
             let end = automation

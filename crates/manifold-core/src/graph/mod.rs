@@ -13,8 +13,6 @@ use crate::compressor::{self, Compressor};
 use crate::cv_utilities::{AttenuverterBias, CvMix, SampleHold};
 #[cfg(feature = "pack-fx")]
 use crate::distortion::Distortion;
-#[cfg(feature = "pack-fx")]
-use crate::effect_slot::{self, EffectSlot};
 use crate::envelope::AdsrEnvelope;
 use crate::envelope_follower::EnvelopeFollower;
 #[cfg(feature = "pack-spectral")]
@@ -419,24 +417,6 @@ pub enum NodeKind {
     Granulator {
         params: [f32; granulator::PARAM_COUNT],
     },
-    #[cfg(feature = "pack-fx")]
-    EffectSlot {
-        selected: u32,
-        mix: f32,
-        params: [f32; 5],
-    },
-    #[cfg(feature = "pack-fx")]
-    EffectSlotLegacy {
-        selected: u32,
-        mix: f32,
-        params: [f32; 5],
-    },
-    #[cfg(feature = "pack-fx")]
-    EffectSlotHostSwitch {
-        selected: u32,
-        mix: f32,
-        params: [f32; 5],
-    },
     LoopCapture {
         capacity_seconds: f32,
         mix: f32,
@@ -674,13 +654,6 @@ impl NodeKind {
             }
             return ids;
         }
-        #[cfg(feature = "pack-fx")]
-        if matches!(
-            self,
-            Self::EffectSlot { .. } | Self::EffectSlotHostSwitch { .. }
-        ) {
-            return Vec::new();
-        }
         if matches!(self, Self::InputMonitor { .. }) {
             return Vec::new();
         }
@@ -806,10 +779,7 @@ impl NodeKind {
             | Self::StereoWidener { .. }
             | Self::Reverb { .. }
             | Self::MultitapDelay { .. }
-            | Self::TransientShaper { .. }
-            | Self::EffectSlot { .. }
-            | Self::EffectSlotLegacy { .. }
-            | Self::EffectSlotHostSwitch { .. } => 1,
+            | Self::TransientShaper { .. } => 1,
         }
     }
 
@@ -1182,26 +1152,6 @@ impl NodeKind {
             Self::Shimmer { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-spectral")]
             Self::Granulator { params } => params.iter().all(|value| value.is_finite()),
-            #[cfg(feature = "pack-fx")]
-            Self::EffectSlot {
-                selected,
-                mix,
-                params,
-            }
-            | Self::EffectSlotLegacy {
-                selected,
-                mix,
-                params,
-            }
-            | Self::EffectSlotHostSwitch {
-                selected,
-                mix,
-                params,
-            } => {
-                effect_slot::supported_type(*selected as f32).is_some()
-                    && mix.is_finite()
-                    && params.iter().all(|value| value.is_finite())
-            }
             Self::LoopCapture {
                 capacity_seconds,
                 mix,

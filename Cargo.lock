@@ -1995,15 +1995,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "manifold-fx-slot-swap"
-version = "0.1.0"
-dependencies = [
- "manifold-core",
- "manifold-native",
- "serde_json",
-]
-
-[[package]]
 name = "manifold-native"
 version = "0.1.0"
 dependencies = [
@@ -2018,6 +2009,14 @@ name = "manifold-node"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "manifold-pack-analysis"
+version = "0.1.0"
+dependencies = [
+ "manifold-pack-sampler",
+ "manifold-pack-spectral",
 ]
 
 [[package]]

@@ -26,7 +26,6 @@ export const cvRange: AuthorPrimitive<'cv-range'>;
 export const cvSelect: AuthorPrimitive<'cv-select'>;
 export const distortion: AuthorPrimitive<'distortion'>;
 export const edgeDetector: AuthorPrimitive<'edge-detector'>;
-export const effectSlotLegacy: AuthorPrimitive<'effect-slot-legacy'>;
 export const envelopeControl: AuthorPrimitive<'envelope-control'>;
 export const envelopeFollower: AuthorPrimitive<'envelope-follower'>;
 export const eq8: AuthorPrimitive<'eq8'>;

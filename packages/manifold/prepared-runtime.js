@@ -10,7 +10,7 @@ function disconnectOwnedRoute(source, destination, ...ports) {
 }
 // Every catalog kind compiles through the same Rust contract; prepared
 // execution refuses only the host-internal variants that are not authored.
-const LIVE_KINDS = new Set(Object.keys(WORKSPACE_TYPES).filter(kind => !['effect-slot', 'effect-slot-host-switch', 'input.monitor'].includes(kind)));
+const LIVE_KINDS = new Set(Object.keys(WORKSPACE_TYPES).filter(kind => kind !== 'input.monitor'));
 const modules = new WeakMap();
 const pause = () => new Promise(resolve => setTimeout(resolve, 2));
 const ioShape = project => project.signal.io ? JSON.stringify(['declared',

@@ -30,15 +30,6 @@ export const PARAMETER_NAMES = {
     "3": "cvDepthHz",
     "4": "drive"
   },
-  "effect-slot-legacy": {
-    "0": "effect",
-    "1": "mix",
-    "2": "p1",
-    "3": "p2",
-    "4": "p3",
-    "5": "p4",
-    "6": "p5"
-  },
   "eq8": {
     "0": "band1Enabled",
     "1": "band1Curve",

@@ -581,6 +581,37 @@ pub trait CustomNode: Send + Sync + 'static {
     fn apply_command(&mut self, _opcode: u32, _args: &[f32]) -> bool {
         false
     }
+
+    /// Off-callback readback of a typed resource slice (e.g., captured stereo PCM
+    /// or loaded sample metadata/frames). Writes up to `meta_out.len()` metadata
+    /// floats and up to `data_out.len()` payload floats starting at `offset` (in
+    /// `f32` elements), returning `Some((meta_written, data_written))`.
+    /// When both `meta_out` and `data_out` are empty, nodes may return
+    /// `Some((total_meta, total_data))` as a size probe. Default: `None`.
+    fn export_resource(
+        &self,
+        _slot: u32,
+        _kind: u32,
+        _offset: u32,
+        _meta_out: &mut [f32],
+        _data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        None
+    }
+
+    /// Audio-thread safe, zero-allocation state transfer from a previous instance
+    /// of the same node during an atomic live-graph hot-swap. `meta` carries
+    /// optional control-thread-prepared scalars (such as loop control intents).
+    /// Must NEVER allocate, lock, or block. Default: `false`.
+    fn transfer_state_from(&mut self, _previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        false
+    }
+
+    /// Downcast hook used inside [`Self::transfer_state_from`] to recover a
+    /// sibling node of the same concrete type. Default returns `None`.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
 }
 
 /// Control-thread factory that describes and prepares a [`CustomNode`].

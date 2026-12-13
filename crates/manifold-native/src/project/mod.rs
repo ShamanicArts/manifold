@@ -14,7 +14,7 @@ use manifold_core::sine_bank::PartialSet;
 use serde_json::Value;
 
 use crate::parameters::{HostBinding, HostParameter};
-use crate::{DEFAULT_TYPE_PARAMETERS, NativeError, NativeProcessor};
+use crate::{NativeError, NativeProcessor};
 
 mod assets;
 mod handoff;
@@ -106,7 +106,6 @@ pub struct NativeProject {
     sample_bindings: Vec<(u32, u32)>,
     targets: Vec<Target>,
     temporal: Vec<TemporalRecipe>,
-    fx_type_parameters: Option<[[f32; 5]; 21]>,
 }
 
 /// Keep the portable project beside its prepared processor for host state saves.
@@ -238,10 +237,6 @@ impl NativeProject {
 
     pub fn host_bindings(&self) -> &[HostBinding] {
         &self.host_bindings
-    }
-
-    pub fn fx_type_parameters(&self) -> [[f32; 5]; 21] {
-        self.fx_type_parameters.unwrap_or(DEFAULT_TYPE_PARAMETERS)
     }
 }
 

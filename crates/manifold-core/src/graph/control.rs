@@ -522,6 +522,12 @@ impl ExecutionPlan {
                 (Kernel::Granulator(next), Kernel::Granulator(old)) => {
                     next.transfer_owned_history(old)
                 }
+                (
+                    Kernel::Custom { node: next, spec: next_spec },
+                    Kernel::Custom { node: old, spec: old_spec },
+                ) if next_spec.type_id == old_spec.type_id => {
+                    next.transfer_state_from(old.as_mut(), &[])
+                }
                 _ => false,
             });
         }
@@ -562,6 +568,14 @@ impl ExecutionPlan {
                 (&mut next.kernel, &mut old.kernel)
             {
                 count += usize::from(next.transfer_owned_history_from(old, parameters));
+            } else if let (
+                Kernel::Custom { node: next, spec: next_spec },
+                Kernel::Custom { node: old, spec: old_spec },
+            ) = (&mut next.kernel, &mut old.kernel)
+            {
+                if next_spec.type_id == old_spec.type_id {
+                    count += usize::from(next.transfer_state_from(old.as_mut(), &parameters));
+                }
             }
         }
         count
@@ -595,6 +609,15 @@ impl ExecutionPlan {
                 (&mut node.kernel, &mut old.kernel)
             {
                 transferred += usize::from(next.transfer_from(old));
+            }
+            if let (
+                Kernel::Custom { node: next, spec: next_spec },
+                Kernel::Custom { node: old, spec: old_spec },
+            ) = (&mut node.kernel, &mut old.kernel)
+            {
+                if next_spec.type_id == old_spec.type_id {
+                    transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
+                }
             }
         }
         transferred
@@ -1084,49 +1107,6 @@ impl ExecutionPlan {
                 #[cfg(feature = "pack-spectral")]
                 Kernel::Eq8(eq) => eq.response_db_at(frequency),
                 _ => None,
-            })
-    }
-
-    pub fn effect_slot_params(&self, node: NodeId, effect_type: u32) -> Option<[f32; 5]> {
-        let _ = effect_type;
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                #[cfg(feature = "pack-fx")]
-                Kernel::EffectSlot(slot) => slot.params_for_type(effect_type),
-                _ => None,
-            })
-    }
-
-    pub fn restore_effect_slot_params(
-        &mut self,
-        node: NodeId,
-        effect_type: u32,
-        values: [f32; 5],
-    ) -> bool {
-        let _ = (effect_type, values);
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                #[cfg(feature = "pack-fx")]
-                Kernel::EffectSlot(slot) => slot.restore_stored_params(effect_type, values),
-                _ => false,
-            })
-    }
-
-    pub fn reset_effect_slot(&mut self, node: NodeId) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                #[cfg(feature = "pack-fx")]
-                Kernel::EffectSlot(slot) => {
-                    slot.reset_processing();
-                    true
-                }
-                _ => false,
             })
     }
 

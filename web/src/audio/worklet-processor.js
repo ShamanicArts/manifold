@@ -130,6 +130,38 @@ function createExternalNodeBridge() {
         new Float32Array(s.mod.memory.buffer).set(coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen), dst >>> 2);
         return s.mod.manifold_node_apply_command(s.modHandle, opcode, argsLen);
       },
+      ext_export_resource(handle, resourceSlot, kind, offset, metaPtr, metaCap, dataPtr, dataCap, outLensPtr) {
+        const s = slots[handle];
+        if (!s || !core || typeof s.mod.manifold_node_export_resource !== 'function') return 0;
+        if (s.mod.manifold_node_export_resource(s.modHandle, resourceSlot, kind, offset, metaCap, dataCap) !== 1) return 0;
+        const metaLen = s.mod.manifold_node_export_meta_len();
+        const dataLen = s.mod.manifold_node_export_data_len();
+        syncCore();
+        const srcBase = s.mod.manifold_node_export_ptr() >>> 2;
+        const modF32 = new Float32Array(s.mod.memory.buffer);
+        if (metaCap > 0 && metaLen > 0) {
+          coreF32.set(modF32.subarray(srcBase, srcBase + Math.min(metaLen, metaCap)), metaPtr >>> 2);
+        }
+        if (dataCap > 0 && dataLen > 0) {
+          coreF32.set(modF32.subarray(srcBase + metaLen, srcBase + metaLen + Math.min(dataLen, dataCap)), dataPtr >>> 2);
+        }
+        coreU32[outLensPtr >>> 2] = metaLen >>> 0;
+        coreU32[(outLensPtr >>> 2) + 1] = dataLen >>> 0;
+        return 1;
+      },
+      ext_transfer_state(nextHandle, prevHandle, metaPtr, metaLen) {
+        const nextSlot = slots[nextHandle], prevSlot = slots[prevHandle];
+        if (!nextSlot || !prevSlot || nextSlot.mod !== prevSlot.mod || typeof nextSlot.mod.manifold_node_transfer_state !== 'function') return 0;
+        if (metaLen > 0) {
+          syncCore();
+          const dst = nextSlot.mod.manifold_node_transfer_meta_ptr();
+          if (!dst) return 0;
+          const modF32 = syncModF32(nextSlot);
+          const srcBase = metaPtr >>> 2, dstBase = dst >>> 2;
+          for (let i = 0; i < metaLen; i++) modF32[dstBase + i] = coreF32[srcBase + i];
+        }
+        return nextSlot.mod.manifold_node_transfer_state(nextSlot.modHandle, prevSlot.modHandle, metaLen);
+      },
     },
   };
   return {

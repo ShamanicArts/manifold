@@ -42,6 +42,9 @@ struct NodeSlot {
     silence: Vec<f32>,
 }
 
+/// Fixed inline staging for zero-alloc audio-thread `transfer_state_from` metadata.
+pub const MAX_TRANSFER_META: usize = 16;
+
 /// Thread-local runtime backing a dynamically loaded `manifold-node-v1` module.
 pub struct ModuleHost {
     registry: NodeRegistry,
@@ -49,6 +52,9 @@ pub struct ModuleHost {
     slots: Vec<Option<NodeSlot>>,
     staging: Vec<u8>,
     resource_staging: Vec<f32>,
+    export_meta_len: usize,
+    export_data_len: usize,
+    transfer_meta: [f32; MAX_TRANSFER_META],
 }
 
 impl Default for ModuleHost {
@@ -65,6 +71,9 @@ impl ModuleHost {
             slots: Vec::new(),
             staging: Vec::new(),
             resource_staging: Vec::new(),
+            export_meta_len: 0,
+            export_data_len: 0,
+            transfer_meta: [0.0; MAX_TRANSFER_META],
         }
     }
 
@@ -75,6 +84,9 @@ impl ModuleHost {
             slots: Vec::new(),
             staging: Vec::new(),
             resource_staging: Vec::new(),
+            export_meta_len: 0,
+            export_data_len: 0,
+            transfer_meta: [0.0; MAX_TRANSFER_META],
         }
     }
 
@@ -145,6 +157,114 @@ impl ModuleHost {
             return 0;
         };
         u32::from(node_slot.node.apply_command(opcode, &self.resource_staging[..args_len]))
+    }
+
+    /// Export a typed resource (or probe its `(total_meta, total_data)` size when
+    /// `max_meta == 0 && max_data == 0`) into `resource_staging` as `[meta..., data...]`.
+    /// Control-path only: never called from `process`.
+    pub fn export_resource(
+        &mut self,
+        handle: u32,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        max_meta: usize,
+        max_data: usize,
+    ) -> u32 {
+        self.export_meta_len = 0;
+        self.export_data_len = 0;
+        let Some(total) = max_meta.checked_add(max_data) else {
+            return 0;
+        };
+        let index = match handle.checked_sub(1) {
+            Some(i) => i as usize,
+            None => return 0,
+        };
+        let Some(Some(node_slot)) = self.slots.get(index) else {
+            return 0;
+        };
+        if total == 0 {
+            let Some((meta_len, data_len)) =
+                node_slot.node.export_resource(slot, kind, offset, &mut [], &mut [])
+            else {
+                return 0;
+            };
+            self.export_meta_len = meta_len;
+            self.export_data_len = data_len;
+            return 1;
+        }
+        if self.resource_staging.len() < total {
+            self.resource_staging.resize(total, 0.0);
+        }
+        let (meta_buf, rest) = self.resource_staging.split_at_mut(max_meta);
+        let data_buf = &mut rest[..max_data];
+        let Some((meta_len, data_len)) =
+            node_slot.node.export_resource(slot, kind, offset, meta_buf, data_buf)
+        else {
+            return 0;
+        };
+        if meta_len > max_meta || data_len > max_data {
+            return 0;
+        }
+        // Pack data right after meta_len so `export_ptr()` is contiguous `[meta, data]`.
+        if meta_len < max_meta && data_len > 0 {
+            self.resource_staging
+                .copy_within(max_meta..max_meta + data_len, meta_len);
+        }
+        self.export_meta_len = meta_len;
+        self.export_data_len = data_len;
+        1
+    }
+
+    pub fn export_meta_len(&self) -> usize {
+        self.export_meta_len
+    }
+
+    pub fn export_data_len(&self) -> usize {
+        self.export_data_len
+    }
+
+    pub fn export_ptr(&self) -> *const f32 {
+        self.resource_staging.as_ptr()
+    }
+
+    /// Fixed zero-alloc buffer for `transfer_state` metadata (`<= MAX_TRANSFER_META` floats).
+    pub fn transfer_meta_ptr(&mut self) -> *mut f32 {
+        self.transfer_meta.as_mut_ptr()
+    }
+
+    /// Audio-thread safe, zero-allocation state transfer between two handles in this module.
+    pub fn transfer_state(&mut self, next_handle: u32, prev_handle: u32, meta_len: usize) -> u32 {
+        if meta_len > MAX_TRANSFER_META || next_handle == prev_handle {
+            return 0;
+        }
+        let (Some(next_idx), Some(prev_idx)) = (
+            next_handle.checked_sub(1).map(|i| i as usize),
+            prev_handle.checked_sub(1).map(|i| i as usize),
+        ) else {
+            return 0;
+        };
+        if next_idx >= self.slots.len() || prev_idx >= self.slots.len() {
+            return 0;
+        }
+        let (next_opt, prev_opt) = if next_idx < prev_idx {
+            let (left, right) = self.slots.split_at_mut(prev_idx);
+            (&mut left[next_idx], &mut right[0])
+        } else {
+            let (left, right) = self.slots.split_at_mut(next_idx);
+            (&mut right[0], &mut left[prev_idx])
+        };
+        let (Some(next_slot), Some(prev_slot)) = (next_opt.as_mut(), prev_opt.as_mut()) else {
+            return 0;
+        };
+        if next_slot.spec.type_id != prev_slot.spec.type_id {
+            return 0;
+        }
+        u32::from(
+            next_slot
+                .node
+                .transfer_state_from(prev_slot.node.as_mut(), &self.transfer_meta[..meta_len]),
+        )
     }
 
     pub fn manifest_json(&self) -> String {
@@ -604,6 +724,51 @@ macro_rules! export_node_module {
             pub extern "C" fn manifold_node_apply_command(handle: u32, opcode: u32, args_len: usize) -> u32 {
                 with_host(&HOST, init, |host| host.apply_command(handle, opcode, args_len))
             }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_export_resource(
+                handle: u32,
+                slot: u32,
+                kind: u32,
+                offset: u32,
+                max_meta: usize,
+                max_data: usize,
+            ) -> u32 {
+                with_host(&HOST, init, |host| {
+                    host.export_resource(handle, slot, kind, offset, max_meta, max_data)
+                })
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_export_meta_len() -> usize {
+                with_host(&HOST, init, |host| host.export_meta_len())
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_export_data_len() -> usize {
+                with_host(&HOST, init, |host| host.export_data_len())
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_export_ptr() -> *const f32 {
+                with_host(&HOST, init, |host| host.export_ptr())
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_transfer_meta_ptr() -> *mut f32 {
+                with_host(&HOST, init, |host| host.transfer_meta_ptr())
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_transfer_state(
+                next_handle: u32,
+                prev_handle: u32,
+                meta_len: usize,
+            ) -> u32 {
+                with_host(&HOST, init, |host| {
+                    host.transfer_state(next_handle, prev_handle, meta_len)
+                })
+            }
         }
     };
 }
@@ -656,6 +821,43 @@ mod tests {
                 }
                 _ => false,
             }
+        }
+        fn export_resource(
+            &self,
+            slot: u32,
+            kind: u32,
+            offset: u32,
+            meta_out: &mut [f32],
+            data_out: &mut [f32],
+        ) -> Option<(usize, usize)> {
+            if slot != 0 || kind != crate::resource::STEREO_PCM {
+                return None;
+            }
+            if meta_out.is_empty() && data_out.is_empty() {
+                return Some((1, self.table.len()));
+            }
+            let start = (offset as usize).min(self.table.len());
+            let avail = &self.table[start..];
+            let count = avail.len().min(data_out.len());
+            if !meta_out.is_empty() {
+                meta_out[0] = self.table.len() as f32;
+            }
+            data_out[..count].copy_from_slice(&avail[..count]);
+            Some((usize::from(!meta_out.is_empty()), count))
+        }
+        fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, meta: &[f32]) -> bool {
+            let Some(prev) = previous
+                .as_any_mut()
+                .and_then(|any| any.downcast_mut::<Self>())
+            else {
+                return false;
+            };
+            std::mem::swap(&mut self.table, &mut prev.table);
+            self.offset = meta.first().map_or(prev.offset, |v| *v as usize);
+            true
+        }
+        fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+            Some(self)
         }
     }
 
@@ -767,6 +969,23 @@ mod tests {
         assert_eq!(host.process(table, 4), 1);
         let out = unsafe { std::slice::from_raw_parts(host.output_ptr(table, 0, 0), 4) };
         assert_eq!(out, &[0.3, 0.4, 0.5, 0.6]);
+
+        // Probe & export resource back out through the generic port.
+        assert_eq!(host.export_resource(table, 0, crate::resource::STEREO_PCM, 0, 0, 0), 1);
+        assert_eq!((host.export_meta_len(), host.export_data_len()), (1, 6));
+        assert_eq!(host.export_resource(table, 0, crate::resource::STEREO_PCM, 2, 1, 4), 1);
+        let exported = unsafe { std::slice::from_raw_parts(host.export_ptr(), 5) };
+        assert_eq!(exported, &[6.0, 0.3, 0.4, 0.5, 0.6]);
+
+        // Zero-alloc state transfer between sibling instances of the same type.
+        let table2 = host.create("acme/table", "{}", 48_000.0, 4);
+        unsafe { *host.transfer_meta_ptr() = 1.0 };
+        assert_eq!(host.transfer_state(table2, table, 1), 1);
+        // Cross-type transfer is rejected.
+        assert_eq!(host.transfer_state(table2, gain, 0), 0);
+        assert_eq!(host.process(table2, 4), 1);
+        let out2 = unsafe { std::slice::from_raw_parts(host.output_ptr(table2, 0, 0), 4) };
+        assert_eq!(out2, &[0.2, 0.3, 0.4, 0.5]);
     }
 
     #[test]

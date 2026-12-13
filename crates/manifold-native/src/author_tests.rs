@@ -202,7 +202,7 @@
         graph.add(4, "oscillator").unwrap();
         graph.add(5, "svf").unwrap();
         graph.add(6, "eq8").unwrap();
-        graph.add(7, "effect-slot-legacy").unwrap();
+        graph.add(7, "chorus").unwrap();
         graph.add(8, "gain").unwrap();
         graph.add(9, "noise").unwrap();
         graph.add(10, "gain").unwrap();
@@ -302,8 +302,8 @@
         }
         graph.set_parameter(6, 4, 0.8).unwrap();
         graph.set_parameter(6, 39, 0.8).unwrap();
-        for (index, value) in [0.5, 0.5, 0.2, 0.6, 0.4].into_iter().enumerate() {
-            graph.set_parameter(7, index as u32 + 2, value).unwrap();
+        for (id, value) in [(0, 0.6), (1, 0.45), (2, 3.0), (3, 0.7), (4, 0.1), (5, 0.0), (6, 0.5)] {
+            graph.set_parameter(7, id, value).unwrap();
         }
         graph.connect(1, "out", 10, "audio").unwrap();
         graph.connect(1, "out", 15, "audio").unwrap();
@@ -388,8 +388,13 @@
             ),
             ("/midi/synth/rack/eq/1/output", 6, 40, -24.0, 24.0, 0.0, 3),
             ("/midi/synth/rack/eq/1/mix", 6, 41, 0.0, 1.0, 1.0, 4),
-            ("/midi/synth/rack/fx/1/type", 7, 0, 0.0, 20.0, 0.0, 5),
-            ("/midi/synth/rack/fx/1/mix", 7, 1, 0.0, 1.0, 0.0, 6),
+            ("/midi/synth/rack/fx/1/rate", 7, 0, 0.05, 10.0, 0.6, 5),
+            ("/midi/synth/rack/fx/1/depth", 7, 1, 0.0, 1.0, 0.45, 6),
+            ("/midi/synth/rack/fx/1/voices", 7, 2, 1.0, 4.0, 3.0, 7),
+            ("/midi/synth/rack/fx/1/spread", 7, 3, 0.0, 1.0, 0.7, 8),
+            ("/midi/synth/rack/fx/1/feedback", 7, 4, 0.0, 0.95, 0.1, 9),
+            ("/midi/synth/rack/fx/1/waveform", 7, 5, 0.0, 1.0, 0.0, 10),
+            ("/midi/synth/rack/fx/1/mix", 7, 6, 0.0, 1.0, 0.5, 11),
             ("/rack_host/input_a/level", 8, 0, 0.0, 1.0, 0.65, 12),
             ("/rack_host/input_b/level", 13, 0, 0.0, 1.0, 0.5, 13),
             (
@@ -406,21 +411,6 @@
                 .register_parameter(path, node, id, min, max, default)
                 .unwrap();
             graph.bind_host_slot(slot, node, id).unwrap();
-        }
-        for (index, default) in [0.5, 0.5, 0.2, 0.6, 0.4].into_iter().enumerate() {
-            graph
-                .register_parameter(
-                    &format!("/midi/synth/rack/fx/1/p/{index}"),
-                    7,
-                    index as u32 + 2,
-                    0.0,
-                    1.0,
-                    default,
-                )
-                .unwrap();
-            graph
-                .bind_host_slot(index as u32 + 7, 7, index as u32 + 2)
-                .unwrap();
         }
         let filter_fixture: Value = serde_json::from_slice(include_bytes!(
             "../../../projects/graph-workspace/authored-rack-filter.json"

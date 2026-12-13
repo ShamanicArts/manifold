@@ -2,7 +2,7 @@
 
 use crate::graph::NodeKind;
 #[cfg(feature = "pack-fx")]
-use crate::{chorus, compressor, effect_slot, limiter, phaser, stereo_delay};
+use crate::{chorus, compressor, limiter, phaser, stereo_delay};
 
 /// Constructor metadata for the portable graph-workspace subset. Browser and Rust
 /// authoring both consume this table; processing rules remain in `NodeKind`.
@@ -15,7 +15,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 108] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 107] = [
     WorkspaceType { id: "wave-shaper", code: 37, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "legacy-filter", code: 39, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "adsr", code: 12, a: 0.0, b: 0.0, arg_count: 0 },
@@ -74,13 +74,6 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 108] = [
         a: 2000.0,
         b: 0.0,
         arg_count: 1,
-    },
-    WorkspaceType {
-        id: "effect-slot-legacy",
-        code: 52,
-        a: 0.0,
-        b: 0.0,
-        arg_count: 2,
     },
     WorkspaceType {
         id: "eq8",
@@ -512,8 +505,6 @@ impl NodeKind {
             Self::Distortion { .. } => "distortion",
             Self::Svf => "svf",
             Self::ModulatedSvf { .. } => "modulated-svf",
-            #[cfg(feature = "pack-fx")]
-            Self::EffectSlotLegacy { .. } => "effect-slot-legacy",
             #[cfg(feature = "pack-spectral")]
             Self::Eq8 { .. } => "eq8",
             #[cfg(feature = "pack-fx")]
@@ -706,58 +697,6 @@ impl NodeKind {
                 params[0] = a;
                 params[1] = b;
                 Self::StereoDelay { params }
-            }
-            #[cfg(feature = "pack-fx")]
-            19 | 52 | 53 => {
-                let Some(selected) = effect_slot::supported_type(a) else {
-                    return None;
-                };
-                let params = match selected {
-                    effect_slot::CHORUS_TYPE => [0.5, 0.5, 0.2, 0.6, 0.4],
-                    effect_slot::PHASER_TYPE => [0.5, 0.5, 0.4, 0.5, 0.4],
-                    effect_slot::WAVESHAPER_TYPE => [0.3, 0.0, 0.7, 0.5, 0.5],
-                    effect_slot::WIDENER_TYPE => [0.6, 0.4, 0.5, 0.5, 0.5],
-                    effect_slot::LEGACY_FILTER_TYPE => [0.5, 0.2, 0.5, 0.5, 0.5],
-                    effect_slot::REVERB_TYPE => [0.5, 0.4, 0.5, 0.5, 0.5],
-                    effect_slot::MULTITAP_TYPE => [0.3, 0.3, 0.5, 0.5, 0.5],
-                    effect_slot::RING_TYPE => [0.3, 1.0, 0.2, 0.5, 0.5],
-                    effect_slot::TRANSIENT_TYPE => [0.5, 0.5, 0.5, 0.5, 0.5],
-                    effect_slot::BITCRUSHER_TYPE => [0.3, 0.12, 0.55, 0.5, 0.5],
-                    effect_slot::EQ_TYPE => [0.5; 5],
-                    effect_slot::FORMANT_TYPE => [0.0, 0.5, 0.4, 0.3, 0.5],
-                    effect_slot::REVERSE_DELAY_TYPE => [0.2, 0.25, 0.47, 0.5, 0.5],
-                    effect_slot::STUTTER_TYPE => [0.05, 0.8, 0.8, 0.25, 0.5],
-                    effect_slot::PITCH_SHIFT_TYPE => [0.5, 0.5, 0.2, 0.5, 0.5],
-                    effect_slot::GRANULATOR_TYPE => [0.3, 0.4, 0.6, 0.25, 0.5],
-                    effect_slot::SHIMMER_TYPE => [0.6, 0.75, 0.7, 0.5, 0.5],
-                    effect_slot::COMPRESSOR_TYPE => [0.4, 0.3, 0.1, 0.3, 0.5],
-                    effect_slot::SVF_TYPE => [0.5, 0.4, 0.1, 0.5, 0.5],
-                    effect_slot::DELAY_TYPE => [0.3, 0.3, 0.5, 0.5, 0.5],
-                    effect_slot::LIMITER_TYPE => [0.5, 0.3, 0.4, 0.4, 0.5],
-                    _ => unreachable!(),
-                };
-                if code == 53 {
-                    #[cfg(feature = "pack-fx")]
-                    Self::EffectSlotHostSwitch {
-                        selected,
-                        mix: b,
-                        params,
-                    }
-                } else if code == 52 {
-                    #[cfg(feature = "pack-fx")]
-                    Self::EffectSlotLegacy {
-                        selected,
-                        mix: b,
-                        params,
-                    }
-                } else {
-                    #[cfg(feature = "pack-fx")]
-                    Self::EffectSlot {
-                        selected,
-                        mix: b,
-                        params,
-                    }
-                }
             }
             20 => Self::LoopCapture {
                 capacity_seconds: a,

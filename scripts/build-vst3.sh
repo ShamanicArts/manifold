@@ -10,10 +10,10 @@ fi
 
 npm --prefix "$project_root/web" run build
 cargo build --manifest-path "$project_root/Cargo.toml" -p manifold-vst3 -p manifold-editor --release
-bundle="$project_root/target/vst3/ManifoldFX.vst3"
+bundle="$project_root/target/vst3/Manifold.vst3"
 mkdir -p "$bundle/Contents/x86_64-linux" "$bundle/Contents/Resources"
-cp "$target_dir/release/libmanifold_vst3.so" "$bundle/Contents/x86_64-linux/ManifoldFX.so"
-cp "$target_dir/release/manifold-editor" "$bundle/Contents/x86_64-linux/ManifoldFX-editor"
+cp "$target_dir/release/libmanifold_vst3.so" "$bundle/Contents/x86_64-linux/Manifold.so"
+cp "$target_dir/release/manifold-editor" "$bundle/Contents/x86_64-linux/manifold-editor"
 rm -rf "$bundle/Contents/Resources/assets"
 mkdir -p "$bundle/Contents/Resources/assets"
 [ -f "$project_root/web/dist/index.html" ] && cp "$project_root/web/dist/index.html" "$bundle/Contents/Resources/assets/"

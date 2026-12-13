@@ -1081,7 +1081,7 @@ async function cmdExport(positionals, flags) {
       await copyFile(join(buildDir, 'libmanifold_clap.so'), dst);
       artifacts.clap = dst;
       if (includeEditor) {
-        const ed = join(outDir, 'ManifoldFX-editor');
+        const ed = join(outDir, 'manifold-editor');
         await copyFile(join(buildDir, 'manifold-editor'), ed);
         await chmod(ed, 0o755);
         assetDestinations.push(join(outDir, 'assets'));
@@ -1113,7 +1113,7 @@ async function cmdExport(positionals, flags) {
       await writeFile(join(vstBundle, 'Contents', 'Info.plist'), plistXml(manifest, 'vst3'));
     }
     if (includeEditor && isLinux) {
-      const ed = join(binDir, 'ManifoldFX-editor');
+      const ed = join(binDir, 'manifold-editor');
       await copyFile(join(buildDir, 'manifold-editor'), ed);
       await chmod(ed, 0o755);
     }

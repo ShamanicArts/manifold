@@ -62,12 +62,6 @@ const NODE_PRESENTATION = {
       { id: 3, label: 'CV depth Hz' },
       { id: 4, label: 'Drive' },
     ] },
-  'effect-slot-legacy': { label: 'Main FX slot', parameters: [
-      { id: 0, label: 'Effect', choices: VISUAL_NAMES },
-      { id: 1, label: 'Mix' },
-      ...Array.from({ length: 5 }, (_, index) => ({ id: index + 2,
-        label: `P${index + 1}` })),
-    ] },
   eq8: { label: 'Eight-band EQ',
     parameters: EQ_PARAMETERS },
   'wave-shaper': {label:'WaveShaper',parameters:[

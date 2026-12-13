@@ -1,0 +1,13 @@
+[package]
+name = "manifold-pack-analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone off-thread PCM, pitch, and temporal-partial analysis Wasm module for Manifold."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+manifold-pack-sampler = { path = "../manifold-pack-sampler" }
+manifold-pack-spectral = { path = "../manifold-pack-spectral" }

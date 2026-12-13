@@ -133,6 +133,40 @@ class PreparedNodeModules {
         }
         return slot.mod.manifold_node_apply_command(slot.local, opcode, argsLen);
       },
+      ext_export_resource: (handle, slotId, kind, offset, metaPtr, metaCap, dataPtr, dataCap, outLensPtr) => {
+        const slot = this.slots.get(handle);
+        if (!slot || typeof slot.mod.manifold_node_export_resource !== 'function') return 0;
+        if (slot.mod.manifold_node_export_resource(slot.local, slotId, kind, offset, metaCap, dataCap) !== 1) return 0;
+        const metaLen = slot.mod.manifold_node_export_meta_len();
+        const dataLen = slot.mod.manifold_node_export_data_len();
+        this.syncCore();
+        const srcBase = slot.mod.manifold_node_export_ptr() >>> 2;
+        const modF32 = this.views(slot.entry).f32;
+        if (metaCap > 0 && metaLen > 0) {
+          const mBase = metaPtr >>> 2, n = metaLen < metaCap ? metaLen : metaCap;
+          for (let i = 0; i < n; i++) this.coreF32[mBase + i] = modF32[srcBase + i];
+        }
+        if (dataCap > 0 && dataLen > 0) {
+          const dBase = dataPtr >>> 2, n = dataLen < dataCap ? dataLen : dataCap;
+          for (let i = 0; i < n; i++) this.coreF32[dBase + i] = modF32[srcBase + metaLen + i];
+        }
+        this.coreU32[outLensPtr >>> 2] = metaLen >>> 0;
+        this.coreU32[(outLensPtr >>> 2) + 1] = dataLen >>> 0;
+        return 1;
+      },
+      ext_transfer_state: (nextHandle, prevHandle, metaPtr, metaLen) => {
+        const nextSlot = this.slots.get(nextHandle), prevSlot = this.slots.get(prevHandle);
+        if (!nextSlot || !prevSlot || nextSlot.mod !== prevSlot.mod || typeof nextSlot.mod.manifold_node_transfer_state !== 'function') return 0;
+        if (metaLen > 0) {
+          this.syncCore();
+          const dst = nextSlot.mod.manifold_node_transfer_meta_ptr();
+          if (!dst) return 0;
+          const modF32 = this.views(nextSlot.entry).f32;
+          const srcBase = metaPtr >>> 2, dstBase = dst >>> 2;
+          for (let i = 0; i < metaLen; i++) modF32[dstBase + i] = this.coreF32[srcBase + i];
+        }
+        return nextSlot.mod.manifold_node_transfer_state(nextSlot.local, prevSlot.local, metaLen);
+      },
     };
   }
   close() { for (const handle of [...this.slots.keys()]) this.release(handle); this.modules = []; }

@@ -8,11 +8,20 @@ pub mod custom_node;
 pub mod events;
 pub mod node_abi;
 
-/// Resource kinds accepted by [`CustomNode::receive_resource`].
+/// Resource kinds accepted by [`CustomNode::receive_resource`] and
+/// [`CustomNode::export_resource`].
 pub mod resource {
     /// Planar stereo PCM: `data` = `[left..., right...]` (equal halves),
     /// `meta[0]` = source sample rate in Hz.
     pub const STEREO_PCM: u32 = 1;
+    /// Harmonic partial table: `data` = packed `[freq_ratio, amp, phase, detune, ...]`,
+    /// `meta[0]` = fundamental Hz, `meta[1]` = target index.
+    pub const PARTIAL_SET: u32 = 2;
+    /// Prepared temporal partial frames: `meta[0]` = frame count, `data` = packed frames.
+    pub const TEMPORAL_FRAMES: u32 = 3;
+    /// Raw temporal partial frames + recipe: `meta[0]` = frame count, `meta[1]` = recipe len,
+    /// `data` = `[recipe..., frames...]`.
+    pub const TEMPORAL_RAW_FRAMES: u32 = 4;
 }
 
 pub type NodeId = u64;

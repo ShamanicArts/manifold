@@ -71,6 +71,12 @@ export const PACK_MANIFEST = Object.freeze({
     url: new URL('./runtime/packs/manifold-tape.wasm', import.meta.url),
     types: Object.freeze({}),
   }),
+  // Standalone off-thread PCM/pitch/temporal-partial analysis worker module.
+  'manifold-analysis': Object.freeze({
+    id: 'manifold-analysis',
+    url: new URL('./runtime/packs/manifold-analysis.wasm', import.meta.url),
+    types: Object.freeze({}),
+  }),
 });
 
 const TYPE_TO_PACK = new Map();

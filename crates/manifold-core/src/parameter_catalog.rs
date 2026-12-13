@@ -142,16 +142,6 @@ const MODULATED_SVF: [ParameterSpec; 5] = [
     p(4, 0.0, 10.0, 0.0, false),
 ];
 
-const EFFECT_SLOT_LEGACY: [ParameterSpec; 7] = [
-    p(0, 0.0, 20.0, 0.0, true),
-    p(1, 0.0, 1.0, 0.0, false),
-    p(2, 0.0, 1.0, 0.5, false),
-    p(3, 0.0, 1.0, 0.5, false),
-    p(4, 0.0, 1.0, 0.2, false),
-    p(5, 0.0, 1.0, 0.6, false),
-    p(6, 0.0, 1.0, 0.4, false),
-];
-
 const EQ8: [ParameterSpec; 42] = [
     p(0, 0.0, 1.0, 0.0, true),
     p(1, 0.0, 6.0, 1.0, true),
@@ -481,7 +471,6 @@ pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
         "distortion" => &DISTORTION,
         "svf" => &SVF,
         "modulated-svf" => &MODULATED_SVF,
-        "effect-slot-legacy" => &EFFECT_SLOT_LEGACY,
         "eq8" => &EQ8,
         "wave-shaper" => &WAVE_SHAPER,
         "legacy-filter" => &LEGACY_FILTER,
