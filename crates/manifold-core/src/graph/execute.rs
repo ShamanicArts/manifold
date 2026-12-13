@@ -66,6 +66,14 @@ impl ExecutionPlan {
             self.record_midi_effect(index, None, &out[..count], 0);
             self.route_midi_outputs(index, &out[..count], 0);
             true
+        } else if let Kernel::MidiSwitch(effect) = &mut self.nodes[index].kernel {
+            let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
+            let Some(count) = effect.set_parameter(parameter, value, &mut out) else {
+                return false;
+            };
+            self.record_midi_effect(index, None, &out[..count], 0);
+            self.route_midi_outputs(index, &out[..count], 0);
+            true
         } else if let Kernel::MidiArpeggiator(effect) = &mut self.nodes[index].kernel {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let Some(count) = effect.set_parameter(parameter, value, self.frame_clock, &mut out)
@@ -115,7 +123,7 @@ impl ExecutionPlan {
     pub(super) fn route_midi_outputs(&mut self, source: usize, events: &[EventKind], offset: usize) {
         self.midi_stack.clear();
         self.push_midi_children(source, events);
-        while let Some((index, event)) = self.midi_stack.pop() {
+        while let Some((index, input_port, event)) = self.midi_stack.pop() {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let now = self.frame_clock.saturating_add(offset as u64);
             let count = match &mut self.nodes[index].kernel {
@@ -128,6 +136,7 @@ impl ExecutionPlan {
                 Kernel::MidiScaleQuantizer(effect) => effect.handle(event, &mut out),
                 Kernel::MidiVelocityMapper(effect) => effect.handle(event, &mut out),
                 Kernel::MidiArpeggiator(effect) => effect.handle(event, now, &mut out),
+                Kernel::MidiSwitch(effect) => effect.handle(input_port, event, &mut out),
                 kernel => {
                     kernel.send_event(event);
                     0
@@ -139,6 +148,7 @@ impl ExecutionPlan {
                     | Kernel::MidiNoteFilter(_)
                     | Kernel::MidiScaleQuantizer(_)
                     | Kernel::MidiVelocityMapper(_)
+                    | Kernel::MidiSwitch(_)
             ) {
                 self.record_midi_effect(index, Some(event), &out[..count], offset);
             } else if matches!(&self.nodes[index].kernel, Kernel::MidiArpeggiator(_)) && count > 0 {
@@ -152,17 +162,16 @@ impl ExecutionPlan {
         for event in events.iter().rev() {
             for index in (source + 1..self.nodes.len()).rev() {
                 let child = &self.nodes[index];
-                if child.active
-                    && child
-                        .input_signals
-                        .iter()
-                        .zip(&child.sources)
-                        .any(|(signal, input)| {
-                            *signal == SignalKind::Midi && *input == Some((source, 0))
-                        })
+                if !child.active {
+                    continue;
+                }
+                for (input_port, (signal, input)) in
+                    child.input_signals.iter().zip(&child.sources).enumerate()
                 {
-                    debug_assert!(self.midi_stack.len() < self.midi_stack.capacity());
-                    self.midi_stack.push((index, *event));
+                    if *signal == SignalKind::Midi && *input == Some((source, 0)) {
+                        debug_assert!(self.midi_stack.len() < self.midi_stack.capacity());
+                        self.midi_stack.push((index, input_port, *event));
+                    }
                 }
             }
         }
@@ -186,6 +195,7 @@ impl ExecutionPlan {
             Kernel::MidiScaleQuantizer(effect) => effect.handle(event, &mut out),
             Kernel::MidiVelocityMapper(effect) => effect.handle(event, &mut out),
             Kernel::MidiArpeggiator(effect) => effect.handle(event, now, &mut out),
+            Kernel::MidiSwitch(effect) => effect.handle(0, event, &mut out),
             kernel => {
                 kernel.send_event(event);
                 0
@@ -197,6 +207,7 @@ impl ExecutionPlan {
                 | Kernel::MidiNoteFilter(_)
                 | Kernel::MidiScaleQuantizer(_)
                 | Kernel::MidiVelocityMapper(_)
+                | Kernel::MidiSwitch(_)
         ) {
             self.record_midi_effect(index, Some(event), &out[..count], offset);
         } else if matches!(&self.nodes[index].kernel, Kernel::MidiArpeggiator(_)) && count > 0 {
@@ -560,7 +571,8 @@ impl ExecutionPlan {
                 | Kernel::MidiNoteFilter(_)
                 | Kernel::MidiArpeggiator(_)
                 | Kernel::MidiScaleQuantizer(_)
-                | Kernel::MidiVelocityMapper(_) => {
+                | Kernel::MidiVelocityMapper(_)
+                | Kernel::MidiSwitch(_) => {
                     left.fill(0.0);
                     right.fill(0.0);
                 }

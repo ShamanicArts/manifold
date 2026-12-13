@@ -124,6 +124,10 @@ export const NODE_METADATA = {
     category: 'Mix & routing',
     description: 'Selects one of two audio inputs with a click-free crossfade.',
   },
+  'midi-switch': {
+    category: 'MIDI',
+    description: 'Selects one of two MIDI inputs and releases held notes cleanly on switch.',
+  },
   comb: {
     category: 'Filters & EQ',
     description: 'Comb filter with feedforward and feedback delay paths.',

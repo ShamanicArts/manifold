@@ -152,6 +152,8 @@ const NODE_PRESENTATION = {
     parameters: [{ id: 0, label: 'Select', choices: ['In 1', 'In 2', 'In 3', 'In 4'] }] },
   'audio-switch': { label: 'Audio switch',
     parameters: [{ id: 0, label: 'Select', choices: ['In 1', 'In 2'] }] },
+  'midi-switch': { label: 'MIDI switch',
+    parameters: [{ id: 0, label: 'Select', choices: ['In 1', 'In 2'] }] },
   'cv-convert': { label: 'CV convert',
     parameters: [{ id: 0, label: 'Mode', choices: ['dB to linear', 'Linear to dB', 'MIDI note to Hz', 'Hz to MIDI note', 'Semitones to ratio', 'Ratio to semitones', 'ms to Hz', 'Hz to ms', 'Bipolar to unipolar', 'Unipolar to bipolar'] }] },
   clock: { label: 'Clock',

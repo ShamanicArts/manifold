@@ -4196,6 +4196,50 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "midi-switch": {
+    "args": {
+      "a": 0.0
+    },
+    "code": 109,
+    "configuration": {
+      "select": {
+        "argument": "a",
+        "default": 0.0,
+        "max": 1.0,
+        "min": 0.0
+      }
+    },
+    "inputs": [
+      {
+        "name": "in-1",
+        "signal": "midi"
+      },
+      {
+        "name": "in-2",
+        "signal": "midi"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "midi"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "midi-transpose": {
     "args": {
       "a": 0.0

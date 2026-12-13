@@ -440,6 +440,14 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "midi" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "midi-switch": {
+    readonly code: 109;
+    readonly args: { readonly a: 0; };
+    readonly configuration: { readonly "select": { readonly argument: "a"; readonly min: 0; readonly max: 1; readonly default: 0 }; };
+    readonly inputs: readonly [{ readonly name: "in-1"; readonly signal: "midi" }, { readonly name: "in-2"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "midi" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "midi-transpose": {
     readonly code: 55;
     readonly args: { readonly a: 0; };

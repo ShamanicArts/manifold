@@ -991,7 +991,7 @@ impl ExecutionPlan {
                 pitch.vocoder_index = scratch.old_to_new[pitch.vocoder_index];
             }
         }
-        for (index, _) in &mut self.midi_stack {
+        for (index, _, _) in &mut self.midi_stack {
             *index = scratch.old_to_new[*index];
         }
         Ok(())
