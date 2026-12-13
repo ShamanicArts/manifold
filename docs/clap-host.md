@@ -2,10 +2,11 @@
 
 ## Adapter structure
 
-`manifold-clap` is a thin format adapter. It exports two classes from one
-module: the fixed seven-control Standalone FX class (`lib.rs`, `instance.rs`)
-and the general Graph class (`graph.rs`, with `graph_io.rs` for ports, notes,
-automation and state streams, and `graph_gui.rs` for the CLAP GUI extension).
+`manifold-clap` is a thin format adapter. It exports one class, the general
+Graph class (`lib.rs` for the factory and entry, `graph.rs`, with `graph_io.rs`
+for ports, notes, automation and state streams, and `graph_gui.rs` for the CLAP
+GUI extension). The original fixed seven-control Standalone FX class has been
+removed; effects now ship as authored graph projects through the Graph class.
 Everything that must obey real-time rules lives in the shared
 `manifold-plugin-host` crate, which `manifold-vst3` also uses: `GraphHost`
 publishes prepared `GraphRuntime`s at block boundaries and retires replaced
@@ -134,7 +135,11 @@ derives its bounded frame request outside processing. A missing host tempo or
 meter rejects a bar request. The [bar review](../web/public/native-host-bars-review.html)
 shows both native formats and their editor surfaces.
 
-## Standalone FX
+## Standalone FX (historical)
+
+> The fixed Standalone FX class described below was removed from
+> `manifold-clap`; the module now exports only the Graph class. This section
+> and its evidence are kept as the record of the first CLAP proof.
 
 The Linux CLAP module is the first loadable native host for the authored
 Standalone FX project. It uses the same `projects/standalone-fx-module/project.json`

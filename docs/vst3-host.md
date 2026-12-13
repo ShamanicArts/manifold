@@ -2,11 +2,12 @@
 
 ## Adapter structure
 
-`manifold-vst3` is a thin format adapter with two processor/controller pairs:
-the fixed seven-control Standalone FX pair (`processor.rs`, `controller.rs`,
-`editor.rs`) and the general Graph pair (`graph_processor.rs`,
-`graph_controller.rs`, `graph_editor.rs`, with `graph_io.rs` for buses, event
-and parameter queues and `preset.rs` for `.vstpreset` export). The Graph
+`manifold-vst3` is a thin format adapter with one processor/controller pair,
+the general Graph pair (`graph_processor.rs`, `graph_controller.rs`,
+`graph_editor.rs`, with `graph_io.rs` for buses, event and parameter queues and
+`preset.rs` for `.vstpreset` export). The original fixed seven-control
+Standalone FX pair has been removed; effects now ship as authored graph
+projects through the Graph pair. The Graph
 processor runs on the shared `manifold-plugin-host` runtime that
 `manifold-clap` also uses: `GraphHost` publishes prepared `GraphRuntime`s at
 block boundaries and retires replaced ones off the callback, stages
@@ -22,7 +23,11 @@ window owned by a separate editor helper process; on macOS (`NSView`) and
 Windows (`HWND`) it embeds the same webview in-process through `wry`.
 `scripts/build-vst3.sh` currently packages Linux x86_64 only.
 
-## Standalone FX
+## Standalone FX (historical)
+
+> The fixed Standalone FX pair described below was removed from
+> `manifold-vst3`; the module now exports only the Graph pair. This section
+> and its evidence are kept as the record of the first VST3 proof.
 
 The first VST3 export is the authored Standalone FX project. `manifold-vst3`
 is a Rust VST3 processor and controller around the same prepared

@@ -496,3 +496,20 @@ pub fn stable_offset_sort<T>(items: &mut [T], offset: impl Fn(&T) -> usize) {
         }
     }
 }
+
+/// Whether two projects expose the same host-visible audio buses.
+///
+/// Only declared input/output buses (ids, names, widths, optionality) are a
+/// host contract; channel bindings are internal routing. A routing-only edit
+/// therefore never forces CLAP or VST3 to renegotiate I/O or restart the
+/// component, while any bus change does. `None` is the projectless default.
+pub fn same_bus_shape(
+    current: Option<&manifold_core::io::IoLayout>,
+    next: Option<&manifold_core::io::IoLayout>,
+) -> bool {
+    match (current, next) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.inputs == b.inputs && a.outputs == b.outputs,
+        _ => false,
+    }
+}

@@ -148,11 +148,7 @@ impl Ports {
         })
     }
     pub fn same_shape(&self, layout: Option<&IoLayout>) -> bool {
-        match (&self.layout, layout) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.inputs == b.inputs && a.outputs == b.outputs,
-            _ => false,
-        }
+        manifold_plugin_host::same_bus_shape(self.layout.as_ref(), layout)
     }
     pub fn ready(&self) -> bool {
         true
