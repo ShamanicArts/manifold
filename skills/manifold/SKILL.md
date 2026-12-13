@@ -80,6 +80,7 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
    ```
 6. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
 7. **Common signal conventions:**
+   - **Enable/disable & bypass:** a primitive is enabled or disabled by whether it is connected in the graph — toggle or bypass stages in code by routing/blending around them or rewiring the graph, rather than expecting an internal on/off switch on every node.
    - **CV modulation:** wire `lfo.outputs.uni` (`0..1`) or `lfo.outputs.out` (`-1..+1`) into `modulatedSvf.inputs.cv` or `modulatedGain.inputs.cv`.
    - **Dry/wet blending & summing:** `crossfader` blends `inputs.a` and `inputs.b` via `parameters.position` in **`-1..+1`**; `linearBlend` uses **`0..1`**; `sum2` sums two stereo buses cleanly (`mixer` defaults to 32 inputs — pass `{ config: { inputs: 2 } }` if using `mixer` for 2 channels).
    - **Portable JSON:** `device.toProjectJson()` returns a JSON **string** (use `lowerDevice` from `@shamanicarts/manifold/graph` if you need `{ graph, project, view }`).
