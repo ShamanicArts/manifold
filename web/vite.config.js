@@ -10,7 +10,6 @@ function crossOriginIsolation() {
     if (
       path === '/' ||
       path === '/index.html' ||
-      path?.includes('graph-worker') ||
       path?.includes('prepared-compiler')
     ) {
       response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');

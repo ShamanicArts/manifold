@@ -276,9 +276,26 @@ pub fn creator_host_parameter_with_registry(
 
 #[cfg(test)]
 mod tests {
+    fn sample_live_project_bytes() -> Vec<u8> {
+        let mut value: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../projects/graph-workspace/authored-dsp-live-scripting.json"
+        ))
+        .unwrap();
+        value["liveAuthoring"] = serde_json::json!({
+            "format": "manifold.live-project",
+            "version": 1,
+            "source": "export default {};",
+            "view": [],
+            "eventStateSchema": "v1",
+            "eventState": { "sustain": {} }
+        });
+        serde_json::to_vec(&value).unwrap()
+    }
+
     #[test]
     fn metadata_edit_preserves_published_audio_and_rejects_topology_change() {
-        let bytes = include_bytes!("../../../projects/standalone-oscillator/live-project.json");
+        let owned = sample_live_project_bytes();
+        let bytes = owned.as_slice();
         let original: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         let mut candidate = original.clone();
         candidate["liveAuthoring"]["source"] = format!(
@@ -307,7 +324,8 @@ mod tests {
 
     #[test]
     fn bookkeeping_without_publication_cannot_change_audio_source_or_schema() {
-        let bytes = include_bytes!("../../../projects/standalone-oscillator/live-project.json");
+        let owned = sample_live_project_bytes();
+        let bytes = owned.as_slice();
         let original: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         let mut state = original.clone();
         state["liveAuthoring"]["eventState"]["sustain"] = serde_json::json!({"test:0":true});
