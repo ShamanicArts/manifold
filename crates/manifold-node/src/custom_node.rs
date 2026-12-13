@@ -58,6 +58,13 @@ impl CustomPortSpec {
         }
     }
 
+    pub fn partials(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            signal: SignalKind::Partials,
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "name": self.name,
@@ -228,7 +235,6 @@ impl CustomNodeSpec {
         let mut input_names = HashSet::with_capacity(self.inputs.len());
         for port in &self.inputs {
             if !is_valid_identifier(&port.name)
-                || port.signal == SignalKind::Partials
                 || !input_names.insert(port.name.as_str())
             {
                 return false;
@@ -237,7 +243,6 @@ impl CustomNodeSpec {
         let mut output_names = HashSet::with_capacity(self.outputs.len());
         for port in &self.outputs {
             if !is_valid_identifier(&port.name)
-                || port.signal == SignalKind::Partials
                 || !output_names.insert(port.name.as_str())
             {
                 return false;
@@ -517,6 +522,16 @@ impl<'a> CustomProcessCtx<'a> {
         }
     }
 
+    /// Block-rate partial-set slice (`PARTIALS_BLOCK_FLOATS = 131` floats:
+    /// `[revision, count, fundamental, f0, a0, p0, d0, ...]`) for a `Partials` input port.
+    pub fn input_partials(&self, port: usize) -> Option<&'a [f32]> {
+        if port < self.input_count && self.input_signals[port] == SignalKind::Partials {
+            Some(self.input_left[port])
+        } else {
+            None
+        }
+    }
+
     /// Mutable stereo planar slices `[left, right]` for an audio output port.
     pub fn output_audio(&mut self, port: usize) -> Option<[&mut [f32]; 2]> {
         if port >= self.output_count || self.output_signals[port] != SignalKind::Audio {
@@ -541,6 +556,19 @@ impl<'a> CustomProcessCtx<'a> {
         } else {
             let buf = self.extra_outputs.get_mut(port - 1)?;
             Some(&mut buf[..self.frames])
+        }
+    }
+
+    /// Mutable block-rate partial-set slice (`PARTIALS_BLOCK_FLOATS = 131` floats) for a `Partials` output port.
+    pub fn output_partials(&mut self, port: usize) -> Option<&mut [f32]> {
+        if port >= self.output_count || self.output_signals[port] != SignalKind::Partials {
+            return None;
+        }
+        if port == 0 {
+            Some(self.out0_left)
+        } else {
+            let buf = self.extra_outputs.get_mut(port - 1)?;
+            Some(&mut buf[..crate::PARTIALS_BLOCK_FLOATS])
         }
     }
 }

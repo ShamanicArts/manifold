@@ -56,19 +56,22 @@ function createExternalNodeBridge() {
         if (!modHandle) return 0;
         const inPorts = spec.inputs.length, outPorts = spec.outputs.length;
         const inIdx = new Int32Array(inPorts * 2), outIdx = new Int32Array(outPorts * 2);
+        const inPartials = new Uint8Array(inPorts), outPartials = new Uint8Array(outPorts);
         for (let p = 0; p < inPorts; p++) {
+          inPartials[p] = spec.inputs[p].signal === 'partials' ? 1 : 0;
           const p0 = mod.manifold_node_input_ptr(modHandle, p, 0);
           inIdx[p * 2] = p0 ? p0 >>> 2 : -1;
           const p1 = spec.inputs[p].signal === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
           inIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
         for (let p = 0; p < outPorts; p++) {
+          outPartials[p] = spec.outputs[p].signal === 'partials' ? 1 : 0;
           const p0 = mod.manifold_node_output_ptr(modHandle, p, 0);
           outIdx[p * 2] = p0 ? p0 >>> 2 : -1;
           const p1 = spec.outputs[p].signal === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
           outIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
-        const slot = { mod, modHandle, modBuf: mod.memory.buffer, modF32: new Float32Array(mod.memory.buffer), inIdx, outIdx, inPorts, outPorts };
+        const slot = { mod, modHandle, modBuf: mod.memory.buffer, modF32: new Float32Array(mod.memory.buffer), inIdx, outIdx, inPartials, outPartials, inPorts, outPorts };
         for (let i = 1; i < slots.length; i++) { if (slots[i] === null) { slots[i] = slot; return i; } }
         slots.push(slot);
         return slots.length - 1;
@@ -87,8 +90,9 @@ function createExternalNodeBridge() {
         const inBase = inPtrsAddr >>> 2;
         const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
         for (let p = 0; p < inCount; p++) {
+          const len = slot.inPartials[p] ? 131 : frames;
           const k0 = p * 2, src0 = coreU32[inBase + k0] >>> 2, dst0 = slot.inIdx[k0];
-          if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + frames), dst0);
+          if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
           const k1 = k0 + 1, src1 = coreU32[inBase + k1] >>> 2, dst1 = slot.inIdx[k1];
           if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
         }
@@ -98,8 +102,9 @@ function createExternalNodeBridge() {
         const outBase = outPtrsAddr >>> 2;
         const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
         for (let p = 0; p < outCount; p++) {
+          const len = slot.outPartials[p] ? 131 : frames;
           const k0 = p * 2, dst0 = coreU32[outBase + k0] >>> 2, src0 = slot.outIdx[k0];
-          if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + frames), dst0);
+          if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
           const k1 = k0 + 1, dst1 = coreU32[outBase + k1] >>> 2, src1 = slot.outIdx[k1];
           if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
         }
@@ -203,8 +208,16 @@ function createExternalNodeBridge() {
 const PACK_CONSTRUCTOR_ARGS = {
   allpass: ['maxDelayMs'],
   comb: ['maxDelayMs'],
+  'main-voice-bank': ['fftOrder'],
   'spectrum-analyzer': ['sensitivity', 'smoothing'],
   'fft-spectrum': ['smoothing', 'floorDb'],
+};
+
+const NODE_RESOURCE = {
+  STEREO_PCM: 1,
+  PARTIAL_SET: 2,
+  TEMPORAL_FRAMES: 3,
+  TEMPORAL_RAW_FRAMES: 4,
 };
 
 class ManifoldProjectProcessor extends AudioWorkletProcessor {
@@ -298,6 +311,10 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               if (argNames) [node.a, node.b].forEach((value, i) => {
                 if (argNames[i] && Number.isFinite(value) && !(argNames[i] in cfg)) cfg[argNames[i]] = value;
               });
+              if (node.type === 'phase-vocoder' && !('fftOrder' in cfg)) {
+                const order = (graph.initialParameters ?? []).find((p) => p.nodeId === node.id && p.id === 4);
+                if (order && Number.isFinite(order.value)) cfg.fftOrder = order.value;
+              }
               if (!bridge.addCustomNode(node.id, packType, cfg)) {
                 throw new Error(`Failed to instantiate pack node: ${node.id} (${packType})`);
               }
@@ -362,14 +379,6 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               throw new Error('Sample binding failed');
             }
           }
-          if (graph.directional && engine.manifold_main_directional_configure(
-            graph.directional.oscillatorId, graph.directional.sampleId) !== 1) {
-            throw new Error('Main directional behavior preparation failed');
-          }
-          if (graph.directional?.vocoderId != null && engine.manifold_main_pitch_configure(
-            graph.directional.vocoderId) !== 1) {
-            throw new Error('Main pitch behavior preparation failed');
-          }
           this.engine = engine;
           this.refreshViews();
           for (const partials of data.partials == null ? [] : Array.isArray(data.partials) ? data.partials : [data.partials]) {
@@ -378,7 +387,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           for (const temporal of data.temporals ?? []) {
             if (!this.uploadTemporalFrames({ nodeId: temporal.nodeId, frames: temporal.frames,
               packed: temporal.rawFrames, recipe: temporal.rawRecipe })
-              || engine.manifold_main_temporal_speed(temporal.nodeId, temporal.speed) !== 1) {
+              || !this.sendCommand(temporal.nodeId, 2, [temporal.speed])) {
               throw new Error('Invalid initial Main source motion');
             }
           }
@@ -432,14 +441,6 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
         } else if (data.type === 'parameter' && this.engine) {
           if (this.engine.manifold_set_node_parameter(data.nodeId, data.id, data.value) === 1)
             this.parameterValues.get(data.nodeId)?.set(data.id, data.value);
-        } else if (data.type === 'directional-parameter' && this.engine) {
-          if (this.engine.manifold_main_directional_parameter(data.id, data.value) !== 1) {
-            throw new Error('Main directional parameter rejected');
-          }
-        } else if (data.type === 'pitch-parameter' && this.engine) {
-          if (this.engine.manifold_main_pitch_parameter(data.id, data.value) !== 1) {
-            throw new Error('Main pitch parameter rejected');
-          }
         } else if (data.type === 'parameter-batch' && this.engine) {
           if (!Array.isArray(data.updates) || data.updates.length > this.batchOldValues.length) throw new Error('Invalid parameter batch');
           for (const update of data.updates) {
@@ -461,10 +462,10 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           const accepted = this.uploadTemporalFrames(data);
           this.port.postMessage({ type: 'temporal-applied', requestId: data.requestId, accepted });
         } else if (data.type === 'temporal-clear' && this.engine) {
-          const accepted = this.engine.manifold_main_temporal_clear(data.nodeId) === 1;
+          const accepted = this.sendCommand(data.nodeId, 1, []);
           this.port.postMessage({ type: 'temporal-applied', requestId: data.requestId, accepted });
         } else if (data.type === 'temporal-speed' && this.engine) {
-          if (this.engine.manifold_main_temporal_speed(data.nodeId, data.speed) !== 1) {
+          if (!this.sendCommand(data.nodeId, 2, [data.speed])) {
             throw new Error('Temporal speed rejected');
           }
         } else if (data.type === 'route') {
@@ -488,12 +489,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           this.port.postMessage({ type: 'midi-trace', events });
         } else if (data.type === 'eq8-response-request' && this.engine) {
           for (let bin = 0; bin < this.eqResponse.length; bin++) {
-            const frequency = 20 * 1000 ** (bin / (this.eqResponse.length - 1));
-            const builtIn = this.engine.manifold_eq8_response_db(data.nodeId, frequency);
-            // Pack-served eq8 publishes the same 64-bin log grid as meter bands.
-            this.eqResponse[bin] = Number.isNaN(builtIn)
-              ? this.engine.manifold_get_node_meter(data.nodeId, bin)
-              : builtIn;
+            this.eqResponse[bin] = this.engine.manifold_get_node_meter(data.nodeId, bin);
           }
           this.port.postMessage({ type: 'eq8-response', nodeId: data.nodeId, values: this.eqResponse });
         } else if (data.type === 'sample-replace-begin' && this.engine) {
@@ -711,16 +707,31 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     };
   }
 
+  sendCommand(nodeId, opcode, args = []) {
+    const ptr = this.engine.manifold_command_args(args.length);
+    if (!ptr) return false;
+    if (args.length) new Float32Array(this.engine.memory.buffer, ptr, args.length).set(args);
+    return this.engine.manifold_command(nodeId, opcode, args.length) === 1;
+  }
+
+  uploadResource(nodeId, slot, kind, meta, data) {
+    const metaLen = meta.length;
+    const dataLen = data.length;
+    const ptr = this.engine.manifold_resource_begin(nodeId, slot, kind, metaLen, dataLen);
+    if (!ptr) return false;
+    const view = new Float32Array(this.engine.memory.buffer, ptr, metaLen + dataLen);
+    if (metaLen) view.set(meta, 0);
+    if (dataLen) view.set(data, metaLen);
+    const accepted = this.engine.manifold_resource_commit() === 1;
+    this.refreshViews();
+    return accepted;
+  }
+
   uploadPartials(data) {
     const { nodeId, fundamental, values } = data;
     if (!Array.isArray(values) && !(values instanceof Float32Array)) return false;
-    if (values.length % 4 !== 0 || values.length > 32 * 4) return false;
-    const count = values.length / 4;
-    if (this.engine.manifold_partials_begin_target(nodeId, data.target ?? 0, count, fundamental) !== 1) return false;
-    const ptr = this.engine.manifold_partials_ptr();
-    if (!ptr) return false;
-    new Float32Array(this.engine.memory.buffer, ptr, values.length).set(values);
-    return this.engine.manifold_partials_commit() === 1;
+    if (values.length % 4 !== 0 || values.length > 32 * 4 || !Number.isFinite(fundamental) || fundamental <= 0) return false;
+    return this.uploadResource(nodeId, data.target ?? 0, NODE_RESOURCE.PARTIAL_SET, [fundamental], values);
   }
 
   uploadTemporalTargets(data) {
@@ -728,14 +739,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     const stride = 2 + 32 * 4;
     if (!(values instanceof Float32Array) || !Number.isInteger(frames)
       || frames < 2 || frames > 256 || values.length !== frames * stride) return false;
-    if (this.engine.manifold_main_temporal_begin(nodeId, frames) !== 1) return false;
-    const ptr = this.engine.manifold_main_temporal_ptr();
-    if (!ptr) return false;
-    new Float32Array(this.engine.memory.buffer, ptr, values.length).set(values);
-    const accepted = this.engine.manifold_main_temporal_commit() === 1;
-    // A large table may grow Wasm memory and invalidate cached JS views.
-    this.refreshViews();
-    return accepted;
+    return this.uploadResource(nodeId, 0, NODE_RESOURCE.TEMPORAL_FRAMES, [frames], values);
   }
 
   uploadTemporalFrames(data) {
@@ -743,14 +747,10 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     if (!(packed instanceof Float32Array) || !(recipe instanceof Float32Array)
       || !Number.isInteger(frames) || frames < 2 || frames > 128
       || packed.length !== 1 + frames * 131 || recipe.length !== 10) return false;
-    if (this.engine.manifold_main_temporal_raw_begin(nodeId, frames) !== 1) return false;
-    new Float32Array(this.engine.memory.buffer,
-      this.engine.manifold_main_temporal_raw_ptr(), packed.length).set(packed);
-    new Float32Array(this.engine.memory.buffer,
-      this.engine.manifold_main_temporal_raw_recipe_ptr(), recipe.length).set(recipe);
-    const accepted = this.engine.manifold_main_temporal_raw_commit() === 1;
-    this.refreshViews();
-    return accepted;
+    const meta = new Float32Array(11);
+    meta[0] = frames;
+    meta.set(recipe, 1);
+    return this.uploadResource(nodeId, 0, NODE_RESOURCE.TEMPORAL_RAW_FRAMES, meta, packed);
   }
 
   queueEvent(data) {

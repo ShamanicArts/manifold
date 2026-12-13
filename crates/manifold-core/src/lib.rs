@@ -2,7 +2,9 @@
 
 pub mod node_catalog;
 pub mod parameter_catalog;
-pub use manifold_node::{custom_node, events, export_node_module, node_abi};
+pub use manifold_node::{
+    PARTIALS_BLOCK_FLOATS, custom_node, events, export_node_module, node_abi,
+};
 
 #[cfg(test)]
 mod custom_node_tests;
@@ -17,6 +19,7 @@ pub use manifold_pack_fx::{
 // Modular packs, re-exported at their historical `manifold_core::*` paths.
 pub use manifold_pack_looper::{capture_timing, loop_capture, loop_layer, looper_control};
 pub use manifold_pack_sampler::{sample_analysis, sample_instrument, sample_region};
+#[cfg(feature = "pack-spectral")]
 pub use manifold_pack_spectral::{
     biquad_filter, eq8, fft_spectrum, granulator, partial_nodes, phase_vocoder, sine_bank,
     spectral_targets, spectrum_analyzer, temporal_partials, three_band_eq,
@@ -54,6 +57,7 @@ pub mod signal_analysis;
 pub mod slew_limiter;
 pub mod voice;
 pub mod voice_allocator;
+#[cfg(feature = "pack-spectral")]
 pub mod voice_bank;
 pub mod pitch_nodes;
 pub mod midi_cv;

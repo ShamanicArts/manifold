@@ -11,16 +11,12 @@ use manifold_core::graph::{
 use manifold_core::io::IoLayout;
 #[cfg(feature = "pack-fx")]
 use manifold_core::limiter;
-use manifold_core::voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe};
 #[cfg(feature = "pack-fx")]
 use manifold_core::phaser;
 use manifold_core::sample_region::StereoSampleUpload;
 use manifold_core::io::prepare_planar_buffer;
-use manifold_core::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
-use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
 #[cfg(feature = "pack-fx")]
 use manifold_core::stereo_delay;
-use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
 use std::cell::RefCell;
 
 #[cfg(feature = "prepared-worklet")]
@@ -40,9 +36,6 @@ struct WorkletEngine {
     sample_upload: Option<(u32, f32, Vec<f32>)>,
     sample_replace_upload: Option<(u32, StereoSampleUpload)>,
     capture_publish: Option<CapturePublish>,
-    partial_upload: Option<(u32, u32, PartialSet)>,
-    temporal_upload: Option<(u32, Vec<f32>)>,
-    temporal_raw_upload: Option<(u32, Vec<f32>, [f32; 10])>,
     resource_upload: Option<ResourceUpload>,
     resource_export: Vec<f32>,
     resource_export_meta_len: usize,
@@ -356,6 +349,7 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::SineBank { params }, id @ 0..=10) => {
                 if !manifold_core::sine_bank::set_value(params, id, value) {
                     return 0;
@@ -379,6 +373,7 @@ pub extern "C" fn manifold_graph_initial_parameter(
                     return 0;
                 }
             }
+            #[cfg(feature = "pack-spectral")]
             (NodeKind::PhaseVocoder { params }, id @ 0..=4) => {
                 if !manifold_core::phase_vocoder::set_value(params, id, value) {
                     return 0;
@@ -554,9 +549,6 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
             command_args: Vec::new(),
             sample_replace_upload: None,
             capture_publish: None,
-            partial_upload: None,
-            temporal_upload: None,
-            temporal_raw_upload: None,
         });
     });
     1
@@ -630,46 +622,6 @@ pub extern "C" fn manifold_set_node_parameter(node_id: u32, id: u32, value: f32)
     ENGINE.with(|slot| {
         slot.borrow_mut().as_mut().map_or(0, |engine| {
             u32::from(engine.plan.set_parameter(node_id.into(), id, value))
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_main_directional_configure(oscillator_id: u32, sample_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            u32::from(
-                engine
-                    .plan
-                    .configure_main_directional(oscillator_id.into(), sample_id.into()),
-            )
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_main_directional_parameter(id: u32, value: f32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            u32::from(engine.plan.set_main_directional_parameter(id, value))
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_main_pitch_configure(vocoder_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            u32::from(engine.plan.configure_main_pitch(vocoder_id.into()))
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_main_pitch_parameter(id: u32, value: f32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            u32::from(engine.plan.set_main_pitch_parameter(id, value))
         })
     })
 }
@@ -777,17 +729,6 @@ pub extern "C" fn manifold_get_node_meter(node_id: u32, band: u32) -> f32 {
         slot.borrow()
             .as_ref()
             .and_then(|engine| engine.plan.node_meter(node_id.into(), band as usize))
-            .unwrap_or(f32::NAN)
-    })
-}
-
-/// Read the prepared EQ8's effective transfer magnitude without changing DSP state.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_eq8_response_db(node_id: u32, frequency: f32) -> f32 {
-    ENGINE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|engine| engine.plan.eq8_response_db(node_id.into(), frequency))
             .unwrap_or(f32::NAN)
     })
 }

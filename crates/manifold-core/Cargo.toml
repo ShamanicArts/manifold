@@ -14,12 +14,10 @@ name = "manifold_core"
 [features]
 default = ["pack-fx", "pack-spectral", "pack-tape"]
 pack-fx = ["dep:manifold-pack-fx"]
-# Built-in graph variants for the pure spectral audio nodes (granulator,
-# fft-spectrum, spectrum-analyzer, eq8, three-band-eq, legacy-filter). Off in
-# the lean manifold.wasm, which loads them from manifold-spectral.wasm instead.
-# The spectral crate itself is always linked: the voice bank, sine bank,
-# partial nodes and temporal/analysis host ABIs are built on it.
-pack-spectral = []
+# Spectral, additive, partial-graph, phase-vocoder and Main voice bank kernels.
+# Off in lean manifold.wasm / manifold-prepared.wasm, which load them dynamically
+# from packs/manifold-spectral.wasm and packs/manifold-main.wasm.
+pack-spectral = ["dep:manifold-pack-spectral"]
 # Re-export the M-201 TapeDeck (manifold_core::tape_deck) for native hosts.
 pack-tape = ["dep:manifold-pack-tape"]
 
@@ -28,6 +26,6 @@ manifold-node = { version = "0.1.0", path = "../manifold-node" }
 manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", optional = true }
 manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler" }
 manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper" }
-manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false }
+manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false, optional = true }
 manifold-pack-tape = { version = "0.1.0", path = "../manifold-pack-tape", default-features = false, optional = true }
 serde_json = "1"

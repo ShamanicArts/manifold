@@ -87,7 +87,7 @@ test('invalid specs, incompatible definitions and malformed manifests cannot rep
   const tape = registerCustomNode(spec);
   for (const patch of [
     { schemaVersion: 2 }, { typeId: 'gain' }, { typeId: 'a//b' }, { inputs: [audio, audio] },
-    { outputs: [{ name: 'out', signal: 'partials' }] }, { parameters: [{ ...drive, default: 15 }] },
+    { outputs: [{ name: 'out', signal: 'video' }] }, { parameters: [{ ...drive, default: 15 }] },
     { parameters: [drive, { ...drive, name: 'mix' }] }, { parameters: [{ ...drive, id: -1 }] },
     { parameters: [{ ...drive, min: -Infinity }] }, { version: '2' },
   ]) assert.throws(() => defineCustomNode({ ...spec, ...patch }), /Invalid custom node/);

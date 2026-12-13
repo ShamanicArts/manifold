@@ -102,7 +102,6 @@ impl ExecutionPlan {
         let frames = range.end - range.start;
         self.validate_events(events, frames)
             .map_err(IoError::Event)?;
-        self.apply_main_directional(frames);
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
@@ -473,6 +472,7 @@ impl ExecutionPlan {
             {
                 continue;
             }
+            #[cfg(feature = "pack-spectral")]
             if let (Kernel::PhaseVocoder(next), Kernel::PhaseVocoder(old)) =
                 (&node.kernel, &old.kernel)
             {
@@ -515,6 +515,7 @@ impl ExecutionPlan {
                 (Kernel::SampleInstrument(next), Kernel::SampleInstrument(old)) => {
                     next.transfer_owned_history(old)
                 }
+                #[cfg(feature = "pack-spectral")]
                 (Kernel::PhaseVocoder(next), Kernel::PhaseVocoder(old)) => {
                     next.transfer_owned_history(old)
                 }
@@ -629,196 +630,12 @@ impl ExecutionPlan {
         for node in &mut self.nodes {
             node.kernel.reset_processing();
         }
-        if let Some(binding) = &mut self.main_directional {
-            binding.motion.reset();
-            binding.was_active = false;
-        }
         self.midi_stack.clear();
         self.midi_trace.fill(None);
         self.midi_trace_write = 0;
         self.midi_trace_count = 0;
         self.midi_trace_sequence = 0;
         self.frame_clock = 0;
-    }
-
-    pub fn configure_main_directional(&mut self, oscillator: NodeId, sample: NodeId) -> bool {
-        let Some(oscillator_index) = self.nodes.iter().position(|node| {
-            node.id == oscillator && node.active && matches!(node.kernel, Kernel::Oscillator(_))
-        }) else {
-            return false;
-        };
-        let Some(sample_index) = self.nodes.iter().position(|node| {
-            node.id == sample && node.active && matches!(node.kernel, Kernel::SampleRegion(_))
-        }) else {
-            return false;
-        };
-        self.main_directional = Some(MainDirectionalBinding {
-            oscillator_index,
-            sample_index,
-            motion: MainDirectionalMotion::new(self.sample_rate),
-            was_active: false,
-            manual_sync: false,
-            pitch: None,
-        });
-        true
-    }
-
-    pub fn configure_main_pitch(&mut self, vocoder: NodeId) -> bool {
-        let Some(binding) = &mut self.main_directional else {
-            return false;
-        };
-        let Some(vocoder_index) = self.nodes.iter().position(|node| {
-            node.id == vocoder && node.active && matches!(node.kernel, Kernel::PhaseVocoder(_))
-        }) else {
-            return false;
-        };
-        let manual_vocoder = match &self.nodes[vocoder_index].kernel {
-            Kernel::PhaseVocoder(vocoder) => [
-                vocoder.target_parameter(0),
-                vocoder.target_parameter(1),
-                vocoder.target_parameter(3),
-            ],
-            _ => return false,
-        };
-        binding.pitch = Some(MainPitchBinding {
-            vocoder_index,
-            enabled: false,
-            root_note: 60.0,
-            keytrack: 0,
-            semitones: 0.0,
-            mode: 0,
-            manual_vocoder,
-        });
-        true
-    }
-
-    pub fn set_main_pitch_parameter(&mut self, id: u32, value: f32) -> bool {
-        if !value.is_finite() {
-            return false;
-        }
-        let Some(pitch) = self
-            .main_directional
-            .as_mut()
-            .and_then(|binding| binding.pitch.as_mut())
-        else {
-            return false;
-        };
-        match id {
-            0 if value == 0.0 || value == 1.0 => pitch.enabled = value == 1.0,
-            1 if (12.0..=96.0).contains(&value) => pitch.root_note = value,
-            2 if (0.0..=2.0).contains(&value) && value.fract() == 0.0 => {
-                pitch.keytrack = value as u32;
-            }
-            3 if (-24.0..=24.0).contains(&value) => pitch.semitones = value,
-            4 if (0.0..=2.0).contains(&value) && value.fract() == 0.0 => {
-                pitch.mode = value as u32;
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    pub fn set_main_directional_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.main_directional
-            .as_mut()
-            .is_some_and(|binding| binding.motion.set_parameter(id, value))
-    }
-
-    pub(super) fn apply_main_directional(&mut self, frames: usize) {
-        let Some(binding) = &mut self.main_directional else {
-            return;
-        };
-        let sample_position = match &self.nodes[binding.sample_index].kernel {
-            Kernel::SampleRegion(sample) => sample.legacy_normalized_position(),
-            _ => return,
-        };
-        let voice_frequency = binding.motion.base_frequency();
-        let pitch_route = binding
-            .pitch
-            .as_ref()
-            .filter(|pitch| pitch.enabled)
-            .map(|pitch| {
-                route_main_pitch(
-                    voice_frequency,
-                    pitch.root_note,
-                    pitch.keytrack,
-                    pitch.semitones,
-                    pitch.mode,
-                )
-            });
-        let base_speed =
-            pitch_route.map_or(binding.motion.base_speed(), |route| route.sample_speed);
-        let update = if let Some(update) =
-            binding
-                .motion
-                .tick_with_speed(frames, sample_position, base_speed)
-        {
-            binding.was_active = true;
-            update
-        } else if pitch_route.is_some() {
-            binding.was_active = true;
-            let mut baseline = binding.motion.baseline();
-            baseline.sample_speed = base_speed;
-            baseline.sync_enabled = binding.manual_sync;
-            baseline
-        } else if binding.was_active {
-            binding.was_active = false;
-            let mut baseline = binding.motion.baseline();
-            baseline.sync_enabled = binding.manual_sync;
-            baseline
-        } else {
-            return;
-        };
-        let mut update = update;
-        if let (Some(pitch), Some(route)) = (&binding.pitch, pitch_route) {
-            update.oscillator_frequency = route.wave_after_modulation(
-                update.oscillator_frequency,
-                voice_frequency,
-                pitch.keytrack,
-            );
-            if let Kernel::PhaseVocoder(vocoder) = &mut self.nodes[pitch.vocoder_index].kernel {
-                vocoder.set_parameter(0, route.vocoder_mode as f32);
-                vocoder.set_parameter(1, route.vocoder_semitones);
-                vocoder.set_parameter(3, route.vocoder_mix);
-            }
-        } else if let Some(pitch) = &binding.pitch {
-            if let Kernel::PhaseVocoder(vocoder) = &mut self.nodes[pitch.vocoder_index].kernel {
-                for (id, value) in [
-                    (0, pitch.manual_vocoder[0]),
-                    (1, pitch.manual_vocoder[1]),
-                    (3, pitch.manual_vocoder[2]),
-                ] {
-                    vocoder.set_parameter(id, value);
-                }
-            }
-        }
-        Self::apply_directional_update(
-            &mut self.nodes,
-            binding.oscillator_index,
-            binding.sample_index,
-            update,
-        );
-    }
-
-    fn apply_directional_update(
-        nodes: &mut [CompiledNode],
-        oscillator: usize,
-        sample: usize,
-        update: DirectionalUpdate,
-    ) {
-        if let Kernel::SampleRegion(player) = &mut nodes[sample].kernel {
-            if update.sample_retrigger {
-                player.set_parameter(7, 1.0);
-            }
-            if update.sample_play {
-                player.set_parameter(6, 1.0);
-            }
-            player.set_parameter(0, update.sample_speed);
-        }
-        if let Kernel::Oscillator(osc) = &mut nodes[oscillator].kernel {
-            osc.set_parameter(1, update.oscillator_frequency);
-            osc.set_parameter(3, f32::from(update.sync_enabled));
-        }
     }
 
     pub fn node_count(&self) -> usize {
@@ -1015,13 +832,6 @@ impl ExecutionPlan {
                 route.0 = scratch.old_to_new[route.0];
             }
         }
-        if let Some(binding) = &mut self.main_directional {
-            binding.oscillator_index = scratch.old_to_new[binding.oscillator_index];
-            binding.sample_index = scratch.old_to_new[binding.sample_index];
-            if let Some(pitch) = &mut binding.pitch {
-                pitch.vocoder_index = scratch.old_to_new[pitch.vocoder_index];
-            }
-        }
         for (index, _, _) in &mut self.midi_stack {
             *index = scratch.old_to_new[*index];
         }
@@ -1087,8 +897,10 @@ impl ExecutionPlan {
                 Kernel::StereoWidener(widener) if band == 0 => Some(widener.correlation()),
                 Kernel::SampleRegion(player) => player.meter(band),
                 Kernel::Oscillator(oscillator) => oscillator.meter(band),
+                #[cfg(feature = "pack-spectral")]
                 Kernel::PhaseVocoder(vocoder) if band <= 3 => Some(vocoder.target_parameter(band)),
                 Kernel::SampleInstrument(instrument) => instrument.meter(band),
+                #[cfg(feature = "pack-spectral")]
                 Kernel::MainVoiceBank(bank) => bank.meter(band),
                 Kernel::Custom { node, .. } => node.meter(band),
                 _ => None,

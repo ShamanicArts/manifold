@@ -58,11 +58,11 @@ use crate::looper_control::{
     TempoInference, TransportState,
 };
 use crate::cv_compare::MainCompare;
-use crate::pitch_motion::{DirectionalUpdate, MainDirectionalMotion};
-use crate::pitch_routing::route_main_pitch;
 use crate::cv_range::MainRangeMapper;
+#[cfg(feature = "pack-spectral")]
 use crate::voice_bank::{MainTemporalRecipe, MainVoiceBank};
 use crate::voice_allocator::VoiceAllocator;
+#[cfg(feature = "pack-spectral")]
 use crate::partial_nodes::{PartialDrive, PartialMorph, PartialShape, PartialSource, TemporalResynth};
 use crate::pitch_nodes::{Keytrack, PitchMotion};
 use crate::midi_cv::{MidiCv, MidiCvSource};
@@ -80,6 +80,7 @@ use crate::midi_velocity_mapper::MidiVelocityMapper;
 use crate::multitap_delay::{self, MultitapDelay};
 use crate::noise::NoiseGenerator;
 use crate::oscillator::Oscillator;
+#[cfg(feature = "pack-spectral")]
 use crate::phase_vocoder::{self, PhaseVocoder};
 #[cfg(feature = "pack-fx")]
 use crate::phaser::Phaser;
@@ -97,6 +98,7 @@ use crate::sample_instrument::SampleInstrument;
 use crate::sample_region::{SampleRegion, ValidatedStereo};
 #[cfg(feature = "pack-fx")]
 use crate::shimmer::{self, Shimmer};
+#[cfg(feature = "pack-spectral")]
 use crate::sine_bank::{self, PartialSet, SineBank};
 use crate::slew_limiter::SlewLimiter;
 #[cfg(feature = "pack-spectral")]
@@ -107,6 +109,7 @@ use crate::stereo_delay::StereoDelay;
 use crate::stereo_widener::{self, StereoWidener};
 #[cfg(feature = "pack-fx")]
 use crate::stutter::{self, Stutter};
+#[cfg(feature = "pack-spectral")]
 use crate::temporal_partials::TemporalFrame;
 #[cfg(feature = "pack-fx")]
 use crate::transient_shaper::{self, TransientShaper};
@@ -289,14 +292,19 @@ pub enum NodeKind {
     /// way to feed a value back upstream (envelope levels into an allocator).
     CvFeedback,
     /// An authored partial set (target 0) as a `partials` source.
+    #[cfg(feature = "pack-spectral")]
     PartialSet,
     /// Spectral stretch/tilt and optional ratio normalisation of a partial set.
+    #[cfg(feature = "pack-spectral")]
     PartialShape { params: [f32; 3] },
     /// Re-weight a partial set's first eight partials by a waveform's harmonic series.
+    #[cfg(feature = "pack-spectral")]
     PartialDrive { params: [f32; 2] },
     /// Main's morph between two partial sets: position, depth, curve.
+    #[cfg(feature = "pack-spectral")]
     PartialMorph { params: [f32; 3] },
     /// A table of partial frames (targets 0..N) swept by a position input.
+    #[cfg(feature = "pack-spectral")]
     TemporalResynth { params: [f32; 3] },
     /// Main's keytrack: voice frequency in, wave frequency / sample ratio / semitones out.
     Keytrack { params: [f32; 3] },
@@ -391,6 +399,7 @@ pub enum NodeKind {
     Resonator {
         params: [f32; resonator::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-spectral")]
     SineBank {
         params: [f32; sine_bank::PARAM_COUNT],
     },
@@ -406,6 +415,7 @@ pub enum NodeKind {
     PitchShifter {
         params: [f32; pitch_shifter::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-spectral")]
     PhaseVocoder {
         params: [f32; phase_vocoder::PARAM_COUNT],
     },
@@ -426,6 +436,7 @@ pub enum NodeKind {
     },
     SampleRegion,
     SampleInstrument,
+    #[cfg(feature = "pack-spectral")]
     MainVoiceBank {
         fft_order: u32,
     },
@@ -576,9 +587,13 @@ impl NodeKind {
             Self::Oscillator { .. }
             | Self::ExtendedOscillator { .. }
             | Self::PulseOscillator { .. } => "sync",
+            #[cfg(feature = "pack-spectral")]
             Self::SineBank { .. } => if port == 0 { "sync" } else { "partials" },
+            #[cfg(feature = "pack-spectral")]
             Self::PartialShape { .. } | Self::PartialDrive { .. } => "partials",
+            #[cfg(feature = "pack-spectral")]
             Self::PartialMorph { .. } => if port == 0 { "a" } else { "b" },
+            #[cfg(feature = "pack-spectral")]
             Self::TemporalResynth { .. } => "position",
             Self::Keytrack { .. } => "pitch",
             Self::PitchMotion { .. } => ["frequency", "speed", "position", "gate"][port],
@@ -714,9 +729,14 @@ impl NodeKind {
             | Self::Comb { .. }
             | Self::Allpass { .. }
             | Self::FrequencyShift { .. } => 1,
-            Self::RecordModePolicy | Self::ControlValue { .. } | Self::PartialSet => 0,
+            Self::RecordModePolicy | Self::ControlValue { .. } => 0,
+            #[cfg(feature = "pack-spectral")]
+            Self::PartialSet => 0,
+            #[cfg(feature = "pack-spectral")]
             Self::PartialShape { .. } | Self::PartialDrive { .. } | Self::TemporalResynth { .. } => 1,
-            Self::PartialMorph { .. } | Self::SineBank { .. } | Self::SampleRegion => 2,
+            #[cfg(feature = "pack-spectral")]
+            Self::PartialMorph { .. } | Self::SineBank { .. } => 2,
+            Self::SampleRegion => 2,
             Self::Keytrack { .. } => 1,
             Self::PitchMotion { .. } => 4,
             Self::TempoInference => 1,
@@ -741,10 +761,8 @@ impl NodeKind {
             | Self::ExtendedOscillator { .. }
             | Self::PulseOscillator { .. }
             | Self::SampleInstrument
-            | Self::MainVoiceBank { .. }
             | Self::Svf
             | Self::SlewAudio { .. }
-            | Self::PhaseVocoder { .. }
             | Self::SlewControl { .. }
             | Self::AttenuverterBias { .. }
             | Self::CvCompare
@@ -760,6 +778,8 @@ impl NodeKind {
             | Self::Granulator { .. }
             | Self::Eq8 { .. }
             | Self::LegacyFilter { .. }
+            | Self::PhaseVocoder { .. }
+            | Self::MainVoiceBank { .. }
             | Self::SpectrumAnalyzer { .. }
             | Self::FftSpectrum { .. } => 1,
             #[cfg(feature = "pack-fx")]
@@ -815,6 +835,7 @@ impl NodeKind {
         if port >= self.output_port_count() {
             return None;
         }
+        #[cfg(feature = "pack-spectral")]
         if matches!(
             self,
             Self::PartialSet
@@ -902,23 +923,30 @@ impl NodeKind {
                 | Self::VoiceSynth
                 | Self::SampleRegion
                 | Self::SampleInstrument
-                | Self::MainVoiceBank { .. }
                 | Self::VoiceAllocator { .. }
         ) && port == 0
         {
+            return SignalKind::Midi;
+        }
+        #[cfg(feature = "pack-spectral")]
+        if matches!(self, Self::MainVoiceBank { .. }) && port == 0 {
             return SignalKind::Midi;
         }
         if matches!(
             self,
             Self::VoiceAllocator { .. }
                 | Self::CvFeedback
-                | Self::TemporalResynth { .. }
                 | Self::Keytrack { .. }
                 | Self::PitchMotion { .. }
         ) || matches!(self, Self::SampleRegion) && port == 1
         {
             return SignalKind::Control;
         }
+        #[cfg(feature = "pack-spectral")]
+        if matches!(self, Self::TemporalResynth { .. }) {
+            return SignalKind::Control;
+        }
+        #[cfg(feature = "pack-spectral")]
         if matches!(self, Self::PartialShape { .. } | Self::PartialDrive { .. } | Self::PartialMorph { .. })
             || matches!(self, Self::SineBank { .. }) && port == 1
         {
@@ -1020,6 +1048,7 @@ impl NodeKind {
                     && width.is_finite()
                     && (0.01..=0.99).contains(width)
             }
+            #[cfg(feature = "pack-spectral")]
             Self::MainVoiceBank { fft_order } => (9..=12).contains(fft_order),
             Self::NoiseGenerator { level, color } => level.is_finite() && color.is_finite(),
             Self::Lfo { waveform, rate } => *waveform <= 2 && rate.is_finite(),
@@ -1089,10 +1118,14 @@ impl NodeKind {
             #[cfg(feature = "pack-fx")]
             Self::FrequencyShift { params } => params.iter().all(|value| value.is_finite()),
             Self::VoiceAllocator { voices } => *voices >= 1,
-            Self::CvFeedback | Self::PartialSet => true,
+            Self::CvFeedback => true,
+            #[cfg(feature = "pack-spectral")]
+            Self::PartialSet => true,
+            #[cfg(feature = "pack-spectral")]
             Self::PartialShape { params } | Self::PartialMorph { params } | Self::TemporalResynth { params } => {
                 params.iter().all(|value| value.is_finite())
             }
+            #[cfg(feature = "pack-spectral")]
             Self::PartialDrive { params } => params.iter().all(|value| value.is_finite()),
             Self::Keytrack { params } => params.iter().all(|value| value.is_finite()),
             Self::PitchMotion { params } => params.iter().all(|value| value.is_finite()),
@@ -1140,6 +1173,7 @@ impl NodeKind {
             Self::FormantFilter { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::Resonator { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-spectral")]
             Self::SineBank { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::ReverseDelay { params } => params.iter().all(|value| value.is_finite()),
@@ -1147,6 +1181,7 @@ impl NodeKind {
             Self::Stutter { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::PitchShifter { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-spectral")]
             Self::PhaseVocoder { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::Shimmer { params } => params.iter().all(|value| value.is_finite()),
@@ -1247,12 +1282,50 @@ struct CompiledNode {
     host_input: Option<[Option<InputChannel>; 2]>,
     scratch: Vec<f32>,
     additional_outputs: Vec<Vec<f32>>,
-    /// The partial set this node published for the current block, if its
-    /// output is a `partials` port, and a revision that changes with it.
-    partial_output: PartialSet,
+    /// The packed partial set this node published for the current block
+    /// (`[revision, count, fundamental, 32 * 4 partials]`), if its output is a
+    /// `partials` port, and a monotonic revision that changes with it.
+    partial_output: [f32; crate::PARTIALS_BLOCK_FLOATS],
     partial_revision: u64,
     /// The producer revision a `partials` consumer last loaded.
+    #[cfg_attr(not(feature = "pack-spectral"), allow(dead_code))]
     partial_seen: u64,
+}
+
+#[cfg(feature = "pack-spectral")]
+pub(super) fn pack_partial_set_wire(revision: u64, set: &PartialSet) -> [f32; crate::PARTIALS_BLOCK_FLOATS] {
+    let mut out = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
+    out[0] = (revision & 0x00FF_FFFF) as f32;
+    let count = set.count.min(sine_bank::MAX_PARTIALS);
+    out[1] = count as f32;
+    out[2] = set.fundamental;
+    for i in 0..count {
+        let p = set.partials[i];
+        let base = 3 + i * 4;
+        out[base] = p.frequency;
+        out[base + 1] = p.amplitude;
+        out[base + 2] = p.phase;
+        out[base + 3] = p.decay_rate;
+    }
+    out
+}
+
+#[cfg(feature = "pack-spectral")]
+pub(super) fn unpack_partial_set_wire(buf: &[f32; crate::PARTIALS_BLOCK_FLOATS]) -> PartialSet {
+    let mut set = PartialSet::default();
+    let count = (buf[1].round().clamp(0.0, sine_bank::MAX_PARTIALS as f32)) as usize;
+    set.count = count;
+    set.fundamental = if buf[2].is_finite() && buf[2] > 0.0 { buf[2] } else { 440.0 };
+    for i in 0..count {
+        let base = 3 + i * 4;
+        set.partials[i] = sine_bank::Partial {
+            frequency: buf[base],
+            amplitude: buf[base + 1],
+            phase: buf[base + 2],
+            decay_rate: buf[base + 3],
+        };
+    }
+    set
 }
 
 impl CompiledNode {
@@ -1274,7 +1347,6 @@ pub struct ExecutionPlan {
     resource_match_scratch: Vec<bool>,
     nodes: Vec<CompiledNode>,
     route_scratch: Option<RouteScratch>,
-    main_directional: Option<MainDirectionalBinding>,
     sample_rate: f32,
     output_index: Option<usize>,
     io: Option<CompiledIo>,
@@ -1307,25 +1379,6 @@ struct RouteScratch {
     order: Vec<usize>,
     old_to_new: Vec<usize>,
     slots: Vec<Option<CompiledNode>>,
-}
-
-struct MainDirectionalBinding {
-    oscillator_index: usize,
-    sample_index: usize,
-    motion: MainDirectionalMotion,
-    was_active: bool,
-    manual_sync: bool,
-    pitch: Option<MainPitchBinding>,
-}
-
-struct MainPitchBinding {
-    vocoder_index: usize,
-    enabled: bool,
-    root_note: f32,
-    keytrack: u32,
-    semitones: f32,
-    mode: u32,
-    manual_vocoder: [f32; 3],
 }
 
 #[cfg(test)]

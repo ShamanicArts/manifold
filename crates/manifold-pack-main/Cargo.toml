@@ -1,0 +1,13 @@
+[package]
+name = "manifold-pack-main"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dynamically loadable manifold-node-v1 pack hosting the Main additive/sample voice bank."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+manifold-node = { version = "0.1.0", path = "../manifold-node" }
+manifold-core = { version = "0.1.0", path = "../manifold-core", default-features = false, features = ["pack-spectral"] }

@@ -111,6 +111,8 @@ mod native_bridge {
         NATIVE_HOST.with_borrow_mut(|h| {
             let in_slice = unsafe { std::slice::from_raw_parts(in_ptrs, in_ports * 2) };
             for port in 0..in_ports {
+                let is_partials = h.input_signal(handle, port) == Some(manifold_core::graph::SignalKind::Partials);
+                let copy_len = if is_partials { manifold_core::PARTIALS_BLOCK_FLOATS } else { frames };
                 for ch in 0..2 {
                     let src_addr = in_slice[port * 2 + ch];
                     if src_addr == 0 {
@@ -119,7 +121,7 @@ mod native_bridge {
                     let dst = h.input_ptr(handle, port, ch);
                     if !dst.is_null() {
                         unsafe {
-                            std::ptr::copy_nonoverlapping(src_addr as *const f32, dst, frames);
+                            std::ptr::copy_nonoverlapping(src_addr as *const f32, dst, copy_len);
                         }
                     }
                 }
@@ -129,6 +131,8 @@ mod native_bridge {
             }
             let out_slice = unsafe { std::slice::from_raw_parts(out_ptrs, out_ports * 2) };
             for port in 0..out_ports {
+                let is_partials = h.output_signal(handle, port) == Some(manifold_core::graph::SignalKind::Partials);
+                let copy_len = if is_partials { manifold_core::PARTIALS_BLOCK_FLOATS } else { frames };
                 for ch in 0..2 {
                     let dst_addr = out_slice[port * 2 + ch];
                     if dst_addr == 0 {
@@ -137,7 +141,7 @@ mod native_bridge {
                     let src = h.output_ptr(handle, port, ch);
                     if !src.is_null() {
                         unsafe {
-                            std::ptr::copy_nonoverlapping(src, dst_addr as *mut f32, frames);
+                            std::ptr::copy_nonoverlapping(src, dst_addr as *mut f32, copy_len);
                         }
                     }
                 }
@@ -310,6 +314,11 @@ impl CustomNode for DynamicWasmNode {
                         in_ptrs[port * 2] = c.as_ptr() as Addr;
                     }
                 }
+                Some(SignalKind::Partials) => {
+                    if let Some(p) = ctx.input_partials(port) {
+                        in_ptrs[port * 2] = p.as_ptr() as Addr;
+                    }
+                }
                 _ => {}
             }
         }
@@ -326,6 +335,11 @@ impl CustomNode for DynamicWasmNode {
                 Some(SignalKind::Control) => {
                     if let Some(c) = ctx.output_control(port) {
                         out_ptrs[port * 2] = c.as_mut_ptr() as Addr;
+                    }
+                }
+                Some(SignalKind::Partials) => {
+                    if let Some(p) = ctx.output_partials(port) {
+                        out_ptrs[port * 2] = p.as_mut_ptr() as Addr;
                     }
                 }
                 _ => {}

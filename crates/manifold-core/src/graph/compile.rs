@@ -281,9 +281,18 @@ impl GraphDescription {
                 }),
                 scratch: vec![0.0; max_frames * 2],
                 additional_outputs: (1..self.nodes[index].kind.output_port_count())
-                    .map(|_| vec![0.0; max_frames * 2])
+                    .map(|port| {
+                        let min_len = if self.nodes[index].kind.output_port_signal(port)
+                            == Some(SignalKind::Partials)
+                        {
+                            crate::PARTIALS_BLOCK_FLOATS
+                        } else {
+                            0
+                        };
+                        vec![0.0; (max_frames * 2).max(min_len)]
+                    })
                     .collect(),
-                partial_output: PartialSet::default(),
+                partial_output: [0.0; crate::PARTIALS_BLOCK_FLOATS],
                 partial_revision: 0,
                 partial_seen: 0,
             });
@@ -318,7 +327,6 @@ impl GraphDescription {
                 slots: (0..nodes.len()).map(|_| None).collect(),
             }),
             nodes,
-            main_directional: None,
             sample_rate,
             max_frames,
             silence: vec![0.0; max_frames * 2],
