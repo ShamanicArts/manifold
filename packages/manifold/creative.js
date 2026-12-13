@@ -1,5 +1,7 @@
 // The creative front door. Expert graph operations have a separate entry point.
-import { getPrimitive, listPrimitives as listAllPrimitives } from './graph-workspace.js';
+import { GraphContractError, getPrimitive, listPrimitives as listAllPrimitives } from './graph-workspace.js';
+
+export { GraphContractError };
 
 const BOUNDARY_TYPES = new Set(['input.raw', 'input.sidechain', 'midi-input', 'output']);
 const toExportName = (type) => type.replace(/[.-]([a-z])/g, (_, letter) => letter.toUpperCase());

@@ -28,10 +28,17 @@
   "scripts": {
     "prepack": "../../scripts/build-wasm.sh && bash ../../scripts/build-prepared-wasm.sh"
   },
+  "bin": {
+    "manifold": "./cli.js"
+  },
   "exports": {
     ".": {
       "types": "./index.d.ts",
       "default": "./index.js"
+    },
+    "./headless": {
+      "types": "./headless.d.ts",
+      "default": "./headless.js"
     },
     "./browser": {
       "types": "./browser.d.ts",
@@ -169,6 +176,10 @@
     "README.md",
     "LICENSE",
     "SKILL.md",
+    "references",
+    "cli.js",
+    "headless.js",
+    "headless.d.ts",
     "midi-control.js",
     "midi-control.d.ts",
     "web-view.js",

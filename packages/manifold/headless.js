@@ -1,0 +1,459 @@
+import { readFile } from 'node:fs/promises';
+import { PORT_CATALOG } from './catalog.generated.js';
+import { isDevice, lowerDevice } from './device.js';
+import { GraphWorkspace } from './graph-workspace.js';
+import { decodeSampleAsset } from './sample-assets.js';
+
+const KIND_CODES = Object.fromEntries(
+  Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]),
+);
+const DEFAULT_WASM_URL = new URL('./runtime/manifold_filter.wasm', import.meta.url);
+const BLOCK_FRAMES = 128;
+const CAPACITY = 2048;
+
+let cachedModule = null;
+let cachedWasmKey = null;
+
+async function compileWasm(wasmUrl = DEFAULT_WASM_URL) {
+  const key = String(wasmUrl);
+  if (cachedModule && cachedWasmKey === key) return cachedModule;
+  const bytes = await readFile(wasmUrl);
+  cachedModule = await WebAssembly.compile(bytes);
+  cachedWasmKey = key;
+  return cachedModule;
+}
+
+/** Generate a built-in stereo test signal (planar [left, right] Float32Arrays). */
+export function generateTestInput(kind = 'chord', frames = 48000, sampleRate = 48000) {
+  const left = new Float32Array(frames);
+  const right = new Float32Array(frames);
+  if (kind === 'silence') return [left, right];
+  if (kind === 'impulse') {
+    if (frames > 0) { left[0] = 0.9; right[0] = 0.9; }
+    return [left, right];
+  }
+  if (kind === 'sine') {
+    for (let i = 0; i < frames; i++) {
+      const v = 0.35 * Math.sin((2 * Math.PI * 220 * i) / sampleRate);
+      left[i] = v;
+      right[i] = v;
+    }
+    return [left, right];
+  }
+  if (kind === 'saw') {
+    for (let i = 0; i < frames; i++) {
+      const phL = ((110 * i) / sampleRate) % 1;
+      const phR = ((110.4 * i) / sampleRate) % 1;
+      left[i] = (phL * 2 - 1) * 0.25;
+      right[i] = (phR * 2 - 1) * 0.25;
+    }
+    return [left, right];
+  }
+  if (kind === 'noise') {
+    // Deterministic PRNG so headless A/B comparisons are exact and reproducible.
+    let s1 = 0x12345678;
+    let s2 = 0x9abcdef1;
+    const next = (s) => {
+      s ^= s << 13;
+      s ^= s >>> 17;
+      s ^= s << 5;
+      return s >>> 0;
+    };
+    for (let i = 0; i < frames; i++) {
+      s1 = next(s1);
+      s2 = next(s2);
+      left[i] = ((s1 / 0xffffffff) * 2 - 1) * 0.25;
+      right[i] = ((s2 / 0xffffffff) * 2 - 1) * 0.25;
+    }
+    return [left, right];
+  }
+  if (kind === 'chord') {
+    // Rich detuned C-minor saw triad (C2, G2, Eb3, Bb3) — exercises filter, drive, and stereo width.
+    const freqsL = [65.41, 98.0, 155.56, 233.08];
+    const freqsR = [65.58, 97.72, 156.02, 232.45];
+    for (let i = 0; i < frames; i++) {
+      const t = i / sampleRate;
+      const env = Math.min(1, t / 0.015) * (0.65 + 0.35 * Math.sin(2 * Math.PI * 2 * t));
+      let l = 0;
+      let r = 0;
+      for (let v = 0; v < freqsL.length; v++) {
+        l += (((freqsL[v] * t) % 1) * 2 - 1) * 0.12;
+        r += (((freqsR[v] * t) % 1) * 2 - 1) * 0.12;
+      }
+      left[i] = l * env;
+      right[i] = r * env;
+    }
+    return [left, right];
+  }
+  throw new RangeError(`Unknown test input "${kind}". Expected chord, saw, sine, noise, impulse, or silence.`);
+}
+
+/** Encode planar Float32Array channels as a standard 16-bit PCM WAV Buffer. */
+export function encodeWav(channels, sampleRate = 48000) {
+  const numChannels = channels.length;
+  const frames = channels[0]?.length ?? 0;
+  const dataBytes = frames * numChannels * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(numChannels, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * numChannels * 2, 28);
+  buf.writeUInt16LE(numChannels * 2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  let offset = 44;
+  for (let frame = 0; frame < frames; frame++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      const s = Math.max(-1, Math.min(1, channels[ch][frame] || 0));
+      buf.writeInt16LE(Math.round(s * 32767), offset);
+      offset += 2;
+    }
+  }
+  return buf;
+}
+
+/** Decode a 16-bit PCM or 32-bit float WAV Buffer into planar Float32Array channels. */
+export function decodeWav(buffer) {
+  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  const tag = (o) => String.fromCharCode(view.getUint8(o), view.getUint8(o + 1), view.getUint8(o + 2), view.getUint8(o + 3));
+  if (buffer.byteLength < 44 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') {
+    throw new Error('Expected a RIFF/WAVE audio file');
+  }
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 48000;
+  let bitsPerSample = 0;
+  let dataOffset = -1;
+  let dataSize = 0;
+  let pos = 12;
+  while (pos + 8 <= buffer.byteLength) {
+    const id = tag(pos);
+    const size = view.getUint32(pos + 4, true);
+    if (id === 'fmt ') {
+      audioFormat = view.getUint16(pos + 8, true);
+      numChannels = view.getUint16(pos + 10, true);
+      sampleRate = view.getUint32(pos + 12, true);
+      bitsPerSample = view.getUint16(pos + 22, true);
+    } else if (id === 'data') {
+      dataOffset = pos + 8;
+      dataSize = Math.min(size, buffer.byteLength - dataOffset);
+      break;
+    }
+    pos += 8 + size + (size & 1);
+  }
+  if (dataOffset < 0 || numChannels < 1) throw new Error('Malformed WAV file: missing fmt/data chunks');
+  const bytesPerSample = bitsPerSample / 8;
+  const frames = Math.floor(dataSize / (numChannels * bytesPerSample));
+  const channels = Array.from({ length: numChannels }, () => new Float32Array(frames));
+  let ptr = dataOffset;
+  for (let f = 0; f < frames; f++) {
+    for (let c = 0; c < numChannels; c++) {
+      if (audioFormat === 1 && bitsPerSample === 16) {
+        channels[c][f] = view.getInt16(ptr, true) / 32768;
+      } else if (audioFormat === 1 && bitsPerSample === 24) {
+        const raw = view.getUint8(ptr) | (view.getUint8(ptr + 1) << 8) | (view.getInt8(ptr + 2) << 16);
+        channels[c][f] = raw / 8388608;
+      } else if (audioFormat === 3 && bitsPerSample === 32) {
+        channels[c][f] = view.getFloat32(ptr, true);
+      } else {
+        throw new Error(`Unsupported WAV format=${audioFormat} bits=${bitsPerSample}`);
+      }
+      ptr += bytesPerSample;
+    }
+  }
+  return { sampleRate, channels };
+}
+
+const toDb = (linear) => (linear > 1e-12 ? +(20 * Math.log10(linear)).toFixed(2) : -Infinity);
+
+/** Compute calibrated DSP health and level metrics on planar Float32Array channels. */
+export function analyzeAudio(channels, sampleRate = 48000) {
+  const numChannels = channels.length;
+  const frames = channels[0]?.length ?? 0;
+  let sumSq = 0;
+  let peak = 0;
+  let sum = 0;
+  let nanCount = 0;
+  let infCount = 0;
+  let clippingSamples = 0;
+  let zeroCrossings = 0;
+  const totalSamples = frames * numChannels;
+  const perChannel = channels.map((ch) => {
+    let cSq = 0;
+    let cPeak = 0;
+    let cSum = 0;
+    let prev = 0;
+    for (let i = 0; i < frames; i++) {
+      const v = ch[i];
+      if (Number.isNaN(v)) { nanCount++; continue; }
+      if (!Number.isFinite(v)) { infCount++; continue; }
+      const a = Math.abs(v);
+      if (a >= 0.999) clippingSamples++;
+      if (a > cPeak) cPeak = a;
+      cSq += v * v;
+      cSum += v;
+      if (i > 0 && ((prev < 0 && v >= 0) || (prev >= 0 && v < 0))) zeroCrossings++;
+      prev = v;
+    }
+    sumSq += cSq;
+    if (cPeak > peak) peak = cPeak;
+    sum += cSum;
+    const cRms = frames > 0 ? Math.sqrt(cSq / frames) : 0;
+    return { rms: +cRms.toFixed(6), rmsDb: toDb(cRms), peak: +cPeak.toFixed(6), peakDb: toDb(cPeak) };
+  });
+
+  let stereoCorrelation = null;
+  if (numChannels >= 2 && frames > 0) {
+    let dot = 0;
+    let sqL = 0;
+    let sqR = 0;
+    const l = channels[0];
+    const r = channels[1];
+    for (let i = 0; i < frames; i++) {
+      const a = Number.isFinite(l[i]) ? l[i] : 0;
+      const b = Number.isFinite(r[i]) ? r[i] : 0;
+      dot += a * b;
+      sqL += a * a;
+      sqR += b * b;
+    }
+    const denom = Math.sqrt(sqL * sqR);
+    stereoCorrelation = denom > 1e-12 ? +(dot / denom).toFixed(4) : 1;
+  }
+
+  const rms = totalSamples > 0 ? Math.sqrt(sumSq / totalSamples) : 0;
+  const dcOffset = totalSamples > 0 ? sum / totalSamples : 0;
+  const durationSeconds = frames / sampleRate;
+  const zeroCrossingHz = durationSeconds > 0 && numChannels > 0
+    ? +((zeroCrossings / numChannels) / (2 * durationSeconds)).toFixed(1)
+    : 0;
+
+  return {
+    sampleRate,
+    channels: numChannels,
+    frames,
+    durationSeconds: +durationSeconds.toFixed(4),
+    rms: +rms.toFixed(6),
+    rmsDb: toDb(rms),
+    peak: +peak.toFixed(6),
+    peakDb: toDb(peak),
+    dcOffset: +dcOffset.toFixed(6),
+    nanCount,
+    infCount,
+    clippingSamples,
+    silent: peak < 1e-6,
+    stereoCorrelation,
+    zeroCrossingHz,
+    perChannel,
+  };
+}
+
+/** Quantify audible difference between two rendered takes (same length & channel count). */
+export function compareAudio(channelsA, channelsB, sampleRate = 48000) {
+  const statsA = analyzeAudio(channelsA, sampleRate);
+  const statsB = analyzeAudio(channelsB, sampleRate);
+  const numChannels = Math.min(channelsA.length, channelsB.length);
+  const frames = Math.min(channelsA[0]?.length ?? 0, channelsB[0]?.length ?? 0);
+  let diffSq = 0;
+  let maxAbsDiff = 0;
+  for (let c = 0; c < numChannels; c++) {
+    const a = channelsA[c];
+    const b = channelsB[c];
+    for (let i = 0; i < frames; i++) {
+      const d = Math.abs((b[i] || 0) - (a[i] || 0));
+      if (d > maxAbsDiff) maxAbsDiff = d;
+      diffSq += d * d;
+    }
+  }
+  const diffRms = frames * numChannels > 0 ? Math.sqrt(diffSq / (frames * numChannels)) : 0;
+  return {
+    diffRms: +diffRms.toFixed(6),
+    diffRmsDb: toDb(diffRms),
+    maxAbsDiff: +maxAbsDiff.toFixed(6),
+    rmsDeltaDb: Number.isFinite(statsA.rmsDb) && Number.isFinite(statsB.rmsDb)
+      ? +(statsB.rmsDb - statsA.rmsDb).toFixed(2)
+      : null,
+    peakDeltaDb: Number.isFinite(statsA.peakDb) && Number.isFinite(statsB.peakDb)
+      ? +(statsB.peakDb - statsA.peakDb).toFixed(2)
+      : null,
+    zeroCrossingDeltaHz: +(statsB.zeroCrossingHz - statsA.zeroCrossingHz).toFixed(1),
+    audibleDifference: diffRms > 1e-4,
+    a: statsA,
+    b: statsB,
+  };
+}
+
+/**
+ * Render a Manifold Device (or project JSON) headlessly through real manifold_filter.wasm in Node.
+ */
+export async function renderDevice(deviceOrProject, {
+  sampleRate = 48000,
+  seconds = 1.5,
+  input = 'chord',
+  controls = {},
+  notes = null,
+  wasmUrl = DEFAULT_WASM_URL,
+} = {}) {
+  const project = isDevice(deviceOrProject)
+    ? lowerDevice(deviceOrProject).project
+    : GraphWorkspace.fromProject(deviceOrProject).toProject();
+  if (project.signal.nodes.some((n) => n.customSpec)) {
+    throw new Error('Headless render currently supports built-in Rust/WASM nodes; custom Rust nodes require a custom-compiled Wasm engine.');
+  }
+
+  const module = await compileWasm(wasmUrl);
+  const instance = await WebAssembly.instantiate(module, {});
+  const engine = instance.exports;
+  if (engine.manifold_version() !== 5) throw new Error('Incompatible manifold_filter.wasm ABI version');
+
+  const graph = project.signal;
+  if (engine.manifold_graph_begin(graph.nodes.length, graph.connections.length) !== 1) {
+    throw new Error('Graph too large for Wasm runtime');
+  }
+  engine.manifold_graph_patchable(1);
+  for (const node of graph.nodes) {
+    const code = KIND_CODES[node.type];
+    if (code === undefined || engine.manifold_graph_node(node.id, code, node.a ?? 0, node.b ?? 0) !== 1) {
+      throw new Error(`Invalid graph node ${node.id} (${node.type})`);
+    }
+  }
+  for (const edge of graph.connections) {
+    if (engine.manifold_graph_edge_ports(edge.from, edge.outputPort ?? 0, edge.to, edge.inputPort) !== 1) {
+      throw new Error(`Invalid graph connection ${edge.from} -> ${edge.to}`);
+    }
+  }
+
+  const io = graph.io ?? null;
+  if (io) {
+    const ioBytes = new TextEncoder().encode(JSON.stringify(io));
+    if (engine.manifold_graph_io_begin(ioBytes.length) !== 1) throw new Error('Invalid graph I/O layout');
+    const ioPtr = engine.manifold_graph_io_ptr();
+    new Uint8Array(engine.memory.buffer, ioPtr, ioBytes.length).set(ioBytes);
+    if (engine.manifold_graph_io_commit() !== 1) throw new Error('Invalid graph I/O layout');
+  }
+
+  const postPrepare = [];
+  for (const param of graph.initialParameters ?? []) {
+    if (engine.manifold_graph_initial_parameter(param.nodeId, param.id, param.value) !== 1) {
+      postPrepare.push(param);
+    }
+  }
+  if (engine.manifold_prepare(sampleRate, CAPACITY) !== 1) throw new Error('Wasm graph preparation failed');
+  for (const param of postPrepare) {
+    if (engine.manifold_set_node_parameter(param.nodeId, param.id, param.value) !== 1) {
+      throw new Error(`Failed to set parameter ${param.nodeId}/${param.id}`);
+    }
+  }
+  if (engine.manifold_graph_reset_processing() !== 1) throw new Error('Graph state reset failed');
+
+  for (const asset of (project.assets ?? []).map(decodeSampleAsset)) {
+    const frames = asset.stereo.length / 2;
+    if (engine.manifold_sample_begin(asset.nodeId, frames, asset.sourceRate) !== 1) {
+      throw new Error(`Sample preparation failed for node ${asset.nodeId}`);
+    }
+    const ptr = engine.manifold_sample_ptr();
+    new Float32Array(engine.memory.buffer, ptr, asset.stereo.length).set(asset.stereo);
+    if (engine.manifold_sample_commit() !== 1) throw new Error(`Sample commit failed for node ${asset.nodeId}`);
+  }
+  for (const binding of project.sampleBindings ?? []) {
+    if (engine.manifold_sample_share(binding.sourceNodeId, binding.nodeId) !== 1) {
+      throw new Error(`Sample binding failed (${binding.sourceNodeId} -> ${binding.nodeId})`);
+    }
+  }
+
+  // Apply requested control overrides by name ('cutoff') or path ('/cutoff').
+  const appliedControls = {};
+  for (const [key, rawValue] of Object.entries(controls ?? {})) {
+    const value = Number(rawValue);
+    if (!Number.isFinite(value)) throw new RangeError(`Control "${key}" value must be finite (got ${rawValue})`);
+    const path = key.startsWith('/') ? key : `/${key}`;
+    const endpoint = (project.endpoints ?? []).find((e) => e.path === path);
+    if (!endpoint) {
+      const available = (project.endpoints ?? []).map((e) => e.path.replace(/^\//, '')).join(', ') || 'none';
+      throw new RangeError(`Unknown control "${key}". Available controls: ${available}`);
+    }
+    if (value < endpoint.min || value > endpoint.max) {
+      throw new RangeError(`Control "${key}" value ${value} is outside [${endpoint.min}, ${endpoint.max}]`);
+    }
+    if (engine.manifold_set_node_parameter(endpoint.nodeId, endpoint.id, value) !== 1) {
+      throw new Error(`Rust engine rejected control "${key}" = ${value}`);
+    }
+    appliedControls[path] = value;
+  }
+
+  const totalFrames = Math.max(BLOCK_FRAMES, Math.round(seconds * sampleRate));
+  const inputChannels = io ? io.inputs.reduce((sum, b) => sum + b.channels, 0) : 4;
+  const outputChannels = io ? Math.max(2, io.outputs.reduce((sum, b) => sum + b.channels, 0)) : 2;
+  const declaredOutCount = io ? io.outputs.reduce((sum, b) => sum + b.channels, 0) : 2;
+
+  let sourceChannels;
+  if (Array.isArray(input)) {
+    sourceChannels = input;
+  } else if (inputChannels === 0) {
+    sourceChannels = [];
+  } else {
+    sourceChannels = generateTestInput(input, totalFrames, sampleRate);
+  }
+
+  // Schedule MIDI events if the graph has a midi-input node.
+  const midiNode = graph.nodes.find((n) => n.type === 'midi-input');
+  const events = [];
+  if (midiNode) {
+    const schedule = notes ?? [
+      { note: 60, velocity: 100, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
+      { note: 63, velocity: 92, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
+      { note: 67, velocity: 96, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
+    ];
+    for (const item of schedule) {
+      const onFrame = Math.max(0, Math.round((item.start ?? 0) * sampleRate));
+      const offFrame = Math.min(totalFrames - 1, Math.round(((item.start ?? 0) + (item.duration ?? 0.5)) * sampleRate));
+      events.push({ frame: onFrame, nodeId: midiNode.id, kind: 0, channel: item.channel ?? 0, note: item.note, velocity: item.velocity ?? 100 });
+      events.push({ frame: offFrame, nodeId: midiNode.id, kind: 1, channel: item.channel ?? 0, note: item.note, velocity: 0 });
+    }
+    events.sort((a, b) => a.frame - b.frame);
+  }
+
+  const inputView = new Float32Array(engine.memory.buffer, engine.manifold_input_ptr(), CAPACITY * Math.max(1, inputChannels));
+  const outputView = new Float32Array(engine.memory.buffer, engine.manifold_output_ptr(), CAPACITY * outputChannels);
+  const outputs = Array.from({ length: Math.max(1, declaredOutCount) }, () => new Float32Array(totalFrames));
+
+  let eventCursor = 0;
+  for (let frame = 0; frame < totalFrames; frame += BLOCK_FRAMES) {
+    const count = Math.min(BLOCK_FRAMES, totalFrames - frame);
+    if (inputChannels > 0) {
+      for (let ch = 0; ch < inputChannels; ch++) {
+        const src = sourceChannels[ch] ?? sourceChannels[ch % Math.max(1, sourceChannels.length)];
+        const base = ch * CAPACITY;
+        for (let i = 0; i < count; i++) {
+          inputView[base + i] = src && frame + i < src.length ? src[frame + i] : 0;
+        }
+      }
+    }
+    while (eventCursor < events.length && events[eventCursor].frame < frame + count) {
+      const ev = events[eventCursor++];
+      engine.manifold_event_push(ev.nodeId, ev.frame - frame, ev.kind, ev.channel, ev.note, ev.velocity, 0);
+    }
+    if (engine.manifold_process(count) !== 1) {
+      throw new Error(`Wasm audio processing failed at frame ${frame}`);
+    }
+    for (let ch = 0; ch < declaredOutCount; ch++) {
+      const base = ch * CAPACITY;
+      outputs[ch].set(outputView.subarray(base, base + count), frame);
+    }
+  }
+
+  const activeOutputs = declaredOutCount > 0 ? outputs.slice(0, declaredOutCount) : [];
+  return {
+    sampleRate,
+    channels: declaredOutCount,
+    frames: totalFrames,
+    outputs: activeOutputs,
+    appliedControls,
+    stats: analyzeAudio(activeOutputs, sampleRate),
+  };
+}

@@ -887,7 +887,15 @@ function presenter(device, paint, view) {
         drawn.add(path);
         ui.parameter(path, { ...declared, ...options });
       },
-      label: (text, { id, ...options } = {}) => ui.label(text, id, options),
+      label(text, options = {}) {
+        if (typeof options === 'string') {
+          fail(
+            `ui.label(text, options?) takes text first and an optional { id, group, fontSize, style } object — did you mean ui.label(${JSON.stringify(options)}, { id: ${JSON.stringify(text)} })?`,
+          );
+        }
+        const { id, ...rest } = options ?? {};
+        return ui.label(text, id, rest);
+      },
       curve: (options) => ui.curve(options),
       keyboard: (options = {}) => ui.keyboard(options),
       // The response of a filter whose controls are named type, cutoff and resonance.
