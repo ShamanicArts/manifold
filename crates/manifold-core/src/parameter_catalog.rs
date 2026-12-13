@@ -288,6 +288,7 @@ const CV_MATH: [ParameterSpec; 2] = [
 const CV_CURVE: [ParameterSpec; 2] = [p(0, 0.0, 4.0, 0.0, true), p(1, 0.0, 1.0, 1.0, false)];
 const CV_SELECT: [ParameterSpec; 1] = [p(0, 0.0, 3.0, 0.0, true)];
 const AUDIO_SWITCH: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.0, true)];
+const MIDI_SWITCH: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.0, true)];
 const CV_CONVERT: [ParameterSpec; 1] = [p(0, 0.0, 9.0, 0.0, true)];
 const CLOCK: [ParameterSpec; 4] = [
     p(0, 20.0, 300.0, 120.0, false),
@@ -506,6 +507,7 @@ pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
         "cv-curve" => &CV_CURVE,
         "cv-select" => &CV_SELECT,
         "audio-switch" => &AUDIO_SWITCH,
+        "midi-switch" => &MIDI_SWITCH,
         "cv-convert" => &CV_CONVERT,
         "clock" => &CLOCK,
         "ramp" => &RAMP,

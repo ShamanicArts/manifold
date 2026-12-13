@@ -28,6 +28,7 @@ const LIVE_ROUTE_TYPES: &[&str] = &[
     "stereo-widener",
     "midi-input",
     "midi-transpose",
+    "midi-switch",
     "voice-synth",
     "loop-capture",
     "loop-layer",

@@ -56,6 +56,7 @@ export const midiCc: AuthorPrimitive<'midi-cc'>;
 export const midiInput: AuthorPrimitive<'midi-input'>;
 export const midiNoteFilter: AuthorPrimitive<'midi-note-filter'>;
 export const midiScaleQuantizer: AuthorPrimitive<'midi-scale-quantizer'>;
+export const midiSwitch: AuthorPrimitive<'midi-switch'>;
 export const midiTranspose: AuthorPrimitive<'midi-transpose'>;
 export const midiVelocityMapper: AuthorPrimitive<'midi-velocity-mapper'>;
 export const mixer: AuthorPrimitive<'mixer'>;

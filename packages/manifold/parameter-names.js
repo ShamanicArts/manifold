@@ -318,6 +318,9 @@ export const PARAMETER_NAMES = {
   "audio-switch": {
     "0": "select"
   },
+  "midi-switch": {
+    "0": "select"
+  },
   "cv-convert": {
     "0": "mode"
   },

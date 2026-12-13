@@ -60,6 +60,7 @@ pub(super) enum Kernel {
     CvCurve(CvCurve),
     CvSelect(CvSelect),
     AudioSwitch(AudioSwitch),
+    MidiSwitch(MidiSwitch),
     CvConvert(CvConvert),
     Clock(Clock),
     Ramp(Ramp),
@@ -202,6 +203,7 @@ impl Kernel {
             Self::CvCurve(node) => node.reset(),
             Self::CvSelect(node) => node.reset(),
             Self::AudioSwitch(node) => node.reset(),
+            Self::MidiSwitch(node) => node.reset(),
             Self::CvConvert(node) => node.reset(),
             Self::Clock(node) => node.reset(),
             Self::Ramp(node) => node.reset(),
@@ -439,6 +441,7 @@ impl Kernel {
             NodeKind::AudioSwitch { select } => {
                 Self::AudioSwitch(AudioSwitch::new(sample_rate, *select))
             }
+            NodeKind::MidiSwitch { select } => Self::MidiSwitch(MidiSwitch::new(*select)),
             NodeKind::CvConvert { mode } => Self::CvConvert(CvConvert::new(*mode)),
             NodeKind::Clock { tempo, division } => {
                 Self::Clock(Clock::new(sample_rate, *tempo, *division))
@@ -903,6 +906,7 @@ impl Kernel {
             | Self::MidiNoteFilter(_)
             | Self::MidiScaleQuantizer(_)
             | Self::MidiVelocityMapper(_)
+            | Self::MidiSwitch(_)
             | Self::VoiceSynth(_)
             | Self::SampleRegion(_)
             | Self::SampleInstrument(_)
@@ -958,6 +962,7 @@ impl Kernel {
             (Kernel::CvCurve(node), id) => node.target_parameter(id),
             (Kernel::CvSelect(node), id) => node.target_parameter(id),
             (Kernel::AudioSwitch(node), id) => node.target_parameter(id),
+            (Kernel::MidiSwitch(node), id) => node.target_parameter(id),
             (Kernel::CvConvert(node), id) => node.target_parameter(id),
             (Kernel::Clock(node), id) => node.target_parameter(id),
             (Kernel::Ramp(node), id) => node.target_parameter(id),

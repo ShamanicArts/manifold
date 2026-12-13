@@ -82,6 +82,8 @@ export interface NamedParameters {
   'cv-select': 'select';
   /** select [int 0..1, def 0] */
   'audio-switch': 'select';
+  /** select [int 0..1, def 0] */
+  'midi-switch': 'select';
   /** mode [int 0..9, def 0] */
   'cv-convert': 'mode';
   /** tempo [20..300, def 120], division [int 0..9, def 2], run [int 0..1, def 1], pulseWidth [0.05..0.95, def 0.5] */

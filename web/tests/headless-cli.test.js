@@ -12,6 +12,8 @@ import {
   lowPassFilter,
   modulatedSvf,
   lfo,
+  midiSwitch,
+  midiTranspose,
   voiceSynth,
 } from '@shamanicarts/manifold';
 import {
@@ -77,6 +79,22 @@ test('headless renderDevice runs real Rust/WASM DSP for effects and instruments 
   assert.equal(noteTake.stats.silent, false);
   const pitches = analyzePitches(noteTake.outputs, noteTake.sampleRate);
   assert.ok(pitches.uniqueMidi.includes(69), `expected MIDI 69 (A4), got ${JSON.stringify(pitches.uniqueMidi)}`);
+
+  // Verify midiSwitch selects between two MIDI branches cleanly in real WASM audio
+  const swSynth = createInstrument({ id: 'midi-switch-test', name: 'MIDI Switch Test' });
+  const up = swSynth.add('up', midiTranspose).configure({ semitones: 12 });
+  const sw = swSynth.add('sw', midiSwitch).configure({ select: 0 });
+  const swVoice = swSynth.add('voice', voiceSynth).configure({ waveform: 0, level: 0.3 });
+  swSynth.control('select', sw.parameters.select);
+  swSynth.connect(swSynth.inputs.midi, sw.inputs['in-1']);
+  swSynth.connect(swSynth.inputs.midi, up.inputs.midi);
+  swSynth.connect(up.outputs.out, sw.inputs['in-2']);
+  swSynth.connect(sw.outputs.out, swVoice.inputs.midi);
+  swSynth.connect(swVoice.outputs.out, swSynth.outputs.audio);
+  const direct = await renderDevice(swSynth, { seconds: 0.45, controls: { select: 0 }, notes: [{ note: 60, velocity: 110, start: 0.01, duration: 0.35 }] });
+  const shifted = await renderDevice(swSynth, { seconds: 0.45, controls: { select: 1 }, notes: [{ note: 60, velocity: 110, start: 0.01, duration: 0.35 }] });
+  assert.ok(analyzePitches(direct.outputs, direct.sampleRate).uniqueMidi.includes(60));
+  assert.ok(analyzePitches(shifted.outputs, shifted.sampleRate).uniqueMidi.includes(72));
 });
 
 test('manifold CLI describe, init, inspect, and render --compare work end-to-end', () => {

@@ -25,7 +25,7 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 
 | Entrypoint | Purpose |
 |---|---|
-| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 103 DSP primitives |
+| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 104 DSP primitives |
 | `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold_filter.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
@@ -123,16 +123,17 @@ fx.present((ui, live) => {
 export default fx;
 ```
 
-## 5. Available Primitives (103 Rust/WASM Nodes)
+## 5. Available Primitives (104 Rust/WASM Nodes)
 
-Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices.
+Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices. Manifold ships both **atomic building blocks** (oscillators, filters, combs, allpasses, pitch shifters, voice allocators, CV math, switches — compose your own custom voices, shimmers, and FX networks freely!) and **high-level convenience macros** (like `voiceSynth` or `shimmer` when you want a ready-made stage).
 
-- **Generators & Instruments:** `sineOscillator`, `sawOscillator`, `pulseOscillator`, `oscillator`, `extendedOscillator`, `noise`, `sineBank`, `voiceSynth`, `mainVoiceBank`, `sampleInstrument`, `sampleRegion`, `granulator`, `temporalResynth`
-- **Filters & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `legacyFilter`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
-- **Time, Space & Glitch:** `stereoDelay`, `multitapDelay`, `reverseDelay`, `reverb`, `shimmer`, `chorus`, `phaser`, `stutter`, `pitchShifter`, `phaseVocoder`, `frequencyShift`, `loopCapture`, `loopLayer`, `retrospectiveCapture`
+- **Atomic Oscillators & Sources:** `sineOscillator`, `sawOscillator`, `pulseOscillator`, `oscillator`, `extendedOscillator`, `noise`, `sineBank`, `sampleRegion`
+- **All-in-One Voice Macros:** `voiceSynth`, `mainVoiceBank`, `sampleInstrument`, `granulator`, `temporalResynth`
+- **Filters, Resonators & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `legacyFilter`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
+- **Time, Space & Pitch:** `stereoDelay`, `multitapDelay`, `reverseDelay`, `pitchShifter`, `phaseVocoder`, `frequencyShift`, `chorus`, `phaser`, `stutter`, `loopCapture`, `loopLayer`, `retrospectiveCapture`, plus space macros `reverb`, `shimmer`
 - **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion`, `waveShaper`, `bitCrusher`, `compressor`, `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
 - **Modulation, Clocks & Control:** `lfo`, `adsr`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock`, `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`
-- **MIDI & Harmony:** `midiInput`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer`
+- **MIDI & Harmony:** `midiInput`, `midiSwitch`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer`
 - **Routing & Analysis:** `mixer`, `mixer9`, `sum2`, `crossfader`, `linearBlend`, `audioSwitch`, `fftSpectrum`, `spectrumAnalyzer`, `signalAnalysis`, `tempoInference`
 
 ## 6. Further Docs

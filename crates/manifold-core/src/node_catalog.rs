@@ -14,7 +14,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 107] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 108] = [
     WorkspaceType { id: "wave-shaper", code: 37, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "legacy-filter", code: 39, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "adsr", code: 12, a: 0.0, b: 0.0, arg_count: 0 },
@@ -186,6 +186,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 107] = [
     WorkspaceType { id: "midi-bend", code: 106, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "control-input", code: 107, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "link-clock", code: 108, a: 0.0, b: 0.0, arg_count: 0 },
+    WorkspaceType { id: "midi-switch", code: 109, a: 0.0, b: 0.0, arg_count: 1 },
     WorkspaceType { id: "sine-bank", code: 61, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType {
         id: "oscillator",
@@ -419,6 +420,7 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
         ],
         "cv-select" => &[ConstructorField { name: "select", argument: 0, min: 0.0, max: Some(3.0) }],
         "audio-switch" => &[ConstructorField { name: "select", argument: 0, min: 0.0, max: Some(1.0) }],
+        "midi-switch" => &[ConstructorField { name: "select", argument: 0, min: 0.0, max: Some(1.0) }],
         "cv-convert" => &[ConstructorField { name: "mode", argument: 0, min: 0.0, max: Some(9.0) }],
         "clock" => &[
             ConstructorField { name: "tempo", argument: 0, min: 20.0, max: Some(300.0) },
@@ -556,6 +558,7 @@ impl NodeKind {
             Self::MidiBend { .. } => "midi-bend",
             Self::ControlInput { .. } => "control-input",
             Self::LinkClock { .. } => "link-clock",
+            Self::MidiSwitch { .. } => "midi-switch",
             Self::Oscillator { .. } => "oscillator",
             Self::ExtendedOscillator { .. } => "extended-oscillator",
             Self::PulseOscillator { .. } => "pulse-oscillator",
@@ -764,6 +767,7 @@ impl NodeKind {
             106 => Self::MidiBend { params: crate::midi_cv::BEND_DEFAULTS },
             107 => Self::ControlInput { params: crate::remote_control::CONTROL_INPUT_DEFAULTS },
             108 => Self::LinkClock { params: crate::remote_control::LINK_CLOCK_DEFAULTS },
+            109 => Self::MidiSwitch { select: a as u32 },
             67 => Self::FixedGain { gain: a },
             21 => Self::SpectrumAnalyzer {
                 sensitivity: a,

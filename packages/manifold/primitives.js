@@ -56,6 +56,7 @@ export const midiCc = getPrimitive('midi-cc');
 export const midiInput = getPrimitive('midi-input');
 export const midiNoteFilter = getPrimitive('midi-note-filter');
 export const midiScaleQuantizer = getPrimitive('midi-scale-quantizer');
+export const midiSwitch = getPrimitive('midi-switch');
 export const midiTranspose = getPrimitive('midi-transpose');
 export const midiVelocityMapper = getPrimitive('midi-velocity-mapper');
 export const mixer = getPrimitive('mixer');

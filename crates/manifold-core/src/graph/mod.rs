@@ -57,6 +57,7 @@ pub const VOICE_LANE_NAMES: [&str; 4] = ["gate", "note", "pitch", "velocity"];
 use crate::midi_arpeggiator::MidiArpeggiator;
 use crate::midi_note_filter::MidiNoteFilter;
 use crate::midi_scale_quantizer::MidiScaleQuantizer;
+use crate::midi_switch::MidiSwitch;
 use crate::midi_transpose::{MAX_OUTPUT_EVENTS, MidiTranspose};
 use crate::midi_velocity_mapper::MidiVelocityMapper;
 use crate::multitap_delay::{self, MultitapDelay};
@@ -232,6 +233,9 @@ pub enum NodeKind {
         index: u32,
     },
     AudioSwitch {
+        select: u32,
+    },
+    MidiSwitch {
         select: u32,
     },
     CvConvert {
@@ -521,6 +525,7 @@ impl NodeKind {
                 });
             }
             Self::AudioSwitch { .. } => ["in-1", "in-2", "select"][port],
+            Self::MidiSwitch { .. } => ["in-1", "in-2"][port],
             Self::Clock { .. } => ["reset", "tempo"][port],
             Self::Ramp { .. } => "trigger",
             Self::CvCurve { .. } | Self::CvConvert { .. } | Self::EdgeDetector { .. } | Self::CvFeedback => "cv",
@@ -676,6 +681,7 @@ impl NodeKind {
             Self::CvMix { .. } => 4,
             Self::CvSelect { .. } => SELECT_INPUTS + 1,
             Self::AudioSwitch { .. } => 3,
+            Self::MidiSwitch { .. } => 2,
             Self::CvMath { .. } | Self::Clock { .. } => 2,
             Self::CvCurve { .. }
             | Self::CvConvert { .. }
@@ -806,6 +812,7 @@ impl NodeKind {
                 | Self::MidiArpeggiator { .. }
                 | Self::MidiScaleQuantizer { .. }
                 | Self::MidiVelocityMapper { .. }
+                | Self::MidiSwitch { .. }
         ) {
             return Some(SignalKind::Midi);
         }
@@ -858,6 +865,9 @@ impl NodeKind {
         if let Self::Custom { spec, .. } = self {
             return spec.inputs[port].signal;
         }
+        if matches!(self, Self::MidiSwitch { .. }) && port < 2 {
+            return SignalKind::Midi;
+        }
         if matches!(
             self,
             Self::MidiTranspose { .. }
@@ -865,6 +875,7 @@ impl NodeKind {
                 | Self::MidiArpeggiator { .. }
                 | Self::MidiScaleQuantizer { .. }
                 | Self::MidiVelocityMapper { .. }
+                | Self::MidiSwitch { .. }
                 | Self::MidiCc { .. }
                 | Self::MidiBend { .. }
                 | Self::VoiceSynth
@@ -1023,6 +1034,7 @@ impl NodeKind {
             }
             Self::CvSelect { index } => (*index as usize) < SELECT_INPUTS,
             Self::AudioSwitch { select } => *select <= 1,
+            Self::MidiSwitch { select } => *select <= 1,
             Self::CvConvert { mode } => *mode < crate::control_math::CONVERT_MODES,
             Self::Clock { tempo, division } => {
                 tempo.is_finite() && (*division as usize) < crate::control_math::CLOCK_DIVISIONS.len()
@@ -1269,7 +1281,7 @@ pub struct ExecutionPlan {
     max_frames: usize,
     silence: Vec<f32>,
     patchable: bool,
-    midi_stack: Vec<(usize, EventKind)>,
+    midi_stack: Vec<(usize, usize, EventKind)>,
     midi_trace: [Option<MidiTraceEntry>; MIDI_TRACE_CAPACITY],
     midi_trace_write: usize,
     midi_trace_count: usize,
