@@ -73,6 +73,8 @@ npx manifold package instrument.js --out ./dist-pkg
 npx manifold export instrument.js --out ./dist-plugin --repo /path/to/manifold
 ```
 
+For the same custom face in a plug-in, declare `device.webView({role:'instrument', source, dependencies, height, layout})` on the Device (see `examples/orbit.js`). Export the Device or its package manifest. Use `createDevicePackage(player)` for the face plus accepted browser edits. Raw `toProjectJson()` saves graph state only. The native WebView supports named parameter reads, writes, batches and DAW automation. Keep website-only markup, live `.present()` closures, file access, note injection and analysis outside that promise. Open the exported editor and exercise a control in both directions before claiming parity.
+
 At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `listPrimitives()` directly from `@shamanicarts/manifold`, or check `node_modules/@shamanicarts/manifold/parameter-names.generated.d.ts` (includes `[min..max, def]` inline) and `catalog.generated.d.ts`.
 
 ## 3. Core Rules

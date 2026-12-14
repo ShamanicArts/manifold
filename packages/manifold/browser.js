@@ -64,6 +64,7 @@ function player(context, host, close, extra = {}) {
       return host.values;
     },
     toProjectJson: () => host.toProjectJson(),
+    toPresentation: () => host.toPresentation(),
     controls: host.controls,
     presets: host.presets,
     setControl: (control, value) => host.setControl(control, value),

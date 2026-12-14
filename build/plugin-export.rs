@@ -15,6 +15,7 @@ fn main() {
     let exported = env::var_os("MANIFOLD_EXPORT_CONFIG").is_some();
     let default_graph;
     let default_package;
+    let mut editor = Vec::new();
     if let Some(path) = env::var_os("MANIFOLD_EXPORT_CONFIG") {
         let path = PathBuf::from(path)
             .canonicalize()
@@ -54,6 +55,15 @@ fn main() {
         assert_eq!(package["format"], "manifold.package");
         assert_eq!(package["schemaVersion"], 1);
         default_graph = serde_json::to_vec(&package["state"]).unwrap();
+        // Extract once at build time. Opening an editor must not parse a
+        // potentially sample-heavy product or execute a preset's UI source.
+        editor = serde_json::to_vec(&serde_json::json!({
+            "name": name,
+            "presentation": package["presentation"],
+            "endpoints": package["state"]["endpoints"],
+            "initialParameters": package["state"]["signal"]["initialParameters"],
+        }))
+        .unwrap();
         default_package = bytes;
         // Stable IDs depend only on the explicit product ID, never build time or source.
         for (kind, words) in [
@@ -74,6 +84,7 @@ fn main() {
     }
     fs::write(output.join("default-graph.json"), default_graph).unwrap();
     fs::write(output.join("default-package.json"), default_package).unwrap();
+    fs::write(output.join("editor.json"), editor).unwrap();
     let cstr = |value: &str| {
         format!(
             "match std::ffi::CStr::from_bytes_with_nul(&{:?}) {{ Ok(v) => v, Err(_) => panic!(\"invalid export label\") }}",
@@ -94,6 +105,7 @@ fn main() {
         pub const INSTRUMENT: bool = {instrument};
         pub const PROCESSOR: [u32; 4] = {processor:?};
         pub const CONTROLLER: [u32; 4] = {controller:?};
+        pub const EDITOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/editor.json"));
         pub const DEFAULT_GRAPH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/default-graph.json"));
         pub const DEFAULT_PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/default-package.json"));
     "#,

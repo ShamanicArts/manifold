@@ -193,6 +193,10 @@ export function createDevice({ id, name } = {}) {
     },
     input: (key, kind, options) => boundary('inputs', key, kind, options),
     output: (key, kind, options) => boundary('outputs', key, kind, options),
+    toPresentation() {
+      const { view, webView } = lowerDevice(device);
+      return webView ? { view, webView } : { view };
+    },
     toProjectJson() {
       return JSON.stringify(lowerDevice(device).project);
     },

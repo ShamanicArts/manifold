@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "vite build",
+    "build": "vite build && npm run build:editor",
+    "build:editor": "node build-editor.mjs",
     "test": "../scripts/check-port-catalog.sh && ../scripts/check-project-packages.sh && tsc --project ../packages/manifold/tsconfig.json && node --test tests/*.test.js",
     "preview": "vite preview --host 127.0.0.1",
     "format": "prettier --ignore-path ../.prettierignore --write \"../packages/manifold/**/*.{js,mjs,ts,mts}\" \"../packages/manifold-ui-web/**/*.{js,mjs,ts,mts}\" \"src/**/*.{js,mjs,ts,mts}\"",

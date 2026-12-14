@@ -35,6 +35,7 @@ export interface StartedDevice
   extends Pick<
     BrowserDeviceHost,
     | 'toProjectJson'
+    | 'toPresentation'
     | 'values'
     | 'controls'
     | 'presets'

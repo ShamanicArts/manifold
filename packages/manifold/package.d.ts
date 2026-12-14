@@ -13,6 +13,7 @@ export interface ProjectPackage {
     bundle: string;
     sha256: string;
   }>;
+  readonly presentation?: ReturnType<Device['toPresentation']>;
   readonly state: GraphWorkspaceProject;
 }
 
