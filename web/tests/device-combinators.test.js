@@ -300,3 +300,26 @@ export default fx;
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('extendedOscillator defaults to audible level and validate() warns when a macro overrides an exposed control', async () => {
+  const synth = createInstrument({ id: 'default-ext-osc', name: 'Default Ext Osc' });
+  const osc = synth.add(extendedOscillator, { waveform: 'supersaw' });
+  const flt = synth.add(modulatedSvf, { mode: 'lowpass', cutoff: 2400 });
+  synth.chain(osc, flt, synth.outputs.audio);
+  synth.control('cutoff', flt.parameters.cutoff);
+  assert.deepEqual(synth.validate().warnings, []);
+
+  // Without specifying `level`, extendedOscillator should still render real audible sound.
+  const rendered = await renderDevice(synth, { seconds: 0.25 });
+  assert.equal(rendered.stats.silent, false);
+  assert.equal(rendered.stats.nanCount, 0);
+
+  // Wiring a macro onto the same parameter warns that static/preset writes to /cutoff are overridden.
+  synth.macro('bloom', [[flt.parameters.cutoff, 300, 8000]]);
+  const check = synth.validate();
+  assert.equal(check.valid, true);
+  assert.ok(
+    check.warnings.some((w) => w.code === 'control-overridden-by-wire' && w.path === '/cutoff'),
+    `expected control-overridden-by-wire warning for /cutoff, got ${JSON.stringify(check.warnings)}`,
+  );
+});

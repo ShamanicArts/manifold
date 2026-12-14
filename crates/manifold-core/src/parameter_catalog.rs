@@ -128,7 +128,7 @@ const OSCILLATOR: [ParameterSpec; 3] = [
 const EXTENDED_OSCILLATOR: [ParameterSpec; 17] = [
     p(0, 0.0, 7.0, 1.0, true),
     p(1, 20.0, 16000.0, 220.0, false),
-    p(2, 0.0, 1.0, 0.0, false),
+    p(2, 0.0, 1.0, 0.4, false),
     p(3, 0.0, 1.0, 0.0, true),
     p(4, 0.01, 0.99, 0.5, false),
     p(5, 0.0, 20.0, 0.0, false),
