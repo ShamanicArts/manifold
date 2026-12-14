@@ -26,7 +26,31 @@
 
 use manifold_node::{
     resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry,
+};
+
+/// `loop-capture`: records a take into its capture ring; the take is saved
+/// back as the node's PCM asset and survives live swaps.
+pub const LOOP_CAPTURE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    accepts_pcm_asset: true,
+    capture_ring: true,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
+};
+
+/// `retrospective-capture`: always-on capture ring (never saved as an asset).
+pub const RETROSPECTIVE_CAPTURE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    capture_ring: true,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
+};
+
+/// `loop-layer`: plays a recorded layer saved back as its PCM asset.
+pub const LOOP_LAYER_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    accepts_pcm_asset: true,
+    loop_layer: true,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
 };
 
 use crate::loop_capture::LoopCapture;
@@ -204,6 +228,10 @@ impl CustomNodeFactory for LoopCaptureFactory {
         &self.0
     }
 
+    fn capabilities(&self) -> NodeCapabilities {
+        LOOP_CAPTURE_CAPABILITIES
+    }
+
     fn prepare(
         &self,
         config: &CustomNodeConfig,
@@ -245,6 +273,10 @@ pub struct RetrospectiveCaptureFactory(CustomNodeSpec);
 impl CustomNodeFactory for RetrospectiveCaptureFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        RETROSPECTIVE_CAPTURE_CAPABILITIES
     }
 
     fn always_active(&self) -> bool {
@@ -401,6 +433,10 @@ pub struct LoopLayerFactory(CustomNodeSpec);
 impl CustomNodeFactory for LoopLayerFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LOOP_LAYER_CAPABILITIES
     }
 
     fn always_active(&self) -> bool {

@@ -49,7 +49,7 @@ pub trait CustomNode: Send + Sync + 'static {
     fn reset(&mut self) {}
     /// Typed resource upload between process blocks (never from `process`; may allocate).
     /// `kind` is a `manifold_node::resource` constant, e.g. `STEREO_PCM`
-    /// (`data` = planar `[left..., right...]`, `meta[0]` = source rate).
+    /// (`data` = interleaved `[l0, r0, l1, r1, ...]`, `meta[0]` = source rate).
     fn receive_resource(&mut self, _slot: u32, _kind: u32, _meta: &[f32], _data: &[f32]) -> bool { false }
     /// Bounded node-defined command between process blocks (arm, clear, seek, ...).
     fn apply_command(&mut self, _opcode: u32, _args: &[f32]) -> bool { false }

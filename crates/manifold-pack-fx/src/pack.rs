@@ -915,7 +915,6 @@ pub fn wave_shaper_factory() -> WaveShaperFactory {
             param(4, "postFilterHz", 0.0_f32, 20000.0_f32, 0.0_f32, false),
             param(5, "bias", -1.0_f32, 1.0_f32, 0.0_f32, false),
             param(6, "wetMix", 0.0_f32, 1.0_f32, 1.0_f32, false),
-            param(7, "legacyToneFactor", 1.0_f32, 4.0_f32, 2.0_f32, true),
         ],
     })
 }

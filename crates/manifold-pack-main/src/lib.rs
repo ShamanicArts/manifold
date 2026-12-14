@@ -15,7 +15,16 @@ use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
 use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
 use manifold_node::{
     resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeCapabilities, NodeRegistry,
+};
+
+/// `main-voice-bank`: sample source PCM asset plus two partial-set targets
+/// (0 = wave set, 1 = source set).
+pub const MAIN_VOICE_BANK_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    accepts_pcm_asset: true,
+    partial_target_slots: 2,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
 };
 use voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe, MainVoiceBank};
 
@@ -237,6 +246,10 @@ pub struct MainVoiceBankFactory(CustomNodeSpec);
 impl CustomNodeFactory for MainVoiceBankFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        MAIN_VOICE_BANK_CAPABILITIES
     }
 
     fn prepare(

@@ -11,7 +11,8 @@ pub mod node_abi;
 /// Resource kinds accepted by [`CustomNode::receive_resource`] and
 /// [`CustomNode::export_resource`].
 pub mod resource {
-    /// Planar stereo PCM: `data` = `[left..., right...]` (equal halves),
+    /// Interleaved stereo PCM: `data` = `[l0, r0, l1, r1, ...]` (the layout of
+    /// project `pcmF32Base64` assets and every official sampler/looper pack),
     /// `meta[0]` = source sample rate in Hz.
     pub const STEREO_PCM: u32 = 1;
     /// Harmonic partial table: `data` = packed `[freq_ratio, amp, phase, detune, ...]`,
@@ -83,6 +84,6 @@ impl std::error::Error for GraphError {}
 pub use custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, MAX_CUSTOM_CONFIG_ENTRIES, MAX_CUSTOM_PARAMETERS,
-    MAX_CUSTOM_PORTS, NodeRegistry,
+    MAX_CUSTOM_PORTS, NodeCapabilities, NodeRegistry,
 };
 pub use events::{EventError, EventKind, TimedEvent};

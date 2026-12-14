@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use manifold_core::custom_node::{CustomNodeConfig, CustomNodeSpec, NodeRegistry};
+use manifold_core::custom_node::{CustomNodeConfig, CustomNodeSpec, NodeCapabilities, NodeRegistry};
+
+use crate::capabilities::node_capabilities;
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use manifold_core::io::IoLayout;
 use manifold_core::node_catalog::workspace_type;
@@ -450,12 +452,15 @@ impl NativeProject {
         {
             return Err(ProjectError::Invalid("required nodes"));
         }
+        // What each node type opts into, declared by its factory or pack.
+        let capabilities = |node: &u32| {
+            kinds
+                .get(node)
+                .map_or(NodeCapabilities::NONE, |kind| node_capabilities(kind, registry))
+        };
         if let Some(selected) = signal.get("selectedCaptureNodeId") {
             let id = uint(selected, u64::from(u32::MAX))?;
-            if !matches!(
-                kinds.get(&id).map(String::as_str),
-                Some("loop-capture" | "retrospective-capture")
-            ) {
+            if !capabilities(&id).capture_ring {
                 return Err(ProjectError::Invalid("selected capture source"));
             }
         }
@@ -497,10 +502,7 @@ impl NativeProject {
                     .ok_or(ProjectError::Invalid("capture source kind"))?;
                 if !ids.insert(id)
                     || !node_ids.insert(node_id)
-                    || !matches!(
-                        kinds.get(&node_id).map(String::as_str),
-                        Some("loop-capture" | "retrospective-capture")
-                    )
+                    || !capabilities(&node_id).capture_ring
                     || name.is_empty()
                     || name.trim() != name
                     || name.len() > 80
@@ -919,16 +921,10 @@ impl NativeProject {
                 required(entry, "target"),
                 (manifold_core::temporal_partials::MAX_TEMPORAL_FRAMES - 1) as u64,
             )?;
-            let kind = kinds.get(&node).map(String::as_str);
-            // Targets per kind: Main has its wave and source sets, a sine bank
-            // and a partial-set source hold one set, a temporal table holds
-            // one frame per target index.
-            let allowed = match kind {
-                Some("main-voice-bank") => index <= 1,
-                Some("sine-bank") | Some("partial-set") => index == 0,
-                Some("temporal-resynth") => true,
-                _ => false,
-            };
+            // Each node type declares its partial-set target slots: Main has its
+            // wave and source sets, a sine bank and a partial-set source hold one
+            // set, a temporal table holds one frame per target index.
+            let allowed = index < u32::from(capabilities(&node).partial_target_slots);
             if !allowed || !target_keys.insert((node, index)) {
                 return Err(ProjectError::Invalid("partial target node"));
             }
@@ -985,17 +981,7 @@ impl NativeProject {
                 &[],
             )?;
             let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
-            if !matches!(
-                kinds.get(&node).map(String::as_str),
-                Some(
-                    "sample-instrument"
-                        | "sample-region"
-                        | "granulator"
-                        | "main-voice-bank"
-                        | "loop-capture"
-                        | "loop-layer"
-                )
-            ) || !asset_nodes.insert(node)
+            if !capabilities(&node).accepts_pcm_asset || !asset_nodes.insert(node)
             {
                 return Err(ProjectError::Invalid("asset node"));
             }
@@ -1055,8 +1041,8 @@ impl NativeProject {
                 || !asset_nodes.contains(&source)
                 || asset_nodes.contains(&target)
                 || !bound_targets.insert(target)
-                || kinds.get(&source).map(String::as_str) != Some("sample-region")
-                || kinds.get(&target).map(String::as_str) != Some("sample-region")
+                || !capabilities(&source).supports_sample_sharing
+                || !capabilities(&target).supports_sample_sharing
             {
                 return Err(ProjectError::Invalid("sample binding"));
             }

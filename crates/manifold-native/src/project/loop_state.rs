@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
+use crate::capabilities::{node_capabilities, records_takes};
 use crate::loop_state_mailbox::{LoopControls, LoopTake};
 
 use super::*;
@@ -34,7 +35,11 @@ impl NativeProject {
             .as_array()
             .ok_or(ProjectError::Invalid("route nodes"))?
             .iter()
-            .filter(|node| node["type"] == "loop-capture")
+            .filter(|node| {
+                node["type"]
+                    .as_str()
+                    .is_some_and(|kind| records_takes(node_capabilities(kind, registry)))
+            })
             .map(|node| {
                 node["id"]
                     .as_u64()
@@ -102,14 +107,31 @@ impl NativeProject {
         takes: &[LoopTake],
         controls: &[LoopControls],
     ) -> Result<Vec<u8>, ProjectError> {
+        Self::apply_loop_state_with_registry(bytes, takes, controls, empty_registry())
+    }
+
+    /// [`Self::apply_loop_state`] for projects whose loop recorders may be
+    /// registry nodes declaring `capture_ring` + `accepts_pcm_asset`.
+    pub fn apply_loop_state_with_registry(
+        bytes: &[u8],
+        takes: &[LoopTake],
+        controls: &[LoopControls],
+        registry: &Arc<NodeRegistry>,
+    ) -> Result<Vec<u8>, ProjectError> {
         let mut document: Value =
             serde_json::from_slice(bytes).map_err(|_| ProjectError::Invalid("project JSON"))?;
+        let is_recorder = |document: &Value, id: u32| {
+            document["signal"]["nodes"].as_array().is_some_and(|nodes| {
+                nodes.iter().any(|node| {
+                    node["id"] == id
+                        && node["type"]
+                            .as_str()
+                            .is_some_and(|kind| records_takes(node_capabilities(kind, registry)))
+                })
+            })
+        };
         for control in controls {
-            let valid_node = document["signal"]["nodes"].as_array().is_some_and(|nodes| {
-                nodes
-                    .iter()
-                    .any(|node| node["id"] == control.node && node["type"] == "loop-capture")
-            });
+            let valid_node = is_recorder(&document, control.node);
             if !valid_node {
                 return Err(ProjectError::Invalid("loop control node"));
             }
@@ -134,11 +156,7 @@ impl NativeProject {
             }
         }
         for take in takes {
-            let valid_node = document["signal"]["nodes"].as_array().is_some_and(|nodes| {
-                nodes
-                    .iter()
-                    .any(|node| node["id"] == take.node && node["type"] == "loop-capture")
-            });
+            let valid_node = is_recorder(&document, take.node);
             if !valid_node {
                 return Err(ProjectError::Invalid("loop asset node"));
             }
@@ -180,7 +198,8 @@ impl PreparedNativeProject {
     /// before a native host discards its runtime on deactivation.
     pub fn has_prepared_loops(&self) -> bool {
         self.node_identities.iter().any(|node| {
-            node.kind == "loop-capture" && self.processor.has_prepared_node(node.id.into())
+            records_takes(node_capabilities(&node.kind, &self.registry))
+                && self.processor.has_prepared_node(node.id.into())
         })
     }
 
@@ -197,7 +216,9 @@ impl PreparedNativeProject {
     /// is discarded. This is a synchronized control-thread lifecycle action.
     pub fn finish_recording_loops_for_host_stop(&mut self) -> bool {
         for node in &self.node_identities {
-            if node.kind != "loop-capture" || !self.processor.has_prepared_node(node.id.into()) {
+            if !records_takes(node_capabilities(&node.kind, &self.registry))
+                || !self.processor.has_prepared_node(node.id.into())
+            {
                 continue;
             }
             if self.processor.plan.capture_length(node.id.into()).is_none() {
@@ -218,7 +239,7 @@ impl PreparedNativeProject {
     /// Synchronized host-stop path; no callback may still own this processor.
     pub fn cancel_capture_staging_for_host_stop(&mut self) {
         for node in &self.node_identities {
-            if matches!(node.kind.as_str(), "loop-capture" | "retrospective-capture") {
+            if node_capabilities(&node.kind, &self.registry).capture_ring {
                 self.processor.cancel_capture_staging(node.id);
             }
         }

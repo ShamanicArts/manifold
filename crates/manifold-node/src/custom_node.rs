@@ -359,6 +359,99 @@ impl CustomNodeSpec {
     }
 }
 
+/// Host-facing behaviour a node type opts into, declared by its factory
+/// ([`CustomNodeFactory::capabilities`]) rather than inferred from its type id.
+///
+/// Project parsers, savers and live-edit/hand-off planners consult these flags
+/// so third-party nodes get the same treatment as official packs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeCapabilities {
+    /// Accepts an embedded stereo PCM project asset, delivered through
+    /// [`CustomNode::receive_resource`]`(0, resource::STEREO_PCM, [source_rate], pcm)`.
+    pub accepts_pcm_asset: bool,
+    /// Number of partial-set target slots (`resource::PARTIAL_SET`, slot = target index).
+    pub partial_target_slots: u8,
+    /// Owns an audio capture ring: selectable as a capture source, staged and
+    /// cancelled by hosts. Combined with `accepts_pcm_asset`, its take is saved
+    /// back into the project as the node's asset.
+    pub capture_ring: bool,
+    /// Plays a recorded loop layer whose content is saved back as its asset.
+    pub loop_layer: bool,
+    /// Carries runtime state across a live hot-swap
+    /// ([`CustomNode::transfer_state_from`]).
+    pub transfers_state: bool,
+    /// Can share another node's asset through a project `sampleBindings` entry.
+    pub supports_sample_sharing: bool,
+}
+
+impl NodeCapabilities {
+    /// No capabilities (the default); usable in `const` struct-update syntax.
+    pub const NONE: Self = Self {
+        accepts_pcm_asset: false,
+        partial_target_slots: 0,
+        capture_ring: false,
+        loop_layer: false,
+        transfers_state: false,
+        supports_sample_sharing: false,
+    };
+
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
+
+    /// JSON object holding only the enabled capabilities (manifest `"capabilities"`).
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        for (key, enabled) in [
+            ("acceptsPcmAsset", self.accepts_pcm_asset),
+            ("captureRing", self.capture_ring),
+            ("loopLayer", self.loop_layer),
+            ("transfersState", self.transfers_state),
+            ("supportsSampleSharing", self.supports_sample_sharing),
+        ] {
+            if enabled {
+                map.insert(key.into(), Value::Bool(true));
+            }
+        }
+        if self.partial_target_slots != 0 {
+            map.insert(
+                "partialTargetSlots".into(),
+                Value::from(self.partial_target_slots),
+            );
+        }
+        Value::Object(map)
+    }
+
+    /// Parse a manifest `"capabilities"` object; omitted keys stay disabled.
+    pub fn from_json(value: &Value) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "node capabilities must be a JSON object".to_string())?;
+        let flag = |key: &str| -> Result<bool, String> {
+            match obj.get(key) {
+                None => Ok(false),
+                Some(Value::Bool(value)) => Ok(*value),
+                Some(_) => Err(format!("node capability `{key}` must be a boolean")),
+            }
+        };
+        let partial_target_slots = match obj.get("partialTargetSlots") {
+            None => 0,
+            Some(value) => value
+                .as_u64()
+                .and_then(|slots| u8::try_from(slots).ok())
+                .ok_or_else(|| "node capability `partialTargetSlots` must be 0..=255".to_string())?,
+        };
+        Ok(Self {
+            accepts_pcm_asset: flag("acceptsPcmAsset")?,
+            partial_target_slots,
+            capture_ring: flag("captureRing")?,
+            loop_layer: flag("loopLayer")?,
+            transfers_state: flag("transfersState")?,
+            supports_sample_sharing: flag("supportsSampleSharing")?,
+        })
+    }
+}
+
 /// Bounded initial configuration values passed to [`CustomNodeFactory::prepare`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CustomNodeConfig {
@@ -659,6 +752,12 @@ pub trait CustomNodeFactory: Send + Sync + 'static {
     fn always_active(&self) -> bool {
         false
     }
+
+    /// Host-facing behaviour this node type opts into (PCM assets, partial
+    /// targets, capture rings, state transfer, ...). Default: none.
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities::NONE
+    }
 }
 
 /// Registry of external custom Rust DSP nodes keyed by namespaced `type_id`.
@@ -746,9 +845,13 @@ impl NodeRegistry {
             "schemaVersion": 1,
             "nodes": self.factories.values().map(|f| {
                 let mut spec = f.spec().to_json();
-                if f.always_active() {
-                    if let Some(obj) = spec.as_object_mut() {
+                if let Some(obj) = spec.as_object_mut() {
+                    if f.always_active() {
                         obj.insert("alwaysActive".into(), Value::Bool(true));
+                    }
+                    let capabilities = f.capabilities();
+                    if !capabilities.is_none() {
+                        obj.insert("capabilities".into(), capabilities.to_json());
                     }
                 }
                 spec

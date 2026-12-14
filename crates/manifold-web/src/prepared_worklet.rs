@@ -17,7 +17,7 @@ struct PreparedEngine {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_prepared_version() -> u32 {
-    4
+    5
 }
 
 #[unsafe(no_mangle)]
@@ -79,7 +79,8 @@ pub extern "C" fn manifold_prepared_allocate(bytes: u32, align: u32) -> *mut u8 
     unsafe { std::alloc::alloc_zeroed(layout) }
 }
 
-/// Negative control for the experimental allocator instrumentation only.
+/// Negative control for the allocator instrumentation (`allocation-probe` builds only).
+#[cfg(feature = "allocation-probe")]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_prepared_probe_allocation() {
     drop(std::hint::black_box(Box::new(7_u32)));
@@ -240,9 +241,11 @@ pub unsafe extern "C" fn manifold_prepared_resource_identity(
     1
 }
 
-/// Prepare a loop's storage identity and seven control values off callback.
+/// Pair a stateful node with its predecessor so its state (and up to seven
+/// control-intent scalars, see `manifold_prepared_state_meta`) transfers
+/// across the hot-swap. Prepared off callback.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_loop_identity(
+pub unsafe extern "C" fn manifold_prepared_state_identity(
     handle: *mut c_void,
     node: u32,
     old: u32,
@@ -263,8 +266,10 @@ pub unsafe extern "C" fn manifold_prepared_loop_identity(
     1
 }
 
+/// Set one of the seven state-transfer meta scalars for a node paired by
+/// `manifold_prepared_state_identity`; `inherit` keeps the predecessor's value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_loop_parameter(
+pub unsafe extern "C" fn manifold_prepared_state_meta(
     handle: *mut c_void,
     node: u32,
     id: u32,
@@ -415,9 +420,11 @@ pub unsafe extern "C" fn manifold_prepared_resource_export_ptr(handle: *mut c_vo
         .map_or(std::ptr::null(), |p| p.engine.resource_export.as_ptr())
 }
 
-// Count the actual Rust allocator calls in the experiment. Reading these
-// counters allocates nothing. They do not measure JavaScript allocations.
-#[cfg(target_arch = "wasm32")]
+// Test-only instrumentation: count the actual Rust allocator calls through the
+// `env.manifold_allocation_probe` import. Reading these counters allocates
+// nothing. They do not measure JavaScript allocations. Release builds keep the
+// default allocator and export none of this.
+#[cfg(all(target_arch = "wasm32", feature = "allocation-probe"))]
 mod allocation_probe {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicU32, Ordering};

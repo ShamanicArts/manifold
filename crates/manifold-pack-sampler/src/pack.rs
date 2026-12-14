@@ -13,7 +13,23 @@
 
 use manifold_node::{
     resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeCapabilities, NodeRegistry,
+};
+
+/// `sample-region`: plays an embedded PCM asset, can share another region's
+/// asset through `sampleBindings`, and hands its playback state across swaps.
+pub const SAMPLE_REGION_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    accepts_pcm_asset: true,
+    supports_sample_sharing: true,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
+};
+
+/// `sample-instrument`: polyphonic PCM instrument; held voices survive swaps.
+pub const SAMPLE_INSTRUMENT_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    accepts_pcm_asset: true,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
 };
 
 use crate::sample_instrument::SampleInstrument;
@@ -231,6 +247,10 @@ impl CustomNodeFactory for SampleRegionFactory {
         &self.0
     }
 
+    fn capabilities(&self) -> NodeCapabilities {
+        SAMPLE_REGION_CAPABILITIES
+    }
+
     fn prepare(
         &self,
         _config: &CustomNodeConfig,
@@ -413,6 +433,10 @@ pub struct SampleInstrumentFactory(CustomNodeSpec);
 impl CustomNodeFactory for SampleInstrumentFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        SAMPLE_INSTRUMENT_CAPABILITIES
     }
 
     fn prepare(

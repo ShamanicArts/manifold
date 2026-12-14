@@ -81,11 +81,7 @@ export const PARAMETER_NAMES = {
     "3": "preFilterHz",
     "4": "postFilterHz",
     "5": "bias",
-    "6": "wetMix",
-    "7": "legacyToneFactor"
-  },
-  "mixer9": {
-    "0": "masterLevel"
+    "6": "wetMix"
   },
   "mixer": {
     "0": "masterLevel",

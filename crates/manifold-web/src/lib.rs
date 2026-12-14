@@ -288,7 +288,7 @@ pub extern "C" fn manifold_graph_initial_parameter(
             #[cfg(feature = "pack-spectral")]
             (NodeKind::Eq8 { params }, id @ 0..=41) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
-            (NodeKind::WaveShaper { params }, id @ 0..=7) => params[id as usize] = value,
+            (NodeKind::WaveShaper { params }, id @ 0..=6) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
             (NodeKind::StereoWidener { params }, id @ 0..=2) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]

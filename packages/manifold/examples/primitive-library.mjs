@@ -521,20 +521,9 @@ export const programs = Object.freeze([
     { reference: 'dsp/core/nodes/EQ8Node.h' },
   ),
   program(
-    'mixer9',
-    'Nine-input mixer',
-    'Nine audio ports with a master level. Two independent tones occupy inputs 1 and 2; edit source to connect the remaining ports.',
-    [...pair, a(6, 'mixer9', 'mixer', { 0: 0.7 })],
-    [
-      [4, 'out', 6, 'in-1'],
-      [5, 'out', 6, 'in-2'],
-      [6, 'out', 3, 'in'],
-    ],
-  ),
-  program(
     'wave-shaper',
     'WaveShaper',
-    'Seven curves, drive/output dB, tone filters, bias and mix. Legacy tone factor legacyToneFactor is source-only and scales filter cutoff; it is not FIR oversampling.',
+    'Seven curves, drive/output dB, one-pole pre/post tone filters, bias and wet mix.',
     [node('wave-shaper', { 1: 12, 2: -6, 3: 2000, 4: 4000 }, { name: 'shaper', expose: [0, 1, 2, 3, 4, 5, 6] })],
     serial,
     { reference: 'dsp/core/nodes/WaveShaperNode.cpp' },

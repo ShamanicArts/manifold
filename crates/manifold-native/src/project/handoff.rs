@@ -3,6 +3,10 @@
 
 use serde_json::Value;
 
+use crate::capabilities::{
+    node_capabilities, records_takes, transfers_owned_resource,
+};
+
 use super::*;
 
 impl PreparedNativeProject {
@@ -67,12 +71,10 @@ impl PreparedNativeProject {
                 });
             }
         }
+        let capabilities = |kind: &str| node_capabilities(kind, &self.registry);
         let mut loops = Vec::new();
         for identity in &self.node_identities {
-            if !matches!(
-                identity.kind.as_str(),
-                "loop-capture" | "retrospective-capture"
-            ) {
+            if !capabilities(&identity.kind).capture_ring {
                 continue;
             }
             let source = nodes.iter().find(|node| {
@@ -102,8 +104,13 @@ impl PreparedNativeProject {
                 .unwrap();
             // Ring capacity is a resource contract. Constructor changes reset
             // this resource unless they produce the same prepared frame count.
+            // Built-in rings take capacity as constructor `a`; registry nodes as
+            // their `capacitySeconds` config.
             let frames = |node: &Value| {
-                (self.sample_rate * node["a"].as_f64().unwrap() as f32).round() as usize
+                node["a"]
+                    .as_f64()
+                    .or_else(|| node["config"]["capacitySeconds"].as_f64())
+                    .map(|seconds| (self.sample_rate * seconds as f32).round() as usize)
             };
             if frames(target) != frames(source) {
                 continue;
@@ -163,10 +170,8 @@ impl PreparedNativeProject {
         }
         let mut resources = Vec::new();
         for identity in &self.node_identities {
-            if !matches!(
-                identity.kind.as_str(),
-                "sample-region" | "sample-instrument" | "phase-vocoder"
-            ) {
+            let caps = capabilities(&identity.kind);
+            if !transfers_owned_resource(caps) {
                 continue;
             }
             let source = nodes.iter().find(|node| {
@@ -189,10 +194,9 @@ impl PreparedNativeProject {
                 continue;
             };
             let old_id = source["id"].as_u64().unwrap();
-            let same = matches!(
-                identity.kind.as_str(),
-                "phase-vocoder" | "sample-instrument"
-            ) || match (
+            // Shareable assets must resolve to the same effective source; other
+            // nodes keep their freshly prepared resource across the transfer.
+            let same = !caps.supports_sample_sharing || match (
                 asset(&self.document, identity.id),
                 asset(&previous.document, old_id),
             ) {
@@ -219,8 +223,10 @@ impl PreparedNativeProject {
         }
         inherited.retain(|entry| {
             !self.node_identities.iter().any(|node| {
+                let caps = capabilities(&node.kind);
                 node.id == entry.target_node
-                    && matches!(node.kind.as_str(), "sample-region" | "sample-instrument")
+                    && caps.accepts_pcm_asset
+                    && transfers_owned_resource(caps)
             }) || resources.iter().any(|pair| pair.0 == entry.target_node)
         });
         resources.extend(
@@ -235,7 +241,7 @@ impl PreparedNativeProject {
             !self
                 .node_identities
                 .iter()
-                .any(|node| node.id == entry.target_node && node.kind == "loop-capture")
+                .any(|node| node.id == entry.target_node && records_takes(capabilities(&node.kind)))
                 || loops
                     .iter()
                     .any(|history| history.target_node == entry.target_node)

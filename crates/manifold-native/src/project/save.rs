@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::capabilities::{node_capabilities, saves_ring_as_asset};
+
 use super::*;
 
 impl PreparedNativeProject {
@@ -27,7 +29,7 @@ impl PreparedNativeProject {
         // The host synchronizes processing before saving. Copy stopped loop
         // rings on this control thread, never in the audio callback.
         for node in &self.node_identities {
-            if !matches!(node.kind.as_str(), "loop-capture" | "loop-layer")
+            if !saves_ring_as_asset(node_capabilities(&node.kind, &self.registry))
                 || !self.processor.has_prepared_node(node.id.into())
             {
                 continue;

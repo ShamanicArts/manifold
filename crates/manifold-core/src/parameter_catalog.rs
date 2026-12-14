@@ -31,7 +31,6 @@ const ADSR: [ParameterSpec; 6] = [
     p(4, 0.0, 1.0, 0.0, true),
     p(5, 0.0, 1_000_000.0, 0.0, true),
 ];
-const MIXER9: [ParameterSpec; 1] = [p(0, 0.0, 2.0, 1.0, false)];
 const fn mixer_parameters<const N: usize>(inputs: usize) -> [ParameterSpec; N] {
     let mut result = [p(0, 0.0, 2.0, 1.0, false); N];
     let mut index = 0;
@@ -110,7 +109,7 @@ const DISTORTION: [ParameterSpec; 3] = [
     p(2, 0.0, 2.0, 0.8, false),
 ];
 
-const WAVE_SHAPER: [ParameterSpec; 8] = [
+const WAVE_SHAPER: [ParameterSpec; 7] = [
     p(0, 0.0, 6.0, 0.0, true),
     p(1, 0.0, 40.0, 12.0, false),
     p(2, -20.0, 20.0, 0.0, false),
@@ -118,14 +117,12 @@ const WAVE_SHAPER: [ParameterSpec; 8] = [
     p(4, 0.0, 20000.0, 0.0, false),
     p(5, -1.0, 1.0, 0.0, false),
     p(6, 0.0, 1.0, 1.0, false),
-    p(7, 1.0, 4.0, 2.0, true),
 ];
 
 const SVF: [ParameterSpec; 4] = [
     p(0, 0.0, 3.0, 0.0, true),
     p(1, 20.0, 20000.0, 3200.0, false),
-    // Legacy authored/UI range. Filter retains its original DSP clamp at 1.
-    p(2, 0.1, 2.0, 0.75, false),
+    p(2, 0.1, 1.0, 0.75, false),
     p(3, 0.0, 10.0, 0.0, false),
 ];
 
@@ -457,7 +454,6 @@ pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
     match type_id {
         "adsr" => &ADSR,
         "gain" => &GAIN,
-        "mixer9" => &MIXER9,
         "mixer" => &MIXER,
         "crossfader" => &CROSSFADER,
         "ring-modulator" => &RING_MODULATOR,
