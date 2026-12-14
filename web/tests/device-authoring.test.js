@@ -83,15 +83,13 @@ test('control declarations produce endpoints, explicit host slots and default pr
 test('reordering declarations and renaming local variables preserve fresh identity', async () => {
   const first = evaluateProjectSource(source);
   const reordered = source
-    .replace(/const pitch =[^]*?\n\}\);\nconst mix =[^]*?\n\}\);/, (block) => {
-      const at = block.indexOf('const mix');
+    .replace(/effect\.control\('pitch'[^]*?\n\}\);\neffect\.control\('mix'[^]*?\n\}\);/, (block) => {
+      const at = block.indexOf("effect.control('mix'");
       return block.slice(at) + '\n' + block.slice(0, at);
     })
     .replaceAll('const spectral =', 'const shiftedSound =')
     .replaceAll('spectral.parameters', 'shiftedSound.parameters')
-    .replaceAll('spectral.inputs', 'shiftedSound.inputs')
-    .replaceAll('spectral.outputs', 'shiftedSound.outputs')
-    .replaceAll('spectral.configure', 'shiftedSound.configure');
+    .replaceAll(', spectral,', ', shiftedSound,');
   assert.notEqual(source, reordered);
   assert.deepEqual(evaluateProjectSource(reordered).project, first.project);
   const tone = await readFile(
@@ -211,7 +209,7 @@ test('Studio source navigation follows explicit semantic declarations and aliase
     i.path.endsWith('/processors/spectral'),
   ).nodeId;
   const link = runtime.snapshot().nodeSources[nodeId][0];
-  assert.equal(link.excerpt, "const spectral = effect.add('spectral', phaseVocoder);");
+  assert.equal(link.excerpt, "const spectral = effect.add('spectral', phaseVocoder, { fftOrder: 11 });");
   assert.deepEqual(sourceSelection(source, link), { anchor: link.from, head: link.to });
   const renamed = source
     .replace('createEffect,', 'createEffect as makeEffect,')

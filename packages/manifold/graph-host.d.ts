@@ -88,6 +88,32 @@ export class BrowserGraphHost {
   setParameterBatch(edits: readonly ParameterEdit[]): Promise<void>;
   replaceGraph(project: GraphWorkspaceProject): Promise<void>;
   encodePcmBase64(samples: Float32Array | readonly number[]): string;
+  readNodeMeters(nodeId: number, count?: number): Promise<Float32Array>;
+  sendNodeCommand(nodeId: number, opcode: number, args?: ArrayLike<number>): Promise<boolean>;
+  uploadNodeResource(
+    nodeId: number,
+    resource: Readonly<{
+      slot?: number;
+      kind: number;
+      meta?: ArrayLike<number>;
+      data: ArrayLike<number>;
+    }>,
+  ): Promise<boolean>;
+  exportNodeResource(
+    nodeId: number,
+    query: Readonly<{
+      slot?: number;
+      kind: number;
+      offset?: number;
+      maxMeta?: number;
+      maxData?: number;
+    }>,
+  ): Promise<{
+    readonly meta: Float32Array;
+    readonly data: Float32Array;
+    readonly metaLen: number;
+    readonly dataLen: number;
+  } | null>;
   captureWindow(
     captureId: number,
     window?:

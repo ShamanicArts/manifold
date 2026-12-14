@@ -1,16 +1,37 @@
 //! `manifold/tape-deck` graph node over [`TapeDeck`].
 //!
-//! Resource port: `resource::STEREO_PCM` into slot `track`, with
-//! `meta = [source_rate, bars, gain]`; the source rate must equal the deck
-//! rate (the deck does not resample). Commands are listed in [`command`].
-//! Meters: 0 transport position (0..1), 1 bpm, 2 playing (0/1), 3 shuffle step.
+//! Resource port:
+//! - `receive_resource`: `resource::STEREO_PCM` into slot `track`, with
+//!   `meta = [source_rate, bars, gain]`, planar `[left..., right...]` (the deck
+//!   does not resample).
+//! - `export_resource`:
+//!   - `resource::PEAKS` into slot `track` (`0..tracks`) writes track waveform
+//!     peak bins (`meta = [bars]`); slot `CAPTURE_STRIPS_SLOT` (`0xFFFF`) writes
+//!     the 9-strip compressing retrospective capture plane peaks.
+//!   - `resource::STEREO_PCM` into slot `track` exports interleaved stereo PCM
+//!     (`meta = [sample_rate, bars, frames]`) starting at frame `offset`.
+//!
+//! Commands are listed in [`command`].
+//! Meters:
+//! - `0`: transport position (`0..1`)
+//! - `1`: bpm
+//! - `2`: playing (`0` / `1`)
+//! - `3`: shuffle step (`0..7`)
+//! - `4`: flywheel velocity
+//! - `5`: first-loop elapsed seconds
+//! - `6..10`: track `0..3` bars
+//! - `10..14`: track `0..3` RMS
+//! - `14..18`: track `0..3` playback position (`0..1`)
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry, resource,
 };
 
-use crate::tape_deck::{CaptureSource, TapeDeck};
+use crate::tape_deck::{CaptureSource, MATRIX_STEPS, TapeDeck};
+
+/// `export_resource` slot for the 9-strip compressing retrospective capture plane.
+pub const CAPTURE_STRIPS_SLOT: u32 = 0xFFFF;
 
 /// `apply_command` opcodes and their f32 argument layouts.
 pub mod command {
@@ -34,6 +55,18 @@ pub mod command {
     pub const COMMIT_BARS: u32 = 9;
     /// `[track, gain]`
     pub const TRACK_GAIN: u32 = 10;
+    /// `[]` — engage flywheel scrub.
+    pub const SCRUB_START: u32 = 11;
+    /// `[velocity]` — update flywheel scrub velocity (`-4..4`).
+    pub const SCRUB_VELOCITY: u32 = 12;
+    /// `[]` or `[release_velocity]` — release flywheel scrub.
+    pub const SCRUB_END: u32 = 13;
+    /// `[step_beats]` — Beat Shuffle step size in beats (`0.125..4`).
+    pub const MATRIX_STEP_BEATS: u32 = 14;
+    /// `[step, shuffle_on, target_step, repeat_on, rev_on, warp_on]`
+    pub const MATRIX_CELL: u32 = 15;
+    /// `[bpm, tape_linked(0/1)]` — set tempo with optional tape-speed link.
+    pub const SET_BPM: u32 = 16;
 }
 
 const PARAM_SPEED: u32 = 0;
@@ -89,6 +122,62 @@ impl CustomNode for TapeDeckNode {
             1 => Some(self.deck.bpm()),
             2 => Some(f32::from(u8::from(self.deck.playing()))),
             3 => Some(self.deck.step_index() as f32),
+            4 => Some(self.deck.velocity()),
+            5 => Some(self.deck.first_loop_seconds()),
+            6..=9 => Some(self.deck.track(band - 6).map_or(0.0, |t| t.bars())),
+            10..=13 => Some(self.deck.track(band - 10).map_or(0.0, |t| t.rms())),
+            14..=17 => Some(self.deck.track(band - 14).map_or(0.0, |t| t.pos_norm())),
+            _ => None,
+        }
+    }
+
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        match kind {
+            resource::PEAKS => {
+                if slot == CAPTURE_STRIPS_SLOT {
+                    if meta_out.is_empty() && data_out.is_empty() {
+                        return Some((0, 0));
+                    }
+                    self.deck.fill_capture_strips(data_out.len(), data_out);
+                    return Some((0, data_out.len()));
+                }
+                let track = self.deck.track(slot as usize)?;
+                let meta_written = if let Some(first) = meta_out.first_mut() {
+                    *first = track.bars();
+                    1
+                } else {
+                    0
+                };
+                track.write_peaks(data_out);
+                Some((meta_written, data_out.len()))
+            }
+            resource::STEREO_PCM => {
+                let track = self.deck.track(slot as usize)?;
+                let frames = track.len();
+                if meta_out.is_empty() && data_out.is_empty() {
+                    return Some((3, frames * 2));
+                }
+                let meta = [self.deck.sample_rate(), track.bars(), frames as f32];
+                let meta_written = meta_out.len().min(meta.len());
+                meta_out[..meta_written].copy_from_slice(&meta[..meta_written]);
+                let start = (offset as usize).min(frames);
+                let available = frames.saturating_sub(start);
+                let count = available.min(data_out.len() / 2);
+                let left = track.left();
+                let right = track.right();
+                for i in 0..count {
+                    data_out[i * 2] = left[start + i];
+                    data_out[i * 2 + 1] = right[start + i];
+                }
+                Some((meta_written, count * 2))
+            }
             _ => None,
         }
     }
@@ -158,6 +247,35 @@ impl CustomNode for TapeDeckNode {
                     return false;
                 };
                 self.deck.set_track_gain(track, *gain);
+            }
+            (command::SCRUB_START, []) => self.deck.scrub_start(),
+            (command::SCRUB_VELOCITY, [velocity]) => self.deck.scrub_velocity(*velocity),
+            (command::SCRUB_END, []) => self.deck.scrub_end(None),
+            (command::SCRUB_END, [release_velocity]) => {
+                self.deck.scrub_end(Some(*release_velocity));
+            }
+            (command::MATRIX_STEP_BEATS, [step_beats]) if step_beats.is_finite() => {
+                self.deck.matrix_mut().step_beats = step_beats.clamp(0.125, 4.0);
+            }
+            (command::MATRIX_CELL, [step, shuffle_on, target_step, repeat_on, rev_on, warp_on]) => {
+                let Some(step_idx) = index(*step, MATRIX_STEPS) else {
+                    return false;
+                };
+                let target = if target_step.is_finite() {
+                    (*target_step).clamp(0.0, (MATRIX_STEPS - 1) as f32) as u8
+                } else {
+                    step_idx as u8
+                };
+                let matrix = self.deck.matrix_mut();
+                matrix.shuffle_on[step_idx] = *shuffle_on != 0.0;
+                matrix.shuffle_map[step_idx] = target;
+                matrix.repeat_on[step_idx] = *repeat_on != 0.0;
+                matrix.rev_on[step_idx] = *rev_on != 0.0;
+                matrix.warp_on[step_idx] = *warp_on != 0.0;
+            }
+            (command::SET_BPM, [bpm, tape_linked]) if bpm.is_finite() => {
+                self.deck
+                    .set_bpm(bpm.clamp(40.0, 240.0), *tape_linked != 0.0);
             }
             _ => return false,
         }
@@ -271,5 +389,26 @@ mod tests {
         assert_eq!(host.apply_command(handle, command::PAUSE, 0), 1);
         assert_eq!(host.meter(handle, 2), 0.0);
         assert_eq!(host.apply_command(handle, 999, 0), 0);
+
+        // Verify track bars meter, Beat Shuffle matrix, scrub, and peaks export.
+        assert_eq!(host.meter(handle, 7), 1.0, "track 1 has 1.0 bar");
+        let cell = host.resource_buffer(6);
+        unsafe {
+            std::slice::from_raw_parts_mut(cell, 6).copy_from_slice(&[0.0, 1.0, 3.0, 0.0, 1.0, 0.0])
+        };
+        assert_eq!(host.apply_command(handle, command::MATRIX_CELL, 6), 1);
+        assert_eq!(host.apply_command(handle, command::SCRUB_START, 0), 1);
+        let vel = host.resource_buffer(1);
+        unsafe { *vel = -1.5 };
+        assert_eq!(host.apply_command(handle, command::SCRUB_VELOCITY, 1), 1);
+        assert_eq!(host.apply_command(handle, command::SCRUB_END, 0), 1);
+        assert_eq!(
+            host.export_resource(handle, 1, resource::PEAKS, 0, 1, 16),
+            1
+        );
+        assert_eq!(host.export_data_len(), 16);
+        let peak_ptr = host.export_ptr();
+        let peaks = unsafe { std::slice::from_raw_parts(peak_ptr.add(1), 16) };
+        assert!(peaks.iter().all(|&p| p > 0.3 && p <= 0.6));
     }
 }

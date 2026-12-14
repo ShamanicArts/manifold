@@ -10,7 +10,6 @@ const volume = effect.control('volume', level.parameters.level, {
   default: 0.65,
 });
 
-effect.connect(effect.inputs.audio, level.inputs.audio);
-effect.connect(level.outputs.out, effect.outputs.audio);
+effect.chain(effect.inputs.audio, level, effect.outputs.audio);
 
 export default effect;

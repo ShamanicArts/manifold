@@ -345,6 +345,7 @@ const NODE_RESOURCE = {
   PARTIAL_SET: 2,
   TEMPORAL_FRAMES: 3,
   TEMPORAL_RAW_FRAMES: 4,
+  PEAKS: 5,
 };
 
 function freeFramesFromOffsets(start, end, capacity) {
@@ -1123,6 +1124,89 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
         } else if (data.type === 'capture-stage-cancel' && this.engine) {
           this.sendCommand(data.captureId, 4, []);
           if (this.captureCommit?.captureId === data.captureId) this.captureCommit = null;
+        } else if (data.type === 'node-command' && this.engine) {
+          const accepted = this.sendCommand(data.nodeId, data.opcode, data.args ?? []);
+          this.port.postMessage({
+            type: 'node-command-result',
+            requestId: data.requestId,
+            accepted,
+          });
+        } else if (data.type === 'node-resource-upload' && this.engine) {
+          const accepted = this.uploadResource(
+            data.nodeId,
+            data.slot ?? 0,
+            data.kind,
+            data.meta ?? [],
+            data.data ?? [],
+          );
+          this.port.postMessage({
+            type: 'node-resource-uploaded',
+            requestId: data.requestId,
+            accepted,
+          });
+        } else if (data.type === 'node-resource-export' && this.engine) {
+          const maxMeta = data.maxMeta ?? 0;
+          const maxData = data.maxData ?? 0;
+          const ok =
+            this.engine.manifold_resource_export(
+              data.nodeId,
+              data.slot ?? 0,
+              data.kind,
+              data.offset ?? 0,
+              maxMeta,
+              maxData,
+            ) === 1;
+          if (!ok) {
+            this.port.postMessage({
+              type: 'node-resource-exported',
+              requestId: data.requestId,
+              accepted: false,
+            });
+            return;
+          }
+          const metaLen = this.engine.manifold_resource_export_meta_len();
+          const dataLen = this.engine.manifold_resource_export_data_len();
+          const ptr = this.engine.manifold_resource_export_ptr();
+          const metaCopyLen = Math.min(metaLen, maxMeta);
+          const dataCopyLen = Math.min(dataLen, maxData);
+          const meta = new Float32Array(metaCopyLen);
+          const payload = new Float32Array(dataCopyLen);
+          if (ptr && (metaCopyLen > 0 || dataCopyLen > 0)) {
+            const view = new Float32Array(
+              this.engine.memory.buffer,
+              ptr,
+              metaCopyLen + dataCopyLen,
+            );
+            if (metaCopyLen > 0) meta.set(view.subarray(0, metaCopyLen));
+            if (dataCopyLen > 0) payload.set(view.subarray(metaCopyLen, metaCopyLen + dataCopyLen));
+          }
+          this.port.postMessage(
+            {
+              type: 'node-resource-exported',
+              requestId: data.requestId,
+              accepted: true,
+              meta,
+              data: payload,
+              metaLen,
+              dataLen,
+            },
+            [meta.buffer, payload.buffer],
+          );
+        } else if (data.type === 'node-meters' && this.engine) {
+          const count = Math.max(0, Math.min(64, Math.floor(data.count ?? 8)));
+          const meters = new Float32Array(count);
+          for (let band = 0; band < count; band++) {
+            meters[band] = this.engine.manifold_get_node_meter(data.nodeId, band);
+          }
+          this.port.postMessage(
+            {
+              type: 'node-meters-result',
+              requestId: data.requestId,
+              accepted: true,
+              meters,
+            },
+            [meters.buffer],
+          );
         }
       } catch (error) {
         if (data.type?.startsWith('sample-replace-')) {

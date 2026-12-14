@@ -5,9 +5,8 @@ import { createDevice, audio, extendedOscillator, svf } from '@shamanicarts/mani
 const device = createDevice({ id: 'orbit', name: 'Orbit' });
 device.output('audio', audio.stereo);
 
-const voice = device.add('voice', extendedOscillator);
+const voice = device.add('voice', extendedOscillator, { unisonVoices: 8 });
 const filter = device.add('filter', svf);
-voice.configure({ unisonVoices: 8 });
 
 const orbit = { accent: '#a5c4c6', background: '#202830', text: '#dbe4ec' };
 device.control('waveform', voice.parameters.waveform, {
@@ -78,8 +77,7 @@ device.control('level', voice.parameters.level, {
   style: orbit,
 });
 
-device.connect(voice.outputs.out, filter.inputs.audio);
-device.connect(filter.outputs.out, device.outputs.audio);
+device.chain(voice, filter, device.outputs.audio);
 
 // Presentation layout — percentages inside the control panel, independent of DSP.
 // Arrange controls in the studio, or edit these positions directly.

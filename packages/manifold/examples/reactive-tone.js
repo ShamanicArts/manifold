@@ -5,8 +5,7 @@ import { createDevice, audio, oscillator } from '@shamanicarts/manifold';
 const device = createDevice({ id: 'reactive-tone', name: 'Reactive tone' });
 device.output('audio', audio.stereo);
 
-const voice = device.add('voice', oscillator);
-voice.configure({ waveform: 0 });
+const voice = device.add('voice', oscillator, { waveform: 'sine' });
 
 const pitch = device.control('pitch', voice.parameters.frequency, {
   label: 'Pitch',
@@ -22,7 +21,7 @@ const level = device.control('level', voice.parameters.level, {
   default: 0.12,
 });
 
-device.connect(voice.outputs.out, device.outputs.audio);
+device.chain(voice, device.outputs.audio);
 
 // The drawing shows a 10 ms window of the wave; it illustrates, it is not a scope.
 const windowSeconds = 0.01;

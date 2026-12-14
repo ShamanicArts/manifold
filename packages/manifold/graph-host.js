@@ -218,6 +218,30 @@ export class BrowserGraphHost {
           ) {
             this.#sampleMessage(data);
           } else if (
+            data.type === 'node-command-result' ||
+            data.type === 'node-resource-uploaded'
+          ) {
+            this.#finish(data.requestId, null, Boolean(data.accepted));
+          } else if (data.type === 'node-resource-exported') {
+            this.#finish(
+              data.requestId,
+              null,
+              data.accepted
+                ? {
+                    meta: data.meta,
+                    data: data.data,
+                    metaLen: data.metaLen,
+                    dataLen: data.dataLen,
+                  }
+                : null,
+            );
+          } else if (data.type === 'node-meters-result') {
+            this.#finish(
+              data.requestId,
+              data.accepted ? null : new Error('Node meters unavailable'),
+              data.meters,
+            );
+          } else if (
             data.type === 'route-applied' ||
             data.type === 'parameter-applied' ||
             data.type === 'parameter-batch-applied'
@@ -662,8 +686,59 @@ export class BrowserGraphHost {
     return this.#preparedRuntime.readMidiTrace();
   }
   readNodeMeters(nodeId, count = 8) {
-    if (!this.#preparedRuntime) throw new Error('Node meter readback requires prepared execution');
-    return this.#preparedRuntime.readNodeMeters(nodeId, count);
+    if (this.#preparedRuntime) return this.#preparedRuntime.readNodeMeters(nodeId, count);
+    if (!this.#ready) return Promise.reject(new Error('Graph host is not ready'));
+    return this.#request('node-meters', { nodeId, count });
+  }
+
+  sendNodeCommand(nodeId, opcode, args = []) {
+    if (this.#preparedRuntime) {
+      return Promise.reject(new Error('Generic node commands require worklet execution'));
+    }
+    return this.#request('node-command', { nodeId, opcode, args: Array.from(args, Number) });
+  }
+
+  uploadNodeResource(nodeId, { slot = 0, kind, meta = [], data }) {
+    if (this.#preparedRuntime) {
+      return Promise.reject(new Error('Generic node resource upload requires worklet execution'));
+    }
+    const metaArr = meta instanceof Float32Array ? new Float32Array(meta) : Float32Array.from(meta);
+    const dataArr = data instanceof Float32Array ? new Float32Array(data) : Float32Array.from(data);
+    if (!this.#ready) return Promise.reject(new Error('Graph host is not ready'));
+    const requestId = this.#nextRequest++;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.#pending.delete(requestId);
+        reject(new Error('Node resource upload timed out'));
+      }, 10_000);
+      this.#pending.set(requestId, { resolve, reject, timeout });
+      this.#node.port.postMessage(
+        {
+          type: 'node-resource-upload',
+          requestId,
+          nodeId,
+          slot,
+          kind,
+          meta: metaArr,
+          data: dataArr,
+        },
+        [metaArr.buffer, dataArr.buffer],
+      );
+    });
+  }
+
+  exportNodeResource(nodeId, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
+    if (this.#preparedRuntime) {
+      return Promise.reject(new Error('Generic node resource export requires worklet execution'));
+    }
+    return this.#request('node-resource-export', {
+      nodeId,
+      slot,
+      kind,
+      offset,
+      maxMeta,
+      maxData,
+    });
   }
 
   #rejectAll(error) {
