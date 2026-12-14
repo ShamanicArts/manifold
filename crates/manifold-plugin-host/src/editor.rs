@@ -1,6 +1,6 @@
 //! Shared editor companion plumbing for the CLAP and VST3 graph editors.
 //!
-//! Both formats show the same `graph-module.html` widgets: on Linux in an
+//! Both formats show the same packaged editor: on Linux in an
 //! isolated `manifold-editor` child speaking newline-delimited JSON over
 //! stdin/stdout, on macOS/Windows in an embedded `manifold_editor::NativeView`
 //! speaking the same messages. Everything protocol-shaped lives here: request
@@ -427,9 +427,12 @@ impl EditorSession {
     pub unsafe fn embed(
         parent: usize,
         assets: PathBuf,
+        creator: bool,
         on_tick: impl Fn() + 'static,
     ) -> Option<Self> {
-        match unsafe { manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, on_tick) } {
+        match unsafe {
+            manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, creator, on_tick)
+        } {
             Ok(view) => Some(Self { view }),
             Err(error) => {
                 eprintln!("Manifold native editor: {error}");
@@ -456,6 +459,7 @@ impl EditorSession {
 pub struct EditorLink {
     session: Mutex<Option<EditorSession>>,
     ready: AtomicBool,
+    needs_face: AtomicBool,
     creator: AtomicBool,
 }
 
@@ -470,6 +474,7 @@ impl EditorLink {
         Self {
             session: Mutex::new(None),
             ready: AtomicBool::new(false),
+            needs_face: AtomicBool::new(true),
             creator: AtomicBool::new(false),
         }
     }
@@ -500,6 +505,7 @@ impl EditorLink {
     }
 
     pub fn mark_ready(&self) {
+        self.needs_face.store(true, Ordering::Release);
         self.ready.store(true, Ordering::Release);
     }
 
@@ -527,8 +533,20 @@ impl EditorLink {
         self.command(&json!({"kind": "capture-result", "ok": ok, "message": message}).to_string());
     }
 
-    pub fn send_state(&self, document: &Value) -> bool {
-        self.command(&json!({"kind": "state", "document": document}).to_string())
+    /// Send the immutable, compiled-in editor definition once per attach.
+    pub fn send_state(&self, mut document: Value, editor: &[u8]) -> bool {
+        let initial = !editor.is_empty()
+            && !self.is_creator()
+            && self.needs_face.swap(false, Ordering::AcqRel);
+        if initial {
+            document["device"] =
+                serde_json::from_slice(editor).expect("compiled editor definition");
+        }
+        let sent = self.command(&json!({"kind": "state", "document": document}).to_string());
+        if initial && !sent {
+            self.needs_face.store(true, Ordering::Release);
+        }
+        sent
     }
 
     pub fn creator_result(&self, id: u64, error: Option<&str>, document: Option<&Value>) {

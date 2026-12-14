@@ -8,7 +8,13 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   exit 1
 fi
 
-npm --prefix "$project_root/web" run build
+# A product manifest carries the Device face. Use the same offline renderer
+# as the CLI for those builds, keeping the workbench for the development shell.
+if [[ -n "${MANIFOLD_EXPORT_CONFIG:-}" ]]; then
+  npm --prefix "$project_root/web" run build:editor
+else
+  npm --prefix "$project_root/web" run build
+fi
 cargo build --manifest-path "$project_root/Cargo.toml" -p manifold-vst3 -p manifold-editor --release
 bundle="$project_root/target/vst3/Manifold.vst3"
 mkdir -p "$bundle/Contents/x86_64-linux" "$bundle/Contents/Resources"
@@ -16,10 +22,14 @@ cp "$target_dir/release/libmanifold_vst3.so" "$bundle/Contents/x86_64-linux/Mani
 cp "$target_dir/release/manifold-editor" "$bundle/Contents/x86_64-linux/manifold-editor"
 rm -rf "$bundle/Contents/Resources/assets"
 mkdir -p "$bundle/Contents/Resources/assets"
-[ -f "$project_root/web/dist/index.html" ] && cp "$project_root/web/dist/index.html" "$bundle/Contents/Resources/assets/"
-for dir in assets fonts; do
-  if [ -d "$project_root/web/dist/$dir" ]; then
-    cp -a "$project_root/web/dist/$dir" "$bundle/Contents/Resources/assets/$dir"
-  fi
-done
+if [[ -n "${MANIFOLD_EXPORT_CONFIG:-}" ]]; then
+  cp -a "$project_root/web/dist/editor/." "$bundle/Contents/Resources/assets/"
+else
+  [ -f "$project_root/web/dist/index.html" ] && cp "$project_root/web/dist/index.html" "$bundle/Contents/Resources/assets/"
+  for dir in assets fonts; do
+    if [ -d "$project_root/web/dist/$dir" ]; then
+      cp -a "$project_root/web/dist/$dir" "$bundle/Contents/Resources/assets/$dir"
+    fi
+  done
+fi
 echo "$bundle"

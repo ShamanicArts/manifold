@@ -102,7 +102,7 @@ impl GuiState {
             instance.presentation()
         };
         if let Some(document) = document {
-            self.link.send_state(&document);
+            self.link.send_state(document, crate::product::EDITOR);
         }
     }
     pub fn main_thread(&self, instance: &Instance) {
@@ -490,9 +490,7 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
     };
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let (session, creator) = {
-        if !instance.has_creator() {
-            return false;
-        }
+        let creator = instance.has_creator();
         #[cfg(target_os = "macos")]
         let parent = unsafe { window.specific.cocoa } as usize;
         #[cfg(target_os = "windows")]
@@ -502,13 +500,13 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
         }
         let host = instance.host as usize;
         let Some(session) = (unsafe {
-            EditorSession::embed(parent, bundle.assets, move || {
+            EditorSession::embed(parent, bundle.assets, creator, move || {
                 request_callback(host as *const clap_host)
             })
         }) else {
             return false;
         };
-        (session, true)
+        (session, creator)
     };
     #[cfg(target_os = "linux")]
     let (session, creator) = {
