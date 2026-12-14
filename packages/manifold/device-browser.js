@@ -196,6 +196,11 @@ export class BrowserDeviceHost {
         });
   }
 
+  toProjectJson() {
+    this.#requireReady();
+    return JSON.stringify(this.#session.toProject());
+  }
+
   connectInput(name, source, sourceOutput = 0) {
     this.#requireReady();
     this.#routing.connectInput(name, source, sourceOutput);

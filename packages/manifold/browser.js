@@ -6,9 +6,12 @@ export { BrowserDeviceHost };
 
 // An AudioNode already identifies its context. Only a standalone instrument
 // needs a new one, and only that instrument may close it.
-async function start(device, { context, output, ...options }, input) {
-  const shared = context ?? input?.context ?? output?.context;
-  if ((input && input.context !== shared) || (output && output.context !== shared))
+async function start(device, { context, output, ...options }, inputs = []) {
+  const shared = context ?? inputs[0]?.source.context ?? output?.context;
+  if (
+    inputs.some(({ source }) => source.context !== shared) ||
+    (output && output.context !== shared)
+  )
     throw new TypeError('Use the same AudioContext for the input, output and device');
 
   const audio = shared ?? new AudioContext();
@@ -42,7 +45,7 @@ async function start(device, { context, output, ...options }, input) {
       ]).finally(() => clearTimeout(timer));
     }
     await host.prepare(device);
-    if (input) host.connectInput('audio', input);
+    for (const { name, source } of inputs) host.connectInput(name, source);
     host.connectOutput('audio', output ?? audio.destination);
     return { context: audio, host, close };
   } catch (error) {
@@ -60,6 +63,7 @@ function player(context, host, close, extra = {}) {
     get values() {
       return host.values;
     },
+    toProjectJson: () => host.toProjectJson(),
     controls: host.controls,
     presets: host.presets,
     setControl: (control, value) => host.setControl(control, value),
@@ -94,15 +98,55 @@ export async function startInstrument(instrument, options = {}) {
   });
 }
 
-export async function startEffect(effect, { input, ...options } = {}) {
+export async function startEffect(effect, { input, inputs, ...options } = {}) {
+  if (inputs !== undefined && input !== undefined)
+    throw new TypeError('Pass either input or named inputs to startEffect, not both');
   if (
     !isDevice(effect) ||
-    effect.inputs.audio?.signal !== 'audio' ||
-    effect.outputs.audio?.signal !== 'audio'
+    effect.outputs.audio?.signal !== 'audio' ||
+    (inputs === undefined && effect.inputs.audio?.signal !== 'audio')
   )
-    throw new TypeError('Expected an effect with an input and output named "audio"');
-  if (!input?.context || typeof input.connect !== 'function')
-    throw new TypeError('Pass a Web Audio source to startEffect(effect, { input })');
-  const { context, host, close } = await start(effect, options, input);
+    throw new TypeError(
+      'Expected an effect with an audio input and output named "audio", or pass named inputs',
+    );
+  if (inputs !== undefined && (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)))
+    throw new TypeError('Expected inputs to map bus names to Web Audio sources');
+  const routes = Object.entries(inputs ?? { audio: input }).map(([name, source]) => ({
+    name,
+    source,
+  }));
+  if (!routes.length) throw new TypeError('Pass at least one Web Audio source to startEffect');
+  const ports = effect.inputs;
+  for (const { name, source } of routes) {
+    if (ports[name]?.signal !== 'audio')
+      throw new TypeError(`Unknown audio input "${name}" on ${effect.name}`);
+    if (!source?.context || typeof source.connect !== 'function')
+      throw new TypeError(`Pass a Web Audio source for input "${name}" to startEffect`);
+  }
+  const { context, host, close } = await start(effect, options, routes);
   return player(context, host, close);
+}
+
+// Decode off the playback path so a sample can be prepared before the first gesture.
+export async function loadSample(source, { rate = 48000, label = '' } = {}) {
+  let bytes;
+  if (source instanceof ArrayBuffer) {
+    // decodeAudioData detaches its input. The caller may reuse the original bytes.
+    bytes = source.slice(0);
+  } else {
+    const response = await fetch(source);
+    if (!response.ok) throw new Error(`Cannot load sample ${source} (HTTP ${response.status})`);
+    bytes = await response.arrayBuffer();
+  }
+  const decoder = new OfflineAudioContext(2, 1, rate);
+  const buffer = await decoder.decodeAudioData(bytes);
+  if (buffer.numberOfChannels > 2) throw new RangeError('Expected a mono or stereo sample');
+  const left = buffer.getChannelData(0);
+  const right = buffer.numberOfChannels === 1 ? left : buffer.getChannelData(1);
+  const pcm = new Float32Array(buffer.length * 2);
+  for (let i = 0; i < buffer.length; i++) {
+    pcm[2 * i] = left[i];
+    pcm[2 * i + 1] = right[i];
+  }
+  return { pcm, rate: buffer.sampleRate, label };
 }

@@ -68,6 +68,7 @@ export interface DeviceProcessor<T extends PrimitiveType> {
   partials(set: PartialSetData): this;
   /** Interleaved stereo PCM owned by a sample or loop processor. */
   sample(pcm: Float32Array, options: SampleOptions): this;
+  sample(sample: SampleData): this;
 }
 /** A partial set: up to 32 (frequency, amplitude, phase, decay) rows around a fundamental. */
 export interface PartialSetData {
@@ -78,6 +79,9 @@ export interface PartialSetData {
     | { frequency: number; amplitude: number; phase?: number; decay?: number }
     | readonly number[]
   )[];
+}
+export interface SampleData extends SampleOptions {
+  readonly pcm: Float32Array;
 }
 export interface SampleOptions {
   readonly rate: number;
@@ -109,6 +113,7 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
   partials(set: PartialSetData): this;
   /** Interleaved stereo PCM delivered to the node's receive_resource port. */
   sample(pcm: Float32Array, options: SampleOptions): this;
+  sample(sample: SampleData): this;
 }
 
 export type ControlScale = 'linear' | 'log' | 'exp';

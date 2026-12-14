@@ -21,6 +21,8 @@ export class BrowserDeviceHost {
   readonly diagnostics: BrowserGraphHost['diagnostics'];
   /** Prepare once; the caller controls its own sources and output routing. */
   prepare(device: Device): Promise<this>;
+  /** Portable project with accepted controls. Await pending edits first. */
+  toProjectJson(): string;
   connectInput(name: string, source: AudioNode | null, sourceOutput?: number): this;
   connectOutput(name: string, destination: AudioNode, destinationInput?: number): this;
   sendMidi(

@@ -1,4 +1,10 @@
-import type { createEffect, createInstrument } from './device.js';
+import type {
+  createEffect,
+  createInstrument,
+  Device,
+  SampleData,
+  SampleOptions,
+} from './device.js';
 import type { BrowserDeviceHost, BrowserDeviceOptions } from './device-browser.js';
 export type { ControlChange, ControlSelector, DeviceControlInfo } from './device-browser.js';
 
@@ -16,11 +22,19 @@ export interface StartInstrumentOptions extends BrowserDeviceOptions {
 export interface StartEffectOptions extends StartInstrumentOptions {
   /** An existing source in the same context as the output. */
   input: AudioNode;
+  inputs?: never;
+}
+
+export interface NamedEffectOptions extends StartInstrumentOptions {
+  input?: never;
+  /** Declared audio buses. Unconnected buses receive silence. */
+  inputs: Readonly<Record<string, AudioNode>>;
 }
 
 export interface StartedDevice
   extends Pick<
     BrowserDeviceHost,
+    | 'toProjectJson'
     | 'values'
     | 'controls'
     | 'presets'
@@ -61,3 +75,12 @@ export function startEffect(
   effect: ReturnType<typeof createEffect>,
   options: StartEffectOptions,
 ): Promise<StartedDevice>;
+
+/** Connect named audio sources to a Device with an output named "audio". */
+export function startEffect(effect: Device, options: NamedEffectOptions): Promise<StartedDevice>;
+
+/** Decode a mono or stereo sample for processor.sample(). Defaults to 48 kHz. */
+export function loadSample(
+  source: string | URL | ArrayBuffer,
+  options?: Partial<SampleOptions>,
+): Promise<SampleData>;

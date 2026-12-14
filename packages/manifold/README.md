@@ -96,7 +96,7 @@ Both helpers accept `{ modules: ['./my_node.wasm'] }` for dynamic custom Rust `.
 | Import | Purpose |
 | --- | --- |
 | `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, and all 101 DSP processor definitions |
-| `@shamanicarts/manifold/browser` | `startInstrument`, `startEffect` (rich players with `setControl`, `setControls`, `getControl`, `values`, `controls`, `onControl`, `allNotesOff`), `BrowserDeviceHost` and `BrowserGraphHost` |
+| `@shamanicarts/manifold/browser` | `startInstrument`, `startEffect` (rich players with `toProjectJson`, `setControl`, `setControls`, `getControl`, `values`, `controls`, `onControl`, `allNotesOff`), `loadSample`, `BrowserDeviceHost` and `BrowserGraphHost` |
 | `@shamanicarts/manifold/headless` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real Rust/WASM DSP in Node |
 | `@shamanicarts/manifold/wasm-bridge` | `instantiateManifoldEngine`, `uploadNodeResource`, `exportNodeResource`, `sendNodeCommand`, `NODE_RESOURCE` |
 | `@shamanicarts/manifold/pack-manifest` | `PACK_MANIFEST`, `resolveRequiredPackUrls` — inspect or resolve the 7 modular DSP packs |

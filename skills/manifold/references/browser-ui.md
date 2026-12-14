@@ -46,6 +46,46 @@ const view = mountDeviceView(panelEl, synth, player); // synth.present(ui, live)
 // view.update() repaints; view.dispose() unmounts
 ```
 
+### A desk with several inputs
+
+For a Device with an audio output named `audio`, route by declared input key. Here the third source opens a send. All sources and the optional output share one context. Omitted buses get silence. Use either `input` for the standard audio bus or `inputs` for a map.
+
+```js
+const mix = await startEffect(desk, { inputs: { riff, bass, throw: pad }, output: analyser });
+```
+
+### Keep a live edit
+
+```js
+await player.setControl('cutoff', 3200);
+const json = player.toProjectJson();
+```
+
+This saves the accepted portable graph including embedded samples, presets and edited targets. Await any pending writes first. A running delay tail, external audio connections and browser callbacks stay with the current host. The same method works on a prepared `BrowserDeviceHost`. Calling it on the authored Device saves the original declaration. To package a player directly, use `createDevicePackage(player, { packageId: 'org.example.keys' })` from `@shamanicarts/manifold/package`.
+
+### Load a sample before the first gesture
+
+```js
+import { createInstrument, sampleInstrument } from '@shamanicarts/manifold';
+import { loadSample, startInstrument } from '@shamanicarts/manifold/browser';
+
+const keys = createInstrument({ id: 'silk', name: 'Silk' });
+const hit = await loadSample('./stab.wav', { label: 'Stab' });
+const voice = keys.add(sampleInstrument).sample(hit);
+keys.chain(keys.inputs.midi, voice, keys.outputs.audio);
+playButton.onclick = async () => {
+  const player = await startInstrument(keys);
+  await player.noteOn(60, 100);
+  stopButton.onclick = () => player.close();
+};
+```
+
+`loadSample` takes a URL or an encoded ArrayBuffer. It decodes offline at 48 kHz by default. Set `rate` to choose a different decode rate. Mono is duplicated, stereo is interleaved, and wider audio must be mixed down first. Reuse the returned `{ pcm, rate, label }` with multiple processors. The original `.sample(pcm, { rate, label })` form still works.
+
+### Keep the grouping when shortening code
+
+`keys.control('level', voice.parameters.level, { group: 'Sound' })` inherits the parameter label, range, unit when present, and configured value as default (otherwise the processor default). A direct parameter has no implicit UI group. Forwarding a nested control inherits its declared presentation options, including its group, unless overridden.
+
 ## 2. Explicit Context & Multi-Bus Routing (`BrowserDeviceHost`)
 
 ```js
