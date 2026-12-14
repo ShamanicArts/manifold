@@ -218,6 +218,36 @@ test('a confined controller saves its live closures to bytes and resumes identic
   assert.equal(missing.ok, false);
 });
 
+test('confined controllers can encode Float32Array and array PCM via host.encodePcmBase64', async () => {
+  const bundle = `var ManifoldProject = {
+    createProject(host) {
+      return {
+        toProject() { return { signal: { nodes: [] } }; },
+        bake() {
+          return {
+            typed: host.encodePcmBase64(new Float32Array([0.25, -0.5, 0.75, -1])),
+            plain: host.encodePcmBase64([0.25, -0.5, 0.75, -1]),
+          };
+        },
+        bad() { return host.encodePcmBase64(new Float32Array([Number.NaN])); },
+      };
+    },
+  };`;
+  const started = await createConfinedControllerSession(bundle);
+  assert.equal(started.ok, true, JSON.stringify(started.error));
+  const baked = await started.session.call('bake');
+  assert.equal(baked.ok, true, JSON.stringify(baked.error));
+  assert.equal(baked.value.typed, baked.value.plain);
+  const decoded = new Float32Array(
+    Buffer.from(baked.value.typed, 'base64').buffer,
+    Buffer.from(baked.value.typed, 'base64').byteOffset,
+    4,
+  );
+  assert.deepEqual(Array.from(decoded), [0.25, -0.5, 0.75, -1]);
+  const rejected = await started.session.call('bad');
+  assert.equal(rejected.ok, false);
+});
+
 test('manifold inspect and render --confined validate and render a .ts device end to end', () =>
   withScratch((scratch) => {
     const file = join(scratch, 'poly.ts');

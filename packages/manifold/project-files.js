@@ -15,7 +15,7 @@ const TYPES = {
   gif: 'image/gif',
 };
 const BINARY = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
-// QuickJS in native plug-ins has no TextEncoder. This small byte counter keeps
+// Confined native plug-in VMs have no TextEncoder. This small byte counter keeps
 // file sizes available in browser and native authoring hosts.
 function utf8Bytes(value) {
   let bytes = 0;

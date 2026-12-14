@@ -1,6 +1,6 @@
 //! What the PsychoScript engine guarantees a DAW host: confinement under
-//! hostile controllers, and the capabilities QuickJS cannot offer.
-#![cfg(feature = "engine-psychoscript")]
+//! hostile controllers, native TypeScript, precompiled reuse, zero-copy PCM,
+//! and resumable live sessions.
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ fn registry() -> Arc<NodeRegistry> {
 }
 
 fn load(bundle: &str, saved: Option<&[u8]>) -> Result<ProjectJsRuntime, ScriptError> {
-    ProjectJsRuntime::load_psychoscript_with_project_and_registry(bundle, saved, registry())
+    ProjectJsRuntime::load_with_project_and_registry(bundle, saved, registry())
 }
 
 /// A controller that does `body` while constructing its project.

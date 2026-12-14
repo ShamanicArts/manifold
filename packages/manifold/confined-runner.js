@@ -11,6 +11,7 @@
 // entry point of @shamanicarts/manifold never needs it.
 import { CONFINED_BUNDLE_CELLS } from './confined-bundle.generated.js';
 import { prepareAuthorSource } from './confined-source.js';
+import { encodePcmBase64 } from './sample-assets.js';
 
 const DEFAULT_TIMEOUT_MS = 2000;
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -261,7 +262,7 @@ const HOST_METHODS = [
 /** A host that accepts every command and records it, for headless runs and tests. */
 export function createRecordingControllerHost() {
   const commands = [];
-  const host = { commands };
+  const host = { commands, encodePcmBase64 };
   for (const method of HOST_METHODS) {
     host[method] = (payload) => {
       commands.push({ method, payload });
@@ -273,7 +274,13 @@ export function createRecordingControllerHost() {
 
 function controllerRuntime(ps, options) {
   const host = options.host ?? createRecordingControllerHost();
-  const hostFunctions = {};
+  const hostFunctions = {
+    encodePcmBase64: ps.Host.fn(([samples]) =>
+      typeof host.encodePcmBase64 === 'function'
+        ? host.encodePcmBase64(samples)
+        : encodePcmBase64(samples),
+    ),
+  };
   for (const method of HOST_METHODS) {
     hostFunctions[method] = ps.Host.fn(
       async ([payload]) => {

@@ -76,6 +76,33 @@ function validMetadata({ sourceRate, frames, label }) {
   );
 }
 
+export function encodePcmBase64(samples) {
+  let values;
+  if (samples instanceof Float32Array) {
+    values = samples;
+  } else if (Array.isArray(samples)) {
+    values = new Float32Array(samples.length);
+    for (let index = 0; index < samples.length; index++) {
+      if (typeof samples[index] !== 'number') {
+        throw new TypeError('encodePcmBase64: expected numbers');
+      }
+      values[index] = samples[index];
+    }
+  } else {
+    throw new TypeError('encodePcmBase64: expected a Float32Array or an array of numbers');
+  }
+  const bytes = new Uint8Array(values.length * 4);
+  const view = new DataView(bytes.buffer);
+  for (let index = 0; index < values.length; index++) {
+    const sample = values[index];
+    if (!Number.isFinite(sample)) {
+      throw new TypeError('encodePcmBase64: samples must be finite');
+    }
+    view.setFloat32(index * 4, sample, true);
+  }
+  return encodedBytes(bytes);
+}
+
 export function encodeSampleAsset(nodeId, stereo, sourceRate, label) {
   const frames = stereo?.length / 2;
   if (
@@ -85,11 +112,7 @@ export function encodeSampleAsset(nodeId, stereo, sourceRate, label) {
   ) {
     throw new TypeError('Invalid decoded stereo sample');
   }
-  const bytes = new Uint8Array(stereo.length * 4);
-  const view = new DataView(bytes.buffer);
-  for (let index = 0; index < stereo.length; index++)
-    view.setFloat32(index * 4, stereo[index], true);
-  return { nodeId, sourceRate, frames, label, pcmF32Base64: encodedBytes(bytes) };
+  return { nodeId, sourceRate, frames, label, pcmF32Base64: encodePcmBase64(stereo) };
 }
 
 function checkAssetMetadata(asset) {

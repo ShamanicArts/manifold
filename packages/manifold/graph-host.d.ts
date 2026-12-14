@@ -87,6 +87,7 @@ export class BrowserGraphHost {
   setParameter(edit: ParameterEdit): Promise<void>;
   setParameterBatch(edits: readonly ParameterEdit[]): Promise<void>;
   replaceGraph(project: GraphWorkspaceProject): Promise<void>;
+  encodePcmBase64(samples: Float32Array | readonly number[]): string;
   captureWindow(
     captureId: number,
     window?:

@@ -1,8 +1,7 @@
-//! QuickJS vs PsychoScript (from source) vs PsychoScript (precompiled), on
+//! PsychoScript 0.9.0 benchmark (from source vs precompiled bytecode) on
 //! real Manifold controllers driven through `ProjectJsRuntime`.
 //!
-//!   cargo run --release -p manifold-project-js \
-//!     --features engine-psychoscript,engine-quickjs --example bench_engines
+//!   cargo run --release -p manifold-project-js --example bench_engines
 //!
 //! "PsychoScript (source)" parses and compiles on every load, bypassing the
 //! process compile cache; "precompiled" starts every load from one
@@ -19,24 +18,18 @@ use serde_json::{Value, json};
 mod bundles;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Engine {
-    QuickJs,
-    PsychoSource,
-    PsychoCompiled,
+enum Mode {
+    Source,
+    Compiled,
 }
 
-const ENGINES: [Engine; 3] = [
-    Engine::QuickJs,
-    Engine::PsychoSource,
-    Engine::PsychoCompiled,
-];
+const MODES: [Mode; 2] = [Mode::Source, Mode::Compiled];
 
-impl Engine {
+impl Mode {
     fn name(self) -> &'static str {
         match self {
-            Engine::QuickJs => "QuickJS",
-            Engine::PsychoSource => "PsychoScript (source)",
-            Engine::PsychoCompiled => "PsychoScript (precompiled)",
+            Mode::Source => "PsychoScript (source)",
+            Mode::Compiled => "PsychoScript (precompiled)",
         }
     }
 }
@@ -45,23 +38,20 @@ fn registry() -> Arc<NodeRegistry> {
     Arc::new(NodeRegistry::new())
 }
 
-/// One controller load on `engine`. `compiled` is the bundle's bytecode,
-/// compiled once outside the timed region, for the precompiled engine.
+/// One controller load in `mode`. `compiled` is the bundle's bytecode,
+/// compiled once outside the timed region, for the precompiled mode.
 fn load(
-    engine: Engine,
+    mode: Mode,
     bundle: &str,
     compiled: &CompiledBundle,
     saved: Option<&[u8]>,
 ) -> ProjectJsRuntime {
-    match engine {
-        Engine::QuickJs => {
-            ProjectJsRuntime::load_quickjs_with_project_and_registry(bundle, saved, registry())
-        }
-        Engine::PsychoSource => ProjectJsRuntime::precompile_bundle(bundle)
+    match mode {
+        Mode::Source => ProjectJsRuntime::precompile_bundle(bundle)
             .and_then(|fresh| ProjectJsRuntime::load_compiled(&fresh, saved, registry())),
-        Engine::PsychoCompiled => ProjectJsRuntime::load_compiled(compiled, saved, registry()),
+        Mode::Compiled => ProjectJsRuntime::load_compiled(compiled, saved, registry()),
     }
-    .unwrap_or_else(|error| panic!("{} load: {error:?}", engine.name()))
+    .unwrap_or_else(|error| panic!("{} load: {error:?}", mode.name()))
 }
 
 /// Run an authored call to completion, accepting every host command.
@@ -127,7 +117,7 @@ fn main() {
     let compiled_minimal = CompiledBundle::compile(&minimal).unwrap();
     let compiled_portable = CompiledBundle::compile(portable).unwrap();
 
-    println!("# Manifold controller engines: QuickJS vs PsychoScript 0.9.0\n");
+    println!("# Manifold controller engine: PsychoScript 0.9.0\n");
     println!(
         "Graph: complex = {} nodes ({} B project JSON); synth = 3 nodes ({} B).\n",
         serde_json::from_slice::<Value>(&complex).unwrap()["signal"]["nodes"]
@@ -142,14 +132,14 @@ fn main() {
     println!("## 1. Cold startup (parse + compile + create/restore + toProject), 30 loads\n");
     println!("| Engine | minimal controller mean | p50 | portable + complex graph mean | p50 |");
     println!("|---|---|---|---|---|");
-    for engine in ENGINES {
-        let small = stats(time(30, || load(engine, &minimal, &compiled_minimal, None)));
+    for mode in MODES {
+        let small = stats(time(30, || load(mode, &minimal, &compiled_minimal, None)));
         let large = stats(time(30, || {
-            load(engine, portable, &compiled_portable, Some(&complex))
+            load(mode, portable, &compiled_portable, Some(&complex))
         }));
         println!(
             "| {} | {} | {} | {} | {} |",
-            engine.name(),
+            mode.name(),
             ms(small.mean),
             ms(small.p50),
             ms(large.mean),
@@ -169,34 +159,27 @@ fn main() {
     );
     println!("| Engine | mean | p50 | p95 | p99 |");
     println!("|---|---|---|---|---|");
-    for engine in [Engine::QuickJs, Engine::PsychoCompiled] {
-        let script = load(engine, portable, &compiled_portable, Some(&complex));
-        let mut step = 0usize;
-        let samples = time(500, || {
-            step += 1;
-            let path = format!("/voice{}/level", step % 4);
-            let value = (step % 200) as f64 / 100.0;
-            let mut result = script.begin_set_path(&path, value).unwrap();
-            while result.is_none() {
-                let command = script.take_command().unwrap();
-                result = script.acknowledge(command.id, true).unwrap();
-            }
-            result
-        });
-        let s = stats(samples);
-        println!(
-            "| {} | {} | {} | {} | {} |",
-            if engine == Engine::QuickJs {
-                "QuickJS"
-            } else {
-                "PsychoScript"
-            },
-            ms(s.mean),
-            ms(s.p50),
-            ms(s.p95),
-            ms(s.p99)
-        );
-    }
+    let script = load(Mode::Compiled, portable, &compiled_portable, Some(&complex));
+    let mut step = 0usize;
+    let samples = time(500, || {
+        step += 1;
+        let path = format!("/voice{}/level", step % 4);
+        let value = (step % 200) as f64 / 100.0;
+        let mut result = script.begin_set_path(&path, value).unwrap();
+        while result.is_none() {
+            let command = script.take_command().unwrap();
+            result = script.acknowledge(command.id, true).unwrap();
+        }
+        result
+    });
+    let s = stats(samples);
+    println!(
+        "| PsychoScript | {} | {} | {} | {} |",
+        ms(s.mean),
+        ms(s.p50),
+        ms(s.p95),
+        ms(s.p99)
+    );
 
     // 3. Large embedded asset.
     let asset = bundles::asset_project(2 * 1024 * 1024);
@@ -206,17 +189,17 @@ fn main() {
     );
     println!("| Engine | cold restore mean | snapshot roundtrip mean | p95 |");
     println!("|---|---|---|---|");
-    for engine in ENGINES {
+    for mode in MODES {
         let cold = stats(time(10, || {
-            load(engine, portable, &compiled_portable, Some(&asset))
+            load(mode, portable, &compiled_portable, Some(&asset))
         }));
-        let script = load(engine, portable, &compiled_portable, Some(&asset));
+        let script = load(mode, portable, &compiled_portable, Some(&asset));
         let round = stats(time(20, || {
             drive(&script, "adoptPublishedParameters", &[json!([])])
         }));
         println!(
             "| {} | {} | {} | {} |",
-            engine.name(),
+            mode.name(),
             ms(cold.mean),
             ms(round.mean),
             ms(round.p95)
@@ -231,35 +214,20 @@ fn main() {
     println!("| Engine | input | path | mean | p50 | p95 |");
     println!("|---|---|---|---|---|---|");
     let compiled_wavetable = CompiledBundle::compile(bundles::WAVETABLE_BUNDLE).unwrap();
-    for (engine, mode, path) in [
-        (Engine::QuickJs, "array", "JS base64 over a number array"),
-        (Engine::QuickJs, "typed", "JS base64 over the Float32Array"),
-        (
-            Engine::PsychoCompiled,
-            "array",
-            "number array crosses to Rust",
-        ),
-        (
-            Engine::PsychoCompiled,
-            "typed",
-            "Float32Array bytes borrowed in place",
-        ),
+    for (input_mode, path) in [
+        ("array", "number array crosses to Rust"),
+        ("typed", "Float32Array bytes borrowed in place"),
     ] {
         let script = load(
-            engine,
+            Mode::Compiled,
             bundles::WAVETABLE_BUNDLE,
             &compiled_wavetable,
             Some(&small_asset),
         );
-        let s = stats(time(50, || drive(&script, "bake", &[json!(mode)])));
+        let s = stats(time(50, || drive(&script, "bake", &[json!(input_mode)])));
         println!(
-            "| {} | {} | {} | {} | {} | {} |",
-            if engine == Engine::QuickJs {
-                "QuickJS"
-            } else {
-                "PsychoScript"
-            },
-            mode,
+            "| PsychoScript | {} | {} | {} | {} | {} |",
+            input_mode,
             path,
             ms(s.mean),
             ms(s.p50),
@@ -268,11 +236,11 @@ fn main() {
     }
 
     // 5. Resumable sessions.
-    println!("\n## 5. Live session save + restore (PsychoScript only; QuickJS cannot)\n");
+    println!("\n## 5. Live session save + restore\n");
     println!("| Controller | save mean | restore mean | state size | project JSON |");
     println!("|---|---|---|---|---|");
     let generative = load(
-        Engine::PsychoCompiled,
+        Mode::Compiled,
         bundles::GENERATIVE_BUNDLE,
         &CompiledBundle::compile(bundles::GENERATIVE_BUNDLE).unwrap(),
         Some(&synth),
@@ -280,18 +248,8 @@ fn main() {
     for _ in 0..100 {
         drive(&generative, "tick", &[]);
     }
-    let portable_script = load(
-        Engine::PsychoCompiled,
-        portable,
-        &compiled_portable,
-        Some(&complex),
-    );
-    let asset_script = load(
-        Engine::PsychoCompiled,
-        portable,
-        &compiled_portable,
-        Some(&asset),
-    );
+    let portable_script = load(Mode::Compiled, portable, &compiled_portable, Some(&complex));
+    let asset_script = load(Mode::Compiled, portable, &compiled_portable, Some(&asset));
     for (label, bundle, script, project) in [
         (
             "generative (100 ticks), synth",
