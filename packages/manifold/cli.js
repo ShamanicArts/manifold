@@ -101,6 +101,15 @@ async function loadDeviceModule(filePath) {
   throw new Error(`${filePath} does not export a Manifold Device (export default device)`);
 }
 
+function parseCliControlValue(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return NaN;
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : trimmed;
+}
+
 function parseControlAssignments(str) {
   if (!str) return {};
   const result = {};
@@ -108,8 +117,8 @@ function parseControlAssignments(str) {
     const eq = part.indexOf('=');
     if (eq <= 0) throw new Error(`Invalid --set entry "${part}". Expected key=value`);
     const key = part.slice(0, eq).trim();
-    const val = Number(part.slice(eq + 1).trim());
-    if (!Number.isFinite(val)) throw new Error(`Invalid numeric value in --set "${part}"`);
+    const val = parseCliControlValue(part.slice(eq + 1));
+    if (typeof val === 'number' && !Number.isFinite(val)) throw new Error(`Invalid value in --set "${part}"`);
     result[key] = val;
   }
   return result;
@@ -125,13 +134,13 @@ function parseCompares(raw) {
     const eq = str.indexOf('=');
     const colon = str.indexOf(':', eq + 1);
     if (eq <= 0 || colon <= eq + 1) {
-      throw new Error(`Invalid --compare "${str}". Expected key=valA:valB (e.g. cutoff=300:8000)`);
+      throw new Error(`Invalid --compare "${str}". Expected key=valA:valB (e.g. cutoff=300:8000 or mode=lowpass:highpass)`);
     }
     const key = str.slice(0, eq).trim();
-    const a = Number(str.slice(eq + 1, colon).trim());
-    const b = Number(str.slice(colon + 1).trim());
-    if (!Number.isFinite(a) || !Number.isFinite(b)) {
-      throw new Error(`Invalid numeric values in --compare "${str}"`);
+    const a = parseCliControlValue(str.slice(eq + 1, colon));
+    const b = parseCliControlValue(str.slice(colon + 1));
+    if ((typeof a === 'number' && !Number.isFinite(a)) || (typeof b === 'number' && !Number.isFinite(b))) {
+      throw new Error(`Invalid values in --compare "${str}"`);
     }
     return { key, a, b };
   });

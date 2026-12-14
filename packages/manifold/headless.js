@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { PORT_CATALOG } from './catalog.generated.js';
 import { isDevice, lowerDevice } from './device.js';
-import { GraphWorkspace } from './graph-workspace.js';
+import { GraphWorkspace, getPrimitive, resolveParameterValue } from './graph-workspace.js';
 import { decodeSampleAsset } from './sample-assets.js';
 import { packNodeConfig, resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
 import { NODE_RESOURCE, exportNodeResource, instantiateManifoldEngine, uploadNodeResource } from './wasm-bridge.js';
@@ -531,17 +531,26 @@ export async function renderDevice(deviceOrProject, {
     if (!ok) throw new Error(`Partial set loading failed for node ${target.nodeId}`);
   }
 
-  // Apply requested control overrides by name ('cutoff') or path ('/cutoff').
+  // Apply requested control overrides by name ('cutoff') or path ('/cutoff'),
+  // accepting numbers, booleans, and discrete choice names (e.g. 'lowpass').
   const appliedControls = {};
   for (const [key, rawValue] of Object.entries(controls ?? {})) {
-    const value = Number(rawValue);
-    if (!Number.isFinite(value)) throw new RangeError(`Control "${key}" value must be finite (got ${rawValue})`);
     const path = key.startsWith('/') ? key : `/${key}`;
     const endpoint = (project.endpoints ?? []).find((e) => e.path === path);
     if (!endpoint) {
       const available = (project.endpoints ?? []).map((e) => e.path.replace(/^\//, '')).join(', ') || 'none';
       throw new RangeError(`Unknown control "${key}". Available controls: ${available}`);
     }
+    const node = (project.signal?.nodes ?? []).find((n) => n.id === endpoint.nodeId);
+    const paramMeta = node ? getPrimitive(node.type)?.parameters?.find((p) => p.id === endpoint.id) : null;
+    const desc = {
+      min: endpoint.min,
+      max: endpoint.max,
+      discrete: paramMeta?.discrete ?? false,
+      choices: paramMeta?.choices,
+      choiceValues: paramMeta?.choiceValues,
+    };
+    const value = resolveParameterValue(desc, rawValue, `Control "${key}"`);
     if (value < endpoint.min || value > endpoint.max) {
       throw new RangeError(`Control "${key}" value ${value} is outside [${endpoint.min}, ${endpoint.max}]`);
     }
