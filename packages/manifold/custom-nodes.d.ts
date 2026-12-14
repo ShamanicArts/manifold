@@ -44,4 +44,6 @@ export function defineCustomNode<const S extends CustomNodeSpec>(spec: S): Custo
 export const registerCustomNode: typeof defineCustomNode;
 export function getCustomNode(typeId: string): CustomNodeDefinition | undefined;
 export function listCustomNodes(): readonly CustomNodeDefinition[];
-export function registerCustomManifest(manifest: CustomNodeManifest): readonly CustomNodeDefinition[];
+export function registerCustomManifest(
+  manifest: CustomNodeManifest,
+): readonly CustomNodeDefinition[];

@@ -12,7 +12,12 @@ const send = device.output('mono', audio.mono, { name: 'Mono send' });
 
 const level = device.add('level', gain);
 
-device.control('level', level.parameters.level, { label: 'Send level', min: 0, max: 1, default: 0.5 });
+device.control('level', level.parameters.level, {
+  label: 'Send level',
+  min: 0,
+  max: 1,
+  default: 0.5,
+});
 
 // The first two input channels pass through and feed the send.
 device.connect(main.select(0, 1), stems.select(0, 1));

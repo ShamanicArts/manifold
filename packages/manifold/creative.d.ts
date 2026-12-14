@@ -3,8 +3,10 @@ export { GraphContractError } from './graph-workspace.js';
 import type { PrimitiveType } from './catalog.generated.js';
 import type { CustomNodeDefinition } from './custom-nodes.js';
 
-export type DescribedPrimitive<T extends PrimitiveType = PrimitiveType> =
-  (AuthorPrimitive<T> | CustomNodeDefinition) & { readonly exportName: string };
+export type DescribedPrimitive<T extends PrimitiveType = PrimitiveType> = (
+  | AuthorPrimitive<T>
+  | CustomNodeDefinition
+) & { readonly exportName: string };
 
 /** Inspect any built-in or registered custom primitive's ports, parameters, ranges, and defaults. */
 export function describePrimitive<T extends PrimitiveType>(
@@ -38,5 +40,18 @@ export type {
 // (@shamanicarts/manifold/graph, @shamanicarts/manifold/visual-primitives).
 export * from './device-primitives.js';
 
-export { defineCustomNode, registerCustomNode, getCustomNode, listCustomNodes, registerCustomManifest } from './custom-nodes.js';
-export type { CustomNodeSpec, CustomPortSpec, CustomParamSpec, CustomNodeDefinition, CustomNodeManifest, CustomNodeConfig } from './custom-nodes.js';
+export {
+  defineCustomNode,
+  registerCustomNode,
+  getCustomNode,
+  listCustomNodes,
+  registerCustomManifest,
+} from './custom-nodes.js';
+export type {
+  CustomNodeSpec,
+  CustomPortSpec,
+  CustomParamSpec,
+  CustomNodeDefinition,
+  CustomNodeManifest,
+  CustomNodeConfig,
+} from './custom-nodes.js';

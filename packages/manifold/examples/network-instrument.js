@@ -28,7 +28,12 @@ const pulseRate = device.control('pulse', pulse.parameters.rate, {
   default: 2,
   unit: 'Hz',
 });
-device.control('volume', volume.parameters.level, { label: 'Volume', min: 0, max: 1, default: 0.7 });
+device.control('volume', volume.parameters.level, {
+  label: 'Volume',
+  min: 0,
+  max: 1,
+  default: 0.7,
+});
 const gate = device.control('play', playback.parameters.level, {
   label: 'Playback gate',
   min: 0,
@@ -56,7 +61,8 @@ device.network(
   },
   (event, live) => {
     if (event.type === 'link') return followLink(event.state, live);
-    const message = event.type === 'osc' ? { path: event.path, value: event.args[0] } : event.message;
+    const message =
+      event.type === 'osc' ? { path: event.path, value: event.args[0] } : event.message;
     const control = live.control(message?.path);
     if (!control || !Number.isFinite(message.value))
       throw new Error('Expected a control path and a finite number');

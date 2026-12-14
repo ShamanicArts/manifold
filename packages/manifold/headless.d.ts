@@ -94,10 +94,28 @@ export interface AnalyzePitchesOptions {
   readonly minClarity?: number;
 }
 
-export function generateTestInput(kind?: TestInputKind, frames?: number, sampleRate?: number): [Float32Array, Float32Array];
+export function generateTestInput(
+  kind?: TestInputKind,
+  frames?: number,
+  sampleRate?: number,
+): [Float32Array, Float32Array];
 export function encodeWav(channels: readonly Float32Array[], sampleRate?: number): Buffer;
-export function decodeWav(buffer: Uint8Array): { readonly sampleRate: number; readonly channels: Float32Array[] };
+export function decodeWav(buffer: Uint8Array): {
+  readonly sampleRate: number;
+  readonly channels: Float32Array[];
+};
 export function analyzeAudio(channels: readonly Float32Array[], sampleRate?: number): AudioStats;
-export function analyzePitches(channels: readonly Float32Array[], sampleRate?: number, options?: AnalyzePitchesOptions): PitchAnalysis;
-export function compareAudio(channelsA: readonly Float32Array[], channelsB: readonly Float32Array[], sampleRate?: number): AudioComparison;
-export function renderDevice(deviceOrProject: Device | GraphWorkspaceProject, options?: HeadlessRenderOptions): Promise<HeadlessRenderResult>;
+export function analyzePitches(
+  channels: readonly Float32Array[],
+  sampleRate?: number,
+  options?: AnalyzePitchesOptions,
+): PitchAnalysis;
+export function compareAudio(
+  channelsA: readonly Float32Array[],
+  channelsB: readonly Float32Array[],
+  sampleRate?: number,
+): AudioComparison;
+export function renderDevice(
+  deviceOrProject: Device | GraphWorkspaceProject,
+  options?: HeadlessRenderOptions,
+): Promise<HeadlessRenderResult>;

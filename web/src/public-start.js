@@ -211,9 +211,26 @@ export default device;
 `;
 
 const PRESETS = [
-  { id: 'dub-echo-arp', file: 'dub-echo-arp.mjs', label: 'Dub Echo Arp', source: DUB_ARP_SOURCE, midi: true },
-  { id: 'reactive-tone', file: 'reactive-tone.js', label: 'Reactive Tone', source: reactiveToneSource },
-  { id: 'instrument', file: 'instrument.mjs', label: 'Playable Synth', source: INSTRUMENT_SOURCE, midi: true },
+  {
+    id: 'dub-echo-arp',
+    file: 'dub-echo-arp.mjs',
+    label: 'Dub Echo Arp',
+    source: DUB_ARP_SOURCE,
+    midi: true,
+  },
+  {
+    id: 'reactive-tone',
+    file: 'reactive-tone.js',
+    label: 'Reactive Tone',
+    source: reactiveToneSource,
+  },
+  {
+    id: 'instrument',
+    file: 'instrument.mjs',
+    label: 'Playable Synth',
+    source: INSTRUMENT_SOURCE,
+    midi: true,
+  },
   { id: 'ring', file: 'ring.mjs', label: 'Ring Mod', source: RING_SOURCE },
   { id: 'spectral', file: 'spectral.mjs', label: 'Spectral Pitch', source: SPECTRAL_SOURCE },
   { id: 'gain', file: 'gain.mjs', label: 'Gain Stage', source: GAIN_SOURCE },
@@ -341,11 +358,12 @@ function cmThemeExt(mode) {
         '.cm-content': { padding: '10px 0', caretColor: 'var(--accent)' },
         '.cm-line': { padding: '0 14px' },
         '.cm-selectionBackground, ::selection': {
-          backgroundColor: mode === 'tokyo'
-            ? 'rgba(122, 162, 247, 0.25) !important'
-            : isLight
-              ? 'rgba(99, 71, 199, 0.16) !important'
-              : 'rgba(122, 165, 224, 0.24) !important',
+          backgroundColor:
+            mode === 'tokyo'
+              ? 'rgba(122, 162, 247, 0.25) !important'
+              : isLight
+                ? 'rgba(99, 71, 199, 0.16) !important'
+                : 'rgba(122, 165, 224, 0.24) !important',
         },
         '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '1.5px' },
       },
@@ -373,9 +391,19 @@ const MANIFOLD_EXPORTS = Object.entries(manifoldApi)
 const MEMBER_COMPLETIONS = [
   { label: 'add', type: 'method', detail: 'device.add(name, primitive)', apply: 'add(' },
   { label: 'configure', type: 'method', detail: 'node.configure({ ... })', apply: 'configure({ ' },
-  { label: 'control', type: 'method', detail: 'device.control(id, param, spec)', apply: 'control(' },
+  {
+    label: 'control',
+    type: 'method',
+    detail: 'device.control(id, param, spec)',
+    apply: 'control(',
+  },
   { label: 'label', type: 'method', detail: 'device.label(id, text, opts)', apply: 'label(' },
-  { label: 'present', type: 'method', detail: 'device.present((ui, live) => ...)', apply: 'present((ui, live) => {\n  \n})' },
+  {
+    label: 'present',
+    type: 'method',
+    detail: 'device.present((ui, live) => ...)',
+    apply: 'present((ui, live) => {\n  \n})',
+  },
   { label: 'connect', type: 'method', detail: 'device.connect(from, to)', apply: 'connect(' },
   { label: 'input', type: 'method', detail: 'device.input(name, format)', apply: 'input(' },
   { label: 'output', type: 'method', detail: 'device.output(name, format)', apply: 'output(' },
@@ -416,7 +444,9 @@ const errorLineField = StateField.define({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-function setErrorLine(lineNum) { cmView.dispatch({ effects: setErrorLineEffect.of(lineNum) }); }
+function setErrorLine(lineNum) {
+  cmView.dispatch({ effects: setErrorLineEffect.of(lineNum) });
+}
 
 function parseErrorLine(err) {
   if (Number.isInteger(err?.loc?.line)) return err.loc.line;
@@ -432,7 +462,9 @@ function setStatus(msg, isError = false) {
   if (isError) syncDot.classList.remove('dirty');
 }
 
-function getSource() { return cmView.state.doc.toString(); }
+function getSource() {
+  return cmView.state.doc.toString();
+}
 
 function setSource(text) {
   cmView.dispatch({
@@ -464,8 +496,20 @@ const cmView = new EditorView({
       keymap.of([indentWithTab]),
       Prec.highest(
         keymap.of([
-          { key: 'Mod-Enter', run: () => { void applySource(getSource()); return true; } },
-          { key: 'Mod-s', run: () => { void applySource(getSource()); return true; } },
+          {
+            key: 'Mod-Enter',
+            run: () => {
+              void applySource(getSource());
+              return true;
+            },
+          },
+          {
+            key: 'Mod-s',
+            run: () => {
+              void applySource(getSource());
+              return true;
+            },
+          },
         ]),
       ),
       EditorView.updateListener.of((update) => {
@@ -480,7 +524,9 @@ const cmView = new EditorView({
           syncDot.classList.toggle('dirty', dirty);
           if (autoApply && dirty) {
             clearTimeout(autoTimer);
-            autoTimer = setTimeout(() => { void applySource(getSource(), { quiet: true }); }, 360);
+            autoTimer = setTimeout(() => {
+              void applySource(getSource(), { quiet: true });
+            }, 360);
           }
         }
       }),
@@ -512,7 +558,8 @@ function remountDeviceFace() {
       }
       const res = await runtime.request(command);
       if (command.operation === 'parameter.set' || command.operation === 'control.set') {
-        const val = typeof command.value === 'number' ? Number(command.value.toFixed(2)) : command.value;
+        const val =
+          typeof command.value === 'number' ? Number(command.value.toFixed(2)) : command.value;
         logLine(`${command.path} -> ${val}`, { tag: 'CTRL', cls: 'dim' });
       }
       return res;
@@ -547,11 +594,13 @@ async function sendTestChord(notes = TEST_CHORD) {
   setTimeout(() => {
     if (!host?.ready) return;
     for (const note of notes) {
-      void runtime?.request({
-        operation: 'event.send',
-        event: { type: 'note-off', note, owner },
-        origin: 'host',
-      }).catch(() => {});
+      void runtime
+        ?.request({
+          operation: 'event.send',
+          event: { type: 'note-off', note, owner },
+          origin: 'host',
+        })
+        .catch(() => {});
     }
   }, 180);
 }
@@ -559,7 +608,9 @@ async function sendTestChord(notes = TEST_CHORD) {
 function createRuntimeFromSource(source) {
   return new LiveProjectRuntime(
     {
-      get ready() { return host?.ready ?? false; },
+      get ready() {
+        return host?.ready ?? false;
+      },
       setParameter: (edit) => host.setParameter(edit),
       replaceGraph: (project) => host.replaceGraph(project),
       sendEvent: (event) => host.sendEvent(event),
@@ -589,9 +640,11 @@ async function applySource(source, { quiet = false } = {}) {
         await mountHost();
       }
       logLine(`${nCount} nodes swapped live (${ms} ms)`, { tag: 'SWAP', cls: 'dim' });
-      setStatus(quiet
-        ? `Swapped live into manifold.wasm (${audioCtx.sampleRate} Hz)`
-        : `Graph hot-swapped into manifold.wasm (${audioCtx.sampleRate} Hz)`);
+      setStatus(
+        quiet
+          ? `Swapped live into manifold.wasm (${audioCtx.sampleRate} Hz)`
+          : `Graph hot-swapped into manifold.wasm (${audioCtx.sampleRate} Hz)`,
+      );
     } else {
       setStatus('Compiled cleanly — press ▶ PLAY to boot manifold.wasm');
     }
@@ -652,9 +705,9 @@ async function stopAudio() {
 // =========================================================================
 function listPrimitives(query = '') {
   const q = query.trim().toLowerCase();
-  const matches = MANIFOLD_EXPORTS
-    .filter((e) => e.type === 'class')
-    .filter((e) => !q || e.label.toLowerCase().includes(q) || e.detail.toLowerCase().includes(q));
+  const matches = MANIFOLD_EXPORTS.filter((e) => e.type === 'class').filter(
+    (e) => !q || e.label.toLowerCase().includes(q) || e.detail.toLowerCase().includes(q),
+  );
   return matches.map((m) => ({ name: m.label, type: m.detail }));
 }
 
@@ -666,13 +719,18 @@ function getGraphSummary() {
     type: n.type,
     loc: snap.nodeSources?.[n.id]?.[0]?.from ?? null,
   }));
-  const routes = snap.graph.signal.connections.map((c) => `${c.from}->${c.to}[${c.inputPort ?? 0}]`);
+  const routes = snap.graph.signal.connections.map(
+    (c) => `${c.from}->${c.to}[${c.inputPort ?? 0}]`,
+  );
   return {
     preset: activePreset.file,
     nodes,
     routes,
     parameters: runtime.presentation().parameters.map((p) => ({
-      path: p.path, value: p.value, min: p.min, max: p.max,
+      path: p.path,
+      value: p.value,
+      min: p.min,
+      max: p.max,
     })),
   };
 }
@@ -680,17 +738,24 @@ function getGraphSummary() {
 const TOOL_DEFS = [
   {
     name: 'manifold_get_source',
-    description: 'Read the active Manifold ES module Device source code and active preset metadata.',
+    description:
+      'Read the active Manifold ES module Device source code and active preset metadata.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true },
     execute: () => JSON.stringify({ file: activePreset.file, source: getSource() }),
   },
   {
     name: 'manifold_apply_source',
-    description: 'Replace the editor source with a Manifold ES module and hot-swap it into manifold.wasm.',
+    description:
+      'Replace the editor source with a Manifold ES module and hot-swap it into manifold.wasm.',
     inputSchema: {
       type: 'object',
-      properties: { source: { type: 'string', description: 'Complete Manifold ES module source exporting a Device.' } },
+      properties: {
+        source: {
+          type: 'string',
+          description: 'Complete Manifold ES module source exporting a Device.',
+        },
+      },
       required: ['source'],
     },
     execute: async ({ source }) => {
@@ -701,7 +766,8 @@ const TOOL_DEFS = [
   },
   {
     name: 'manifold_list_primitives',
-    description: 'Search the 110 Rust/WASM DSP primitives exported by manifold (e.g. delay, filter, reverb, synth).',
+    description:
+      'Search the 110 Rust/WASM DSP primitives exported by manifold (e.g. delay, filter, reverb, synth).',
     inputSchema: {
       type: 'object',
       properties: { query: { type: 'string', description: 'Optional substring filter.' } },
@@ -747,16 +813,30 @@ const TOOL_DEFS = [
     execute: async ({ note, durationMs = 280 }) => {
       if (!host?.ready) await startAudio();
       const owner = 'webmcp:' + Date.now();
-      await runtime.request({ operation: 'event.send', event: { type: 'note-on', note, velocity: 104, owner }, origin: 'agent' });
-      setTimeout(() => {
-        void runtime?.request({ operation: 'event.send', event: { type: 'note-off', note, owner }, origin: 'agent' }).catch(() => {});
-      }, Math.max(40, durationMs));
+      await runtime.request({
+        operation: 'event.send',
+        event: { type: 'note-on', note, velocity: 104, owner },
+        origin: 'agent',
+      });
+      setTimeout(
+        () => {
+          void runtime
+            ?.request({
+              operation: 'event.send',
+              event: { type: 'note-off', note, owner },
+              origin: 'agent',
+            })
+            .catch(() => {});
+        },
+        Math.max(40, durationMs),
+      );
       return JSON.stringify({ ok: true, note, name: midiName(note), durationMs });
     },
   },
   {
     name: 'manifold_get_skill',
-    description: 'Return the complete Manifold Agent Skill (SKILL.md) covering installation, Device authoring, browser/iframe hosting, custom Rust nodes, and CLAP/VST3 export.',
+    description:
+      'Return the complete Manifold Agent Skill (SKILL.md) covering installation, Device authoring, browser/iframe hosting, custom Rust nodes, and CLAP/VST3 export.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true },
     execute: () => manifoldSkillMd,
@@ -794,7 +874,9 @@ async function getHandbookTopics() {
       docsCache = data.pages || data.topics || [];
       return docsCache;
     }
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   return [];
 }
 
@@ -809,7 +891,9 @@ function parseNoteToken(tok) {
 function selectPreset(p) {
   activePreset = p;
   fileNameEl.textContent = p.file;
-  presetBar.querySelectorAll('.preset-tab').forEach((x) => x.classList.toggle('on', x.dataset.id === p.id));
+  presetBar
+    .querySelectorAll('.preset-tab')
+    .forEach((x) => x.classList.toggle('on', x.dataset.id === p.id));
   setSource(p.source);
   void applySource(p.source);
 }
@@ -837,21 +921,43 @@ async function runConsoleCommand(raw) {
   const arg = rest.join(' ');
 
   if (cmd === 'help' || cmd === '?') {
-    logLine('play | stop | chord               Control Rust/WASM audio or send Cm9 MIDI chord', { tag: 'HELP' });
+    logLine('play | stop | chord               Control Rust/WASM audio or send Cm9 MIDI chord', {
+      tag: 'HELP',
+    });
     logLine('presets | load <name>             Switch Device preset', { tag: 'HELP' });
-    logLine('primitives [query]                Search all 110 manifold DSP primitives', { tag: 'HELP' });
-    logLine('params | set <path> <val>         Inspect or set live Device controls', { tag: 'HELP' });
+    logLine('primitives [query]                Search all 110 manifold DSP primitives', {
+      tag: 'HELP',
+    });
+    logLine('params | set <path> <val>         Inspect or set live Device controls', {
+      tag: 'HELP',
+    });
     logLine('note <C4|60> [ms]                 Send a MIDI note into the Device', { tag: 'HELP' });
-    logLine('graph | goto <nodeId>             Inspect compiled graph or jump to code', { tag: 'HELP' });
-    logLine('docs [query] | skill | mcp        Handbook topics, copy SKILL.md, WebMCP tools', { tag: 'HELP' });
+    logLine('graph | goto <nodeId>             Inspect compiled graph or jump to code', {
+      tag: 'HELP',
+    });
+    logLine('docs [query] | skill | mcp        Handbook topics, copy SKILL.md, WebMCP tools', {
+      tag: 'HELP',
+    });
     logLine('theme [tokyo|slate|paper] | clear Switch theme or clear console', { tag: 'HELP' });
     return;
   }
-  if (cmd === 'clear') { consoleLog.innerHTML = ''; return; }
-  if (cmd === 'play' || cmd === 'run') { await startAudio(); return; }
-  if (cmd === 'stop') { await stopAudio(); return; }
+  if (cmd === 'clear') {
+    consoleLog.innerHTML = '';
+    return;
+  }
+  if (cmd === 'play' || cmd === 'run') {
+    await startAudio();
+    return;
+  }
+  if (cmd === 'stop') {
+    await stopAudio();
+    return;
+  }
   if (cmd === 'chord') {
-    if (!hasMidiInput()) { logLine('Active Device has no MIDI input.', { cls: 'err' }); return; }
+    if (!hasMidiInput()) {
+      logLine('Active Device has no MIDI input.', { cls: 'err' });
+      return;
+    }
     const parsed = rest.map(parseNoteToken).filter((n) => n != null);
     await sendTestChord(parsed.length ? parsed : TEST_CHORD);
     return;
@@ -861,43 +967,78 @@ async function runConsoleCommand(raw) {
     return;
   }
   if (cmd === 'load') {
-    const p = PRESETS.find((x) => x.id.includes(arg.toLowerCase()) || x.label.toLowerCase().includes(arg.toLowerCase()));
-    if (!p) { logLine(`Unknown preset "${arg}". Try: ${PRESETS.map((x) => x.id).join(', ')}`, { cls: 'err' }); return; }
+    const p = PRESETS.find(
+      (x) => x.id.includes(arg.toLowerCase()) || x.label.toLowerCase().includes(arg.toLowerCase()),
+    );
+    if (!p) {
+      logLine(`Unknown preset "${arg}". Try: ${PRESETS.map((x) => x.id).join(', ')}`, {
+        cls: 'err',
+      });
+      return;
+    }
     selectPreset(p);
     logLine(`Loaded ${p.file}`, { tag: 'SWAP' });
     return;
   }
   if (cmd === 'primitives' || cmd === 'prims') {
     const list = listPrimitives(arg);
-    if (!list.length) { logLine(`No primitives matching "${arg}".`, { cls: 'dim' }); return; }
-    const shown = list.slice(0, 24).map((p) => p.name).join(', ');
-    logLine(`${list.length} match${list.length === 1 ? '' : 'es'}: ${shown}${list.length > 24 ? ' …' : ''}`, { tag: 'DSP' });
+    if (!list.length) {
+      logLine(`No primitives matching "${arg}".`, { cls: 'dim' });
+      return;
+    }
+    const shown = list
+      .slice(0, 24)
+      .map((p) => p.name)
+      .join(', ');
+    logLine(
+      `${list.length} match${list.length === 1 ? '' : 'es'}: ${shown}${list.length > 24 ? ' …' : ''}`,
+      { tag: 'DSP' },
+    );
     return;
   }
   if (cmd === 'params') {
     const params = runtime?.presentation().parameters ?? [];
-    if (!params.length) { logLine('No declared controls on this Device.', { cls: 'dim' }); return; }
+    if (!params.length) {
+      logLine('No declared controls on this Device.', { cls: 'dim' });
+      return;
+    }
     for (const p of params) {
-      logLine(`${p.path.padEnd(14)} = ${Number(p.value).toFixed(2)}  [${p.min}..${p.max}]`, { tag: 'CTRL' });
+      logLine(`${p.path.padEnd(14)} = ${Number(p.value).toFixed(2)}  [${p.min}..${p.max}]`, {
+        tag: 'CTRL',
+      });
     }
     return;
   }
   if (cmd === 'set') {
     const [p, v] = rest;
-    if (!p || v == null || !Number.isFinite(Number(v))) { logLine('Usage: set /brightness 3200', { cls: 'err' }); return; }
+    if (!p || v == null || !Number.isFinite(Number(v))) {
+      logLine('Usage: set /brightness 3200', { cls: 'err' });
+      return;
+    }
     const path = p.startsWith('/') ? p : `/${p}`;
     try {
       await runtime.request({ operation: 'parameter.set', path, value: Number(v) });
       logLine(`${path} -> ${v}`, { tag: 'CTRL' });
-    } catch (e) { logLine(e.message || String(e), { cls: 'err' }); }
+    } catch (e) {
+      logLine(e.message || String(e), { cls: 'err' });
+    }
     return;
   }
   if (cmd === 'note') {
     const n = parseNoteToken(rest[0] || 'C4');
     const ms = Number(rest[1]) || 300;
-    if (n == null) { logLine('Usage: note C4 [ms] or note 60 [ms]', { cls: 'err' }); return; }
-    if (!hasMidiInput()) { logLine('Active Device has no MIDI input.', { cls: 'err' }); return; }
-    await TOOL_DEFS.find((t) => t.name === 'manifold_send_note').execute({ note: n, durationMs: ms });
+    if (n == null) {
+      logLine('Usage: note C4 [ms] or note 60 [ms]', { cls: 'err' });
+      return;
+    }
+    if (!hasMidiInput()) {
+      logLine('Active Device has no MIDI input.', { cls: 'err' });
+      return;
+    }
+    await TOOL_DEFS.find((t) => t.name === 'manifold_send_note').execute({
+      note: n,
+      durationMs: ms,
+    });
     logLine(`Sent ${midiName(n)} (${n}) for ${ms} ms`, { tag: 'MIDI' });
     return;
   }
@@ -906,13 +1047,18 @@ async function runConsoleCommand(raw) {
     if (!g) return;
     logLine(`Nodes: ${g.nodes.map((n) => `${n.type}#${n.id}`).join(', ')}`, { tag: 'GRAPH' });
     logLine(`Routes: ${g.routes.join('  ')}`, { tag: 'GRAPH', cls: 'dim' });
-    logLine('Tip: run `goto <id>` (e.g. `goto 5`) to jump straight to a node in source.', { cls: 'dim' });
+    logLine('Tip: run `goto <id>` (e.g. `goto 5`) to jump straight to a node in source.', {
+      cls: 'dim',
+    });
     return;
   }
   if (cmd === 'goto') {
     const id = Number(arg);
     const loc = runtime?.snapshot().nodeSources?.[id]?.[0];
-    if (!loc || !Number.isInteger(loc.from)) { logLine(`No source location for node #${arg}.`, { cls: 'err' }); return; }
+    if (!loc || !Number.isInteger(loc.from)) {
+      logLine(`No source location for node #${arg}.`, { cls: 'err' });
+      return;
+    }
     focusSourceRange(loc.from, loc.to);
     logLine(`Jumped to node #${id}: ${loc.excerpt || ''}`, { tag: 'GRAPH' });
     return;
@@ -920,9 +1066,15 @@ async function runConsoleCommand(raw) {
   if (cmd === 'docs') {
     const topics = await getHandbookTopics();
     const q = arg.toLowerCase();
-    const matches = topics.filter((t) => !q || (t.title || '').toLowerCase().includes(q) || (t.slug || '').toLowerCase().includes(q));
+    const matches = topics.filter(
+      (t) =>
+        !q || (t.title || '').toLowerCase().includes(q) || (t.slug || '').toLowerCase().includes(q),
+    );
     if (!matches.length) {
-    logLine('Open skills/manifold/SKILL.md or docs/custom-nodes.md in the repository for full documentation.', { tag: 'DOCS' });
+      logLine(
+        'Open skills/manifold/SKILL.md or docs/custom-nodes.md in the repository for full documentation.',
+        { tag: 'DOCS' },
+      );
       return;
     }
     for (const item of matches.slice(0, 6)) {
@@ -935,7 +1087,12 @@ async function runConsoleCommand(raw) {
       a.className = 'c-link';
       a.href = item.path || `/learn/${item.slug}/`;
       a.textContent = item.title || item.slug;
-      row.append(tag, document.createTextNode(' '), a, document.createTextNode(item.summary ? ` — ${item.summary}` : ''));
+      row.append(
+        tag,
+        document.createTextNode(' '),
+        a,
+        document.createTextNode(item.summary ? ` — ${item.summary}` : ''),
+      );
       consoleLog.appendChild(row);
     }
     consoleLog.scrollTop = consoleLog.scrollHeight;
@@ -943,12 +1100,21 @@ async function runConsoleCommand(raw) {
   }
   if (cmd === 'skill') {
     btnCopySkill.click();
-    logLine('Install directly without dev server: npm install @shamanicarts/manifold @shamanicarts/manifold-ui-web', { tag: 'SKILL', cls: 'dim' });
-    logLine('Web & iframes: startInstrument(device) / startEffect(fx, { input }). Native: ./scripts/build-clap.sh / build-vst3.sh', { tag: 'SKILL', cls: 'dim' });
+    logLine(
+      'Install directly without dev server: npm install @shamanicarts/manifold @shamanicarts/manifold-ui-web',
+      { tag: 'SKILL', cls: 'dim' },
+    );
+    logLine(
+      'Web & iframes: startInstrument(device) / startEffect(fx, { input }). Native: ./scripts/build-clap.sh / build-vst3.sh',
+      { tag: 'SKILL', cls: 'dim' },
+    );
     return;
   }
   if (cmd === 'mcp' || cmd === 'webmcp') {
-    logLine(`navigator.modelContext: ${webMcpRegistered ? 'ACTIVE (registered)' : 'browser API unavailable — tools active via console'}`, { tag: 'MCP' });
+    logLine(
+      `navigator.modelContext: ${webMcpRegistered ? 'ACTIVE (registered)' : 'browser API unavailable — tools active via console'}`,
+      { tag: 'MCP' },
+    );
     for (const t of TOOL_DEFS) {
       logLine(`${t.name} — ${t.description}`, { tag: 'MCP', cls: 'dim' });
     }
@@ -985,8 +1151,12 @@ consoleInput.addEventListener('keydown', (e) => {
     consoleInput.value = cmdHistoryIdx >= 0 ? cmdHistory[cmdHistoryIdx] : '';
   }
 });
-btnHelpCmd.addEventListener('click', () => { void runConsoleCommand('help'); });
-btnClearCmd.addEventListener('click', () => { consoleLog.innerHTML = ''; });
+btnHelpCmd.addEventListener('click', () => {
+  void runConsoleCommand('help');
+});
+btnClearCmd.addEventListener('click', () => {
+  consoleLog.innerHTML = '';
+});
 
 // Theme cycler
 btnTheme.addEventListener('click', () => {
@@ -1000,8 +1170,12 @@ btnCopySkill.addEventListener('click', async () => {
     await navigator.clipboard.writeText(manifoldSkillMd);
     btnCopySkill.classList.add('copied');
     btnCopySkill.textContent = 'Skill Copied';
-    logLine(`Copied SKILL.md (${manifoldSkillMd.length} chars) — paste into your agent`, { tag: 'SKILL' });
-    setStatus('Copied Manifold SKILL.md — paste to your agent or save to .agents/skills/manifold/SKILL.md');
+    logLine(`Copied SKILL.md (${manifoldSkillMd.length} chars) — paste into your agent`, {
+      tag: 'SKILL',
+    });
+    setStatus(
+      'Copied Manifold SKILL.md — paste to your agent or save to .agents/skills/manifold/SKILL.md',
+    );
     setTimeout(() => {
       btnCopySkill.classList.remove('copied');
       btnCopySkill.textContent = 'Copy Skill';
@@ -1016,7 +1190,9 @@ btnAudio.addEventListener('click', () => {
   else void startAudio();
 });
 
-btnApply.addEventListener('click', () => { void applySource(getSource()); });
+btnApply.addEventListener('click', () => {
+  void applySource(getSource());
+});
 
 btnAuto.addEventListener('click', () => {
   autoApply = !autoApply;
@@ -1036,7 +1212,9 @@ btnCopy.addEventListener('click', async () => {
     await navigator.clipboard.writeText(getSource());
     const prev = btnCopy.textContent;
     btnCopy.textContent = 'Copied';
-    setTimeout(() => { btnCopy.textContent = prev; }, 1200);
+    setTimeout(() => {
+      btnCopy.textContent = prev;
+    }, 1200);
   } catch {
     setStatus('Clipboard unavailable in this context.', true);
   }
@@ -1067,8 +1245,14 @@ PRESETS.forEach((p, idx) => {
 });
 
 // Boot initial preset + concise welcome line
-logLine('Manifold experiment bench ready. Device Face above is rendered live from the ES module via @shamanicarts/manifold-ui-web/project-view.', { tag: 'INFO', cls: 'dim' });
-logLine('Type `help` for interactive commands, `primitives delay` to browse 110 DSP nodes, `skill` for agent setup, or `mcp` for WebMCP tools.', { cls: 'dim' });
+logLine(
+  'Manifold experiment bench ready. Device Face above is rendered live from the ES module via @shamanicarts/manifold-ui-web/project-view.',
+  { tag: 'INFO', cls: 'dim' },
+);
+logLine(
+  'Type `help` for interactive commands, `primitives delay` to browse 110 DSP nodes, `skill` for agent setup, or `mcp` for WebMCP tools.',
+  { cls: 'dim' },
+);
 void applySource(activePreset.source);
 
 // Calibrated Dual Oscilloscope + Log-FFT Spectrum
@@ -1088,21 +1272,31 @@ function drawScope() {
   ctx.fillStyle = isLight ? '#fbfcfd' : isTokyo ? '#11121a' : '#111419';
   ctx.fillRect(0, 0, w, h);
 
-  ctx.strokeStyle = isLight ? 'rgba(20, 30, 45, 0.08)' : isTokyo ? 'rgba(122, 162, 247, 0.09)' : 'rgba(215, 225, 240, 0.08)';
+  ctx.strokeStyle = isLight
+    ? 'rgba(20, 30, 45, 0.08)'
+    : isTokyo
+      ? 'rgba(122, 162, 247, 0.09)'
+      : 'rgba(215, 225, 240, 0.08)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (const frac of [0.25, 0.5, 0.75]) {
     const y = Math.round(h * frac) + 0.5;
-    ctx.moveTo(0, y); ctx.lineTo(w, y);
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
   }
   for (let i = 1; i < 8; i++) {
     const x = Math.round((w / 8) * i) + 0.5;
-    ctx.moveTo(x, 0); ctx.lineTo(x, h);
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
   }
   ctx.stroke();
 
   ctx.font = '10px "IBM Plex Mono", monospace';
-  ctx.fillStyle = isLight ? 'rgba(40, 52, 68, 0.42)' : isTokyo ? 'rgba(134, 146, 196, 0.44)' : 'rgba(180, 195, 212, 0.34)';
+  ctx.fillStyle = isLight
+    ? 'rgba(40, 52, 68, 0.42)'
+    : isTokyo
+      ? 'rgba(134, 146, 196, 0.44)'
+      : 'rgba(180, 195, 212, 0.34)';
   ctx.fillText('0 dB', 6, 12);
   ctx.fillText('-24', 6, h * 0.5 - 3);
   ctx.fillText('-48', 6, h - 5);
@@ -1111,9 +1305,16 @@ function drawScope() {
     analyser.getFloatFrequencyData(fftBuf);
     const bars = 64;
     const barW = w / bars;
-    ctx.fillStyle = isLight ? 'rgba(99, 71, 199, 0.17)' : isTokyo ? 'rgba(187, 154, 247, 0.25)' : 'rgba(143, 174, 255, 0.20)';
+    ctx.fillStyle = isLight
+      ? 'rgba(99, 71, 199, 0.17)'
+      : isTokyo
+        ? 'rgba(187, 154, 247, 0.25)'
+        : 'rgba(143, 174, 255, 0.20)';
     for (let i = 0; i < bars; i++) {
-      const bin = Math.min(fftBuf.length - 1, Math.floor(Math.pow(i / bars, 2.2) * (fftBuf.length * 0.65)) + 1);
+      const bin = Math.min(
+        fftBuf.length - 1,
+        Math.floor(Math.pow(i / bars, 2.2) * (fftBuf.length * 0.65)) + 1,
+      );
       const norm = Math.max(0, Math.min(1, (fftBuf[bin] + 96) / 76));
       const bh = norm * (h * 0.84);
       if (bh > 1) ctx.fillRect(i * barW, h - bh, Math.max(1, barW - 1), bh);
@@ -1132,7 +1333,10 @@ function drawScope() {
 
     let start = 0;
     for (let i = 1; i < 512; i++) {
-      if (scopeBuf[i - 1] <= 0 && scopeBuf[i] > 0) { start = i; break; }
+      if (scopeBuf[i - 1] <= 0 && scopeBuf[i] > 0) {
+        start = i;
+        break;
+      }
     }
     ctx.strokeStyle = isLight ? '#2b5ea8' : isTokyo ? '#7dcfff' : '#82d9d0';
     ctx.lineWidth = 1.75;
@@ -1141,14 +1345,20 @@ function drawScope() {
     for (let i = 0; i < len; i++) {
       const x = (i / (len - 1)) * w;
       const y = h * 0.5 - scopeBuf[start + i] * (h * 0.44);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
     }
     ctx.stroke();
   } else {
-    ctx.strokeStyle = isLight ? 'rgba(43, 94, 168, 0.30)' : isTokyo ? 'rgba(125, 207, 255, 0.30)' : 'rgba(130, 217, 208, 0.28)';
+    ctx.strokeStyle = isLight
+      ? 'rgba(43, 94, 168, 0.30)'
+      : isTokyo
+        ? 'rgba(125, 207, 255, 0.30)'
+        : 'rgba(130, 217, 208, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(0, h * 0.5 + 0.5); ctx.lineTo(w, h * 0.5 + 0.5);
+    ctx.moveTo(0, h * 0.5 + 0.5);
+    ctx.lineTo(w, h * 0.5 + 0.5);
     ctx.stroke();
   }
   requestAnimationFrame(drawScope);

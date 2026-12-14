@@ -38,7 +38,8 @@ export const NODE_METADATA = {
   },
   'sine-bank': {
     category: 'Sources & voices',
-    description: 'Plays an authored partial set as a bank of sines with unison, detune, spread, drive and sync; a single sine until partials are authored.',
+    description:
+      'Plays an authored partial set as a bank of sines with unison, detune, spread, drive and sync; a single sine until partials are authored.',
   },
   'main-voice-bank': {
     category: 'Sources & voices',
@@ -98,7 +99,8 @@ export const NODE_METADATA = {
   },
   'cv-convert': {
     category: 'Modulation & CV',
-    description: 'Converts control values between dB, linear, MIDI note, Hz, semitones, ratio, ms and polarity.',
+    description:
+      'Converts control values between dB, linear, MIDI note, Hz, semitones, ratio, ms and polarity.',
   },
   clock: {
     category: 'Modulation & CV',
@@ -142,31 +144,37 @@ export const NODE_METADATA = {
   },
   'cv-feedback': {
     category: 'Modulation & CV',
-    description: 'One-block control delay exempt from graph ordering: the explicit way to feed a value back upstream, such as an envelope level into a voice allocator.',
+    description:
+      'One-block control delay exempt from graph ordering: the explicit way to feed a value back upstream, such as an envelope level into a voice allocator.',
   },
   'partial-set': {
     category: 'Partials',
-    description: 'An authored partial set (frequency, amplitude, phase, decay rows around a fundamental) published on a partials port.',
+    description:
+      'An authored partial set (frequency, amplitude, phase, decay rows around a fundamental) published on a partials port.',
   },
   'partial-shape': {
     category: 'Partials',
-    description: 'Spectral stretch and tilt of a partial set, with optional ratio normalisation; Main\'s Add shaping as a node.',
+    description:
+      "Spectral stretch and tilt of a partial set, with optional ratio normalisation; Main's Add shaping as a node.",
   },
   'partial-drive': {
     category: 'Partials',
-    description: 'Re-weights the first eight partials by a classic waveform\'s harmonic series.',
+    description: "Re-weights the first eight partials by a classic waveform's harmonic series.",
   },
   'partial-morph': {
     category: 'Partials',
-    description: 'Morphs between two partial sets by position, depth and curve; an unplugged side passes the other through.',
+    description:
+      'Morphs between two partial sets by position, depth and curve; an unplugged side passes the other through.',
   },
   'temporal-resynth': {
     category: 'Partials',
-    description: 'A table of partial frames (targets 0..N) swept by a position input with smoothing, contrast and speed; Main\'s temporal resynthesis driven by any playhead.',
+    description:
+      "A table of partial frames (targets 0..N) swept by a position input with smoothing, contrast and speed; Main's temporal resynthesis driven by any playhead.",
   },
   'midi-cc': {
     category: 'Modulation & CV',
-    description: 'One MIDI controller number (any or one channel) as a smoothed 0–1 control signal.',
+    description:
+      'One MIDI controller number (any or one channel) as a smoothed 0–1 control signal.',
   },
   'midi-bend': {
     category: 'Modulation & CV',
@@ -174,27 +182,33 @@ export const NODE_METADATA = {
   },
   'control-input': {
     category: 'Network & clock',
-    description: 'A control value any host route can set: OSC or UDP/TCP messages addressed to this node\'s path, scripts, or the knob. Smoothed.',
+    description:
+      "A control value any host route can set: OSC or UDP/TCP messages addressed to this node's path, scripts, or the knob. Smoothed.",
   },
   'link-clock': {
     category: 'Network & clock',
-    description: 'The host\'s Ableton Link session as phase, beat and bar ticks, a gate, tempo and play state, run at audio rate between snapshots.',
+    description:
+      "The host's Ableton Link session as phase, beat and bar ticks, a gate, tempo and play state, run at audio rate between snapshots.",
   },
   keytrack: {
     category: 'Modulation & CV',
-    description: 'Main\'s keytrack: a voice frequency becomes a wave frequency, a sample speed ratio and a semitone offset by mode (wave, sample, both) around a root note.',
+    description:
+      "Main's keytrack: a voice frequency becomes a wave frequency, a sample speed ratio and a semitone offset by mode (wave, sample, both) around a root note.",
   },
   'pitch-motion': {
     category: 'Modulation & CV',
-    description: 'Main\'s FM/Sync motion: modulates a sample speed and a wave frequency against each other, or retriggers the sample at the wave frequency; frequency, speed, sync, retrigger and play outputs.',
+    description:
+      "Main's FM/Sync motion: modulates a sample speed and a wave frequency against each other, or retriggers the sample at the wave frequency; frequency, speed, sync, retrigger and play outputs.",
   },
   'voice-allocator': {
     category: 'Sources & voices',
-    description: 'Owns polyphonic notes: MIDI in, a gate, note, pitch and velocity control lane per voice out; feed each envelope level back so releasing voices are stolen last.',
+    description:
+      'Owns polyphonic notes: MIDI in, a gate, note, pitch and velocity control lane per voice out; feed each envelope level back so releasing voices are stolen last.',
   },
   'loop-layer': {
     category: 'Looping',
-    description: 'Captures audio continuously and plays a committed loop with speed, direction, overdub and seek.',
+    description:
+      'Captures audio continuously and plays a committed loop with speed, direction, overdub and seek.',
   },
   'playback-gate': {
     category: 'Looping',
@@ -202,7 +216,8 @@ export const NODE_METADATA = {
   },
   'transport-state': {
     category: 'Looping',
-    description: 'Play, pause and stop triggers into a playing gate, a state value and a reset trigger.',
+    description:
+      'Play, pause and stop triggers into a playing gate, a state value and a reset trigger.',
   },
   'record-state': {
     category: 'Looping',
@@ -210,7 +225,8 @@ export const NODE_METADATA = {
   },
   'record-mode-policy': {
     category: 'Looping',
-    description: 'Exposes a record mode as gates for tempo inference, retrospective commit and forward scheduling.',
+    description:
+      'Exposes a record mode as gates for tempo inference, retrospective commit and forward scheduling.',
   },
   'musical-quantizer': {
     category: 'Looping',

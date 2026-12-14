@@ -3,19 +3,32 @@
  * parameter is committed once as an undoable edit from where it began. */
 export function createGestureCommits({ valueOf, commit, target = globalThis.window, rest = 300 }) {
   const moved = new Map();
-  let pointerDown = false, releasing = false, timer = null;
+  let pointerDown = false,
+    releasing = false,
+    timer = null;
   const flush = () => {
-    clearTimeout(timer); timer = null; releasing = false;
+    clearTimeout(timer);
+    timer = null;
+    releasing = false;
     if (!moved.size) return;
-    const edits = [...moved].filter(([, m]) => m.from !== m.value).map(([path, m]) => ({ path, value: m.value, from: m.from }));
+    const edits = [...moved]
+      .filter(([, m]) => m.from !== m.value)
+      .map(([path, m]) => ({ path, value: m.value, from: m.from }));
     const origin = [...moved.values()][0].origin;
     moved.clear();
     if (edits.length) commit(edits, origin);
   };
-  const down = () => { pointerDown = true; };
+  const down = () => {
+    pointerDown = true;
+  };
   // Commit after the release has been handled: a face often sends its final
   // value from its own pointer-up handler, which belongs to the same gesture.
-  const up = () => { pointerDown = false; releasing = true; clearTimeout(timer); timer = setTimeout(flush, 0); };
+  const up = () => {
+    pointerDown = false;
+    releasing = true;
+    clearTimeout(timer);
+    timer = setTimeout(flush, 0);
+  };
   if (target) {
     target.addEventListener('pointerdown', down, true);
     for (const type of ['pointerup', 'pointercancel']) target.addEventListener(type, up, true);
@@ -26,13 +39,18 @@ export function createGestureCommits({ valueOf, commit, target = globalThis.wind
         const from = moved.get(path)?.from ?? valueOf(path);
         if (from !== undefined) moved.set(path, { from, value, origin });
       }
-      if (!pointerDown && !releasing) { clearTimeout(timer); timer = setTimeout(flush, rest); }
+      if (!pointerDown && !releasing) {
+        clearTimeout(timer);
+        timer = setTimeout(flush, rest);
+      }
     },
     dispose() {
-      clearTimeout(timer); moved.clear();
+      clearTimeout(timer);
+      moved.clear();
       if (target) {
         target.removeEventListener('pointerdown', down, true);
-        for (const type of ['pointerup', 'pointercancel']) target.removeEventListener(type, up, true);
+        for (const type of ['pointerup', 'pointercancel'])
+          target.removeEventListener(type, up, true);
       }
     },
   };

@@ -1,14 +1,16 @@
 import { createImageRenderer } from './image-renderer.js';
 import { isVisualSurface } from '@shamanicarts/manifold/visual-primitives';
 import { createPresentationClock } from './presentation-clock.js';
-import { evaluateProjectModules } from '@shamanicarts/manifold/project-modules';
-import { projectFileDataUrl } from '@shamanicarts/manifold/project-files';
+import {
+  evaluateProjectModules,
+  isResourceType,
+  projectFileDataUrl,
+} from '@shamanicarts/manifold/presentation';
 import {
   createPresentationGraph,
   presentationResource,
   resourceValue,
 } from './composition-runtime.js';
-import { isResourceType } from '@shamanicarts/manifold/presentation-types';
 import { presentationControls } from './presentation-controls.js';
 import { mountSceneObject } from './scene-object.js';
 

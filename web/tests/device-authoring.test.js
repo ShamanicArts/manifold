@@ -13,7 +13,7 @@ import {
 } from 'manifold';
 import { lowerDevice, GraphWorkspace, parameterValue } from 'manifold/graph';
 import { LiveProjectRuntime, evaluateProjectSource } from 'manifold/live-project';
-import { sourceSelection } from 'manifold/node-sources';
+import { sourceSelection } from '../../packages/manifold/node-sources.js';
 
 const source = await readFile(
   new URL('../../packages/manifold/examples/spectral.js', import.meta.url),

@@ -1,7 +1,12 @@
 import { encodeMidiEvent } from './midi-event.js';
 import { BrowserAudioRouting } from './audio-routing.js';
 import { BrowserGraphHost } from './graph-host.js';
-import { GraphContractError, LiveGraphSession, parameterValue, resolveParameterValue } from './graph-workspace.js';
+import {
+  GraphContractError,
+  LiveGraphSession,
+  parameterValue,
+  resolveParameterValue,
+} from './graph-workspace.js';
 import { lowerDevice, deviceControlPath } from './device.js';
 
 const fail = (message, details) => {
@@ -34,7 +39,9 @@ function controlTable(device, { graph, project, view }) {
       ...(choices
         ? {
             choices: Object.freeze([...choices]),
-            choiceValues: Object.freeze(choices.map((_, index) => description.choiceValues?.[index] ?? index)),
+            choiceValues: Object.freeze(
+              choices.map((_, index) => description.choiceValues?.[index] ?? index),
+            ),
           }
         : {}),
     });
@@ -70,8 +77,11 @@ export class BrowserDeviceHost {
     this.#context = context;
     // Both modes load manifold-node-v1 packs and `modules` dynamically, so the
     // choice depends only on whether shared memory is available.
-    const execution = options.execution
-      ?? (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined' ? 'prepared' : 'worklet');
+    const execution =
+      options.execution ??
+      (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
+        ? 'prepared'
+        : 'worklet');
     this.#host = new BrowserGraphHost(context, { ...options, execution });
   }
 
@@ -107,7 +117,9 @@ export class BrowserDeviceHost {
       this.#byPath.set(entry.meta.path, entry);
       this.#values.set(entry.name, entry.value);
     }
-    this.#controls = Object.freeze(Object.fromEntries([...this.#byName].map(([name, entry]) => [name, entry.meta])));
+    this.#controls = Object.freeze(
+      Object.fromEntries([...this.#byName].map(([name, entry]) => [name, entry.meta])),
+    );
     this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
     this.#routing = new BrowserAudioRouting(this.#context, this.#host);
     this.#session = new LiveGraphSession(
@@ -130,7 +142,9 @@ export class BrowserDeviceHost {
     if (typeof control === 'string') {
       const entry = control.startsWith('/') ? this.#byPath.get(control) : this.#byName.get(control);
       if (!entry)
-        fail(`Unknown control ${JSON.stringify(control)}. Controls: ${[...this.#byName.keys()].join(', ') || 'none'}`);
+        fail(
+          `Unknown control ${JSON.stringify(control)}. Controls: ${[...this.#byName.keys()].join(', ') || 'none'}`,
+        );
       return entry;
     }
     const path = deviceControlPath(this.#device, control);
@@ -156,7 +170,13 @@ export class BrowserDeviceHost {
     this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
     for (const [entry, value] of changed)
       for (const listener of [...this.#listeners])
-        listener({ name: entry.name, path: entry.meta.path, control: entry.control, value, values: this.#snapshot });
+        listener({
+          name: entry.name,
+          path: entry.meta.path,
+          control: entry.control,
+          value,
+          values: this.#snapshot,
+        });
   }
 
   connectInput(name, source, sourceOutput = 0) {
@@ -194,14 +214,20 @@ export class BrowserDeviceHost {
     if (new Set(edits.map((edit) => edit.entry)).size !== edits.length)
       fail('setControls names each control once');
     if (!edits.length) return this.#snapshot;
-    const accepted = edits.length === 1
-      ? await this.#session.parameterPath(edits[0].entry.meta.path, edits[0].value)
-      : await this.#session.parameters(edits.map(({ entry, value }) => ({
-          nodeId: entry.endpoint.nodeId,
-          id: entry.endpoint.id,
-          value,
-        })));
-    this.#accept(accepted, edits.map((edit) => edit.entry));
+    const accepted =
+      edits.length === 1
+        ? await this.#session.parameterPath(edits[0].entry.meta.path, edits[0].value)
+        : await this.#session.parameters(
+            edits.map(({ entry, value }) => ({
+              nodeId: entry.endpoint.nodeId,
+              id: entry.endpoint.id,
+              value,
+            })),
+          );
+    this.#accept(
+      accepted,
+      edits.map((edit) => edit.entry),
+    );
     return this.#snapshot;
   }
 
@@ -213,7 +239,8 @@ export class BrowserDeviceHost {
 
   /** Called with { name, path, control, value, values } after each accepted change. */
   onControl(listener) {
-    if (typeof listener !== 'function') throw new TypeError('onControl expects a listener function');
+    if (typeof listener !== 'function')
+      throw new TypeError('onControl expects a listener function');
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }

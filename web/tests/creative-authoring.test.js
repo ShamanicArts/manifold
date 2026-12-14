@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { oscillator } from 'manifold';
 import { lowerDevice } from 'manifold/graph';
-import networkInstrument from 'manifold/examples/network-instrument';
+import networkInstrument from '../../packages/manifold/examples/network-instrument.js';
 import { LiveProjectRuntime, evaluateProjectSource } from 'manifold/live-project';
 import { source } from '../../packages/manifold/examples/network-services.mjs';
 

@@ -10,7 +10,8 @@ const textDecoder = new TextDecoder();
 function toBytes(source) {
   if (source instanceof Uint8Array) return source;
   if (source instanceof ArrayBuffer) return new Uint8Array(source);
-  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  if (ArrayBuffer.isView(source))
+    return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
   throw new TypeError('Expected Uint8Array or ArrayBuffer for Wasm module bytes');
 }
 
@@ -200,14 +201,24 @@ export function createExternalNodeBridge() {
       // Modules built before the resource port simply reject uploads.
       ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {
         const slot = slots[handle];
-        if (!slot || !core || typeof slot.mod.manifold_node_receive_resource !== 'function') return 0;
+        if (!slot || !core || typeof slot.mod.manifold_node_receive_resource !== 'function')
+          return 0;
         const dst = slot.mod.manifold_node_resource_buffer(metaLen + dataLen);
         if (!dst) return 0;
         syncCoreViews();
         const modF32 = new Float32Array(slot.mod.memory.buffer);
         modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
-        modF32.set(coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen), (dst >>> 2) + metaLen);
-        return slot.mod.manifold_node_receive_resource(slot.modHandle, resourceSlot, kind, metaLen, dataLen);
+        modF32.set(
+          coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen),
+          (dst >>> 2) + metaLen,
+        );
+        return slot.mod.manifold_node_receive_resource(
+          slot.modHandle,
+          resourceSlot,
+          kind,
+          metaLen,
+          dataLen,
+        );
       },
 
       ext_apply_command(handle, opcode, argsPtr, argsLen) {
@@ -217,24 +228,53 @@ export function createExternalNodeBridge() {
         if (argsLen && !dst) return 0;
         syncCoreViews();
         new Float32Array(slot.mod.memory.buffer).set(
-          coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen), dst >>> 2);
+          coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen),
+          dst >>> 2,
+        );
         return slot.mod.manifold_node_apply_command(slot.modHandle, opcode, argsLen);
       },
 
-      ext_export_resource(handle, resourceSlot, kind, offset, metaPtr, metaCap, dataPtr, dataCap, outLensPtr) {
+      ext_export_resource(
+        handle,
+        resourceSlot,
+        kind,
+        offset,
+        metaPtr,
+        metaCap,
+        dataPtr,
+        dataCap,
+        outLensPtr,
+      ) {
         const slot = slots[handle];
-        if (!slot || !core || typeof slot.mod.manifold_node_export_resource !== 'function') return 0;
-        if (slot.mod.manifold_node_export_resource(slot.modHandle, resourceSlot, kind, offset, metaCap, dataCap) !== 1) return 0;
+        if (!slot || !core || typeof slot.mod.manifold_node_export_resource !== 'function')
+          return 0;
+        if (
+          slot.mod.manifold_node_export_resource(
+            slot.modHandle,
+            resourceSlot,
+            kind,
+            offset,
+            metaCap,
+            dataCap,
+          ) !== 1
+        )
+          return 0;
         const metaLen = slot.mod.manifold_node_export_meta_len();
         const dataLen = slot.mod.manifold_node_export_data_len();
         syncCoreViews();
         const srcBase = slot.mod.manifold_node_export_ptr() >>> 2;
         const modF32 = new Float32Array(slot.mod.memory.buffer);
         if (metaCap > 0 && metaLen > 0) {
-          coreF32.set(modF32.subarray(srcBase, srcBase + Math.min(metaLen, metaCap)), metaPtr >>> 2);
+          coreF32.set(
+            modF32.subarray(srcBase, srcBase + Math.min(metaLen, metaCap)),
+            metaPtr >>> 2,
+          );
         }
         if (dataCap > 0 && dataLen > 0) {
-          coreF32.set(modF32.subarray(srcBase + metaLen, srcBase + metaLen + Math.min(dataLen, dataCap)), dataPtr >>> 2);
+          coreF32.set(
+            modF32.subarray(srcBase + metaLen, srcBase + metaLen + Math.min(dataLen, dataCap)),
+            dataPtr >>> 2,
+          );
         }
         coreU32[outLensPtr >>> 2] = metaLen >>> 0;
         coreU32[(outLensPtr >>> 2) + 1] = dataLen >>> 0;
@@ -242,17 +282,29 @@ export function createExternalNodeBridge() {
       },
 
       ext_transfer_state(nextHandle, prevHandle, metaPtr, metaLen) {
-        const nextSlot = slots[nextHandle], prevSlot = slots[prevHandle];
-        if (!nextSlot || !prevSlot || nextSlot.mod !== prevSlot.mod || typeof nextSlot.mod.manifold_node_transfer_state !== 'function') return 0;
+        const nextSlot = slots[nextHandle],
+          prevSlot = slots[prevHandle];
+        if (
+          !nextSlot ||
+          !prevSlot ||
+          nextSlot.mod !== prevSlot.mod ||
+          typeof nextSlot.mod.manifold_node_transfer_state !== 'function'
+        )
+          return 0;
         if (metaLen > 0) {
           syncCoreViews();
           const dst = nextSlot.mod.manifold_node_transfer_meta_ptr();
           if (!dst) return 0;
           const modF32 = syncModF32(nextSlot);
-          const srcBase = metaPtr >>> 2, dstBase = dst >>> 2;
+          const srcBase = metaPtr >>> 2,
+            dstBase = dst >>> 2;
           for (let i = 0; i < metaLen; i++) modF32[dstBase + i] = coreF32[srcBase + i];
         }
-        return nextSlot.mod.manifold_node_transfer_state(nextSlot.modHandle, prevSlot.modHandle, metaLen);
+        return nextSlot.mod.manifold_node_transfer_state(
+          nextSlot.modHandle,
+          prevSlot.modHandle,
+          metaLen,
+        );
       },
     },
   };
@@ -264,9 +316,10 @@ export function createExternalNodeBridge() {
 
   async function loadModule(wasmBytesOrModule) {
     if (!core) throw new Error('Bind core manifold.wasm before loading node modules');
-    const instance = wasmBytesOrModule instanceof WebAssembly.Module
-      ? await WebAssembly.instantiate(wasmBytesOrModule, {})
-      : (await WebAssembly.instantiate(toBytes(wasmBytesOrModule), {})).instance;
+    const instance =
+      wasmBytesOrModule instanceof WebAssembly.Module
+        ? await WebAssembly.instantiate(wasmBytesOrModule, {})
+        : (await WebAssembly.instantiate(toBytes(wasmBytesOrModule), {})).instance;
     const mod = instance.exports;
     if (mod.manifold_node_abi_version?.() !== 1) {
       throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
@@ -301,13 +354,15 @@ export function createExternalNodeBridge() {
     const u8 = new Uint8Array(core.memory.buffer);
     u8.set(typeBytes, ptr);
     u8.set(cfgBytes, ptr + typeBytes.length);
-    return core.manifold_graph_custom_node(
-      nodeId,
-      ptr,
-      typeBytes.length,
-      ptr + typeBytes.length,
-      cfgBytes.length,
-    ) === 1;
+    return (
+      core.manifold_graph_custom_node(
+        nodeId,
+        ptr,
+        typeBytes.length,
+        ptr + typeBytes.length,
+        cfgBytes.length,
+      ) === 1
+    );
   }
 
   function destroyAll() {
@@ -363,9 +418,14 @@ export function sendNodeCommand(engine, nodeId, opcode, args = []) {
  * from a pack/custom node in a prepared core engine. Call between process blocks only.
  * Returns `{ meta: Float32Array, data: Float32Array, metaLen, dataLen }` or `null`.
  */
-export function exportNodeResource(engine, nodeId, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
+export function exportNodeResource(
+  engine,
+  nodeId,
+  { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 },
+) {
   if (typeof engine.manifold_resource_export !== 'function') return null;
-  if (engine.manifold_resource_export(nodeId, slot, kind, offset, maxMeta, maxData) !== 1) return null;
+  if (engine.manifold_resource_export(nodeId, slot, kind, offset, maxMeta, maxData) !== 1)
+    return null;
   const metaLen = engine.manifold_resource_export_meta_len();
   const dataLen = engine.manifold_resource_export_data_len();
   if (maxMeta === 0 && maxData === 0) {
@@ -380,9 +440,10 @@ export function exportNodeResource(engine, nodeId, { slot = 0, kind, offset = 0,
 
 export async function instantiateManifoldEngine(wasmBytesOrModule, moduleSources = []) {
   const bridge = createExternalNodeBridge();
-  const instance = wasmBytesOrModule instanceof WebAssembly.Module
-    ? await WebAssembly.instantiate(wasmBytesOrModule, bridge.imports)
-    : (await WebAssembly.instantiate(toBytes(wasmBytesOrModule), bridge.imports)).instance;
+  const instance =
+    wasmBytesOrModule instanceof WebAssembly.Module
+      ? await WebAssembly.instantiate(wasmBytesOrModule, bridge.imports)
+      : (await WebAssembly.instantiate(toBytes(wasmBytesOrModule), bridge.imports)).instance;
   const engine = instance.exports;
   bridge.bindCore(engine);
   const manifests = [];

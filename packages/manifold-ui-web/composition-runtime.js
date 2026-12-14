@@ -4,8 +4,11 @@ import {
   evaluateVisualPrimitive,
 } from '@shamanicarts/manifold/visual-primitives';
 import { createNodePreviews } from './node-previews.js';
-import { compositionOrder } from '@shamanicarts/manifold/composition';
-import { isResourceType, projectParameterValue } from '@shamanicarts/manifold/presentation-types';
+import {
+  compositionOrder,
+  isResourceType,
+  projectParameterValue,
+} from '@shamanicarts/manifold/presentation';
 
 const resources = new WeakMap();
 export function presentationResource(type, value) {
@@ -60,9 +63,7 @@ function outputValue(type, value) {
       text: `${value.width} × ${value.height} · ${min.toFixed(3)} … ${max.toFixed(3)}`,
     };
   }
-  throw new Error(
-    `Invalid ${type} output${type === 'field2d' ? ': expected a finite grid' : ''}`,
-  );
+  throw new Error(`Invalid ${type} output${type === 'field2d' ? ': expected a finite grid' : ''}`);
 }
 
 /** Presentation-only execution. No DOM, timers, project mutation or audio ownership.

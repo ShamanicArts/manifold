@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PORT_CATALOG } from 'manifold/catalog';
 import { evaluateProjectSource } from 'manifold/live-project';
-import { programs } from 'manifold/examples/primitive-library';
+import { programs } from '../../packages/manifold/examples/primitive-library.mjs';
 
 const wasm = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../projects/graph-workspace/${name}.json`, import.meta.url)));

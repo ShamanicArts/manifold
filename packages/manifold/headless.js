@@ -4,7 +4,12 @@ import { isDevice, lowerDevice } from './device.js';
 import { GraphWorkspace, getPrimitive, resolveParameterValue } from './graph-workspace.js';
 import { decodeSampleAsset } from './sample-assets.js';
 import { packNodeConfig, resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
-import { NODE_RESOURCE, exportNodeResource, instantiateManifoldEngine, uploadNodeResource } from './wasm-bridge.js';
+import {
+  NODE_RESOURCE,
+  exportNodeResource,
+  instantiateManifoldEngine,
+  uploadNodeResource,
+} from './wasm-bridge.js';
 
 const KIND_CODES = Object.fromEntries(
   Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]),
@@ -31,7 +36,10 @@ export function generateTestInput(kind = 'chord', frames = 48000, sampleRate = 4
   const right = new Float32Array(frames);
   if (kind === 'silence') return [left, right];
   if (kind === 'impulse') {
-    if (frames > 0) { left[0] = 0.9; right[0] = 0.9; }
+    if (frames > 0) {
+      left[0] = 0.9;
+      right[0] = 0.9;
+    }
     return [left, right];
   }
   if (kind === 'sine') {
@@ -87,7 +95,9 @@ export function generateTestInput(kind = 'chord', frames = 48000, sampleRate = 4
     }
     return [left, right];
   }
-  throw new RangeError(`Unknown test input "${kind}". Expected chord, saw, sine, noise, impulse, or silence.`);
+  throw new RangeError(
+    `Unknown test input "${kind}". Expected chord, saw, sine, noise, impulse, or silence.`,
+  );
 }
 
 /** Encode planar Float32Array channels as a standard 16-bit PCM WAV Buffer. */
@@ -123,7 +133,13 @@ export function encodeWav(channels, sampleRate = 48000) {
 /** Decode a 16-bit PCM or 32-bit float WAV Buffer into planar Float32Array channels. */
 export function decodeWav(buffer) {
   const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-  const tag = (o) => String.fromCharCode(view.getUint8(o), view.getUint8(o + 1), view.getUint8(o + 2), view.getUint8(o + 3));
+  const tag = (o) =>
+    String.fromCharCode(
+      view.getUint8(o),
+      view.getUint8(o + 1),
+      view.getUint8(o + 2),
+      view.getUint8(o + 3),
+    );
   if (buffer.byteLength < 44 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') {
     throw new Error('Expected a RIFF/WAVE audio file');
   }
@@ -149,7 +165,8 @@ export function decodeWav(buffer) {
     }
     pos += 8 + size + (size & 1);
   }
-  if (dataOffset < 0 || numChannels < 1) throw new Error('Malformed WAV file: missing fmt/data chunks');
+  if (dataOffset < 0 || numChannels < 1)
+    throw new Error('Malformed WAV file: missing fmt/data chunks');
   const bytesPerSample = bitsPerSample / 8;
   const frames = Math.floor(dataSize / (numChannels * bytesPerSample));
   const channels = Array.from({ length: numChannels }, () => new Float32Array(frames));
@@ -159,7 +176,8 @@ export function decodeWav(buffer) {
       if (audioFormat === 1 && bitsPerSample === 16) {
         channels[c][f] = view.getInt16(ptr, true) / 32768;
       } else if (audioFormat === 1 && bitsPerSample === 24) {
-        const raw = view.getUint8(ptr) | (view.getUint8(ptr + 1) << 8) | (view.getInt8(ptr + 2) << 16);
+        const raw =
+          view.getUint8(ptr) | (view.getUint8(ptr + 1) << 8) | (view.getInt8(ptr + 2) << 16);
         channels[c][f] = raw / 8388608;
       } else if (audioFormat === 3 && bitsPerSample === 32) {
         channels[c][f] = view.getFloat32(ptr, true);
@@ -193,8 +211,14 @@ export function analyzeAudio(channels, sampleRate = 48000) {
     let prev = 0;
     for (let i = 0; i < frames; i++) {
       const v = ch[i];
-      if (Number.isNaN(v)) { nanCount++; continue; }
-      if (!Number.isFinite(v)) { infCount++; continue; }
+      if (Number.isNaN(v)) {
+        nanCount++;
+        continue;
+      }
+      if (!Number.isFinite(v)) {
+        infCount++;
+        continue;
+      }
       const a = Math.abs(v);
       if (a >= 0.999) clippingSamples++;
       if (a > cPeak) cPeak = a;
@@ -207,7 +231,12 @@ export function analyzeAudio(channels, sampleRate = 48000) {
     if (cPeak > peak) peak = cPeak;
     sum += cSum;
     const cRms = frames > 0 ? Math.sqrt(cSq / frames) : 0;
-    return { rms: +cRms.toFixed(6), rmsDb: toDb(cRms), peak: +cPeak.toFixed(6), peakDb: toDb(cPeak) };
+    return {
+      rms: +cRms.toFixed(6),
+      rmsDb: toDb(cRms),
+      peak: +cPeak.toFixed(6),
+      peakDb: toDb(cPeak),
+    };
   });
 
   let stereoCorrelation = null;
@@ -231,9 +260,10 @@ export function analyzeAudio(channels, sampleRate = 48000) {
   const rms = totalSamples > 0 ? Math.sqrt(sumSq / totalSamples) : 0;
   const dcOffset = totalSamples > 0 ? sum / totalSamples : 0;
   const durationSeconds = frames / sampleRate;
-  const zeroCrossingHz = durationSeconds > 0 && numChannels > 0
-    ? +((zeroCrossings / numChannels) / (2 * durationSeconds)).toFixed(1)
-    : 0;
+  const zeroCrossingHz =
+    durationSeconds > 0 && numChannels > 0
+      ? +(zeroCrossings / numChannels / (2 * durationSeconds)).toFixed(1)
+      : 0;
 
   return {
     sampleRate,
@@ -259,13 +289,11 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
 const midiToName = (midi) => `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`;
 
 /** Estimate windowed dominant pitches via normalized autocorrelation (useful for verifying arps, scales, and tuning). */
-export function analyzePitches(channels, sampleRate = 48000, {
-  windowMs = 200,
-  minHz = 55,
-  maxHz = 2000,
-  minRmsDb = -50,
-  minClarity = 0.35,
-} = {}) {
+export function analyzePitches(
+  channels,
+  sampleRate = 48000,
+  { windowMs = 200, minHz = 55, maxHz = 2000, minRmsDb = -50, minClarity = 0.35 } = {},
+) {
   const numChannels = channels.length;
   const frames = channels[0]?.length ?? 0;
   const mono = new Float32Array(frames);
@@ -293,7 +321,14 @@ export function analyzePitches(channels, sampleRate = 48000, {
     const rms = Math.sqrt(energy / winFrames);
     const rmsDb = toDb(rms);
     if (rmsDb < minRmsDb || energy < 1e-10) {
-      windows.push({ startSec: +(start / sampleRate).toFixed(3), hz: null, midi: null, note: null, clarity: 0, rmsDb });
+      windows.push({
+        startSec: +(start / sampleRate).toFixed(3),
+        hz: null,
+        midi: null,
+        note: null,
+        clarity: 0,
+        rmsDb,
+      });
       continue;
     }
 
@@ -330,7 +365,11 @@ export function analyzePitches(channels, sampleRate = 48000, {
     }
     if (bestLag < 0 && globalMax >= minClarity) {
       for (let lag = minLag; lag <= maxLag; lag++) {
-        if (acf[lag] === globalMax) { bestLag = lag; bestVal = globalMax; break; }
+        if (acf[lag] === globalMax) {
+          bestLag = lag;
+          bestVal = globalMax;
+          break;
+        }
       }
     }
 
@@ -340,7 +379,8 @@ export function analyzePitches(channels, sampleRate = 48000, {
       const y1 = bestVal;
       const y2 = acf[bestLag + 1] ?? bestVal;
       const denom = y0 - 2 * y1 + y2;
-      const shift = Math.abs(denom) > 1e-12 ? Math.max(-0.5, Math.min(0.5, 0.5 * (y0 - y2) / denom)) : 0;
+      const shift =
+        Math.abs(denom) > 1e-12 ? Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / denom)) : 0;
       const hz = sampleRate / (bestLag + shift);
       const midi = Math.round(69 + 12 * Math.log2(hz / 440));
       windows.push({
@@ -352,7 +392,14 @@ export function analyzePitches(channels, sampleRate = 48000, {
         rmsDb,
       });
     } else {
-      windows.push({ startSec: +(start / sampleRate).toFixed(3), hz: null, midi: null, note: null, clarity: +globalMax.toFixed(3), rmsDb });
+      windows.push({
+        startSec: +(start / sampleRate).toFixed(3),
+        hz: null,
+        midi: null,
+        note: null,
+        clarity: +globalMax.toFixed(3),
+        rmsDb,
+      });
     }
   }
 
@@ -394,12 +441,14 @@ export function compareAudio(channelsA, channelsB, sampleRate = 48000) {
     diffRms: +diffRms.toFixed(6),
     diffRmsDb: toDb(diffRms),
     maxAbsDiff: +maxAbsDiff.toFixed(6),
-    rmsDeltaDb: Number.isFinite(statsA.rmsDb) && Number.isFinite(statsB.rmsDb)
-      ? +(statsB.rmsDb - statsA.rmsDb).toFixed(2)
-      : null,
-    peakDeltaDb: Number.isFinite(statsA.peakDb) && Number.isFinite(statsB.peakDb)
-      ? +(statsB.peakDb - statsA.peakDb).toFixed(2)
-      : null,
+    rmsDeltaDb:
+      Number.isFinite(statsA.rmsDb) && Number.isFinite(statsB.rmsDb)
+        ? +(statsB.rmsDb - statsA.rmsDb).toFixed(2)
+        : null,
+    peakDeltaDb:
+      Number.isFinite(statsA.peakDb) && Number.isFinite(statsB.peakDb)
+        ? +(statsB.peakDb - statsA.peakDb).toFixed(2)
+        : null,
     zeroCrossingDeltaHz: +(statsB.zeroCrossingHz - statsA.zeroCrossingHz).toFixed(1),
     audibleDifference: diffRms > 1e-4,
     a: statsA,
@@ -410,15 +459,18 @@ export function compareAudio(channelsA, channelsB, sampleRate = 48000) {
 /**
  * Render a Manifold Device (or project JSON) headlessly through real manifold.wasm in Node.
  */
-export async function renderDevice(deviceOrProject, {
-  sampleRate = 48000,
-  seconds = 1.5,
-  input = 'chord',
-  controls = {},
-  notes = null,
-  wasmUrl = DEFAULT_WASM_URL,
-  modules = [],
-} = {}) {
+export async function renderDevice(
+  deviceOrProject,
+  {
+    sampleRate = 48000,
+    seconds = 1.5,
+    input = 'chord',
+    controls = {},
+    notes = null,
+    wasmUrl = DEFAULT_WASM_URL,
+    modules = [],
+  } = {},
+) {
   const project = isDevice(deviceOrProject)
     ? lowerDevice(deviceOrProject).project
     : GraphWorkspace.fromProject(deviceOrProject).toProject();
@@ -428,7 +480,12 @@ export async function renderDevice(deviceOrProject, {
     loadedModules.push(await readFile(packUrl));
   }
   for (const mod of modules ?? []) {
-    if (mod instanceof WebAssembly.Module || mod instanceof Uint8Array || mod instanceof ArrayBuffer || ArrayBuffer.isView(mod)) {
+    if (
+      mod instanceof WebAssembly.Module ||
+      mod instanceof Uint8Array ||
+      mod instanceof ArrayBuffer ||
+      ArrayBuffer.isView(mod)
+    ) {
       loadedModules.push(mod);
     } else {
       loadedModules.push(await readFile(mod));
@@ -449,18 +506,26 @@ export async function renderDevice(deviceOrProject, {
     const packType = resolvePackTypeId(node.type);
     if (node.customSpec || (code === undefined && bridge.hasExternalType(node.type))) {
       if (!bridge.addCustomNode(node.id, node.type, node.config ?? {})) {
-        throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module via { modules: [...] } or --module <path.wasm>`);
+        throw new Error(
+          `Custom node "${node.type}" is not loaded; pass its .wasm module via { modules: [...] } or --module <path.wasm>`,
+        );
       }
     } else if (packType && bridge.hasExternalType(packType)) {
       if (!bridge.addCustomNode(node.id, packType, packNodeConfig(node, graph.initialParameters))) {
         throw new Error(`Failed to instantiate pack node ${node.id} (${packType})`);
       }
-    } else if (code === undefined || engine.manifold_graph_node(node.id, code, node.a ?? 0, node.b ?? 0) !== 1) {
+    } else if (
+      code === undefined ||
+      engine.manifold_graph_node(node.id, code, node.a ?? 0, node.b ?? 0) !== 1
+    ) {
       throw new Error(`Invalid graph node ${node.id} (${node.type})`);
     }
   }
   for (const edge of graph.connections) {
-    if (engine.manifold_graph_edge_ports(edge.from, edge.outputPort ?? 0, edge.to, edge.inputPort) !== 1) {
+    if (
+      engine.manifold_graph_edge_ports(edge.from, edge.outputPort ?? 0, edge.to, edge.inputPort) !==
+      1
+    ) {
       throw new Error(`Invalid graph connection ${edge.from} -> ${edge.to}`);
     }
   }
@@ -468,7 +533,8 @@ export async function renderDevice(deviceOrProject, {
   const io = graph.io ?? null;
   if (io) {
     const ioBytes = new TextEncoder().encode(JSON.stringify(io));
-    if (engine.manifold_graph_io_begin(ioBytes.length) !== 1) throw new Error('Invalid graph I/O layout');
+    if (engine.manifold_graph_io_begin(ioBytes.length) !== 1)
+      throw new Error('Invalid graph I/O layout');
     const ioPtr = engine.manifold_graph_io_ptr();
     new Uint8Array(engine.memory.buffer, ioPtr, ioBytes.length).set(ioBytes);
     if (engine.manifold_graph_io_commit() !== 1) throw new Error('Invalid graph I/O layout');
@@ -480,7 +546,8 @@ export async function renderDevice(deviceOrProject, {
       postPrepare.push(param);
     }
   }
-  if (engine.manifold_prepare(sampleRate, CAPACITY) !== 1) throw new Error('Wasm graph preparation failed');
+  if (engine.manifold_prepare(sampleRate, CAPACITY) !== 1)
+    throw new Error('Wasm graph preparation failed');
   for (const param of postPrepare) {
     if (engine.manifold_set_node_parameter(param.nodeId, param.id, param.value) !== 1) {
       throw new Error(`Failed to set parameter ${param.nodeId}/${param.id}`);
@@ -512,12 +579,15 @@ export async function renderDevice(deviceOrProject, {
       maxMeta: probe.metaLen,
       maxData: probe.dataLen,
     });
-    if (!exported || !uploadNodeResource(engine, binding.nodeId, {
-      slot: 0,
-      kind: NODE_RESOURCE.STEREO_PCM,
-      meta: exported.meta,
-      data: exported.data,
-    })) {
+    if (
+      !exported ||
+      !uploadNodeResource(engine, binding.nodeId, {
+        slot: 0,
+        kind: NODE_RESOURCE.STEREO_PCM,
+        meta: exported.meta,
+        data: exported.data,
+      })
+    ) {
       throw new Error(`Sample binding failed (${binding.sourceNodeId} -> ${binding.nodeId})`);
     }
   }
@@ -538,11 +608,14 @@ export async function renderDevice(deviceOrProject, {
     const path = key.startsWith('/') ? key : `/${key}`;
     const endpoint = (project.endpoints ?? []).find((e) => e.path === path);
     if (!endpoint) {
-      const available = (project.endpoints ?? []).map((e) => e.path.replace(/^\//, '')).join(', ') || 'none';
+      const available =
+        (project.endpoints ?? []).map((e) => e.path.replace(/^\//, '')).join(', ') || 'none';
       throw new RangeError(`Unknown control "${key}". Available controls: ${available}`);
     }
     const node = (project.signal?.nodes ?? []).find((n) => n.id === endpoint.nodeId);
-    const paramMeta = node ? getPrimitive(node.type)?.parameters?.find((p) => p.id === endpoint.id) : null;
+    const paramMeta = node
+      ? getPrimitive(node.type)?.parameters?.find((p) => p.id === endpoint.id)
+      : null;
     const desc = {
       min: endpoint.min,
       max: endpoint.max,
@@ -552,7 +625,9 @@ export async function renderDevice(deviceOrProject, {
     };
     const value = resolveParameterValue(desc, rawValue, `Control "${key}"`);
     if (value < endpoint.min || value > endpoint.max) {
-      throw new RangeError(`Control "${key}" value ${value} is outside [${endpoint.min}, ${endpoint.max}]`);
+      throw new RangeError(
+        `Control "${key}" value ${value} is outside [${endpoint.min}, ${endpoint.max}]`,
+      );
     }
     if (engine.manifold_set_node_parameter(endpoint.nodeId, endpoint.id, value) !== 1) {
       throw new Error(`Rust engine rejected control "${key}" = ${value}`);
@@ -562,7 +637,12 @@ export async function renderDevice(deviceOrProject, {
 
   const totalFrames = Math.max(BLOCK_FRAMES, Math.round(seconds * sampleRate));
   const inputChannels = io ? io.inputs.reduce((sum, b) => sum + b.channels, 0) : 4;
-  const outputChannels = io ? Math.max(2, io.outputs.reduce((sum, b) => sum + b.channels, 0)) : 2;
+  const outputChannels = io
+    ? Math.max(
+        2,
+        io.outputs.reduce((sum, b) => sum + b.channels, 0),
+      )
+    : 2;
   const declaredOutCount = io ? io.outputs.reduce((sum, b) => sum + b.channels, 0) : 2;
 
   let sourceChannels;
@@ -585,16 +665,44 @@ export async function renderDevice(deviceOrProject, {
     ];
     for (const item of schedule) {
       const onFrame = Math.max(0, Math.round((item.start ?? 0) * sampleRate));
-      const offFrame = Math.min(totalFrames - 1, Math.round(((item.start ?? 0) + (item.duration ?? 0.5)) * sampleRate));
-      events.push({ frame: onFrame, nodeId: midiNode.id, kind: 0, channel: item.channel ?? 0, note: item.note, velocity: item.velocity ?? 100 });
-      events.push({ frame: offFrame, nodeId: midiNode.id, kind: 1, channel: item.channel ?? 0, note: item.note, velocity: 0 });
+      const offFrame = Math.min(
+        totalFrames - 1,
+        Math.round(((item.start ?? 0) + (item.duration ?? 0.5)) * sampleRate),
+      );
+      events.push({
+        frame: onFrame,
+        nodeId: midiNode.id,
+        kind: 0,
+        channel: item.channel ?? 0,
+        note: item.note,
+        velocity: item.velocity ?? 100,
+      });
+      events.push({
+        frame: offFrame,
+        nodeId: midiNode.id,
+        kind: 1,
+        channel: item.channel ?? 0,
+        note: item.note,
+        velocity: 0,
+      });
     }
     events.sort((a, b) => a.frame - b.frame);
   }
 
-  const inputView = new Float32Array(engine.memory.buffer, engine.manifold_input_ptr(), CAPACITY * Math.max(1, inputChannels));
-  const outputView = new Float32Array(engine.memory.buffer, engine.manifold_output_ptr(), CAPACITY * outputChannels);
-  const outputs = Array.from({ length: Math.max(1, declaredOutCount) }, () => new Float32Array(totalFrames));
+  const inputView = new Float32Array(
+    engine.memory.buffer,
+    engine.manifold_input_ptr(),
+    CAPACITY * Math.max(1, inputChannels),
+  );
+  const outputView = new Float32Array(
+    engine.memory.buffer,
+    engine.manifold_output_ptr(),
+    CAPACITY * outputChannels,
+  );
+  const outputs = Array.from(
+    { length: Math.max(1, declaredOutCount) },
+    () => new Float32Array(totalFrames),
+  );
 
   let eventCursor = 0;
   for (let frame = 0; frame < totalFrames; frame += BLOCK_FRAMES) {
@@ -610,7 +718,15 @@ export async function renderDevice(deviceOrProject, {
     }
     while (eventCursor < events.length && events[eventCursor].frame < frame + count) {
       const ev = events[eventCursor++];
-      engine.manifold_event_push(ev.nodeId, ev.frame - frame, ev.kind, ev.channel, ev.note, ev.velocity, 0);
+      engine.manifold_event_push(
+        ev.nodeId,
+        ev.frame - frame,
+        ev.kind,
+        ev.channel,
+        ev.note,
+        ev.velocity,
+        0,
+      );
     }
     if (engine.manifold_process(count) !== 1) {
       throw new Error(`Wasm audio processing failed at frame ${frame}`);

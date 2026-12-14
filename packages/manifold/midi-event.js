@@ -1,6 +1,13 @@
 // Named performance events become the existing engine event contract here.
 export function encodeMidiEvent(nodeId, event) {
-  const kind = { noteOn: 0, noteOff: 1, allNotesOff: 2, pitchBend: 3, controlChange: 4, control: 5 }[event?.type];
+  const kind = {
+    noteOn: 0,
+    noteOff: 1,
+    allNotesOff: 2,
+    pitchBend: 3,
+    controlChange: 4,
+    control: 5,
+  }[event?.type];
   if (!Number.isInteger(nodeId) || nodeId < 1 || kind === undefined)
     throw new Error('Use a declared MIDI input and a named MIDI event');
   let { channel = 0, note = 0, velocity = event.type === 'noteOn' ? 100 : 0, offset = 0 } = event;
@@ -21,8 +28,14 @@ export function encodeMidiEvent(nodeId, event) {
     velocity = event.value >> 7;
   }
   if (event.type === 'controlChange') {
-    if (!Number.isInteger(event.controller) || event.controller < 0 || event.controller > 127
-      || !Number.isInteger(event.value) || event.value < 0 || event.value > 127)
+    if (
+      !Number.isInteger(event.controller) ||
+      event.controller < 0 ||
+      event.controller > 127 ||
+      !Number.isInteger(event.value) ||
+      event.value < 0 ||
+      event.value > 127
+    )
       throw new Error('Control change uses a controller number and a value from 0 to 127');
     note = event.controller;
     velocity = event.value;

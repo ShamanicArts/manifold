@@ -45,8 +45,7 @@ function compactGaps(source) {
   for (const match of source.matchAll(/\n[ \t]*\n(?:[ \t]*\n)+/g)) {
     const start = match.index,
       end = start + match[0].length;
-    if (!literals.some(([a, b]) => start < b && end > a))
-      edits.push({ start, end, text: '\n\n' });
+    if (!literals.some(([a, b]) => start < b && end > a)) edits.push({ start, end, text: '\n\n' });
   }
   return replace(source, edits);
 }
@@ -87,7 +86,10 @@ export function readDeviceSource(source) {
     factories = new Set(),
     names = new Set();
   for (const node of tree.body)
-    if (node.type === 'ImportDeclaration' && (node.source.value === 'manifold' || node.source.value === '@shamanicarts/manifold'))
+    if (
+      node.type === 'ImportDeclaration' &&
+      (node.source.value === 'manifold' || node.source.value === '@shamanicarts/manifold')
+    )
       for (const spec of node.specifiers)
         if (spec.type === 'ImportSpecifier') {
           imports.set(spec.imported.name, spec.local.name);
@@ -261,8 +263,10 @@ export function planDeviceEdit(source, command, project, editor) {
   const controlsEnd = (owner) => {
     let end = null;
     for (const { statement, node } of statements(model.tree)) {
-      const call = node?.type === 'ExpressionStatement' ? node.expression : node?.declarations?.[0]?.init;
-      if (member(call?.callee, 'control') && call.callee.object.name === owner.name) end = statement.end;
+      const call =
+        node?.type === 'ExpressionStatement' ? node.expression : node?.declarations?.[0]?.init;
+      if (member(call?.callee, 'control') && call.callee.object.name === owner.name)
+        end = statement.end;
     }
     return end ?? processorsEnd(owner);
   };
@@ -495,7 +499,11 @@ function pruneImports(before, after) {
     next = usage(after);
   const edits = [];
   for (const node of next.tree.body) {
-    if (node.type !== 'ImportDeclaration' || (node.source.value !== 'manifold' && node.source.value !== '@shamanicarts/manifold')) continue;
+    if (
+      node.type !== 'ImportDeclaration' ||
+      (node.source.value !== 'manifold' && node.source.value !== '@shamanicarts/manifold')
+    )
+      continue;
     if (!node.specifiers.every((s) => s.type === 'ImportSpecifier')) continue;
     const kept = node.specifiers.filter((s) => next.used(s.local.name) || !old.used(s.local.name));
     if (kept.length === node.specifiers.length) continue;

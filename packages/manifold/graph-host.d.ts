@@ -1,54 +1,119 @@
 import type { GraphWorkspaceProject, PreparedRoute, ParameterEdit } from './graph-workspace.js';
 
 export type PreparedGraphDiagnostics = Readonly<{
-  execution: 'prepared'; audioBlocks: number; rustProcessedBlocks: number; publications: number;
-  rustProcessingFailures: number; rustCallbackAllocations: number; rustCallbackDeallocations: number;
-  lastTransferredNodes: number; lastPublicationContextFrame: number; outputLatencyBlocks: 0;
-  memoryBytes: number; lastPreparationMs: number | null; lastPublicationMs: number | null;
-  compilerFailed: boolean; processorFailed: boolean;
-  eventsAdmitted: number; eventsConsumed: number; eventsCancelled: number; eventsRejected: number;
-  eventsPending: number; lastEventContextFrame: number; renderQuantum: number;
+  execution: 'prepared';
+  audioBlocks: number;
+  rustProcessedBlocks: number;
+  publications: number;
+  rustProcessingFailures: number;
+  rustCallbackAllocations: number;
+  rustCallbackDeallocations: number;
+  lastTransferredNodes: number;
+  lastPublicationContextFrame: number;
+  outputLatencyBlocks: 0;
+  memoryBytes: number;
+  lastPreparationMs: number | null;
+  lastPublicationMs: number | null;
+  compilerFailed: boolean;
+  processorFailed: boolean;
+  eventsAdmitted: number;
+  eventsConsumed: number;
+  eventsCancelled: number;
+  eventsRejected: number;
+  eventsPending: number;
+  lastEventContextFrame: number;
+  renderQuantum: number;
 }>;
 
-export type GraphEvent = Readonly<{ nodeId: number; kind: 0 | 1 | 2 | 3; channel?: number;
-  note?: number; velocity?: number; offset?: number }>;
-export type EventAdmission = Readonly<{ requestId: number; admittedEvents: number;
-  pendingEvents: number; publicationId: number }>;
-export type MidiTrace = Readonly<{ requestId: number; publicationId: number;
-  entries: readonly Readonly<{ sequence: number; nodeId: number; offset: number; kind: 0 | 1 | 2 | 3;
-    channel: number; note: number; velocity: number; emitted: boolean }>[] }>;
+export type GraphEvent = Readonly<{
+  nodeId: number;
+  kind: 0 | 1 | 2 | 3;
+  channel?: number;
+  note?: number;
+  velocity?: number;
+  offset?: number;
+}>;
+export type EventAdmission = Readonly<{
+  requestId: number;
+  admittedEvents: number;
+  pendingEvents: number;
+  publicationId: number;
+}>;
+export type MidiTrace = Readonly<{
+  requestId: number;
+  publicationId: number;
+  entries: readonly Readonly<{
+    sequence: number;
+    nodeId: number;
+    offset: number;
+    kind: 0 | 1 | 2 | 3;
+    channel: number;
+    note: number;
+    velocity: number;
+    emitted: boolean;
+  }>[];
+}>;
 
 /** The signal graph as the worklet builds it, each built-in node carrying its catalog kind code. */
-export function workletGraph<S extends { readonly nodes: readonly { readonly type: string }[] }>(signal: S): S;
+export function workletGraph<S extends { readonly nodes: readonly { readonly type: string }[] }>(
+  signal: S,
+): S;
 export class BrowserGraphHost {
   readonly ioLayout: import('./graph-workspace.js').IoLayout | null;
   connectInput(busId: string, source: AudioNode | null, sourceOutput?: number): this;
   connectOutput(busId: string, destination: AudioNode, destinationInput?: number): this;
-  constructor(context: AudioContext, options?: { workletUrl?: string | URL; wasmUrl?: string | URL;
-    modules?: readonly (string | URL | ArrayBuffer | Uint8Array)[];
-    execution?: 'worklet' | 'prepared';
-    preparedWasmUrl?: string | URL; preparedWorkletUrl?: string | URL; preparedCompilerUrl?: string | URL });
+  constructor(
+    context: AudioContext,
+    options?: {
+      workletUrl?: string | URL;
+      wasmUrl?: string | URL;
+      modules?: readonly (string | URL | ArrayBuffer | Uint8Array)[];
+      execution?: 'worklet' | 'prepared';
+      preparedWasmUrl?: string | URL;
+      preparedWorkletUrl?: string | URL;
+      preparedCompilerUrl?: string | URL;
+    },
+  );
   readonly ready: boolean;
   readonly diagnostics: PreparedGraphDiagnostics | null;
   prepare(project: GraphWorkspaceProject, options?: { patchable?: boolean }): Promise<this>;
-  connect(source: AudioNode | null, destination?: AudioNode, sidechainSource?: AudioNode | null): this;
+  connect(
+    source: AudioNode | null,
+    destination?: AudioNode,
+    sidechainSource?: AudioNode | null,
+  ): this;
   readPublishedParameters(): ParameterEdit[];
   setRoute(route: PreparedRoute): Promise<void>;
   setParameter(edit: ParameterEdit): Promise<void>;
   setParameterBatch(edits: readonly ParameterEdit[]): Promise<void>;
   replaceGraph(project: GraphWorkspaceProject): Promise<void>;
-  captureWindow(captureId: number, window?: number | Readonly<{
-    windowSeconds?: number; windowBars?: number; tempoBpm?: number; freeStop?: boolean;
-    meterNumerator?: number; meterDenominator?: number; manualStartOffsetFrames?: number;
-  }>): Promise<{
-    sourceRate: number; stereo: Float32Array;
+  captureWindow(
+    captureId: number,
+    window?:
+      | number
+      | Readonly<{
+          windowSeconds?: number;
+          windowBars?: number;
+          tempoBpm?: number;
+          freeStop?: boolean;
+          meterNumerator?: number;
+          meterDenominator?: number;
+          manualStartOffsetFrames?: number;
+        }>,
+  ): Promise<{
+    sourceRate: number;
+    stereo: Float32Array;
   }>;
   snapshotLoop(captureId: number): Promise<{ sourceRate: number; stereo: Float32Array }>;
   armFreeCapture(captureId: number): Promise<{ startOffset: number; capacity: number }>;
   captureCursor(captureId: number): Promise<{ startOffset: number; capacity: number }>;
   cancelFreeCapture(): void;
-  replaceSample(nodeId: number, sourceRate: number, stereo: Float32Array,
-    bindingTargets?: readonly number[]): Promise<void>;
+  replaceSample(
+    nodeId: number,
+    sourceRate: number,
+    stereo: Float32Array,
+    bindingTargets?: readonly number[],
+  ): Promise<void>;
   sendEvent(event: GraphEvent): void | Promise<EventAdmission>;
   sendEventBatch(events: readonly GraphEvent[]): Promise<EventAdmission>;
   readMidiTrace(): Promise<MidiTrace>;

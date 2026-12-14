@@ -14,5 +14,8 @@ test('reject incorrect standard ports and missing sources before opening audio',
 test('reject cross-context routing before resuming either context', async () => {
   const keys = createInstrument({ id: 'keys', name: 'Keys' });
   const context = { resume: assert.fail };
-  await assert.rejects(startInstrument(keys, { context, output: { context: {} } }), /same AudioContext/);
+  await assert.rejects(
+    startInstrument(keys, { context, output: { context: {} } }),
+    /same AudioContext/,
+  );
 });

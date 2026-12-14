@@ -1,19 +1,30 @@
-import type { CustomTypeId, CustomNodeConfig, CustomNodeSpec, CustomNodeDefinition } from './custom-nodes.js';
+import type {
+  CustomTypeId,
+  CustomNodeConfig,
+  CustomNodeSpec,
+  CustomNodeDefinition,
+} from './custom-nodes.js';
 import type { PORT_CATALOG, PrimitiveType, SignalType } from './catalog.generated.js';
 import type { NamedParameters } from './parameter-names.generated.js';
 export type { NamedParameters } from './parameter-names.generated.js';
 
 type Direction = 'inputs' | 'outputs';
 export type ConstructorConfiguration<T extends PrimitiveType> = T extends PrimitiveType
-  ? keyof (typeof PORT_CATALOG)[T]['configuration'] extends never ? Readonly<Record<string, never>>
+  ? keyof (typeof PORT_CATALOG)[T]['configuration'] extends never
+    ? Readonly<Record<string, never>>
     : Readonly<{ [K in keyof (typeof PORT_CATALOG)[T]['configuration']]?: number }>
   : never;
-type InputName<T extends PrimitiveType> = T extends 'mixer' ? `in-${number}` : (typeof PORT_CATALOG)[T]['inputs'][number]['name'];
+type InputName<T extends PrimitiveType> = T extends 'mixer'
+  ? `in-${number}`
+  : (typeof PORT_CATALOG)[T]['inputs'][number]['name'];
 type OutputName<T extends PrimitiveType> = (typeof PORT_CATALOG)[T]['outputs'][number]['name'];
-type InputSignal<T extends PrimitiveType, N extends string> = T extends 'mixer' ? 'audio' :
-  Extract<(typeof PORT_CATALOG)[T]['inputs'][number], { readonly name: N }>['signal'];
-type OutputSignal<T extends PrimitiveType, N extends string> =
-  Extract<(typeof PORT_CATALOG)[T]['outputs'][number], { readonly name: N }>['signal'];
+type InputSignal<T extends PrimitiveType, N extends string> = T extends 'mixer'
+  ? 'audio'
+  : Extract<(typeof PORT_CATALOG)[T]['inputs'][number], { readonly name: N }>['signal'];
+type OutputSignal<T extends PrimitiveType, N extends string> = Extract<
+  (typeof PORT_CATALOG)[T]['outputs'][number],
+  { readonly name: N }
+>['signal'];
 
 export interface ParameterDescription {
   readonly id: number;
@@ -30,7 +41,10 @@ export interface ParameterDescription {
 export type ParameterInput = number | string | boolean;
 /** Resolve a choice name or boolean to the parameter's numeric value. Throws GraphContractError listing valid choices. */
 export function resolveParameterValue(
-  description: Pick<ParameterDescription, 'min' | 'max' | 'discrete' | 'choices' | 'choiceValues'> & { readonly name?: string },
+  description: Pick<
+    ParameterDescription,
+    'min' | 'max' | 'discrete' | 'choices' | 'choiceValues'
+  > & { readonly name?: string },
   value: ParameterInput,
   label?: string,
 ): number;
@@ -74,18 +88,31 @@ type NodeType = PrimitiveType | CustomTypeId;
 export class NodeHandle<T extends NodeType = NodeType> {
   readonly id: number;
   readonly type: T;
-  input<N extends T extends PrimitiveType ? InputName<T> : string>(name: N):
-    PortRef<T extends PrimitiveType ? InputSignal<T, N> : SignalType, 'inputs'>;
-  output<N extends T extends PrimitiveType ? OutputName<T> : string>(name: N):
-    PortRef<T extends PrimitiveType ? OutputSignal<T, N> : SignalType, 'outputs'>;
+  input<N extends T extends PrimitiveType ? InputName<T> : string>(
+    name: N,
+  ): PortRef<T extends PrimitiveType ? InputSignal<T, N> : SignalType, 'inputs'>;
+  output<N extends T extends PrimitiveType ? OutputName<T> : string>(
+    name: N,
+  ): PortRef<T extends PrimitiveType ? OutputSignal<T, N> : SignalType, 'outputs'>;
   parameter(name: T extends keyof NamedParameters ? NamedParameters[T] : string): ParameterRef;
 }
 
 export interface GraphSnapshot {
   readonly revision: number;
-  readonly nodes: readonly Readonly<{ id: number; type: NodeType; a?: number; b?: number;
-    customSpec?: CustomNodeSpec; config?: CustomNodeConfig }>[];
-  readonly connections: readonly Readonly<{ from: number; outputPort: number; to: number; inputPort: number }>[];
+  readonly nodes: readonly Readonly<{
+    id: number;
+    type: NodeType;
+    a?: number;
+    b?: number;
+    customSpec?: CustomNodeSpec;
+    config?: CustomNodeConfig;
+  }>[];
+  readonly connections: readonly Readonly<{
+    from: number;
+    outputPort: number;
+    to: number;
+    inputPort: number;
+  }>[];
   readonly initialParameters: readonly Readonly<{ nodeId: number; id: number; value: number }>[];
   readonly endpoints: readonly ParameterEndpoint[];
   readonly hostBindings: readonly HostBinding[];
@@ -139,16 +166,32 @@ export interface ParameterEndpoint {
 }
 
 export interface AudioBus {
-  readonly id: string; readonly name: string; readonly channels: number; readonly optional: boolean;
+  readonly id: string;
+  readonly name: string;
+  readonly channels: number;
+  readonly optional: boolean;
 }
 export interface IoLayout {
   readonly version: 1;
-  readonly inputs: readonly AudioBus[]; readonly outputs: readonly AudioBus[];
-  readonly inputBindings: readonly { readonly nodeId: number;
-    readonly channels: readonly [Readonly<{bus:number;channel:number}> | null, Readonly<{bus:number;channel:number}> | null] }[];
-  readonly outputBindings: readonly (Readonly<{nodeId:number;outputPort:number;channel:number}> | null)[];
+  readonly inputs: readonly AudioBus[];
+  readonly outputs: readonly AudioBus[];
+  readonly inputBindings: readonly {
+    readonly nodeId: number;
+    readonly channels: readonly [
+      Readonly<{ bus: number; channel: number }> | null,
+      Readonly<{ bus: number; channel: number }> | null,
+    ];
+  }[];
+  readonly outputBindings: readonly (Readonly<{
+    nodeId: number;
+    outputPort: number;
+    channel: number;
+  }> | null)[];
 }
-export function validateIoLayout(layout: unknown, nodes: GraphSnapshot['nodes']): Readonly<IoLayout>;
+export function validateIoLayout(
+  layout: unknown,
+  nodes: GraphSnapshot['nodes'],
+): Readonly<IoLayout>;
 
 export interface GraphWorkspaceProject {
   readonly format: 'manifold.project';
@@ -161,7 +204,12 @@ export interface GraphWorkspaceProject {
   readonly instances?: readonly NamedInstance[];
   readonly assets?: readonly SampleAsset[];
   readonly sampleBindings?: readonly SampleBinding[];
-  readonly liveAuthoring?: Readonly<{format:'manifold.live-project';version:1;source:string;view:readonly unknown[]}>;
+  readonly liveAuthoring?: Readonly<{
+    format: 'manifold.live-project';
+    version: 1;
+    source: string;
+    view: readonly unknown[];
+  }>;
   readonly signal: Readonly<{
     inputs: number;
     outputs: number;
@@ -204,19 +252,30 @@ export interface SampleBinding {
   readonly nodeId: number;
 }
 
-export function encodeSampleAsset(nodeId: number, stereo: Float32Array,
-  sourceRate: number, label: string): SampleAsset;
+export function encodeSampleAsset(
+  nodeId: number,
+  stereo: Float32Array,
+  sourceRate: number,
+  label: string,
+): SampleAsset;
 export function decodeSampleAsset(asset: SampleAsset): {
-  nodeId: number; sourceRate: number; stereo: Float32Array;
+  nodeId: number;
+  sourceRate: number;
+  stereo: Float32Array;
 };
 
 export class GraphWorkspace {
   readonly ioLayout: Readonly<IoLayout> | null;
   setIoLayout(layout: IoLayout): this;
-  describeNode(handle: NodeHandle): Readonly<{ id: number; type: NodeType; customSpec?: CustomNodeSpec; config?: CustomNodeConfig;
+  describeNode(handle: NodeHandle): Readonly<{
+    id: number;
+    type: NodeType;
+    customSpec?: CustomNodeSpec;
+    config?: CustomNodeConfig;
     inputs: readonly Readonly<{ name: string; signal: SignalType }>[];
     outputs: readonly Readonly<{ name: string; signal: SignalType }>[];
-    parameters: readonly ParameterDescription[] }>;
+    parameters: readonly ParameterDescription[];
+  }>;
   static fromProject(project: unknown): GraphWorkspace;
   readonly revision: number;
   readonly input: NodeHandle<'input.raw'>;
@@ -225,32 +284,56 @@ export class GraphWorkspace {
   setInputSource(source: 'none' | 'external'): this;
   setSidechainSource(source: 'none' | 'oscillator' | 'microphone'): this;
   configureCaptureWindow(settings: Readonly<CaptureWindowSettings>): this;
-  registerCaptureSource(handle: NodeHandle<'loop-capture' | 'retrospective-capture'>,
-    name: string, kind?: CaptureSource['kind'], id?: number | null): this;
+  registerCaptureSource(
+    handle: NodeHandle<'loop-capture' | 'retrospective-capture'>,
+    name: string,
+    kind?: CaptureSource['kind'],
+    id?: number | null,
+  ): this;
   selectCaptureSource(id: number): this;
   listCaptureSources(): readonly CaptureSource[];
-  add(type: CustomTypeId, options: { id: number; config?: CustomNodeConfig }): NodeHandle<CustomTypeId>;
-  add<T extends PrimitiveType>(type: T, options: { id: number; config?: ConstructorConfiguration<NoInfer<T>> }): NodeHandle<T>;
-  configure<T extends NodeType>(handle: NodeHandle<T>, config: T extends PrimitiveType
-    ? ConstructorConfiguration<NoInfer<T>> : CustomNodeConfig): this;
+  add(
+    type: CustomTypeId,
+    options: { id: number; config?: CustomNodeConfig },
+  ): NodeHandle<CustomTypeId>;
+  add<T extends PrimitiveType>(
+    type: T,
+    options: { id: number; config?: ConstructorConfiguration<NoInfer<T>> },
+  ): NodeHandle<T>;
+  configure<T extends NodeType>(
+    handle: NodeHandle<T>,
+    config: T extends PrimitiveType ? ConstructorConfiguration<NoInfer<T>> : CustomNodeConfig,
+  ): this;
   captureRingBytes(sampleRate: number): number;
   find(id: number): NodeHandle | undefined;
   registerInstance(path: string, handle: NodeHandle): this;
   findInstance(path: string): NodeHandle | undefined;
   listInstances(): readonly NamedInstance[];
   unregisterInstance(path: string): this;
-  connect<S extends SignalType>(from: PortRef<S, 'outputs'>, to: PortRef<NoInfer<S>, 'inputs'>): this;
+  connect<S extends SignalType>(
+    from: PortRef<S, 'outputs'>,
+    to: PortRef<NoInfer<S>, 'inputs'>,
+  ): this;
   disconnect(to: PortRef<SignalType, 'inputs'>): this;
   remove(handle: NodeHandle): this;
-  setSampleAsset(handle: NodeHandle, stereo: Float32Array, sourceRate: number, label?: string): this;
+  setSampleAsset(
+    handle: NodeHandle,
+    stereo: Float32Array,
+    sourceRate: number,
+    label?: string,
+  ): this;
   removeSampleAsset(handle: NodeHandle): this;
   listSampleAssets(): readonly SampleAsset[];
   bindSampleAsset(source: NodeHandle<'sample-region'>, target: NodeHandle<'sample-region'>): this;
   unbindSampleAsset(target: NodeHandle<'sample-region'>): this;
   listSampleBindings(): readonly SampleBinding[];
   setParameter(handle: NodeHandle, id: number, value: number): this;
-  registerParameter(path: string, handle: NodeHandle, id: number,
-    range: { min: number; max: number; default: number }): this;
+  registerParameter(
+    path: string,
+    handle: NodeHandle,
+    id: number,
+    range: { min: number; max: number; default: number },
+  ): this;
   findParameter(path: string): ParameterEndpoint | null;
   listParameters(): readonly ParameterEndpoint[];
   unregisterParameter(path: string): this;
@@ -260,7 +343,10 @@ export class GraphWorkspace {
   hostSlotForPath(path: string): number | null;
   listHostBindings(): readonly HostBinding[];
   unbindHostSlot(slot: number): this;
-  registerControl(path: string, range: { min: number; max: number; default: number; discrete?: boolean }): this;
+  registerControl(
+    path: string,
+    range: { min: number; max: number; default: number; discrete?: boolean },
+  ): this;
   setControl(path: string, value: number): this;
   findControl(path: string): ProjectControl | null;
   listControls(): readonly ProjectControl[];
@@ -289,45 +375,88 @@ export interface ParameterEdit {
   readonly value: number;
 }
 export class LiveGraphSession {
-  constructor(graph: GraphWorkspace, applyRoute: (route: PreparedRoute) => Promise<void | boolean> | void | boolean,
+  constructor(
+    graph: GraphWorkspace,
+    applyRoute: (route: PreparedRoute) => Promise<void | boolean> | void | boolean,
     applyParameter?: ((edit: ParameterEdit) => Promise<void | boolean> | void | boolean) | null,
-    applyGraph?: ((project: GraphWorkspaceProject) => Promise<void | boolean> | void | boolean) | null,
-    applyParameterBatch?: ((edits: readonly ParameterEdit[]) => Promise<void | boolean> | void | boolean) | null,
-    readPublishedParameters?: (() => readonly ParameterEdit[] | Promise<readonly ParameterEdit[]>) | null);
+    applyGraph?:
+      | ((project: GraphWorkspaceProject) => Promise<void | boolean> | void | boolean)
+      | null,
+    applyParameterBatch?:
+      | ((edits: readonly ParameterEdit[]) => Promise<void | boolean> | void | boolean)
+      | null,
+    readPublishedParameters?:
+      | (() => readonly ParameterEdit[] | Promise<readonly ParameterEdit[]>)
+      | null,
+  );
   snapshot(): GraphSnapshot;
   toProject(): GraphWorkspaceProject;
   forkGraph(): GraphWorkspace;
   adoptPublishedParameters(edits: readonly ParameterEdit[]): Promise<GraphWorkspaceProject>;
-  sampleAsset(nodeId: number, stereo: Float32Array, sourceRate: number, label: string,
-    applySample: (nodeId: number, sourceRate: number, stereo: Float32Array,
-      bindingTargets: readonly number[]) => Promise<void | boolean> | void | boolean): Promise<GraphWorkspaceProject>;
+  sampleAsset(
+    nodeId: number,
+    stereo: Float32Array,
+    sourceRate: number,
+    label: string,
+    applySample: (
+      nodeId: number,
+      sourceRate: number,
+      stereo: Float32Array,
+      bindingTargets: readonly number[],
+    ) => Promise<void | boolean> | void | boolean,
+  ): Promise<GraphWorkspaceProject>;
   configureCaptureWindow(settings: Readonly<CaptureWindowSettings>): Promise<GraphWorkspaceProject>;
   selectCaptureSource(id: number): Promise<GraphWorkspaceProject>;
   route(edit: RouteEdit): Promise<GraphWorkspaceProject>;
-  routeWithControl(edit: RouteEdit, control: Readonly<{ path: string; value: number }>): Promise<GraphWorkspaceProject>;
-  parameterWithControl(edit: Readonly<{ nodeId: number; id: number; value: number }>,
-    control: Readonly<{ path: string; value: number }>): Promise<GraphWorkspaceProject>;
+  routeWithControl(
+    edit: RouteEdit,
+    control: Readonly<{ path: string; value: number }>,
+  ): Promise<GraphWorkspaceProject>;
+  parameterWithControl(
+    edit: Readonly<{ nodeId: number; id: number; value: number }>,
+    control: Readonly<{ path: string; value: number }>,
+  ): Promise<GraphWorkspaceProject>;
   parameters(edits: readonly ParameterEdit[]): Promise<GraphWorkspaceProject>;
-  parametersWithControl(edits: readonly ParameterEdit[],
-    control: Readonly<{ path: string; value: number }>): Promise<GraphWorkspaceProject>;
+  parametersWithControl(
+    edits: readonly ParameterEdit[],
+    control: Readonly<{ path: string; value: number }>,
+  ): Promise<GraphWorkspaceProject>;
   parameter(edit: ParameterEdit): Promise<GraphWorkspaceProject>;
   parameterPath(path: string, value: number): Promise<GraphWorkspaceProject>;
-  transaction(edit: (graph: GraphWorkspace) => void | Promise<void>): Promise<GraphWorkspaceProject>;
+  transaction(
+    edit: (graph: GraphWorkspace) => void | Promise<void>,
+  ): Promise<GraphWorkspaceProject>;
 }
-export function createLiveGraphSession(graph: GraphWorkspace,
+export function createLiveGraphSession(
+  graph: GraphWorkspace,
   applyRoute: (route: PreparedRoute) => Promise<void | boolean> | void | boolean,
   applyParameter?: ((edit: ParameterEdit) => Promise<void | boolean> | void | boolean) | null,
-  applyGraph?: ((project: GraphWorkspaceProject) => Promise<void | boolean> | void | boolean) | null,
-  applyParameterBatch?: ((edits: readonly ParameterEdit[]) => Promise<void | boolean> | void | boolean) | null,
-  readPublishedParameters?: (() => readonly ParameterEdit[] | Promise<readonly ParameterEdit[]>) | null): LiveGraphSession;
+  applyGraph?:
+    | ((project: GraphWorkspaceProject) => Promise<void | boolean> | void | boolean)
+    | null,
+  applyParameterBatch?:
+    | ((edits: readonly ParameterEdit[]) => Promise<void | boolean> | void | boolean)
+    | null,
+  readPublishedParameters?:
+    | (() => readonly ParameterEdit[] | Promise<readonly ParameterEdit[]>)
+    | null,
+): LiveGraphSession;
 export function listPrimitives(): readonly (AuthorPrimitive | CustomNodeDefinition)[];
 export function getPrimitive(type: CustomTypeId): CustomNodeDefinition;
 export function getPrimitive<T extends PrimitiveType>(type: T): AuthorPrimitive<T>;
-export function validateParameterEndpoints(signal: Pick<GraphSnapshot, 'nodes' | 'initialParameters'>,
-  endpoints: readonly ParameterEndpoint[]): readonly ParameterEndpoint[];
-export function validateHostBindings(signal: Pick<GraphSnapshot, 'initialParameters'>,
-  bindings: readonly HostBinding[]): readonly HostBinding[];
-export function validateProjectControls(controls: readonly ProjectControl[],
-  endpoints?: readonly ParameterEndpoint[]): readonly ProjectControl[];
-export function validateNamedInstances(signal: Pick<GraphSnapshot, 'nodes'>,
-  instances: readonly NamedInstance[]): readonly NamedInstance[];
+export function validateParameterEndpoints(
+  signal: Pick<GraphSnapshot, 'nodes' | 'initialParameters'>,
+  endpoints: readonly ParameterEndpoint[],
+): readonly ParameterEndpoint[];
+export function validateHostBindings(
+  signal: Pick<GraphSnapshot, 'initialParameters'>,
+  bindings: readonly HostBinding[],
+): readonly HostBinding[];
+export function validateProjectControls(
+  controls: readonly ProjectControl[],
+  endpoints?: readonly ParameterEndpoint[],
+): readonly ProjectControl[];
+export function validateNamedInstances(
+  signal: Pick<GraphSnapshot, 'nodes'>,
+  instances: readonly NamedInstance[],
+): readonly NamedInstance[];

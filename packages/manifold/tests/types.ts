@@ -28,7 +28,9 @@ configuredGraph.describeNode(configuredMixer).outputs;
 configuredGraph.add('mixer', { id: 5, config: { inputCount: 13 } });
 // @ts-expect-error Mixer has no audio input named "audio".
 configuredMixer.input('audio');
-const admission: Promise<EventAdmission> = host.sendEventBatch([{ nodeId: 4, kind: 0, note: 60, velocity: 100, offset: 64 }]);
+const admission: Promise<EventAdmission> = host.sendEventBatch([
+  { nodeId: 4, kind: 0, note: 60, velocity: 100, offset: 64 },
+]);
 const bend: GraphEvent = { nodeId: 4, kind: 3, note: 0, velocity: 64 };
 host.sendEventBatch([bend]);
 const trace: Promise<MidiTrace> = host.readMidiTrace();
@@ -37,9 +39,9 @@ host.sendEventBatch([{ nodeId: 4, kind: 4, note: 60 }]);
 
 const graph = createGraphWorkspace();
 const oscillator = graph.add('oscillator', { id: 4 });
-const configuredLoop = graph.add('loop-capture', { id: 20, config: { capacitySeconds: .5 } });
+const configuredLoop = graph.add('loop-capture', { id: 20, config: { capacitySeconds: 0.5 } });
 graph.configure(configuredLoop, { capacitySeconds: 1.5 });
-graph.add('fixed-gain', { id: 21, config: { gain: .25 } });
+graph.add('fixed-gain', { id: 21, config: { gain: 0.25 } });
 // @ts-expect-error Misspelled constructor field.
 graph.add('loop-capture', { id: 22, config: { capacity: 1 } });
 // @ts-expect-error Live transport is a parameter, not structural configuration.
@@ -69,7 +71,11 @@ async function eventOnlyPackage(host: BrowserGraphHost, bytes: string) {
   await controller.event({ kind: 0, note: 60, velocity: 100 });
   controller.toProject();
 }
-import { LiveProjectRuntime, type EventMappingSession, type ProjectEvent } from '../live-project.js';
+import {
+  LiveProjectRuntime,
+  type EventMappingSession,
+  type ProjectEvent,
+} from '../live-project.js';
 import { decodeMidiControl } from '../midi-control.js';
 import { getProgram } from '../examples/primitive-library.mjs';
 const playableCreator = new LiveProjectRuntime(null, getProgram('voice-synth').source);
@@ -77,19 +83,30 @@ const note: ProjectEvent | null = decodeMidiControl(new Uint8Array([0x90, 60, 10
 if (note) playableCreator.request({ operation: 'event.send', event: note });
 declare const eventSession: EventMappingSession;
 eventSession.parameters([{ nodeId: 31, id: 4, value: 1 }]);
-playableCreator.presentation().components.filter(c => c.type === 'keyboard').map(c => c.firstNote);
+playableCreator
+  .presentation()
+  .components.filter((c) => c.type === 'keyboard')
+  .map((c) => c.firstNote);
 
-import type {PaintUI, ComponentStyle} from '../live-project.js';
-declare const painter:PaintUI;
-const palette:ComponentStyle={accent:'#38bdf8',background:'#112a36',text:'#e0f2fe'};
-painter.label('Play','title',{fontSize:22,group:'Sound',style:palette});
-painter.curve({id:'preview',points:[[0,0.5],[1,0.5]],height:160,style:palette});
+import type { PaintUI, ComponentStyle } from '../live-project.js';
+declare const painter: PaintUI;
+const palette: ComponentStyle = { accent: '#38bdf8', background: '#112a36', text: '#e0f2fe' };
+painter.label('Play', 'title', { fontSize: 22, group: 'Sound', style: palette });
+painter.curve({
+  id: 'preview',
+  points: [
+    [0, 0.5],
+    [1, 0.5],
+  ],
+  height: 160,
+  style: palette,
+});
 // @ts-expect-error Arbitrary CSS is not part of the portable color contract.
-const unsupportedStyle:ComponentStyle={display:'grid'};
+const unsupportedStyle: ComponentStyle = { display: 'grid' };
 
 const wideMixer = graph.add('mixer', { id: 300, config: { inputs: 513 } });
 graph.connect(graph.input.output('out'), wideMixer.input('in-513'));
-wideMixer.parameter('input513Gain').set(.5);
+wideMixer.parameter('input513Gain').set(0.5);
 wideMixer.parameter('input513Pan').set(-1);
 // @ts-expect-error Mixer controls retain meaningful names, not arbitrary strings.
 wideMixer.parameter('unrelatedParameter');
@@ -98,7 +115,12 @@ import { mixer as mixerDefinition } from '../primitives.js';
 const wideEffect = createEffect({ id: 'wide-mix', name: 'Wide mix' });
 const wideBlend = wideEffect.add('mix', mixerDefinition, { config: { inputs: 513 } });
 wideEffect.connect(wideEffect.inputs.audio, wideBlend.inputs['in-513']);
-wideEffect.control('lastLevel', wideBlend.parameters.input513Gain, { label: 'Last input', min: 0, max: 2, default: .5 });
+wideEffect.control('lastLevel', wideBlend.parameters.input513Gain, {
+  label: 'Last input',
+  min: 0,
+  max: 2,
+  default: 0.5,
+});
 
 // A Device's face and networking take control references, not paths.
 import { createDevice, audio } from '../device.js';
@@ -106,20 +128,31 @@ import { oscillator as oscillatorDefinition } from '../primitives.js';
 const typedDevice = createDevice({ id: 'typed', name: 'Typed' });
 typedDevice.output('audio', audio.stereo);
 const typedVoice = typedDevice.add('voice', oscillatorDefinition);
-const typedPitch = typedDevice.control('pitch', typedVoice.parameters.frequency, { label: 'Pitch', min: 40, max: 2000, default: 220 });
+const typedPitch = typedDevice.control('pitch', typedVoice.parameters.frequency, {
+  label: 'Pitch',
+  min: 40,
+  max: 2000,
+  default: 220,
+});
 typedDevice.label('title', 'Tone', { group: 'Play', fontSize: 20 });
 typedDevice.present((ui, live) => {
   ui.control(typedPitch);
   ui.label(`${live.value(typedPitch)} Hz`, { id: 'readout' });
 });
-typedDevice.network({ udp: '127.0.0.1:0' }, (event, live) => ({ set: [[typedPitch, live.value(typedPitch) * 2]] }));
+typedDevice.network({ udp: '127.0.0.1:0' }, (event, live) => ({
+  set: [[typedPitch, live.value(typedPitch) * 2]],
+}));
 // @ts-expect-error The oscillator's parameter is frequency, not an invented pitch member.
 typedVoice.parameters.pitch;
 // @ts-expect-error The face reads values by control reference, not by path.
 typedDevice.present((ui, live) => live.value('/pitch'));
 
 // Device buses of any width; channels are selected and joined explicitly.
-import { createDevice as createBusDevice, audio as deviceAudio, midi as deviceMidi } from '../device.js';
+import {
+  createDevice as createBusDevice,
+  audio as deviceAudio,
+  midi as deviceMidi,
+} from '../device.js';
 const buses = createBusDevice({ id: 'buses', name: 'Buses' });
 const busMain = buses.input('main', deviceAudio.channels(3), { name: 'Main', optional: false });
 const busAux = buses.input('aux', deviceAudio.mono, { optional: true });
@@ -133,17 +166,31 @@ buses.output('send', deviceAudio.mono, { optional: true });
 
 import { defineCustomNode } from '../index.js';
 const customClip = defineCustomNode({
-  schemaVersion: 1, typeId: 'example/clip', displayName: 'Clip', version: '1',
+  schemaVersion: 1,
+  typeId: 'example/clip',
+  displayName: 'Clip',
+  version: '1',
   inputs: [{ name: 'audio', signal: 'audio' }],
   outputs: [{ name: 'out', signal: 'audio' }],
-  parameters: [{ id: 12, name: 'drive', label: 'Drive', min: 0, max: 4, default: 1, discrete: false, unit: 'x' }],
+  parameters: [
+    {
+      id: 12,
+      name: 'drive',
+      label: 'Drive',
+      min: 0,
+      max: 4,
+      default: 1,
+      discrete: false,
+      unit: 'x',
+    },
+  ],
 });
 const clipDevice = createEffect({ id: 'clip', name: 'Clip' });
 const clip = clipDevice.add('sat', customClip).configure({ drive: 2.8 });
 clipDevice.connect(clipDevice.inputs.audio, clip.inputs.audio);
 clipDevice.connect(clip.outputs.out, clipDevice.outputs.audio);
 const clipDrive = clipDevice.control('drive', clip.parameters.drive);
-clipDevice.present(ui => ui.control(clipDrive));
+clipDevice.present((ui) => ui.control(clipDrive));
 const serializedClip: string = clipDevice.toProjectJson();
 const customHandle = graph.add(customClip.type, { id: 91, config: { drive: 2 } });
 graph.describeNode(customHandle);
@@ -170,7 +217,8 @@ async function playInBrowser(context: AudioContext, input: AudioNode) {
   await fx.setControl('drive', 2.8);
   await fx.setControl('/drive', 3);
   const preset: Readonly<Record<string, number>> = await fx.setControls({ drive: 2 });
-  const now: number = fx.getControl(clipDrive) + preset.drive + fx.values.drive + fx.controls.drive.max;
+  const now: number =
+    fx.getControl(clipDrive) + preset.drive + fx.values.drive + fx.controls.drive.max;
   const stop: () => void = fx.onControl(({ name, value }) => console.log(name, value, now));
   stop();
   await player.allNotesOff();
@@ -187,12 +235,23 @@ async function playInBrowser(context: AudioContext, input: AudioNode) {
   await Promise.all([player.close(), routed.close(), fx.close()]);
 }
 
-import { createEffect as createChainEffect, lowPassFilter as chainFilter, stereoDelay as chainDelay, distortion as chainDrive } from '@shamanicarts/manifold';
+import {
+  createEffect as createChainEffect,
+  lowPassFilter as chainFilter,
+  stereoDelay as chainDelay,
+  distortion as chainDrive,
+} from '@shamanicarts/manifold';
 const chained = createChainEffect({ id: 'chained', name: 'Chained' });
 const chainedDrive = chained.add('drive', chainDrive, { drive: 4 });
 const chainedFilter = chained.add('filter', chainFilter, { cutoff: 1400, mode: 'highpass' });
 const chainedDelay = chained.add('delay', chainDelay).configure({ pingPong: true, freeze: false });
-chained.chain(chained.inputs.audio, chainedDrive, chainedFilter, chainedDelay, chained.outputs.audio);
+chained.chain(
+  chained.inputs.audio,
+  chainedDrive,
+  chainedFilter,
+  chainedDelay,
+  chained.outputs.audio,
+);
 chained.connect(chainedDrive, chainedFilter);
 chained.control('mode', chainedFilter.parameters.mode, { default: 'bandpass' });
 const modeChoices: readonly string[] | undefined = chained.controls.mode.choices;

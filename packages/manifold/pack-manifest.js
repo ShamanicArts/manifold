@@ -47,16 +47,11 @@ const SPECTRAL_TYPES = Object.freeze([
 
 // Main polyphonic voice bank (`manifold/main-voice-bank`) served by
 // `packs/manifold-main.wasm` over `manifold-node-v1` resource/command ports.
-const MAIN_TYPES = Object.freeze([
-  'main-voice-bank',
-]);
+const MAIN_TYPES = Object.freeze(['main-voice-bank']);
 
 // Sampler nodes (`manifold/sample-region`, `manifold/sample-instrument`) served by
 // `packs/manifold-sampler.wasm` over `manifold-node-v1` resource/command ports.
-const SAMPLER_TYPES = Object.freeze([
-  'sample-instrument',
-  'sample-region',
-]);
+const SAMPLER_TYPES = Object.freeze(['sample-instrument', 'sample-region']);
 
 // Looper & retrospective-capture nodes served by `packs/manifold-looper.wasm`
 // over `manifold-node-v1` resource/command/meter/transfer ports.
@@ -89,7 +84,8 @@ export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   'fft-spectrum': Object.freeze(['smoothing', 'floorDb']),
 });
 
-const packTypes = (types) => Object.freeze(Object.fromEntries(types.map((t) => [t, `manifold/${t}`])));
+const packTypes = (types) =>
+  Object.freeze(Object.fromEntries(types.map((t) => [t, `manifold/${t}`])));
 
 export const PACK_MANIFEST = Object.freeze({
   'manifold-fx': Object.freeze({
@@ -154,7 +150,11 @@ export function packNodeConfig(node, initialParameters = null) {
       if (Number.isFinite(args[i]) && !(name in config)) config[name] = args[i];
     });
   }
-  if (node?.type === 'phase-vocoder' && !('fftOrder' in config) && Array.isArray(initialParameters)) {
+  if (
+    node?.type === 'phase-vocoder' &&
+    !('fftOrder' in config) &&
+    Array.isArray(initialParameters)
+  ) {
     const order = initialParameters.find((p) => p.nodeId === node.id && p.id === 4);
     if (order && Number.isFinite(order.value)) config.fftOrder = order.value;
   }

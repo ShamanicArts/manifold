@@ -1,4 +1,9 @@
-export const SAMPLE_TYPES = new Set(['sample-region', 'sample-instrument', 'granulator', 'main-voice-bank']);
+export const SAMPLE_TYPES = new Set([
+  'sample-region',
+  'sample-instrument',
+  'granulator',
+  'main-voice-bank',
+]);
 export const PCM_ASSET_TYPES = new Set([...SAMPLE_TYPES, 'loop-capture', 'loop-layer']);
 
 // Cache successful validation of immutable encoded strings, never decoded
@@ -30,8 +35,10 @@ function encodedBytes(bytes) {
       const encoded = new Uint8Array(4 * Math.ceil(chunk.length / 3));
       let position = 0;
       for (let index = 0; index < chunk.length; index += 3) {
-        const value = (chunk[index] << 16) | ((chunk[index + 1] ?? 0) << 8) | (chunk[index + 2] ?? 0);
-        for (const shift of [18, 12]) encoded[position++] = BASE64.charCodeAt((value >>> shift) & 63);
+        const value =
+          (chunk[index] << 16) | ((chunk[index + 1] ?? 0) << 8) | (chunk[index + 2] ?? 0);
+        for (const shift of [18, 12])
+          encoded[position++] = BASE64.charCodeAt((value >>> shift) & 63);
         encoded[position++] = index + 1 < chunk.length ? BASE64.charCodeAt((value >>> 6) & 63) : 61;
         encoded[position++] = index + 2 < chunk.length ? BASE64.charCodeAt(value & 63) : 61;
       }
@@ -48,38 +55,62 @@ function encodedBytes(bytes) {
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function validMetadata({ sourceRate, frames, label }) {
-  return Number.isInteger(sourceRate) && sourceRate >= 8000 && sourceRate <= 384000
-    && Number.isSafeInteger(frames) && frames >= 1
-    && Number.isSafeInteger(frames * 8)
-    && typeof label === 'string';
+  return (
+    Number.isInteger(sourceRate) &&
+    sourceRate >= 8000 &&
+    sourceRate <= 384000 &&
+    Number.isSafeInteger(frames) &&
+    frames >= 1 &&
+    Number.isSafeInteger(frames * 8) &&
+    typeof label === 'string'
+  );
 }
 
 export function encodeSampleAsset(nodeId, stereo, sourceRate, label) {
   const frames = stereo?.length / 2;
-  if (!(stereo instanceof Float32Array) || !validMetadata({ sourceRate, frames, label })
-    || stereo.some(sample => !Number.isFinite(sample))) {
+  if (
+    !(stereo instanceof Float32Array) ||
+    !validMetadata({ sourceRate, frames, label }) ||
+    stereo.some((sample) => !Number.isFinite(sample))
+  ) {
     throw new TypeError('Invalid decoded stereo sample');
   }
   const bytes = new Uint8Array(stereo.length * 4);
   const view = new DataView(bytes.buffer);
-  for (let index = 0; index < stereo.length; index++) view.setFloat32(index * 4, stereo[index], true);
+  for (let index = 0; index < stereo.length; index++)
+    view.setFloat32(index * 4, stereo[index], true);
   return { nodeId, sourceRate, frames, label, pcmF32Base64: encodedBytes(bytes) };
 }
 
 function checkAssetMetadata(asset) {
-  if (!asset || typeof asset !== 'object' || Array.isArray(asset)
-    || Object.keys(asset).length !== 5
-    || !['nodeId', 'sourceRate', 'frames', 'label', 'pcmF32Base64']
-      .every(key => Object.hasOwn(asset, key))) {
+  if (
+    !asset ||
+    typeof asset !== 'object' ||
+    Array.isArray(asset) ||
+    Object.keys(asset).length !== 5 ||
+    !['nodeId', 'sourceRate', 'frames', 'label', 'pcmF32Base64'].every((key) =>
+      Object.hasOwn(asset, key),
+    )
+  ) {
     throw new TypeError('Invalid portable sample asset');
   }
   // Read caller-owned fields once. Cache decisions and the retained record
   // must describe the same payload even when input properties are accessors.
-  const value = { nodeId: asset.nodeId, sourceRate: asset.sourceRate,
-    frames: asset.frames, label: asset.label, pcmF32Base64: asset.pcmF32Base64 };
-  if (!Number.isInteger(value.nodeId) || value.nodeId < 1 || value.nodeId > 0xffffffff
-    || !validMetadata(value) || typeof value.pcmF32Base64 !== 'string'
-    || value.pcmF32Base64.length !== 4 * Math.ceil(value.frames * 8 / 3)) {
+  const value = {
+    nodeId: asset.nodeId,
+    sourceRate: asset.sourceRate,
+    frames: asset.frames,
+    label: asset.label,
+    pcmF32Base64: asset.pcmF32Base64,
+  };
+  if (
+    !Number.isInteger(value.nodeId) ||
+    value.nodeId < 1 ||
+    value.nodeId > 0xffffffff ||
+    !validMetadata(value) ||
+    typeof value.pcmF32Base64 !== 'string' ||
+    value.pcmF32Base64.length !== 4 * Math.ceil((value.frames * 8) / 3)
+  ) {
     throw new TypeError('Invalid portable sample asset');
   }
   return value;
@@ -100,9 +131,11 @@ function decodeBytes(asset, knownValid) {
     let position = 0;
     for (let index = 0; index < asset.pcmF32Base64.length; index += 4) {
       const part = asset.pcmF32Base64.slice(index, index + 4);
-      const value = (BASE64.indexOf(part[0]) << 18) | (BASE64.indexOf(part[1]) << 12)
-        | ((part[2] === '=' ? 0 : BASE64.indexOf(part[2])) << 6)
-        | (part[3] === '=' ? 0 : BASE64.indexOf(part[3]));
+      const value =
+        (BASE64.indexOf(part[0]) << 18) |
+        (BASE64.indexOf(part[1]) << 12) |
+        ((part[2] === '=' ? 0 : BASE64.indexOf(part[2])) << 6) |
+        (part[3] === '=' ? 0 : BASE64.indexOf(part[3]));
       bytes[position++] = value >>> 16;
       if (part[2] !== '=') bytes[position++] = value >>> 8;
       if (part[3] !== '=') bytes[position++] = value;
@@ -123,7 +156,8 @@ export function validateSampleAsset(asset) {
   const bytes = decodeBytes(asset, false);
   const view = new DataView(bytes.buffer);
   for (let index = 0; index < asset.frames * 2; index++) {
-    if (!Number.isFinite(view.getFloat32(index * 4, true))) throw new TypeError('Nonfinite PCM sample');
+    if (!Number.isFinite(view.getFloat32(index * 4, true)))
+      throw new TypeError('Nonfinite PCM sample');
   }
   rememberPayload(asset.pcmF32Base64);
   return asset;

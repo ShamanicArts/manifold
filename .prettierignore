@@ -1,0 +1,12 @@
+# Build output and dependencies.
+node_modules/
+dist/
+target/
+
+# Generated files: edit their generators in scripts/, not the output.
+*.generated.*
+packages/manifold/primitives.js
+packages/manifold/primitives.d.ts
+packages/manifold/device-primitives.js
+packages/manifold/device-primitives.d.ts
+packages/manifold/examples/network-services.mjs

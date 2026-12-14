@@ -1,10 +1,37 @@
 import type { LiveSnapshot, ProjectEvent } from './live-project.js';
 
-export interface SocketHandle { id: number; address: string; peer?: string }
-export interface ServiceEvent { type: string; id?: number; peer?: string; data?: number[]; path?: string; args?: unknown[]; state?: LinkState }
-export interface LinkState { enabled: boolean; peers: number; tempo: number; beat: number; phase: number; quantum: number; playing: boolean; tempoSync: boolean; startStopSync: boolean; clockMicros: number }
+export interface SocketHandle {
+  id: number;
+  address: string;
+  peer?: string;
+}
+export interface ServiceEvent {
+  type: string;
+  id?: number;
+  peer?: string;
+  data?: number[];
+  path?: string;
+  args?: unknown[];
+  state?: LinkState;
+}
+export interface LinkState {
+  enabled: boolean;
+  peers: number;
+  tempo: number;
+  beat: number;
+  phase: number;
+  quantum: number;
+  playing: boolean;
+  tempoSync: boolean;
+  startStopSync: boolean;
+  clockMicros: number;
+}
 export class HostServices {
-  constructor(options?: { session?: string; endpoint?: string; request?: (command: object) => Promise<any> });
+  constructor(options?: {
+    session?: string;
+    endpoint?: string;
+    request?: (command: object) => Promise<any>;
+  });
   request(operation: string, options?: object): Promise<any>;
   capabilities(): Promise<Record<string, boolean | number>>;
   bindUdp(address: string): Promise<SocketHandle>;
@@ -15,14 +42,22 @@ export class HostServices {
   closeSocket(id: number): Promise<{ closed: number }>;
   poll(): Promise<{ events: ServiceEvent[]; dropped: number }>;
   bindOsc(address: string): Promise<SocketHandle>;
-  sendOsc(id: number, address: string, path: string, args: (number | string | boolean)[]): Promise<{ written: number }>;
+  sendOsc(
+    id: number,
+    address: string,
+    path: string,
+    args: (number | string | boolean)[],
+  ): Promise<{ written: number }>;
   publishEndpoints(endpoints: object[]): Promise<{ published: number }>;
   startOscQuery(address: string, oscPort: number): Promise<{ address: string }>;
   configureLink(settings: Partial<LinkState>): Promise<LinkState>;
   inspectLink(): Promise<LinkState>;
   close(): Promise<void>;
 }
-export class JsonLineDecoder { constructor(limit?: number); push(chunk: ArrayLike<number>): unknown[] }
+export class JsonLineDecoder {
+  constructor(limit?: number);
+  push(chunk: ArrayLike<number>): unknown[];
+}
 export class ProjectServices {
   constructor(runtime: any, services?: HostServices, onStatus?: (status: any) => void);
   start(): Promise<this>;
@@ -35,7 +70,9 @@ export interface NetworkSettings {
   udp?: string;
   osc?: string;
   oscQuery?: string;
-  link?: Partial<Pick<LinkState, 'enabled' | 'tempo' | 'quantum' | 'playing' | 'tempoSync' | 'startStopSync'>>;
+  link?: Partial<
+    Pick<LinkState, 'enabled' | 'tempo' | 'quantum' | 'playing' | 'tempoSync' | 'startStopSync'>
+  >;
 }
 export type NetworkHandler = (event: ProjectEvent, accepted: LiveSnapshot) => unknown;
 export interface NetworkDefinition {

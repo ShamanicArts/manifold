@@ -61,6 +61,7 @@
     "keyboard.js",
     "parameter-gesture.js",
     "parameter-gesture.d.ts",
+    "gesture-commits.js",
     "custom-view.js",
     "custom-view.d.ts",
     "control-panel.js",

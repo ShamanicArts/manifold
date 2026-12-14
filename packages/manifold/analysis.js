@@ -1,7 +1,13 @@
 /** Analyze a prepared stereo source on a separate Worker using the shared Rust/Wasm kernel. */
 export function analyzeStereo(stereo, sourceRate) {
-  if (!(stereo instanceof Float32Array) || stereo.length < 2 || stereo.length % 2
-    || !Number.isFinite(sourceRate) || sourceRate < 8_000 || sourceRate > 384_000) {
+  if (
+    !(stereo instanceof Float32Array) ||
+    stereo.length < 2 ||
+    stereo.length % 2 ||
+    !Number.isFinite(sourceRate) ||
+    sourceRate < 8_000 ||
+    sourceRate > 384_000
+  ) {
     return Promise.reject(new TypeError('Provide decoded stereo PCM and a supported sample rate'));
   }
   return new Promise((resolve, reject) => {
@@ -16,10 +22,16 @@ export function analyzeStereo(stereo, sourceRate) {
       error ? reject(error) : resolve(result);
     }
     worker.onerror = () => finish(new Error('Sample analysis worker failed'));
-    worker.onmessage = ({ data }) => data.type === 'result'
-      ? finish(null, { peak: data.peak, rms: data.rms, pitchHz: data.pitchHz,
-        confidence: data.confidence, peaks: data.peaks })
-      : finish(new Error(data.message ?? 'Sample analysis failed'));
+    worker.onmessage = ({ data }) =>
+      data.type === 'result'
+        ? finish(null, {
+            peak: data.peak,
+            rms: data.rms,
+            pitchHz: data.pitchHz,
+            confidence: data.confidence,
+            peaks: data.peaks,
+          })
+        : finish(new Error(data.message ?? 'Sample analysis failed'));
     const transfer = stereo.slice();
     worker.postMessage({ stereo: transfer, sourceRate }, [transfer.buffer]);
   });

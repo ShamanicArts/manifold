@@ -43,8 +43,7 @@ export function validateComposition(value, files, graph) {
   if (![1, 2, 3, 4].includes(value.version)) fail('Unsupported composition version');
   unique(value.definitions, 'id', 'definitions');
   unique(value.nodes, 'id', 'visual nodes');
-  if (!Array.isArray(value.connections))
-    fail('Expected visual connections');
+  if (!Array.isArray(value.connections)) fail('Expected visual connections');
   const definitions = new Map();
   for (const definition of value.definitions) {
     object(
@@ -77,9 +76,7 @@ export function validateComposition(value, files, graph) {
     if (
       definition.keywords !== undefined &&
       (!Array.isArray(definition.keywords) ||
-        definition.keywords.some(
-          (term) => typeof term !== 'string' || !term.trim(),
-        ))
+        definition.keywords.some((term) => typeof term !== 'string' || !term.trim()))
     )
       fail('Expected non-empty search terms');
     if (
@@ -124,10 +121,7 @@ export function validateComposition(value, files, graph) {
     )
       fail('Scene objects and parameter sources require composition version 4');
     if (nested && value.version < 3) fail('Nested graphs require composition version 3');
-    if (
-      definition.description !== undefined &&
-      (typeof definition.description !== 'string')
-    )
+    if (definition.description !== undefined && typeof definition.description !== 'string')
       fail('Expected a short component description');
     if (
       value.version === 1 &&
@@ -164,7 +158,7 @@ export function validateComposition(value, files, graph) {
     unique(definition.inputs, 'name', 'visual inputs');
     for (const port of definition.inputs) {
       object(port, ['name', 'type', 'unit'], 'visual input');
-      if (port.unit !== undefined && (typeof port.unit !== 'string'))
+      if (port.unit !== undefined && typeof port.unit !== 'string')
         fail('Expected a short port unit');
       if (!name(port.name) || !isPresentationType(port.type)) fail('Invalid presentation input');
       if (value.version < 4 && !['analysis', 'scalar', 'field2d'].includes(port.type))
@@ -173,7 +167,7 @@ export function validateComposition(value, files, graph) {
     unique(definition.outputs ?? [], 'name', 'presentation outputs');
     for (const port of definition.outputs ?? []) {
       object(port, ['name', 'type', 'unit'], 'presentation output');
-      if (port.unit !== undefined && (typeof port.unit !== 'string'))
+      if (port.unit !== undefined && typeof port.unit !== 'string')
         fail('Expected a short port unit');
       if (
         !name(port.name) ||
@@ -231,8 +225,7 @@ export function validateComposition(value, files, graph) {
     if (owner) {
       object(body, ['nodes', 'connections', 'bindings', 'groups'], 'nested graph');
       unique(body.nodes, 'id', 'nested nodes');
-      if (!Array.isArray(body.connections))
-        fail('Expected nested connections');
+      if (!Array.isArray(body.connections)) fail('Expected nested connections');
     }
     unique(body.groups ?? [], 'id', 'graph groups');
     for (const group of body.groups ?? []) {
@@ -264,8 +257,7 @@ export function validateComposition(value, files, graph) {
         fail('Visual node IDs must be unique and distinct from audio nodes');
       const definition = definitions.get(node.definition);
       if (!definition) fail(`Unknown visual definition ${node.definition}`);
-      if (typeof node.label !== 'string' || !node.label.trim())
-        fail('Invalid visual node label');
+      if (typeof node.label !== 'string' || !node.label.trim()) fail('Invalid visual node label');
       object(
         node.parameters,
         definition.parameters.map((parameter) => parameter.name),
@@ -326,8 +318,7 @@ export function validateComposition(value, files, graph) {
     }
     compositionOrder(body);
     if (owner) {
-      if (!Array.isArray(body.bindings))
-        fail('Expected parameter bindings');
+      if (!Array.isArray(body.bindings)) fail('Expected parameter bindings');
       const targets = new Set();
       for (const binding of body.bindings) {
         object(binding, ['name', 'to', 'parameter'], 'parameter binding');

@@ -167,7 +167,9 @@ export function mountProjectView(
               sync: (state) => {
                 const current = state.view.find((c) => c.id === component.id);
                 select.value = String(value(state, component.path));
-                [...select.options].forEach((option,index)=>{option.disabled=current.disabledChoices?.includes(index) ?? false;});
+                [...select.options].forEach((option, index) => {
+                  option.disabled = current.disabledChoices?.includes(index) ?? false;
+                });
                 select.setAttribute('aria-label', current.label ?? current.path);
                 select.style.color = current.style?.text ?? '';
                 select.style.backgroundColor = current.style?.background ?? '';
@@ -314,8 +316,18 @@ export function mountProjectView(
  * player.setControl and keyboard notes to player.noteOn/noteOff. The same
  * retained view as mountProjectView, without a LiveProjectRuntime.
  */
-export function mountDeviceView(element, device, player, { onError = (error) => console.error(error) } = {}) {
-  if (!player || typeof player.setControl !== 'function' || typeof player.onControl !== 'function' || !player.values)
+export function mountDeviceView(
+  element,
+  device,
+  player,
+  { onError = (error) => console.error(error) } = {},
+) {
+  if (
+    !player ||
+    typeof player.setControl !== 'function' ||
+    typeof player.onControl !== 'function' ||
+    !player.values
+  )
     throw new TypeError('mountDeviceView expects a player from startInstrument or startEffect');
   const { project, view, paint } = lowerDevice(device);
   const endpoints = project.endpoints ?? [];
@@ -326,7 +338,8 @@ export function mountDeviceView(element, device, player, { onError = (error) => 
       current = new Map();
     for (const endpoint of endpoints) {
       const name = endpoint.path.slice(1);
-      if (Object.hasOwn(values, name)) current.set(`${endpoint.nodeId}:${endpoint.id}`, values[name]);
+      if (Object.hasOwn(values, name))
+        current.set(`${endpoint.nodeId}:${endpoint.id}`, values[name]);
     }
     return {
       ...project,
@@ -346,12 +359,15 @@ export function mountDeviceView(element, device, player, { onError = (error) => 
       const add = (component) => components.push(component);
       paint(
         Object.freeze({
-          parameter: (path, options = {}) => add({ ...options, id: options.id ?? path, type: 'parameter', path }),
+          parameter: (path, options = {}) =>
+            add({ ...options, id: options.id ?? path, type: 'parameter', path }),
           label: (text, id = `label-${components.length}`, options = {}) =>
             add({ ...options, id, type: 'label', label: String(text) }),
-          keyboard: (options = {}) => add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
+          keyboard: (options = {}) =>
+            add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
           curve: (options) => add({ ...options, type: 'curve' }),
-          filterResponse: (base = '', id = 'response') => add({ id, type: 'filter-response', base }),
+          filterResponse: (base = '', id = 'response') =>
+            add({ id, type: 'filter-response', base }),
         }),
         state,
       );
@@ -384,7 +400,8 @@ export function mountDeviceView(element, device, player, { onError = (error) => 
     throw new TypeError(`Unsupported event ${event.type}`);
   };
   const request = async (command) => {
-    if (command.operation === 'parameter.set') return player.setControl(command.path, command.value);
+    if (command.operation === 'parameter.set')
+      return player.setControl(command.path, command.value);
     if (command.operation === 'event.send') {
       const sent = await play(command.event);
       mounted.paint();

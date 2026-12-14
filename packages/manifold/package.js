@@ -3,12 +3,20 @@ import { isDevice, lowerDevice } from './device.js';
 
 const PACKAGE_KEYS = ['format', 'schemaVersion', 'packageId', 'packageVersion', 'control', 'state'];
 const CONTROL_KEYS = ['language', 'format', 'bundle', 'sha256'];
-const exactKeys = (value, keys) => value && typeof value === 'object'
-  && !Array.isArray(value) && Object.keys(value).length === keys.length
-  && keys.every(key => Object.hasOwn(value, key));
-const label = value => typeof value === 'string' && value.length > 0
-  && value.length <= 128 && /^[A-Za-z0-9._-]+$/.test(value);
-const fail = message => { throw new TypeError(`Invalid Manifold package: ${message}`); };
+const exactKeys = (value, keys) =>
+  value &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === keys.length &&
+  keys.every((key) => Object.hasOwn(value, key));
+const label = (value) =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= 128 &&
+  /^[A-Za-z0-9._-]+$/.test(value);
+const fail = (message) => {
+  throw new TypeError(`Invalid Manifold package: ${message}`);
+};
 
 const PORTABLE_CONTROLLER_BUNDLE = `var ManifoldProject = (() => {
   function makeController(host, initial) {
@@ -46,15 +54,14 @@ const PORTABLE_CONTROLLER_BUNDLE = `var ManifoldProject = (() => {
 async function sha256Hex(text) {
   const bytes = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** Package any Manifold Device (or validated project JSON) into a portable manifold.package v1 document. */
-export async function createDevicePackage(deviceOrProject, {
-  packageId,
-  packageVersion = '0.1.0',
-  bundle = PORTABLE_CONTROLLER_BUNDLE,
-} = {}) {
+export async function createDevicePackage(
+  deviceOrProject,
+  { packageId, packageVersion = '0.1.0', bundle = PORTABLE_CONTROLLER_BUNDLE } = {},
+) {
   let state;
   let inferredId = 'device';
   if (isDevice(deviceOrProject)) {
@@ -71,9 +78,10 @@ export async function createDevicePackage(deviceOrProject, {
     fail('expected a Device or project object');
   }
 
-  const sanitizedId = String(packageId ?? `arts.shamanic.manifold.${inferredId}`)
-    .replace(/[^A-Za-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'arts.shamanic.manifold.device';
+  const sanitizedId =
+    String(packageId ?? `arts.shamanic.manifold.${inferredId}`)
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'arts.shamanic.manifold.device';
   const doc = {
     format: 'manifold.package',
     schemaVersion: 1,
@@ -109,13 +117,17 @@ export function createPluginExportManifest({
   const cleanName = checkLabel('name', name);
   const cleanId = checkLabel('id', id);
   if (!/^[A-Za-z0-9._-]+$/.test(cleanId)) {
-    throw new TypeError(`Invalid plugin export id "${cleanId}": use only ASCII letters, digits, '.', '-', '_'`);
+    throw new TypeError(
+      `Invalid plugin export id "${cleanId}": use only ASCII letters, digits, '.', '-', '_'`,
+    );
   }
   const cleanVendor = checkLabel('vendor', vendor);
   const cleanVersion = checkLabel('pluginVersion', pluginVersion);
   const cleanCategory = checkLabel('category', category);
   if (cleanCategory !== 'Fx' && cleanCategory !== 'Instrument') {
-    throw new TypeError(`Invalid plugin export category "${cleanCategory}": expected "Fx" or "Instrument"`);
+    throw new TypeError(
+      `Invalid plugin export category "${cleanCategory}": expected "Fx" or "Instrument"`,
+    );
   }
   const cleanPackage = checkLabel('package', packageFile);
   return {
@@ -133,19 +145,34 @@ export function createPluginExportManifest({
 /** Validate a self-contained controller and project state before importing code. */
 export async function readProjectPackage(input) {
   let value;
-  try { value = typeof input === 'string' ? JSON.parse(input) : input; }
-  catch { fail('JSON'); }
-  if (!exactKeys(value, PACKAGE_KEYS) || value.format !== 'manifold.package'
-    || value.schemaVersion !== 1 || !label(value.packageId)
-    || !label(value.packageVersion)) fail('manifest');
+  try {
+    value = typeof input === 'string' ? JSON.parse(input) : input;
+  } catch {
+    fail('JSON');
+  }
+  if (
+    !exactKeys(value, PACKAGE_KEYS) ||
+    value.format !== 'manifold.package' ||
+    value.schemaVersion !== 1 ||
+    !label(value.packageId) ||
+    !label(value.packageVersion)
+  )
+    fail('manifest');
   const control = value.control;
-  if (!exactKeys(control, CONTROL_KEYS) || control.language !== 'javascript'
-    || control.format !== 'iife' || typeof control.bundle !== 'string'
-    || !/^[a-fA-F0-9]{64}$/.test(control.sha256)) fail('control entry');
+  if (
+    !exactKeys(control, CONTROL_KEYS) ||
+    control.language !== 'javascript' ||
+    control.format !== 'iife' ||
+    typeof control.bundle !== 'string' ||
+    !/^[a-fA-F0-9]{64}$/.test(control.sha256)
+  )
+    fail('control entry');
   const bytes = new TextEncoder().encode(control.bundle);
   if (!bytes.length) fail('control bundle size');
   const digest = await crypto.subtle.digest('SHA-256', bytes);
-  const actual = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  const actual = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
   if (actual !== control.sha256.toLowerCase()) fail('controller hash');
   GraphWorkspace.fromProject(value.state);
   return value;
@@ -157,8 +184,11 @@ export async function instantiateProjectPackage(input, host) {
   const source = `${packaged.control.bundle}\nexport default ManifoldProject;`;
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   let module;
-  try { module = await import(/* @vite-ignore */ url); }
-  finally { URL.revokeObjectURL(url); }
+  try {
+    module = await import(/* @vite-ignore */ url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
   if (typeof module.default?.restoreProject !== 'function') fail('restoreProject entry');
   const controller = module.default.restoreProject(host, structuredClone(packaged.state));
   if (typeof controller?.toProject !== 'function') {
