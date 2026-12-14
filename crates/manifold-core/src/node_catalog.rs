@@ -1,9 +1,9 @@
 //! Stable graph ABI type codes and node construction, independent of host adapters.
 
-use crate::custom_node::NodeCapabilities;
+use std::sync::Arc;
+
+use crate::custom_node::{CustomNodeConfig, NodeRegistry};
 use crate::graph::NodeKind;
-#[cfg(feature = "pack-fx")]
-use crate::{chorus, compressor, limiter, phaser, stereo_delay};
 
 /// Constructor metadata for the portable graph-workspace subset. Browser and Rust
 /// authoring both consume this table; processing rules remain in `NodeKind`.
@@ -356,34 +356,30 @@ pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
     WORKSPACE_TYPES.iter().find(|entry| entry.id == id)
 }
 
-/// Capabilities of the statically linked (built-in) node kinds, keyed by their
-/// workspace type id. Each value is the owning pack's own declaration, the same
-/// one its `CustomNodeFactory::capabilities` reports. Unknown or unlinked ids
-/// report none; registry-backed nodes resolve through their factory instead.
-pub fn builtin_capabilities(id: &str) -> NodeCapabilities {
+/// Catalog constructor arguments (`a`, then `b`) that an official pack node
+/// reads from its named config instead of positionally. Mirrors
+/// `PACK_CONSTRUCTOR_ARGS` in `packages/manifold/pack-manifest.js`.
+pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
-        #[cfg(feature = "pack-sampler")]
-        "sample-region" => manifold_pack_sampler::pack::SAMPLE_REGION_CAPABILITIES,
-        #[cfg(feature = "pack-sampler")]
-        "sample-instrument" => manifold_pack_sampler::pack::SAMPLE_INSTRUMENT_CAPABILITIES,
-        #[cfg(feature = "pack-looper")]
-        "loop-capture" => manifold_pack_looper::pack::LOOP_CAPTURE_CAPABILITIES,
-        #[cfg(feature = "pack-looper")]
-        "retrospective-capture" => manifold_pack_looper::pack::RETROSPECTIVE_CAPTURE_CAPABILITIES,
-        #[cfg(feature = "pack-looper")]
-        "loop-layer" => manifold_pack_looper::pack::LOOP_LAYER_CAPABILITIES,
-        #[cfg(feature = "pack-spectral")]
-        "granulator" => manifold_pack_spectral::pack::GRANULATOR_CAPABILITIES,
-        #[cfg(feature = "pack-spectral")]
-        "phase-vocoder" => manifold_pack_spectral::pack::PHASE_VOCODER_CAPABILITIES,
-        #[cfg(feature = "pack-spectral")]
-        "sine-bank" => manifold_pack_spectral::pack::SINE_BANK_CAPABILITIES,
-        #[cfg(feature = "pack-spectral")]
-        "partial-set" => manifold_pack_spectral::pack::PARTIAL_SET_CAPABILITIES,
-        #[cfg(feature = "pack-spectral")]
-        "temporal-resynth" => manifold_pack_spectral::pack::TEMPORAL_RESYNTH_CAPABILITIES,
-        _ => NodeCapabilities::NONE,
+        "allpass" | "comb" => &["maxDelayMs"],
+        "loop-capture" => &["capacitySeconds", "mix"],
+        "loop-layer" | "retrospective-capture" => &["capacitySeconds"],
+        "main-voice-bank" => &["fftOrder"],
+        "mid-side" => &["mode", "width"],
+        "spectrum-analyzer" => &["sensitivity", "smoothing"],
+        "fft-spectrum" => &["smoothing", "floorDb"],
+        _ => &[],
     }
+}
+
+/// Named config for an official pack node built from positional catalog args.
+pub fn pack_constructor_config(id: &str, a: f32, b: f32) -> CustomNodeConfig {
+    pack_constructor_args(id)
+        .iter()
+        .zip([a, b])
+        .fold(CustomNodeConfig::new(), |config, (name, value)| {
+            config.with(*name, f64::from(value))
+        })
 }
 
 /// Structural settings; live controls continue to use the parameter catalog.
@@ -479,6 +475,21 @@ impl WorkspaceType {
             || self.id == "mixer" && matches!(kind, NodeKind::Mixer { .. })
     }
 
+    /// Construct this catalog type. Core kinds decode from their ABI code;
+    /// official pack kinds (`fx`, `spectral`, `sampler`, `looper`, `main`)
+    /// become [`NodeKind::Custom`] from `registry`'s `manifold/<id>` factory,
+    /// so a host decides which packs exist by what it registers.
+    pub fn node_kind(&self, a: f32, b: f32, registry: &NodeRegistry) -> Option<NodeKind> {
+        if let Some(kind) = NodeKind::from_abi_code(self.code, a, b) {
+            return Some(kind);
+        }
+        let factory = registry.get(&format!("manifold/{}", self.id))?;
+        Some(NodeKind::Custom {
+            spec: Arc::new(factory.spec().clone()),
+            config: pack_constructor_config(self.id, a, b),
+        })
+    }
+
     pub fn valid_arguments(&self, arguments: [f64; 2]) -> bool {
         (self.id != "voice-allocator" || (arguments[0] >= 1.0 && arguments[0].fract() == 0.0))
             && (self.id != "mixer" || (arguments[0] >= 1.0 && arguments[0].fract() == 0.0
@@ -524,43 +535,15 @@ impl NodeKind {
             Self::AdsrEnvelope => "adsr",
             Self::Gain { .. } => "gain",
             Self::FixedGain { .. } => "fixed-gain",
-            #[cfg(feature = "pack-fx")]
-            Self::Distortion { .. } => "distortion",
             Self::Svf => "svf",
             Self::ModulatedSvf { .. } => "modulated-svf",
-            #[cfg(feature = "pack-spectral")]
-            Self::Eq8 { .. } => "eq8",
-            #[cfg(feature = "pack-fx")]
-            Self::WaveShaper { .. } => "wave-shaper",
             Self::Sum2 { .. } => "sum2",
             Self::Mixer { .. } => "mixer",
             Self::Crossfader { .. } => "crossfader",
             Self::RingModulator { .. } => "ring-modulator",
             Self::AudioFm { .. } => "audio-fm",
             Self::AudioSync { .. } => "audio-sync",
-            #[cfg(feature = "pack-looper")]
-            Self::LoopCapture { .. } => "loop-capture",
-            #[cfg(feature = "pack-looper")]
-            Self::RetrospectiveCapture { .. } => "retrospective-capture",
-            #[cfg(feature = "pack-looper")]
-            Self::LoopLayer { .. } => "loop-layer",
-            #[cfg(feature = "pack-looper")]
-            Self::PlaybackGate => "playback-gate",
-            #[cfg(feature = "pack-looper")]
-            Self::TransportState => "transport-state",
-            #[cfg(feature = "pack-looper")]
-            Self::RecordState => "record-state",
-            #[cfg(feature = "pack-looper")]
-            Self::RecordModePolicy => "record-mode-policy",
-            #[cfg(feature = "pack-looper")]
-            Self::MusicalQuantizer => "musical-quantizer",
-            #[cfg(feature = "pack-looper")]
-            Self::TempoInference => "tempo-inference",
-            #[cfg(feature = "pack-looper")]
-            Self::ForwardCommitScheduler => "forward-commit-scheduler",
             Self::ControlValue { .. } => "control-value",
-            #[cfg(feature = "pack-fx")]
-            Self::MidSide { .. } => "mid-side",
             Self::CvMath { .. } => "cv-math",
             Self::CvCurve { .. } => "cv-curve",
             Self::CvSelect { .. } => "cv-select",
@@ -570,24 +553,8 @@ impl NodeKind {
             Self::Ramp { .. } => "ramp",
             Self::EdgeDetector { .. } => "edge-detector",
             Self::SignalAnalysis { .. } => "signal-analysis",
-            #[cfg(feature = "pack-fx")]
-            Self::Comb { .. } => "comb",
-            #[cfg(feature = "pack-fx")]
-            Self::Allpass { .. } => "allpass",
-            #[cfg(feature = "pack-fx")]
-            Self::FrequencyShift { .. } => "frequency-shift",
             Self::VoiceAllocator { .. } => "voice-allocator",
             Self::CvFeedback => "cv-feedback",
-            #[cfg(feature = "pack-spectral")]
-            Self::PartialSet => "partial-set",
-            #[cfg(feature = "pack-spectral")]
-            Self::PartialShape { .. } => "partial-shape",
-            #[cfg(feature = "pack-spectral")]
-            Self::PartialDrive { .. } => "partial-drive",
-            #[cfg(feature = "pack-spectral")]
-            Self::PartialMorph { .. } => "partial-morph",
-            #[cfg(feature = "pack-spectral")]
-            Self::TemporalResynth { .. } => "temporal-resynth",
             Self::Keytrack { .. } => "keytrack",
             Self::PitchMotion { .. } => "pitch-motion",
             Self::MidiCc { .. } => "midi-cc",
@@ -607,60 +574,14 @@ impl NodeKind {
             Self::CvMix { .. } => "cv-mix",
             Self::CvCompare => "cv-compare",
             Self::CvRange => "cv-range",
-            #[cfg(feature = "pack-fx")]
-            Self::StereoWidener { .. } => "stereo-widener",
             Self::MidiInput => "midi-input",
             Self::MidiTranspose { .. } => "midi-transpose",
             Self::VoiceSynth => "voice-synth",
-            #[cfg(feature = "pack-sampler")]
-            Self::SampleInstrument => "sample-instrument",
-            #[cfg(feature = "pack-sampler")]
-            Self::SampleRegion => "sample-region",
-            #[cfg(feature = "pack-spectral")]
-            Self::PhaseVocoder { .. } => "phase-vocoder",
-            #[cfg(feature = "pack-spectral")]
-            Self::Granulator { .. } => "granulator",
-            Self::Custom { spec, .. } if spec.type_id == "manifold/main-voice-bank" => {
-                "main-voice-bank"
+            // Official pack nodes are custom nodes named `manifold/<catalog id>`.
+            Self::Custom { spec, .. } => {
+                let id = spec.type_id.strip_prefix("manifold/")?;
+                return workspace_type(id).map(|entry| entry.id);
             }
-            #[cfg(feature = "pack-spectral")]
-            Self::SineBank { .. } => "sine-bank",
-            #[cfg(feature = "pack-fx")]
-            Self::Compressor { .. } => "compressor",
-            #[cfg(feature = "pack-fx")]
-            Self::Limiter { .. } => "limiter",
-            #[cfg(feature = "pack-fx")]
-            Self::StereoDelay { .. } => "stereo-delay",
-            #[cfg(feature = "pack-fx")]
-            Self::Phaser { .. } => "phaser",
-            #[cfg(feature = "pack-fx")]
-            Self::Chorus { .. } => "chorus",
-            #[cfg(feature = "pack-fx")]
-            Self::Reverb { .. } => "reverb",
-            #[cfg(feature = "pack-fx")]
-            Self::MultitapDelay { .. } => "multitap-delay",
-            #[cfg(feature = "pack-fx")]
-            Self::TransientShaper { .. } => "transient-shaper",
-            #[cfg(feature = "pack-fx")]
-            Self::BitCrusher { .. } => "bit-crusher",
-            #[cfg(feature = "pack-spectral")]
-            Self::LegacyEq { .. } => "three-band-eq",
-            #[cfg(feature = "pack-fx")]
-            Self::FormantFilter { .. } => "formant-filter",
-            #[cfg(feature = "pack-fx")]
-            Self::Resonator { .. } => "resonator",
-            #[cfg(feature = "pack-fx")]
-            Self::ReverseDelay { .. } => "reverse-delay",
-            #[cfg(feature = "pack-fx")]
-            Self::Stutter { .. } => "stutter",
-            #[cfg(feature = "pack-fx")]
-            Self::PitchShifter { .. } => "pitch-shifter",
-            #[cfg(feature = "pack-fx")]
-            Self::Shimmer { .. } => "shimmer",
-            #[cfg(feature = "pack-spectral")]
-            Self::SpectrumAnalyzer { .. } => "spectrum-analyzer",
-            #[cfg(feature = "pack-spectral")]
-            Self::FftSpectrum { .. } => "fft-spectrum",
             Self::EnvelopeFollower { .. } => "envelope-follower",
             Self::EnvelopeControl { .. } => "envelope-control",
             Self::MidiNoteFilter { .. } => "midi-note-filter",
@@ -726,49 +647,7 @@ impl NodeKind {
             },
             15 => Self::ModulatedGain { base: a, depth: b },
             16 => Self::ModulatedSvf { depth_hz: a },
-            #[cfg(feature = "pack-fx")]
-            17 => Self::Distortion {
-                drive: a,
-                mix: b,
-                output: 0.8,
-            },
-            #[cfg(feature = "pack-fx")]
-            18 => {
-                let mut params = stereo_delay::defaults();
-                params[0] = a;
-                params[1] = b;
-                Self::StereoDelay { params }
-            }
-            #[cfg(feature = "pack-looper")]
-            20 => Self::LoopCapture {
-                capacity_seconds: a,
-                mix: b,
-            },
-            #[cfg(feature = "pack-looper")]
-            66 => Self::RetrospectiveCapture {
-                capacity_seconds: a,
-            },
-            #[cfg(feature = "pack-looper")]
-            74 => Self::LoopLayer {
-                capacity_seconds: a,
-            },
-            #[cfg(feature = "pack-looper")]
-            75 => Self::PlaybackGate,
-            #[cfg(feature = "pack-looper")]
-            76 => Self::TransportState,
-            #[cfg(feature = "pack-looper")]
-            77 => Self::RecordState,
-            #[cfg(feature = "pack-looper")]
-            78 => Self::RecordModePolicy,
-            #[cfg(feature = "pack-looper")]
-            79 => Self::MusicalQuantizer,
-            #[cfg(feature = "pack-looper")]
-            80 => Self::TempoInference,
-            #[cfg(feature = "pack-looper")]
-            81 => Self::ForwardCommitScheduler,
             82 => Self::ControlValue { value: a },
-            #[cfg(feature = "pack-fx")]
-            83 => Self::MidSide { mode: a as u32, width: b },
             84 => Self::CvMath { operation: a as u32, constant: b },
             85 => Self::CvCurve { shape: a as u32, amount: b },
             86 => Self::CvSelect { index: a as u32 },
@@ -778,24 +657,8 @@ impl NodeKind {
             90 => Self::Ramp { duration_ms: a, mode: b as u32 },
             91 => Self::EdgeDetector { threshold: a, hold_ms: b },
             92 => Self::SignalAnalysis { params: crate::signal_analysis::DEFAULTS },
-            #[cfg(feature = "pack-fx")]
-            93 => Self::Comb { max_delay_ms: a, params: crate::comb::DEFAULTS },
-            #[cfg(feature = "pack-fx")]
-            94 => Self::Allpass { max_delay_ms: a, params: crate::allpass::DEFAULTS },
-            #[cfg(feature = "pack-fx")]
-            95 => Self::FrequencyShift { params: crate::frequency_shift::DEFAULTS },
             96 => Self::VoiceAllocator { voices: a.max(1.0) as usize },
             97 => Self::CvFeedback,
-            #[cfg(feature = "pack-spectral")]
-            98 => Self::PartialSet,
-            #[cfg(feature = "pack-spectral")]
-            99 => Self::PartialShape { params: crate::partial_nodes::SHAPE_DEFAULTS },
-            #[cfg(feature = "pack-spectral")]
-            100 => Self::PartialDrive { params: crate::partial_nodes::DRIVE_DEFAULTS },
-            #[cfg(feature = "pack-spectral")]
-            101 => Self::PartialMorph { params: crate::partial_nodes::MORPH_DEFAULTS },
-            #[cfg(feature = "pack-spectral")]
-            102 => Self::TemporalResynth { params: crate::partial_nodes::TEMPORAL_DEFAULTS },
             103 => Self::Keytrack { params: crate::pitch_nodes::KEYTRACK_DEFAULTS },
             104 => Self::PitchMotion { params: crate::pitch_nodes::MOTION_DEFAULTS },
             105 => Self::MidiCc { params: crate::midi_cv::CC_DEFAULTS },
@@ -804,12 +667,6 @@ impl NodeKind {
             108 => Self::LinkClock { params: crate::remote_control::LINK_CLOCK_DEFAULTS },
             109 => Self::MidiSwitch { select: a as u32 },
             67 => Self::FixedGain { gain: a },
-            #[cfg(feature = "pack-spectral")]
-            21 => Self::SpectrumAnalyzer {
-                sensitivity: a,
-                smoothing: b,
-                floor_db: -72.0,
-            },
             22 => Self::EnvelopeFollower {
                 attack_ms: a,
                 release_ms: b,
@@ -824,31 +681,6 @@ impl NodeKind {
                 highpass_hz: 80.0,
                 mode: 0,
             },
-            #[cfg(feature = "pack-fx")]
-            24 => {
-                let mut params = compressor::defaults();
-                params[0] = a;
-                params[1] = b;
-                #[cfg(feature = "pack-fx")]
-                Self::Compressor { params }
-            }
-            #[cfg(feature = "pack-fx")]
-            25 => {
-                let mut params = limiter::defaults();
-                params[0] = a;
-                params[1] = b;
-                #[cfg(feature = "pack-fx")]
-                Self::Limiter { params }
-            }
-            #[cfg(feature = "pack-sampler")]
-            26 => Self::SampleRegion,
-            #[cfg(feature = "pack-sampler")]
-            27 => Self::SampleInstrument,
-            #[cfg(feature = "pack-spectral")]
-            28 => Self::FftSpectrum {
-                smoothing: a,
-                floor_db: b,
-            },
             29 => Self::SlewAudio { up: a, down: b },
             30 => Self::SlewControl { up: a, down: b },
             31 => Self::AttenuverterBias { amount: a, bias: b },
@@ -861,42 +693,6 @@ impl NodeKind {
             },
             68 => Self::CvCompare,
             69 => Self::CvRange,
-            #[cfg(feature = "pack-fx")]
-            34 => {
-                let mut params = phaser::defaults();
-                params[0] = a;
-                params[1] = b;
-                #[cfg(feature = "pack-fx")]
-                Self::Phaser { params }
-            }
-            #[cfg(feature = "pack-fx")]
-            35 => {
-                let mut params = chorus::defaults();
-                params[0] = a;
-                params[1] = b;
-                #[cfg(feature = "pack-fx")]
-                Self::Chorus { params }
-            }
-            #[cfg(feature = "pack-spectral")]
-            36 => Self::Eq8 {
-                params: crate::eq8::defaults(),
-            },
-            #[cfg(feature = "pack-fx")]
-            37 => Self::WaveShaper {
-                params: crate::waveshaper::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            38 => Self::StereoWidener {
-                params: crate::stereo_widener::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            40 => Self::Reverb {
-                params: crate::reverb::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            41 => Self::MultitapDelay {
-                params: crate::multitap_delay::DEFAULTS,
-            },
             42 => Self::RingModulator {
                 params: crate::ring_modulator::DEFAULTS,
             },
@@ -906,59 +702,11 @@ impl NodeKind {
             72 => Self::AudioSync {
                 params: crate::audio_sync::DEFAULTS,
             },
-            #[cfg(feature = "pack-fx")]
-            43 => Self::TransientShaper {
-                params: crate::transient_shaper::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            44 => Self::BitCrusher {
-                params: crate::bitcrusher::DEFAULTS,
-            },
-            #[cfg(feature = "pack-spectral")]
-            45 => Self::LegacyEq {
-                params: crate::three_band_eq::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            46 => Self::FormantFilter {
-                params: crate::formant_filter::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            60 => Self::Resonator {
-                params: crate::resonator::DEFAULTS,
-            },
-            #[cfg(feature = "pack-spectral")]
-            61 => Self::SineBank {
-                params: crate::sine_bank::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            47 => Self::ReverseDelay {
-                params: crate::reverse_delay::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            48 => Self::Stutter {
-                params: crate::stutter::DEFAULTS,
-            },
-            #[cfg(feature = "pack-fx")]
-            49 => Self::PitchShifter {
-                params: crate::pitch_shifter::DEFAULTS,
-            },
-            #[cfg(feature = "pack-spectral")]
-            62 => Self::PhaseVocoder {
-                params: crate::phase_vocoder::DEFAULTS,
-            },
             63 => Self::PhraseGain {
                 amount: a,
                 reference: b,
             },
             65 => Self::InputSidechain,
-            #[cfg(feature = "pack-fx")]
-            50 => Self::Shimmer {
-                params: crate::shimmer::DEFAULTS,
-            },
-            #[cfg(feature = "pack-spectral")]
-            51 => Self::Granulator {
-                params: crate::granulator::DEFAULTS,
-            },
             54 => Self::MidiInput,
             55 => Self::MidiTranspose { semitones: a },
             56 => Self::MidiNoteFilter {

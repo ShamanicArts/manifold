@@ -3,7 +3,7 @@ name = "manifold-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Real-time-safe Rust audio DSP kernels and shared graph contract for native and WebAssembly hosts; composes the modular sampler, looper, spectral, FX and tape packs."
+description = "Real-time-safe Rust audio DSP kernels and shared graph contract for native and WebAssembly hosts; official packs plug in through the manifold-node-v1 CustomNode port."
 repository = "https://github.com/ShamanicArts/manifold"
 keywords = ["audio", "dsp", "wasm", "synthesizer", "looper"]
 categories = ["multimedia::audio"]
@@ -11,26 +11,15 @@ categories = ["multimedia::audio"]
 [lib]
 name = "manifold_core"
 
-[features]
-default = ["pack-fx", "pack-looper", "pack-sampler", "pack-spectral", "pack-tape"]
-pack-fx = ["dep:manifold-pack-fx"]
-pack-looper = ["dep:manifold-pack-looper"]
-pack-sampler = ["dep:manifold-pack-sampler"]
-# Spectral, additive, partial-graph, phase-vocoder and Main voice bank kernels.
-# Off in lean manifold.wasm / manifold-prepared.wasm, which load them dynamically
-# from packs/manifold-spectral.wasm and packs/manifold-main.wasm.
-pack-spectral = ["dep:manifold-pack-spectral", "pack-sampler"]
-# Re-export the M-201 TapeDeck (manifold_core::tape_deck) for native hosts.
-pack-tape = ["dep:manifold-pack-tape"]
-
 [dependencies]
 manifold-node = { version = "0.1.0", path = "../manifold-node" }
-manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", optional = true }
-manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler", default-features = false, optional = true }
-manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper", default-features = false, optional = true }
-manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false, optional = true }
-manifold-pack-tape = { version = "0.1.0", path = "../manifold-pack-tape", default-features = false, optional = true }
 serde_json = "1"
 
+# Official packs only for the catalog generator and workspace render examples.
+# manifold-core itself links zero pack crates.
 [dev-dependencies]
+manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", default-features = false }
+manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false }
 manifold-pack-main = { version = "0.1.0", path = "../manifold-pack-main", default-features = false }
+manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler", default-features = false }
+manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper", default-features = false }

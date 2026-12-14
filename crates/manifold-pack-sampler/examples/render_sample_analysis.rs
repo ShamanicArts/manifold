@@ -1,5 +1,5 @@
 //! Native reference for the background sample summary ABI.
-use manifold_core::sample_analysis::analyze_stereo;
+use manifold_pack_sampler::sample_analysis::analyze_stereo;
 use std::io::Write;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

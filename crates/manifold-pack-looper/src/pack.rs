@@ -19,6 +19,8 @@
 //! - `2`: begin prepared staged snapshot recent (`args = [requested_frames]`)
 //! - `3`: advance staged snapshot (`args = [max_frames?]`, default 128)
 //! - `4`: cancel staged snapshot (`args = []`)
+//! - `5`: begin staged snapshot on the control thread, growing staging storage
+//!   if needed (`args = [requested_frames]`, `0` = the whole take)
 //!
 //! Export resource slots (`resource::STEREO_PCM`, `offset` = start frame):
 //! - `slot 0`: live/stopped capture buffer (`meta_out[0] = frames_copied`, `data_out = interleaved stereo`)
@@ -53,6 +55,13 @@ pub const LOOP_LAYER_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     ..NodeCapabilities::NONE
 };
 
+/// Transport, record, tempo and commit-scheduler state survives an
+/// identity-matched live edit (the same carry the built-in kinds had).
+pub const LIVE_STATE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    transfers_live_state: true,
+    ..NodeCapabilities::NONE
+};
+
 use crate::loop_capture::LoopCapture;
 use crate::loop_layer::LoopLayerNode;
 use crate::looper_control::{
@@ -60,10 +69,26 @@ use crate::looper_control::{
     RecordState, TempoInference, TransportState,
 };
 
+/// Stereo rings a looper node prepares for `config`: `(capacity_seconds,
+/// ring_count)` — one ring for `loop-capture` / `retrospective-capture`, three
+/// for `loop-layer` (take, overdub and playback). Hosts use it to budget
+/// storage before preparing; `None` for other types. Defaults match `prepare`.
+pub fn ring_storage(type_id: &str, config: &CustomNodeConfig) -> Option<(f32, usize)> {
+    let (default_seconds, rings) = match type_id {
+        "manifold/loop-capture" => (2.0, 1),
+        "manifold/retrospective-capture" => (30.0, 1),
+        "manifold/loop-layer" => (30.0, 3),
+        _ => return None,
+    };
+    Some((config.get_f32("capacitySeconds").unwrap_or(default_seconds), rings))
+}
+
 pub const CMD_RESERVE_STAGING: u32 = 1;
 pub const CMD_BEGIN_STAGING: u32 = 2;
 pub const CMD_ADVANCE_STAGING: u32 = 3;
 pub const CMD_CANCEL_STAGING: u32 = 4;
+/// Control-thread only: may allocate staging storage (never from `process`).
+pub const CMD_BEGIN_STAGING_GROW: u32 = 5;
 
 fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) -> CustomParamSpec {
     let mut p = CustomParamSpec::float(id, name, name, min, max, default, "");
@@ -156,6 +181,12 @@ impl CustomNode for LoopCapturePackNode {
                 }
                 self.node.cancel_staged();
                 true
+            }
+            CMD_BEGIN_STAGING_GROW => {
+                if args.len() != 1 || !args[0].is_finite() || args[0] < 0.0 {
+                    return false;
+                }
+                self.node.begin_staged_snapshot_recent(args[0].round() as usize)
             }
             _ => false,
         }
@@ -626,6 +657,10 @@ impl CustomNodeFactory for TransportStateFactory {
         &self.0
     }
 
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+
     fn prepare(
         &self,
         _config: &CustomNodeConfig,
@@ -729,6 +764,10 @@ pub struct RecordStateFactory(CustomNodeSpec);
 impl CustomNodeFactory for RecordStateFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
     }
 
     fn prepare(
@@ -964,6 +1003,10 @@ impl CustomNodeFactory for TempoInferenceFactory {
         &self.0
     }
 
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+
     fn prepare(
         &self,
         _config: &CustomNodeConfig,
@@ -1060,6 +1103,10 @@ impl CustomNodeFactory for ForwardCommitSchedulerFactory {
         &self.0
     }
 
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+
     fn prepare(
         &self,
         _config: &CustomNodeConfig,
@@ -1094,16 +1141,16 @@ pub fn forward_commit_scheduler_factory() -> ForwardCommitSchedulerFactory {
 }
 
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
-    registry.register(loop_capture_factory())?;
-    registry.register(retrospective_capture_factory())?;
-    registry.register(loop_layer_factory())?;
-    registry.register(playback_gate_factory())?;
-    registry.register(transport_state_factory())?;
-    registry.register(record_state_factory())?;
-    registry.register(record_mode_policy_factory())?;
-    registry.register(musical_quantizer_factory())?;
-    registry.register(tempo_inference_factory())?;
-    registry.register(forward_commit_scheduler_factory())?;
+    registry.register_or_match(loop_capture_factory())?;
+    registry.register_or_match(retrospective_capture_factory())?;
+    registry.register_or_match(loop_layer_factory())?;
+    registry.register_or_match(playback_gate_factory())?;
+    registry.register_or_match(transport_state_factory())?;
+    registry.register_or_match(record_state_factory())?;
+    registry.register_or_match(record_mode_policy_factory())?;
+    registry.register_or_match(musical_quantizer_factory())?;
+    registry.register_or_match(tempo_inference_factory())?;
+    registry.register_or_match(forward_commit_scheduler_factory())?;
     Ok(())
 }
 

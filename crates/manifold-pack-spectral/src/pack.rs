@@ -10,6 +10,12 @@ use manifold_node::{
     PARTIALS_BLOCK_FLOATS,
 };
 
+/// Filter history survives identity-matched live edits (`eq8`).
+pub const LIVE_STATE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    transfers_live_state: true,
+    ..NodeCapabilities::NONE
+};
+
 /// `granulator`: granulates an embedded PCM asset (or its live input ring).
 pub const GRANULATOR_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     accepts_pcm_asset: true,
@@ -98,6 +104,38 @@ macro_rules! stereo_node {
             }
         }
     };
+    // Same adapter, plus identity-matched live-edit carry of the filter history.
+    ($node:ident, $inner:ty, $factory:ident, $make:expr, meter = $meter:expr, target = $target:expr, live = $live:expr) => {
+        struct $node($inner);
+        impl CustomNode for $node {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let Some(input) = ctx.input_audio(0) else { return; };
+                let Some(output) = ctx.output_audio(0) else { return; };
+                self.0.process_planar(input, output);
+            }
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+            fn parameter_target(&self, id: u32) -> Option<f32> { ($target)(&self.0, id) }
+            fn meter(&self, band: usize) -> Option<f32> { ($meter)(&self.0, band) }
+            fn reset(&mut self) { self.0.reset(); }
+            fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+                let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+                    return false;
+                };
+                let live: fn(&mut $inner, &$inner) -> bool = $live;
+                live(&mut self.0, &prev.0)
+            }
+            fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
+        }
+        pub struct $factory(CustomNodeSpec);
+        impl CustomNodeFactory for $factory {
+            fn spec(&self) -> &CustomNodeSpec { &self.0 }
+            fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
+            fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+                let make: fn(&CustomNodeConfig, f32, usize) -> $inner = $make;
+                Ok(Box::new($node(make(config, sr, max_frames))))
+            }
+        }
+    };
 }
 
 fn no_meter<T>(_: &T, _: usize) -> Option<f32> { None }
@@ -109,7 +147,8 @@ stereo_node!(Eq8Node, Eq8, Eq8Factory,
         let frequency = 20.0 * 1000.0_f32.powf(band as f32 / (EQ8_RESPONSE_BINS - 1) as f32);
         eq.response_db_at(frequency)
     },
-    target = |eq: &Eq8, id: u32| eq.control_snapshot().get(id as usize).copied());
+    target = |eq: &Eq8, id: u32| eq.control_snapshot().get(id as usize).copied(),
+    live = |next: &mut Eq8, old: &Eq8| next.transfer_processing_state_from(old));
 
 pub fn eq8_factory() -> Eq8Factory {
     Eq8Factory(stereo_spec("manifold/eq8", "EQ8", vec![
@@ -702,18 +741,18 @@ pub fn temporal_resynth_factory() -> TemporalResynthFactory {
 
 /// Register every spectral pack node into a native `NodeRegistry`.
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
-    registry.register(eq8_factory())?;
-    registry.register(fft_spectrum_factory())?;
-    registry.register(granulator_factory())?;
-    registry.register(partial_drive_factory())?;
-    registry.register(partial_morph_factory())?;
-    registry.register(partial_set_factory())?;
-    registry.register(partial_shape_factory())?;
-    registry.register(phase_vocoder_factory())?;
-    registry.register(sine_bank_factory())?;
-    registry.register(spectrum_analyzer_factory())?;
-    registry.register(temporal_resynth_factory())?;
-    registry.register(three_band_eq_factory())?;
+    registry.register_or_match(eq8_factory())?;
+    registry.register_or_match(fft_spectrum_factory())?;
+    registry.register_or_match(granulator_factory())?;
+    registry.register_or_match(partial_drive_factory())?;
+    registry.register_or_match(partial_morph_factory())?;
+    registry.register_or_match(partial_set_factory())?;
+    registry.register_or_match(partial_shape_factory())?;
+    registry.register_or_match(phase_vocoder_factory())?;
+    registry.register_or_match(sine_bank_factory())?;
+    registry.register_or_match(spectrum_analyzer_factory())?;
+    registry.register_or_match(temporal_resynth_factory())?;
+    registry.register_or_match(three_band_eq_factory())?;
     Ok(())
 }
 

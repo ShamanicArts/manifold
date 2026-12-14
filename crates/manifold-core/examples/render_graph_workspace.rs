@@ -1,12 +1,14 @@
 //! Native output for graphs assembled by the browser topology editor.
+#[path = "support/packs.rs"]
+mod packs;
+
 use manifold_core::events::{EventKind, TimedEvent};
-use manifold_core::granulator;
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
-use manifold_core::custom_node::NodeRegistry;
+use manifold_core::graph::ExecutionPlan;
 use manifold_pack_main::voice_bank::MainTemporalRecipe;
-use manifold_core::sine_bank::{Partial, PartialSet};
-use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
-use manifold_core::temporal_partials::TemporalFrame;
+use manifold_pack_spectral::sine_bank::{Partial, PartialSet};
+use manifold_pack_spectral::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
+use manifold_pack_spectral::temporal_partials::TemporalFrame;
 use std::io::Write;
 
 fn tone_texture() -> GraphDescription {
@@ -132,7 +134,7 @@ fn sample_voice() -> GraphDescription {
         },
         NodeSpec {
             id: 5,
-            kind: NodeKind::SampleInstrument,
+            kind: packs::node("sample-instrument"),
         },
         NodeSpec {
             id: 6,
@@ -157,15 +159,11 @@ fn region_voice() -> GraphDescription {
         .iter_mut()
         .find(|node| node.id == 5)
         .unwrap()
-        .kind = NodeKind::SampleRegion;
+        .kind = packs::node("sample-region");
     description
 }
 
 fn granular_source() -> GraphDescription {
-    let mut params = granulator::DEFAULTS;
-    params[1] = 50.0;
-    params[2] = 0.01;
-    params[4] = 0.0;
     let nodes = vec![
         NodeSpec {
             id: 1,
@@ -177,7 +175,7 @@ fn granular_source() -> GraphDescription {
         },
         NodeSpec {
             id: 5,
-            kind: NodeKind::Granulator { params },
+            kind: packs::node("granulator"),
         },
         NodeSpec {
             id: 6,
@@ -232,6 +230,21 @@ fn main_target(amplitudes: &[f32]) -> PartialSet {
         };
     }
     target
+}
+
+/// Upload a partial-set target through the generic resource port.
+fn load_partials(plan: &mut ExecutionPlan, node: u64, target: u32, set: PartialSet) -> bool {
+    let data: Vec<f32> = set.partials[..set.count]
+        .iter()
+        .flat_map(|p| [p.frequency, p.amplitude, p.phase, p.decay_rate])
+        .collect();
+    plan.load_node_resource(
+        node,
+        target,
+        manifold_core::resource::PARTIAL_SET,
+        &[set.fundamental, set.count as f32],
+        &data,
+    )
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -321,11 +334,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if distorted {
         nodes.push(NodeSpec {
             id: 4,
-            kind: NodeKind::Distortion {
-                drive: 9.0,
-                mix: 0.7,
-                output: 0.8,
-            },
+            kind: packs::node("distortion"),
         });
         connections.push(Connection {
             from: 2,
@@ -396,9 +405,16 @@ fn render(
     main_add: bool,
     main_follow: u8,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut registry = NodeRegistry::new();
-    manifold_pack_main::register_all(&mut registry)?;
-    let mut plan = description.compile_with_registry(48_000.0, 2048, false, None, &registry)?;
+    let mut plan = packs::compile(&description, 48_000.0, 2048)?;
+    // Pack nodes start from their catalog defaults; these renders voice them.
+    for node in &description.nodes {
+        let initial: &[(u32, f32)] = match node.kind.workspace_type_id() {
+            Some("granulator") => &[(1, 50.0), (2, 0.01), (4, 0.0)],
+            Some("distortion") => &[(0, 9.0)],
+            _ => continue,
+        };
+        packs::settle(&mut plan, node.id, initial);
+    }
     if note_events && !sample_source && !plan.set_parameter(5, 0, 7.0) {
         return Err("MIDI transpose parameter unavailable".into());
     }
@@ -462,8 +478,8 @@ fn render(
         }
     }
     if main_bank {
-        if !plan.load_partials_target(5, 0, main_target(&[1.0, 0.42, 0.2, 0.1]))
-            || !plan.load_partials_target(5, 1, main_target(&[1.0, 0.38, 0.13]))
+        if !load_partials(&mut plan, 5, 0, main_target(&[1.0, 0.42, 0.2, 0.1]))
+            || !load_partials(&mut plan, 5, 1, main_target(&[1.0, 0.38, 0.13]))
         {
             return Err("Main bank partial target rejected".into());
         }

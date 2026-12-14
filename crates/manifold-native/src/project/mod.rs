@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use manifold_core::custom_node::NodeRegistry;
 use manifold_core::graph::GraphDescription;
 use manifold_core::io::IoLayout;
-use manifold_core::sine_bank::PartialSet;
+use manifold_pack_spectral::sine_bank::PartialSet;
 use serde_json::Value;
 
 use crate::parameters::{HostBinding, HostParameter};

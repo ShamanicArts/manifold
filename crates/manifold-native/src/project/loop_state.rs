@@ -221,7 +221,7 @@ impl PreparedNativeProject {
             {
                 continue;
             }
-            if self.processor.plan.capture_length(node.id.into()).is_none() {
+            if self.processor.capture_length(node.id.into()).is_none() {
                 if !self.processor.set_parameter(node.id.into(), 0, 0.0)
                     || !self.processor.set_parameter(node.id.into(), 1, 0.0)
                     || !self.processor.set_parameter(node.id.into(), 2, 0.0)

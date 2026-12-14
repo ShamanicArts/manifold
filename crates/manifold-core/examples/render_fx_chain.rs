@@ -1,6 +1,8 @@
 //! Offline native reference for an authored v2 effects chain.
+#[path = "support/packs.rs"]
+mod packs;
+
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
-use manifold_core::stereo_delay;
 use std::io::Write;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,15 +37,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .chunks_exact(4)
         .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
         .collect();
-    let mut delay = stereo_delay::defaults();
-    for (id, value) in [
-        (0, before[3]),
-        (1, before[4]),
-        (2, before[5]),
-        (7, before[6]),
-    ] {
-        stereo_delay::set_value(&mut delay, id, value);
-    }
     let graph = GraphDescription {
         nodes: vec![
             NodeSpec {
@@ -52,15 +45,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             NodeSpec {
                 id: 2,
-                kind: NodeKind::Distortion {
-                    drive: before[0],
-                    mix: before[1],
-                    output: before[2],
-                },
+                kind: packs::node("distortion"),
             },
             NodeSpec {
                 id: 3,
-                kind: NodeKind::StereoDelay { params: delay },
+                kind: packs::node("stereo-delay"),
             },
             NodeSpec {
                 id: 4,
@@ -114,7 +103,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ],
     };
-    let mut plan = graph.compile(sample_rate, block)?;
+    let mut plan = packs::compile(&graph, sample_rate, block)?;
+    packs::settle(
+        &mut plan,
+        2,
+        &[(0, before[0]), (1, before[1]), (2, before[2])],
+    );
+    packs::settle(
+        &mut plan,
+        3,
+        &[(0, before[3]), (1, before[4]), (2, before[5]), (7, before[6])],
+    );
     for (id, value) in [(0, before[10]), (1, before[7]), (2, before[8])] {
         assert!(plan.set_parameter(4, id, value));
     }

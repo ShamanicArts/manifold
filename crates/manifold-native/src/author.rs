@@ -44,7 +44,9 @@ pub enum AuthorError {
     InvalidSampleBinding,
 }
 
-/// A built-in node carries its catalog entry; a custom node carries its
+/// A catalog node (core kind or official `manifold/*` pack node) carries its
+/// catalog entry and is authored by catalog arguments and parameters, even
+/// when it runs as `NodeKind::Custom`. A registry-only custom node carries its
 /// registered spec and config inside `NodeKind::Custom`.
 #[derive(Clone)]
 struct AuthoredNode {
@@ -64,7 +66,7 @@ impl AuthoredNode {
 
     /// Physical bounds of one node-local parameter.
     fn parameter_bounds(&self, id: u32) -> Option<(f64, f64, bool)> {
-        if let NodeKind::Custom { spec, .. } = &self.kind {
+        if let (None, NodeKind::Custom { spec, .. }) = (&self.spec, &self.kind) {
             return spec
                 .parameter_by_id(id)
                 .map(|p| (f64::from(p.min), f64::from(p.max), p.discrete));
@@ -913,19 +915,31 @@ impl GraphWorkspace {
         Ok(())
     }
 
+    /// Stereo f32 bytes every capture ring and loop layer in this graph
+    /// prepares at `sample_rate`, sized by the looper pack that owns them.
     pub fn capture_ring_bytes(&self, sample_rate: f32) -> Result<usize, GraphError> {
-        GraphDescription {
-            nodes: self
-                .nodes
-                .iter()
-                .map(|(&id, node)| NodeSpec {
-                    id: id.into(),
-                    kind: node.kind.clone(),
-                })
-                .collect(),
-            connections: vec![],
+        if !sample_rate.is_finite() || sample_rate <= 1.0 {
+            return Err(GraphError::InvalidPreparation);
         }
-        .capture_ring_bytes(sample_rate)
+        self.nodes.iter().try_fold(0usize, |total, (&id, node)| {
+            let NodeKind::Custom { spec, config } = &node.kind else {
+                return Ok(total);
+            };
+            let Some((seconds, rings)) = manifold_pack_looper::pack::ring_storage(&spec.type_id, config)
+            else {
+                return Ok(total);
+            };
+            if !seconds.is_finite() || seconds <= 0.0 {
+                return Err(GraphError::InvalidParameter(id.into()));
+            }
+            let frames = (sample_rate * seconds).round();
+            if !frames.is_finite() || frames >= (usize::MAX / 24) as f32 {
+                return Err(GraphError::ResourceSizeOverflow);
+            }
+            total
+                .checked_add((frames as usize).max(1) * 8 * rings)
+                .ok_or(GraphError::ResourceSizeOverflow)
+        })
     }
 
     fn set_arguments(&mut self, id: u32, arguments: [f64; 2]) -> Result<(), AuthorError> {
@@ -1382,7 +1396,7 @@ impl GraphWorkspace {
             .iter()
             .map(|(&id, node)| {
                 let mut value = json!({ "id": id, "type": node.type_id() });
-                if let NodeKind::Custom { config, .. } = &node.kind {
+                if let (None, NodeKind::Custom { config, .. }) = (&node.spec, &node.kind) {
                     if !config.values.is_empty() {
                         value["config"] = config.to_json();
                     }

@@ -183,7 +183,7 @@ pub unsafe extern "C" fn manifold_prepared_transfer(
     if !next.mapped_identity {
         next.engine
             .plan
-            .transfer_live_state_from(&previous.engine.plan) as u32
+            .transfer_live_state_from(&mut previous.engine.plan) as u32
             + loop_count as u32
     } else {
         for &(new_node, id, old_node) in &next.inheritance {
@@ -214,7 +214,7 @@ pub unsafe extern "C" fn manifold_prepared_transfer(
             );
         next.engine
             .plan
-            .transfer_live_state_by_ids(&previous.engine.plan, &next.identity) as u32
+            .transfer_live_state_by_ids(&mut previous.engine.plan, &next.identity) as u32
             + loop_count as u32
             + resources as u32
     }

@@ -3,31 +3,15 @@
 pub mod node_catalog;
 pub mod parameter_catalog;
 pub use manifold_node::{
-    PARTIALS_BLOCK_FLOATS, custom_node, events, export_node_module, node_abi,
+    PARTIALS_BLOCK_FLOATS, custom_node, events, export_node_module, node_abi, resource,
 };
 
 #[cfg(test)]
 mod custom_node_tests;
 
-#[cfg(feature = "pack-fx")]
-pub use manifold_pack_fx::{
-    allpass, bitcrusher, chorus, comb, compressor, distortion, formant_filter, frequency_shift,
-    limiter, mid_side, multitap_delay, phaser, pitch_shifter, resonator, reverb, reverse_delay,
-    shimmer, stereo_delay, stereo_widener, stutter, transient_shaper, waveshaper,
-};
-
-// Modular packs, re-exported at their historical `manifold_core::*` paths.
-#[cfg(feature = "pack-looper")]
-pub use manifold_pack_looper::{capture_timing, loop_capture, loop_layer, looper_control};
-#[cfg(feature = "pack-sampler")]
-pub use manifold_pack_sampler::{sample_analysis, sample_instrument, sample_region};
-#[cfg(feature = "pack-spectral")]
-pub use manifold_pack_spectral::{
-    eq8, fft_spectrum, granulator, partial_nodes, phase_vocoder, sine_bank,
-    spectral_targets, spectrum_analyzer, temporal_partials, three_band_eq,
-};
-#[cfg(feature = "pack-tape")]
-pub use manifold_pack_tape::tape_deck;
+// Official DSP packs (fx, spectral, sampler, looper, tape, main) are not linked
+// here: they are `manifold-node-v1` custom nodes that hosts register in a
+// `NodeRegistry` and compile through `NodeKind::Custom`.
 
 pub mod audio_fm;
 pub mod audio_switch;

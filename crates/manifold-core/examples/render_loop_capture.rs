@@ -1,4 +1,7 @@
 //! Native reference for the first live capture / loop playback graph.
+#[path = "support/packs.rs"]
+mod packs;
+
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use std::io::Write;
 
@@ -42,10 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             NodeSpec {
                 id: 2,
-                kind: NodeKind::LoopCapture {
-                    capacity_seconds,
-                    mix,
-                },
+                kind: packs::node_with("loop-capture", capacity_seconds, mix),
             },
             NodeSpec {
                 id: 3,
@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ],
     };
-    let mut plan = graph.compile(sample_rate, block)?;
+    let mut plan = packs::compile(&graph, sample_rate, block)?;
     let mut result = Vec::with_capacity(raw.len());
     for offset in (0..frames).step_by(block) {
         for &(frame, id, value) in events.iter().filter(|event| event.0 == offset) {

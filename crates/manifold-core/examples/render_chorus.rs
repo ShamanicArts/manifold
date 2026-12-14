@@ -1,3 +1,6 @@
+#[path = "support/packs.rs"]
+mod packs;
+
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use std::io::Write;
 
@@ -40,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             NodeSpec {
                 id: 2,
-                kind: NodeKind::Chorus { params: before },
+                kind: packs::node("chorus"),
             },
             NodeSpec {
                 id: 3,
@@ -62,7 +65,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ],
     };
-    let mut plan = graph.compile(sample_rate, block)?;
+    let mut plan = packs::compile(&graph, sample_rate, block)?;
+    packs::settle(&mut plan, 2, &(0..7).map(|id| (id as u32, before[id])).collect::<Vec<_>>());
     let mut result = Vec::with_capacity(raw.len());
     for offset in (0..frames).step_by(block) {
         if offset == step {

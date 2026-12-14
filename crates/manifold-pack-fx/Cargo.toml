@@ -14,3 +14,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 manifold-node = { version = "0.1.0", path = "../manifold-node" }
+
+[features]
+default = ["module"]
+# Export the manifold-node-v1 module ABI (manifold-fx.wasm). Crates that link
+# this pack as an rlib turn default features off so symbols never collide.
+module = []

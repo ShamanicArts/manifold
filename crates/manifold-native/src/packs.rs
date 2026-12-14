@@ -1,0 +1,77 @@
+//! Official DSP packs on the native side of the `manifold-node-v1` port.
+//!
+//! `manifold-core` links no pack: fx, spectral, sampler, looper, main and tape
+//! nodes are `NodeKind::Custom` nodes named `manifold/<id>`, exactly as the
+//! browser loads them from `runtime/packs/*.wasm`. Native hosts link the same
+//! pack crates statically and resolve them here, on the control thread, only
+//! for graphs that reference a `manifold/*` type the caller did not register.
+
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
+use manifold_core::custom_node::NodeRegistry;
+use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeKind};
+use manifold_core::io::IoLayout;
+
+/// Every official pack registered once. Control-thread only.
+pub fn official_registry() -> &'static NodeRegistry {
+    static OFFICIAL: OnceLock<NodeRegistry> = OnceLock::new();
+    OFFICIAL.get_or_init(|| {
+        let mut registry = NodeRegistry::new();
+        register_official_packs(&mut registry).expect("official packs register cleanly");
+        registry
+    })
+}
+
+/// Register all official packs (idempotent: matching factories are kept).
+pub fn register_official_packs(registry: &mut NodeRegistry) -> Result<(), GraphError> {
+    manifold_pack_fx::pack::register_all(registry)?;
+    manifold_pack_spectral::pack::register_all(registry)?;
+    manifold_pack_sampler::pack::register_all(registry)?;
+    manifold_pack_looper::pack::register_all(registry)?;
+    manifold_pack_main::register_all(registry)?;
+    manifold_pack_tape::register_all(registry)?;
+    Ok(())
+}
+
+/// `registry` itself when it already resolves every `manifold/*` node in
+/// `graph` (always the case for core-only graphs: no clone, no allocation),
+/// otherwise a copy with the missing official factories added.
+pub fn resolve<'a>(
+    graph: &GraphDescription,
+    registry: &'a NodeRegistry,
+) -> Result<Cow<'a, NodeRegistry>, GraphError> {
+    let missing = |type_id: &str| type_id.starts_with("manifold/") && !registry.contains(type_id);
+    let needs_packs = graph.nodes.iter().any(|node| {
+        matches!(&node.kind, NodeKind::Custom { spec, .. } if missing(&spec.type_id))
+    });
+    if !needs_packs {
+        return Ok(Cow::Borrowed(registry));
+    }
+    let mut combined = registry.clone();
+    for node in &graph.nodes {
+        let NodeKind::Custom { spec, .. } = &node.kind else {
+            continue;
+        };
+        if combined.contains(&spec.type_id) {
+            continue;
+        }
+        if let Some(factory) = official_registry().get(&spec.type_id) {
+            combined.register_arc(factory.clone())?;
+        }
+    }
+    Ok(Cow::Owned(combined))
+}
+
+/// Compile `graph` with `registry`, resolving official packs on demand.
+pub fn compile(
+    graph: &GraphDescription,
+    sample_rate: f32,
+    max_frames: usize,
+    patchable: bool,
+    io: Option<&IoLayout>,
+    registry: &NodeRegistry,
+) -> Result<ExecutionPlan, GraphError> {
+    let registry = resolve(graph, registry)?;
+    graph.compile_with_registry(sample_rate, max_frames, patchable, io, &registry)
+}

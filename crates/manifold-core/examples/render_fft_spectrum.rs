@@ -1,4 +1,7 @@
 //! Native capture of the FFT graph's stereo output and 33 meter values per block.
+#[path = "support/packs.rs"]
+mod packs;
+
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use std::io::Write;
 
@@ -29,10 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             NodeSpec {
                 id: 2,
-                kind: NodeKind::FftSpectrum {
-                    smoothing: before[0],
-                    floor_db: before[1],
-                },
+                kind: packs::node("fft-spectrum"),
             },
             NodeSpec {
                 id: 3,
@@ -54,7 +54,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ],
     };
-    let mut plan = graph.compile(rate, block)?;
+    let mut plan = packs::compile(&graph, rate, block)?;
+    packs::settle(&mut plan, 2, &[(0, before[0]), (1, before[1])]);
     let mut output = std::fs::File::create(&args[2])?;
     let mut meters = std::fs::File::create(&args[3])?;
     for offset in (0..frames).step_by(block) {

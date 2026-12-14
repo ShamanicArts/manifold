@@ -1,6 +1,6 @@
 //! Bounded output-only presentation telemetry. Never controls the audio graph.
 use std::sync::atomic::{AtomicU32, Ordering};
-use manifold_core::fft_spectrum::{FftSpectrum, FFT_BANDS};
+use manifold_pack_spectral::fft_spectrum::{FftSpectrum, FFT_BANDS};
 
 pub struct OutputSpectrum {
     fft: Box<FftSpectrum>,

@@ -2,7 +2,7 @@
 mod callback_heap;
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_native::{
-    AudioBlock,
+    AudioBlock, PackPort,
     author::GraphWorkspace,
     project::{NativeProject, PreparedNativeProject},
 };
@@ -312,7 +312,9 @@ fn instrument_resource_replacement_keeps_old_voice_pcm_until_release_and_uses_ne
             },
             NodeSpec {
                 id: 4,
-                kind: NodeKind::SampleInstrument,
+                kind: manifold_core::node_catalog::workspace_type("sample-instrument")
+                    .and_then(|entry| entry.node_kind(0., 0., manifold_native::packs::official_registry()))
+                    .unwrap(),
             },
             NodeSpec {
                 id: 3,
@@ -335,7 +337,15 @@ fn instrument_resource_replacement_keeps_old_voice_pcm_until_release_and_uses_ne
         ],
     };
     let build = |value: f32| {
-        let mut plan = graph.compile_patchable(48000., 128).unwrap();
+        let mut plan = manifold_native::packs::compile(
+            &graph,
+            48000.,
+            128,
+            true,
+            None,
+            &manifold_core::custom_node::NodeRegistry::new(),
+        )
+        .unwrap();
         assert!(plan.load_sample_stereo(4, vec![value; 8192], 48000.));
         assert!(plan.set_parameter(4, 11, 4.));
         assert!(plan.set_parameter(4, 10, 0.1));
@@ -369,7 +379,7 @@ fn instrument_resource_replacement_keeps_old_voice_pcm_until_release_and_uses_ne
     for block in 0..140 {
         if block % 3 == 1 {
             let source = (block as f32 + 1.) / 200.;
-            assert!(reference.publish_prepared_sample_to_instrument(4, vec![source; 8192], 48000.));
+            assert!(reference.publish_sample(4, &[source; 8192], 48000.));
             let mut next = build(source);
             assert_eq!(
                 callback_heap::measure(|| next.transfer_owned_resource_history_by_resolver(
@@ -400,7 +410,7 @@ fn instrument_resource_replacement_keeps_old_voice_pcm_until_release_and_uses_ne
         kind: EventKind::AllNotesOff,
     };
     assert_eq!(render(&mut current, &[off]), render(&mut reference, &[off]));
-    assert!(reference.publish_prepared_sample_to_instrument(4, vec![0.71; 8192], 48000.));
+    assert!(reference.publish_sample(4, &[0.71; 8192], 48000.));
     let mut next = build(0.71);
     assert_eq!(
         callback_heap::measure(|| next.transfer_owned_resource_history_by_resolver(
