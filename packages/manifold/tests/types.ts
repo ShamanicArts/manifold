@@ -167,8 +167,17 @@ async function playInBrowser(context: AudioContext, input: AudioNode) {
   await routed.noteOn(64, 80);
   const fx = await startEffect(clipDevice, { input, output });
   const accepted: number = await fx.setControl(clipDrive, 2.8);
-  // @ts-expect-error Use the declared control reference.
   await fx.setControl('drive', 2.8);
+  await fx.setControl('/drive', 3);
+  const preset: Readonly<Record<string, number>> = await fx.setControls({ drive: 2 });
+  const now: number = fx.getControl(clipDrive) + preset.drive + fx.values.drive + fx.controls.drive.max;
+  const stop: () => void = fx.onControl(({ name, value }) => console.log(name, value, now));
+  stop();
+  await player.allNotesOff();
+  await player.controlChange(1, 64, 2);
+  await player.pitchBend(8192);
+  // @ts-expect-error Control values are numbers, choice names or booleans.
+  await fx.setControl(clipDrive, { value: 1 });
   // @ts-expect-error Effects need an audio source.
   await startEffect(clipDevice);
   // @ts-expect-error An effect does not declare the standard MIDI input.
@@ -177,3 +186,16 @@ async function playInBrowser(context: AudioContext, input: AudioNode) {
   await startEffect(keys, { input });
   await Promise.all([player.close(), routed.close(), fx.close()]);
 }
+
+import { createEffect as createChainEffect, lowPassFilter as chainFilter, stereoDelay as chainDelay, distortion as chainDrive } from '@shamanicarts/manifold';
+const chained = createChainEffect({ id: 'chained', name: 'Chained' });
+const chainedDrive = chained.add('drive', chainDrive, { drive: 4 });
+const chainedFilter = chained.add('filter', chainFilter, { cutoff: 1400, mode: 'highpass' });
+const chainedDelay = chained.add('delay', chainDelay).configure({ pingPong: true, freeze: false });
+chained.chain(chained.inputs.audio, chainedDrive, chainedFilter, chainedDelay, chained.outputs.audio);
+chained.connect(chainedDrive, chainedFilter);
+chained.control('mode', chainedFilter.parameters.mode, { default: 'bandpass' });
+const modeChoices: readonly string[] | undefined = chained.controls.mode.choices;
+const modeDiscrete: boolean = chained.controls.mode.discrete;
+// @ts-expect-error Inline values only name declared parameters.
+chained.add('filter2', chainFilter, { frequency: 3 });

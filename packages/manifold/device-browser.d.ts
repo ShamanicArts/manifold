@@ -1,4 +1,5 @@
 import type { Device, DeviceControl } from './device.js';
+import type { ParameterInput } from './graph-workspace.js';
 import type { BrowserGraphHost, EventAdmission } from './graph-host.js';
 
 export type BrowserDeviceOptions = Pick<
@@ -29,8 +30,43 @@ export class BrowserDeviceHost {
       offset?: number;
     },
   ): Promise<EventAdmission | void>;
-  /** Await the runtime's acceptance. Returns the accepted value. */
-  setControl(control: DeviceControl, value: number): Promise<number>;
+  /** Accepted control values by name. The object keeps its identity until a value changes. */
+  readonly values: Readonly<Record<string, number>>;
+  /** Declared control metadata by name (nested Device controls are named 'voice/cutoff'). */
+  readonly controls: Readonly<Record<string, DeviceControlInfo>>;
+  /** Await the runtime's acceptance. Returns the accepted value. Accepts a control reference,
+   *  name ('cutoff') or path ('/cutoff'); choice names and true/false for discrete controls. */
+  setControl(control: ControlSelector, value: ParameterInput): Promise<number>;
+  /** Apply several controls as one acknowledged group. Returns the updated values snapshot. */
+  setControls(values: Readonly<Record<string, ParameterInput>>): Promise<Readonly<Record<string, number>>>;
+  /** The current accepted value. */
+  getControl(control: ControlSelector): number;
+  /** Called after each accepted change. Returns an unsubscribe function. */
+  onControl(listener: (change: ControlChange) => void): () => void;
   /** Disconnect owned routes and dispose the runtime; leave the caller's context open. */
   close(): Promise<void>;
+}
+
+/** A control by reference, name ('cutoff', 'voice/cutoff') or path ('/cutoff'). */
+export type ControlSelector = DeviceControl | string;
+export interface DeviceControlInfo {
+  readonly id: string;
+  readonly path: string;
+  readonly label: string;
+  readonly min: number;
+  readonly max: number;
+  readonly default: number;
+  readonly unit?: string;
+  readonly group?: string;
+  readonly discrete: boolean;
+  readonly choices?: readonly string[];
+  readonly choiceValues?: readonly number[];
+}
+export interface ControlChange {
+  readonly name: string;
+  readonly path: string;
+  /** The authored reference for root controls; the metadata otherwise. */
+  readonly control: DeviceControl | DeviceControlInfo;
+  readonly value: number;
+  readonly values: Readonly<Record<string, number>>;
 }

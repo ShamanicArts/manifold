@@ -1,6 +1,7 @@
 import { mountKeyboard } from './keyboard.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFilterResponse } from './filter.js';
+import { lowerDevice } from '@shamanicarts/manifold/graph';
 
 /** Retained kit projection of the same component/endpoint model used by egui. */
 export function mountProjectView(
@@ -304,5 +305,96 @@ export function mountProjectView(
       for (const binding of bindings) binding.destroy?.();
       element.replaceChildren();
     },
+  };
+}
+
+/**
+ * A started Device's face, live: the device's present(ui, live) drawing, or its
+ * declared controls by group, kept in step with player.values. Gestures go to
+ * player.setControl and keyboard notes to player.noteOn/noteOff. The same
+ * retained view as mountProjectView, without a LiveProjectRuntime.
+ */
+export function mountDeviceView(element, device, player, { onError = (error) => console.error(error) } = {}) {
+  if (!player || typeof player.setControl !== 'function' || typeof player.onControl !== 'function' || !player.values)
+    throw new TypeError('mountDeviceView expects a player from startInstrument or startEffect');
+  const { project, view, paint } = lowerDevice(device);
+  const endpoints = project.endpoints ?? [];
+  const held = new Set();
+  // The lowered project with the player's accepted values in place.
+  const graph = () => {
+    const values = player.values,
+      current = new Map();
+    for (const endpoint of endpoints) {
+      const name = endpoint.path.slice(1);
+      if (Object.hasOwn(values, name)) current.set(`${endpoint.nodeId}:${endpoint.id}`, values[name]);
+    }
+    return {
+      ...project,
+      signal: {
+        ...project.signal,
+        initialParameters: project.signal.initialParameters.map((parameter) => {
+          const key = `${parameter.nodeId}:${parameter.id}`;
+          return current.has(key) ? { ...parameter, value: current.get(key) } : parameter;
+        }),
+      },
+    };
+  };
+  const frame = (state) => {
+    let components = view;
+    if (paint) {
+      components = [];
+      const add = (component) => components.push(component);
+      paint(
+        Object.freeze({
+          parameter: (path, options = {}) => add({ ...options, id: options.id ?? path, type: 'parameter', path }),
+          label: (text, id = `label-${components.length}`, options = {}) =>
+            add({ ...options, id, type: 'label', label: String(text) }),
+          keyboard: (options = {}) => add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
+          curve: (options) => add({ ...options, type: 'curve' }),
+          filterResponse: (base = '', id = 'response') => add({ id, type: 'filter-response', base }),
+        }),
+        state,
+      );
+    }
+    return components.map((component) =>
+      component.type === 'keyboard' ? { ...component, activeNotes: [...held] } : component,
+    );
+  };
+  const runtime = {
+    snapshot() {
+      const state = { graph: graph() };
+      return { ...state, view: frame(state) };
+    },
+    subscribe: (listener) => player.onControl(() => listener(runtime.snapshot())),
+  };
+  const play = (event) => {
+    if (typeof player.noteOn !== 'function') throw new TypeError('This player has no MIDI input');
+    if (event.type === 'note-on') {
+      held.add(event.note);
+      return player.noteOn(event.note, event.velocity);
+    }
+    if (event.type === 'note-off') {
+      held.delete(event.note);
+      return player.noteOff(event.note);
+    }
+    if (event.type === 'panic') {
+      held.clear();
+      return player.allNotesOff();
+    }
+    throw new TypeError(`Unsupported event ${event.type}`);
+  };
+  const request = async (command) => {
+    if (command.operation === 'parameter.set') return player.setControl(command.path, command.value);
+    if (command.operation === 'event.send') {
+      const sent = await play(command.event);
+      mounted.paint();
+      return sent;
+    }
+    throw new TypeError(`Unsupported device view operation ${command.operation}`);
+  };
+  const mounted = mountProjectView(element, runtime, { request, onError });
+  return {
+    update: () => mounted.paint(),
+    dispose: () => mounted.destroy(),
   };
 }

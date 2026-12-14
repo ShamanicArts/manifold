@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { workletGraph } from '../../packages/manifold/graph-host.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -93,9 +94,8 @@ test('AudioWorkletProcessor executes dynamic manifold-fx.wasm pack nodes and liv
       type: 'init',
       wasmBytes: coreWasm.buffer.slice(coreWasm.byteOffset, coreWasm.byteOffset + coreWasm.byteLength),
       nodeModules: [fxWasm.buffer.slice(fxWasm.byteOffset, fxWasm.byteOffset + fxWasm.byteLength)],
-      graph: { ...project.signal, patchable: true },
+      graph: workletGraph({ ...project.signal, patchable: true }),
       ioBytes,
-      kindCodes: KIND_CODES,
       samples: [],
       sampleBindings: [],
       partials: [],
@@ -191,9 +191,8 @@ test('worklet sample upload reaches a pack-served granulator through the typed r
     type: 'init',
     wasmBytes: arrayBufferOf(coreWasmBytes()),
     nodeModules: [arrayBufferOf(readFileSync(PACK_MANIFEST['manifold-spectral'].url))],
-    graph: { ...project.signal, patchable: true },
+    graph: workletGraph({ ...project.signal, patchable: true }),
     ioBytes: new TextEncoder().encode(JSON.stringify(project.signal.io)),
-    kindCodes: KIND_CODES,
     samples,
     sampleBindings: [],
     partials: [],

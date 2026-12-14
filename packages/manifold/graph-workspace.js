@@ -46,6 +46,39 @@ const exactKeys = (value, keys) => record(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const describe = (type, spec) => getCustomNode(type) ?? stable({ type, ...copy(spec), ...specPorts(spec) });
 const endpointPath = /^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
+
+// Readable discrete values: a choice name ('lowpass', 'Low pass', 'saw') or, for
+// a two-state [0, 1] parameter, true/false. Numbers pass through unchanged and
+// are still validated by whoever applies them.
+const choiceKey = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '');
+export function resolveParameterValue(description, value, label = description?.name ?? 'parameter') {
+  if (typeof value === 'number') return value;
+  const choices = description?.choices ?? null;
+  const listed = choices ? ` Choices: ${choices.map(choice => JSON.stringify(choice)).join(', ')}` : '';
+  if (typeof value === 'boolean') {
+    if (description?.discrete && description.min === 0 && description.max === 1) return value ? 1 : 0;
+    fail('invalid-parameter', `${label} is not an on/off parameter; true and false only set two-state [0, 1] parameters.${listed}`,
+      { value });
+  }
+  if (typeof value === 'string') {
+    if (!choices?.length) {
+      fail('invalid-choice', `${label} has no named choices; pass a number from ${description?.min} to ${description?.max}`, { value });
+    }
+    const values = description.choiceValues ?? choices.map((_, index) => index);
+    let index = choices.findIndex(choice => choice.toLowerCase() === value.toLowerCase());
+    if (index < 0) {
+      const matches = choices.flatMap((choice, i) => choiceKey(choice) === choiceKey(value) ? [i] : []);
+      if (matches.length === 1) [index] = matches;
+    }
+    if (index < 0) fail('invalid-choice', `Unknown ${label} choice ${JSON.stringify(value)}.${listed}`, { value, choices: [...choices] });
+    return values[index];
+  }
+  fail('invalid-parameter', `${label} expects a number${choices ? ', a choice name' : ''}${description?.discrete && description.min === 0 && description.max === 1 ? ' or true/false' : ''}`, { value });
+}
+// Custom nodes own their resources through receive_resource: they take PCM and
+// partial sets in any slot the wire contract addresses.
+const isCustomNode = node => Boolean(node?.customSpec ?? getCustomNode(node?.type));
+const acceptsSampleAsset = node => PCM_ASSET_TYPES.has(node?.type) || isCustomNode(node);
 const comparePath = (a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 const validArguments = (type, node) => Object.entries(PORT_CATALOG[type].args).every(([key, value]) => {
   const field = Object.values(PORT_CATALOG[type].configuration).find(field => field.argument === key);
@@ -327,7 +360,9 @@ export class ParameterRef {
   }
 
   set(value) {
-    this.node.graph.setParameter(this.node, this.description.id, value);
+    const description = this.description;
+    this.node.graph.setParameter(this.node, description.id,
+      resolveParameterValue(description, value, `${this.node.type}.${this.name}`));
     return this;
   }
 
@@ -598,7 +633,7 @@ export class GraphWorkspace {
       }
       for (const asset of project.assets) {
         const node = graph.find(asset?.nodeId);
-        if (!node || !PCM_ASSET_TYPES.has(node.type) || graph.#assets.has(node.id)) {
+        if (!node || !acceptsSampleAsset(graph.#nodes.get(node.id)) || graph.#assets.has(node.id)) {
           fail('invalid-asset-node', 'PCM asset needs a unique compatible graph node');
         }
         let portable;
@@ -613,7 +648,7 @@ export class GraphWorkspace {
       for (const target of project.targets) {
         const node = graph.find(target?.nodeId);
         if (!node) fail('invalid-target-node', 'Partial target needs a graph node');
-        const validated = validatePartialTarget(node, target);
+        const validated = validatePartialTarget(graph.#nodes.get(node.id), target);
         const key = `${node.id}:${validated.target}`;
         if (graph.#targets.has(key)) fail('invalid-target-node', 'One partial set per node target');
         graph.#targets.set(key, validated);
@@ -747,8 +782,8 @@ export class GraphWorkspace {
 
   setSampleAsset(handle, stereo, sourceRate, label = '') {
     this.assertHandle(handle);
-    if (!PCM_ASSET_TYPES.has(handle.type)) {
-      fail('invalid-asset-node', 'PCM needs a compatible sample or loop node');
+    if (!acceptsSampleAsset(this.#nodes.get(handle.id))) {
+      fail('invalid-asset-node', 'PCM needs a sample, loop or custom node');
     }
     if (this.#sampleBindings.has(handle.id)) {
       fail('invalid-asset-node', 'Remove the shared sample binding before assigning PCM');
@@ -805,7 +840,7 @@ export class GraphWorkspace {
   /** Author the partial set a sine bank (target 0) or Main voice bank target plays. */
   partials(handle, set) {
     this.assertHandle(handle);
-    const validated = validatePartialTarget(handle, { nodeId: handle.id, target: set?.target ?? 0,
+    const validated = validatePartialTarget(this.#nodes.get(handle.id), { nodeId: handle.id, target: set?.target ?? 0,
       fundamental: set?.fundamental,
       values: set?.values ?? (set?.partials ?? []).flatMap(partial => Array.isArray(partial) ? partial
         : [partial.frequency, partial.amplitude, partial.phase ?? 0, partial.decay ?? partial.decayRate ?? 0]) });
@@ -1198,15 +1233,17 @@ export class GraphWorkspace {
 }
 
 export const MAX_TEMPORAL_FRAMES = 128;
+// Resource slots a partial set can address: one per temporal frame.
+const PARTIAL_SLOTS = Object.freeze(Array.from({ length: MAX_TEMPORAL_FRAMES }, (_, frame) => frame));
 export const PARTIAL_TARGET_TYPES = Object.freeze({ 'sine-bank': [0], 'main-voice-bank': [0, 1], 'partial-set': [0],
-  'temporal-resynth': Object.freeze(Array.from({ length: MAX_TEMPORAL_FRAMES }, (_, frame) => frame)) });
+  'temporal-resynth': PARTIAL_SLOTS });
 export const MAX_PARTIALS = 32;
 
 // A partial set is up to 32 (frequency Hz, amplitude, phase, decay) rows
 // around a reference fundamental; the bank's frequency parameter transposes
 // the rows by frequency / fundamental.
 export function validatePartialTarget(node, entry) {
-  const targets = PARTIAL_TARGET_TYPES[node.type];
+  const targets = PARTIAL_TARGET_TYPES[node.type] ?? (isCustomNode(node) ? PARTIAL_SLOTS : undefined);
   const target = entry?.target ?? 0;
   if (!targets) fail('invalid-target-node', `${node.type} does not play partial sets`);
   if (!targets.includes(target)) fail('invalid-target-node', `${node.type} has no partial target ${target}`);

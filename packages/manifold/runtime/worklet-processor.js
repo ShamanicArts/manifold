@@ -287,10 +287,8 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             await bridge.loadModule(modBytes);
           }
           this.externalBridge = bridge;
-          const kinds = { 'input.raw': 0, 'input.monitor': 1, constant: 2, gain: 3, sum2: 4, 'linear-blend': 5, svf: 6, output: 7, crossfader: 8, mixer: 9, 'voice-synth': 10, oscillator: 11, adsr: 12, noise: 13, lfo: 14, 'modulated-gain': 15, 'modulated-svf': 16, distortion: 17, 'stereo-delay': 18, 'loop-capture': 20, 'spectrum-analyzer': 21, 'envelope-follower': 22, 'envelope-control': 23, compressor: 24, limiter: 25, 'sample-region': 26, 'sample-instrument': 27, 'fft-spectrum': 28, 'slew-audio': 29, 'slew-control': 30, 'attenuverter-bias': 31, 'sample-hold': 32, 'cv-mix': 33, phaser: 34, chorus: 35, eq8: 36, waveshaper: 37, 'stereo-widener': 38, reverb: 40, multitap: 41, 'ring-modulator': 42, 'transient-shaper': 43, bitcrusher: 44, 'eq-node': 45, formant: 46, 'reverse-delay': 47, stutter: 48, 'pitch-shifter': 49, shimmer: 50, granulator: 51, 'midi-input': 54, 'midi-transpose': 55, 'midi-note-filter': 56, 'midi-scale-quantizer': 57, 'midi-velocity-mapper': 58, 'midi-arpeggiator': 59, resonator: 60, 'sine-bank': 61, 'phase-vocoder': 62, 'phrase-gain': 63, 'main-voice-bank': 64, 'input.sidechain': 65, 'retrospective-capture': 66, 'fixed-gain': 67, 'pulse-oscillator': 70, 'loop-layer': 74, 'playback-gate': 75, 'transport-state': 76, 'record-state': 77, 'record-mode-policy': 78, 'musical-quantizer': 79, 'tempo-inference': 80, 'forward-commit-scheduler': 81, 'control-value': 82, 'mid-side': 83, 'cv-math': 84, 'cv-curve': 85, 'cv-select': 86, 'audio-switch': 87, 'cv-convert': 88, clock: 89, ramp: 90, 'edge-detector': 91, 'signal-analysis': 92, comb: 93, allpass: 94, 'frequency-shift': 95, 'voice-allocator': 96, 'cv-feedback': 97, 'partial-set': 98, 'partial-shape': 99, 'partial-drive': 100, 'partial-morph': 101, 'temporal-resynth': 102, keytrack: 103, 'pitch-motion': 104, 'midi-cc': 105, 'midi-bend': 106, 'control-input': 107, 'link-clock': 108, 'midi-switch': 109 };
-          // Public type codes come from the generated Rust catalog on the control thread.
-          // The local map covers older non-public workbench node types.
-          Object.assign(kinds, data.kindCodes ?? {});
+          // Built-in nodes carry their Rust kind code from the generated catalog
+          // (graph-host.js workletGraph); custom and pack nodes resolve by type.
           const graph = data.graph;
           this.nodeTypes = new Map((graph.nodes ?? []).map((n) => [n.id, n.type]));
           this.batchOldValues = new Float64Array(graph.initialParameters.length);
@@ -322,7 +320,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           if (graph.patchable && engine.manifold_graph_patchable(1) !== 1) throw new Error('Patchable graph unavailable');
           for (const node of graph.nodes) {
             const packType = `manifold/${node.type}`;
-            if (node.customSpec || (!(node.type in kinds) && bridge.hasExternalType(node.type))) {
+            if (node.customSpec || (node.code === undefined && bridge.hasExternalType(node.type))) {
               if (!bridge.addCustomNode(node.id, node.type, node.config ?? {})) {
                 throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module in { modules: [...] }`);
               }
@@ -341,7 +339,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               if (!bridge.addCustomNode(node.id, packType, cfg)) {
                 throw new Error(`Failed to instantiate pack node: ${node.id} (${packType})`);
               }
-            } else if (!(node.type in kinds) || engine.manifold_graph_node(node.id, kinds[node.type], node.a ?? 0, node.b ?? 0) !== 1) {
+            } else if (!Number.isInteger(node.code) || engine.manifold_graph_node(node.id, node.code, node.a ?? 0, node.b ?? 0) !== 1) {
               throw new Error(`Invalid graph node: ${node.id}`);
             }
           }

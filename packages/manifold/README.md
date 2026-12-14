@@ -118,7 +118,7 @@ Cross-Origin-Embedder-Policy: require-corp
 
 ## Companion UI Kit
 
-Pair with `@shamanicarts/manifold-ui-web` (`mountProjectView`, `mountCompactSlider`, `mountKeyboard`, `mountControlPanel`) to render the live control surface declared by `device.present((ui, live) => ...)`.
+Pair with `@shamanicarts/manifold-ui-web`: `mountDeviceView(el, device, player)` renders a started device's live face declared by `device.present((ui, live) => ...)` (or its controls by group); `mountCompactSlider` and `mountControlPanel` are there for bespoke faces. Players also expose `values`, `controls`, `setControls` and `onControl` for React, Solid or Canvas UIs.
 
 ## License
 

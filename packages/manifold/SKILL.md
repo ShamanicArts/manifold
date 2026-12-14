@@ -26,11 +26,11 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 | Entrypoint | Purpose |
 |---|---|
 | `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 102 DSP primitives (55 core + 47 across on-demand packs) |
-| `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost` |
+| `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect` (players with `setControl`, `setControls`, `getControl`, `values`, `controls`, `onControl`), `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
 | `'@shamanicarts/manifold-ui-web/slider'` | Optional compact fill-bar slider widget — Manifold hooks into any UI framework or visual style kit (bespoke HTML/CSS/SVG/Canvas/WebGL/Three.js, React/Solid, etc.); adapt the UI creatively to what the user asks for |
-| `'@shamanicarts/manifold-ui-web/project-view'` | `mountProjectView` — renders a Device's declared face (`group`, `style`, `label`, `curve`, `keyboard`) |
+| `'@shamanicarts/manifold-ui-web'` | `mountDeviceView(el, device, player)` — a started device's live face (`present(ui, live)` or its controls by `group`, plus the keyboard for instruments); `mountProjectView` for a `LiveProjectRuntime` |
 
 ## 2. The Fast Loop (`npx manifold`)
 
@@ -77,14 +77,17 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
 4. **Controls inherit native ranges and validate immediately:**
    - `device.control(name, param, opts?)` inherits `label`, `min`, `max`, and `default` automatically when omitted (or merges partial overrides on both built-in primitives and forwarded nested child controls).
    - Custom `min`/`max` must stay inside the native Rust parameter range (values are in the native domain, not remapped). Invalid ranges or defaults throw immediately with the exact allowed `[min, max]`.
-   - Read declared controls back anytime via `device.controls.<name>`.
+   - Read declared controls back anytime via `device.controls.<name>` (each has `discrete` and, for choice parameters, `choices`).
+   - **Readable values everywhere a value goes** (`add`, `configure`, control `default`, `setControl`, `setControls`): numbers, case-insensitive choice names (`mode: 'lowpass'` or `'Low pass'`, `waveform: 'saw'`, `leftDivision: 'dotted 1/8'`) and `true`/`false` for two-state `[0, 1]` parameters (`pingPong: true`, `hold: true`). An unknown name throws `GraphContractError` listing the valid choices.
 5. **Reusable nested sub-devices & forwarding controls:** instantiate a sub-Device with `const space = synth.add('space', spaceRack)`. Sub-device instances expose their **declared boundary names** (`space.inputs.audio`, `space.outputs.audio`, `space.controls.<name>`), whereas built-in DSP primitives expose `outputs.out`. Forward any child control onto the parent device directly — ranges, defaults, and labels are inherited automatically (and can be narrowed or re-grouped):
    ```js
    const space = synth.add('space', spaceRack);
    synth.control('fxMix', space.controls.fxMix, { group: 'Space FX' }); // exposed at synth.controls.fxMix
    ```
-6. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
-7. **Common signal conventions:**
+6. **Wiring with `chain` and whole stages:** `fx.chain(fx.inputs.audio, drive, filter, delay, fx.outputs.audio)` connects each stage to the next; `device.connect(drive, filter)` takes processors and nested Devices too. A stage resolves to its one matching audio, MIDI or partials port (the main `inputs.audio` / `inputs.midi` / `outputs.out` when there are several, e.g. `bitCrusher`'s audio over its sidechain). Ambiguous stages (`crossfader` a/b, `mixer`, carrier/modulator) throw and the whole chain is undone — name the port: `fx.connect(dry, blend.inputs.a)`. Control (CV) wiring always names its ports.
+7. **Initial values inline:** `fx.add('filter', lowPassFilter, { cutoff: 1400, mode: 'lowpass' })`; constructor options sit beside them under `config`: `fx.add('mix', mixer, { config: { inputs: 4 }, masterLevel: 0.8 })`. `.configure(...)` still works identically.
+8. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
+9. **Common signal conventions:**
    - **Enable/disable & bypass:** a primitive is enabled or disabled by whether it is connected in the graph — toggle or bypass stages in code by routing/blending around them or rewiring the graph, rather than expecting an internal on/off switch on every node.
    - **CV modulation:** wire `lfo.outputs.uni` (`0..1`) or `lfo.outputs.out` (`-1..+1`) into `modulatedSvf.inputs.cv` or `modulatedGain.inputs.cv`.
    - **Dry/wet blending & summing:** `crossfader` blends `inputs.a` and `inputs.b` via `parameters.position` in **`-1..+1`**; `linearBlend` uses **`0..1`**; `sum2` sums two stereo buses cleanly (`mixer` defaults to 32 inputs — pass `{ config: { inputs: 2 } }` if using `mixer` for 2 channels).
@@ -96,10 +99,10 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
 import { createEffect, distortion, modulatedSvf, lfo, crossfader } from '@shamanicarts/manifold';
 
 const fx = createEffect({ id: 'wobble-fx', name: 'Wobble FX' });
-const sat = fx.add('sat', distortion).configure({ drive: 3.5, wetMix: 1, output: 0.85 });
-const filter = fx.add('filter', modulatedSvf).configure({ mode: 0, cutoff: 1400, resonance: 0.55, cvDepthHz: 1800 });
-const mod = fx.add('lfo', lfo).configure({ waveform: 0, rate: 1.5 });
-const blend = fx.add('blend', crossfader).configure({ position: 0.6, wetMix: 1 });
+const sat = fx.add('sat', distortion, { drive: 3.5, wetMix: 1, output: 0.85 });
+const filter = fx.add('filter', modulatedSvf, { mode: 'lowpass', cutoff: 1400, resonance: 0.55, cvDepthHz: 1800 });
+const mod = fx.add('lfo', lfo, { waveform: 'sine', rate: 1.5 });
+const blend = fx.add('blend', crossfader, { position: 0.6, wetMix: 1 });
 
 export const drive = fx.control('drive', sat.parameters.drive, { label: 'Drive', min: 1, max: 20, default: 3.5, group: 'Tone' });
 export const cutoff = fx.control('cutoff', filter.parameters.cutoff, { label: 'Cutoff', min: 120, max: 12000, default: 1400, unit: 'Hz', group: 'Filter' });
@@ -107,12 +110,10 @@ export const resonance = fx.control('resonance', filter.parameters.resonance, { 
 export const wobbleRate = fx.control('wobbleRate', mod.parameters.rate, { label: 'Wobble Rate', group: 'Motion', unit: 'Hz' });
 export const mix = fx.control('mix', blend.parameters.position, { label: 'Mix', group: 'Output' });
 
-fx.connect(fx.inputs.audio, sat.inputs.audio);
-fx.connect(sat.outputs.out, filter.inputs.audio);
+fx.chain(fx.inputs.audio, sat, filter, blend.inputs.b);
 fx.connect(mod.outputs.out, filter.inputs.cv);
 fx.connect(fx.inputs.audio, blend.inputs.a);
-fx.connect(filter.outputs.out, blend.inputs.b);
-fx.connect(blend.outputs.out, fx.outputs.audio);
+fx.connect(blend, fx.outputs.audio);
 
 // Immediate face (text first, optional { id, group, fontSize, style }):
 fx.present((ui, live) => {
@@ -138,7 +139,7 @@ Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choice
 - **Time, Space & Pitch:** `stereoDelay`, `multitapDelay`, `reverseDelay`, `pitchShifter`, `phaseVocoder`, `frequencyShift`, `chorus`, `phaser`, `stutter`, `loopCapture`, `loopLayer`, `retrospectiveCapture`, plus space macros `reverb`, `shimmer`
 - **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion`, `waveShaper`, `bitCrusher`, `compressor`, `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
 - **Modulation, Clocks & Control:** `lfo`, `adsr`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock`, `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`
-- **MIDI & Harmony:** `midiInput`, `midiSwitch`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer`
+- **MIDI & Harmony:** `midiSwitch`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer`
 - **Routing & Analysis:** `mixer`, `sum2`, `crossfader`, `linearBlend`, `audioSwitch`, `fftSpectrum`, `spectrumAnalyzer`, `signalAnalysis`, `tempoInference`
 
 ## 6. Further Docs

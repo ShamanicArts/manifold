@@ -132,7 +132,10 @@ export class PreparedGraphRuntime {
     if (this.ioShape !== null && this.ioShape !== ioShape(project)) {
       throw new Error('Changing host bus IDs/counts/requirements requires a new browser host; active graph retained');
     }
-    if ((project.assets ?? []).some(asset => !['loop-capture', 'loop-layer', 'sample-region', 'sample-instrument', 'granulator'].includes(project.signal.nodes.find(node => node.id === asset.nodeId)?.type))
+    // Custom nodes take PCM through their own receive_resource port.
+    const assetNode = asset => project.signal.nodes.find(node => node.id === asset.nodeId);
+    if ((project.assets ?? []).some(asset => !assetNode(asset)?.customSpec
+      && !['loop-capture', 'loop-layer', 'sample-region', 'sample-instrument', 'granulator'].includes(assetNode(asset)?.type))
       || project.signal.nodes.some(node => !node.customSpec && !LIVE_KINDS.has(node.type)
         && !this.externalTypes.has(node.type) && !(this.userModules.length && !this.nodeModules.length))) throw new Error('Prepared execution does not yet support this graph state/resource kind');
   }

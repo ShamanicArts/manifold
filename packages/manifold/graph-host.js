@@ -4,7 +4,15 @@ import { PreparedGraphRuntime } from './prepared-runtime.js';
 import { decodeSampleAsset } from './sample-assets.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
 
-const KIND_CODES = Object.fromEntries(Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]));
+/** The signal graph as the worklet builds it: each built-in node carries its
+ *  Rust kind code from the generated catalog; custom and pack nodes need none. */
+export function workletGraph(signal) {
+  return {
+    ...signal,
+    nodes: signal.nodes.map((node) =>
+      !node.customSpec && Object.hasOwn(PORT_CATALOG, node.type) ? { ...node, code: PORT_CATALOG[node.type].code } : node),
+  };
+}
 
 /** Browser device adapter for a plain authored graph. The caller owns AudioContext and I/O. */
 export class BrowserGraphHost {
@@ -155,9 +163,9 @@ export class BrowserGraphHost {
             data.accepted ? pending.resolve() : pending.reject(new Error('Rust rejected the graph edit'));
           }
         };
-        node.port.postMessage({ type: 'init', wasmBytes, nodeModules, graph: { ...project.signal, patchable },
+        node.port.postMessage({ type: 'init', wasmBytes, nodeModules, graph: workletGraph({ ...project.signal, patchable }),
         ...(ioBytes ? { ioBytes } : {}),
-        kindCodes: KIND_CODES, samples, sampleBindings: project.sampleBindings ?? [], partials: project.targets ?? [] },
+        samples, sampleBindings: project.sampleBindings ?? [], partials: project.targets ?? [] },
         [wasmBytes, ...nodeModules, ...(ioBytes ? [ioBytes.buffer] : []), ...samples.map(asset => asset.stereo.buffer)]);
       });
     } catch (error) {

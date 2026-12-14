@@ -1,4 +1,4 @@
-import type {CustomViewAPI} from './custom-view';
+import type {CustomViewAPI} from './custom-view.js';
 /** Existing kit sliders/choices bound to the authored presentation layout. */
 export function mountControlPanel(element:HTMLElement,api:CustomViewAPI,options?:{variant?:'default'|'compact';accent?:string;background?:string;text?:string;fontSize?:number;showChoiceLabels?:boolean;height?:number;scales?:Record<string,'linear'|'log'>;formatters?:Record<string,(value:number)=>string>}):{dispose():void};
 

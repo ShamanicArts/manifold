@@ -1,6 +1,6 @@
 # @shamanicarts/manifold-ui-web
 
-MIT-licensed, zero-dependency browser UI kit for Manifold audio devices — live retained Device faces (`mountProjectView`), two-tone canvas sliders (`mountCompactSlider`), playable keyboards (`mountKeyboard`), and positioned control panels (`mountControlPanel`).
+MIT-licensed, zero-dependency browser UI kit for Manifold audio devices — live Device faces for a started player (`mountDeviceView`) or a live project (`mountProjectView`), two-tone canvas sliders (`mountCompactSlider`), playable keyboards (`mountKeyboard`), and positioned control panels (`mountControlPanel`).
 
 Presentation reads the Manifold project model and dispatches edits back through the same named endpoints used by scripts and host automation. It never runs on the audio thread.
 
@@ -10,26 +10,30 @@ Full documentation and Rust/WASM engine live at [github.com/ShamanicArts/manifol
 
 | Import | Purpose |
 | --- | --- |
-| `@shamanicarts/manifold-ui-web/project-view` | `mountProjectView(el, runtime, { request })` — renders the full grouped control surface, live readouts, reactive curves, filter responses, and keyboard declared by `device.present(...)` |
+| `@shamanicarts/manifold-ui-web` | `mountDeviceView`, `mountProjectView`, `mountCompactSlider`, `mountControlPanel` |
+| `@shamanicarts/manifold-ui-web/project-view` | `mountDeviceView(el, device, player)` — a started device's live face with no `LiveProjectRuntime`; `mountProjectView(el, runtime, { request })` — renders the full grouped control surface, live readouts, reactive curves, filter responses, and keyboard declared by `device.present(...)` |
 | `@shamanicarts/manifold-ui-web/project-view.css` | Base styles for `mountProjectView` |
 | `@shamanicarts/manifold-ui-web/slider` | `mountCompactSlider(el, options)` — high-DPI filled canvas slider with Shift fine-drag, keyboard arrows, log scaling, and double-click reset (call `.paint()` after mount/resize) |
 | `@shamanicarts/manifold-ui-web/control-panel` | `mountControlPanel(el, api, options)` — positioned control panel bound to a Manifold custom view API |
 | `@shamanicarts/manifold-ui-web/custom-view` | Host adapter for custom HTML/Canvas/Three.js instrument faces |
 | `@shamanicarts/manifold-ui-web/composition-view` | Multi-device composition view renderer |
 
-## Example: Mount a Device's Declared Face
+## Example: Mount a Started Device's Face
 
 ```js
 import '@shamanicarts/manifold-ui-web/project-view.css';
-import { mountProjectView } from '@shamanicarts/manifold-ui-web/project-view';
+import { startInstrument } from '@shamanicarts/manifold/browser';
+import { mountDeviceView } from '@shamanicarts/manifold-ui-web';
 
-const view = mountProjectView(containerEl, liveProjectRuntime, {
-  request: (op, args) => liveProjectRuntime.request(op, args),
-});
-
-// Clean up when unmounting:
-view.dispose();
+button.onclick = async () => {
+  const player = await startInstrument(synth);
+  // synth.present(ui, live) if declared, otherwise its controls by group, plus the keyboard.
+  const view = mountDeviceView(containerEl, synth, player);
+  // Later: view.dispose(); await player.close();
+};
 ```
+
+`mountProjectView(containerEl, liveProjectRuntime)` renders the same face for a `LiveProjectRuntime`; call `.destroy()` to unmount.
 
 ## Example: Authored Control Panel
 

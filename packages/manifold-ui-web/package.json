@@ -7,6 +7,10 @@
   },
   "type": "module",
   "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
     "./filter": {
       "types": "./filter.d.ts",
       "default": "./filter.js"
@@ -45,6 +49,8 @@
     }
   },
   "files": [
+    "index.js",
+    "index.d.ts",
     "filter.js",
     "filter.d.ts",
     "compact-slider.js",
