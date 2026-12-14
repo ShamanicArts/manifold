@@ -71,12 +71,12 @@ impl PitchShifter {
         self.write_index = 0;
         let window = (self.current[1] * 0.001 * self.sample_rate)
             .clamp(32.0, (self.stamps.len() / 4) as f32);
-        for ch in 0..2 {
-            self.heads[ch][0] = Head {
+        for heads in &mut self.heads {
+            heads[0] = Head {
                 age: 0.0,
                 read_pos: -window,
             };
-            self.heads[ch][1] = Head {
+            heads[1] = Head {
                 age: window * 0.5,
                 read_pos: -window * 0.5,
             };

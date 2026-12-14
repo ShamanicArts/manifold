@@ -72,10 +72,10 @@ impl Chorus {
         }
         self.target = target;
         self.current = [target[0], target[1], target[3], target[4], target[6]];
-        for channel in 0..2 {
-            for voice in 0..4 {
-                self.phase[channel][voice] =
-                    ((voice as f32 * 0.23) + if channel == 0 { 0.0 } else { 0.25 }) % 1.0;
+        for (channel, voices) in self.phase.iter_mut().enumerate() {
+            let channel_offset = if channel == 0 { 0.0 } else { 0.25 };
+            for (voice, voice_phase) in voices.iter_mut().enumerate() {
+                *voice_phase = (voice as f32 * 0.23 + channel_offset) % 1.0;
             }
         }
         self.generation = self.generation.wrapping_add(1);

@@ -80,10 +80,11 @@ impl Phaser {
                 let g = (std::f32::consts::PI * frequency / self.sample_rate).tan();
                 let a = (g - 1.0) / (g + 1.0);
                 let mut x = input_frame[channel] + self.feedback_state[channel] * self.current[2];
-                for stage in 0..stages {
-                    let z = self.z1[channel][stage];
+                // `stages` is 6 or 12; `z1` holds 12, so `take` visits the same slots as `0..stages`.
+                for z1 in self.z1[channel].iter_mut().take(stages) {
+                    let z = *z1;
                     let y = -a * x + z;
-                    self.z1[channel][stage] = x + a * y;
+                    *z1 = x + a * y;
                     x = y;
                 }
                 self.feedback_state[channel] = x;
