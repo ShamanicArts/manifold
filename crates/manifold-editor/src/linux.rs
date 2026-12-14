@@ -124,13 +124,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             }
-            if let Some(pending) = agent_pending.as_ref() {
-                if let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) {
-                    if message["kind"] == "agent-result" {
-                        crate::agent::AgentBridge::reply(pending, &message);
-                        return;
-                    }
-                }
+            if let Some(pending) = agent_pending.as_ref()
+                && let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body())
+                && message["kind"] == "agent-result"
+            {
+                crate::agent::AgentBridge::reply(pending, &message);
+                return;
             }
             write_message(request.body());
         })
@@ -170,42 +169,42 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
         }
-        if let Some(path) = creator_probe.as_deref() {
-            if let Ok(text) = fs::read_to_string(path) {
-                let _ = fs::remove_file(path);
-                if text.len() <= 4096 {
-                    if let Ok(command) = serde_json::from_str::<serde_json::Value>(&text) {
-                        let _ = webview.evaluate_script(&format!(
-                            "(()=>{{const command={command};if(command.scroll){{document.querySelector(command.scroll)?.scrollIntoView({{block:'center'}});return;}}if(command.view){{document.getElementById(command.view==='egui'?'egui-tab':'retained-tab').click();return;}}const element=[...document.querySelectorAll('[data-parameter-path]')].find(e=>e.dataset.parameterPath===command.path);element?.focus();element?.dispatchEvent(new KeyboardEvent('keydown',{{key:command.key,bubbles:true}}));}})();"
-                        ));
-                    }
-                }
+        if let Some(path) = creator_probe.as_deref()
+            && let Ok(text) = fs::read_to_string(path)
+        {
+            let _ = fs::remove_file(path);
+            if text.len() <= 4096
+                && let Ok(command) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                let _ = webview.evaluate_script(&format!(
+                    "(()=>{{const command={command};if(command.scroll){{document.querySelector(command.scroll)?.scrollIntoView({{block:'center'}});return;}}if(command.view){{document.getElementById(command.view==='egui'?'egui-tab':'retained-tab').click();return;}}const element=[...document.querySelectorAll('[data-parameter-path]')].find(e=>e.dataset.parameterPath===command.path);element?.focus();element?.dispatchEvent(new KeyboardEvent('keydown',{{key:command.key,bubbles:true}}));}})();"
+                ));
             }
         }
-        if let Some(path) = probe_capture.as_deref() {
-            if Path::new(path).exists() {
-                let request = fs::read_to_string(path).unwrap_or_default();
-                let _ = fs::remove_file(path);
-                if request.trim() == "free:arm" {
-                    let _ = webview.evaluate_script(
-                        "const mode=document.getElementById('graph-capture-mode'); mode.value='free'; mode.dispatchEvent(new Event('change')); document.getElementById('graph-capture-go').click();"
-                    );
-                } else if request.trim() == "free:stop" {
-                    let _ = webview
-                        .evaluate_script("document.getElementById('graph-capture-go')?.click();");
-                } else if let Some(bars) = request
-                    .trim()
-                    .strip_prefix("bars:")
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .filter(|value| value.is_finite() && (0.0625..=16.0).contains(value))
-                {
-                    let _ = webview.evaluate_script(&format!(
-                        "document.getElementById('graph-capture-mode').value='bars'; document.getElementById('graph-capture-seconds').value='{bars}'; document.getElementById('graph-capture-go').click();"
-                    ));
-                } else {
-                    let _ = webview
-                        .evaluate_script("document.getElementById('graph-capture-go')?.click();");
-                }
+        if let Some(path) = probe_capture.as_deref()
+            && Path::new(path).exists()
+        {
+            let request = fs::read_to_string(path).unwrap_or_default();
+            let _ = fs::remove_file(path);
+            if request.trim() == "free:arm" {
+                let _ = webview.evaluate_script(
+                    "const mode=document.getElementById('graph-capture-mode'); mode.value='free'; mode.dispatchEvent(new Event('change')); document.getElementById('graph-capture-go').click();"
+                );
+            } else if request.trim() == "free:stop" {
+                let _ = webview
+                    .evaluate_script("document.getElementById('graph-capture-go')?.click();");
+            } else if let Some(bars) = request
+                .trim()
+                .strip_prefix("bars:")
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && (0.0625..=16.0).contains(value))
+            {
+                let _ = webview.evaluate_script(&format!(
+                    "document.getElementById('graph-capture-mode').value='bars'; document.getElementById('graph-capture-seconds').value='{bars}'; document.getElementById('graph-capture-go').click();"
+                ));
+            } else {
+                let _ = webview
+                    .evaluate_script("document.getElementById('graph-capture-go')?.click();");
             }
         }
         for _ in 0..16 {
@@ -229,22 +228,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "window.manifoldEditorReceive ? window.manifoldEditorReceive({document}) : (window.__manifoldPendingState = {document});"
                     );
                     let _ = webview.evaluate_script(&script);
-                    if let Some(path) = probe_import.take() {
-                        if let Ok(contents) = fs::read_to_string(&path) {
-                            let text = serde_json::to_string(&contents).unwrap_or_default();
-                            let name = Path::new(&path)
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or("project.json");
-                            let name = serde_json::to_string(name).unwrap_or_default();
-                            let _ = webview.evaluate_script(&format!(
-                                "{{ const input = document.getElementById('graph-file'); \
-                                  const transfer = new DataTransfer(); \
-                                  transfer.items.add(new File([{text}], {name}, {{type:'application/json'}})); \
-                                  input.files = transfer.files; \
-                                  input.dispatchEvent(new Event('change', {{bubbles:true}})); }}"
-                            ));
-                        }
+                    if let Some(path) = probe_import.take()
+                        && let Ok(contents) = fs::read_to_string(&path)
+                    {
+                        let text = serde_json::to_string(&contents).unwrap_or_default();
+                        let name = Path::new(&path)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("project.json");
+                        let name = serde_json::to_string(name).unwrap_or_default();
+                        let _ = webview.evaluate_script(&format!(
+                            "{{ const input = document.getElementById('graph-file'); \
+                              const transfer = new DataTransfer(); \
+                              transfer.items.add(new File([{text}], {name}, {{type:'application/json'}})); \
+                              input.files = transfer.files; \
+                              input.dispatchEvent(new Event('change', {{bubbles:true}})); }}"
+                        ));
                     }
                 }
                 Some("status") => {

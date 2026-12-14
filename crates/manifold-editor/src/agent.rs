@@ -65,13 +65,13 @@ impl AgentBridge {
                 }
                 next += 1;
                 pending.insert(next, request);
-                if send.try_send((next, command)).is_err() {
-                    if let Some(request) = pending.remove(&next) {
-                        let _ = request.respond(
-                            tiny_http::Response::from_string("Creator unavailable")
-                                .with_status_code(409),
-                        );
-                    }
+                if send.try_send((next, command)).is_err()
+                    && let Some(request) = pending.remove(&next)
+                {
+                    let _ = request.respond(
+                        tiny_http::Response::from_string("Creator unavailable")
+                            .with_status_code(409),
+                    );
                 }
             }
         });
