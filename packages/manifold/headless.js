@@ -465,14 +465,16 @@ export async function renderDevice(
     sampleRate = 48000,
     seconds = 1.5,
     input = 'chord',
+    preset = null,
     controls = {},
     notes = null,
     wasmUrl = DEFAULT_WASM_URL,
     modules = [],
   } = {},
 ) {
-  const project = isDevice(deviceOrProject)
-    ? lowerDevice(deviceOrProject).project
+  const lowered = isDevice(deviceOrProject) ? lowerDevice(deviceOrProject) : null;
+  const project = lowered
+    ? lowered.project
     : GraphWorkspace.fromProject(deviceOrProject).toProject();
 
   const loadedModules = [];
@@ -601,10 +603,22 @@ export async function renderDevice(
     if (!ok) throw new Error(`Partial set loading failed for node ${target.nodeId}`);
   }
 
-  // Apply requested control overrides by name ('cutoff') or path ('/cutoff'),
-  // accepting numbers, booleans, and discrete choice names (e.g. 'lowpass').
+  // Apply optional preset first, then requested control overrides by name ('cutoff')
+  // or path ('/cutoff'), accepting numbers, booleans, and discrete choice names.
+  let mergedControls = { ...(controls ?? {}) };
+  if (preset != null) {
+    const presets = project.presets ?? [];
+    const lower = String(preset).trim().toLowerCase();
+    const found =
+      presets.find((p) => p.name === preset) ?? presets.find((p) => p.name.toLowerCase() === lower);
+    if (!found) {
+      const available = presets.map((p) => p.name).join(', ') || 'none';
+      throw new RangeError(`Unknown preset "${preset}". Available presets: ${available}`);
+    }
+    mergedControls = { ...found.values, ...mergedControls };
+  }
   const appliedControls = {};
-  for (const [key, rawValue] of Object.entries(controls ?? {})) {
+  for (const [key, rawValue] of Object.entries(mergedControls)) {
     const path = key.startsWith('/') ? key : `/${key}`;
     const endpoint = (project.endpoints ?? []).find((e) => e.path === path);
     if (!endpoint) {
@@ -616,12 +630,13 @@ export async function renderDevice(
     const paramMeta = node
       ? getPrimitive(node.type)?.parameters?.find((p) => p.id === endpoint.id)
       : null;
+    const viewMeta = lowered?.view?.find((v) => v.type === 'parameter' && v.path === path);
     const desc = {
       min: endpoint.min,
       max: endpoint.max,
-      discrete: paramMeta?.discrete ?? false,
-      choices: paramMeta?.choices,
-      choiceValues: paramMeta?.choiceValues,
+      discrete: paramMeta?.discrete ?? viewMeta?.discrete ?? false,
+      choices: paramMeta?.choices ?? viewMeta?.choices,
+      choiceValues: paramMeta?.choiceValues ?? viewMeta?.choiceValues,
     };
     const value = resolveParameterValue(desc, rawValue, `Control "${key}"`);
     if (value < endpoint.min || value > endpoint.max) {

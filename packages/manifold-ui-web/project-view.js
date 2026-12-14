@@ -187,6 +187,7 @@ export function mountProjectView(
               max: endpoint.max,
               value: endpoint.default,
               step: endpoint.discrete || endpoint.max > 100 ? 1 : 0.01,
+              scale: component.scale ?? 'linear',
               style: { colour: '#a78bfa', bg: '#1e1b33' },
             });
             slider.onChange((next) => send(component.path, next, operation));
@@ -410,8 +411,32 @@ export function mountDeviceView(
     throw new TypeError(`Unsupported device view operation ${command.operation}`);
   };
   const mounted = mountProjectView(element, runtime, { request, onError });
+  let presetBar = null;
+  if (
+    Array.isArray(player.presets) &&
+    player.presets.length &&
+    typeof player.loadPreset === 'function'
+  ) {
+    presetBar = document.createElement('div');
+    presetBar.className = 'manifold-presets';
+    for (const preset of player.presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'manifold-preset';
+      btn.dataset.presetName = preset.name;
+      btn.textContent = preset.name;
+      btn.addEventListener('click', () => {
+        Promise.resolve(player.loadPreset(preset.name)).catch(onError);
+      });
+      presetBar.append(btn);
+    }
+    element.prepend(presetBar);
+  }
   return {
     update: () => mounted.paint(),
-    dispose: () => mounted.destroy(),
+    dispose: () => {
+      presetBar?.remove();
+      mounted.destroy();
+    },
   };
 }

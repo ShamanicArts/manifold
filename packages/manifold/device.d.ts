@@ -111,6 +111,7 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
   sample(pcm: Float32Array, options: SampleOptions): this;
 }
 
+export type ControlScale = 'linear' | 'log' | 'exp';
 export interface DeviceControlOptions {
   readonly label?: string;
   readonly min?: number;
@@ -119,6 +120,7 @@ export interface DeviceControlOptions {
   readonly default?: ParameterInput;
   readonly unit?: string;
   readonly group?: string;
+  readonly scale?: ControlScale;
   readonly style?: {
     readonly accent?: string;
     readonly background?: string;
@@ -130,6 +132,7 @@ export interface DeviceControl extends DeviceControlOptions {
   readonly min: number;
   readonly max: number;
   readonly default: number;
+  readonly scale: ControlScale;
   readonly id: string;
   readonly path: string;
   readonly parameter: DeviceParameter;
@@ -159,10 +162,76 @@ export type DeviceNode =
   | DeviceInstance<any, any>;
 /** What a chain stage may be: a port, a processor or a nested Device. */
 export type DeviceStage = DevicePort<SignalType, 'inputs' | 'outputs'> | DeviceNode;
+export interface DevicePreset {
+  readonly name: string;
+  readonly values: Readonly<Record<string, number>>;
+}
+export interface DeviceValidationWarning {
+  readonly code: 'disconnected-node' | 'disconnected-control';
+  readonly nodeId: number;
+  readonly type?: string;
+  readonly path: string | null;
+  readonly message: string;
+}
+export interface DeviceValidationResult {
+  readonly valid: boolean;
+  readonly error?: string;
+  readonly warnings: readonly DeviceValidationWarning[];
+}
+export type MacroTarget =
+  | readonly [DeviceParameter, ParameterInput, ParameterInput]
+  | {
+      readonly target: DeviceParameter;
+      readonly from: ParameterInput;
+      readonly to: ParameterInput;
+    };
+export type MixStage =
+  | DeviceStage
+  | readonly [DeviceStage, number?, number?]
+  | { readonly stage: DeviceStage; readonly gain?: number; readonly pan?: number };
+export type ExposeEntry =
+  | DeviceParameter
+  | DeviceControl
+  | readonly [DeviceParameter | DeviceControl, DeviceControlOptions];
+export interface PolyVoiceScope {
+  readonly index: number;
+  readonly number: number;
+  readonly voices: number;
+  readonly inputs: {
+    readonly gate: DevicePort<'control', 'outputs'>;
+    readonly note: DevicePort<'control', 'outputs'>;
+    readonly pitch: DevicePort<'control', 'outputs'>;
+    readonly velocity: DevicePort<'control', 'outputs'>;
+  };
+  readonly outputs: {
+    readonly audio: DevicePort<'audio', 'inputs'>;
+  };
+  add: Device['add'];
+  connect: Device['connect'];
+  chain: Device['chain'];
+  mix: Device['mix'];
+  wetDry: Device['wetDry'];
+  modulate: Device['modulate'];
+  /** Feed this voice's envelope level back to the allocator via cvFeedback for quietest-release stealing. */
+  level(envLevelPort: DevicePort<'control', 'outputs'>): DeviceProcessor<'cv-feedback'>;
+  control(
+    name: string,
+    parameter: DeviceParameter,
+    options?: DeviceControlOptions,
+  ): DeviceParameter;
+  expose<M extends Record<string, ExposeEntry>>(
+    map: M,
+  ): Readonly<{ [K in keyof M]: DeviceParameter }>;
+  expose<M extends Record<string, ExposeEntry>>(
+    group: string,
+    map: M,
+  ): Readonly<{ [K in keyof M]: DeviceParameter }>;
+}
 export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
   readonly inputs: Readonly<I>;
   readonly outputs: Readonly<O>;
   readonly controls: Readonly<Record<string, DeviceControl>>;
+  readonly presets: readonly DevicePreset[];
   input(
     name: string,
     kind: AudioBus,
@@ -172,6 +241,8 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   output(name: string, kind: AudioBus, options?: { name?: string }): DevicePort<'audio', 'inputs'>;
   /** Serialize the detached, portable graph, including inline custom specs. */
   toProjectJson(): string;
+  /** Lower and check for disconnected processors or controls targeting disconnected nodes. */
+  validate(): DeviceValidationResult;
   /** options: constructor `config` plus initial parameter values, e.g. { cutoff: 1400, mode: 'lowpass' }. */
   add<S extends CustomNodeSpec>(
     name: string,
@@ -209,6 +280,52 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     parameter: DeviceParameter | DeviceControl,
     options?: DeviceControlOptions,
   ): DeviceControl;
+  /** Batch-expose controls, optionally under a shared group heading. */
+  expose<M extends Record<string, ExposeEntry>>(
+    map: M,
+  ): Readonly<{ [K in keyof M]: DeviceControl }>;
+  expose<M extends Record<string, ExposeEntry>>(
+    group: string,
+    map: M,
+  ): Readonly<{ [K in keyof M]: DeviceControl }>;
+  /** Multi-target macro control lowering purely to controlValue + cvMath in Rust. */
+  macro(
+    name: string,
+    targets: readonly MacroTarget[],
+    options?: DeviceControlOptions,
+  ): DeviceControl;
+  /** Declare a validated factory preset stored in Device.presets and project.json. */
+  preset(name: string, values: Readonly<Record<string, ParameterInput>>): this;
+  /** Mix 2+ audio stages through a configured mixer node. */
+  mix(
+    name: string,
+    stages: readonly MixStage[],
+    options?: { readonly masterLevel?: number },
+  ): DeviceProcessor<'mixer'>;
+  /** Parallel dry/wet blend around one or more wet stages. */
+  wetDry(
+    name: string,
+    source: DeviceStage,
+    wetStages: DeviceStage | readonly DeviceStage[],
+    options?: { readonly mix?: number },
+  ): DeviceProcessor<'linear-blend'>;
+  /** Scale and bias a control signal into a modulation input via attenuverterBias. */
+  modulate(
+    name: string,
+    source: DevicePort<'control', 'outputs'>,
+    target: DevicePort<'control', 'inputs'>,
+    options?: { readonly amount?: number; readonly bias?: number },
+  ): DeviceProcessor<'attenuverter-bias'>;
+  /** Build an N-voice polyphonic sub-device with voiceAllocator, mixer, and ganged controls. */
+  poly(
+    name: string,
+    voices: number,
+    buildVoice: (voice: PolyVoiceScope, index: number) => void,
+    options?: { readonly name?: string; readonly bendRange?: number; readonly gain?: number },
+  ): DeviceInstance<
+    { readonly midi: DevicePort<'midi', 'outputs'> },
+    { readonly audio: DevicePort<'audio', 'inputs'> }
+  >;
   network(
     settings: {
       readonly tcp?: string;

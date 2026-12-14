@@ -25,7 +25,8 @@ function controlTable(device, { graph, project, view }) {
       .describeNode(graph.find(endpoint.nodeId))
       .parameters.find((parameter) => parameter.id === endpoint.id);
     const name = component.path.slice(1);
-    const choices = description?.choices;
+    const choices = description?.choices ?? component.choices;
+    const choiceValues = description?.choiceValues ?? component.choiceValues;
     const meta = Object.freeze({
       id: name,
       path: component.path,
@@ -35,13 +36,12 @@ function controlTable(device, { graph, project, view }) {
       default: endpoint.default,
       ...(component.unit ? { unit: component.unit } : {}),
       ...(component.group ? { group: component.group } : {}),
-      discrete: Boolean(description?.discrete),
+      ...(component.scale ? { scale: component.scale } : {}),
+      discrete: Boolean(description?.discrete ?? component.discrete),
       ...(choices
         ? {
             choices: Object.freeze([...choices]),
-            choiceValues: Object.freeze(
-              choices.map((_, index) => description.choiceValues?.[index] ?? index),
-            ),
+            choiceValues: Object.freeze(choices.map((_, index) => choiceValues?.[index] ?? index)),
           }
         : {}),
     });
@@ -71,6 +71,8 @@ export class BrowserDeviceHost {
   #values = new Map();
   #snapshot = Object.freeze({});
   #controls = Object.freeze({});
+  #presets = Object.freeze([]);
+  #instances = new Map();
   #listeners = new Set();
 
   constructor(context, options = {}) {
@@ -99,6 +101,10 @@ export class BrowserDeviceHost {
   get controls() {
     return this.#controls;
   }
+  /** Declared factory presets, in declaration order. */
+  get presets() {
+    return this.#presets;
+  }
 
   async prepare(device) {
     if (this.#started || this.#closed)
@@ -109,9 +115,20 @@ export class BrowserDeviceHost {
     await this.#host.prepare(project);
     if (this.#closed) throw new Error('Device host was closed during preparation');
     this.#device = device;
-    for (const instance of project.instances)
+    for (const instance of project.instances) {
+      this.#instances.set(instance.path, instance.nodeId);
+      const short = instance.path
+        .replace(/^\/device\/[^/]+\/processors\//, '')
+        .replace(/\/processors\//g, '/');
+      if (short !== instance.path) this.#instances.set(short, instance.nodeId);
       if (project.signal.nodes.some((n) => n.id === instance.nodeId && n.type === 'midi-input'))
         this.#midi.set(instance.path.split('/').at(-1), instance.nodeId);
+    }
+    this.#presets = Object.freeze(
+      (project.presets ?? []).map((p) =>
+        Object.freeze({ name: p.name, values: Object.freeze({ ...p.values }) }),
+      ),
+    );
     for (const entry of controlTable(device, lowered)) {
       this.#byName.set(entry.name, entry);
       this.#byPath.set(entry.meta.path, entry);
@@ -235,6 +252,43 @@ export class BrowserDeviceHost {
   getControl(control) {
     this.#requireReady();
     return this.#values.get(this.#entry(control).name);
+  }
+
+  /** Apply a declared preset by name (exact or case-insensitive). */
+  async loadPreset(name) {
+    this.#requireReady();
+    if (typeof name !== 'string' || !name.trim()) fail('loadPreset expects a preset name');
+    const lower = name.trim().toLowerCase();
+    const preset =
+      this.#presets.find((p) => p.name === name) ??
+      this.#presets.find((p) => p.name.toLowerCase() === lower);
+    if (!preset) {
+      const available = this.#presets.map((p) => p.name).join(', ') || 'none';
+      fail(`Unknown preset ${JSON.stringify(name)}. Available presets: ${available}`);
+    }
+    return this.setControls(preset.values);
+  }
+
+  /** Read bounded DSP meter bands for a processor (by processor ref, key like 'env' / 'space/limiter', instance path, or numeric node ID). */
+  async readMeters(processorOrKey, count = 8) {
+    this.#requireReady();
+    let nodeId = null;
+    if (Number.isInteger(processorOrKey)) {
+      nodeId = processorOrKey;
+    } else if (typeof processorOrKey === 'string') {
+      nodeId = this.#instances.get(processorOrKey) ?? null;
+    } else if (
+      processorOrKey &&
+      typeof processorOrKey === 'object' &&
+      typeof processorOrKey.name === 'string'
+    ) {
+      nodeId = this.#instances.get(processorOrKey.name) ?? null;
+    }
+    if (nodeId === null)
+      fail(
+        `Unknown processor ${JSON.stringify(processorOrKey?.name ?? processorOrKey)} for readMeters`,
+      );
+    return this.#host.readNodeMeters(nodeId, count);
   }
 
   /** Called with { name, path, control, value, values } after each accepted change. */

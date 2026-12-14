@@ -116,6 +116,7 @@ export async function cmdInspect(positionals, flags) {
       })),
     connections: graph.connections.length,
     controls,
+    presets: project.presets ?? [],
     presentation: lowered?.view ?? [],
     warnings,
     valid: true,
@@ -147,6 +148,11 @@ export async function cmdInspect(positionals, flags) {
       `    ${c.path.padEnd(18)} ${grp}${c.label}  [${c.min}..${c.max}, def ${c.default}${unit}]`,
     );
   }
+  if (summary.presets.length) {
+    console.log(
+      `  Presets (${summary.presets.length}): ${summary.presets.map((p) => p.name).join(', ')}`,
+    );
+  }
   if (warnings.length) {
     console.log(`  Warnings (${warnings.length}):`);
     for (const w of warnings) console.log(`    ! ${w}`);
@@ -164,6 +170,7 @@ export async function cmdRender(positionals, flags) {
         '  --seconds <n>         Duration in seconds (default: 1.5)\n' +
         '  --rate <hz>           Sample rate (default: 48000)\n' +
         '  --note <n[,n...]>     MIDI note(s) for instruments (e.g. 60,64,67)\n' +
+        '  --preset <name>       Apply a declared Device preset before --set overrides\n' +
         '  --set <k=v,...>       Apply live control values before rendering\n' +
         '  --compare <k=a:b>     Compare two values of control k (repeatable or comma-separated)\n' +
         '  --analyze <pitches>   Run musical analysis (pitches: windowed dominant MIDI pitch sequence)\n' +
@@ -200,8 +207,17 @@ export async function cmdRender(positionals, flags) {
     .filter((v) => typeof v === 'string' && v.trim())
     .map((p) => resolve(p));
 
+  const preset = flags.preset ? String(flags.preset) : null;
   const t0 = performance.now();
-  const base = await renderDevice(target, { sampleRate, seconds, input, controls, notes, modules });
+  const base = await renderDevice(target, {
+    sampleRate,
+    seconds,
+    input,
+    preset,
+    controls,
+    notes,
+    modules,
+  });
   const elapsedMs = +(performance.now() - t0).toFixed(1);
 
   const comparisons = [];
@@ -210,6 +226,7 @@ export async function cmdRender(positionals, flags) {
       sampleRate,
       seconds,
       input,
+      preset,
       controls: { ...controls, [cmp.key]: cmp.a },
       notes,
       modules,
@@ -218,6 +235,7 @@ export async function cmdRender(positionals, flags) {
       sampleRate,
       seconds,
       input,
+      preset,
       controls: { ...controls, [cmp.key]: cmp.b },
       notes,
       modules,

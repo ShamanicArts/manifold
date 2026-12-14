@@ -388,10 +388,16 @@ impl NodeKind {
         }
     }
 
-    /// Owned output port label; returns exact custom port names for [`NodeKind::Custom`].
+    /// Owned output port label; returns exact custom port names for [`NodeKind::Custom`]
+    /// and 1-based lane names (`gate-1`, `note-1`, `pitch-1`, `velocity-1`, ...) for
+    /// [`NodeKind::VoiceAllocator`].
     pub fn output_port_label(&self, port: usize) -> Option<String> {
         if let Self::Custom { spec, .. } = self {
             return spec.outputs.get(port).map(|p| p.name.clone());
+        }
+        if let Self::VoiceAllocator { .. } = self {
+            self.output_port_signal(port)?;
+            return Some(format!("{}-{}", VOICE_LANE_NAMES[port % 4], port / 4 + 1));
         }
         self.output_port_name(port).map(str::to_string)
     }

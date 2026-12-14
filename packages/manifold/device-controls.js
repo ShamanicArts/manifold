@@ -15,24 +15,36 @@ export function declareControl(device, state, key, parameter, options) {
     fail('Reuse the existing control reference for this parameter');
   if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)))
     fail('Control options must be an object');
-  const allowedKeys = ['label', 'min', 'max', 'default', 'unit', 'group', 'style'];
+  const allowedKeys = ['label', 'min', 'max', 'default', 'unit', 'group', 'style', 'scale'];
   if (options && Object.keys(options).some((k) => !allowedKeys.includes(k)))
     fail('Unknown control option');
-  const inherited = references.get(parameter)?.options;
-  const paramSpec = inherited ?? parameter;
+  const refData = references.get(parameter);
+  const inherited = refData?.options;
+  const polyMeta = refData?.polyMeta;
+  const paramSpec = inherited ?? polyMeta ?? parameter;
   const baseOptions = inherited
     ? Object.fromEntries(
         Object.entries(inherited).filter(([k, v]) => allowedKeys.includes(k) && v !== undefined),
       )
-    : {
-        label: parameter.label ?? parameter.name,
-        min: parameter.min,
-        max: parameter.max,
-        default: Object.hasOwn(target.node.values, parameter.name)
-          ? target.node.values[parameter.name]
-          : parameter.default,
-        ...(parameter.unit ? { unit: parameter.unit } : {}),
-      };
+    : polyMeta
+      ? {
+          label: polyMeta.label,
+          min: polyMeta.min,
+          max: polyMeta.max,
+          default: Object.hasOwn(target.node.values, parameter.name)
+            ? target.node.values[parameter.name]
+            : polyMeta.default,
+          ...(polyMeta.unit ? { unit: polyMeta.unit } : {}),
+        }
+      : {
+          label: parameter.label ?? parameter.name,
+          min: parameter.min,
+          max: parameter.max,
+          default: Object.hasOwn(target.node.values, parameter.name)
+            ? target.node.values[parameter.name]
+            : parameter.default,
+          ...(parameter.unit ? { unit: parameter.unit } : {}),
+        };
   const merged = { ...baseOptions, ...(options ?? {}) };
   const isDiscrete = Boolean(paramSpec.discrete ?? paramSpec.parameter?.discrete);
   const choices = paramSpec.choices ?? paramSpec.parameter?.choices;
@@ -89,8 +101,18 @@ export function declareControl(device, state, key, parameter, options) {
     fail(
       `Control "${key}" targets discrete parameter ${targetName}; min, max, and default must be integers`,
     );
+  const defaultScale =
+    !isDiscrete && min > 0 && max / min >= 10 && ['Hz', 's', 'ms'].includes(merged.unit)
+      ? 'log'
+      : 'linear';
+  const scale = merged.scale ?? defaultScale;
+  if (!['linear', 'log', 'exp'].includes(scale))
+    fail(`Control "${key}" scale must be "linear", "log" or "exp"`);
+  if (scale === 'log' && min <= 0)
+    fail(`Control "${key}" logarithmic scale requires min > 0 (got ${min})`);
   const normalized = {
     ...merged,
+    scale,
     ...(merged.style ? { style: Object.freeze({ ...merged.style }) } : {}),
   };
   const control = reference(

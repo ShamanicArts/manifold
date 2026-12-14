@@ -175,9 +175,34 @@ impl NativeProject {
                 "endpoints",
                 "controls",
                 "instances",
+                "presets",
                 "liveAuthoring",
             ],
         )?;
+        if let Some(raw_presets) = doc.get("presets") {
+            let presets = raw_presets
+                .as_array()
+                .ok_or(ProjectError::Invalid("presets"))?;
+            let mut names = BTreeSet::new();
+            for entry in presets {
+                let entry = object(entry, &["name", "values"], &[])?;
+                let name = required(entry, "name")
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or(ProjectError::Invalid("preset name"))?;
+                if !names.insert(name.to_owned()) {
+                    return Err(ProjectError::Invalid("duplicate preset"));
+                }
+                let values = required(entry, "values")
+                    .as_object()
+                    .ok_or(ProjectError::Invalid("preset values"))?;
+                for (path, value) in values {
+                    if !path.starts_with('/') || !value.as_f64().is_some_and(f64::is_finite) {
+                        return Err(ProjectError::Invalid("preset value"));
+                    }
+                }
+            }
+        }
         if let Some(metadata) = doc.get("liveAuthoring") {
             let authoring = object(
                 metadata,
