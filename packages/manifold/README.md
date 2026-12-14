@@ -2,7 +2,7 @@
 
 MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/native host runtime.
 
-- **Lean Rust/WASM core (`manifold.wasm`) + modular dynamic packs (`runtime/packs/manifold-fx.wasm`)**: 104+ real-time-safe DSP processors loaded on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`).
+- **Lean Rust/WASM core (`manifold.wasm`, `368 KiB` / `142 KiB` gzip, 42 generic exports) + 7 modular dynamic packs (`runtime/packs/manifold-{fx,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 103+ real-time-safe DSP processors loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `npx manifold packs` to inspect every module.
 - **One declarative JS/TS Device file** describes DSP graph, parameters, controls, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
 - **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT CLAP / VST3 plug-in.
 - **Agent-ready:** ships with [`SKILL.md`](SKILL.md) bundled directly inside the package (`@shamanicarts/manifold/SKILL.md`).
@@ -89,24 +89,27 @@ effect.connect(spectral.outputs.out, effect.outputs.audio);
 export default effect;
 ```
 
-Both helpers accept the prepared runtime URL options of `BrowserDeviceHost`, including `preparedWasmUrl` for a custom engine. Use `BrowserDeviceHost` directly for custom port names or additional buses. Use `BrowserGraphHost` for live project replacement.
+Both helpers accept `{ modules: ['./my_node.wasm'] }` for dynamic custom Rust `.wasm` nodes, plus optional runtime URL overrides (`wasmUrl`, `workletUrl`, `preparedWasmUrl`). Use `BrowserDeviceHost` directly for custom port names or additional buses. Use `BrowserGraphHost` for live project replacement.
 
 ## Main Entrypoints
 
 | Import | Purpose |
 | --- | --- |
-| `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, and all 110 DSP processor definitions |
+| `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, and all 103 DSP processor definitions |
 | `@shamanicarts/manifold/browser` | `startInstrument`, `startEffect`, `BrowserDeviceHost` and `BrowserGraphHost` |
+| `@shamanicarts/manifold/headless` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real Rust/WASM DSP in Node |
+| `@shamanicarts/manifold/wasm-bridge` | `instantiateManifoldEngine`, `uploadNodeResource`, `exportNodeResource`, `sendNodeCommand`, `NODE_RESOURCE` |
+| `@shamanicarts/manifold/pack-manifest` | `PACK_MANIFEST`, `resolveRequiredPackUrls` — inspect or resolve the 7 modular DSP packs |
 | `@shamanicarts/manifold/live-project` | Live source evaluation, accepted edits, rollback, and portable live-project runtime |
 | `@shamanicarts/manifold/graph` | Low-level graph inspection, transformations, and detached Device lowering |
 | `@shamanicarts/manifold/analysis` | Offline/worker spectral & waveform analysis utilities |
 
 ## Hosting Modes
 
-`startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically adapt to the browser environment:
+`startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically adapt to the browser environment, and **both modes** dynamically load required DSP packs and user `modules`:
 
-- **Cross-origin isolated pages (`COOP: same-origin` + `COEP: require-corp`):** runs the shared-memory prepared engine (`manifold-prepared.wasm` + off-thread compiler Worker) with zero-alloc live structural hot-swapping and custom Rust Wasm nodes.
-- **Plain iframes & static pages (no COOP/COEP):** automatically runs the exact same `Device` inside `AudioWorklet` (`manifold.wasm`) with full declared bus support — no header requirements and no API changes.
+- **Cross-origin isolated pages (`COOP: same-origin` + `COEP: require-corp`):** runs the shared-memory prepared engine (`manifold-prepared.wasm` + off-thread compiler Worker) with zero-alloc live structural hot-swapping and dynamic pack / custom `.wasm` nodes.
+- **Plain iframes & static pages (no COOP/COEP):** automatically runs the exact same `Device` inside `AudioWorklet` (`manifold.wasm`) with full declared bus support and dynamic pack / custom `.wasm` nodes — no header requirements and no API changes.
 
 ```http
 Cross-Origin-Opener-Policy: same-origin

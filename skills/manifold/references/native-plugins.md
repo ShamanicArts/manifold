@@ -30,7 +30,7 @@ cargo test -p manifold-core
 # Build prepared WebAssembly runtime (packages/manifold/runtime/manifold-prepared.wasm)
 ./scripts/build-prepared-wasm.sh
 
-# Build default Linux x86_64 CLAP / VST3 bundles -> target/clap/ManifoldFX.clap, target/vst3/ManifoldFX.vst3
+# Build default Linux x86_64 CLAP / VST3 bundles -> target/clap/Manifold.clap, target/vst3/Manifold.vst3
 ./scripts/build-clap.sh
 ./scripts/build-vst3.sh
 ```

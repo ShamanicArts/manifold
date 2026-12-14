@@ -23,12 +23,14 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
    - Do not bypass the SPSC/lock-free boundary from UI callbacks, host services, or script threads.
 2. **Explicit typed ports and multi-port routing:**
    - Never hardcode port index `0` for MIDI or audio routing. Match inputs and outputs by their declared port kinds and labels (`output_port_label`, multi-port MIDI routing in `crates/manifold-core/src/graph/execute.rs`).
-3. **External custom Rust nodes (`CustomNode` + `NodeRegistry`):**
-   - External Rust DSP nodes are registered through `NodeRegistry` (see [`docs/custom-nodes.md`](docs/custom-nodes.md)).
-   - The registry must travel with `NativeProject`, `PreparedNativeProject`, `GraphWorkspace`, `ProjectJsRuntime`, `GraphHost`, and the CLAP/VST3/Wasm hosts so live graph edits, sample replacement, save/reopen, and native JS packaging all resolve custom nodes consistently.
+3. **Pure Ports & Adapters (`manifold-node-v1`) + zero bespoke core backdoors:**
+   - Official packs and external user Rust nodes cross the **exact same `manifold-node-v1` port** (`CustomNode` + `CustomNodeFactory` + `NodeRegistry`: `process`, `set_parameter`, `parameter_target`, `send_event`, `meter`, `reset`, `receive_resource`, `export_resource`, `apply_command`, `transfer_state_from`, `always_active`, and typed `audio` / `control` / `midi` / `partials` wires). See [`docs/custom-nodes.md`](docs/custom-nodes.md).
+   - Never add subsystem-specific exports (like `manifold_tape_*`, `manifold_sample_*`, `manifold_capture_*`, `manifold_main_*`, `manifold_analysis_*`) back into `manifold-web`. Core `manifold.wasm` keeps only generic graph/bus/event/meter/resource/command/dynamic-module exports (42 total), and `cargo check -p manifold-core --no-default-features` must always build with zero pack crates linked.
+   - Any pack crate that another pack crate depends on as an `rlib` must gate `export_node_module!` behind `default = ["module"]` and be depended on with `default-features = false` so `cdylib` Wasm builds never collide on `manifold_node_*` symbols.
+   - The `NodeRegistry` must travel with `NativeProject`, `PreparedNativeProject`, `GraphWorkspace`, `ProjectJsRuntime`, `GraphHost`, and the CLAP/VST3/Wasm hosts so live graph edits, sample replacement, save/reopen, and native JS packaging all resolve packs and custom nodes consistently.
 4. **Single source of truth for node catalogs and skills:**
    - Rust node/port definitions in `manifold-core` drive the generated JS/TS catalog (`./scripts/check-port-catalog.sh`).
-   - `skills/manifold/SKILL.md` and `packages/manifold/SKILL.md` must stay byte-identical (`diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md`). Whenever you change public JS/TS APIs, entrypoints, or primitives, update both.
+   - `skills/manifold/SKILL.md` and `skills/manifold/references/*` must stay byte-identical to `packages/manifold/SKILL.md` and `packages/manifold/references/*` (`diff -ru skills/manifold packages/manifold` on those files). Whenever you change public JS/TS APIs, entrypoints, packs, or primitives, update both.
 
 ---
 
@@ -37,23 +39,24 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 ### Rust workspace (`crates/`)
 | Crate | Responsibility |
 |---|---|
-| `crates/manifold-node` | Lightweight zero-bloat node contract (`CustomNode`, `CustomNodeFactory`, `CustomProcessCtx`, `NodeRegistry`, `EventKind`, typed resource/command port) and `manifold-node-v1` dynamic `.wasm` module ABI (`export_node_module!`). |
+| `crates/manifold-node` | Lightweight zero-bloat node contract (`CustomNode`, `CustomNodeFactory`, `CustomProcessCtx`, `NodeRegistry`, `EventKind`, `SignalKind::Partials`, `receive_resource` / `export_resource` / `apply_command` / `transfer_state_from` / `always_active`) and `manifold-node-v1` dynamic `.wasm` module ABI (`export_node_module!`). |
 | `crates/manifold-pack-fx` | Modular FX DSP pack (22 effects: reverb, shimmer, delays, chorus, phaser, dynamics, saturation, filters) — dynamic `runtime/packs/manifold-fx.wasm` or statically linked via `pack-fx`. |
-| `crates/manifold-pack-spectral` | Spectral/EQ/granular pack (`eq8`, `three-band-eq`, `legacy-filter`, `granulator`, `spectrum-analyzer`, `fft-spectrum`, `phase_vocoder`, `sine_bank`, `partial_nodes`, `temporal_partials`, `spectral_targets`) — dynamic `runtime/packs/manifold-spectral.wasm` or statically linked via `pack-spectral`. |
+| `crates/manifold-pack-spectral` | Spectral/EQ/granular/additive pack (13 nodes: `eq8`, `three-band-eq`, `legacy-filter`, `granulator`, `spectrum-analyzer`, `fft-spectrum`, `phase-vocoder`, `partial-set`, `partial-shape`, `partial-drive`, `partial-morph`, `temporal-resynth`, `sine-bank`) — dynamic `runtime/packs/manifold-spectral.wasm` or statically linked via `pack-spectral`. |
+| `crates/manifold-pack-main` | Multi-voice additive/spectral voice bank pack (`main-voice-bank`) — dynamic `runtime/packs/manifold-main.wasm`. |
+| `crates/manifold-pack-sampler` | Sample playback pack (`sample-region`, `sample-instrument`, sample analysis) — dynamic `runtime/packs/manifold-sampler.wasm` or statically linked via `pack-sampler`. |
+| `crates/manifold-pack-looper` | Looping & retrospective capture pack (10 nodes: `loop-capture`, `retrospective-capture`, `loop-layer`, `playback-gate`, `transport-state`, `record-state`, `record-mode-policy`, `musical-quantizer`, `tempo-inference`, `forward-commit-scheduler`) — dynamic `runtime/packs/manifold-looper.wasm` or statically linked via `pack-looper`. |
 | `crates/manifold-pack-tape` | M-201 varispeed tape deck + Beat Shuffle (`tape_deck`, `manifold/tape-deck`, and standalone `manifold_tape_*` Wasm ABI) — dynamic `runtime/packs/manifold-tape.wasm` or statically linked via `pack-tape`. |
-| `crates/manifold-pack-sampler` | Sample region, sample instrument, and sample analysis library crate. |
-| `crates/manifold-pack-looper` | Loop capture, loop layer, looper control, and capture timing library crate. |
-| `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan`, core DSP primitives, `MidiArpeggiator`, and portable graph execution (`native` + `wasm32-unknown-unknown`). |
-| `crates/manifold-web` | Thin `wasm32` ABI for browser `AudioWorklet` (`manifold.wasm` and `manifold-prepared.wasm`), both loading dynamic `manifold-node-v1` packs & custom nodes on demand. |
+| `crates/manifold-pack-analysis` | Standalone off-thread sample/pitch/spectral analysis worker Wasm module (`runtime/packs/manifold-analysis.wasm`). |
+| `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan`, 55 core DSP/MIDI/CV primitives, and portable graph execution (`native` + `wasm32-unknown-unknown`). Builds with zero packs under `--no-default-features`. |
+| `crates/manifold-web` | Thin `wasm32` ABI for browser `AudioWorklet` (`manifold.wasm` 42 generic exports, `manifold-prepared.wasm`), both loading dynamic `manifold-node-v1` packs & user custom `.wasm` nodes on demand. |
 | `crates/manifold-native` | Native project parsing, off-thread preparation, state handoff, sample/loop publication, and Rust `GraphWorkspace`. |
 | `crates/manifold-project-js` | Native QuickJS control-thread runtime (`rquickjs`), bounded execution budgets, and packaged JS project host (strictly off the audio thread). |
 | `crates/manifold-services` | Native host services (OSC, TCP/UDP, clock/Link adapters) — strictly off the audio thread, zero GPL. |
 | `crates/manifold-plugin-host` | Shared lock-free native plug-in runtime (`GraphHost`) bridging format adapters and live edits. |
-| `crates/manifold-clap` | Thin MIT CLAP plug-in adapter. |
-| `crates/manifold-vst3` | Thin VST3 plug-in adapter. |
-| `crates/manifold-editor` | Native WebView editor host binary for plug-in UIs. |
+| `crates/manifold-clap` | Thin MIT CLAP plug-in adapter (`Manifold.clap`, Graph class only). |
+| `crates/manifold-vst3` | Thin VST3 plug-in adapter (`Manifold.vst3`, Graph pair only). |
+| `crates/manifold-editor` | Native WebView editor host binary (`manifold-editor`) for plug-in UIs. |
 | `crates/manifold-ui` | Presentation-only `egui` client. |
-| `projects/fx-slot-swap-rust` | Rust workspace example demonstrating host-driven FX slot swapping. |
 
 ### JavaScript / TypeScript (`packages/`, `web/`, `skills/`)
 | Path | Responsibility |
@@ -89,6 +92,10 @@ npm --prefix web run build
 
 # Skill parity
 diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
+diff -ru skills/manifold/references packages/manifold/references
+
+# Lean core (zero pack crates linked)
+cargo check -p manifold-core --no-default-features
 
 # Native Linux x86_64 plug-in bundles (when touching native/plugin crates)
 ./scripts/build-clap.sh
