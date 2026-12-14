@@ -1,38 +1,6 @@
 use super::*;
 
 impl GraphDescription {
-    pub fn capture_ring_bytes(&self, sample_rate: f32) -> Result<usize, GraphError> {
-        if !sample_rate.is_finite() || sample_rate <= 1.0 {
-            return Err(GraphError::InvalidPreparation);
-        }
-        #[cfg(not(feature = "pack-looper"))]
-        {
-            Ok(0)
-        }
-        #[cfg(feature = "pack-looper")]
-        self.nodes.iter().try_fold(0usize, |total, node| {
-            let (seconds, buffers): (f32, usize) = match node.kind {
-                NodeKind::LoopCapture {
-                    capacity_seconds, ..
-                }
-                | NodeKind::RetrospectiveCapture { capacity_seconds } => (capacity_seconds, 1),
-                NodeKind::LoopLayer { capacity_seconds } => (capacity_seconds, 3),
-                _ => return Ok(total),
-            };
-            if !node.kind.valid() {
-                return Err(GraphError::InvalidParameter(node.id));
-            }
-            let frames = (sample_rate * seconds).round();
-            if !frames.is_finite() || frames >= (usize::MAX / 24) as f32 {
-                return Err(GraphError::ResourceSizeOverflow);
-            }
-            let bytes = total
-                .checked_add((frames as usize).max(1) * 8 * buffers)
-                .ok_or(GraphError::ResourceSizeOverflow)?;
-            Ok(bytes)
-        })
-    }
-
     pub fn compile(
         &self,
         sample_rate: f32,
@@ -94,7 +62,6 @@ impl GraphDescription {
         {
             return Err(GraphError::InvalidPreparation);
         }
-        self.capture_ring_bytes(sample_rate)?;
         let mut index_by_id = HashMap::with_capacity(self.nodes.len());
         let mut output = None;
         for (index, spec) in self.nodes.iter().enumerate() {
@@ -204,8 +171,6 @@ impl GraphDescription {
         }
         let is_always_active = |kind: &NodeKind| -> bool {
             match kind {
-                #[cfg(feature = "pack-looper")]
-                NodeKind::RetrospectiveCapture { .. } | NodeKind::LoopLayer { .. } => true,
                 NodeKind::Custom { spec, .. } => {
                     registry.get(&spec.type_id).is_some_and(|f| f.always_active())
                 }

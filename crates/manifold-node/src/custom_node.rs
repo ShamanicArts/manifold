@@ -377,9 +377,15 @@ pub struct NodeCapabilities {
     pub capture_ring: bool,
     /// Plays a recorded loop layer whose content is saved back as its asset.
     pub loop_layer: bool,
-    /// Carries runtime state across a live hot-swap
-    /// ([`CustomNode::transfer_state_from`]).
+    /// Carries owned runtime state (assets, rings, voices) across a live
+    /// hot-swap ([`CustomNode::transfer_state_from`]) when the host's prepared
+    /// resource/loop table pairs the old and new instance.
     pub transfers_state: bool,
+    /// Carries bounded processing history (filter/delay memories, transport or
+    /// tempo state) across an identity-matched live edit through
+    /// [`CustomNode::transfer_state_from`]`(previous, &[])`. Never moves assets;
+    /// every surviving instance of the type is offered its predecessor.
+    pub transfers_live_state: bool,
     /// Can share another node's asset through a project `sampleBindings` entry.
     pub supports_sample_sharing: bool,
 }
@@ -392,6 +398,7 @@ impl NodeCapabilities {
         capture_ring: false,
         loop_layer: false,
         transfers_state: false,
+        transfers_live_state: false,
         supports_sample_sharing: false,
     };
 
@@ -407,6 +414,7 @@ impl NodeCapabilities {
             ("captureRing", self.capture_ring),
             ("loopLayer", self.loop_layer),
             ("transfersState", self.transfers_state),
+            ("transfersLiveState", self.transfers_live_state),
             ("supportsSampleSharing", self.supports_sample_sharing),
         ] {
             if enabled {
@@ -447,6 +455,7 @@ impl NodeCapabilities {
             capture_ring: flag("captureRing")?,
             loop_layer: flag("loopLayer")?,
             transfers_state: flag("transfersState")?,
+            transfers_live_state: flag("transfersLiveState")?,
             supports_sample_sharing: flag("supportsSampleSharing")?,
         })
     }
@@ -725,6 +734,15 @@ pub trait CustomNode: Send + Sync + 'static {
     /// optional control-thread-prepared scalars (such as loop control intents).
     /// Must NEVER allocate, lock, or block. Default: `false`.
     fn transfer_state_from(&mut self, _previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        false
+    }
+
+    /// Bind `target` (another node, normally of the same type) to this node's
+    /// already prepared resource in `slot` without copying it, e.g. sample
+    /// regions sharing one PCM allocation (`NodeCapabilities::supports_sample_sharing`).
+    /// Control thread, between process blocks; the swapped-out resource of the
+    /// target is released here, never in `process`. Default: `false`.
+    fn share_resource_with(&self, _slot: u32, _target: &mut dyn CustomNode) -> bool {
         false
     }
 

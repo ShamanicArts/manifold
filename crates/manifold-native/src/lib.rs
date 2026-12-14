@@ -13,16 +13,20 @@ pub use manifold_core::io::{
     InputBuffers, OutputBuffers, prepare_planar_buffer,
 };
 use manifold_core::node_catalog::WorkspaceType;
-use manifold_core::sine_bank::PartialSet;
-use manifold_core::temporal_partials::TemporalFrame;
+use manifold_node::resource;
 use manifold_pack_main::voice_bank::MainTemporalRecipe;
+use manifold_pack_spectral::sine_bank::PartialSet;
+use manifold_pack_spectral::temporal_partials::TemporalFrame;
 
+/// A catalog type as a graph node: core kinds by ABI code, official pack
+/// kinds as `NodeKind::Custom` through the same factories hosts prepare.
 pub(crate) fn workspace_node_kind(spec: &WorkspaceType, a: f32, b: f32) -> Option<NodeKind> {
-    if spec.id == "main-voice-bank" {
-        return (a.is_finite() && a.fract() == 0.0 && (9.0..=12.0).contains(&a))
-            .then(|| manifold_pack_main::main_voice_bank_kind(a as u32));
+    if spec.id == "main-voice-bank"
+        && !(a.is_finite() && a.fract() == 0.0 && (9.0..=12.0).contains(&a))
+    {
+        return None;
     }
-    NodeKind::from_abi_code(spec.code, a, b)
+    spec.node_kind(a, b, packs::official_registry())
 }
 
 pub mod author;
@@ -37,7 +41,11 @@ pub mod live_events;
 pub mod live_parameters;
 pub mod live_routes;
 pub mod loop_state_mailbox;
+pub mod pack_port;
+pub mod packs;
 pub mod parameters;
+
+pub use pack_port::PackPort;
 pub mod project;
 
 use parameters::{
@@ -96,26 +104,26 @@ impl NativeProcessor {
 
     /// Carry supported node histories across an authored graph publication.
     /// Call only with exclusive access at a block boundary.
-    pub fn transfer_live_state_from(&mut self, previous: &Self) -> usize {
-        self.plan.transfer_live_state_from(&previous.plan)
+    pub fn transfer_live_state_from(&mut self, previous: &mut Self) -> usize {
+        self.plan.transfer_live_state_from(&mut previous.plan)
     }
 
     pub fn transfer_live_state_by_ids(
         &mut self,
-        previous: &Self,
+        previous: &mut Self,
         identity: &[(manifold_core::graph::NodeId, manifold_core::graph::NodeId)],
     ) -> usize {
         self.plan
-            .transfer_live_state_by_ids(&previous.plan, identity)
+            .transfer_live_state_by_ids(&mut previous.plan, identity)
     }
 
     pub fn transfer_live_state_by_resolver(
         &mut self,
-        previous: &Self,
+        previous: &mut Self,
         previous_id: impl Fn(manifold_core::graph::NodeId) -> Option<manifold_core::graph::NodeId>,
     ) -> usize {
         self.plan
-            .transfer_live_state_by_resolver(&previous.plan, previous_id)
+            .transfer_live_state_by_resolver(&mut previous.plan, previous_id)
     }
 
     /// Prepare all kernels and scratch outside the host's process callback.
@@ -147,7 +155,8 @@ impl NativeProcessor {
         Self::prepare_inner(graph, sample_rate, max_frames, patchable, Some(layout))
     }
 
-    /// Prepare a graph whose custom nodes resolve through `registry`.
+    /// Prepare a graph whose custom nodes resolve through `registry`; official
+    /// `manifold/*` packs it lacks are added on demand ([`packs::resolve`]).
     /// Factories allocate here, on the control thread, never in `process`.
     pub fn prepare_with_registry(
         graph: &GraphDescription,
@@ -160,20 +169,7 @@ impl NativeProcessor {
         if max_frames > 65_536 {
             return Err(NativeError::BlockTooLarge);
         }
-        let needs_main_pack = !registry.contains("manifold/main-voice-bank")
-            && graph.nodes.iter().any(|n| {
-                matches!(
-                    &n.kind,
-                    NodeKind::Custom { spec, .. } if spec.type_id == "manifold/main-voice-bank"
-                )
-            });
-        let plan = if needs_main_pack {
-            let mut combined = registry.clone();
-            manifold_pack_main::register_all(&mut combined)?;
-            graph.compile_with_registry(sample_rate, max_frames, patchable, io, &combined)?
-        } else {
-            graph.compile_with_registry(sample_rate, max_frames, patchable, io, registry)?
-        };
+        let plan = packs::compile(graph, sample_rate, max_frames, patchable, io, registry)?;
         Ok(Self::from_plan(plan, max_frames))
     }
 
@@ -254,17 +250,14 @@ impl NativeProcessor {
         patchable: bool,
         io: Option<&IoLayout>,
     ) -> Result<Self, NativeError> {
-        if max_frames > 65_536 {
-            return Err(NativeError::BlockTooLarge);
-        }
-        let plan = if let Some(layout) = io {
-            graph.compile_with_io(sample_rate, max_frames, patchable, layout)?
-        } else if patchable {
-            graph.compile_patchable(sample_rate, max_frames)?
-        } else {
-            graph.compile(sample_rate, max_frames)?
-        };
-        Ok(Self::from_plan(plan, max_frames))
+        Self::prepare_with_registry(
+            graph,
+            sample_rate,
+            max_frames,
+            patchable,
+            io,
+            project::empty_registry(),
+        )
     }
 
     fn from_plan(plan: ExecutionPlan, max_frames: usize) -> Self {
@@ -317,7 +310,10 @@ impl NativeProcessor {
         values: &mut [f32],
         node: NodeId,
     ) {
-        if plan.capture_revision(node).is_none() {
+        if !plan
+            .node_capabilities(node)
+            .is_some_and(|caps| caps.capture_ring || caps.loop_layer)
+        {
             return;
         }
         for (index, parameter) in parameters.iter().enumerate() {
@@ -350,6 +346,7 @@ impl NativeProcessor {
 
     /// Host control transaction: call only with exclusive access to this
     /// processor. Subsequent process blocks freeze the requested window.
+    /// May grow staging storage; `0` requests the whole take.
     pub fn begin_capture_staging(&mut self, node: NodeId, requested_frames: usize) -> bool {
         self.plan.begin_capture_staging(node, requested_frames)
     }
@@ -510,6 +507,7 @@ impl NativeProcessor {
         self.plan.load_sample_stereo(node, stereo, source_rate)
     }
 
+    /// Bind `target` to `source`'s prepared PCM (one allocation, own cursors).
     pub fn share_sample_region(&mut self, source: NodeId, target: NodeId) -> bool {
         self.plan.share_sample_region(source, target)
     }
@@ -531,7 +529,7 @@ impl NativeProcessor {
     ) -> bool {
         let (meta, data) = manifold_pack_main::encode_temporal_frames_resource(&frames, &recipe);
         self.plan
-            .load_node_resource(node, 0, manifold_node::resource::TEMPORAL_RAW_FRAMES, &meta, &data)
+            .load_node_resource(node, 0, resource::TEMPORAL_RAW_FRAMES, &meta, &data)
     }
 
     pub fn set_main_temporal_speed(&mut self, node: NodeId, speed: f32) -> bool {

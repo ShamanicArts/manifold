@@ -2,8 +2,20 @@
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry,
 };
+
+/// Processing history (filter/shaper memories) survives identity-matched live
+/// edits: `distortion`, `stereo-widener`, `wave-shaper`.
+pub const LIVE_STATE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    transfers_live_state: true,
+    ..NodeCapabilities::NONE
+};
+
+/// Downcast a sibling instance for [`CustomNode::transfer_state_from`].
+fn sibling<T: 'static>(previous: &mut dyn CustomNode) -> Option<&mut T> {
+    previous.as_any_mut().and_then(|any| any.downcast_mut::<T>())
+}
 
 fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) -> CustomParamSpec {
     let mut p = CustomParamSpec::float(id, name, name, min, max, default, "");
@@ -225,11 +237,18 @@ impl CustomNode for DistortionNode {
     fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
     fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
     fn reset(&mut self) { self.0.reset(); }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else { return false; };
+        self.0.transfer_processing_state_from(&prev.0);
+        true
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
 }
 
 pub struct DistortionFactory(CustomNodeSpec);
 impl CustomNodeFactory for DistortionFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
     fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(DistortionNode(crate::distortion::Distortion::new(sr, 4.0, 0.7, 0.8))))
@@ -388,7 +407,10 @@ impl CustomNodeFactory for MidSideFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
     fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(MidSideNode(crate::mid_side::MidSide::new(sr, 0, 1.0))))
+        // Catalog constructor args `mode` (a) and `width` (b) arrive as named config.
+        let mode = config.get_f32("mode").unwrap_or(0.0).round().clamp(0.0, 1.0) as u32;
+        let width = config.get_f32("width").unwrap_or(1.0);
+        Ok(Box::new(MidSideNode(crate::mid_side::MidSide::new(sr, mode, width))))
     }
 }
 
@@ -768,11 +790,17 @@ impl CustomNode for StereoWidenerNode {
     fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
     fn reset(&mut self) { self.0.reset(); }
     fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.correlation()) }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else { return false; };
+        self.0.transfer_processing_state_from(&prev.0)
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
 }
 
 pub struct StereoWidenerFactory(CustomNodeSpec);
 impl CustomNodeFactory for StereoWidenerFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
     fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(StereoWidenerNode(crate::stereo_widener::StereoWidener::new(sr, crate::stereo_widener::DEFAULTS))))
@@ -889,11 +917,17 @@ impl CustomNode for WaveShaperNode {
     fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
     fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
     fn reset(&mut self) { self.0.reset(); }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else { return false; };
+        self.0.transfer_processing_state_from(&prev.0)
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
 }
 
 pub struct WaveShaperFactory(CustomNodeSpec);
 impl CustomNodeFactory for WaveShaperFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
     fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(WaveShaperNode(crate::waveshaper::WaveShaper::new(sr, crate::waveshaper::DEFAULTS))))
@@ -920,31 +954,32 @@ pub fn wave_shaper_factory() -> WaveShaperFactory {
 }
 
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
-    registry.register(allpass_factory())?;
-    registry.register(bit_crusher_factory())?;
-    registry.register(chorus_factory())?;
-    registry.register(comb_factory())?;
-    registry.register(compressor_factory())?;
-    registry.register(distortion_factory())?;
-    registry.register(formant_filter_factory())?;
-    registry.register(frequency_shift_factory())?;
-    registry.register(limiter_factory())?;
-    registry.register(mid_side_factory())?;
-    registry.register(multitap_delay_factory())?;
-    registry.register(phaser_factory())?;
-    registry.register(pitch_shifter_factory())?;
-    registry.register(resonator_factory())?;
-    registry.register(reverb_factory())?;
-    registry.register(reverse_delay_factory())?;
-    registry.register(shimmer_factory())?;
-    registry.register(stereo_delay_factory())?;
-    registry.register(stereo_widener_factory())?;
-    registry.register(stutter_factory())?;
-    registry.register(transient_shaper_factory())?;
-    registry.register(wave_shaper_factory())?;
+    registry.register_or_match(allpass_factory())?;
+    registry.register_or_match(bit_crusher_factory())?;
+    registry.register_or_match(chorus_factory())?;
+    registry.register_or_match(comb_factory())?;
+    registry.register_or_match(compressor_factory())?;
+    registry.register_or_match(distortion_factory())?;
+    registry.register_or_match(formant_filter_factory())?;
+    registry.register_or_match(frequency_shift_factory())?;
+    registry.register_or_match(limiter_factory())?;
+    registry.register_or_match(mid_side_factory())?;
+    registry.register_or_match(multitap_delay_factory())?;
+    registry.register_or_match(phaser_factory())?;
+    registry.register_or_match(pitch_shifter_factory())?;
+    registry.register_or_match(resonator_factory())?;
+    registry.register_or_match(reverb_factory())?;
+    registry.register_or_match(reverse_delay_factory())?;
+    registry.register_or_match(shimmer_factory())?;
+    registry.register_or_match(stereo_delay_factory())?;
+    registry.register_or_match(stereo_widener_factory())?;
+    registry.register_or_match(stutter_factory())?;
+    registry.register_or_match(transient_shaper_factory())?;
+    registry.register_or_match(wave_shaper_factory())?;
     Ok(())
 }
 
+#[cfg(feature = "module")]
 manifold_node::export_node_module!(
     allpass_factory,
     bit_crusher_factory,

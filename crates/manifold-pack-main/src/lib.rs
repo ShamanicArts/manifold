@@ -10,9 +10,9 @@ pub mod voice_bank;
 use std::sync::Arc;
 
 use manifold_core::graph::NodeKind;
-use manifold_core::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
-use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
-use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
+use manifold_pack_spectral::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
+use manifold_pack_spectral::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
+use manifold_pack_spectral::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
 use manifold_node::{
     resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeCapabilities, NodeRegistry,

@@ -1,32 +1,37 @@
 //! One place that answers "what does this node type opt into?" for project
 //! parsing, saving, loop state, live edits and hand-off planning.
 //!
-//! Registry factories are authoritative (third-party nodes and dynamically
-//! registered packs declare `CustomNodeFactory::capabilities`). Built-in
-//! statically linked kinds fall back to their owning pack's declaration, so no
-//! caller has to keep its own list of node type strings.
+//! Registry factories are authoritative: third-party nodes and official packs
+//! alike declare `CustomNodeFactory::capabilities`. Official `manifold/*` packs
+//! are always available to native hosts (registered on demand at preparation),
+//! so their declarations resolve even with an empty caller registry. No caller
+//! keeps its own list of node type strings.
 
 use manifold_core::custom_node::{NodeCapabilities, NodeRegistry};
+use manifold_core::graph::NodeKind;
+
+use crate::packs::official_registry;
 
 /// Capabilities of `type_id` as written in a project document (`"sample-region"`,
 /// `"acme/custom-sampler"`, ...). Looks up `type_id`, then `manifold/{type_id}`,
-/// in `registry`, then the built-in catalog. Control-thread only.
+/// in `registry`, then in the official packs. Control-thread only.
 pub fn node_capabilities(type_id: &str, registry: &NodeRegistry) -> NodeCapabilities {
-    if let Some(factory) = registry.get(type_id) {
-        return factory.capabilities();
-    }
-    if !type_id.contains('/') {
-        if let Some(factory) = registry.get(&format!("manifold/{type_id}")) {
-            return factory.capabilities();
-        }
-    }
-    match type_id {
-        // Main is always available to native hosts (registered on demand at
-        // preparation), so its declaration is known even with an empty registry.
-        "main-voice-bank" | "manifold/main-voice-bank" => {
-            manifold_pack_main::MAIN_VOICE_BANK_CAPABILITIES
-        }
-        _ => manifold_core::node_catalog::builtin_capabilities(type_id),
+    let official = (!type_id.contains('/')).then(|| format!("manifold/{type_id}"));
+    [registry, official_registry()]
+        .into_iter()
+        .find_map(|registry| {
+            registry
+                .get(type_id)
+                .or_else(|| official.as_deref().and_then(|id| registry.get(id)))
+        })
+        .map_or(NodeCapabilities::NONE, |factory| factory.capabilities())
+}
+
+/// Capabilities of a constructed graph node (core kinds declare none).
+pub fn kind_capabilities(kind: &NodeKind, registry: &NodeRegistry) -> NodeCapabilities {
+    match kind {
+        NodeKind::Custom { spec, .. } => node_capabilities(&spec.type_id, registry),
+        _ => NodeCapabilities::NONE,
     }
 }
 

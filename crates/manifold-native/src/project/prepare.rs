@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use manifold_core::custom_node::NodeRegistry;
 
-use manifold_core::graph::NodeKind;
 use manifold_pack_main::voice_bank::MainTemporalRecipe;
-use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
-use manifold_core::temporal_partials::analyze_temporal_stereo;
+use manifold_pack_spectral::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
+use manifold_pack_spectral::temporal_partials::analyze_temporal_stereo;
 
 use crate::NativeProcessor;
+use crate::capabilities::{kind_capabilities, records_takes};
 
 use super::*;
 
@@ -151,16 +151,15 @@ impl NativeProject {
         let mut loop_specs = Vec::new();
         let mut capture_capacity = 0;
         for node in &self.graph.nodes {
-            if !matches!(node.kind, NodeKind::LoopCapture { .. } | NodeKind::RetrospectiveCapture { .. }) { continue; }
             // Disconnected non-patchable loops can be absent from the plan.
+            let Some(caps) = processor.plan.node_capabilities(node.id) else { continue; };
+            if !caps.capture_ring { continue; }
             let Some(frames) = processor.capture_capacity(node.id) else { continue; };
             if !processor.reserve_capture_staging(node.id, frames) {
                 return Err(ProjectError::Invalid("capture staging allocation"));
             }
             capture_capacity = capture_capacity.max(frames);
-            if matches!(node.kind, NodeKind::LoopCapture { .. })
-                && processor.has_prepared_node(node.id)
-            {
+            if records_takes(caps) {
                 loop_specs.push((node.id as u32, frames));
             }
         }
@@ -173,7 +172,8 @@ impl NativeProject {
                     .iter()
                     .find(|node| node.id == u64::from(asset.node))
                     .and_then(|node| {
-                        matches!(node.kind, NodeKind::LoopCapture { .. }).then_some(asset.node)
+                        records_takes(kind_capabilities(&node.kind, &self.registry))
+                            .then_some(asset.node)
                     })
             })
             .collect();

@@ -224,6 +224,22 @@ impl CustomNode for SampleRegionNode {
         Some((meta_len, copied * 2))
     }
 
+    fn share_resource_with(&self, slot: u32, target: &mut dyn CustomNode) -> bool {
+        if slot != 0 {
+            return false;
+        }
+        let Some(prepared) = self.player.prepared_source() else {
+            return false;
+        };
+        let Some(target) = target.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+            return false;
+        };
+        // Each region keeps its own cursor; the retired source drops here, off `process`.
+        drop(target.player.replace_prepared(&prepared));
+        target.source_rate = self.source_rate;
+        true
+    }
+
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
             return false;
@@ -479,8 +495,8 @@ pub fn sample_instrument_factory() -> SampleInstrumentFactory {
 }
 
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
-    registry.register(sample_region_factory())?;
-    registry.register(sample_instrument_factory())?;
+    registry.register_or_match(sample_region_factory())?;
+    registry.register_or_match(sample_instrument_factory())?;
     Ok(())
 }
 

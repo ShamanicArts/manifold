@@ -277,9 +277,7 @@ impl NativeProject {
         frames: usize,
     ) -> Result<StagedRoute, ProjectError> {
         let registry = Arc::clone(&current.registry);
-        let mut plan = current
-            .graph
-            .compile_with_registry(rate, frames, true, None, &registry)
+        let mut plan = crate::packs::compile(&current.graph, rate, frames, true, None, &registry)
             .map_err(|error| ProjectError::Prepare(error.into()))?;
         plan.set_route_from(
             u64::from(to),

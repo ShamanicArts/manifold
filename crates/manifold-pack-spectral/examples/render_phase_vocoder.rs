@@ -1,5 +1,5 @@
 //! Isolated native Rust phase vocoder capture for legacy comparison.
-use manifold_core::phase_vocoder::PhaseVocoder;
+use manifold_pack_spectral::phase_vocoder::PhaseVocoder;
 use std::io::Write;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

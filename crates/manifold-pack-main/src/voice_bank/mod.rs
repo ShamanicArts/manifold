@@ -24,15 +24,15 @@ use self::allocator::{
     EnvelopePhase, MAIN_VOICE_COUNT, MainVoiceAllocator, MainVoiceSlot,
 };
 use manifold_core::oscillator::Oscillator;
-use manifold_core::phase_vocoder::PhaseVocoder;
+use manifold_pack_spectral::phase_vocoder::PhaseVocoder;
 use manifold_core::phrase_gain::PhraseGain;
 use manifold_core::ring_modulator::RingModulator;
-use manifold_core::sample_region::{PreparedStereo, RetiredStereo, SampleRegion, ValidatedStereo};
-use manifold_core::sine_bank::{DEFAULTS as SINE_DEFAULTS, PartialSet, SineBank};
-use manifold_core::spectral_targets::{
+use manifold_pack_sampler::sample_region::{PreparedStereo, RetiredStereo, SampleRegion, ValidatedStereo};
+use manifold_pack_spectral::sine_bank::{DEFAULTS as SINE_DEFAULTS, PartialSet, SineBank};
+use manifold_pack_spectral::spectral_targets::{
     AddFlavor, MorphRecipe, SpectralShape, prepare_add_target, prepare_morph_target,
 };
-use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames};
+use manifold_pack_spectral::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames};
 use manifold_core::wave_add_oscillator::{WaveAddOscillator, prepare_default_tables};
 
 pub const MAX_MAIN_TEMPORAL_TARGETS: usize = 256;
@@ -1515,7 +1515,7 @@ mod tests {
         assert_eq!(left, expected_left);
         assert_eq!(right, expected_right);
     }
-    use manifold_core::sine_bank::Partial;
+    use manifold_pack_spectral::sine_bank::Partial;
 
     fn target(harmonics: &[(f32, f32)]) -> PartialSet {
         let mut set = PartialSet {

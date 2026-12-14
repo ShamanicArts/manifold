@@ -1,4 +1,7 @@
 //! Native reference for eight note voices sharing one decoded sample.
+#[path = "support/packs.rs"]
+mod packs;
+
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use std::io::Write;
@@ -53,11 +56,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ))
         })
         .collect::<Result<_, Box<dyn std::error::Error>>>()?;
-    let mut plan = GraphDescription {
+    let plan = GraphDescription {
         nodes: vec![
             NodeSpec {
                 id: 2,
-                kind: NodeKind::SampleInstrument,
+                kind: packs::node("sample-instrument"),
             },
             NodeSpec {
                 id: 3,
@@ -70,8 +73,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             input_port: 0,
             output_port: 0,
         }],
-    }
-    .compile(output_rate, block)?;
+    };
+    let mut plan = packs::compile(&plan, output_rate, block)?;
     if !plan.load_sample_stereo(2, sample, source_rate) {
         return Err("sample load rejected".into());
     }

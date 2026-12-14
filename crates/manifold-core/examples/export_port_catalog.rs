@@ -3,12 +3,25 @@
 
 use std::collections::BTreeMap;
 
-use manifold_core::graph::NodeKind;
+use manifold_core::custom_node::NodeRegistry;
 use manifold_core::node_catalog::{WORKSPACE_TYPES, constructor_fields};
 use manifold_core::parameter_catalog::workspace_parameters;
 use serde_json::{Value, json};
 
+/// Every official pack, so pack-served catalog types resolve to the same
+/// `NodeKind::Custom` a native host or the browser prepares.
+fn official_registry() -> NodeRegistry {
+    let mut registry = NodeRegistry::new();
+    manifold_pack_fx::pack::register_all(&mut registry).expect("fx pack");
+    manifold_pack_spectral::pack::register_all(&mut registry).expect("spectral pack");
+    manifold_pack_sampler::pack::register_all(&mut registry).expect("sampler pack");
+    manifold_pack_looper::pack::register_all(&mut registry).expect("looper pack");
+    manifold_pack_main::register_all(&mut registry).expect("main pack");
+    registry
+}
+
 fn main() {
+    let registry = official_registry();
     let catalog: BTreeMap<_, Value> = WORKSPACE_TYPES
         .into_iter()
         .map(|entry| {
@@ -19,11 +32,9 @@ fn main() {
                 b,
                 arg_count,
             } = entry;
-            let kind = if id == "main-voice-bank" {
-                manifold_pack_main::main_voice_bank_kind(a as u32)
-            } else {
-                NodeKind::from_abi_code(code, a as f32, b as f32).expect("catalog type code")
-            };
+            let kind = entry
+                .node_kind(a as f32, b as f32, &registry)
+                .expect("catalog type code or official pack node");
             assert_eq!(
                 kind.workspace_type_id(),
                 Some(id),
@@ -46,7 +57,7 @@ fn main() {
             let outputs: Vec<_> = (0..kind.output_port_count())
                 .map(|port| {
                     json!({
-                        "name": kind.output_port_name(port).unwrap(),
+                        "name": kind.output_port_label(port).unwrap(),
                         "signal": kind.output_port_signal(port).unwrap().name(),
                     })
                 })

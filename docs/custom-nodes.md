@@ -104,6 +104,8 @@ In addition to audio/control/MIDI I/O, parameters, and meters, `CustomNode` and
 - **Off-callback typed resources (`receive_resource` / `export_resource`):** upload PCM, wavetables, or partial tables (`uploadNodeResource`) and read back captured rings or metadata (`exportNodeResource`) through generic `manifold_resource_*` exports — never bespoke per-feature Wasm exports.
 - **Bounded commands (`apply_command`):** arm/clear/seek/stage between process blocks via `sendNodeCommand` (`manifold_command*`).
 - **Atomic hot-swap continuity (`transfer_state_from` + `as_any_mut`):** zero-allocation audio-thread handoff of ring buffers or playback state between consecutive prepared graph instances.
+  Declare which handoff a node takes part in with `CustomNodeFactory::capabilities`: `transfers_state` for owned assets/rings/voices paired by the host's prepared resource or loop table, `transfers_live_state` for bounded processing history (filter/delay memories, transport state) offered to every identity-matched survivor of a live edit.
+- **Zero-copy resource sharing (`share_resource_with`):** bind another node to an already prepared resource (e.g. sample regions sharing one PCM allocation, `supports_sample_sharing`) on the control thread.
 - **Processing roots (`CustomNodeFactory::always_active`):** return `true` for capture/recording nodes that must remain active even when their audio output is disconnected downstream.
 
 *(If another crate links your pack crate as an `rlib`, gate `export_node_module!` behind `#[cfg(feature = "module")]` with `default = ["module"]` and use `default-features = false` on the `rlib` dependency so `cdylib` Wasm builds never collide on `manifold_node_*` symbols.)*

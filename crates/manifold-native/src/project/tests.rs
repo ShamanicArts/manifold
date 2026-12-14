@@ -1,7 +1,7 @@
 
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use manifold_core::graph::NodeKind;
-    use manifold_core::sine_bank::Partial;
+    use manifold_pack_spectral::sine_bank::Partial;
     use super::*;
     use manifold_core::node_catalog::WORKSPACE_TYPES;
 
@@ -173,7 +173,7 @@
         for _ in 0..24 {
             assert_eq!(process(&mut current), process(&mut expected));
         }
-        assert_eq!(next.transfer_live_graph_history_from(&current), 2);
+        assert_eq!(next.transfer_live_graph_history_from(&mut current), 2);
         assert_eq!(process(&mut next), process(&mut expected));
     }
 
@@ -575,7 +575,7 @@
             .prepare_with_state(48_000.0, 128)
             .unwrap();
         assert_eq!(
-            prepared.processor.plan.capture_length(70_u32.into()),
+            prepared.processor.capture_length(70_u32.into()),
             Some(128)
         );
         let zero = [0.0; 128];
@@ -648,7 +648,7 @@
 
     #[test]
     fn native_sidechain_ring_stages_to_portable_sample_and_reopens() {
-        use manifold_core::capture_timing::{retrospective_frames, samples_per_bar};
+        use manifold_pack_looper::capture_timing::{retrospective_frames, samples_per_bar};
 
         let project = NativeProject::parse(include_bytes!(
             "../../../../projects/graph-workspace/retrospective-multisource.json"
@@ -900,7 +900,11 @@
             .iter()
             .find(|node| node.id == 5)
             .unwrap();
-        assert!(matches!(&vocoder.kind, NodeKind::PhaseVocoder { params } if params[4] == 9.0));
+        assert!(matches!(
+            &vocoder.kind,
+            NodeKind::Custom { spec, config }
+                if spec.type_id == "manifold/phase-vocoder" && config.get("fftOrder") == Some(9.0)
+        ));
         let mut prepared = project.prepare_with_state(48_000., 128).unwrap();
         let mut left = [0.; 128];
         let mut right = [0.; 128];
@@ -925,7 +929,11 @@
             .iter()
             .find(|node| node.id == 5)
             .unwrap();
-        assert!(matches!(&vocoder.kind, NodeKind::PhaseVocoder { params } if params[4] == 9.0));
+        assert!(matches!(
+            &vocoder.kind,
+            NodeKind::Custom { spec, config }
+                if spec.type_id == "manifold/phase-vocoder" && config.get("fftOrder") == Some(9.0)
+        ));
     }
 
     #[test]

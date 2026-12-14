@@ -1,9 +1,9 @@
-use manifold_core::sine_bank::{Partial, PartialSet};
-use manifold_core::spectral_targets::{
+use manifold_pack_spectral::sine_bank::{Partial, PartialSet};
+use manifold_pack_spectral::spectral_targets::{
     AddFlavor, MorphRecipe, SpectralShape, WaveRecipe, build_wave_recipe, prepare_add_target,
     prepare_morph_target,
 };
-use manifold_core::temporal_partials::{ExtractionMode, TemporalAnalysis, TemporalFrame};
+use manifold_pack_spectral::temporal_partials::{ExtractionMode, TemporalAnalysis, TemporalFrame};
 
 fn source() -> PartialSet {
     let mut set = PartialSet {

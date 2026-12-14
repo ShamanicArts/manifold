@@ -37,7 +37,6 @@ impl PreparedNativeProject {
             let node_id = node.id as u32;
             let frames = self
                 .processor
-                .plan
                 .capture_length(node.id.into())
                 .ok_or(ProjectError::Invalid("recording loop cannot be saved"))?;
             if frames == 0 {
@@ -53,8 +52,7 @@ impl PreparedNativeProject {
             let mut stereo = vec![0.0; frames * 2];
             if self
                 .processor
-                .plan
-                .copy_capture_interleaved(node.id.into(), 0, &mut stereo)
+                .copy_stopped_loop_interleaved(node.id.into(), 0, &mut stereo)
                 != frames
             {
                 return Err(ProjectError::Invalid("loop changed during save"));

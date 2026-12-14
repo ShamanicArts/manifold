@@ -18,6 +18,6 @@ manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler", 
 
 [features]
 default = ["module"]
-# Export the manifold-node-v1 module ABI (manifold-spectral.wasm). manifold-core
-# links this crate with default features off so lean core never carries it.
+# Export the manifold-node-v1 module ABI (manifold-spectral.wasm). Crates that
+# link this pack as an rlib turn default features off.
 module = []

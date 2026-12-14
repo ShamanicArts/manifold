@@ -11,7 +11,7 @@ use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use manifold_core::io::IoLayout;
 use manifold_core::node_catalog::workspace_type;
 use manifold_core::parameter_catalog::workspace_parameter;
-use manifold_core::sine_bank::{Partial, PartialSet};
+use manifold_pack_spectral::sine_bank::{Partial, PartialSet};
 use serde_json::Value;
 
 use crate::parameters::{HOST_SLOT_BASE, HostBinding, HostParameter};
@@ -63,11 +63,16 @@ fn parameter_range(kind: &str, id: u32) -> Option<(f32, f32, bool)> {
     workspace_parameter(kind, id).map(|spec| (spec.min as f32, spec.max as f32, spec.discrete))
 }
 
+/// Catalog-typed nodes (core kinds and official `manifold/*` packs alike) keep
+/// the shared parameter catalog as their contract; only registry-typed custom
+/// nodes take ranges from their own spec.
 fn configured_parameter_range(kind: &str, node: &NodeKind, id: u32) -> Option<(f32, f32, bool)> {
     if let NodeKind::Custom { spec, .. } = node {
-        return spec
-            .parameter_by_id(id)
-            .map(|param| (param.min, param.max, param.discrete));
+        if workspace_type(kind).is_none() {
+            return spec
+                .parameter_by_id(id)
+                .map(|param| (param.min, param.max, param.discrete));
+        }
     }
     if kind == "mixer" {
         let NodeKind::Mixer { inputs, .. } = node else {
@@ -92,7 +97,9 @@ fn endpoint_parameter(
     id: u32,
 ) -> Option<ParameterBounds> {
     let constructed = graph.nodes.iter().find(|entry| entry.id == u64::from(node))?;
-    if let NodeKind::Custom { spec, .. } = &constructed.kind {
+    if let NodeKind::Custom { spec, .. } = &constructed.kind
+        && workspace_type(kind).is_none()
+    {
         return spec.parameter_by_id(id).map(|param| ParameterBounds {
             min: f64::from(param.min),
             max: f64::from(param.max),
@@ -569,8 +576,10 @@ impl NativeProject {
             parsed_parameters.push(Parameter { node, id, value });
             host_parameters.push(HostParameter::new(node, id, min, max, discrete, value));
             if kind == "phase-vocoder" && id == 4 {
+                // The FFT order sizes the vocoder at preparation: it reaches the
+                // pack factory as `fftOrder` config, like the browser's pack loader.
                 let Some(NodeSpec {
-                    kind: NodeKind::PhaseVocoder { params },
+                    kind: NodeKind::Custom { config, .. },
                     ..
                 }) = graph
                     .nodes
@@ -579,7 +588,8 @@ impl NativeProject {
                 else {
                     return Err(ProjectError::Invalid("vocoder node"));
                 };
-                params[4] = value;
+                config.values.retain(|(name, _)| name != "fftOrder");
+                config.values.push(("fftOrder".into(), f64::from(value)));
             }
         }
         // A custom node's omitted parameters start at the `config` value of
@@ -590,6 +600,10 @@ impl NativeProject {
                 continue;
             };
             let node = graph_node.id as u32;
+            // Catalog-typed pack nodes author every catalog parameter (checked below).
+            if kinds.get(&node).is_some_and(|kind| workspace_type(kind).is_some()) {
+                continue;
+            }
             for param in &spec.parameters {
                 if !seen.insert((node, param.id)) {
                     continue;
@@ -627,7 +641,7 @@ impl NativeProject {
                 .find(|entry| entry.id == u64::from(node))
                 .unwrap()
                 .kind;
-            if matches!(constructed, NodeKind::Custom { .. }) {
+            if matches!(constructed, NodeKind::Custom { .. }) && workspace_type(kind).is_none() {
                 continue;
             }
             if (0..=64).any(|id| {
@@ -919,7 +933,7 @@ impl NativeProject {
             let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
             let index = uint(
                 required(entry, "target"),
-                (manifold_core::temporal_partials::MAX_TEMPORAL_FRAMES - 1) as u64,
+                (manifold_pack_spectral::temporal_partials::MAX_TEMPORAL_FRAMES - 1) as u64,
             )?;
             // Each node type declares its partial-set target slots: Main has its
             // wave and source sets, a sine bank and a partial-set source hold one

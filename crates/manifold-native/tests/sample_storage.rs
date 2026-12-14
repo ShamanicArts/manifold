@@ -1,5 +1,5 @@
-use manifold_core::sample_analysis::analyze_stereo;
-use manifold_core::sample_region::StereoSampleUpload;
+use manifold_pack_sampler::sample_analysis::analyze_stereo;
+use manifold_pack_sampler::sample_region::StereoSampleUpload;
 use manifold_native::AudioBlock;
 use manifold_native::author::GraphWorkspace;
 use manifold_native::project::NativeProject;

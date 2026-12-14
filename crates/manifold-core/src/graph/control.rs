@@ -166,8 +166,6 @@ impl ExecutionPlan {
                     values[0] = *current;
                     (1, values)
                 }
-                #[cfg(feature = "pack-fx")]
-                Kernel::StereoWidener(widener) => (2, widener.processing_state()),
                 _ => continue,
             };
             if count >= output.len() {
@@ -202,10 +200,6 @@ impl ExecutionPlan {
                     transferred += 1;
                 }
                 (Kernel::Gain { current, .. }, _) => *current = 0.0,
-                #[cfg(feature = "pack-fx")]
-                (Kernel::StereoWidener(widener), Some(record)) if record.kind == 2 => {
-                    transferred += usize::from(widener.restore_processing_state(record.values));
-                }
                 _ => {}
             }
         }
@@ -215,7 +209,7 @@ impl ExecutionPlan {
     /// Carry bounded DSP history for matching instances at a publication
     /// boundary. This scans the prepared node arrays without allocation.
     /// New gain instances fade in from zero; surviving gains keep their ramp.
-    pub fn transfer_live_state_from(&mut self, previous: &Self) -> usize {
+    pub fn transfer_live_state_from(&mut self, previous: &mut Self) -> usize {
         self.transfer_live_state_matching(previous, Some)
     }
 
@@ -224,7 +218,7 @@ impl ExecutionPlan {
     /// This method allocates nothing and may run at a block boundary.
     pub fn transfer_live_state_by_ids(
         &mut self,
-        previous: &Self,
+        previous: &mut Self,
         identity: &[(NodeId, NodeId)],
     ) -> usize {
         self.transfer_live_state_matching(previous, |id| {
@@ -239,7 +233,7 @@ impl ExecutionPlan {
     /// The resolver must be bounded and allocation free in an audio callback.
     pub fn transfer_live_state_by_resolver(
         &mut self,
-        previous: &Self,
+        previous: &mut Self,
         previous_id: impl Fn(NodeId) -> Option<NodeId>,
     ) -> usize {
         self.transfer_live_state_matching(previous, previous_id)
@@ -247,7 +241,7 @@ impl ExecutionPlan {
 
     fn transfer_live_state_matching(
         &mut self,
-        previous: &Self,
+        previous: &mut Self,
         previous_id: impl Fn(NodeId) -> Option<NodeId>,
     ) -> usize {
         if self.sample_rate != previous.sample_rate {
@@ -266,23 +260,11 @@ impl ExecutionPlan {
                 (Kernel::Svf(next), Some(Kernel::Svf(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
-                #[cfg(feature = "pack-spectral")]
-                (Kernel::Eq8(next), Some(Kernel::Eq8(old))) => {
-                    transferred += usize::from(next.transfer_processing_state_from(old));
-                }
-                #[cfg(feature = "pack-fx")]
-                (Kernel::WaveShaper(next), Some(Kernel::WaveShaper(old))) => {
-                    transferred += usize::from(next.transfer_processing_state_from(old));
-                }
                 (Kernel::Gain { current, .. }, Some(Kernel::Gain { current: old, .. })) => {
                     *current = *old;
                     transferred += 1;
                 }
                 (Kernel::Gain { current, .. }, _) => *current = 0.0,
-                #[cfg(feature = "pack-fx")]
-                (Kernel::StereoWidener(next), Some(Kernel::StereoWidener(old))) => {
-                    transferred += usize::from(next.transfer_processing_state_from(old));
-                }
                 (Kernel::Oscillator(next), Some(Kernel::Oscillator(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
@@ -315,34 +297,8 @@ impl ExecutionPlan {
                 (Kernel::SampleHold(next),Some(Kernel::SampleHold(old))) => {transferred+=usize::from(next.restore(old.meter(),old.trigger_high()));}
                 (Kernel::CvCompare(next),Some(Kernel::CvCompare(old))) => {next.transfer_processing_state_from(old);transferred+=1;}
                 (Kernel::CvRange(next),Some(Kernel::CvRange(old))) => {next.transfer_processing_state_from(old);transferred+=1;}
-                #[cfg(feature = "pack-looper")]
-                (Kernel::TransportState(next), Some(Kernel::TransportState(old))) => {
-                    *next = *old;
-                    transferred += 1;
-                }
-                #[cfg(feature = "pack-looper")]
-                (Kernel::RecordState(next), Some(Kernel::RecordState(old))) => {
-                    *next = *old;
-                    transferred += 1;
-                }
-                #[cfg(feature = "pack-looper")]
-                (Kernel::TempoInference(next), Some(Kernel::TempoInference(old))) => {
-                    transferred += usize::from(next.restore(old.tempo()));
-                }
-                #[cfg(feature = "pack-looper")]
-                (Kernel::ForwardCommitScheduler(next), Some(Kernel::ForwardCommitScheduler(old))) => {
-                    let tempo = next.tempo();
-                    *next = *old;
-                    next.set_tempo(tempo);
-                    transferred += 1;
-                }
                 (Kernel::NoiseGenerator(next),Some(Kernel::NoiseGenerator(old))) => {transferred+=usize::from(next.transfer_processing_state_from(old));}
                 (Kernel::RingModulator(next),Some(Kernel::RingModulator(old))) => {transferred+=usize::from(next.transfer_processing_state_from(old));}
-                #[cfg(feature = "pack-fx")]
-                (Kernel::Distortion(next), Some(Kernel::Distortion(old))) => {
-                    next.transfer_processing_state_from(old);
-                    transferred += 1;
-                }
                 (Kernel::Crossfader(next), Some(Kernel::Crossfader(old))) => {
                     next.current = old.current;
                     transferred += 1;
@@ -366,6 +322,34 @@ impl ExecutionPlan {
                     transferred += 1;
                 }
                 _ => {}
+            }
+        }
+        // Pack and third-party nodes that declare `transfers_live_state` carry
+        // their bounded processing history through the generic CustomNode port.
+        for index in 0..self.nodes.len() {
+            let accepts_midi = match &self.nodes[index].kernel {
+                Kernel::Custom { spec, caps, .. } if caps.transfers_live_state => {
+                    spec.accepts_midi()
+                }
+                _ => continue,
+            };
+            if accepts_midi && !self.midi_history_matches(index, previous, &previous_id) {
+                continue;
+            }
+            let Some(old_id) = previous_id(self.nodes[index].id) else {
+                continue;
+            };
+            let Some(old) = previous.nodes.iter_mut().find(|old| old.id == old_id) else {
+                continue;
+            };
+            if let (
+                Kernel::Custom { node: next, spec: next_spec, .. },
+                Kernel::Custom { node: old, spec: old_spec, .. },
+            ) = (&mut self.nodes[index].kernel, &mut old.kernel)
+            {
+                if next_spec.type_id == old_spec.type_id {
+                    transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
+                }
             }
         }
         // Every voice must own its old state before any transform emits a
@@ -432,7 +416,8 @@ impl ExecutionPlan {
         true
     }
 
-    /// Transfer owned Sample and FFT state from a control-prepared resource
+    /// Transfer owned custom-node state (assets, voices, spectral frames) from a
+    /// control-prepared resource
     /// table. Asset equality is a host contract, not a PCM scan in the callback.
     /// Identity must describe the complete old/new graph, including MIDI routes.
     pub fn transfer_owned_resource_history_by_resolver(
@@ -448,58 +433,37 @@ impl ExecutionPlan {
         // Each input is visited once; reconvergent graphs do not recurse.
         let mut matched = std::mem::take(&mut self.resource_match_scratch);
         matched.fill(false);
+        let mut transferred = 0;
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
-            let Some(old) =
-                previous_id(node.id).and_then(|id| previous.nodes.iter().find(|old| old.id == id))
+            let Some(old_index) =
+                previous_id(node.id).and_then(|id| previous.nodes.iter().position(|old| old.id == id))
             else {
                 continue;
             };
+            let old = &previous.nodes[old_index];
             if std::mem::discriminant(&node.kernel) != std::mem::discriminant(&old.kernel) {
                 continue;
             }
-            if let (Kernel::Custom { spec: next_spec, .. }, Kernel::Custom { spec: old_spec, .. }) =
-                (&node.kernel, &old.kernel)
+            let listed = resources.contains(&(node.id, old.id));
+            if let (
+                Kernel::Custom { spec: next_spec, caps, .. },
+                Kernel::Custom { spec: old_spec, .. },
+            ) = (&node.kernel, &old.kernel)
             {
                 if next_spec.type_id != old_spec.type_id {
                     continue;
                 }
-                if matches!(
-                    next_spec.type_id.as_str(),
-                    "manifold/sample-region"
-                        | "manifold/sample-instrument"
-                        | "manifold/loop-capture"
-                ) && !resources.contains(&(node.id, old.id))
-                {
+                // An asset owner only continues when the host established the
+                // same asset in its prepared table; otherwise downstream history
+                // would outlive the audio it was built from.
+                if caps.accepts_pcm_asset && !listed {
                     continue;
                 }
                 if next_spec.accepts_midi()
-                    && resources.contains(&(node.id, old.id))
+                    && listed
                     && !self.midi_history_matches(index, previous, &previous_id)
                 {
-                    continue;
-                }
-            }
-            #[cfg(feature = "pack-sampler")]
-            if matches!(
-                node.kernel,
-                Kernel::SampleRegion(_) | Kernel::SampleInstrument(_)
-            ) && (!resources.contains(&(node.id, old.id))
-                || !self.midi_history_matches(index, previous, &previous_id))
-            {
-                continue;
-            }
-            #[cfg(feature = "pack-looper")]
-            if matches!(node.kernel, Kernel::LoopCapture(_))
-                && !resources.contains(&(node.id, old.id))
-            {
-                continue;
-            }
-            #[cfg(feature = "pack-spectral")]
-            if let (Kernel::PhaseVocoder(next), Kernel::PhaseVocoder(old)) =
-                (&node.kernel, &old.kernel)
-            {
-                if next.latency_samples() != old.latency_samples() {
                     continue;
                 }
             }
@@ -519,43 +483,29 @@ impl ExecutionPlan {
                     _ => false,
                 }
             });
-        }
-        let mut transferred = 0;
-        for &(new_id, old_id) in resources {
-            let Some(index) = self.nodes.iter().position(|node| node.id == new_id) else {
-                continue;
-            };
-            if !matched[index] {
+            if !matched[index] || !listed {
                 continue;
             }
-            let Some(old) = previous.nodes.iter_mut().find(|node| node.id == old_id) else {
-                continue;
-            };
-            transferred += usize::from(match (&mut self.nodes[index].kernel, &mut old.kernel) {
-                #[cfg(feature = "pack-sampler")]
-                (Kernel::SampleRegion(next), Kernel::SampleRegion(old)) => {
-                    next.transfer_owned_history(old)
+            // Transfer in topological order so a node that refuses its history
+            // (e.g. a spectral node whose latency changed) also breaks the
+            // continuity of everything downstream of it.
+            if let (
+                Kernel::Custom { node: next, caps, .. },
+                Kernel::Custom { node: old, .. },
+            ) = (&mut self.nodes[index].kernel, &mut previous.nodes[old_index].kernel)
+            {
+                // Capture rings and loop layers are only gated by this table;
+                // their storage moves through the owned-loop and retrospective
+                // paths, which carry the control intent this path lacks.
+                if caps.capture_ring || caps.loop_layer {
+                    continue;
                 }
-                #[cfg(feature = "pack-sampler")]
-                (Kernel::SampleInstrument(next), Kernel::SampleInstrument(old)) => {
-                    next.transfer_owned_history(old)
+                if next.transfer_state_from(old.as_mut(), &[]) {
+                    transferred += 1;
+                } else {
+                    matched[index] = false;
                 }
-                #[cfg(feature = "pack-spectral")]
-                (Kernel::PhaseVocoder(next), Kernel::PhaseVocoder(old)) => {
-                    next.transfer_owned_history(old)
-                }
-                #[cfg(feature = "pack-spectral")]
-                (Kernel::Granulator(next), Kernel::Granulator(old)) => {
-                    next.transfer_owned_history(old)
-                }
-                (
-                    Kernel::Custom { node: next, spec: next_spec },
-                    Kernel::Custom { node: old, spec: old_spec },
-                ) if next_spec.type_id == old_spec.type_id => {
-                    next.transfer_state_from(old.as_mut(), &[])
-                }
-                _ => false,
-            });
+            }
         }
         self.resource_match_scratch = matched;
         transferred
@@ -590,16 +540,9 @@ impl ExecutionPlan {
             if next.always_active != old.always_active {
                 continue;
             }
-            #[cfg(feature = "pack-looper")]
-            if let (Kernel::LoopCapture(next), Kernel::LoopCapture(old)) =
-                (&mut next.kernel, &mut old.kernel)
-            {
-                count += usize::from(next.transfer_owned_history_from(old, parameters));
-                continue;
-            }
             if let (
-                Kernel::Custom { node: next, spec: next_spec },
-                Kernel::Custom { node: old, spec: old_spec },
+                Kernel::Custom { node: next, spec: next_spec, .. },
+                Kernel::Custom { node: old, spec: old_spec, .. },
             ) = (&mut next.kernel, &mut old.kernel)
             {
                 if next_spec.type_id == old_spec.type_id {
@@ -629,21 +572,9 @@ impl ExecutionPlan {
             else {
                 continue;
             };
-            #[cfg(feature = "pack-looper")]
-            if let (Kernel::LoopCapture(next), Kernel::LoopCapture(old)) =
-                (&mut node.kernel, &mut old.kernel)
-            {
-                transferred += usize::from(next.transfer_retrospective_history_from(old));
-            }
-            #[cfg(feature = "pack-looper")]
-            if let (Kernel::LoopLayer(next), Kernel::LoopLayer(old)) =
-                (&mut node.kernel, &mut old.kernel)
-            {
-                transferred += usize::from(next.transfer_from(old));
-            }
             if let (
-                Kernel::Custom { node: next, spec: next_spec },
-                Kernel::Custom { node: old, spec: old_spec },
+                Kernel::Custom { node: next, spec: next_spec, .. },
+                Kernel::Custom { node: old, spec: old_spec, .. },
             ) = (&mut node.kernel, &mut old.kernel)
             {
                 if next_spec.type_id == old_spec.type_id {
@@ -868,46 +799,31 @@ impl ExecutionPlan {
         Ok(())
     }
 
+    /// Host-facing capabilities a prepared custom node's factory declared;
+    /// `None` for core kernels and absent nodes. Hosts scope meter bands,
+    /// resource slots and commands by these before addressing a node.
+    pub fn node_capabilities(&self, node: NodeId) -> Option<NodeCapabilities> {
+        self.nodes
+            .iter()
+            .find(|entry| entry.id == node)
+            .and_then(|entry| match &entry.kernel {
+                Kernel::Custom { caps, .. } => Some(*caps),
+                _ => None,
+            })
+    }
+
     /// Snapshot one analyzer band after a completed block. No audio-thread allocation.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {
         self.nodes
             .iter()
             .find(|entry| entry.id == node)
             .and_then(|entry| match &entry.kernel {
-                #[cfg(feature = "pack-spectral")]
-                Kernel::SpectrumAnalyzer(analyzer) => analyzer.band(band),
-                #[cfg(feature = "pack-spectral")]
-                Kernel::FftSpectrum(analyzer) => analyzer.meter(band),
                 Kernel::AttenuverterBias(control) if band == 0 => Some(control.meter()),
                 Kernel::SampleHold(control) if band == 0 => Some(control.meter()),
                 Kernel::CvMix(control) if band == 0 => Some(control.meter()),
                 Kernel::CvCompare(control) if band == 0 => Some(control.gate()),
                 Kernel::CvCompare(control) if band == 1 => Some(control.trigger()),
                 Kernel::CvRange(control) if band == 0 => Some(control.output()),
-                #[cfg(feature = "pack-looper")]
-                Kernel::LoopLayer(node) => node.meter(band),
-                #[cfg(feature = "pack-looper")]
-                Kernel::PlaybackGate(gate) if band == 0 => Some(gate.gain()),
-                #[cfg(feature = "pack-looper")]
-                Kernel::TransportState(transport) if band == 0 => {
-                    Some(transport.state() as u32 as f32)
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::RecordState(record) if band == 0 => Some(f32::from(record.recording())),
-                #[cfg(feature = "pack-looper")]
-                Kernel::RecordState(record) if band == 1 => Some(record.recorded() as f32),
-                #[cfg(feature = "pack-looper")]
-                Kernel::MusicalQuantizer(node) if band == 0 => Some(node.last().frames as f32),
-                #[cfg(feature = "pack-looper")]
-                Kernel::MusicalQuantizer(node) if band == 1 => Some(node.last().bars),
-                #[cfg(feature = "pack-looper")]
-                Kernel::TempoInference(node) if band == 0 => Some(node.tempo()),
-                #[cfg(feature = "pack-looper")]
-                Kernel::TempoInference(node) if band == 1 => Some(node.last_bars()),
-                #[cfg(feature = "pack-looper")]
-                Kernel::ForwardCommitScheduler(node) if band == 0 => {
-                    Some(node.scheduler().armed().unwrap_or(0.0))
-                }
                 Kernel::ControlValue { value } if band == 0 => Some(*value),
                 Kernel::CvMath(node) if band == 0 => Some(node.meter()),
                 Kernel::CvCurve(node) if band == 0 => Some(node.meter()),
@@ -927,349 +843,9 @@ impl ExecutionPlan {
                 Kernel::PhraseGain(gain) if band == 0 => Some(gain.last_gain()),
                 Kernel::EnvelopeFollower(follower) if band == 0 => Some(follower.meter()),
                 Kernel::EnvelopeControl(follower) if band == 0 => Some(follower.meter()),
-                #[cfg(feature = "pack-fx")]
-                Kernel::Compressor(compressor) if band == 0 => Some(compressor.gain_reduction_db()),
-                #[cfg(feature = "pack-fx")]
-                Kernel::TransientShaper(transient) if band == 0 => Some(transient.meter()),
-                #[cfg(feature = "pack-fx")]
-                Kernel::Limiter(limiter) if band == 0 => Some(limiter.gain_reduction_db()),
-                #[cfg(feature = "pack-fx")]
-                Kernel::StereoWidener(widener) if band == 0 => Some(widener.correlation()),
-                #[cfg(feature = "pack-sampler")]
-                Kernel::SampleRegion(player) => player.meter(band),
                 Kernel::Oscillator(oscillator) => oscillator.meter(band),
-                #[cfg(feature = "pack-spectral")]
-                Kernel::PhaseVocoder(vocoder) if band <= 3 => Some(vocoder.target_parameter(band)),
-                #[cfg(feature = "pack-sampler")]
-                Kernel::SampleInstrument(instrument) => instrument.meter(band),
                 Kernel::Custom { node, .. } => node.meter(band),
                 _ => None,
-            })
-    }
-
-    /// Built-in EQ8 response. A pack-served eq8 (`manifold-spectral.wasm`)
-    /// publishes the same curve as meter bands instead.
-    pub fn eq8_response_db(&self, node: NodeId, frequency: f32) -> Option<f32> {
-        #[cfg(not(feature = "pack-spectral"))]
-        let _ = frequency;
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                #[cfg(feature = "pack-spectral")]
-                Kernel::Eq8(eq) => eq.response_db_at(frequency),
-                _ => None,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn capture_length(&self, node: NodeId) -> Option<usize> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => loop_node.capture_length(),
-                Kernel::LoopLayer(layer) => layer.stable_length(),
-                _ => None,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn capture_revision(&self, node: NodeId) -> Option<u64> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => Some(loop_node.revision()),
-                Kernel::LoopLayer(layer) => Some(layer.revision()),
-                _ => None,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn stable_capture_length(&self, node: NodeId) -> Option<usize> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => loop_node.stable_capture_length(),
-                Kernel::LoopLayer(layer) => layer.stable_length(),
-                _ => None,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn retrospective_cursor(&self, node: NodeId) -> Option<(usize, usize)> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => loop_node.retrospective_cursor(),
-                _ => None,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn begin_capture_staging(&mut self, node: NodeId, requested_frames: usize) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::LoopCapture(loop_node) => {
-                    loop_node.begin_staged_snapshot_recent(requested_frames)
-                }
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn capture_capacity(&self, node: NodeId) -> Option<usize> {
-        match &self.nodes.iter().find(|entry| entry.id == node)?.kernel {
-            Kernel::LoopCapture(capture) => Some(capture.capacity()),
-            _ => None,
-        }
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn reserve_capture_staging(&mut self, node: NodeId, frames: usize) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::LoopCapture(loop_node) => loop_node.reserve_staging_capacity(frames),
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn begin_prepared_capture_staging(
-        &mut self,
-        node: NodeId,
-        requested_frames: usize,
-    ) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::LoopCapture(loop_node) => {
-                    loop_node.begin_prepared_staged_snapshot_recent(requested_frames)
-                }
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn capture_staging_status(&self, node: NodeId) -> Option<bool> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => loop_node.staged_status(),
-                _ => None,
-            })
-    }
-
-    /// A bounded copy step between render blocks, including suspended hosts.
-    #[cfg(feature = "pack-looper")]
-    pub fn advance_capture_staging(&mut self, node: NodeId) -> Option<bool> {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &mut entry.kernel {
-                Kernel::LoopCapture(capture) => {
-                    capture.advance_staged(128);
-                    capture.staged_status()
-                }
-                _ => None,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn capture_staged_length(&self, node: NodeId) -> Option<usize> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => loop_node.staged_length(),
-                _ => None,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn copy_capture_staged_interleaved(
-        &self,
-        node: NodeId,
-        start_frame: usize,
-        output: &mut [f32],
-    ) -> usize {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .map_or(0, |entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => {
-                    loop_node.copy_staged_interleaved(start_frame, output)
-                }
-                _ => 0,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn cancel_capture_staging(&mut self, node: NodeId) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::LoopCapture(loop_node) => {
-                    loop_node.cancel_staged();
-                    true
-                }
-                _ => false,
-            })
-    }
-
-    /// Move a frozen capture buffer into the instrument. The caller has already
-    /// exported its project asset; held notes retain the previous shared PCM.
-    #[cfg(all(feature = "pack-looper", feature = "pack-sampler"))]
-    pub fn publish_staged_capture_to_instrument(
-        &mut self,
-        capture: NodeId,
-        instrument: NodeId,
-    ) -> bool {
-        if capture == instrument || !self.accepts_sample_instrument(instrument) {
-            return false;
-        }
-        let Some(stereo) = self
-            .nodes
-            .iter_mut()
-            .find(|entry| entry.id == capture)
-            .and_then(|entry| match &mut entry.kernel {
-                Kernel::LoopCapture(loop_node) => loop_node.take_staged(),
-                _ => None,
-            })
-        else {
-            return false;
-        };
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == instrument)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::SampleInstrument(player) => player.publish_stereo(stereo, self.sample_rate),
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-sampler")]
-    pub fn accepts_sample_instrument(&self, node: NodeId) -> bool {
-        self.nodes
-            .iter()
-            .any(|entry| entry.id == node && matches!(entry.kernel, Kernel::SampleInstrument(_)))
-    }
-
-    #[cfg(feature = "pack-sampler")]
-    pub fn accepts_sample_region(&self, node: NodeId) -> bool {
-        self.nodes
-            .iter()
-            .any(|entry| entry.id == node && matches!(entry.kernel, Kernel::SampleRegion(_)))
-    }
-
-    /// Switch one public Sample Region to an already validated source between
-    /// render calls. Other regions may then share the same prepared PCM.
-    #[cfg(feature = "pack-sampler")]
-    pub fn publish_validated_sample_to_region(
-        &mut self,
-        node: NodeId,
-        source: ValidatedStereo,
-    ) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::SampleRegion(player) => {
-                    drop(player.replace_prepared(&source.prepare()));
-                    true
-                }
-                _ => false,
-            })
-    }
-
-    /// Publish already prepared PCM without restarting voices that use the
-    /// previous source. The caller owns the complete buffer off process().
-    #[cfg(feature = "pack-sampler")]
-    pub fn publish_prepared_sample_to_instrument(
-        &mut self,
-        instrument: NodeId,
-        stereo: Vec<f32>,
-        source_rate: f32,
-    ) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == instrument)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::SampleInstrument(player) => player.publish_stereo(stereo, source_rate),
-                _ => false,
-            })
-    }
-
-    /// Publish a source whose complete PCM was validated in bounded control
-    /// steps. The final switch does not scan the full file on the render thread.
-    #[cfg(feature = "pack-sampler")]
-    pub fn publish_validated_sample_to_instrument(
-        &mut self,
-        instrument: NodeId,
-        source: ValidatedStereo,
-    ) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == instrument)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::SampleInstrument(player) => player.publish_validated(source),
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-looper")]
-    pub fn copy_capture_interleaved(
-        &self,
-        node: NodeId,
-        start_frame: usize,
-        output: &mut [f32],
-    ) -> usize {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .map_or(0, |entry| match &entry.kernel {
-                Kernel::LoopCapture(loop_node) => {
-                    loop_node.copy_capture_interleaved(start_frame, output)
-                }
-                Kernel::LoopLayer(layer) => layer.copy_interleaved(start_frame, output),
-                _ => 0,
-            })
-    }
-
-    /// Publish a stopped capture to a sample instrument between process calls.
-    /// The source ring is copied once; held notes retain their previous PCM.
-    #[cfg(all(feature = "pack-looper", feature = "pack-sampler"))]
-    pub fn publish_capture_to_instrument(&mut self, capture: NodeId, instrument: NodeId) -> bool {
-        if capture == instrument
-            || !self.nodes.iter().any(|entry| {
-                entry.id == instrument && matches!(entry.kernel, Kernel::SampleInstrument(_))
-            })
-        {
-            return false;
-        }
-        let Some(frames) = self.capture_length(capture).filter(|frames| *frames > 0) else {
-            return false;
-        };
-        let mut stereo = vec![0.0; frames * 2];
-        if self.copy_capture_interleaved(capture, 0, &mut stereo) != frames {
-            return false;
-        }
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == instrument)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::SampleInstrument(player) => player.publish_stereo(stereo, self.sample_rate),
-                _ => false,
             })
     }
 

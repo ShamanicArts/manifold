@@ -366,11 +366,11 @@ impl PreparedNativeProject {
 
     /// Carry eligible state through a host graph import by stable instance path.
     /// Both bounded identity tables were allocated during graph preparation.
-    pub fn transfer_live_graph_history_from(&mut self, previous: &Self) -> usize {
+    pub fn transfer_live_graph_history_from(&mut self, previous: &mut Self) -> usize {
         let next = &self.node_identities;
         let old = &previous.node_identities;
         self.processor
-            .transfer_live_state_by_resolver(&previous.processor, |new_id| {
+            .transfer_live_state_by_resolver(&mut previous.processor, |new_id| {
                 let new = next.iter().find(|node| node.id == new_id)?;
                 old.iter()
                     .find(|candidate| {

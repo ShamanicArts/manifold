@@ -185,7 +185,7 @@ pub fn tape_deck_factory() -> TapeDeckFactory {
 }
 
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
-    registry.register(tape_deck_factory())
+    registry.register_or_match(tape_deck_factory())
 }
 
 #[cfg(test)]

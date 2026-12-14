@@ -19,5 +19,5 @@ manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper", de
 [features]
 default = ["module"]
 # Export the standalone manifold-tape.wasm ABI (manifold_tape_* + manifold-node-v1).
-# manifold-core links this crate with default features off.
+# Crates that link this pack as an rlib turn default features off.
 module = []

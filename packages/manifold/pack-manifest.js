@@ -84,6 +84,7 @@ export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   'loop-layer': Object.freeze(['capacitySeconds']),
   'main-voice-bank': Object.freeze(['fftOrder']),
   'retrospective-capture': Object.freeze(['capacitySeconds']),
+  'mid-side': Object.freeze(['mode', 'width']),
   'spectrum-analyzer': Object.freeze(['sensitivity', 'smoothing']),
   'fft-spectrum': Object.freeze(['smoothing', 'floorDb']),
 });

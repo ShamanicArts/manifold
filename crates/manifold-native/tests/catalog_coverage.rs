@@ -1,6 +1,6 @@
 use manifold_core::{
     events::{EventKind, TimedEvent},
-    graph::{NodeKind, SignalKind},
+    graph::SignalKind,
     node_catalog::workspace_type,
     parameter_catalog::workspace_parameters,
 };
@@ -42,7 +42,9 @@ fn expanded_catalog_prepares_wires_and_processes_real_audio_and_midi() {
         "phrase-gain",
     ] {
         let spec = workspace_type(id).unwrap();
-        let kind = NodeKind::from_abi_code(spec.code, spec.a as f32, spec.b as f32).unwrap();
+        let kind = spec
+            .node_kind(spec.a as f32, spec.b as f32, manifold_native::packs::official_registry())
+            .unwrap();
         let mut authored = json!({"id":4,"type":id});
         if spec.arg_count > 0 {
             authored["a"] = json!(spec.a);

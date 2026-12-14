@@ -195,24 +195,10 @@ impl ExecutionPlan {
 
     /// Replace decoded sample storage between process calls. No decoding or allocation in process.
     pub fn load_sample_stereo(&mut self, node: NodeId, stereo: Vec<f32>, source_rate: f32) -> bool {
-        #[cfg(feature = "pack-looper")]
-        let sample_rate = self.sample_rate;
         self.nodes
             .iter_mut()
             .find(|entry| entry.id == node)
             .is_some_and(|entry| match &mut entry.kernel {
-                #[cfg(feature = "pack-sampler")]
-                Kernel::SampleRegion(player) => player.load_stereo(stereo, source_rate),
-                #[cfg(feature = "pack-sampler")]
-                Kernel::SampleInstrument(instrument) => instrument.load_stereo(stereo, source_rate),
-                #[cfg(feature = "pack-spectral")]
-                Kernel::Granulator(granulator) => granulator.load_stereo(stereo, source_rate),
-                #[cfg(feature = "pack-looper")]
-                Kernel::LoopCapture(loop_node) => {
-                    loop_node.load_stereo(stereo, source_rate, sample_rate)
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::LoopLayer(layer) => layer.load_stereo(stereo, source_rate, sample_rate),
                 // Pack/custom nodes (e.g. a dynamically loaded granulator/sampler/looper) take
                 // the same stereo PCM through the typed resource port.
                 Kernel::Custom { node, .. } => node.receive_resource(
@@ -254,6 +240,33 @@ impl ExecutionPlan {
             })
     }
 
+    /// Bind `target` to `source`'s prepared resource in `slot` without copying
+    /// (`CustomNode::share_resource_with`). Control thread, between blocks.
+    pub fn share_node_resource(&mut self, source: NodeId, target: NodeId, slot: u32) -> bool {
+        let Some(source) = self.nodes.iter().position(|entry| entry.id == source) else {
+            return false;
+        };
+        let Some(target) = self.nodes.iter().position(|entry| entry.id == target) else {
+            return false;
+        };
+        if source == target {
+            return false;
+        }
+        let (source, target) = if source < target {
+            let (head, tail) = self.nodes.split_at_mut(target);
+            (&head[source], &mut tail[0])
+        } else {
+            let (head, tail) = self.nodes.split_at_mut(source);
+            (&tail[0], &mut head[target])
+        };
+        match (&source.kernel, &mut target.kernel) {
+            (Kernel::Custom { node: source, .. }, Kernel::Custom { node: target, .. }) => {
+                source.share_resource_with(slot, target.as_mut())
+            }
+            _ => false,
+        }
+    }
+
     /// Export a typed resource (or probe `(total_meta, total_data)` when both
     /// output slices are empty) from a custom/pack node between process calls.
     pub fn export_node_resource(
@@ -273,74 +286,6 @@ impl ExecutionPlan {
                     node.export_resource(slot, kind, offset, meta_out, data_out)
                 }
                 _ => None,
-            })
-    }
-
-    /// Bind another prepared SampleRegion to the same PCM allocation. This is
-    /// a control-thread preparation operation; each player keeps its own cursor.
-    #[cfg(feature = "pack-sampler")]
-    pub fn share_sample_region(&mut self, source: NodeId, target: NodeId) -> bool {
-        if source == target {
-            return false;
-        }
-        let prepared = self
-            .nodes
-            .iter()
-            .find(|entry| entry.id == source)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::SampleRegion(player) => player.prepared_source(),
-                _ => None,
-            });
-        let Some(prepared) = prepared else {
-            return false;
-        };
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == target)
-            .is_some_and(|entry| {
-                if let Kernel::SampleRegion(player) = &mut entry.kernel {
-                    drop(player.replace_prepared(&prepared));
-                    true
-                } else {
-                    false
-                }
-            })
-    }
-
-    /// Atomically replace a prepared sine bank's fixed partial target between blocks.
-    #[cfg(feature = "pack-spectral")]
-    pub fn load_partials(&mut self, node: NodeId, partials: PartialSet) -> bool {
-        self.load_partials_target(node, 0, partials)
-    }
-
-    #[cfg(feature = "pack-spectral")]
-    pub fn load_partials_target(
-        &mut self,
-        node: NodeId,
-        target: u32,
-        partials: PartialSet,
-    ) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::SineBank(bank) if target == 0 => bank.load_partials(partials),
-                Kernel::PartialSource(node) if target == 0 => node.load(partials),
-                Kernel::TemporalResynth(node) => node.load_frame(target as usize, partials),
-                Kernel::Custom { node, .. } => {
-                    let count = partials.count.min(crate::sine_bank::MAX_PARTIALS);
-                    let mut data = Vec::with_capacity(count * 4);
-                    for p in &partials.partials[..count] {
-                        data.extend_from_slice(&[p.frequency, p.amplitude, p.phase, p.decay_rate]);
-                    }
-                    node.receive_resource(
-                        target,
-                        manifold_node::resource::PARTIAL_SET,
-                        &[partials.fundamental, count as f32],
-                        &data,
-                    )
-                }
-                _ => false,
             })
     }
 
@@ -562,25 +507,6 @@ impl ExecutionPlan {
             // A `partials` input reads the set its producer published this
             // block together with the producer's revision, so a consumer only
             // reloads when the set changed.
-            #[cfg(feature = "pack-spectral")]
-            let partial_source = |port: usize| -> Option<(u64, PartialSet)> {
-                current.sources[port].map(|(source, output_port)| {
-                    if output_port == 0 {
-                        (
-                            previous[source].partial_revision,
-                            unpack_partial_set_wire(&previous[source].partial_output),
-                        )
-                    } else {
-                        let slice = &previous[source].additional_outputs[output_port - 1]
-                            [..crate::PARTIALS_BLOCK_FLOATS];
-                        let mut buf = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
-                        buf.copy_from_slice(slice);
-                        (previous[source].partial_revision, unpack_partial_set_wire(&buf))
-                    }
-                })
-            };
-            #[cfg(feature = "pack-spectral")]
-            let mut published: Option<PartialSet> = None;
             let (left, right) = current.scratch.split_at_mut(self.max_frames);
             let left = &mut left[..frames];
             let right = &mut right[..frames];
@@ -779,136 +705,9 @@ impl ExecutionPlan {
                     left.fill(value);
                     right.fill(value);
                 }
-                #[cfg(feature = "pack-looper")]
-                Kernel::LoopLayer(node) => {
-                    node.begin_block();
-                    let (in_l, in_r) = (source(0, 0), source(0, 1));
-                    let (commit, play, stop, clear) =
-                        (source(1, 0), source(2, 0), source(3, 0), source(4, 0));
-                    let (position, rest) = current.additional_outputs.split_at_mut(1);
-                    let (bars, playing) = rest.split_at_mut(1);
-                    let (position_left, position_right) = position[0].split_at_mut(self.max_frames);
-                    let (bars_left, bars_right) = bars[0].split_at_mut(self.max_frames);
-                    let (playing_left, playing_right) = playing[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample(
-                            [in_l[frame], in_r[frame]],
-                            commit[frame],
-                            play[frame],
-                            stop[frame],
-                            clear[frame],
-                        );
-                        left[frame] = out[0];
-                        right[frame] = out[1];
-                        let position = node.meter(0).unwrap_or(0.0);
-                        position_left[frame] = position;
-                        position_right[frame] = position;
-                        let loop_bars = node.meter(1).unwrap_or(0.0);
-                        bars_left[frame] = loop_bars;
-                        bars_right[frame] = loop_bars;
-                        let is_playing = node.meter(2).unwrap_or(0.0);
-                        playing_left[frame] = is_playing;
-                        playing_right[frame] = is_playing;
-                    }
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::PlaybackGate(gate) => {
-                    gate.process_planar(
-                        [source(0, 0), source(0, 1)],
-                        source(1, 0),
-                        [left, right],
-                    );
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::TransportState(transport) => {
-                    let (play, pause, stop) = (source(0, 0), source(1, 0), source(2, 0));
-                    let (state, reset) = current.additional_outputs.split_at_mut(1);
-                    let (state_left, state_right) = state[0].split_at_mut(self.max_frames);
-                    let (reset_left, reset_right) = reset[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = transport.process_sample(play[frame], pause[frame], stop[frame]);
-                        left[frame] = out.playing;
-                        right[frame] = out.playing;
-                        state_left[frame] = out.state;
-                        state_right[frame] = out.state;
-                        reset_left[frame] = out.reset;
-                        reset_right[frame] = out.reset;
-                    }
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::RecordState(record) => {
-                    let (arm, stop) = (source(0, 0), source(1, 0));
-                    let (recorded, take) = current.additional_outputs.split_at_mut(1);
-                    let (recorded_left, recorded_right) = recorded[0].split_at_mut(self.max_frames);
-                    let (take_left, take_right) = take[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = record.process_sample(arm[frame], stop[frame]);
-                        left[frame] = out.recording;
-                        right[frame] = out.recording;
-                        recorded_left[frame] = out.recorded;
-                        recorded_right[frame] = out.recorded;
-                        take_left[frame] = out.take;
-                        take_right[frame] = out.take;
-                    }
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::RecordModePolicy(policy) => {
-                    let out = policy.output();
-                    left[..frames].fill(out.infers_tempo);
-                    right[..frames].fill(out.infers_tempo);
-                    let (retrospective, forward) = current.additional_outputs.split_at_mut(1);
-                    let (retro_left, retro_right) = retrospective[0].split_at_mut(self.max_frames);
-                    retro_left[..frames].fill(out.retrospective);
-                    retro_right[..frames].fill(out.retrospective);
-                    let (forward_left, forward_right) = forward[0].split_at_mut(self.max_frames);
-                    forward_left[..frames].fill(out.forward);
-                    forward_right[..frames].fill(out.forward);
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::MusicalQuantizer(node) => {
-                    let (take, tempo) = (source(0, 0), source(1, 0));
-                    let (bars_left, bars_right) =
-                        current.additional_outputs[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample(take[frame], tempo[frame]);
-                        left[frame] = out.frames as f32;
-                        right[frame] = out.frames as f32;
-                        bars_left[frame] = out.bars;
-                        bars_right[frame] = out.bars;
-                    }
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::TempoInference(node) => {
-                    let take = source(0, 0);
-                    let (bars_left, bars_right) =
-                        current.additional_outputs[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample(take[frame]);
-                        left[frame] = out.tempo;
-                        right[frame] = out.tempo;
-                        bars_left[frame] = out.bars;
-                        bars_right[frame] = out.bars;
-                    }
-                }
                 Kernel::ControlValue { value } => {
                     left[..frames].fill(*value);
                     right[..frames].fill(*value);
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::MidSide(node) => {
-                    node.process_planar([source(0, 0), source(0, 1)], [left, right]);
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Comb(node) => {
-                    node.process_planar([source(0, 0), source(0, 1)], [left, right]);
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Allpass(node) => {
-                    node.process_planar([source(0, 0), source(0, 1)], [left, right]);
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::FrequencyShift(node) => {
-                    node.process_planar([source(0, 0), source(0, 1)], [left, right]);
                 }
                 Kernel::CvFeedback => unreachable!("feedback is copied before the kernel match"),
                 Kernel::VoiceAllocator(node) => {
@@ -1038,71 +837,6 @@ impl ExecutionPlan {
                         clarity_right[frame] = out.clarity;
                     }
                 }
-                #[cfg(feature = "pack-looper")]
-                Kernel::ForwardCommitScheduler(node) => {
-                    let (arm, clear, tempo) = (source(0, 0), source(1, 0), source(2, 0));
-                    let (fire, progress) = current.additional_outputs.split_at_mut(1);
-                    let (fire_left, fire_right) = fire[0].split_at_mut(self.max_frames);
-                    let (progress_left, progress_right) = progress[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample(arm[frame], clear[frame], tempo[frame]);
-                        left[frame] = out.armed;
-                        right[frame] = out.armed;
-                        fire_left[frame] = out.fire;
-                        fire_right[frame] = out.fire;
-                        progress_left[frame] = out.progress;
-                        progress_right[frame] = out.progress;
-                    }
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Distortion(distortion) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    for frame in 0..frames {
-                        let value =
-                            distortion.process_sample([from_left[frame], from_right[frame]]);
-                        left[frame] = value[0];
-                        right[frame] = value[1];
-                    }
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Compressor(compressor) => {
-                    compressor.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Limiter(limiter) => {
-                    limiter.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::StereoDelay(delay) => {
-                    delay.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Phaser(phaser) => {
-                    phaser.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Chorus(chorus) => {
-                    chorus.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::Eq8(eq) => eq.process_planar([source(0, 0), source(0, 1)], [left, right]),
-                #[cfg(feature = "pack-fx")]
-                Kernel::WaveShaper(shaper) => {
-                    shaper.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::StereoWidener(widener) => {
-                    widener.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Reverb(reverb) => {
-                    reverb.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::MultitapDelay(delay) => {
-                    delay.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
                 Kernel::RingModulator(ring) => {
                     let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
                     ring.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
@@ -1114,73 +848,6 @@ impl ExecutionPlan {
                 Kernel::AudioSync(sync) => {
                     let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
                     sync.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::TransientShaper(transient) => {
-                    transient.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::BitCrusher(crusher) => {
-                    let bus_b = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
-                    crusher.process_planar([source(0, 0), source(0, 1)], bus_b, [left, right])
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::LegacyEq(eq) => {
-                    eq.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::FormantFilter(formant) => {
-                    formant.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Resonator(resonator) => {
-                    resonator.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::SineBank(bank) => {
-                    if let Some((revision, set)) = partial_source(1) {
-                        if revision != current.partial_seen {
-                            current.partial_seen = revision;
-                            bank.load_partials(set);
-                        }
-                    }
-                    let sync = current.sources[0].map(|_| source(0, 0));
-                    bank.process_planar(sync, [left, right])
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::PartialSource(node) => {
-                    left.fill(0.0);
-                    right.fill(0.0);
-                    published = Some(node.output());
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::PartialShape(node) => {
-                    left.fill(0.0);
-                    right.fill(0.0);
-                    let input = partial_source(0).map(|(_, set)| set);
-                    published = Some(node.process(input.as_ref()));
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::PartialDrive(node) => {
-                    left.fill(0.0);
-                    right.fill(0.0);
-                    let input = partial_source(0).map(|(_, set)| set);
-                    published = Some(node.process(input.as_ref()));
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::PartialMorph(node) => {
-                    left.fill(0.0);
-                    right.fill(0.0);
-                    let a = partial_source(0).map(|(_, set)| set);
-                    let b = partial_source(1).map(|(_, set)| set);
-                    published = Some(node.process(a.as_ref(), b.as_ref()));
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::TemporalResynth(node) => {
-                    left.fill(0.0);
-                    right.fill(0.0);
-                    let position = current.sources[0].map_or(0.0, |_| source(0, 0)[0]);
-                    published = Some(node.process(position));
                 }
                 Kernel::MidiCv(node) => {
                     node.process(left);
@@ -1237,74 +904,6 @@ impl ExecutionPlan {
                         l[..frames].fill(values[lane]);
                         r[..frames].fill(values[lane]);
                     }
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::ReverseDelay(delay) => {
-                    delay.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Stutter(stutter) => {
-                    stutter.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::PitchShifter(shifter) => {
-                    shifter.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::PhaseVocoder(vocoder) => {
-                    vocoder.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-fx")]
-                Kernel::Shimmer(shimmer) => {
-                    shimmer.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::Granulator(granulator) => {
-                    granulator.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-looper")]
-                Kernel::LoopCapture(loop_node) => {
-                    loop_node.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-sampler")]
-                Kernel::SampleRegion(player) => {
-                    // Playhead as CV: normalized position and a playing gate,
-                    // per frame, so a region can drive anything downstream
-                    // the way Main's voices drove their temporal position.
-                    let (position, playing) = current.additional_outputs.split_at_mut(1);
-                    let (position_left, position_right) = position[0].split_at_mut(self.max_frames);
-                    let (playing_left, playing_right) = playing[0].split_at_mut(self.max_frames);
-                    let trigger = current.sources[1].map(|_| source(1, 0));
-                    for frame in 0..frames {
-                        if let Some(trigger) = trigger {
-                            player.trigger_edge(trigger[frame]);
-                        }
-                        let value = player.process_sample();
-                        left[frame] = value[0];
-                        right[frame] = value[1];
-                        let at = player.meter(0).unwrap_or(0.0);
-                        position_left[frame] = at;
-                        position_right[frame] = at;
-                        let gate = player.meter(1).unwrap_or(0.0);
-                        playing_left[frame] = gate;
-                        playing_right[frame] = gate;
-                    }
-                }
-                #[cfg(feature = "pack-sampler")]
-                Kernel::SampleInstrument(instrument) => {
-                    for frame in 0..frames {
-                        let value = instrument.process_sample();
-                        left[frame] = value[0];
-                        right[frame] = value[1];
-                    }
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::SpectrumAnalyzer(analyzer) => {
-                    analyzer.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::FftSpectrum(analyzer) => {
-                    analyzer.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
                 Kernel::EnvelopeFollower(follower) => {
                     follower.process_planar([source(0, 0), source(0, 1)], [left, right])
@@ -1390,7 +989,7 @@ impl ExecutionPlan {
                 Kernel::PhraseGain(gain) => {
                     gain.process_planar([source(0, 0), source(0, 1)], source(1, 0), [left, right])
                 }
-                Kernel::Custom { node, spec } => {
+                Kernel::Custom { node, spec, .. } => {
                     static EMPTY_PARTIALS: [f32; crate::PARTIALS_BLOCK_FLOATS] =
                         [0.0; crate::PARTIALS_BLOCK_FLOATS];
                     let silence_slice = &self.silence[..frames];
@@ -1483,16 +1082,6 @@ impl ExecutionPlan {
                 Kernel::Output => {
                     left.copy_from_slice(source(0, 0));
                     right.copy_from_slice(source(0, 1));
-                }
-            }
-            #[cfg(feature = "pack-spectral")]
-            if let Some(set) = published {
-                let packed = pack_partial_set_wire(current.partial_revision.wrapping_add(1), &set);
-                if packed[1..] != current.partial_output[1..] {
-                    current.partial_revision = current.partial_revision.wrapping_add(1);
-                    current.partial_output = packed;
-                    let rev = (current.partial_revision & 0x00FF_FFFF).max(1) as f32;
-                    current.partial_output[0] = rev;
                 }
             }
         }

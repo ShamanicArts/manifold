@@ -1,21 +1,11 @@
 //! Thin, single-instance AudioWorklet ABI. Graph and buffers are allocated only at prepare.
 
-#[cfg(feature = "pack-fx")]
-use manifold_core::chorus;
-#[cfg(feature = "pack-fx")]
-use manifold_core::compressor;
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::graph::{
     Connection, ExecutionPlan, GraphDescription, LiveStateRecord, NodeKind, NodeSpec,
 };
 use manifold_core::io::IoLayout;
-#[cfg(feature = "pack-fx")]
-use manifold_core::limiter;
-#[cfg(feature = "pack-fx")]
-use manifold_core::phaser;
 use manifold_core::io::prepare_planar_buffer;
-#[cfg(feature = "pack-fx")]
-use manifold_core::stereo_delay;
 use std::cell::RefCell;
 
 #[cfg(feature = "prepared-worklet")]
@@ -261,137 +251,11 @@ pub extern "C" fn manifold_graph_initial_parameter(
             (NodeKind::ModulatedSvf { depth_hz }, 3) => {
                 *depth_hz = value.clamp(-20_000.0, 20_000.0)
             }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Distortion { drive, .. }, 0) => *drive = value.clamp(1.0, 30.0),
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Distortion { mix, .. }, 1) => *mix = value.clamp(0.0, 1.0),
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Distortion { output, .. }, 2) => *output = value.clamp(0.0, 2.0),
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::StereoDelay { params }, id) => {
-                if !stereo_delay::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Phaser { params }, id) => {
-                if !phaser::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Chorus { params }, id) => {
-                if !chorus::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::Eq8 { params }, id @ 0..=41) => params[id as usize] = value,
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::WaveShaper { params }, id @ 0..=6) => params[id as usize] = value,
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::StereoWidener { params }, id @ 0..=2) => params[id as usize] = value,
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Reverb { params }, id @ 0..=4) => params[id as usize] = value,
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::MultitapDelay { params }, id @ 0..=26) => {
-                if !manifold_core::multitap_delay::set_value(params, id, value) {
-                    return 0;
-                }
-            }
             (NodeKind::RingModulator { params }, id @ 0..=4) => {
                 if !manifold_core::ring_modulator::set_value(params, id, value) {
                     return 0;
                 }
             }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::TransientShaper { params }, id @ 0..=3) => {
-                if !manifold_core::transient_shaper::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::BitCrusher { params }, id @ 0..=4) => {
-                if !manifold_core::bitcrusher::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::LegacyEq { params }, id @ 0..=8) => {
-                if !manifold_core::three_band_eq::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::FormantFilter { params }, id @ 0..=4) => {
-                if !manifold_core::formant_filter::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Resonator { params }, id @ 0..=2) => {
-                if !manifold_core::resonator::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::SineBank { params }, id @ 0..=10) => {
-                if !manifold_core::sine_bank::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::ReverseDelay { params }, id @ 0..=3) => {
-                if !manifold_core::reverse_delay::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Stutter { params }, id @ 0..=7) => {
-                if !manifold_core::stutter::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::PitchShifter { params }, id @ 0..=3) => {
-                if !manifold_core::pitch_shifter::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::PhaseVocoder { params }, id @ 0..=4) => {
-                if !manifold_core::phase_vocoder::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Shimmer { params }, id @ 0..=5) => {
-                if !manifold_core::shimmer::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::Granulator { params }, id @ 0..=10) => {
-                if !manifold_core::granulator::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::SpectrumAnalyzer { sensitivity, .. }, 0) => {
-                *sensitivity = value.clamp(0.1, 8.0)
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::SpectrumAnalyzer { smoothing, .. }, 1) => {
-                *smoothing = value.clamp(0.0, 0.999)
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::SpectrumAnalyzer { floor_db, .. }, 2) => {
-                *floor_db = value.clamp(-96.0, -12.0)
-            }
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::FftSpectrum { smoothing, .. }, 0) => *smoothing = value.clamp(0.0, 0.99),
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::FftSpectrum { floor_db, .. }, 1) => *floor_db = value.clamp(-96.0, -24.0),
             (NodeKind::SlewAudio { up, .. } | NodeKind::SlewControl { up, .. }, 0) => {
                 *up = value.max(1.0)
             }
@@ -435,18 +299,6 @@ pub extern "C" fn manifold_graph_initial_parameter(
                 NodeKind::EnvelopeFollower { mode, .. } | NodeKind::EnvelopeControl { mode, .. },
                 4,
             ) => *mode = value.round().clamp(0.0, 2.0) as u32,
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Compressor { params }, id) => {
-                if !compressor::set_value(params, id, value) {
-                    return 0;
-                }
-            }
-            #[cfg(feature = "pack-fx")]
-            (NodeKind::Limiter { params }, id) => {
-                if !limiter::set_value(params, id, value) {
-                    return 0;
-                }
-            }
             _ => return 0,
         }
         1
