@@ -178,10 +178,11 @@ export interface DeviceValidationResult {
   readonly error?: string;
   readonly warnings: readonly DeviceValidationWarning[];
 }
+export type MacroTargetRef = DeviceParameter | DeviceControl;
 export type MacroTarget =
-  | readonly [DeviceParameter, ParameterInput, ParameterInput]
+  | readonly [MacroTargetRef, ParameterInput, ParameterInput]
   | {
-      readonly target: DeviceParameter;
+      readonly target: MacroTargetRef;
       readonly from: ParameterInput;
       readonly to: ParameterInput;
     };
@@ -243,9 +244,13 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   toProjectJson(): string;
   /** Lower and check for disconnected processors or controls targeting disconnected nodes. */
   validate(): DeviceValidationResult;
-  /** options: constructor `config` plus initial parameter values, e.g. { cutoff: 1400, mode: 'lowpass' }. */
+  /** options: constructor `config` plus initial parameter values, e.g. { cutoff: 1400, mode: 'lowpass' }. Name may be omitted to auto-derive a deterministic key. */
   add<S extends CustomNodeSpec>(
     name: string,
+    definition: CustomNodeDefinition<S>,
+    options?: { config?: CustomNodeConfig } & Partial<Record<CustomNames<S>, ParameterInput>>,
+  ): CustomDeviceProcessor<S>;
+  add<S extends CustomNodeSpec>(
     definition: CustomNodeDefinition<S>,
     options?: { config?: CustomNodeConfig } & Partial<Record<CustomNames<S>, ParameterInput>>,
   ): CustomDeviceProcessor<S>;
@@ -256,9 +261,19 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       Record<Parameters<NoInfer<T>>, ParameterInput>
     >,
   ): DeviceProcessor<T>;
+  add<T extends PrimitiveType>(
+    definition: AuthorPrimitive<T>,
+    options?: { config?: ConstructorConfiguration<NoInfer<T>> } & Partial<
+      Record<Parameters<NoInfer<T>>, ParameterInput>
+    >,
+  ): DeviceProcessor<T>;
   /** initial: values for the nested Device's declared controls. */
   add<I, O>(
     name: string,
+    definition: Device<I, O>,
+    initial?: Record<string, ParameterInput>,
+  ): DeviceInstance<I, O>;
+  add<I, O>(
     definition: Device<I, O>,
     initial?: Record<string, ParameterInput>,
   ): DeviceInstance<I, O>;
@@ -296,29 +311,51 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   ): DeviceControl;
   /** Declare a validated factory preset stored in Device.presets and project.json. */
   preset(name: string, values: Readonly<Record<string, ParameterInput>>): this;
-  /** Mix 2+ audio stages through a configured mixer node. */
+  /** Mix 2+ audio stages through a configured mixer node. Name may be omitted. */
   mix(
     name: string,
     stages: readonly MixStage[],
     options?: { readonly masterLevel?: number },
   ): DeviceProcessor<'mixer'>;
-  /** Parallel dry/wet blend around one or more wet stages. */
+  mix(
+    stages: readonly MixStage[],
+    options?: { readonly masterLevel?: number },
+  ): DeviceProcessor<'mixer'>;
+  /** Parallel dry/wet blend around one or more wet stages. Name may be omitted. */
   wetDry(
     name: string,
     source: DeviceStage,
     wetStages: DeviceStage | readonly DeviceStage[],
     options?: { readonly mix?: number },
   ): DeviceProcessor<'linear-blend'>;
-  /** Scale and bias a control signal into a modulation input via attenuverterBias. */
+  wetDry(
+    source: DeviceStage,
+    wetStages: DeviceStage | readonly DeviceStage[],
+    options?: { readonly mix?: number },
+  ): DeviceProcessor<'linear-blend'>;
+  /** Scale and bias a control signal into a modulation input via attenuverterBias. Name may be omitted. */
   modulate(
     name: string,
     source: DevicePort<'control', 'outputs'>,
     target: DevicePort<'control', 'inputs'>,
     options?: { readonly amount?: number; readonly bias?: number },
   ): DeviceProcessor<'attenuverter-bias'>;
-  /** Build an N-voice polyphonic sub-device with voiceAllocator, mixer, and ganged controls. */
+  modulate(
+    source: DevicePort<'control', 'outputs'>,
+    target: DevicePort<'control', 'inputs'>,
+    options?: { readonly amount?: number; readonly bias?: number },
+  ): DeviceProcessor<'attenuverter-bias'>;
+  /** Build an N-voice polyphonic sub-device with voiceAllocator, mixer, and ganged controls. Name may be omitted. */
   poly(
     name: string,
+    voices: number,
+    buildVoice: (voice: PolyVoiceScope, index: number) => void,
+    options?: { readonly name?: string; readonly bendRange?: number; readonly gain?: number },
+  ): DeviceInstance<
+    { readonly midi: DevicePort<'midi', 'outputs'> },
+    { readonly audio: DevicePort<'audio', 'inputs'> }
+  >;
+  poly(
     voices: number,
     buildVoice: (voice: PolyVoiceScope, index: number) => void,
     options?: { readonly name?: string; readonly bendRange?: number; readonly gain?: number },

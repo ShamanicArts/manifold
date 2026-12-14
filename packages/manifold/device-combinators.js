@@ -8,7 +8,19 @@ import {
   voiceAllocator,
 } from './primitives.js';
 import { resolveParameterValue } from './graph-workspace.js';
-import { audio, devices, fail, midi, named, ownerOf, references } from './device-ports.js';
+import {
+  audio,
+  autoKey,
+  devices,
+  fail,
+  formatDidYouMean,
+  midi,
+  named,
+  ownerOf,
+  reference,
+  references,
+  suggestClosest,
+} from './device-ports.js';
 import { lowerDevice } from './device-lowering.js';
 
 // High-level authoring combinators on Device: every one lowers purely to flat
@@ -60,12 +72,16 @@ export function declarePreset(device, state, name, values) {
   if (!values || typeof values !== 'object' || Array.isArray(values))
     fail(`Preset "${name}" expects { controlName: value }`);
   const resolved = {};
+  const knownControlNames = [...state.controls.keys()];
   for (const [key, raw] of Object.entries(values)) {
     const found = resolveControlValue(device, state, key);
-    if (!found)
+    if (!found) {
+      const suggestions = suggestClosest(key, knownControlNames);
       fail(
-        `Preset "${name}" references unknown control "${key}". Declare controls before presets.`,
+        `Preset "${name}" references unknown control "${key}".${formatDidYouMean(suggestions)} Declare controls before presets.`,
+        { suggestions, available: knownControlNames },
       );
+    }
     const { path, control } = found;
     const number = resolveParameterValue(control, raw, `Preset "${name}" control "${key}"`);
     if (!Number.isFinite(number) || number < control.min || number > control.max)
@@ -78,9 +94,12 @@ export function declarePreset(device, state, name, values) {
   return device;
 }
 
-/** Mix 2 or more audio stages through a configured mixer node. */
-export function addMix(device, key, stages, options = {}) {
-  named(key);
+/** Mix 2 or more audio stages through a configured mixer node. Optional key. */
+export function addMix(device, state, keyOrStages, stagesOrOpts, maybeOpts = {}) {
+  const hasKey = typeof keyOrStages === 'string';
+  const key = hasKey ? named(keyOrStages) : autoKey(state, 'mix');
+  const stages = hasKey ? stagesOrOpts : keyOrStages;
+  const options = hasKey ? maybeOpts : (stagesOrOpts ?? {});
   if (!Array.isArray(stages) || stages.length < 2)
     fail('mix expects an array of at least two stages');
   const initial = {};
@@ -107,9 +126,13 @@ export function addMix(device, key, stages, options = {}) {
   return bus;
 }
 
-/** Parallel dry/wet blend around one or more wet stages. */
-export function addWetDry(device, key, source, wetStages, options = {}) {
-  named(key);
+/** Parallel dry/wet blend around one or more wet stages. Optional key. */
+export function addWetDry(device, state, keyOrSource, sourceOrWet, wetOrOpts, maybeOpts = {}) {
+  const hasKey = typeof keyOrSource === 'string';
+  const key = hasKey ? named(keyOrSource) : autoKey(state, 'wet-dry');
+  const source = hasKey ? sourceOrWet : keyOrSource;
+  const wetStages = hasKey ? wetOrOpts : sourceOrWet;
+  const options = hasKey ? maybeOpts : (wetOrOpts ?? {});
   const chainStages = Array.isArray(wetStages) ? wetStages : [wetStages];
   if (!chainStages.length) fail('wetDry expects at least one wet stage');
   const blend = device.add(key, linearBlend, { mix: options.mix ?? 0.5 });
@@ -118,9 +141,20 @@ export function addWetDry(device, key, source, wetStages, options = {}) {
   return blend;
 }
 
-/** Scale and bias a control signal into a modulation input. */
-export function addModulate(device, key, sourcePort, targetPort, options = {}) {
-  named(key);
+/** Scale and bias a control signal into a modulation input. Optional key. */
+export function addModulate(
+  device,
+  state,
+  keyOrSource,
+  sourceOrTarget,
+  targetOrOpts,
+  maybeOpts = {},
+) {
+  const hasKey = typeof keyOrSource === 'string';
+  const key = hasKey ? named(keyOrSource) : autoKey(state, 'mod');
+  const sourcePort = hasKey ? sourceOrTarget : keyOrSource;
+  const targetPort = hasKey ? targetOrOpts : sourceOrTarget;
+  const options = hasKey ? maybeOpts : (targetOrOpts ?? {});
   const shaper = device.add(key, attenuverterBias, {
     amount: options.amount ?? 1,
     bias: options.bias ?? 0,
@@ -159,25 +193,71 @@ export function declareMacro(device, state, key, targets, options = {}) {
     ...(options.scale !== undefined ? { scale: options.scale } : {}),
   });
 
+  function resolveMacroTarget(paramRef, index) {
+    const raw = ownerOf(paramRef, device);
+    const target = raw.target ?? raw;
+    if (!target.parameter || !target.node) {
+      fail(
+        `Macro "${key}" target ${index} must be a processor parameter or Device control in this device`,
+      );
+    }
+    if (target.node.instance) {
+      const inputPort = target.node.instance.inputs[target.parameter];
+      if (!inputPort)
+        fail(`Parameter ${target.node.key}.${target.parameter} has no modulation input port`);
+      return {
+        label: `${target.node.key}.${target.parameter}`,
+        inputPort,
+        bounds: paramRef,
+      };
+    }
+    if (target.node.device) {
+      // Nested Device or poly() ganged control — walk child controls to verify leaf has a modulation port.
+      let curNode = target.node;
+      let curParam = target.parameter;
+      while (curNode.device) {
+        const childState = devices.get(curNode.device);
+        const childEntry = childState?.controls.get(curParam);
+        if (!childEntry) {
+          fail(`Macro "${key}" target ${curNode.key}.${curParam} does not exist on nested Device`);
+        }
+        curNode = childEntry.target.node;
+        curParam = childEntry.target.parameter;
+      }
+      if (!curNode?.instance?.inputs?.[curParam]) {
+        fail(
+          `Control ${target.node.key}.${target.parameter} has no underlying modulation input port`,
+        );
+      }
+      const modPort = reference(
+        { owner: device, direction: 'inputs', signal: 'control', controlTarget: target },
+        { name: `${target.node.key}.${target.parameter}`, signal: 'control' },
+      );
+      return {
+        label: `${target.node.key}.${target.parameter}`,
+        inputPort: modPort,
+        bounds: paramRef,
+      };
+    }
+    fail(
+      `Macro "${key}" target ${index} must be a processor parameter or Device control in this device`,
+    );
+  }
+
   targets.forEach((entry, index) => {
     const [paramRef, rawFrom, rawTo] = Array.isArray(entry)
       ? entry
       : [entry?.target, entry?.from, entry?.to];
-    const target = ownerOf(paramRef, device);
-    if (!target.parameter || !target.node?.instance)
-      fail(`Macro "${key}" target ${index} must be a processor parameter in this device`);
-    const from = resolveParameterValue(paramRef, rawFrom, `Macro "${key}" target ${index} from`);
-    const to = resolveParameterValue(paramRef, rawTo, `Macro "${key}" target ${index} to`);
+    const { label, inputPort, bounds } = resolveMacroTarget(paramRef, index);
+    const from = resolveParameterValue(bounds, rawFrom, `Macro "${key}" target ${index} from`);
+    const to = resolveParameterValue(bounds, rawTo, `Macro "${key}" target ${index} to`);
     if (
-      (Number.isFinite(paramRef.min) && (from < paramRef.min || to < paramRef.min)) ||
-      (Number.isFinite(paramRef.max) && (from > paramRef.max || to > paramRef.max))
+      (Number.isFinite(bounds.min) && (from < bounds.min || to < bounds.min)) ||
+      (Number.isFinite(bounds.max) && (from > bounds.max || to > bounds.max))
     )
       fail(
-        `Macro "${key}" target ${target.node.key}.${target.parameter} range [${from}, ${to}] must stay within [${paramRef.min}, ${paramRef.max}]`,
+        `Macro "${key}" target ${label} range [${from}, ${to}] must stay within [${bounds.min}, ${bounds.max}]`,
       );
-    const inputPort = target.node.instance.inputs[target.parameter];
-    if (!inputPort)
-      fail(`Parameter ${target.node.key}.${target.parameter} has no modulation input port`);
     if (from === min && to === max) {
       device.connect(macroNode.outputs.out, inputPort);
       return;
@@ -212,8 +292,20 @@ export function declareMacro(device, state, key, targets, options = {}) {
  * summed through a mixer, ganging every voice-declared control into one
  * lock-free controlValue fan-out.
  */
-export function addPoly(device, state, createDevice, key, voiceCount, buildVoice, options = {}) {
-  named(key);
+export function addPoly(
+  device,
+  state,
+  createDevice,
+  keyOrCount,
+  countOrBuilder,
+  builderOrOpts,
+  maybeOpts = {},
+) {
+  const hasKey = typeof keyOrCount === 'string';
+  const key = hasKey ? named(keyOrCount) : autoKey(state, 'poly');
+  const voiceCount = hasKey ? countOrBuilder : keyOrCount;
+  const buildVoice = hasKey ? builderOrOpts : countOrBuilder;
+  const options = hasKey ? maybeOpts : (builderOrOpts ?? {});
   if (!Number.isInteger(voiceCount) || voiceCount < 1 || voiceCount > 32)
     fail(`poly("${key}") expects an integer voice count from 1 to 32`);
   if (typeof buildVoice !== 'function')
@@ -223,6 +315,7 @@ export function addPoly(device, state, createDevice, key, voiceCount, buildVoice
     id: `${state.id}-${key}`,
     name: options.name ?? key,
   });
+  const polyState = devices.get(poly);
   poly.input('midi', midi.events);
   poly.output('audio', audio.stereo);
 
@@ -257,12 +350,27 @@ export function addPoly(device, state, createDevice, key, voiceCount, buildVoice
       outputs: Object.freeze({
         audio: bus.inputs[`in-${i}`],
       }),
-      add: (name, def, opts) => poly.add(`${prefix}${named(name)}`, def, opts),
+      add: (nameOrDef, defOrOpts, opts) => {
+        if (typeof nameOrDef === 'string') {
+          return poly.add(`${prefix}${named(nameOrDef)}`, defOrOpts, opts);
+        }
+        const base = nameOrDef?.type ?? devices.get(nameOrDef)?.id ?? 'node';
+        return poly.add(autoKey(polyState, `${prefix}${base}`), nameOrDef, defOrOpts);
+      },
       connect: (from, to) => poly.connect(from, to),
       chain: (...stages) => poly.chain(...stages),
-      mix: (name, stages, opts) => poly.mix(`${prefix}${named(name)}`, stages, opts),
-      wetDry: (name, src, wet, opts) => poly.wetDry(`${prefix}${named(name)}`, src, wet, opts),
-      modulate: (name, src, dst, opts) => poly.modulate(`${prefix}${named(name)}`, src, dst, opts),
+      mix: (nameOrStages, stagesOrOpts, opts) =>
+        typeof nameOrStages === 'string'
+          ? poly.mix(`${prefix}${named(nameOrStages)}`, stagesOrOpts, opts)
+          : poly.mix(autoKey(polyState, `${prefix}mix`), nameOrStages, stagesOrOpts),
+      wetDry: (nameOrSrc, srcOrWet, wetOrOpts, opts) =>
+        typeof nameOrSrc === 'string'
+          ? poly.wetDry(`${prefix}${named(nameOrSrc)}`, srcOrWet, wetOrOpts, opts)
+          : poly.wetDry(autoKey(polyState, `${prefix}wet-dry`), nameOrSrc, srcOrWet, wetOrOpts),
+      modulate: (nameOrSrc, srcOrDst, dstOrOpts, opts) =>
+        typeof nameOrSrc === 'string'
+          ? poly.modulate(`${prefix}${named(nameOrSrc)}`, srcOrDst, dstOrOpts, opts)
+          : poly.modulate(autoKey(polyState, `${prefix}mod`), nameOrSrc, srcOrDst, dstOrOpts),
       level(envLevelPort) {
         if (levelWired) fail(`poly("${key}") voice ${i} level feedback already wired`);
         levelWired = true;

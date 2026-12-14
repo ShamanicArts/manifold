@@ -49,7 +49,7 @@ npx manifold packs manifold-fx --json   # or `npx manifold packs core`
 # 2. Optional: scaffold a minimal runnable starter (--effect or --instrument):
 npx manifold init my-fx --effect
 
-# 3. Validate graph topology, I/O buses, controls, ranges, and catch unwired/silent nodes (exits 2 on error):
+# 3. Validate graph topology, I/O buses, controls, ranges, and catch unwired/silent nodes (accepts .js or erasable .ts; exits 2 on error):
 npx manifold inspect effect.js --json
 
 # 4. Render real Rust/WASM audio headlessly in Node (~0.2s, zero browser):
@@ -86,14 +86,15 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
    synth.control('fxMix', space.controls.fxMix, { group: 'Space FX' }); // exposed at synth.controls.fxMix
    ```
 6. **High-level graph combinators (`chain`, `mix`, `wetDry`, `modulate`, `poly`, `macro`, `expose`, `preset`):**
+   - Node keys are optional on `add`, `poly`, `mix`, `wetDry`, and `modulate` (`fx.add(modulatedSvf, { cutoff: 1800 })` auto-derives a deterministic key; pass an explicit string key whenever you want stable hot-reload identity).
    - `fx.chain(fx.inputs.audio, drive, filter, delay, fx.outputs.audio)` connects each stage in series; `device.connect(drive, filter)` takes processors and nested Devices too.
-   - `fx.mix('bus', [[a, 1], [b, 0.7]])` sums 2+ audio stages; `fx.wetDry('wet', src, [a, b], { mix: 0.5 })` wires parallel dry/wet; `fx.modulate('depth', srcPort, dstPort, { amount: 0.5 })` scales/biases CV.
-   - `synth.poly('voices', 6, (voice) => { ... })` stamps out an N-voice polyphonic sub-device with `voiceAllocator` (`pitch` in Hz, `gate`, `note`, `velocity`), `voice.level(amp.outputs.level)` (`cvFeedback` quietest-release stealing), and automatically ganged voice controls.
-   - `fx.macro('character', [[filter.parameters.cutoff, 8000, 500], [sat.parameters.drive, 1, 18]])` drives multiple parameters (ascending or inverted) purely in Rust (`controlValue` + `cvMath`).
+   - `fx.mix([[a, 1], [b, 0.7]])` sums 2+ audio stages; `fx.wetDry(src, [a, b], { mix: 0.5 })` wires parallel dry/wet; `fx.modulate(srcPort, dstPort, { amount: 0.5 })` scales/biases CV.
+   - `synth.poly(6, (voice) => { ... })` stamps out an N-voice polyphonic sub-device with `voiceAllocator` (`pitch` in Hz, `gate`, `note`, `velocity`), `voice.level(amp.outputs.level)` (`cvFeedback` quietest-release stealing), and automatically ganged voice controls.
+   - `synth.macro('bloom', [[voices.controls.cutoff, 320, 9200], [sat.parameters.drive, 1, 18]])` drives processor parameters and/or ganged `poly()`/nested Device controls purely in Rust (`controlValue` + `cvMath`).
    - `fx.expose('Filter', { cutoff: filter.parameters.cutoff, resonance: [filter.parameters.resonance, { default: 0.4 }] })` batch-declares grouped controls with auto-inferred `scale: 'log'` for Hz/s/ms ranges (overridable via `'linear' | 'log' | 'exp'`).
    - `fx.preset('Dark Pad', { cutoff: 900, waveform: 'supersaw' })` validates and stores factory presets into `project.json`, `player.loadPreset()`, `mountDeviceView()`, and `manifold render --preset`.
    - `fx.validate()` checks for disconnected nodes or dead controls without throwing.
-7. **Initial values inline:** `fx.add('filter', lowPassFilter, { cutoff: 1400, mode: 'lowpass' })`; constructor options sit beside them under `config`: `fx.add('mix', mixer, { config: { inputs: 4 }, masterLevel: 0.8 })`. `.configure(...)` still works identically.
+7. **Initial values inline + canonical aliases + fuzzy diagnostics:** `fx.add('filter', lowPassFilter, { cutoff: 1400, mode: 'lowpass' })`; constructor options sit beside them under `config`: `fx.add('mix', mixer, { config: { inputs: 4 }, masterLevel: 0.8 })`. Common cross-primitive aliases (`rate`/`rateHz`, `cutoff`/`cutoffHz`, `mix`/`wet`/`wetMix`, `gain`/`level`, `ceilingDb`/`thresholdDb`, `time`/`timeMs`) resolve automatically without silent shadowing; typos throw `GraphContractError` with `"Did you mean ...?"` suggestions (surfaced in `inspect --json`). Erasable `.ts` device modules work natively in `manifold inspect`, `render`, and `preview`.
 8. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
 9. **Common signal conventions:**
    - **Enable/disable & bypass:** a primitive is enabled or disabled by whether it is connected in the graph — toggle or bypass stages in code by routing/blending around them or rewiring the graph, rather than expecting an internal on/off switch on every node.

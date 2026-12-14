@@ -4,8 +4,8 @@ const TOPICS = {
   overview: `Manifold Authoring Guide
 ========================
 
-Write a Device once in plain ESM JS -> runs identically in Browser (Web Audio),
-Headless Node (manifold render), and Native DAW plug-ins (CLAP / VST3).
+Write a Device once in plain ESM JS or erasable TypeScript (.ts) -> runs identically
+in Browser (Web Audio), Headless Node (manifold render), and Native DAW plug-ins (CLAP / VST3).
 
 Topics (run 'manifold guide <topic>'):
   device        createEffect / createInstrument, chain, mix, wetDry, modulate, expose
@@ -106,11 +106,12 @@ quietest-releasing voice stealing, and automatically ganged controls:
 ============================================
 
 1. Multi-target macros (lower purely to controlValue + cvMath in Rust — zero audio-thread JS):
-   const character = fx.macro('character', [
-     [filter.parameters.cutoff, 8000, 900], // inverted sweep!
-     [drive.parameters.drive, 1, 14],       // ascending sweep!
-     [filter.parameters.resonance, 0.2, 0.75],
-   ], { label: 'Character', default: 0.25, group: 'Macro' });
+   Targets can be processor parameters OR ganged poly()/nested Device controls!
+   const bloom = synth.macro('bloom', [
+     [voices.controls.cutoff, 320, 9200],   // drives all N poly voices together!
+     [voices.controls.detune, 6, 36],
+     [space.parameters.wet, 0.12, 0.65],
+   ], { label: 'Bloom', default: 0.25, group: 'Macro' });
 
 2. Logarithmic / exponential control scaling:
    - Controls with unit 'Hz', 's', or 'ms' and min > 0, max/min >= 10 default to scale: 'log'.

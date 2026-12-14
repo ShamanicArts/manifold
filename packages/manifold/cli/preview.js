@@ -2,6 +2,7 @@
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
+import * as nodeModule from 'node:module';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { MIME, PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
@@ -244,10 +245,24 @@ export async function cmdPreview(positionals, flags) {
       }
       const st = await stat(full);
       const file = st.isDirectory() ? join(full, 'index.html') : full;
+      const ext = extname(file);
+      if (ext === '.ts' || ext === '.mts') {
+        const source = await readFile(file, 'utf8');
+        const strip = nodeModule.stripTypeScriptTypes;
+        if (typeof strip !== 'function') {
+          throw new Error(
+            'Serving .ts files in manifold preview requires Node >= 22.13 with stripTypeScriptTypes',
+          );
+        }
+        const js = strip(source, { mode: 'strip' });
+        res.writeHead(200, { ...headers, 'Content-Type': 'text/javascript; charset=utf-8' });
+        res.end(js);
+        return;
+      }
       const body = await readFile(file);
       res.writeHead(200, {
         ...headers,
-        'Content-Type': MIME[extname(file)] || 'application/octet-stream',
+        'Content-Type': MIME[ext] || 'application/octet-stream',
       });
       res.end(body);
     } catch {
