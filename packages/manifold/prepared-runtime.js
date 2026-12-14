@@ -1,5 +1,6 @@
 import { registerCustomManifest } from './custom-nodes.js';
 import { GraphWorkspace } from './graph-workspace.js';
+import { nodeCapabilities } from './workspace-validation.js';
 import { WORKSPACE_TYPES, configuredWorkspaceType } from './workspace-types.js';
 import { resourceTransfers } from './resource-history.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
@@ -83,7 +84,8 @@ function loopTransfers(previous, next, identity, inherited, sampleRate) {
   const newAssets = new Map((next.assets ?? []).map((asset) => [asset.nodeId, asset]));
   return identity.flatMap((pair) => {
     const node = next.signal.nodes.find((node) => node.id === pair.nextId);
-    if (!['loop-capture', 'loop-layer', 'retrospective-capture'].includes(node.type)) return [];
+    const caps = nodeCapabilities(node);
+    if (!caps.captureRing && !caps.loopLayer) return [];
     const previousNode = previous.signal.nodes.find((node) => node.id === pair.previousId);
     const frames = (node) => Math.round(Math.fround(Math.fround(sampleRate) * Math.fround(node.a)));
     if (frames(node) !== frames(previousNode)) return [];
@@ -240,17 +242,10 @@ export class PreparedGraphRuntime {
     // Custom nodes take PCM through their own receive_resource port.
     const assetNode = (asset) => project.signal.nodes.find((node) => node.id === asset.nodeId);
     if (
-      (project.assets ?? []).some(
-        (asset) =>
-          !assetNode(asset)?.customSpec &&
-          ![
-            'loop-capture',
-            'loop-layer',
-            'sample-region',
-            'sample-instrument',
-            'granulator',
-          ].includes(assetNode(asset)?.type),
-      ) ||
+      (project.assets ?? []).some((asset) => {
+        const node = assetNode(asset);
+        return !node?.customSpec && !nodeCapabilities(node).acceptsPcmAsset;
+      }) ||
       project.signal.nodes.some(
         (node) =>
           !node.customSpec &&
@@ -421,7 +416,12 @@ export class PreparedGraphRuntime {
       // recording command arriving during preparation could erase the new clip.
       const mappedLoops = new Set(loops.map((loop) => loop.nextId));
       const loopNodes = new Set(
-        project.signal.nodes.filter((node) => node.type === 'loop-capture').map((node) => node.id),
+        project.signal.nodes
+          .filter((node) => {
+            const caps = nodeCapabilities(node);
+            return caps.captureRing && caps.acceptsPcmAsset;
+          })
+          .map((node) => node.id),
       );
       inherited = inherited.filter(
         (parameter) => !loopNodes.has(parameter.nextId) || mappedLoops.has(parameter.nextId),
@@ -430,7 +430,10 @@ export class PreparedGraphRuntime {
       const mappedSamples = new Set(resources.map((pair) => pair.nextId));
       const sampleNodes = new Set(
         project.signal.nodes
-          .filter((node) => ['sample-region', 'sample-instrument'].includes(node.type))
+          .filter((node) => {
+            const caps = nodeCapabilities(node);
+            return caps.acceptsPcmAsset && !caps.captureRing && !caps.loopLayer;
+          })
           .map((node) => node.id),
       );
       inherited = inherited.filter(
@@ -622,7 +625,8 @@ export class PreparedGraphRuntime {
     if (!this.ready || this.closed || !Number.isInteger(nodeId))
       throw new Error('Prepare a loop graph before snapshotting');
     const graph = GraphWorkspace.fromProject(this.adoptPublished().project);
-    if (!['loop-capture', 'loop-layer'].includes(graph.find(nodeId).type))
+    const loopCaps = nodeCapabilities(graph.find(nodeId));
+    if (!loopCaps.acceptsPcmAsset || (!loopCaps.captureRing && !loopCaps.loopLayer))
       throw new Error('Snapshot target is not a loop');
     const snapshot = await this.send(this.node.port, { type: 'loop-info', nodeId });
     const stereo = new Float32Array(snapshot.frames * 2);
@@ -665,7 +669,8 @@ export class PreparedGraphRuntime {
     }
     if (this.capturePending) throw new Error('A capture window is already being exported');
     const graph = GraphWorkspace.fromProject(this.adoptPublished().project);
-    if (graph.find(nodeId)?.type !== 'retrospective-capture')
+    const captureCaps = nodeCapabilities(graph.find(nodeId));
+    if (!captureCaps.captureRing || captureCaps.acceptsPcmAsset)
       throw new Error('Target is not a retrospective capture');
     const frames = Math.max(1, Math.round(timing.windowSeconds * this.context.sampleRate));
     this.capturePending = true;

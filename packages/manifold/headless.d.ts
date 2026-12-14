@@ -15,7 +15,7 @@ export interface HeadlessRenderOptions {
   readonly sampleRate?: number;
   readonly seconds?: number;
   readonly input?: TestInputKind | readonly Float32Array[];
-  readonly controls?: Readonly<Record<string, number>>;
+  readonly controls?: Readonly<Record<string, number | string | boolean>>;
   readonly notes?: readonly HeadlessNoteEvent[];
   readonly wasmUrl?: string | URL;
   readonly modules?: readonly (string | URL | WebAssembly.Module | ArrayBuffer | Uint8Array)[];

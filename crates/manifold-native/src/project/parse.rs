@@ -65,13 +65,11 @@ fn parameter_range(kind: &str, id: u32) -> Option<(f32, f32, bool)> {
     workspace_parameter(kind, id).map(|spec| (spec.min as f32, spec.max as f32, spec.discrete))
 }
 
-/// Catalog-typed nodes (core kinds and official `manifold/*` packs alike) keep
-/// the shared parameter catalog as their contract; only registry-typed custom
-/// nodes take ranges from their own spec.
+/// Custom nodes (official `manifold/*` packs and third-party nodes alike) own
+/// their parameter contract through `CustomNodeSpec`; only core kinds consult
+/// `manifold-core::parameter_catalog`.
 fn configured_parameter_range(kind: &str, node: &NodeKind, id: u32) -> Option<(f32, f32, bool)> {
-    if let NodeKind::Custom { spec, .. } = node
-        && workspace_type(kind).is_none()
-    {
+    if let NodeKind::Custom { spec, .. } = node {
         return spec
             .parameter_by_id(id)
             .map(|param| (param.min, param.max, param.discrete));
@@ -102,12 +100,10 @@ fn endpoint_parameter(
         .nodes
         .iter()
         .find(|entry| entry.id == u64::from(node))?;
-    if let NodeKind::Custom { spec, .. } = &constructed.kind
-        && workspace_type(kind).is_none()
-    {
+    if let NodeKind::Custom { spec, .. } = &constructed.kind {
         return spec.parameter_by_id(id).map(|param| ParameterBounds {
-            min: f64::from(param.min),
-            max: f64::from(param.max),
+            min: manifold_core::custom_node::decimal_f64(param.min),
+            max: manifold_core::custom_node::decimal_f64(param.max),
             discrete: param.discrete,
         });
     }

@@ -1380,6 +1380,9 @@ export const PORT_CATALOG = {
       "a": 4.0,
       "b": 0.7
     },
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 17,
     "configuration": {},
     "inputs": [
@@ -1666,6 +1669,9 @@ export const PORT_CATALOG = {
   },
   "eq8": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 36,
     "configuration": {},
     "inputs": [
@@ -2567,6 +2573,9 @@ export const PORT_CATALOG = {
   },
   "forward-commit-scheduler": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 81,
     "configuration": {},
     "inputs": [
@@ -2690,6 +2699,10 @@ export const PORT_CATALOG = {
   },
   "granulator": {
     "args": {},
+    "capabilities": {
+      "acceptsPcmAsset": true,
+      "transfersState": true
+    },
     "code": 51,
     "configuration": {},
     "inputs": [
@@ -3148,6 +3161,11 @@ export const PORT_CATALOG = {
       "a": 2.0,
       "b": 1.0
     },
+    "capabilities": {
+      "acceptsPcmAsset": true,
+      "captureRing": true,
+      "transfersState": true
+    },
     "code": 20,
     "configuration": {
       "capacitySeconds": {
@@ -3258,6 +3276,11 @@ export const PORT_CATALOG = {
   "loop-layer": {
     "args": {
       "a": 30.0
+    },
+    "capabilities": {
+      "acceptsPcmAsset": true,
+      "loopLayer": true,
+      "transfersState": true
     },
     "code": 74,
     "configuration": {
@@ -3409,6 +3432,11 @@ export const PORT_CATALOG = {
   "main-voice-bank": {
     "args": {
       "a": 9.0
+    },
+    "capabilities": {
+      "acceptsPcmAsset": true,
+      "partialTargetSlots": 2,
+      "transfersState": true
     },
     "code": 64,
     "configuration": {},
@@ -5460,7 +5488,7 @@ export const PORT_CATALOG = {
         "min": 1.0
       },
       {
-        "default": 0.16666666666666666,
+        "default": 0.16666667,
         "discrete": false,
         "id": 10,
         "max": 1.0,
@@ -5523,7 +5551,7 @@ export const PORT_CATALOG = {
         "min": 1.0
       },
       {
-        "default": 0.08333333333333333,
+        "default": 0.083333336,
         "discrete": false,
         "id": 19,
         "max": 1.0,
@@ -5544,7 +5572,7 @@ export const PORT_CATALOG = {
         "min": 1.0
       },
       {
-        "default": 0.07142857142857142,
+        "default": 0.071428575,
         "discrete": false,
         "id": 22,
         "max": 1.0,
@@ -5848,6 +5876,9 @@ export const PORT_CATALOG = {
   },
   "partial-set": {
     "args": {},
+    "capabilities": {
+      "partialTargetSlots": 1
+    },
     "code": 98,
     "configuration": {},
     "inputs": [],
@@ -5916,6 +5947,9 @@ export const PORT_CATALOG = {
   },
   "phase-vocoder": {
     "args": {},
+    "capabilities": {
+      "transfersState": true
+    },
     "code": 62,
     "configuration": {},
     "inputs": [
@@ -6504,6 +6538,9 @@ export const PORT_CATALOG = {
   },
   "record-state": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 77,
     "configuration": {},
     "inputs": [
@@ -6591,6 +6628,10 @@ export const PORT_CATALOG = {
     "args": {
       "a": 30.0,
       "b": 0.0
+    },
+    "capabilities": {
+      "captureRing": true,
+      "transfersState": true
     },
     "code": 66,
     "configuration": {
@@ -6882,6 +6923,10 @@ export const PORT_CATALOG = {
   },
   "sample-instrument": {
     "args": {},
+    "capabilities": {
+      "acceptsPcmAsset": true,
+      "transfersState": true
+    },
     "code": 27,
     "configuration": {},
     "inputs": [
@@ -7069,6 +7114,11 @@ export const PORT_CATALOG = {
   },
   "sample-region": {
     "args": {},
+    "capabilities": {
+      "acceptsPcmAsset": true,
+      "supportsSampleSharing": true,
+      "transfersState": true
+    },
     "code": 26,
     "configuration": {},
     "inputs": [
@@ -7390,6 +7440,10 @@ export const PORT_CATALOG = {
   },
   "sine-bank": {
     "args": {},
+    "capabilities": {
+      "partialTargetSlots": 1,
+      "transfersState": true
+    },
     "code": 61,
     "configuration": {},
     "inputs": [
@@ -7897,6 +7951,9 @@ export const PORT_CATALOG = {
   },
   "stereo-widener": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 38,
     "configuration": {},
     "inputs": [
@@ -8159,6 +8216,9 @@ export const PORT_CATALOG = {
   },
   "tempo-inference": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 80,
     "configuration": {},
     "inputs": [
@@ -8194,6 +8254,9 @@ export const PORT_CATALOG = {
   },
   "temporal-resynth": {
     "args": {},
+    "capabilities": {
+      "partialTargetSlots": 128
+    },
     "code": 102,
     "configuration": {},
     "inputs": [
@@ -8443,6 +8506,9 @@ export const PORT_CATALOG = {
   },
   "transport-state": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 76,
     "configuration": {},
     "inputs": [
@@ -8763,6 +8829,9 @@ export const PORT_CATALOG = {
   },
   "wave-shaper": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 37,
     "configuration": {},
     "inputs": [

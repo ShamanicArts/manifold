@@ -37,13 +37,13 @@ pub fn kind_capabilities(kind: &NodeKind, registry: &NodeRegistry) -> NodeCapabi
 
 /// A capture ring whose take is saved back as the node's PCM asset (a looper's
 /// record node), as opposed to an always-on retrospective ring.
-pub(crate) fn records_takes(caps: NodeCapabilities) -> bool {
+pub fn records_takes(caps: NodeCapabilities) -> bool {
     caps.capture_ring && caps.accepts_pcm_asset
 }
 
 /// Ring content (a recorded take or loop layer) that a save writes back into
 /// the document as the node's asset.
-pub(crate) fn saves_ring_as_asset(caps: NodeCapabilities) -> bool {
+pub fn saves_ring_as_asset(caps: NodeCapabilities) -> bool {
     caps.accepts_pcm_asset && (caps.capture_ring || caps.loop_layer)
 }
 

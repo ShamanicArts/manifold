@@ -6,70 +6,6 @@ use crate::capabilities::{node_capabilities, records_takes};
 
 use super::*;
 
-const LIVE_ROUTE_TYPES: &[&str] = &[
-    "input.raw",
-    "input.sidechain",
-    "output",
-    "gain",
-    "fixed-gain",
-    "distortion",
-    "svf",
-    "modulated-svf",
-    "eq8",
-    "sum2",
-    "oscillator",
-    "noise",
-    "lfo",
-    "modulated-gain",
-    "slew-control",
-    "attenuverter-bias",
-    "sample-hold",
-    "cv-mix",
-    "cv-compare",
-    "cv-range",
-    "stereo-widener",
-    "midi-input",
-    "midi-transpose",
-    "midi-switch",
-    "voice-synth",
-    "loop-capture",
-    "loop-layer",
-    "playback-gate",
-    "transport-state",
-    "record-state",
-    "record-mode-policy",
-    "musical-quantizer",
-    "tempo-inference",
-    "forward-commit-scheduler",
-    "control-value",
-    "mid-side",
-    "cv-math",
-    "cv-curve",
-    "cv-select",
-    "audio-switch",
-    "cv-convert",
-    "clock",
-    "ramp",
-    "edge-detector",
-    "signal-analysis",
-    "comb",
-    "allpass",
-    "frequency-shift",
-    "voice-allocator",
-    "cv-feedback",
-    "partial-set",
-    "partial-shape",
-    "partial-drive",
-    "partial-morph",
-    "temporal-resynth",
-    "keytrack",
-    "pitch-motion",
-    "midi-cc",
-    "midi-bend",
-    "control-input",
-    "link-clock",
-];
-
 impl NativeProject {
     pub fn supports_live_routes(&self) -> bool {
         self.graph.nodes.len() <= 16
@@ -89,13 +25,11 @@ impl NativeProject {
             })
             && self.targets.is_empty()
             && self.temporal.is_empty()
-            && self.graph.nodes.iter().all(|node| {
-                matches!(node.kind, NodeKind::Custom { .. })
-                    || node
-                        .kind
-                        .workspace_type_id()
-                        .is_some_and(|id| LIVE_ROUTE_TYPES.contains(&id))
-            })
+            && self
+                .graph
+                .nodes
+                .iter()
+                .all(|node| !matches!(node.kind, NodeKind::InputMonitor { .. }))
     }
 
     /// Validate a named route against the current compiled order, then export

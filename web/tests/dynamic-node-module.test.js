@@ -226,7 +226,7 @@ test('tape deck lives only in manifold-tape.wasm and runs as a resource/command-
   assert.deepEqual(coreExports.filter((name) => name.startsWith('manifold_tape_')), []);
   const tapeBytes = readFileSync(PACK_MANIFEST['manifold-tape'].url);
   const tapeExports = WebAssembly.Module.exports(new WebAssembly.Module(tapeBytes)).map((e) => e.name);
-  assert.ok(tapeExports.filter((name) => name.startsWith('manifold_tape_')).length >= 35);
+  assert.deepEqual(tapeExports.filter((name) => name.startsWith('manifold_tape_')), []);
   assert.ok(tapeExports.includes('manifold_node_receive_resource'));
 
   const { engine, bridge } = await instantiateManifoldEngine(coreWasmBytes(), [tapeBytes]);

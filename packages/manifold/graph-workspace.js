@@ -16,6 +16,7 @@ import {
   exactKeys,
   fail,
   getPrimitive,
+  nodeCapabilities,
   nodeParameters,
   nodePorts,
   record,
@@ -37,9 +38,9 @@ export {
   GraphContractError,
   MAX_PARTIALS,
   MAX_TEMPORAL_FRAMES,
-  PARTIAL_TARGET_TYPES,
   getPrimitive,
   listPrimitives,
+  nodeCapabilities,
   parameterValue,
   resolveParameterValue,
   validateHostAssignments,
@@ -141,7 +142,7 @@ export class GraphWorkspace {
   registerCaptureSource(handle, name, kind = 'custom', id = null) {
     this.assertHandle(handle);
     if (
-      !['loop-capture', 'retrospective-capture'].includes(handle.type) ||
+      !nodeCapabilities(handle).captureRing ||
       typeof name !== 'string' ||
       !name ||
       name.trim() !== name ||
@@ -357,7 +358,7 @@ export class GraphWorkspace {
       graph.selectCaptureSource(signal.selectedCaptureSourceId);
     } else if (signal.selectedCaptureNodeId !== undefined) {
       const handle = graph.find(signal.selectedCaptureNodeId);
-      if (!handle || !['loop-capture', 'retrospective-capture'].includes(handle.type)) {
+      if (!handle || !nodeCapabilities(handle).captureRing) {
         fail('invalid-capture-source', 'Selected capture node is missing');
       }
       graph.#selectedCaptureNodeId = signal.selectedCaptureNodeId;
@@ -403,8 +404,8 @@ export class GraphWorkspace {
           !Number.isInteger(binding.sourceNodeId) ||
           !Number.isInteger(binding.nodeId) ||
           !graph.#assets.has(binding.sourceNodeId) ||
-          graph.find(binding.sourceNodeId)?.type !== 'sample-region' ||
-          graph.find(binding.nodeId)?.type !== 'sample-region' ||
+          !nodeCapabilities(graph.find(binding.sourceNodeId)).supportsSampleSharing ||
+          !nodeCapabilities(graph.find(binding.nodeId)).supportsSampleSharing ||
           binding.sourceNodeId === binding.nodeId ||
           graph.#assets.has(binding.nodeId) ||
           graph.#sampleBindings.has(binding.nodeId)
@@ -586,8 +587,8 @@ export class GraphWorkspace {
     this.assertHandle(source);
     this.assertHandle(target);
     if (
-      source.type !== 'sample-region' ||
-      target.type !== 'sample-region' ||
+      !nodeCapabilities(source).supportsSampleSharing ||
+      !nodeCapabilities(target).supportsSampleSharing ||
       source.id === target.id ||
       !this.#assets.has(source.id) ||
       this.#assets.has(target.id)
@@ -767,7 +768,7 @@ export class GraphWorkspace {
     }
     let bytes = 0;
     for (const node of this.#nodes.values())
-      if (['loop-capture', 'retrospective-capture'].includes(node.type)) {
+      if (nodeCapabilities(node).captureRing) {
         bytes +=
           Math.max(1, Math.round(Math.fround(Math.fround(sampleRate) * Math.fround(node.a)))) * 8;
         if (!Number.isSafeInteger(bytes))

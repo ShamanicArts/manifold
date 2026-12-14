@@ -4,7 +4,6 @@
 import { customConfig, getCustomNode } from './custom-nodes.js';
 import { PORT_CATALOG } from './catalog.generated.js';
 import { WORKSPACE_TYPES, configuredWorkspaceType, validMixerInputs } from './workspace-types.js';
-import { PCM_ASSET_TYPES } from './sample-assets.js';
 
 export class GraphContractError extends Error {
   constructor(code, message, details = {}) {
@@ -113,10 +112,23 @@ export function resolveParameterValue(
     { value },
   );
 }
+// Capabilities of a catalog/pack node or custom node, read from the Rust-exported
+// catalog or custom spec rather than hardcoded type-name lists.
+const EMPTY_CAPABILITIES = Object.freeze({});
+export const nodeCapabilities = (nodeOrType) => {
+  const type = typeof nodeOrType === 'string' ? nodeOrType : nodeOrType?.type;
+  return (
+    PORT_CATALOG[type]?.capabilities ??
+    nodeOrType?.customSpec?.capabilities ??
+    getCustomNode(type)?.customSpec?.capabilities ??
+    EMPTY_CAPABILITIES
+  );
+};
 // Custom nodes own their resources through receive_resource: they take PCM and
-// partial sets in any slot the wire contract addresses.
+// partial sets in any slot the wire contract addresses unless they declare caps.
 const isCustomNode = (node) => Boolean(node?.customSpec ?? getCustomNode(node?.type));
-export const acceptsSampleAsset = (node) => PCM_ASSET_TYPES.has(node?.type) || isCustomNode(node);
+export const acceptsSampleAsset = (node) =>
+  Boolean(nodeCapabilities(node).acceptsPcmAsset) || isCustomNode(node);
 export const comparePath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 export const validArguments = (type, node) =>
   Object.entries(PORT_CATALOG[type].args).every(([key, value]) => {
@@ -128,9 +140,7 @@ export const validArguments = (type, node) =>
           node[key] >= field.min &&
           node[key] <= (field.max ?? Infinity) &&
           (type !== 'mixer' || key !== 'a' || validMixerInputs(node[key])) &&
-          (!['loop-capture', 'retrospective-capture'].includes(type) ||
-            key !== 'a' ||
-            node[key] > 0)
+          (!nodeCapabilities(type).captureRing || key !== 'a' || node[key] > 0)
       : node[key] === value;
   });
 export const configuredNode = (type, node, config) => {
@@ -523,27 +533,17 @@ export function parameterValue(project, path) {
 }
 
 export const MAX_TEMPORAL_FRAMES = 128;
-// Resource slots a partial set can address: one per temporal frame.
-const PARTIAL_SLOTS = Object.freeze(
-  Array.from({ length: MAX_TEMPORAL_FRAMES }, (_, frame) => frame),
-);
-export const PARTIAL_TARGET_TYPES = Object.freeze({
-  'sine-bank': [0],
-  'main-voice-bank': [0, 1],
-  'partial-set': [0],
-  'temporal-resynth': PARTIAL_SLOTS,
-});
 export const MAX_PARTIALS = 32;
 
 // A partial set is up to 32 (frequency Hz, amplitude, phase, decay) rows
 // around a reference fundamental; the bank's frequency parameter transposes
 // the rows by frequency / fundamental.
 export function validatePartialTarget(node, entry) {
-  const targets =
-    PARTIAL_TARGET_TYPES[node.type] ?? (isCustomNode(node) ? PARTIAL_SLOTS : undefined);
+  const slots =
+    nodeCapabilities(node).partialTargetSlots ?? (isCustomNode(node) ? MAX_TEMPORAL_FRAMES : 0);
   const target = entry?.target ?? 0;
-  if (!targets) fail('invalid-target-node', `${node.type} does not play partial sets`);
-  if (!targets.includes(target))
+  if (!slots) fail('invalid-target-node', `${node.type} does not play partial sets`);
+  if (!Number.isInteger(target) || target < 0 || target >= slots)
     fail('invalid-target-node', `${node.type} has no partial target ${target}`);
   const fundamental = entry?.fundamental;
   if (!Number.isFinite(fundamental) || fundamental <= 0 || fundamental > 24000)

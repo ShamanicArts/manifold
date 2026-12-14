@@ -29,6 +29,15 @@ pub const MAX_CUSTOM_PARAMETERS: usize = 64;
 /// Maximum number of initial configuration entries on a custom node.
 pub const MAX_CUSTOM_CONFIG_ENTRIES: usize = 32;
 
+/// Shortest-decimal `f64` representation of an `f32` parameter bound or default
+/// (e.g. `0.1_f32` -> `0.1_f64` rather than `0.10000000149011612_f64`).
+/// Control-thread only; never call on the audio thread.
+pub fn decimal_f64(value: f32) -> f64 {
+    format!("{value}")
+        .parse::<f64>()
+        .unwrap_or(f64::from(value))
+}
+
 /// Descriptor for one typed input or output port on a custom node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomPortSpec {

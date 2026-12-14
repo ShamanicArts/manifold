@@ -314,13 +314,18 @@ impl NativeScriptControl {
         self.synchronize_parameters()?;
         let mut document: Value = serde_json::from_slice(&self.current_project)
             .map_err(|error| NativeHostError::Project(error.to_string()))?;
+        let empty = manifold_core::custom_node::NodeRegistry::new();
         let loops: Vec<u32> = document["signal"]["nodes"]
             .as_array()
             .map(|nodes| {
                 nodes
                     .iter()
                     .filter(|node| {
-                        matches!(node["type"].as_str(), Some("loop-capture" | "loop-layer"))
+                        node["type"].as_str().is_some_and(|kind| {
+                            manifold_native::capabilities::saves_ring_as_asset(
+                                manifold_native::capabilities::node_capabilities(kind, &empty),
+                            )
+                        })
                     })
                     .filter_map(|node| node["id"].as_u64().and_then(|id| u32::try_from(id).ok()))
                     .collect()
@@ -373,10 +378,16 @@ impl NativeScriptControl {
         self.synchronize_parameters()?;
         let document: Value = serde_json::from_slice(&self.current_project)
             .map_err(|error| NativeHostError::Project(error.to_string()))?;
-        if document["signal"]["nodes"]
-            .as_array()
-            .is_some_and(|nodes| nodes.iter().any(|node| node["type"] == "loop-capture"))
-        {
+        let empty = manifold_core::custom_node::NodeRegistry::new();
+        if document["signal"]["nodes"].as_array().is_some_and(|nodes| {
+            nodes.iter().any(|node| {
+                node["type"].as_str().is_some_and(|kind| {
+                    manifold_native::capabilities::records_takes(
+                        manifold_native::capabilities::node_capabilities(kind, &empty),
+                    )
+                })
+            })
+        }) {
             // Parameters alone do not serialize audio-owned takes. Call the
             // stopped audio handle's explicit snapshot instead of saving stale PCM.
             return Err(NativeHostError::LoopSnapshotRequired);
@@ -1082,13 +1093,24 @@ mod tests {
                 "initialParameters": [],
             },
         });
-        // Every declared parameter of every node, at its catalog default.
+        // Every declared parameter of every node, at its catalog/pack default.
+        let registry = manifold_native::packs::official_registry();
         let parameters: Vec<serde_json::Value> = [(2, "loop-layer"), (4, "control-value"), (5, "control-value")]
             .iter()
-            .flat_map(|(node, kind)| {
-                manifold_core::parameter_catalog::workspace_parameters(kind)
-                    .iter()
-                    .map(move |spec| serde_json::json!({"nodeId": node, "id": spec.id, "value": spec.default}))
+            .flat_map(|&(node, kind)| {
+                if let Some(factory) = registry.get(&format!("manifold/{kind}")) {
+                    factory
+                        .spec()
+                        .parameters
+                        .iter()
+                        .map(|spec| serde_json::json!({"nodeId": node, "id": spec.id, "value": spec.default}))
+                        .collect::<Vec<_>>()
+                } else {
+                    manifold_core::parameter_catalog::workspace_parameters(kind)
+                        .iter()
+                        .map(|spec| serde_json::json!({"nodeId": node, "id": spec.id, "value": spec.default}))
+                        .collect::<Vec<_>>()
+                }
             })
             .collect();
         let mut document = document;
