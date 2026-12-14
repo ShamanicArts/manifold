@@ -89,8 +89,9 @@ mod native_bridge {
         sample_rate: f32,
         max_frames: usize,
     ) -> u32 {
-        let type_id = std::str::from_utf8(unsafe { std::slice::from_raw_parts(type_ptr, type_len) })
-            .unwrap_or("");
+        let type_id =
+            std::str::from_utf8(unsafe { std::slice::from_raw_parts(type_ptr, type_len) })
+                .unwrap_or("");
         let cfg = std::str::from_utf8(unsafe { std::slice::from_raw_parts(cfg_ptr, cfg_len) })
             .unwrap_or("{}");
         NATIVE_HOST.with_borrow_mut(|h| h.create(type_id, cfg, sample_rate, max_frames))
@@ -111,8 +112,13 @@ mod native_bridge {
         NATIVE_HOST.with_borrow_mut(|h| {
             let in_slice = unsafe { std::slice::from_raw_parts(in_ptrs, in_ports * 2) };
             for port in 0..in_ports {
-                let is_partials = h.input_signal(handle, port) == Some(manifold_core::graph::SignalKind::Partials);
-                let copy_len = if is_partials { manifold_core::PARTIALS_BLOCK_FLOATS } else { frames };
+                let is_partials = h.input_signal(handle, port)
+                    == Some(manifold_core::graph::SignalKind::Partials);
+                let copy_len = if is_partials {
+                    manifold_core::PARTIALS_BLOCK_FLOATS
+                } else {
+                    frames
+                };
                 for ch in 0..2 {
                     let src_addr = in_slice[port * 2 + ch];
                     if src_addr == 0 {
@@ -131,8 +137,13 @@ mod native_bridge {
             }
             let out_slice = unsafe { std::slice::from_raw_parts(out_ptrs, out_ports * 2) };
             for port in 0..out_ports {
-                let is_partials = h.output_signal(handle, port) == Some(manifold_core::graph::SignalKind::Partials);
-                let copy_len = if is_partials { manifold_core::PARTIALS_BLOCK_FLOATS } else { frames };
+                let is_partials = h.output_signal(handle, port)
+                    == Some(manifold_core::graph::SignalKind::Partials);
+                let copy_len = if is_partials {
+                    manifold_core::PARTIALS_BLOCK_FLOATS
+                } else {
+                    frames
+                };
                 for ch in 0..2 {
                     let dst_addr = out_slice[port * 2 + ch];
                     if dst_addr == 0 {
@@ -213,6 +224,7 @@ mod native_bridge {
         })
     }
 
+    #[allow(clippy::too_many_arguments)] // flat Wasm ABI: pointer/capacity pairs cannot be grouped
     pub(super) unsafe fn ext_export_resource(
         handle: u32,
         slot: u32,
@@ -236,7 +248,11 @@ mod native_bridge {
             }
             if data_cap > 0 && data_len > 0 {
                 unsafe {
-                    std::ptr::copy_nonoverlapping(src.add(meta_len), data_ptr, data_len.min(data_cap))
+                    std::ptr::copy_nonoverlapping(
+                        src.add(meta_len),
+                        data_ptr,
+                        data_len.min(data_cap),
+                    )
                 };
             }
             unsafe {
@@ -509,33 +525,35 @@ pub unsafe extern "C" fn manifold_register_external_node(
     let parse_entry = |entry: &Value| -> Option<DynamicWasmFactory> {
         Some(DynamicWasmFactory {
             spec: CustomNodeSpec::from_json(entry).ok()?,
-            always_active: entry.get("alwaysActive").and_then(Value::as_bool).unwrap_or(false),
+            always_active: entry
+                .get("alwaysActive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             capabilities: match entry.get("capabilities") {
                 None => NodeCapabilities::NONE,
                 Some(value) => NodeCapabilities::from_json(value).ok()?,
             },
         })
     };
-    let factories: Vec<DynamicWasmFactory> = if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
-        let mut parsed = Vec::with_capacity(nodes.len());
-        for entry in nodes {
-            let Some(factory) = parse_entry(entry) else {
+    let factories: Vec<DynamicWasmFactory> =
+        if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
+            let mut parsed = Vec::with_capacity(nodes.len());
+            for entry in nodes {
+                let Some(factory) = parse_entry(entry) else {
+                    return 0;
+                };
+                parsed.push(factory);
+            }
+            parsed
+        } else {
+            let Some(factory) = parse_entry(&value) else {
                 return 0;
             };
-            parsed.push(factory);
-        }
-        parsed
-    } else {
-        let Some(factory) = parse_entry(&value) else {
-            return 0;
+            vec![factory]
         };
-        vec![factory]
-    };
 
     for factory in factories {
-        if super::custom_abi::register_custom_node_factory_or_match(factory)
-            .is_err()
-        {
+        if super::custom_abi::register_custom_node_factory_or_match(factory).is_err() {
             return 0;
         }
     }
@@ -554,18 +572,16 @@ pub unsafe extern "C" fn manifold_graph_custom_node(
     config_ptr: *const u8,
     config_len: usize,
 ) -> u32 {
-    unsafe {
-        super::custom_abi::add_custom_node(id, type_ptr, type_len, config_ptr, config_len)
-    }
+    unsafe { super::custom_abi::add_custom_node(id, type_ptr, type_len, config_ptr, config_len) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        manifold_graph_begin, manifold_graph_edge_ports, manifold_graph_node, manifold_input_ptr,
-        manifold_get_node_meter, manifold_output_ptr, manifold_prepare, manifold_process,
-        manifold_set_node_parameter,
+        manifold_get_node_meter, manifold_graph_begin, manifold_graph_edge_ports,
+        manifold_graph_node, manifold_input_ptr, manifold_output_ptr, manifold_prepare,
+        manifold_process, manifold_set_node_parameter,
     };
     use manifold_core::custom_node::{CustomParamSpec, CustomPortSpec};
 
@@ -629,7 +645,9 @@ mod tests {
             version: "0.1.0".into(),
             inputs: vec![CustomPortSpec::audio("audio")],
             outputs: vec![CustomPortSpec::audio("out")],
-            parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 8.0, 1.0, "x")],
+            parameters: vec![CustomParamSpec::float(
+                0, "gain", "Gain", 0.0, 8.0, 1.0, "x",
+            )],
         });
         let manifest = native_bridge::NATIVE_HOST.with_borrow_mut(|host| {
             assert!(host.register(factory));
@@ -653,7 +671,13 @@ mod tests {
         let cfg = br#"{"gain": 2.5}"#;
         unsafe {
             assert_eq!(
-                manifold_graph_custom_node(2, type_id.as_ptr(), type_id.len(), cfg.as_ptr(), cfg.len()),
+                manifold_graph_custom_node(
+                    2,
+                    type_id.as_ptr(),
+                    type_id.len(),
+                    cfg.as_ptr(),
+                    cfg.len()
+                ),
                 1
             );
         }
@@ -671,7 +695,11 @@ mod tests {
         assert_eq!(manifold_process(frames as u32), 1);
         let output = unsafe { std::slice::from_raw_parts(manifold_output_ptr(), 128 * 2) };
         assert!(output[..frames].iter().all(|&s| (s - 0.5).abs() < 1e-6));
-        assert!(output[128..128 + frames].iter().all(|&s| (s + 0.25).abs() < 1e-6));
+        assert!(
+            output[128..128 + frames]
+                .iter()
+                .all(|&s| (s + 0.25).abs() < 1e-6)
+        );
         assert!((manifold_get_node_meter(2, 0) - 0.5).abs() < 1e-6);
 
         // Live parameter change flows across the dynamic ABI.

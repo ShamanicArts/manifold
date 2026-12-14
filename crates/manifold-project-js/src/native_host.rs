@@ -327,7 +327,9 @@ impl NativeScriptControl {
             })
             .unwrap_or_default();
         for node in loops {
-            let Some(stereo) = self.snapshot_loop(node, timeout)? else { continue };
+            let Some(stereo) = self.snapshot_loop(node, timeout)? else {
+                continue;
+            };
             if stereo.is_empty() {
                 if let Some(assets) = document["assets"].as_array_mut() {
                     assets.retain(|asset| asset["nodeId"] != node);
@@ -511,11 +513,19 @@ impl NativeScriptControl {
             // Authoring metadata and where processors sit in the hierarchy
             // (instance paths, changed by wrapping) do not change the sound.
             for key in ["liveAuthoring", "instances"] {
-                current.as_object_mut().ok_or_else(|| NativeHostError::Project("Invalid current project".into()))?.remove(key);
-                candidate.as_object_mut().ok_or_else(|| NativeHostError::Project("Invalid metadata project".into()))?.remove(key);
+                current
+                    .as_object_mut()
+                    .ok_or_else(|| NativeHostError::Project("Invalid current project".into()))?
+                    .remove(key);
+                candidate
+                    .as_object_mut()
+                    .ok_or_else(|| NativeHostError::Project("Invalid metadata project".into()))?
+                    .remove(key);
             }
             if current != candidate {
-                return Err(NativeHostError::Project("Metadata edit changed the DSP project".into()));
+                return Err(NativeHostError::Project(
+                    "Metadata edit changed the DSP project".into(),
+                ));
             }
             return Ok(None);
         }
@@ -882,29 +892,28 @@ impl NativeScriptAudio {
         if frames > 0
             && !pending.is_null()
             && self.handoff.completed.load(Ordering::Acquire).is_null()
+            && let HostCommandKind::Event { event } = unsafe { &(*pending).command }
         {
-            if let HostCommandKind::Event { event } = unsafe { &(*pending).command } {
-                // Leave an event pending when the host filled the bounded buffer.
-                if events.len() < self.event_scratch.capacity() {
-                    let event = *event;
-                    event_action = self.handoff.pending.swap(null_mut(), Ordering::AcqRel);
-                    if self
-                        .active
-                        .processor
-                        .validate_events(&[event], frames)
-                        .is_ok()
-                    {
-                        let split = events.partition_point(|host| host.offset < event.offset);
-                        self.event_scratch.extend_from_slice(&events[..split]);
-                        self.event_scratch.push(event);
-                        self.event_scratch.extend_from_slice(&events[split..]);
-                    } else {
-                        // Rejection is acknowledged on control; host audio still runs.
-                        self.handoff
-                            .completed
-                            .store(event_action, Ordering::Release);
-                        event_action = null_mut();
-                    }
+            // Leave an event pending when the host filled the bounded buffer.
+            if events.len() < self.event_scratch.capacity() {
+                let event = *event;
+                event_action = self.handoff.pending.swap(null_mut(), Ordering::AcqRel);
+                if self
+                    .active
+                    .processor
+                    .validate_events(&[event], frames)
+                    .is_ok()
+                {
+                    let split = events.partition_point(|host| host.offset < event.offset);
+                    self.event_scratch.extend_from_slice(&events[..split]);
+                    self.event_scratch.push(event);
+                    self.event_scratch.extend_from_slice(&events[split..]);
+                } else {
+                    // Rejection is acknowledged on control; host audio still runs.
+                    self.handoff
+                        .completed
+                        .store(event_action, Ordering::Release);
+                    event_action = null_mut();
                 }
             }
         }
@@ -954,9 +963,9 @@ impl NativeScriptAudio {
             let frames = request.frames.min(LOOP_SNAPSHOT_CHUNK_FRAMES);
             request.ok = stable
                 && processor.capture_revision(node) == Some(request.revision)
-                && processor.stable_capture_length(node).is_some_and(|length| {
-                    request.offset + frames <= length
-                });
+                && processor
+                    .stable_capture_length(node)
+                    .is_some_and(|length| request.offset + frames <= length);
             request.copied = if request.ok {
                 processor.copy_stopped_loop_interleaved(
                     node,
@@ -1084,12 +1093,11 @@ mod tests {
             .collect();
         let mut document = document;
         document["signal"]["initialParameters"] = serde_json::Value::Array(parameters);
-        let active = manifold_native::project::NativeProject::parse(
-            &serde_json::to_vec(&document).unwrap(),
-        )
-        .unwrap()
-        .prepare_patchable_with_state(1_000., 100)
-        .unwrap();
+        let active =
+            manifold_native::project::NativeProject::parse(&serde_json::to_vec(&document).unwrap())
+                .unwrap()
+                .prepare_patchable_with_state(1_000., 100)
+                .unwrap();
         let handoff = Arc::new(Handoff::new());
         let published_parameters = PublishedParameters::prepare(&active.processor);
         let mut audio = NativeScriptAudio {
@@ -1159,11 +1167,18 @@ mod tests {
             assert_eq!(stereo.len(), 2_000, "one 1,000-frame take, interleaved");
             // The take is the fed ramp, both channels alike.
             for frame in 1..1_000 {
-                assert!((stereo[frame * 2] - fed[frame]).abs() < 1e-5, "frame {frame}");
+                assert!(
+                    (stereo[frame * 2] - fed[frame]).abs() < 1e-5,
+                    "frame {frame}"
+                );
                 assert_eq!(stereo[frame * 2], stereo[frame * 2 + 1]);
             }
             // A node that is not a loop is refused.
-            assert!(snapshot_loop_via(&handoff, 3, Duration::from_secs(2)).unwrap().is_none());
+            assert!(
+                snapshot_loop_via(&handoff, 3, Duration::from_secs(2))
+                    .unwrap()
+                    .is_none()
+            );
             running.store(false, Ordering::Release);
             let audio = audio_thread.join().unwrap();
             // With no audio thread servicing requests the control side times out

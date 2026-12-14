@@ -17,8 +17,20 @@ pub struct WorkspaceType {
 }
 
 pub const WORKSPACE_TYPES: [WorkspaceType; 105] = [
-    WorkspaceType { id: "wave-shaper", code: 37, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "adsr", code: 12, a: 0.0, b: 0.0, arg_count: 0 },
+    WorkspaceType {
+        id: "wave-shaper",
+        code: 37,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "adsr",
+        code: 12,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
     WorkspaceType {
         id: "input.raw",
         code: 0,
@@ -89,7 +101,13 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 105] = [
         b: 1.0,
         arg_count: 2,
     },
-    WorkspaceType { id: "mixer", code: 9, a: 32.0, b: 1.0, arg_count: 2 },
+    WorkspaceType {
+        id: "mixer",
+        code: 9,
+        a: 32.0,
+        b: 1.0,
+        arg_count: 2,
+    },
     WorkspaceType {
         id: "crossfader",
         code: 8,
@@ -139,42 +157,258 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 105] = [
         b: 0.0,
         arg_count: 1,
     },
-    WorkspaceType { id: "playback-gate", code: 75, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "transport-state", code: 76, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "record-state", code: 77, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "record-mode-policy", code: 78, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "musical-quantizer", code: 79, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "tempo-inference", code: 80, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "forward-commit-scheduler", code: 81, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "control-value", code: 82, a: 0.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "mid-side", code: 83, a: 0.0, b: 1.0, arg_count: 2 },
-    WorkspaceType { id: "cv-math", code: 84, a: 0.0, b: 0.0, arg_count: 2 },
-    WorkspaceType { id: "cv-curve", code: 85, a: 0.0, b: 1.0, arg_count: 2 },
-    WorkspaceType { id: "cv-select", code: 86, a: 0.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "audio-switch", code: 87, a: 0.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "cv-convert", code: 88, a: 0.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "clock", code: 89, a: 120.0, b: 2.0, arg_count: 2 },
-    WorkspaceType { id: "ramp", code: 90, a: 1000.0, b: 0.0, arg_count: 2 },
-    WorkspaceType { id: "edge-detector", code: 91, a: 0.5, b: 0.0, arg_count: 2 },
-    WorkspaceType { id: "signal-analysis", code: 92, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "comb", code: 93, a: 50.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "allpass", code: 94, a: 10.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "frequency-shift", code: 95, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "voice-allocator", code: 96, a: 8.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "cv-feedback", code: 97, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "partial-set", code: 98, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "partial-shape", code: 99, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "partial-drive", code: 100, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "partial-morph", code: 101, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "temporal-resynth", code: 102, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "keytrack", code: 103, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "pitch-motion", code: 104, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "midi-cc", code: 105, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "midi-bend", code: 106, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "control-input", code: 107, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "link-clock", code: 108, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "midi-switch", code: 109, a: 0.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "sine-bank", code: 61, a: 0.0, b: 0.0, arg_count: 0 },
+    WorkspaceType {
+        id: "playback-gate",
+        code: 75,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "transport-state",
+        code: 76,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "record-state",
+        code: 77,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "record-mode-policy",
+        code: 78,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "musical-quantizer",
+        code: 79,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "tempo-inference",
+        code: 80,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "forward-commit-scheduler",
+        code: 81,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "control-value",
+        code: 82,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "mid-side",
+        code: 83,
+        a: 0.0,
+        b: 1.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "cv-math",
+        code: 84,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "cv-curve",
+        code: 85,
+        a: 0.0,
+        b: 1.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "cv-select",
+        code: 86,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "audio-switch",
+        code: 87,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "cv-convert",
+        code: 88,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "clock",
+        code: 89,
+        a: 120.0,
+        b: 2.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "ramp",
+        code: 90,
+        a: 1000.0,
+        b: 0.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "edge-detector",
+        code: 91,
+        a: 0.5,
+        b: 0.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "signal-analysis",
+        code: 92,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "comb",
+        code: 93,
+        a: 50.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "allpass",
+        code: 94,
+        a: 10.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "frequency-shift",
+        code: 95,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "voice-allocator",
+        code: 96,
+        a: 8.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "cv-feedback",
+        code: 97,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "partial-set",
+        code: 98,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "partial-shape",
+        code: 99,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "partial-drive",
+        code: 100,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "partial-morph",
+        code: 101,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "temporal-resynth",
+        code: 102,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "keytrack",
+        code: 103,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "pitch-motion",
+        code: 104,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-cc",
+        code: 105,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-bend",
+        code: 106,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "control-input",
+        code: 107,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "link-clock",
+        code: 108,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-switch",
+        code: 109,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "sine-bank",
+        code: 61,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
     WorkspaceType {
         id: "oscillator",
         code: 11,
@@ -322,34 +556,202 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 105] = [
         b: 0.0,
         arg_count: 1,
     },
-    WorkspaceType { id: "compressor", code: 24, a: -12.0, b: 4.0, arg_count: 2 },
-    WorkspaceType { id: "limiter", code: 25, a: -1.0, b: 60.0, arg_count: 2 },
-    WorkspaceType { id: "stereo-delay", code: 18, a: 250.0, b: 375.0, arg_count: 2 },
-    WorkspaceType { id: "phaser", code: 34, a: 0.4, b: 0.7, arg_count: 2 },
-    WorkspaceType { id: "chorus", code: 35, a: 0.6, b: 0.45, arg_count: 2 },
-    WorkspaceType { id: "reverb", code: 40, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "multitap-delay", code: 41, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "transient-shaper", code: 43, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "bit-crusher", code: 44, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "three-band-eq", code: 45, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "formant-filter", code: 46, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "resonator", code: 60, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "reverse-delay", code: 47, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "stutter", code: 48, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "pitch-shifter", code: 49, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "shimmer", code: 50, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "spectrum-analyzer", code: 21, a: 1.0, b: 0.85, arg_count: 2 },
-    WorkspaceType { id: "fft-spectrum", code: 28, a: 0.45, b: -72.0, arg_count: 2 },
-    WorkspaceType { id: "envelope-follower", code: 22, a: 10.0, b: 120.0, arg_count: 2 },
-    WorkspaceType { id: "envelope-control", code: 23, a: 10.0, b: 120.0, arg_count: 2 },
-    WorkspaceType { id: "midi-note-filter", code: 56, a: 36.0, b: 96.0, arg_count: 2 },
-    WorkspaceType { id: "midi-scale-quantizer", code: 57, a: 0.0, b: 1.0, arg_count: 2 },
-    WorkspaceType { id: "midi-velocity-mapper", code: 58, a: 1.0, b: 0.0, arg_count: 2 },
-    WorkspaceType { id: "midi-arpeggiator", code: 59, a: 8.0, b: 0.0, arg_count: 2 },
-    WorkspaceType { id: "constant", code: 2, a: 0.0, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "linear-blend", code: 5, a: 0.5, b: 0.0, arg_count: 1 },
-    WorkspaceType { id: "slew-audio", code: 29, a: 64.0, b: 64.0, arg_count: 2 },
-    WorkspaceType { id: "phrase-gain", code: 63, a: 1.0, b: 0.2, arg_count: 2 },
+    WorkspaceType {
+        id: "compressor",
+        code: 24,
+        a: -12.0,
+        b: 4.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "limiter",
+        code: 25,
+        a: -1.0,
+        b: 60.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "stereo-delay",
+        code: 18,
+        a: 250.0,
+        b: 375.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "phaser",
+        code: 34,
+        a: 0.4,
+        b: 0.7,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "chorus",
+        code: 35,
+        a: 0.6,
+        b: 0.45,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "reverb",
+        code: 40,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "multitap-delay",
+        code: 41,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "transient-shaper",
+        code: 43,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "bit-crusher",
+        code: 44,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "three-band-eq",
+        code: 45,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "formant-filter",
+        code: 46,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "resonator",
+        code: 60,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "reverse-delay",
+        code: 47,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "stutter",
+        code: 48,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "pitch-shifter",
+        code: 49,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "shimmer",
+        code: 50,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "spectrum-analyzer",
+        code: 21,
+        a: 1.0,
+        b: 0.85,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "fft-spectrum",
+        code: 28,
+        a: 0.45,
+        b: -72.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "envelope-follower",
+        code: 22,
+        a: 10.0,
+        b: 120.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "envelope-control",
+        code: 23,
+        a: 10.0,
+        b: 120.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "midi-note-filter",
+        code: 56,
+        a: 36.0,
+        b: 96.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "midi-scale-quantizer",
+        code: 57,
+        a: 0.0,
+        b: 1.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "midi-velocity-mapper",
+        code: 58,
+        a: 1.0,
+        b: 0.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "midi-arpeggiator",
+        code: 59,
+        a: 8.0,
+        b: 0.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "constant",
+        code: 2,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "linear-blend",
+        code: 5,
+        a: 0.5,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "slew-audio",
+        code: 29,
+        a: 64.0,
+        b: 64.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "phrase-gain",
+        code: 63,
+        a: 1.0,
+        b: 0.2,
+        arg_count: 2,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -393,8 +795,18 @@ pub struct ConstructorField {
 
 pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
     match id {
-        "mixer" => &[ConstructorField { name: "inputs", argument: 0, min: 1.0, max: None }],
-        "voice-allocator" => &[ConstructorField { name: "voices", argument: 0, min: 1.0, max: None }],
+        "mixer" => &[ConstructorField {
+            name: "inputs",
+            argument: 0,
+            min: 1.0,
+            max: None,
+        }],
+        "voice-allocator" => &[ConstructorField {
+            name: "voices",
+            argument: 0,
+            min: 1.0,
+            max: None,
+        }],
         "loop-capture" => &[ConstructorField {
             name: "capacitySeconds",
             argument: 0,
@@ -420,32 +832,112 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             max: Some(1_000_000.0),
         }],
         "mid-side" => &[
-            ConstructorField { name: "mode", argument: 0, min: 0.0, max: Some(1.0) },
-            ConstructorField { name: "width", argument: 1, min: 0.0, max: Some(2.0) },
+            ConstructorField {
+                name: "mode",
+                argument: 0,
+                min: 0.0,
+                max: Some(1.0),
+            },
+            ConstructorField {
+                name: "width",
+                argument: 1,
+                min: 0.0,
+                max: Some(2.0),
+            },
         ],
         "cv-math" => &[
-            ConstructorField { name: "operation", argument: 0, min: 0.0, max: Some(7.0) },
-            ConstructorField { name: "constant", argument: 1, min: -1_000_000.0, max: Some(1_000_000.0) },
+            ConstructorField {
+                name: "operation",
+                argument: 0,
+                min: 0.0,
+                max: Some(7.0),
+            },
+            ConstructorField {
+                name: "constant",
+                argument: 1,
+                min: -1_000_000.0,
+                max: Some(1_000_000.0),
+            },
         ],
         "cv-curve" => &[
-            ConstructorField { name: "shape", argument: 0, min: 0.0, max: Some(4.0) },
-            ConstructorField { name: "amount", argument: 1, min: 0.0, max: Some(1.0) },
+            ConstructorField {
+                name: "shape",
+                argument: 0,
+                min: 0.0,
+                max: Some(4.0),
+            },
+            ConstructorField {
+                name: "amount",
+                argument: 1,
+                min: 0.0,
+                max: Some(1.0),
+            },
         ],
-        "cv-select" => &[ConstructorField { name: "select", argument: 0, min: 0.0, max: Some(3.0) }],
-        "audio-switch" => &[ConstructorField { name: "select", argument: 0, min: 0.0, max: Some(1.0) }],
-        "midi-switch" => &[ConstructorField { name: "select", argument: 0, min: 0.0, max: Some(1.0) }],
-        "cv-convert" => &[ConstructorField { name: "mode", argument: 0, min: 0.0, max: Some(9.0) }],
+        "cv-select" => &[ConstructorField {
+            name: "select",
+            argument: 0,
+            min: 0.0,
+            max: Some(3.0),
+        }],
+        "audio-switch" => &[ConstructorField {
+            name: "select",
+            argument: 0,
+            min: 0.0,
+            max: Some(1.0),
+        }],
+        "midi-switch" => &[ConstructorField {
+            name: "select",
+            argument: 0,
+            min: 0.0,
+            max: Some(1.0),
+        }],
+        "cv-convert" => &[ConstructorField {
+            name: "mode",
+            argument: 0,
+            min: 0.0,
+            max: Some(9.0),
+        }],
         "clock" => &[
-            ConstructorField { name: "tempo", argument: 0, min: 20.0, max: Some(300.0) },
-            ConstructorField { name: "division", argument: 1, min: 0.0, max: Some(9.0) },
+            ConstructorField {
+                name: "tempo",
+                argument: 0,
+                min: 20.0,
+                max: Some(300.0),
+            },
+            ConstructorField {
+                name: "division",
+                argument: 1,
+                min: 0.0,
+                max: Some(9.0),
+            },
         ],
         "ramp" => &[
-            ConstructorField { name: "durationMs", argument: 0, min: 1.0, max: Some(600_000.0) },
-            ConstructorField { name: "mode", argument: 1, min: 0.0, max: Some(2.0) },
+            ConstructorField {
+                name: "durationMs",
+                argument: 0,
+                min: 1.0,
+                max: Some(600_000.0),
+            },
+            ConstructorField {
+                name: "mode",
+                argument: 1,
+                min: 0.0,
+                max: Some(2.0),
+            },
         ],
         "edge-detector" => &[
-            ConstructorField { name: "threshold", argument: 0, min: -1.0, max: Some(1.0) },
-            ConstructorField { name: "holdMs", argument: 1, min: 0.0, max: Some(1000.0) },
+            ConstructorField {
+                name: "threshold",
+                argument: 0,
+                min: -1.0,
+                max: Some(1.0),
+            },
+            ConstructorField {
+                name: "holdMs",
+                argument: 1,
+                min: 0.0,
+                max: Some(1000.0),
+            },
         ],
         "comb" => &[ConstructorField {
             name: "maxDelayMs",
@@ -492,19 +984,31 @@ impl WorkspaceType {
 
     pub fn valid_arguments(&self, arguments: [f64; 2]) -> bool {
         (self.id != "voice-allocator" || (arguments[0] >= 1.0 && arguments[0].fract() == 0.0))
-            && (self.id != "mixer" || (arguments[0] >= 1.0 && arguments[0].fract() == 0.0
-            && arguments[0] == (arguments[0] as f32) as f64
-            && crate::parameter_catalog::mixer_input_parameter(arguments[0] as usize - 1, true).is_some()))
-            && (!matches!(self.id, "loop-capture" | "retrospective-capture" | "loop-layer") || arguments[0] > 0.0) && arguments.into_iter().enumerate().all(|(index, value)| {
-            if let Some(field) = constructor_fields(self.id)
-                .iter()
-                .find(|field| field.argument == index)
-            {
-                value.is_finite() && value >= field.min && field.max.is_none_or(|max| value <= max)
-            } else {
-                value == [self.a, self.b][index]
-            }
-        })
+            && (self.id != "mixer"
+                || (arguments[0] >= 1.0
+                    && arguments[0].fract() == 0.0
+                    && arguments[0] == (arguments[0] as f32) as f64
+                    && crate::parameter_catalog::mixer_input_parameter(
+                        arguments[0] as usize - 1,
+                        true,
+                    )
+                    .is_some()))
+            && (!matches!(
+                self.id,
+                "loop-capture" | "retrospective-capture" | "loop-layer"
+            ) || arguments[0] > 0.0)
+            && arguments.into_iter().enumerate().all(|(index, value)| {
+                if let Some(field) = constructor_fields(self.id)
+                    .iter()
+                    .find(|field| field.argument == index)
+                {
+                    value.is_finite()
+                        && value >= field.min
+                        && field.max.is_none_or(|max| value <= max)
+                } else {
+                    value == [self.a, self.b][index]
+                }
+            })
     }
 
     /// Validate all fields before updating an author's document.
@@ -620,9 +1124,13 @@ impl NodeKind {
                 crate::parameter_catalog::mixer_input_parameter(inputs - 1, true)?;
                 let mut gains = crate::io::prepare_planar_buffer(1, inputs).ok()?;
                 gains.fill(1.0);
-                Self::Mixer { inputs, gains,
-                    pans: crate::io::prepare_planar_buffer(1, inputs).ok()?, master: b }
-            },
+                Self::Mixer {
+                    inputs,
+                    gains,
+                    pans: crate::io::prepare_planar_buffer(1, inputs).ok()?,
+                    master: b,
+                }
+            }
             10 => Self::VoiceSynth,
             11 => Self::Oscillator {
                 frequency: a,
@@ -648,23 +1156,54 @@ impl NodeKind {
             15 => Self::ModulatedGain { base: a, depth: b },
             16 => Self::ModulatedSvf { depth_hz: a },
             82 => Self::ControlValue { value: a },
-            84 => Self::CvMath { operation: a as u32, constant: b },
-            85 => Self::CvCurve { shape: a as u32, amount: b },
+            84 => Self::CvMath {
+                operation: a as u32,
+                constant: b,
+            },
+            85 => Self::CvCurve {
+                shape: a as u32,
+                amount: b,
+            },
             86 => Self::CvSelect { index: a as u32 },
             87 => Self::AudioSwitch { select: a as u32 },
             88 => Self::CvConvert { mode: a as u32 },
-            89 => Self::Clock { tempo: a, division: b as u32 },
-            90 => Self::Ramp { duration_ms: a, mode: b as u32 },
-            91 => Self::EdgeDetector { threshold: a, hold_ms: b },
-            92 => Self::SignalAnalysis { params: crate::signal_analysis::DEFAULTS },
-            96 => Self::VoiceAllocator { voices: a.max(1.0) as usize },
+            89 => Self::Clock {
+                tempo: a,
+                division: b as u32,
+            },
+            90 => Self::Ramp {
+                duration_ms: a,
+                mode: b as u32,
+            },
+            91 => Self::EdgeDetector {
+                threshold: a,
+                hold_ms: b,
+            },
+            92 => Self::SignalAnalysis {
+                params: crate::signal_analysis::DEFAULTS,
+            },
+            96 => Self::VoiceAllocator {
+                voices: a.max(1.0) as usize,
+            },
             97 => Self::CvFeedback,
-            103 => Self::Keytrack { params: crate::pitch_nodes::KEYTRACK_DEFAULTS },
-            104 => Self::PitchMotion { params: crate::pitch_nodes::MOTION_DEFAULTS },
-            105 => Self::MidiCc { params: crate::midi_cv::CC_DEFAULTS },
-            106 => Self::MidiBend { params: crate::midi_cv::BEND_DEFAULTS },
-            107 => Self::ControlInput { params: crate::remote_control::CONTROL_INPUT_DEFAULTS },
-            108 => Self::LinkClock { params: crate::remote_control::LINK_CLOCK_DEFAULTS },
+            103 => Self::Keytrack {
+                params: crate::pitch_nodes::KEYTRACK_DEFAULTS,
+            },
+            104 => Self::PitchMotion {
+                params: crate::pitch_nodes::MOTION_DEFAULTS,
+            },
+            105 => Self::MidiCc {
+                params: crate::midi_cv::CC_DEFAULTS,
+            },
+            106 => Self::MidiBend {
+                params: crate::midi_cv::BEND_DEFAULTS,
+            },
+            107 => Self::ControlInput {
+                params: crate::remote_control::CONTROL_INPUT_DEFAULTS,
+            },
+            108 => Self::LinkClock {
+                params: crate::remote_control::LINK_CLOCK_DEFAULTS,
+            },
             109 => Self::MidiSwitch { select: a as u32 },
             67 => Self::FixedGain { gain: a },
             22 => Self::EnvelopeFollower {

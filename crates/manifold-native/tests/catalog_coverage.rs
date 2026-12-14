@@ -43,7 +43,11 @@ fn expanded_catalog_prepares_wires_and_processes_real_audio_and_midi() {
     ] {
         let spec = workspace_type(id).unwrap();
         let kind = spec
-            .node_kind(spec.a as f32, spec.b as f32, manifold_native::packs::official_registry())
+            .node_kind(
+                spec.a as f32,
+                spec.b as f32,
+                manifold_native::packs::official_registry(),
+            )
             .unwrap();
         let mut authored = json!({"id":4,"type":id});
         if spec.arg_count > 0 {

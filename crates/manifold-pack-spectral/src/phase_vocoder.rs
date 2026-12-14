@@ -36,8 +36,7 @@ fn fft<const INVERSE: bool>(
     bit_reversed: &[usize],
 ) {
     let size = real.len();
-    for index in 0..size {
-        let reversed = bit_reversed[index];
+    for (index, &reversed) in bit_reversed.iter().enumerate().take(size) {
         if reversed > index {
             real.swap(index, reversed);
             imag.swap(index, reversed);
@@ -219,6 +218,7 @@ impl PhaseVocoder {
         set_value(&mut self.target, id, value)
     }
 
+    #[allow(clippy::needless_range_loop)] // `channel` addresses parallel per-channel DSP state
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [left, right] = input;
         let [out_left, out_right] = output;

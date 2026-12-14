@@ -268,7 +268,7 @@ impl LoopCapture {
             || source_rate <= 0.0
             || sample_rate <= 0.0
             || stereo.len() < 2
-            || stereo.len() % 2 != 0
+            || !stereo.len().is_multiple_of(2)
             || !stereo.iter().all(|sample| sample.is_finite())
         {
             return false;

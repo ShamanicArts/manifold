@@ -134,7 +134,7 @@ impl StereoSampleUpload {
 
 fn valid_shape(sample_count: usize, source_rate: f32) -> bool {
     sample_count >= 2
-        && sample_count % 2 == 0
+        && sample_count.is_multiple_of(2)
         && source_rate.is_finite()
         && (8_000.0..=384_000.0).contains(&source_rate)
 }
@@ -375,7 +375,7 @@ impl SampleRegion {
 
     /// Copy a bounded chronological span for host-side state export.
     pub fn copy_stereo_interleaved(&self, start_frame: usize, destination: &mut [f32]) -> usize {
-        if destination.len() % 2 != 0 || start_frame >= self.sample_frames() {
+        if !destination.len().is_multiple_of(2) || start_frame >= self.sample_frames() {
             return 0;
         }
         let frames = (destination.len() / 2).min(self.sample_frames() - start_frame);
@@ -388,7 +388,7 @@ impl SampleRegion {
     pub fn sample_peak(&self, start: usize, end: usize) -> f32 {
         let first = start.min(self.sample_frames());
         let last = end.min(self.sample_frames());
-        let stride = ((last.saturating_sub(first) + 63) / 64).max(1);
+        let stride = last.saturating_sub(first).div_ceil(64).max(1);
         let mut peak = 0.0_f32;
         for frame in (first..last).step_by(stride) {
             peak = peak
@@ -451,10 +451,10 @@ impl SampleRegion {
         let second = (first + 1).min(frames - 1);
         let frac = (position - first as f64) as f32;
         let mut output = [0.0; 2];
-        for channel in 0..2 {
+        for (channel, sample) in output.iter_mut().enumerate() {
             let a = self.stereo[first * 2 + channel];
             let b = self.stereo[second * 2 + channel];
-            output[channel] = a + (b - a) * frac;
+            *sample = a + (b - a) * frac;
         }
         output
     }

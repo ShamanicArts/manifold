@@ -39,7 +39,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
         0 => value.round().clamp(1.0, 8.0),
         1 => value.clamp(0.0, 0.95),
         2 => value.clamp(0.0, 1.0),
-        _ if (id - 3) % 3 == 0 => value.clamp(1.0, 3000.0),
+        _ if (id - 3).is_multiple_of(3) => value.clamp(1.0, 3000.0),
         _ if (id - 3) % 3 == 1 => value.clamp(0.0, 1.0),
         _ => value.clamp(-1.0, 1.0),
     };

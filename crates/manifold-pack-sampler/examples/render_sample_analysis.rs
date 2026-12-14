@@ -12,8 +12,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid stereo PCM".into());
     }
     let stereo: Vec<f32> = raw
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect();
     let summary = analyze_stereo(&stereo, args[3].parse()?).ok_or("analysis rejected source")?;
     let mut output = std::fs::File::create(&args[2])?;

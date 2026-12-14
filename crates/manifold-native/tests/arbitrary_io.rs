@@ -14,7 +14,10 @@ mod callback_heap {
 // The flat graph contract for asymmetric buses. The library's Arbitrary I/O
 // Device sounds the same (web/tests/device-buses.test.js).
 fn fixture() -> Value {
-    serde_json::from_slice(include_bytes!("../../../projects/graph-workspace/arbitrary-io-project.json")).unwrap()
+    serde_json::from_slice(include_bytes!(
+        "../../../projects/graph-workspace/arbitrary-io-project.json"
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -542,9 +545,9 @@ fn sparse_256_channel_input_is_addressed_explicitly_and_invalid_layout_is_reject
 
 #[test]
 fn large_bus_layouts_preserve_spans_aliasing_and_channel_identity_without_callback_heap() {
+    use manifold_native::AudioBlock;
     use manifold_native::host_buffers::{IoHostBuffers, RawInputBus, RawOutputBus};
     use manifold_native::parameters::{HOST_SLOT_BASE, TimedAutomation};
-    use manifold_native::AudioBlock;
     const FRAMES: usize = 67;
     const STRIDE: usize = 96;
     let mut graph = GraphWorkspace::new();
@@ -554,52 +557,112 @@ fn large_bus_layouts_preserve_spans_aliasing_and_channel_identity_without_callba
     graph.connect(12, "out", 3, "in").unwrap();
     graph.bind_host_slot(0, 12, 0).unwrap();
     let legacy = graph.to_project().unwrap();
-    let buses: Vec<_> = (0..41).map(|i| AudioBus {
-        id: format!("bus-{i}-{}", "wide".repeat(20)),
-        name: format!("Audio bus {i} {}", "named channel group ".repeat(10).trim()),
-        channels: if i == 0 { 300 } else { 9 }, optional: false,
-    }).collect();
+    let buses: Vec<_> = (0..41)
+        .map(|i| AudioBus {
+            id: format!("bus-{i}-{}", "wide".repeat(20)),
+            name: format!("Audio bus {i} {}", "named channel group ".repeat(10).trim()),
+            channels: if i == 0 { 300 } else { 9 },
+            optional: false,
+        })
+        .collect();
     let count: usize = buses.iter().map(|b| b.channels).sum();
     let layout = IoLayout {
-        version: 1, inputs: buses.clone(), outputs: buses.clone(),
-        input_bindings: vec![InputBinding { node: 1, channels: [
-            Some(InputChannel { bus: 40, channel: 8 }),
-            Some(InputChannel { bus: 0, channel: 299 }),
-        ] }],
-        output_bindings: (0..count).map(|i| (i % 11 != 0).then_some(OutputChannel {
-            node: 12, port: 0, channel: i % 2,
-        })).collect(),
+        version: 1,
+        inputs: buses.clone(),
+        outputs: buses.clone(),
+        input_bindings: vec![InputBinding {
+            node: 1,
+            channels: [
+                Some(InputChannel {
+                    bus: 40,
+                    channel: 8,
+                }),
+                Some(InputChannel {
+                    bus: 0,
+                    channel: 299,
+                }),
+            ],
+        }],
+        output_bindings: (0..count)
+            .map(|i| {
+                (i % 11 != 0).then_some(OutputChannel {
+                    node: 12,
+                    port: 0,
+                    channel: i % 2,
+                })
+            })
+            .collect(),
     };
     graph.set_io_layout(layout.clone()).unwrap();
     let document = graph.to_project().unwrap();
-    assert_eq!(GraphWorkspace::from_project(&document).unwrap().to_project().unwrap(), document);
-    let prepare = |document: &Value| NativeProject::parse(&serde_json::to_vec(document).unwrap())
-        .unwrap().prepare(48000., STRIDE).unwrap();
+    assert_eq!(
+        GraphWorkspace::from_project(&document)
+            .unwrap()
+            .to_project()
+            .unwrap(),
+        document
+    );
+    let prepare = |document: &Value| {
+        NativeProject::parse(&serde_json::to_vec(document).unwrap())
+            .unwrap()
+            .prepare(48000., STRIDE)
+            .unwrap()
+    };
     let mut stereo = prepare(&legacy);
     let mut borrowed = prepare(&document);
     let mut planar = prepare(&document);
     let mut raw = prepare(&document);
     let mut scratch = IoHostBuffers::prepare(&layout, STRIDE).unwrap();
-    let samples: Vec<Vec<f32>> = (0..count).map(|c|
-        (0..FRAMES).map(|f| c as f32 * 0.001 + f as f32 * 0.0001).collect()).collect();
+    let samples: Vec<Vec<f32>> = (0..count)
+        .map(|c| {
+            (0..FRAMES)
+                .map(|f| c as f32 * 0.001 + f as f32 * 0.0001)
+                .collect()
+        })
+        .collect();
     let points = [
-        TimedAutomation { offset: 0, id: u64::from(HOST_SLOT_BASE), normalized: 0.2 },
-        TimedAutomation { offset: 7, id: u64::from(HOST_SLOT_BASE), normalized: 0.8 },
-        TimedAutomation { offset: 63, id: u64::from(HOST_SLOT_BASE), normalized: 0.4 },
+        TimedAutomation {
+            offset: 0,
+            id: u64::from(HOST_SLOT_BASE),
+            normalized: 0.2,
+        },
+        TimedAutomation {
+            offset: 7,
+            id: u64::from(HOST_SLOT_BASE),
+            normalized: 0.8,
+        },
+        TimedAutomation {
+            offset: 63,
+            id: u64::from(HOST_SLOT_BASE),
+            normalized: 0.4,
+        },
     ];
     let mut left = [0.; FRAMES];
     let mut right = [0.; FRAMES];
-    callback_heap::measure(|| stereo.process_host_automated(AudioBlock {
-        main: Some([&samples[count - 1], &samples[299]]), sidechain: None,
-        output: [&mut left, &mut right], events: &[],
-    }, &points)).unwrap();
+    callback_heap::measure(|| {
+        stereo.process_host_automated(
+            AudioBlock {
+                main: Some([&samples[count - 1], &samples[299]]),
+                sidechain: None,
+                output: [&mut left, &mut right],
+                events: &[],
+            },
+            &points,
+        )
+    })
+    .unwrap();
     let channels: Vec<_> = samples.iter().map(Vec::as_slice).collect();
     let mut offset = 0;
-    let inputs: Vec<_> = buses.iter().map(|bus| {
-        let input = InputBus { channels: &channels[offset..offset + bus.channels] };
-        offset += bus.channels;
-        input
-    }).collect();
+    let inputs: Vec<_> = buses
+        .iter()
+        .map(|bus| {
+            let input = InputBus {
+                channels: &channels[offset..offset + bus.channels],
+            };
+            offset += bus.channels;
+            input
+        })
+        .collect();
     let mut pcm = vec![vec![99.; FRAMES]; count];
     let mut channel_views: Vec<_> = pcm.iter_mut().map(Vec::as_mut_slice).collect();
     let mut tail = &mut channel_views[..];
@@ -609,23 +672,44 @@ fn large_bus_layouts_preserve_spans_aliasing_and_channel_identity_without_callba
         outputs.push(OutputBus { channels });
         tail = rest;
     }
-    callback_heap::measure(|| borrowed.process_io_host_automated(
-        &inputs, &mut outputs, FRAMES, &[], &points,
-    )).unwrap();
+    callback_heap::measure(|| {
+        borrowed.process_io_host_automated(&inputs, &mut outputs, FRAMES, &[], &points)
+    })
+    .unwrap();
     let expected = |channel: usize| -> &[f32] {
-        if channel % 11 == 0 { &[0.; FRAMES] }
-        else if channel % 2 == 0 { &left } else { &right }
+        if channel.is_multiple_of(11) {
+            &[0.; FRAMES]
+        } else if channel.is_multiple_of(2) {
+            &left
+        } else {
+            &right
+        }
     };
-    for (i, channel) in pcm.iter().enumerate() { assert_eq!(channel, expected(i)); }
+    for (i, channel) in pcm.iter().enumerate() {
+        assert_eq!(channel, expected(i));
+    }
     let mut flat_input = vec![0.; STRIDE * count];
-    for (to, from) in flat_input.chunks_exact_mut(STRIDE).zip(&samples) {
+    for (to, from) in flat_input
+        .as_chunks_mut::<STRIDE>()
+        .0
+        .iter_mut()
+        .zip(&samples)
+    {
         to[..FRAMES].copy_from_slice(from);
     }
     let mut flat_output = vec![99.; STRIDE * count];
-    callback_heap::measure(|| planar.process_io_planar_host_automated(
-        &flat_input, &mut flat_output, STRIDE, FRAMES, &[], &points,
-    )).unwrap();
-    for (i, channel) in flat_output.chunks_exact(STRIDE).enumerate() {
+    callback_heap::measure(|| {
+        planar.process_io_planar_host_automated(
+            &flat_input,
+            &mut flat_output,
+            STRIDE,
+            FRAMES,
+            &[],
+            &points,
+        )
+    })
+    .unwrap();
+    for (i, channel) in flat_output.as_chunks::<STRIDE>().0.iter().enumerate() {
         assert_eq!(&channel[..FRAMES], expected(i));
         assert!(channel[FRAMES..].iter().all(|s| *s == 99.));
     }
@@ -636,26 +720,47 @@ fn large_bus_layouts_preserve_spans_aliasing_and_channel_identity_without_callba
     let input_ptrs: Vec<_> = aliased.iter().map(|s| s.as_ptr()).collect();
     let output_ptrs: Vec<_> = aliased.iter_mut().rev().map(|s| s.as_mut_ptr()).collect();
     let mut offset = 0;
-    let raw_inputs: Vec<_> = buses.iter().map(|bus| {
-        let channels = &input_ptrs[offset..offset + bus.channels]; offset += bus.channels;
-        RawInputBus { channels }
-    }).collect();
+    let raw_inputs: Vec<_> = buses
+        .iter()
+        .map(|bus| {
+            let channels = &input_ptrs[offset..offset + bus.channels];
+            offset += bus.channels;
+            RawInputBus { channels }
+        })
+        .collect();
     let mut offset = 0;
-    let raw_outputs: Vec<_> = buses.iter().map(|bus| {
-        let channels = &output_ptrs[offset..offset + bus.channels]; offset += bus.channels;
-        RawOutputBus { channels }
-    }).collect();
-    callback_heap::measure(|| unsafe { scratch.render(
-        &mut raw, &raw_inputs, &raw_outputs, FRAMES, &[], &points,
-    ) }).unwrap();
-    for (i, channel) in aliased.iter().rev().enumerate() { assert_eq!(channel, expected(i)); }
+    let raw_outputs: Vec<_> = buses
+        .iter()
+        .map(|bus| {
+            let channels = &output_ptrs[offset..offset + bus.channels];
+            offset += bus.channels;
+            RawOutputBus { channels }
+        })
+        .collect();
+    callback_heap::measure(|| unsafe {
+        scratch.render(&mut raw, &raw_inputs, &raw_outputs, FRAMES, &[], &points)
+    })
+    .unwrap();
+    for (i, channel) in aliased.iter().rev().enumerate() {
+        assert_eq!(channel, expected(i));
+    }
     let accepted = raw.current_parameter_values().to_vec();
     let before = aliased.clone();
     let mut invalid_inputs = raw_inputs.clone();
     invalid_inputs[40].channels = &[];
-    assert!(callback_heap::measure(|| unsafe { scratch.render(
-        &mut raw, &invalid_inputs, &raw_outputs, FRAMES, &[], &points,
-    ) }).is_err());
+    assert!(
+        callback_heap::measure(|| unsafe {
+            scratch.render(
+                &mut raw,
+                &invalid_inputs,
+                &raw_outputs,
+                FRAMES,
+                &[],
+                &points,
+            )
+        })
+        .is_err()
+    );
     assert_eq!(aliased, before);
     assert_eq!(raw.current_parameter_values(), accepted);
 }

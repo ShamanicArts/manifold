@@ -14,14 +14,13 @@ use vst3::Steinberg::{Vst::*, *};
 /// Never used by the process callback; contains no project state or audio.
 pub(super) fn trace(message: std::fmt::Arguments<'_>) {
     use std::io::Write;
-    if let Some(path) = std::env::var_os("MANIFOLD_VST3_IO_TRACE") {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+    if let Some(path) = std::env::var_os("MANIFOLD_VST3_IO_TRACE")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-        {
-            let _ = writeln!(file, "{message}");
-        }
+    {
+        let _ = writeln!(file, "{message}");
     }
 }
 
@@ -192,7 +191,7 @@ impl Ports {
             BusTypes_::kAux
         } as i32;
         bus.flags = if direction == BusDirections_::kOutput as i32 || !port.optional {
-            BusInfo_::BusFlags_::kDefaultActive as u32
+            BusInfo_::BusFlags_::kDefaultActive
         } else {
             0
         };
@@ -243,6 +242,7 @@ pub(super) struct Channels<'a> {
     layout: &'a ChannelLayout,
 }
 impl<'a> Channels<'a> {
+    #[allow(clippy::needless_range_loop)] // `host` indexes both the raw host bus array and `active`
     pub unsafe fn read(data: &'a ProcessData, layout: &'a ChannelLayout) -> Option<Self> {
         if usize::try_from(data.numInputs).ok() != Some(layout.input_active.len())
             || usize::try_from(data.numOutputs).ok() != Some(layout.output_active.len())

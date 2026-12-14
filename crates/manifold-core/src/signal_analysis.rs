@@ -56,7 +56,11 @@ pub struct SignalAnalysis {
 
 impl SignalAnalysis {
     pub fn new(sample_rate: f32, params: [f32; PARAM_COUNT]) -> Self {
-        let rate = if sample_rate > 1.0 { sample_rate } else { 44_100.0 };
+        let rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
         let mut bounded = DEFAULTS;
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut bounded, id as u32, value);
@@ -140,7 +144,11 @@ impl SignalAnalysis {
                 cross += a * b;
                 energy += a * a + b * b;
             }
-            self.nsdf[lag] = if energy > 1e-12 { 2.0 * cross / energy } else { 0.0 };
+            self.nsdf[lag] = if energy > 1e-12 {
+                2.0 * cross / energy
+            } else {
+                0.0
+            };
             self.scan_lag += 1;
         }
     }
@@ -159,16 +167,20 @@ impl SignalAnalysis {
                 if candidate.is_none() && value >= 0.9 * best_value.max(CLARITY_THRESHOLD) {
                     candidate = Some((lag, value));
                 }
-                if let Some((_, taken)) = candidate {
-                    if value > taken && value >= 0.9 * best_value && candidate.map(|c| c.1) < Some(0.9 * value) {
-                        candidate = Some((lag, value));
-                    }
+                if let Some((_, taken)) = candidate
+                    && value > taken
+                    && value >= 0.9 * best_value
+                    && candidate.map(|c| c.1) < Some(0.9 * value)
+                {
+                    candidate = Some((lag, value));
                 }
             }
             lag += 1;
         }
         match candidate {
-            Some((lag, value)) if value >= CLARITY_THRESHOLD && self.mean_square > LEVEL_FLOOR * LEVEL_FLOOR => {
+            Some((lag, value))
+                if value >= CLARITY_THRESHOLD && self.mean_square > LEVEL_FLOOR * LEVEL_FLOOR =>
+            {
                 let left = self.nsdf[lag - 1];
                 let right = self.nsdf[lag + 1];
                 let denominator = left - 2.0 * value + right;
@@ -237,7 +249,11 @@ mod tests {
     #[test]
     fn measures_rms_peak_and_pitch_of_a_sine() {
         let out = run(220.0, 0.5, 48_000);
-        assert!((out.rms - 0.5 / 2f32.sqrt()).abs() < 0.02, "rms {}", out.rms);
+        assert!(
+            (out.rms - 0.5 / 2f32.sqrt()).abs() < 0.02,
+            "rms {}",
+            out.rms
+        );
         assert!((out.peak - 0.5).abs() < 0.02, "peak {}", out.peak);
         assert!((out.pitch - 220.0).abs() < 1.0, "pitch {}", out.pitch);
         assert!(out.clarity > 0.9, "clarity {}", out.clarity);

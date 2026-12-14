@@ -313,7 +313,9 @@ fn instrument_resource_replacement_keeps_old_voice_pcm_until_release_and_uses_ne
             NodeSpec {
                 id: 4,
                 kind: manifold_core::node_catalog::workspace_type("sample-instrument")
-                    .and_then(|entry| entry.node_kind(0., 0., manifold_native::packs::official_registry()))
+                    .and_then(|entry| {
+                        entry.node_kind(0., 0., manifold_native::packs::official_registry())
+                    })
                     .unwrap(),
             },
             NodeSpec {
@@ -396,7 +398,7 @@ fn instrument_resource_replacement_keeps_old_voice_pcm_until_release_and_uses_ne
             78 => Some(event(1, 60)),
             _ => None,
         };
-        let events = note.as_ref().map_or(&[][..], std::slice::from_ref);
+        let events = note.as_slice();
         let actual = render(&mut current, events);
         let expected = render(&mut reference, events);
         assert_eq!(actual, expected, "block {block}");

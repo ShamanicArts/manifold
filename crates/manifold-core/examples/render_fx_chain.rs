@@ -34,8 +34,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid stereo input size".into());
     }
     let input: Vec<f32> = raw
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect();
     let graph = GraphDescription {
         nodes: vec![
@@ -112,7 +114,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     packs::settle(
         &mut plan,
         3,
-        &[(0, before[3]), (1, before[4]), (2, before[5]), (7, before[6])],
+        &[
+            (0, before[3]),
+            (1, before[4]),
+            (2, before[5]),
+            (7, before[6]),
+        ],
     );
     for (id, value) in [(0, before[10]), (1, before[7]), (2, before[8])] {
         assert!(plan.set_parameter(4, id, value));

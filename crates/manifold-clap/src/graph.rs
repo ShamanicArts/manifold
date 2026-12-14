@@ -131,7 +131,9 @@ impl Instance {
             core,
             awaiting_parameter_restart: AtomicBool::new(false),
             parameter_rescan: AtomicU32::new(0),
-            ports: Mutex::new(io_ports::PortLayout::new(parsed.io_layout()).expect("default layout")),
+            ports: Mutex::new(
+                io_ports::PortLayout::new(parsed.io_layout()).expect("default layout"),
+            ),
             displays: Mutex::new(displays),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             presentation: Mutex::new(presentation),
@@ -150,8 +152,15 @@ impl Instance {
         value
     }
 
-    fn prepare(&self, bytes: &[u8], rate: f32, max: usize, values: Arc<ValueBank>) -> Option<Box<Runtime>> {
-        self.core.prepare_runtime(bytes, rate, max, values, (), |_| true)
+    fn prepare(
+        &self,
+        bytes: &[u8],
+        rate: f32,
+        max: usize,
+        values: Arc<ValueBank>,
+    ) -> Option<Box<Runtime>> {
+        self.core
+            .prepare_runtime(bytes, rate, max, values, (), |_| true)
     }
 
     fn snapshot(&self, runtime: &Runtime) {
@@ -411,10 +420,10 @@ impl Instance {
             let Some(mut value) = self.prepare(&bytes, rate, max, Arc::clone(&bank)) else {
                 return false;
             };
-            if let Some(baseline) = parameter_baseline {
-                if value.prepared.plan_parameter_inheritance(baseline).is_err() {
-                    return false;
-                }
+            if let Some(baseline) = parameter_baseline
+                && value.prepared.plan_parameter_inheritance(baseline).is_err()
+            {
+                return false;
             }
             value.preserve_capture_history = preserve_capture_history;
             let Ok(capture) = attach_capture_worker(&mut value, &bytes) else {
@@ -474,7 +483,8 @@ impl Instance {
             *view = presentation;
         }
         if restart {
-            self.awaiting_parameter_restart.store(true, Ordering::Release);
+            self.awaiting_parameter_restart
+                .store(true, Ordering::Release);
         }
         if let Some((mut prepared, _)) = prepared {
             prepared.generation = generation;
@@ -536,10 +546,10 @@ impl Instance {
         }
         if let Some(get) = unsafe { (*self.host).get_extension } {
             let extension = unsafe { get(self.host, CLAP_EXT_PARAMS.as_ptr()) };
-            if let Some(params) = unsafe { (extension as *const clap_host_params).as_ref() } {
-                if let Some(rescan) = params.rescan {
-                    unsafe { rescan(self.host, flags) };
-                }
+            if let Some(params) = unsafe { (extension as *const clap_host_params).as_ref() }
+                && let Some(rescan) = params.rescan
+            {
+                unsafe { rescan(self.host, flags) };
             }
         }
     }
@@ -559,14 +569,20 @@ impl Instance {
         if let Ok(mut config) = self.configuration.lock() {
             *config = None;
         }
-        if self.awaiting_parameter_restart.swap(false, Ordering::AcqRel) {
+        if self
+            .awaiting_parameter_restart
+            .swap(false, Ordering::AcqRel)
+        {
             let publication = self.publication.lock().unwrap();
             let previous = std::mem::replace(
                 &mut *self.descriptors.lock().unwrap(),
                 publication.committed.descriptors.clone(),
             );
             *self.values.lock().unwrap() = Arc::clone(&publication.committed.values);
-            if let Ok(project) = self.core.parse_project(publication.committed.bytes.as_slice()) {
+            if let Ok(project) = self
+                .core
+                .parse_project(publication.committed.bytes.as_slice())
+            {
                 *self.displays.lock().unwrap() =
                     host_parameter_displays(&project, &publication.committed.descriptors);
             }
@@ -576,20 +592,20 @@ impl Instance {
                 .copied()
                 .collect();
             drop(publication);
-            if !self.host.is_null() {
-                if let Some(get) = unsafe { (*self.host).get_extension } {
-                    let extension = unsafe { get(self.host, CLAP_EXT_PARAMS.as_ptr()) };
-                    if let Some(params) = unsafe { (extension as *const clap_host_params).as_ref() } {
-                        if let Some(clear) = params.clear {
-                            for slot in removed {
-                                unsafe {
-                                    clear(
-                                        self.host,
-                                        HOST_SLOT_BASE + slot as u32,
-                                        CLAP_PARAM_CLEAR_ALL,
-                                    );
-                                }
-                            }
+            if !self.host.is_null()
+                && let Some(get) = unsafe { (*self.host).get_extension }
+            {
+                let extension = unsafe { get(self.host, CLAP_EXT_PARAMS.as_ptr()) };
+                if let Some(params) = unsafe { (extension as *const clap_host_params).as_ref() }
+                    && let Some(clear) = params.clear
+                {
+                    for slot in removed {
+                        unsafe {
+                            clear(
+                                self.host,
+                                HOST_SLOT_BASE + slot as u32,
+                                CLAP_PARAM_CLEAR_ALL,
+                            );
                         }
                     }
                 }
@@ -609,10 +625,10 @@ impl Instance {
                 self.gui.request_refresh(self.host);
             },
             || {
-                if !self.host.is_null() {
-                    if let Some(callback) = unsafe { (*self.host).request_callback } {
-                        unsafe { callback(self.host) };
-                    }
+                if !self.host.is_null()
+                    && let Some(callback) = unsafe { (*self.host).request_callback }
+                {
+                    unsafe { callback(self.host) };
                 }
             },
         );
@@ -661,7 +677,9 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, 
     let Some(state) = instance.state_bytes() else {
         return false;
     };
-    let Ok(bank) = instance.values.lock().map(|bank| Arc::clone(&bank)) else { return false; };
+    let Ok(bank) = instance.values.lock().map(|bank| Arc::clone(&bank)) else {
+        return false;
+    };
     let Some(mut runtime) = instance.prepare(&state, rate as f32, max as usize, bank) else {
         return false;
     };
@@ -901,20 +919,38 @@ static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports {
 // ranges; conversion to the engine's normalized automation stays in this adapter.
 fn host_value(parameter: Option<HostParameter>, normalized: f32) -> f64 {
     if crate::product::EXPORTED {
-        parameter.and_then(|p| p.from_normalized(normalized)).unwrap_or(normalized) as f64
-    } else { normalized as f64 }
+        parameter
+            .and_then(|p| p.from_normalized(normalized))
+            .unwrap_or(normalized) as f64
+    } else {
+        normalized as f64
+    }
 }
 fn normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32> {
-    if !value.is_finite() { return None; }
+    if !value.is_finite() {
+        return None;
+    }
     if crate::product::EXPORTED {
         let p = parameter?;
-        if p.discrete && value.fract() != 0. { return None; }
+        if p.discrete && value.fract() != 0. {
+            return None;
+        }
         p.to_normalized(value as f32)
-    } else { (0. ..=1.).contains(&value).then_some(value as f32) }
+    } else {
+        (0. ..=1.).contains(&value).then_some(value as f32)
+    }
 }
 
 unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
-    unsafe { get(plugin) }.and_then(|instance| instance.descriptors.lock().ok().map(|slots| slots.len() as u32)).unwrap_or(0)
+    unsafe { get(plugin) }
+        .and_then(|instance| {
+            instance
+                .descriptors
+                .lock()
+                .ok()
+                .map(|slots| slots.len() as u32)
+        })
+        .unwrap_or(0)
 }
 unsafe extern "C" fn param_info(
     plugin: *const clap_plugin,
@@ -927,8 +963,14 @@ unsafe extern "C" fn param_info(
     if info.is_null() {
         return false;
     }
-    let Some((slot, descriptor)) = instance.descriptors.lock().ok()
-        .and_then(|slots| slots.iter().nth(index as usize).map(|(&slot, &descriptor)| (slot, descriptor))) else { return false; };
+    let Some((slot, descriptor)) = instance.descriptors.lock().ok().and_then(|slots| {
+        slots
+            .iter()
+            .nth(index as usize)
+            .map(|(&slot, &descriptor)| (slot, descriptor))
+    }) else {
+        return false;
+    };
     let info = unsafe { &mut *info };
     info.id = HOST_SLOT_BASE + slot as u32;
     info.flags = CLAP_PARAM_IS_AUTOMATABLE
@@ -940,18 +982,37 @@ unsafe extern "C" fn param_info(
     info.cookie = null_mut();
     info.name.fill(0);
     info.module.fill(0);
-    let Ok(displays) = instance.displays.lock() else { return false; };
-    let Some(display) = displays.get(&slot) else { return false; };
+    let Ok(displays) = instance.displays.lock() else {
+        return false;
+    };
+    let Some(display) = displays.get(&slot) else {
+        return false;
+    };
     for (dst, src) in info.name.iter_mut().take(255).zip(display.name.bytes()) {
         *dst = src as c_char;
     }
-    for (dst, src) in info.module.iter_mut().take(1023).zip(display.module.bytes()) {
+    for (dst, src) in info
+        .module
+        .iter_mut()
+        .take(1023)
+        .zip(display.module.bytes())
+    {
         *dst = src as c_char;
     }
     let physical = crate::product::EXPORTED && descriptor.is_some();
-    info.min_value = if physical { descriptor.unwrap().min as f64 } else { 0. };
-    info.max_value = if physical { descriptor.unwrap().max as f64 } else { 1. };
-    info.default_value = if physical { display.default_value as f64 } else {
+    info.min_value = if physical {
+        descriptor.unwrap().min as f64
+    } else {
+        0.
+    };
+    info.max_value = if physical {
+        descriptor.unwrap().max as f64
+    } else {
+        1.
+    };
+    info.default_value = if physical {
+        display.default_value as f64
+    } else {
         0.
     };
     true
@@ -963,25 +1024,55 @@ unsafe extern "C" fn param_value(plugin: *const clap_plugin, id: u32, output: *m
     let Some(slot) = id.checked_sub(HOST_SLOT_BASE).map(|value| value as usize) else {
         return false;
     };
-    if output.is_null() { return false; }
-    let Ok(descriptors) = instance.descriptors.lock() else { return false; };
-    let Ok(bank) = instance.values.lock() else { return false; };
-    if !bank.contains(slot) { return false; }
-    unsafe { *output = host_value(descriptors.get(&slot).copied().flatten(), bank.read_slot(slot)) };
+    if output.is_null() {
+        return false;
+    }
+    let Ok(descriptors) = instance.descriptors.lock() else {
+        return false;
+    };
+    let Ok(bank) = instance.values.lock() else {
+        return false;
+    };
+    if !bank.contains(slot) {
+        return false;
+    }
+    unsafe {
+        *output = host_value(
+            descriptors.get(&slot).copied().flatten(),
+            bank.read_slot(slot),
+        )
+    };
     true
 }
 unsafe extern "C" fn to_text(
-    plugin: *const clap_plugin, id: u32, value: f64,
-    output: *mut c_char, capacity: u32,
+    plugin: *const clap_plugin,
+    id: u32,
+    value: f64,
+    output: *mut c_char,
+    capacity: u32,
 ) -> bool {
-    if output.is_null() { return false; }
-    let Some(instance) = (unsafe { get(plugin) }) else { return false; };
-    let Some(slot) = id.checked_sub(HOST_SLOT_BASE) else { return false; };
-    let Ok(displays) = instance.displays.lock() else { return false; };
-    let Some(display) = displays.get(&(slot as usize)) else { return false; };
-    let Some(normalized) = normalized_value(display.parameter, value) else { return false; };
+    if output.is_null() {
+        return false;
+    }
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    let Some(slot) = id.checked_sub(HOST_SLOT_BASE) else {
+        return false;
+    };
+    let Ok(displays) = instance.displays.lock() else {
+        return false;
+    };
+    let Some(display) = displays.get(&(slot as usize)) else {
+        return false;
+    };
+    let Some(normalized) = normalized_value(display.parameter, value) else {
+        return false;
+    };
     let text = display.text(normalized as f64);
-    if text.len() + 1 > capacity as usize { return false; }
+    if text.len() + 1 > capacity as usize {
+        return false;
+    }
     unsafe {
         ptr::copy_nonoverlapping(text.as_ptr(), output as *mut u8, text.len());
         *output.add(text.len()) = 0;
@@ -989,16 +1080,38 @@ unsafe extern "C" fn to_text(
     true
 }
 unsafe extern "C" fn from_text(
-    plugin: *const clap_plugin, id: u32, text: *const c_char, output: *mut f64,
+    plugin: *const clap_plugin,
+    id: u32,
+    text: *const c_char,
+    output: *mut f64,
 ) -> bool {
-    if text.is_null() || output.is_null() { return false; }
-    let Some(instance) = (unsafe { get(plugin) }) else { return false; };
-    let Some(slot) = id.checked_sub(HOST_SLOT_BASE) else { return false; };
-    let Ok(displays) = instance.displays.lock() else { return false; };
-    let Some(display) = displays.get(&(slot as usize)) else { return false; };
-    let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else { return false; };
-    let Some(normalized) = display.normalized(text).filter(|v| v.is_finite() && (0. ..=1.).contains(v)) else { return false; };
-    unsafe { *output = host_value(display.parameter, normalized as f32); }
+    if text.is_null() || output.is_null() {
+        return false;
+    }
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    let Some(slot) = id.checked_sub(HOST_SLOT_BASE) else {
+        return false;
+    };
+    let Ok(displays) = instance.displays.lock() else {
+        return false;
+    };
+    let Some(display) = displays.get(&(slot as usize)) else {
+        return false;
+    };
+    let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else {
+        return false;
+    };
+    let Some(normalized) = display
+        .normalized(text)
+        .filter(|v| v.is_finite() && (0. ..=1.).contains(v))
+    else {
+        return false;
+    };
+    unsafe {
+        *output = host_value(display.parameter, normalized as f32);
+    }
     true
 }
 static PARAMS: clap_plugin_params = clap_plugin_params {
@@ -1051,7 +1164,9 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 else {
                     continue;
                 };
-                let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else { continue; };
+                let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
+                    continue;
+                };
                 let parameter = runtime.prepared.processor.host_parameters()[index];
                 if event.note_id != -1
                     || event.port_index != -1
@@ -1060,9 +1175,10 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 {
                     continue;
                 }
-                let Some(normalized) = normalized_value(Some(parameter), event.value) else { return false; };
-                if runtime.automation.len() == MAX_AUTOMATION
-                {
+                let Some(normalized) = normalized_value(Some(parameter), event.value) else {
+                    return false;
+                };
+                if runtime.automation.len() == MAX_AUTOMATION {
                     return false;
                 }
                 runtime.automation.push(TimedAutomation {
@@ -1197,10 +1313,18 @@ fn drain_gui(
             GuiMessageKind::Value => {
                 let slot = (message.id - HOST_SLOT_BASE) as usize;
                 let parameter = if let Some(runtime) = runtime.as_deref() {
-                    runtime.slot_indices.get(&slot).copied().flatten()
+                    runtime
+                        .slot_indices
+                        .get(&slot)
+                        .copied()
+                        .flatten()
                         .map(|index| runtime.prepared.processor.host_parameters()[index])
                 } else {
-                    instance.descriptors.lock().ok().and_then(|slots| slots.get(&slot).copied().flatten())
+                    instance
+                        .descriptors
+                        .lock()
+                        .ok()
+                        .and_then(|slots| slots.get(&slot).copied().flatten())
                 };
                 let event = clap_event_param_value {
                     header: clap_event_header {
@@ -1222,10 +1346,10 @@ fn drain_gui(
         if !accepted {
             *retry = Some(message);
             instance.gui.flush_retry.store(true, Ordering::Release);
-            if !instance.host.is_null() {
-                if let Some(callback) = unsafe { (*instance.host).request_callback } {
-                    unsafe { callback(instance.host) };
-                }
+            if !instance.host.is_null()
+                && let Some(callback) = unsafe { (*instance.host).request_callback }
+            {
+                unsafe { callback(instance.host) };
             }
             break;
         }
@@ -1243,7 +1367,9 @@ fn drain_gui(
                     }
                 }
             } else {
-                if let Ok(bank) = instance.values.lock() { bank.write_slot(slot, message.value); }
+                if let Ok(bank) = instance.values.lock() {
+                    bank.write_slot(slot, message.value);
+                }
             }
             changed = true;
         }
@@ -1279,11 +1405,15 @@ unsafe extern "C" fn process(
     } else {
         None
     };
-    if let Some(channels) = &io_channels {
-        if current.io_buffers.as_ref().unwrap()
-            .validate_buffers(channels, channels, block.frames_count as usize).is_err() {
-            return CLAP_PROCESS_ERROR;
-        }
+    if let Some(channels) = &io_channels
+        && current
+            .io_buffers
+            .as_ref()
+            .unwrap()
+            .validate_buffers(channels, channels, block.frames_count as usize)
+            .is_err()
+    {
+        return CLAP_PROCESS_ERROR;
     }
     instance.publish();
     let pointer = instance.current.load(Ordering::Acquire);
@@ -1359,7 +1489,8 @@ unsafe extern "C" fn process(
         unsafe {
             runtime.io_buffers.as_mut().unwrap().render_buffers(
                 &mut runtime.prepared.processor,
-                channels, channels,
+                channels,
+                channels,
                 block.frames_count as usize,
                 &runtime.events,
                 &runtime.automation,
@@ -1382,10 +1513,18 @@ unsafe extern "C" fn process(
     if rendered.is_err() {
         return CLAP_PROCESS_ERROR;
     }
-    let rms = runtime.io_buffers.as_ref().map_or_else(|| runtime.buffers.output_rms(block.frames_count as usize), |buffers| buffers.output_rms(block.frames_count as usize));
+    let rms = runtime.io_buffers.as_ref().map_or_else(
+        || runtime.buffers.output_rms(block.frames_count as usize),
+        |buffers| buffers.output_rms(block.frames_count as usize),
+    );
     instance.output_rms.store(rms.to_bits(), Ordering::Relaxed);
-    let channels = runtime.io_buffers.as_ref().map_or_else(|| runtime.buffers.output_stereo(block.frames_count as usize), |buffers| buffers.output_stereo(block.frames_count as usize));
-    runtime.spectrum.process(channels, &instance.output_spectrum);
+    let channels = runtime.io_buffers.as_ref().map_or_else(
+        || runtime.buffers.output_stereo(block.frames_count as usize),
+        |buffers| buffers.output_stereo(block.frames_count as usize),
+    );
+    runtime
+        .spectrum
+        .process(channels, &instance.output_spectrum);
     if let Some(worker) = runtime.capture_worker.as_mut() {
         worker.service(&mut runtime.prepared.processor);
     }
@@ -1451,14 +1590,19 @@ unsafe extern "C" fn flush(
                 else {
                     continue;
                 };
-                let Some(parameter) = descriptors.get(&slot) else { continue; };
-                let Some(normalized) = normalized_value(*parameter, value.value) else { continue; };
+                let Some(parameter) = descriptors.get(&slot) else {
+                    continue;
+                };
+                let Some(normalized) = normalized_value(*parameter, value.value) else {
+                    continue;
+                };
                 if value.note_id == -1
                     && value.port_index == -1
                     && value.channel == -1
                     && value.key == -1
+                    && let Ok(bank) = instance.values.lock()
                 {
-                    if let Ok(bank) = instance.values.lock() { bank.write_slot(slot, normalized); }
+                    bank.write_slot(slot, normalized);
                 }
             }
         }
@@ -1539,7 +1683,11 @@ unsafe extern "C" fn load(plugin: *const clap_plugin, stream: *const clap_istrea
         }
         bytes.extend_from_slice(&chunk[..count as usize]);
     }
-    io_ports::trace(format_args!("state.load bytes={} active={}", bytes.len(), instance.active.load(Ordering::Acquire)));
+    io_ports::trace(format_args!(
+        "state.load bytes={} active={}",
+        bytes.len(),
+        instance.active.load(Ordering::Acquire)
+    ));
     let result = instance.restore(bytes);
     io_ports::trace(format_args!("state.load result={result}"));
     result

@@ -178,7 +178,12 @@ impl<E> GraphHost<E> {
         product: ProductMeta,
         retire_capacity: usize,
     ) -> (Self, NativeProject, HostSlots, Arc<ValueBank>) {
-        Self::new_with_registry(default_bytes, product, retire_capacity, default_node_registry())
+        Self::new_with_registry(
+            default_bytes,
+            product,
+            retire_capacity,
+            default_node_registry(),
+        )
     }
 
     pub fn new_with_registry(
@@ -255,7 +260,15 @@ impl<E> GraphHost<E> {
         extra: E,
         validate: impl FnOnce(&NativeProject) -> bool,
     ) -> Option<Box<GraphRuntime<E>>> {
-        prepare_runtime_with_registry(bytes, rate, max_frames, values, extra, validate, &self.registry)
+        prepare_runtime_with_registry(
+            bytes,
+            rate,
+            max_frames,
+            values,
+            extra,
+            validate,
+            &self.registry,
+        )
     }
 
     pub fn slots_for(&self, project: &NativeProject) -> HostSlots {
@@ -428,11 +441,21 @@ pub fn prepare_runtime_with_registry<E>(
     }))
 }
 
+/// Why a capture worker could not be attached to a runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureAttachError {
+    /// The project state is not valid JSON.
+    InvalidProject,
+    /// The capture mailbox for the prepared capacity could not be allocated.
+    Mailbox,
+}
+
 pub fn attach_capture_worker<E>(
     runtime: &mut GraphRuntime<E>,
     bytes: &[u8],
-) -> Result<Option<Arc<CaptureMailbox>>, ()> {
-    let document: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+) -> Result<Option<Arc<CaptureMailbox>>, CaptureAttachError> {
+    let document: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| CaptureAttachError::InvalidProject)?;
     if document["signal"]["selectedCaptureNodeId"]
         .as_u64()
         .is_none()
@@ -440,7 +463,7 @@ pub fn attach_capture_worker<E>(
         return Ok(None);
     }
     let frames = runtime.prepared.prepared_capture_capacity();
-    let mailbox = CaptureMailbox::new(frames).ok_or(())?;
+    let mailbox = CaptureMailbox::new(frames).ok_or(CaptureAttachError::Mailbox)?;
     runtime.capture_worker = Some(AudioCaptureWorker::new(Arc::clone(&mailbox)));
     Ok(Some(mailbox))
 }

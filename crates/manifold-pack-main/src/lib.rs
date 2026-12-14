@@ -10,13 +10,14 @@ pub mod voice_bank;
 use std::sync::Arc;
 
 use manifold_core::graph::NodeKind;
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeCapabilities, NodeRegistry,
+    resource,
+};
 use manifold_pack_spectral::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
 use manifold_pack_spectral::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
 use manifold_pack_spectral::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
-use manifold_node::{
-    resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeCapabilities, NodeRegistry,
-};
 
 /// `main-voice-bank`: sample source PCM asset plus two partial-set targets
 /// (0 = wave set, 1 = source set).
@@ -79,7 +80,11 @@ impl CustomNode for MainVoiceBankNode {
                 self.0.load_stereo(data.to_vec(), meta[0])
             }
             resource::PARTIAL_SET => {
-                if meta.is_empty() || !meta[0].is_finite() || meta[0] <= 0.0 || data.len() % 4 != 0 {
+                if meta.is_empty()
+                    || !meta[0].is_finite()
+                    || meta[0] <= 0.0
+                    || !data.len().is_multiple_of(4)
+                {
                     return false;
                 }
                 let count = data.len() / 4;
@@ -110,8 +115,7 @@ impl CustomNode for MainVoiceBankNode {
                 }
                 let frame_count = meta[0].round() as usize;
                 let stride = 2 + MAX_PARTIALS * 4;
-                if frame_count < 2
-                    || frame_count > MAX_MAIN_TEMPORAL_TARGETS
+                if !(2..=MAX_MAIN_TEMPORAL_TARGETS).contains(&frame_count)
                     || data.len() != frame_count * stride
                 {
                     return false;
@@ -130,7 +134,12 @@ impl CustomNode for MainVoiceBankNode {
                         count: count as usize,
                         ..PartialSet::default()
                     };
-                    for (idx, p) in frame[2..2 + set.count * 4].chunks_exact(4).enumerate() {
+                    for (idx, p) in frame[2..2 + set.count * 4]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .enumerate()
+                    {
                         set.partials[idx] = Partial {
                             frequency: p[0],
                             amplitude: p[1],
@@ -152,8 +161,7 @@ impl CustomNode for MainVoiceBankNode {
                 }
                 let count = meta[0].round() as usize;
                 let stride = 3 + MAX_PARTIALS * 4;
-                if count < 2
-                    || count > MAX_TEMPORAL_FRAMES
+                if !(2..=MAX_TEMPORAL_FRAMES).contains(&count)
                     || data.len() != 1 + count * stride
                     || data[0] != count as f32
                 {
@@ -186,7 +194,12 @@ impl CustomNode for MainVoiceBankNode {
                         count: active as usize,
                         ..PartialSet::default()
                     };
-                    for (idx, fields) in packed[3..3 + partials.count * 4].chunks_exact(4).enumerate() {
+                    for (idx, fields) in packed[3..3 + partials.count * 4]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .enumerate()
+                    {
                         partials.partials[idx] = Partial {
                             frequency: fields[0],
                             amplitude: fields[1],

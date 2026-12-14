@@ -208,11 +208,23 @@ impl ServiceSession {
                             Ok((n, peer)) if n <= MAX_PAYLOAD => {
                                 if *osc {
                                     match rosc::decoder::decode_udp(&buffer[..n]) {
-                                    Ok((rest,packet)) if rest.is_empty()=>osc_events(id,&peer.to_string(),packet,&mut events,0),
-                                    _=>events.push(json!({"type":"error","id":id,"error":"Malformed OSC packet"})),
-                                }
+                                        Ok(([], packet)) => {
+                                            let peer = peer.to_string();
+                                            osc_events(id, &peer, packet, &mut events, 0);
+                                        }
+                                        _ => events.push(json!({
+                                            "type": "error",
+                                            "id": id,
+                                            "error": "Malformed OSC packet",
+                                        })),
+                                    }
                                 } else {
-                                    events.push(json!({"type":"udp","id":id,"peer":peer.to_string(),"data":buffer[..n]}));
+                                    events.push(json!({
+                                        "type": "udp",
+                                        "id": id,
+                                        "peer": peer.to_string(),
+                                        "data": buffer[..n],
+                                    }));
                                 }
                             }
                             Ok(_) => events.push(

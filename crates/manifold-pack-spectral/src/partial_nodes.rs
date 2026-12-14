@@ -5,16 +5,18 @@
 //! published once per block, copied (never allocated) downstream, and ends in
 //! a `sine-bank` whose `partials` input replaces its own authored set.
 
-use crate::sine_bank::{PartialSet, MAX_PARTIALS};
+use crate::sine_bank::{MAX_PARTIALS, PartialSet};
 use crate::spectral_targets::{
-    clamp_for_bank, driven_sample, morph_ratio, normalize_ratio, shape_partials, MorphRecipe,
-    SpectralShape,
+    MorphRecipe, SpectralShape, clamp_for_bank, driven_sample, morph_ratio, normalize_ratio,
+    shape_partials,
 };
-use crate::temporal_partials::{interpolate_temporal_frames, TemporalFrame, MAX_TEMPORAL_FRAMES};
+use crate::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames};
 
 fn single_sine() -> PartialSet {
-    let mut set = PartialSet::default();
-    set.count = 1;
+    let mut set = PartialSet {
+        count: 1,
+        ..PartialSet::default()
+    };
     set.partials[0] = crate::sine_bank::Partial {
         frequency: 440.0,
         amplitude: 1.0,
@@ -108,7 +110,11 @@ impl PartialShape {
                 tilt_mode: self.tilt,
             },
         );
-        clamp_for_bank(if self.normalize { normalize_ratio(&shaped) } else { shaped })
+        clamp_for_bank(if self.normalize {
+            normalize_ratio(&shaped)
+        } else {
+            shaped
+        })
     }
 }
 
@@ -216,7 +222,8 @@ impl PartialMorph {
         let mut out = morph_ratio(a, b, self.recipe);
         if a.count > 0 && b.count > 0 {
             let t = self.recipe.position.clamp(0.0, 1.0) * self.recipe.depth.clamp(0.0, 1.0);
-            out.fundamental = (a.fundamental.ln() + (b.fundamental.ln() - a.fundamental.ln()) * t).exp();
+            out.fundamental =
+                (a.fundamental.ln() + (b.fundamental.ln() - a.fundamental.ln()) * t).exp();
         }
         clamp_for_bank(out)
     }
@@ -310,7 +317,12 @@ impl TemporalResynth {
         } else {
             position.clamp(0.0, 1.0)
         };
-        interpolate_temporal_frames(&self.frames[..self.count], position, self.smooth, self.contrast)
+        interpolate_temporal_frames(
+            &self.frames[..self.count],
+            position,
+            self.smooth,
+            self.contrast,
+        )
     }
 }
 
@@ -355,7 +367,10 @@ mod tests {
 
     #[test]
     fn drive_reweights_by_the_chosen_waveform() {
-        let flat = set(100.0, &[(100.0, 1.0), (200.0, 1.0), (300.0, 1.0), (400.0, 1.0)]);
+        let flat = set(
+            100.0,
+            &[(100.0, 1.0), (200.0, 1.0), (300.0, 1.0), (400.0, 1.0)],
+        );
         let square = PartialDrive::new([2.0, 0.5]).process(Some(&flat));
         // Odd harmonics only, 1/h weights.
         assert_eq!(square.count, 2);
@@ -377,12 +392,23 @@ mod tests {
             .iter()
             .max_by(|x, y| x.amplitude.total_cmp(&y.amplitude))
             .unwrap();
-        assert!((loudest.frequency - 660.0).abs() < 1e-2, "{:?}", &at_b.partials[..at_b.count].iter().map(|p| (p.frequency, p.amplitude)).collect::<Vec<_>>());
+        assert!(
+            (loudest.frequency - 660.0).abs() < 1e-2,
+            "{:?}",
+            at_b.partials[..at_b.count]
+                .iter()
+                .map(|p| (p.frequency, p.amplitude))
+                .collect::<Vec<_>>()
+        );
         assert!(moved.set_parameter(0, 0.5));
         // Partials morph index by index: one partial glides on a log scale.
         let middle = moved.process(Some(&a), Some(&b));
         assert_eq!(middle.count, 1);
-        assert!((middle.partials[0].frequency - (220.0f32 * 660.0).sqrt()).abs() < 0.5, "{}", middle.partials[0].frequency);
+        assert!(
+            (middle.partials[0].frequency - (220.0f32 * 660.0).sqrt()).abs() < 0.5,
+            "{}",
+            middle.partials[0].frequency
+        );
     }
 
     #[test]
@@ -393,7 +419,8 @@ mod tests {
         assert!(node.load_frame(1, set(220.0, &[(330.0, 1.0)])));
         assert!(node.load_frame(2, set(220.0, &[(440.0, 1.0)])));
         assert_eq!(node.frames(), 3);
-        let near = |value: f32, target: f32| assert!((value - target).abs() < 0.05, "{value} vs {target}");
+        let near =
+            |value: f32, target: f32| assert!((value - target).abs() < 0.05, "{value} vs {target}");
         near(node.process(0.0).partials[0].frequency, 220.0);
         near(node.process(0.5).partials[0].frequency, 330.0);
         near(node.process(0.99).partials[0].frequency, 440.0);

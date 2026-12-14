@@ -183,8 +183,20 @@ mod tests {
 
         let flushed = sw.set_parameter(0, 1.0, &mut out).unwrap();
         assert_eq!(flushed, 2);
-        assert_eq!(out[0], EventKind::NoteOff { channel: 0, note: 60 });
-        assert_eq!(out[1], EventKind::NoteOff { channel: 0, note: 67 });
+        assert_eq!(
+            out[0],
+            EventKind::NoteOff {
+                channel: 0,
+                note: 60
+            }
+        );
+        assert_eq!(
+            out[1],
+            EventKind::NoteOff {
+                channel: 0,
+                note: 67
+            }
+        );
         assert_eq!(sw.target_parameter(0), Some(1.0));
 
         // Now input 1 forwards and input 0 is blocked

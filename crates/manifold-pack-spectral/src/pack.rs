@@ -5,9 +5,9 @@
 //! the node is served from `manifold-spectral.wasm`.
 
 use manifold_node::{
-    resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry,
-    PARTIALS_BLOCK_FLOATS,
+    PARTIALS_BLOCK_FLOATS, resource,
 };
 
 /// Filter history survives identity-matched live edits (`eq8`).
@@ -86,19 +86,38 @@ macro_rules! stereo_node {
         struct $node($inner);
         impl CustomNode for $node {
             fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-                let Some(input) = ctx.input_audio(0) else { return; };
-                let Some(output) = ctx.output_audio(0) else { return; };
+                let Some(input) = ctx.input_audio(0) else {
+                    return;
+                };
+                let Some(output) = ctx.output_audio(0) else {
+                    return;
+                };
                 self.0.process_planar(input, output);
             }
-            fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-            fn parameter_target(&self, id: u32) -> Option<f32> { ($target)(&self.0, id) }
-            fn meter(&self, band: usize) -> Option<f32> { ($meter)(&self.0, band) }
-            fn reset(&mut self) { self.0.reset(); }
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                self.0.set_parameter(id, value)
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                ($target)(&self.0, id)
+            }
+            fn meter(&self, band: usize) -> Option<f32> {
+                ($meter)(&self.0, band)
+            }
+            fn reset(&mut self) {
+                self.0.reset();
+            }
         }
         pub struct $factory(CustomNodeSpec);
         impl CustomNodeFactory for $factory {
-            fn spec(&self) -> &CustomNodeSpec { &self.0 }
-            fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                config: &CustomNodeConfig,
+                sr: f32,
+                max_frames: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
                 let make: fn(&CustomNodeConfig, f32, usize) -> $inner = $make;
                 Ok(Box::new($node(make(config, sr, max_frames))))
             }
@@ -109,28 +128,56 @@ macro_rules! stereo_node {
         struct $node($inner);
         impl CustomNode for $node {
             fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-                let Some(input) = ctx.input_audio(0) else { return; };
-                let Some(output) = ctx.output_audio(0) else { return; };
+                let Some(input) = ctx.input_audio(0) else {
+                    return;
+                };
+                let Some(output) = ctx.output_audio(0) else {
+                    return;
+                };
                 self.0.process_planar(input, output);
             }
-            fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-            fn parameter_target(&self, id: u32) -> Option<f32> { ($target)(&self.0, id) }
-            fn meter(&self, band: usize) -> Option<f32> { ($meter)(&self.0, band) }
-            fn reset(&mut self) { self.0.reset(); }
-            fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-                let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                self.0.set_parameter(id, value)
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                ($target)(&self.0, id)
+            }
+            fn meter(&self, band: usize) -> Option<f32> {
+                ($meter)(&self.0, band)
+            }
+            fn reset(&mut self) {
+                self.0.reset();
+            }
+            fn transfer_state_from(
+                &mut self,
+                previous: &mut dyn CustomNode,
+                _meta: &[f32],
+            ) -> bool {
+                let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>())
+                else {
                     return false;
                 };
                 let live: fn(&mut $inner, &$inner) -> bool = $live;
                 live(&mut self.0, &prev.0)
             }
-            fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
+            fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+                Some(self)
+            }
         }
         pub struct $factory(CustomNodeSpec);
         impl CustomNodeFactory for $factory {
-            fn spec(&self) -> &CustomNodeSpec { &self.0 }
-            fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
-            fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn capabilities(&self) -> NodeCapabilities {
+                LIVE_STATE_CAPABILITIES
+            }
+            fn prepare(
+                &self,
+                config: &CustomNodeConfig,
+                sr: f32,
+                max_frames: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
                 let make: fn(&CustomNodeConfig, f32, usize) -> $inner = $make;
                 Ok(Box::new($node(make(config, sr, max_frames))))
             }
@@ -138,20 +185,31 @@ macro_rules! stereo_node {
     };
 }
 
-fn no_meter<T>(_: &T, _: usize) -> Option<f32> { None }
+fn no_meter<T>(_: &T, _: usize) -> Option<f32> {
+    None
+}
 
-stereo_node!(Eq8Node, Eq8, Eq8Factory,
+stereo_node!(
+    Eq8Node,
+    Eq8,
+    Eq8Factory,
     |_, sr, _| Eq8::new(sr, eq8::defaults()),
     meter = |eq: &Eq8, band: usize| {
-        if band >= EQ8_RESPONSE_BINS { return None; }
+        if band >= EQ8_RESPONSE_BINS {
+            return None;
+        }
         let frequency = 20.0 * 1000.0_f32.powf(band as f32 / (EQ8_RESPONSE_BINS - 1) as f32);
         eq.response_db_at(frequency)
     },
     target = |eq: &Eq8, id: u32| eq.control_snapshot().get(id as usize).copied(),
-    live = |next: &mut Eq8, old: &Eq8| next.transfer_processing_state_from(old));
+    live = |next: &mut Eq8, old: &Eq8| next.transfer_processing_state_from(old)
+);
 
 pub fn eq8_factory() -> Eq8Factory {
-    Eq8Factory(stereo_spec("manifold/eq8", "EQ8", vec![
+    Eq8Factory(stereo_spec(
+        "manifold/eq8",
+        "EQ8",
+        vec![
             param(0, "band1Enabled", 0.0, 1.0, 0.0, true),
             param(1, "band1Curve", 0.0, 6.0, 1.0, true),
             param(2, "band1Frequency", 20.0, 20000.0, 60.0, false),
@@ -194,16 +252,24 @@ pub fn eq8_factory() -> Eq8Factory {
             param(39, "band8Q", 0.1, 24.0, 1.0, false),
             param(40, "outputDb", -24.0, 24.0, 0.0, false),
             param(41, "mix", 0.0, 1.0, 1.0, false),
-    ]))
+        ],
+    ))
 }
 
-stereo_node!(ThreeBandEqNode, LegacyEq, ThreeBandEqFactory,
+stereo_node!(
+    ThreeBandEqNode,
+    LegacyEq,
+    ThreeBandEqFactory,
     |_, sr, _| LegacyEq::new(sr, three_band_eq::DEFAULTS),
     meter = no_meter::<LegacyEq>,
-    target = |eq: &LegacyEq, id: u32| eq.target_parameter(id));
+    target = |eq: &LegacyEq, id: u32| eq.target_parameter(id)
+);
 
 pub fn three_band_eq_factory() -> ThreeBandEqFactory {
-    ThreeBandEqFactory(stereo_spec("manifold/three-band-eq", "Three Band EQ", vec![
+    ThreeBandEqFactory(stereo_spec(
+        "manifold/three-band-eq",
+        "Three Band EQ",
+        vec![
             param(0, "lowGainDb", -24.0, 24.0, 0.0, false),
             param(1, "lowFrequencyHz", 20.0, 400.0, 120.0, false),
             param(2, "midGainDb", -24.0, 24.0, 0.0, false),
@@ -213,10 +279,14 @@ pub fn three_band_eq_factory() -> ThreeBandEqFactory {
             param(6, "highFrequencyHz", 2000.0, 16000.0, 8000.0, false),
             param(7, "outputDb", -24.0, 24.0, 0.0, false),
             param(8, "mix", 0.0, 1.0, 1.0, false),
-    ]))
+        ],
+    ))
 }
 
-stereo_node!(SpectrumAnalyzerNode, SpectrumAnalyzer, SpectrumAnalyzerFactory,
+stereo_node!(
+    SpectrumAnalyzerNode,
+    SpectrumAnalyzer,
+    SpectrumAnalyzerFactory,
     |c, sr, _| SpectrumAnalyzer::new(
         sr,
         c.get_f32("sensitivity").unwrap_or(1.0),
@@ -224,30 +294,43 @@ stereo_node!(SpectrumAnalyzerNode, SpectrumAnalyzer, SpectrumAnalyzerFactory,
         c.get_f32("floorDb").unwrap_or(-72.0),
     ),
     meter = |a: &SpectrumAnalyzer, band: usize| a.band(band),
-    target = |a: &SpectrumAnalyzer, id: u32| a.target_parameter(id));
+    target = |a: &SpectrumAnalyzer, id: u32| a.target_parameter(id)
+);
 
 pub fn spectrum_analyzer_factory() -> SpectrumAnalyzerFactory {
-    SpectrumAnalyzerFactory(stereo_spec("manifold/spectrum-analyzer", "Spectrum Analyzer", vec![
+    SpectrumAnalyzerFactory(stereo_spec(
+        "manifold/spectrum-analyzer",
+        "Spectrum Analyzer",
+        vec![
             param(0, "sensitivity", 0.1, 8.0, 1.0, false),
             param(1, "smoothing", 0.0, 0.999, 0.85, false),
             param(2, "floorDb", -96.0, -12.0, -72.0, false),
-    ]))
+        ],
+    ))
 }
 
-stereo_node!(FftSpectrumNode, FftSpectrum, FftSpectrumFactory,
+stereo_node!(
+    FftSpectrumNode,
+    FftSpectrum,
+    FftSpectrumFactory,
     |c, sr, _| FftSpectrum::new(
         sr,
         c.get_f32("smoothing").unwrap_or(0.45),
         c.get_f32("floorDb").unwrap_or(-72.0),
     ),
     meter = |a: &FftSpectrum, band: usize| a.meter(band),
-    target = |a: &FftSpectrum, id: u32| a.target_parameter(id));
+    target = |a: &FftSpectrum, id: u32| a.target_parameter(id)
+);
 
 pub fn fft_spectrum_factory() -> FftSpectrumFactory {
-    FftSpectrumFactory(stereo_spec("manifold/fft-spectrum", "FFT Spectrum", vec![
+    FftSpectrumFactory(stereo_spec(
+        "manifold/fft-spectrum",
+        "FFT Spectrum",
+        vec![
             param(0, "smoothing", 0.0, 0.99, 0.45, false),
             param(1, "floorDb", -96.0, -24.0, -72.0, false),
-    ]))
+        ],
+    ))
 }
 
 /// Granulator: stateful — its source PCM arrives through the typed resource
@@ -255,13 +338,23 @@ pub fn fft_spectrum_factory() -> FftSpectrumFactory {
 struct GranulatorNode(Granulator);
 impl CustomNode for GranulatorNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
@@ -281,15 +374,31 @@ impl CustomNode for GranulatorNode {
 
 pub struct GranulatorFactory(CustomNodeSpec);
 impl CustomNodeFactory for GranulatorFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { GRANULATOR_CAPABILITIES }
-    fn prepare(&self, _config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(GranulatorNode(Granulator::new(sr, max_frames, granulator::DEFAULTS))))
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        GRANULATOR_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(GranulatorNode(Granulator::new(
+            sr,
+            max_frames,
+            granulator::DEFAULTS,
+        ))))
     }
 }
 
 pub fn granulator_factory() -> GranulatorFactory {
-    GranulatorFactory(stereo_spec("manifold/granulator", "Granulator", vec![
+    GranulatorFactory(stereo_spec(
+        "manifold/granulator",
+        "Granulator",
+        vec![
             param(0, "grainSize", 1.0, 500.0, 80.0, false),
             param(1, "density", 1.0, 100.0, 20.0, false),
             param(2, "position", 0.0, 1.0, 0.5, false),
@@ -301,7 +410,8 @@ pub fn granulator_factory() -> GranulatorFactory {
             param(8, "enabled", 0.0, 1.0, 1.0, true),
             param(9, "regionStart", 0.0, 1.0, 0.0, false),
             param(10, "regionEnd", 0.0, 1.0, 1.0, false),
-    ]))
+        ],
+    ))
 }
 
 /// Pack a [`PartialSet`] into the fixed `PARTIALS_BLOCK_FLOATS` wire slice.
@@ -325,12 +435,17 @@ fn pack_partial_set(set: &PartialSet, revision: u32, out: &mut [f32]) {
 }
 
 fn unpack_partial_set(buf: &[f32]) -> Option<(u32, PartialSet)> {
-    if buf.len() < PARTIALS_BLOCK_FLOATS || !(buf[0] > 0.0) {
+    // A NaN revision marker is as invalid as a non-positive one.
+    if buf.len() < PARTIALS_BLOCK_FLOATS || buf[0].is_nan() || buf[0] <= 0.0 {
         return None;
     }
     let rev = buf[0] as u32;
     let count = buf[1].round().clamp(0.0, MAX_PARTIALS as f32) as usize;
-    let fundamental = if buf[2].is_finite() && buf[2] > 0.0 { buf[2] } else { 440.0 };
+    let fundamental = if buf[2].is_finite() && buf[2] > 0.0 {
+        buf[2]
+    } else {
+        440.0
+    };
     let mut set = PartialSet {
         fundamental,
         count,
@@ -349,7 +464,7 @@ fn unpack_partial_set(buf: &[f32]) -> Option<(u32, PartialSet)> {
 }
 
 fn parse_partial_resource(meta: &[f32], data: &[f32]) -> Option<PartialSet> {
-    if meta.is_empty() || !meta[0].is_finite() || meta[0] <= 0.0 || data.len() % 4 != 0 {
+    if meta.is_empty() || !meta[0].is_finite() || meta[0] <= 0.0 || !data.len().is_multiple_of(4) {
         return None;
     }
     let count = data.len() / 4;
@@ -376,18 +491,26 @@ fn parse_partial_resource(meta: &[f32], data: &[f32]) -> Option<PartialSet> {
 struct PhaseVocoderNode(PhaseVocoder);
 impl CustomNode for PhaseVocoderNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         (id < phase_vocoder::PARAM_COUNT as u32).then(|| self.0.target_parameter(id as usize))
     }
     fn meter(&self, band: usize) -> Option<f32> {
         (band <= 3).then(|| self.0.target_parameter(band))
     }
-    fn reset(&mut self) { self.0.reset(); }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
             return false;
@@ -404,9 +527,18 @@ impl CustomNode for PhaseVocoderNode {
 
 pub struct PhaseVocoderFactory(CustomNodeSpec);
 impl CustomNodeFactory for PhaseVocoderFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { PHASE_VOCODER_CAPABILITIES }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, _max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        PHASE_VOCODER_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let mut params = phase_vocoder::DEFAULTS;
         if let Some(order) = config.get_f32("fftOrder") {
             let _ = phase_vocoder::set_value(&mut params, 4, order);
@@ -416,13 +548,17 @@ impl CustomNodeFactory for PhaseVocoderFactory {
 }
 
 pub fn phase_vocoder_factory() -> PhaseVocoderFactory {
-    PhaseVocoderFactory(stereo_spec("manifold/phase-vocoder", "Phase Vocoder", vec![
-        param(0, "mode", 0.0, 1.0, 0.0, true),
-        param(1, "pitchSemitones", -24.0, 24.0, 0.0, false),
-        param(2, "timeStretch", 0.25, 4.0, 1.0, false),
-        param(3, "wetMix", 0.0, 1.0, 0.0, false),
-        param(4, "fftOrder", 9.0, 12.0, 11.0, true),
-    ]))
+    PhaseVocoderFactory(stereo_spec(
+        "manifold/phase-vocoder",
+        "Phase Vocoder",
+        vec![
+            param(0, "mode", 0.0, 1.0, 0.0, true),
+            param(1, "pitchSemitones", -24.0, 24.0, 0.0, false),
+            param(2, "timeStretch", 0.25, 4.0, 1.0, false),
+            param(3, "wetMix", 0.0, 1.0, 0.0, false),
+            param(4, "fftOrder", 9.0, 12.0, 11.0, true),
+        ],
+    ))
 }
 
 // ---- Sine Bank ----
@@ -432,21 +568,28 @@ struct SineBankNode {
 }
 impl CustomNode for SineBankNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        if let Some(buf) = ctx.input_partials(1) {
-            if let Some((rev, set)) = unpack_partial_set(buf) {
-                if rev != self.seen_rev {
-                    self.seen_rev = rev;
-                    self.bank.load_partials(set);
-                }
-            }
+        if let Some(buf) = ctx.input_partials(1)
+            && let Some((rev, set)) = unpack_partial_set(buf)
+            && rev != self.seen_rev
+        {
+            self.seen_rev = rev;
+            self.bank.load_partials(set);
         }
         let sync = ctx.input_audio(0).map(|[l, _]| l);
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         self.bank.process_planar(sync, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.bank.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.bank.target_parameter(id) }
-    fn reset(&mut self) { self.bank.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.bank.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.bank.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.bank.reset();
+    }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != resource::PARTIAL_SET {
             return false;
@@ -460,13 +603,29 @@ impl CustomNode for SineBankNode {
 
 pub struct SineBankFactory(CustomNodeSpec);
 impl CustomNodeFactory for SineBankFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { SINE_BANK_CAPABILITIES }
-    fn prepare(&self, _config: &CustomNodeConfig, sr: f32, _max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        SINE_BANK_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let mut bank = SineBank::new(sr, sine_bank::DEFAULTS);
-        let mut set = PartialSet::default();
-        set.count = 1;
-        set.partials[0] = Partial { frequency: 440.0, amplitude: 1.0, phase: 0.0, decay_rate: 0.0 };
+        let mut set = PartialSet {
+            count: 1,
+            ..PartialSet::default()
+        };
+        set.partials[0] = Partial {
+            frequency: 440.0,
+            amplitude: 1.0,
+            phase: 0.0,
+            decay_rate: 0.0,
+        };
         bank.load_partials(set);
         Ok(Box::new(SineBankNode { bank, seen_rev: 0 }))
     }
@@ -477,7 +636,10 @@ pub fn sine_bank_factory() -> SineBankFactory {
         type_id: "manifold/sine-bank".into(),
         display_name: "Sine Bank".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::audio("sync"), CustomPortSpec::partials("partials")],
+        inputs: vec![
+            CustomPortSpec::audio("sync"),
+            CustomPortSpec::partials("partials"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "frequency", 1.0, 20000.0, 440.0, false),
@@ -502,11 +664,17 @@ struct PartialSetNode {
 }
 impl CustomNode for PartialSetNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let Some(out) = ctx.output_partials(0) else { return; };
+        let Some(out) = ctx.output_partials(0) else {
+            return;
+        };
         pack_partial_set(&self.inner.output(), self.rev, out);
     }
-    fn set_parameter(&mut self, _id: u32, _value: f32) -> bool { false }
-    fn parameter_target(&self, _id: u32) -> Option<f32> { None }
+    fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+        false
+    }
+    fn parameter_target(&self, _id: u32) -> Option<f32> {
+        None
+    }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != resource::PARTIAL_SET {
             return false;
@@ -525,10 +693,22 @@ impl CustomNode for PartialSetNode {
 
 pub struct PartialSetFactory(CustomNodeSpec);
 impl CustomNodeFactory for PartialSetFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { PARTIAL_SET_CAPABILITIES }
-    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(PartialSetNode { inner: PartialSource::new(), rev: 1 }))
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        PARTIAL_SET_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _c: &CustomNodeConfig,
+        _sr: f32,
+        _mf: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialSetNode {
+            inner: PartialSource::new(),
+            rev: 1,
+        }))
     }
 }
 
@@ -550,24 +730,43 @@ struct PartialShapeNode {
 }
 impl CustomNode for PartialShapeNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let input = ctx.input_partials(0).and_then(unpack_partial_set).map(|(_, s)| s);
+        let input = ctx
+            .input_partials(0)
+            .and_then(unpack_partial_set)
+            .map(|(_, s)| s);
         let result = self.inner.process(input.as_ref());
-        let Some(out) = ctx.output_partials(0) else { return; };
+        let Some(out) = ctx.output_partials(0) else {
+            return;
+        };
         pack_partial_set(&result, self.rev, out);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
-        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        if ok {
+            self.rev = self.rev.wrapping_add(1).max(1);
+        }
         ok
     }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
 }
 
 pub struct PartialShapeFactory(CustomNodeSpec);
 impl CustomNodeFactory for PartialShapeFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(PartialShapeNode { inner: PartialShape::new(partial_nodes::SHAPE_DEFAULTS), rev: 1 }))
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _c: &CustomNodeConfig,
+        _sr: f32,
+        _mf: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialShapeNode {
+            inner: PartialShape::new(partial_nodes::SHAPE_DEFAULTS),
+            rev: 1,
+        }))
     }
 }
 
@@ -593,24 +792,43 @@ struct PartialDriveNode {
 }
 impl CustomNode for PartialDriveNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let input = ctx.input_partials(0).and_then(unpack_partial_set).map(|(_, s)| s);
+        let input = ctx
+            .input_partials(0)
+            .and_then(unpack_partial_set)
+            .map(|(_, s)| s);
         let result = self.inner.process(input.as_ref());
-        let Some(out) = ctx.output_partials(0) else { return; };
+        let Some(out) = ctx.output_partials(0) else {
+            return;
+        };
         pack_partial_set(&result, self.rev, out);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
-        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        if ok {
+            self.rev = self.rev.wrapping_add(1).max(1);
+        }
         ok
     }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
 }
 
 pub struct PartialDriveFactory(CustomNodeSpec);
 impl CustomNodeFactory for PartialDriveFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(PartialDriveNode { inner: PartialDrive::new(partial_nodes::DRIVE_DEFAULTS), rev: 1 }))
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _c: &CustomNodeConfig,
+        _sr: f32,
+        _mf: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialDriveNode {
+            inner: PartialDrive::new(partial_nodes::DRIVE_DEFAULTS),
+            rev: 1,
+        }))
     }
 }
 
@@ -635,25 +853,47 @@ struct PartialMorphNode {
 }
 impl CustomNode for PartialMorphNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let a = ctx.input_partials(0).and_then(unpack_partial_set).map(|(_, s)| s);
-        let b = ctx.input_partials(1).and_then(unpack_partial_set).map(|(_, s)| s);
+        let a = ctx
+            .input_partials(0)
+            .and_then(unpack_partial_set)
+            .map(|(_, s)| s);
+        let b = ctx
+            .input_partials(1)
+            .and_then(unpack_partial_set)
+            .map(|(_, s)| s);
         let result = self.inner.process(a.as_ref(), b.as_ref());
-        let Some(out) = ctx.output_partials(0) else { return; };
+        let Some(out) = ctx.output_partials(0) else {
+            return;
+        };
         pack_partial_set(&result, self.rev, out);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
-        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        if ok {
+            self.rev = self.rev.wrapping_add(1).max(1);
+        }
         ok
     }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
 }
 
 pub struct PartialMorphFactory(CustomNodeSpec);
 impl CustomNodeFactory for PartialMorphFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(PartialMorphNode { inner: PartialMorph::new(partial_nodes::MORPH_DEFAULTS), rev: 1 }))
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _c: &CustomNodeConfig,
+        _sr: f32,
+        _mf: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PartialMorphNode {
+            inner: PartialMorph::new(partial_nodes::MORPH_DEFAULTS),
+            rev: 1,
+        }))
     }
 }
 
@@ -679,17 +919,26 @@ struct TemporalResynthNode {
 }
 impl CustomNode for TemporalResynthNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let pos = ctx.input_control(0).and_then(|c| c.first().copied()).unwrap_or(0.0);
+        let pos = ctx
+            .input_control(0)
+            .and_then(|c| c.first().copied())
+            .unwrap_or(0.0);
         let result = self.inner.process(pos);
-        let Some(out) = ctx.output_partials(0) else { return; };
+        let Some(out) = ctx.output_partials(0) else {
+            return;
+        };
         pack_partial_set(&result, self.rev, out);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
-        if ok { self.rev = self.rev.wrapping_add(1).max(1); }
+        if ok {
+            self.rev = self.rev.wrapping_add(1).max(1);
+        }
         ok
     }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.inner.target_parameter(id) }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if kind != resource::PARTIAL_SET {
             return false;
@@ -717,10 +966,22 @@ impl CustomNode for TemporalResynthNode {
 
 pub struct TemporalResynthFactory(CustomNodeSpec);
 impl CustomNodeFactory for TemporalResynthFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { TEMPORAL_RESYNTH_CAPABILITIES }
-    fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(TemporalResynthNode { inner: TemporalResynth::new(partial_nodes::TEMPORAL_DEFAULTS), rev: 1 }))
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        TEMPORAL_RESYNTH_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _c: &CustomNodeConfig,
+        _sr: f32,
+        _mf: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(TemporalResynthNode {
+            inner: TemporalResynth::new(partial_nodes::TEMPORAL_DEFAULTS),
+            rev: 1,
+        }))
     }
 }
 
@@ -798,7 +1059,10 @@ mod tests {
             buf[1 + i] = v;
             buf[1 + frames + i] = v;
         }
-        assert_eq!(host.receive_resource(handle, 0, resource::STEREO_PCM, 1, frames * 2), 1);
+        assert_eq!(
+            host.receive_resource(handle, 0, resource::STEREO_PCM, 1, frames * 2),
+            1
+        );
         // A wrong kind is rejected rather than misinterpreted.
         assert_eq!(host.receive_resource(handle, 0, 99, 1, frames * 2), 0);
         let mut energy = 0.0_f32;
@@ -807,7 +1071,10 @@ mod tests {
             let out = unsafe { std::slice::from_raw_parts(host.output_ptr(handle, 0, 0), 128) };
             energy += out.iter().map(|s| s * s).sum::<f32>();
         }
-        assert!(energy > 1e-3, "granulator produced no audio from uploaded PCM ({energy})");
+        assert!(
+            energy > 1e-3,
+            "granulator produced no audio from uploaded PCM ({energy})"
+        );
     }
 
     #[test]

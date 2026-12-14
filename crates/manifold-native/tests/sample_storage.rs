@@ -1,8 +1,8 @@
-use manifold_pack_sampler::sample_analysis::analyze_stereo;
-use manifold_pack_sampler::sample_region::StereoSampleUpload;
 use manifold_native::AudioBlock;
 use manifold_native::author::GraphWorkspace;
 use manifold_native::project::NativeProject;
+use manifold_pack_sampler::sample_analysis::analyze_stereo;
+use manifold_pack_sampler::sample_region::StereoSampleUpload;
 
 mod callback_heap {
     include!("support/callback_heap.rs");
@@ -12,7 +12,7 @@ mod callback_heap {
 fn long_sample_round_trip_plays_its_tail_and_failed_replacement_preserves_it() {
     let frames = 1_500_128;
     let mut pcm = vec![0.; frames * 2];
-    for frame in pcm[(frames - 256) * 2..].chunks_exact_mut(2) {
+    for frame in pcm[(frames - 256) * 2..].as_chunks_mut::<2>().0 {
         frame.copy_from_slice(&[0.75, -0.5]);
     }
     let label = "Long take · 🎛 ".repeat(80);
@@ -84,7 +84,9 @@ fn authored_capture_and_loop_transfers_use_actual_capacity_without_callback_heap
     use manifold_native::loop_state_mailbox::LoopStateMailbox;
     use std::sync::Arc;
     let mut graph = GraphWorkspace::new();
-    graph.add_with_config(14, "mixer", &[("inputs", 9.)]).unwrap();
+    graph
+        .add_with_config(14, "mixer", &[("inputs", 9.)])
+        .unwrap();
     graph.connect(14, "out", 3, "in").unwrap();
     // Nine loops cross the old slot quota; the first also crosses the former
     // 80 MiB aggregate transfer limit. This is prepared storage, not a budget.

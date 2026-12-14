@@ -50,7 +50,9 @@ impl Loops {
 }
 
 fn frames(value: Option<f32>) -> Option<usize> {
-    value.filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as usize)
+    value
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v as usize)
 }
 
 fn loop_meter(plan: &ExecutionPlan, node: NodeId, band: usize, loops: Loops) -> Option<f32> {
@@ -76,15 +78,24 @@ fn export_stereo(
 ) -> usize {
     // An empty output would turn the export into a size probe.
     if output.len() < 2
-        || !plan.node_capabilities(node).is_some_and(|caps| loops.admits(caps))
+        || !plan
+            .node_capabilities(node)
+            .is_some_and(|caps| loops.admits(caps))
     {
         return 0;
     }
     let Ok(start_frame) = u32::try_from(start_frame) else {
         return 0;
     };
-    plan.export_node_resource(node, slot, resource::STEREO_PCM, start_frame, &mut [], output)
-        .map_or(0, |(_, written)| written / 2)
+    plan.export_node_resource(
+        node,
+        slot,
+        resource::STEREO_PCM,
+        start_frame,
+        &mut [],
+        output,
+    )
+    .map_or(0, |(_, written)| written / 2)
 }
 
 /// Capture, loop, sample and partial-target operations on official pack nodes.
@@ -100,7 +111,12 @@ pub trait PackPort {
     fn capture_staging_status(&self, node: NodeId) -> Option<bool>;
     fn capture_staged_length(&self, node: NodeId) -> Option<usize>;
     /// Copy a stopped take (capture ring or loop layer) into caller storage.
-    fn copy_capture_interleaved(&self, node: NodeId, start_frame: usize, output: &mut [f32]) -> usize;
+    fn copy_capture_interleaved(
+        &self,
+        node: NodeId,
+        start_frame: usize,
+        output: &mut [f32],
+    ) -> usize;
     fn copy_capture_staged_interleaved(
         &self,
         node: NodeId,
@@ -127,15 +143,31 @@ pub trait PackPort {
 
 impl PackPort for ExecutionPlan {
     fn capture_length(&self, node: NodeId) -> Option<usize> {
-        frames(loop_meter(self, node, METER_CAPTURE_LENGTH, Loops::RingsAndLayers))
+        frames(loop_meter(
+            self,
+            node,
+            METER_CAPTURE_LENGTH,
+            Loops::RingsAndLayers,
+        ))
     }
 
     fn stable_capture_length(&self, node: NodeId) -> Option<usize> {
-        frames(loop_meter(self, node, METER_STABLE_LENGTH, Loops::RingsAndLayers))
+        frames(loop_meter(
+            self,
+            node,
+            METER_STABLE_LENGTH,
+            Loops::RingsAndLayers,
+        ))
     }
 
     fn capture_revision(&self, node: NodeId) -> Option<u64> {
-        frames(loop_meter(self, node, METER_REVISION, Loops::RingsAndLayers)).map(|v| v as u64)
+        frames(loop_meter(
+            self,
+            node,
+            METER_REVISION,
+            Loops::RingsAndLayers,
+        ))
+        .map(|v| v as u64)
     }
 
     fn capture_capacity(&self, node: NodeId) -> Option<usize> {
@@ -143,7 +175,12 @@ impl PackPort for ExecutionPlan {
     }
 
     fn retrospective_cursor(&self, node: NodeId) -> Option<(usize, usize)> {
-        let write = frames(loop_meter(self, node, METER_RETROSPECTIVE_WRITE, Loops::Rings))?;
+        let write = frames(loop_meter(
+            self,
+            node,
+            METER_RETROSPECTIVE_WRITE,
+            Loops::Rings,
+        ))?;
         Some((write, self.capture_capacity(node)?))
     }
 
@@ -159,8 +196,20 @@ impl PackPort for ExecutionPlan {
         frames(loop_meter(self, node, METER_STAGED_LENGTH, Loops::Rings))
     }
 
-    fn copy_capture_interleaved(&self, node: NodeId, start_frame: usize, output: &mut [f32]) -> usize {
-        export_stereo(self, node, SLOT_CAPTURE, start_frame, output, Loops::RingsAndLayers)
+    fn copy_capture_interleaved(
+        &self,
+        node: NodeId,
+        start_frame: usize,
+        output: &mut [f32],
+    ) -> usize {
+        export_stereo(
+            self,
+            node,
+            SLOT_CAPTURE,
+            start_frame,
+            output,
+            Loops::RingsAndLayers,
+        )
     }
 
     fn copy_capture_staged_interleaved(
@@ -177,7 +226,12 @@ impl PackPort for ExecutionPlan {
     }
 
     fn begin_capture_staging(&mut self, node: NodeId, requested_frames: usize) -> bool {
-        capture_command(self, node, CMD_BEGIN_STAGING_GROW, &[requested_frames as f32])
+        capture_command(
+            self,
+            node,
+            CMD_BEGIN_STAGING_GROW,
+            &[requested_frames as f32],
+        )
     }
 
     fn begin_prepared_capture_staging(&mut self, node: NodeId, requested_frames: usize) -> bool {
@@ -189,9 +243,8 @@ impl PackPort for ExecutionPlan {
     }
 
     fn share_sample_region(&mut self, source: NodeId, target: NodeId) -> bool {
-        let shares = |caps: Option<NodeCapabilities>| {
-            caps.is_some_and(|caps| caps.supports_sample_sharing)
-        };
+        let shares =
+            |caps: Option<NodeCapabilities>| caps.is_some_and(|caps| caps.supports_sample_sharing);
         shares(self.node_capabilities(source))
             && shares(self.node_capabilities(target))
             && self.share_node_resource(source, target, 0)
@@ -215,7 +268,13 @@ impl PackPort for ExecutionPlan {
     fn publish_sample(&mut self, node: NodeId, stereo: &[f32], source_rate: f32) -> bool {
         self.node_capabilities(node)
             .is_some_and(|caps| caps.accepts_pcm_asset && !caps.capture_ring && !caps.loop_layer)
-            && self.load_node_resource(node, SLOT_LIVE_PCM, resource::STEREO_PCM, &[source_rate], stereo)
+            && self.load_node_resource(
+                node,
+                SLOT_LIVE_PCM,
+                resource::STEREO_PCM,
+                &[source_rate],
+                stereo,
+            )
     }
 
     fn publish_capture_to_instrument(&mut self, capture: NodeId, instrument: NodeId) -> bool {

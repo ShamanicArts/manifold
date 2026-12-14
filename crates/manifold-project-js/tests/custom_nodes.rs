@@ -59,9 +59,7 @@ impl GainFactory {
             version: "1.0.0".into(),
             inputs: vec![CustomPortSpec::audio("in")],
             outputs: vec![CustomPortSpec::audio("out")],
-            parameters: vec![CustomParamSpec::float(
-                0, "gain", "Gain", 0.0, 2.0, 0.5, "",
-            )],
+            parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 2.0, 0.5, "")],
         })
     }
 }
@@ -128,8 +126,7 @@ fn make_package_bytes(registry: &Arc<NodeRegistry>) -> Vec<u8> {
     ws.add(10, "test/custom-gain").unwrap();
     ws.connect(1, "out", 10, "in").unwrap();
     ws.connect(10, "out", 3, "in").unwrap();
-    let state: serde_json::Value =
-        serde_json::from_slice(&ws.to_project_json().unwrap()).unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&ws.to_project_json().unwrap()).unwrap();
     let sha = format!("{:x}", Sha256::digest(CONTROLLER_BUNDLE.as_bytes()));
     serde_json::to_vec(&json!({
         "format": "manifold.package",

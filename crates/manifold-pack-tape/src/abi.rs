@@ -183,7 +183,10 @@ pub extern "C" fn manifold_tape_load_finish() -> u32 {
         let Some(up) = host.upload.take() else {
             return 0;
         };
-        u32::from(host.deck.load_track(up.track_index, up.left, up.right, up.bars, up.gain))
+        u32::from(
+            host.deck
+                .load_track(up.track_index, up.left, up.right, up.bars, up.gain),
+        )
     })
 }
 
@@ -298,8 +301,11 @@ pub extern "C" fn manifold_tape_scrub_velocity(vel: f32) {
 pub extern "C" fn manifold_tape_scrub_end(has_release: u32, release_vel: f32) {
     TAPE.with(|s| {
         if let Some(h) = s.borrow_mut().as_mut() {
-            h.deck
-                .scrub_end(if has_release != 0 { Some(release_vel) } else { None });
+            h.deck.scrub_end(if has_release != 0 {
+                Some(release_vel)
+            } else {
+                None
+            });
         }
     });
 }
@@ -307,10 +313,10 @@ pub extern "C" fn manifold_tape_scrub_end(has_release: u32, release_vel: f32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_tape_matrix_step_beats(step_beats: f32) {
     TAPE.with(|s| {
-        if let Some(h) = s.borrow_mut().as_mut() {
-            if step_beats.is_finite() {
-                h.deck.matrix_mut().step_beats = step_beats.clamp(0.125, 2.0);
-            }
+        if let Some(h) = s.borrow_mut().as_mut()
+            && step_beats.is_finite()
+        {
+            h.deck.matrix_mut().step_beats = step_beats.clamp(0.125, 2.0);
         }
     });
 }
@@ -423,7 +429,11 @@ pub extern "C" fn manifold_tape_velocity() -> f32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_tape_step_idx() -> u32 {
-    TAPE.with(|s| s.borrow().as_ref().map_or(0, |h| h.deck.step_index() as u32))
+    TAPE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map_or(0, |h| h.deck.step_index() as u32)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -433,7 +443,11 @@ pub extern "C" fn manifold_tape_bpm() -> f32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_tape_first_loop_sec() -> f32 {
-    TAPE.with(|s| s.borrow().as_ref().map_or(0.0, |h| h.deck.first_loop_seconds()))
+    TAPE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map_or(0.0, |h| h.deck.first_loop_seconds())
+    })
 }
 
 #[unsafe(no_mangle)]

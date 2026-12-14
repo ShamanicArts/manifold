@@ -28,7 +28,9 @@ impl AdsrEnvelope {
     /// Carry only audible history. The candidate keeps its authored ADSR targets
     /// and gate; a changed gate starts a new stage from the retained level.
     pub fn transfer_processing_state_from(&mut self, old: &Self) -> bool {
-        if self.dt != old.dt { return false; }
+        if self.dt != old.dt {
+            return false;
+        }
         let requested_gate = self.gate;
         let retrigger = self.trigger != old.trigger && self.trigger > 0.0;
         self.stage = old.stage;
@@ -37,7 +39,9 @@ impl AdsrEnvelope {
         self.stage_time = old.stage_time;
         self.gate = old.gate;
         self.set_gate(requested_gate);
-        if requested_gate && retrigger { self.retrigger(); }
+        if requested_gate && retrigger {
+            self.retrigger();
+        }
         true
     }
     fn retrigger(&mut self) {
@@ -110,8 +114,10 @@ impl AdsrEnvelope {
             5 => {
                 let changed = self.trigger != value;
                 self.trigger = value;
-                if changed && self.gate && value > 0.0 { self.retrigger(); }
-            },
+                if changed && self.gate && value > 0.0 {
+                    self.retrigger();
+                }
+            }
             _ => return false,
         }
         true
@@ -186,7 +192,9 @@ mod tests {
         let mut old = AdsrEnvelope::new(1_000.0);
         old.set_gate(true);
         old.set_parameter(5, 1.0);
-        for _ in 0..400 { old.process_sample(); }
+        for _ in 0..400 {
+            old.process_sample();
+        }
         let mut next = AdsrEnvelope::new(1_000.0);
         next.set_gate(true);
         next.set_parameter(5, 1.0);
@@ -203,7 +211,9 @@ mod tests {
         replacement.set_parameter(5, 1.0);
         assert!(replacement.transfer_processing_state_from(&next));
         assert!((replacement.process_sample() - before).abs() < 1e-6);
-        for _ in 0..90 { replacement.process_sample(); }
+        for _ in 0..90 {
+            replacement.process_sample();
+        }
         assert!(replacement.is_idle());
     }
 
@@ -212,11 +222,15 @@ mod tests {
         let mut envelope = AdsrEnvelope::new(1_000.0);
         envelope.set_gate(true);
         envelope.set_parameter(5, 1.0);
-        for _ in 0..400 { envelope.process_sample(); }
+        for _ in 0..400 {
+            envelope.process_sample();
+        }
         let before = envelope.level();
         envelope.set_parameter(5, 2.0);
         assert_eq!(envelope.process_sample(), before);
-        for _ in 0..10 { envelope.process_sample(); }
+        for _ in 0..10 {
+            envelope.process_sample();
+        }
         let rising = envelope.level();
         envelope.set_parameter(5, 2.0);
         assert!(envelope.process_sample() > rising);

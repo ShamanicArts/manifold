@@ -20,8 +20,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid input size".into());
     }
     let input: Vec<f32> = raw
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect();
     let graph = GraphDescription {
         nodes: vec![
@@ -54,7 +56,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ],
     };
     let mut plan = packs::compile(&graph, rate, block)?;
-    packs::settle(&mut plan, 2, &before.iter().enumerate().map(|(id, v)| (id as u32, *v)).collect::<Vec<_>>());
+    packs::settle(
+        &mut plan,
+        2,
+        &before
+            .iter()
+            .enumerate()
+            .map(|(id, v)| (id as u32, *v))
+            .collect::<Vec<_>>(),
+    );
     let mut result = Vec::with_capacity(raw.len());
     for offset in (0..frames).step_by(block) {
         if offset == step {

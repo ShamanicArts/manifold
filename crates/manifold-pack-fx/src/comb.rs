@@ -47,7 +47,11 @@ pub struct Comb {
 
 impl Comb {
     pub fn new(sample_rate: f32, max_delay_ms: f32, params: [f32; PARAM_COUNT]) -> Self {
-        let rate = if sample_rate > 1.0 { sample_rate } else { 44_100.0 };
+        let rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
         let max_delay_ms = if max_delay_ms.is_finite() {
             max_delay_ms.clamp(0.1, ABSOLUTE_MAX_DELAY_MS)
         } else {
@@ -88,7 +92,11 @@ impl Comb {
     }
 
     pub fn reset(&mut self) {
-        for line in self.input_lines.iter_mut().chain(self.output_lines.iter_mut()) {
+        for line in self
+            .input_lines
+            .iter_mut()
+            .chain(self.output_lines.iter_mut())
+        {
             line.fill(0.0);
         }
         self.write = 0;
@@ -107,7 +115,11 @@ impl Comb {
         for channel in 0..2 {
             let delayed_input = read_interpolated(&self.input_lines[channel], read_index);
             let delayed_output = read_interpolated(&self.output_lines[channel], read_index);
-            let x = if input[channel].is_finite() { input[channel] } else { 0.0 };
+            let x = if input[channel].is_finite() {
+                input[channel]
+            } else {
+                0.0
+            };
             let y = gain * x + feedforward * delayed_input + feedback * delayed_output;
             let y = if y.is_finite() { y } else { 0.0 };
             self.input_lines[channel][self.write] = x;

@@ -165,8 +165,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|_| creator_ready.load(std::sync::atomic::Ordering::Acquire))
         {
             while let Ok((id, command)) = agent.incoming.try_recv() {
-                let _ = webview
-                    .evaluate_script(&format!("window.manifoldNativeAgentRequest?.({id},{command});"));
+                let _ = webview.evaluate_script(&format!(
+                    "window.manifoldNativeAgentRequest?.({id},{command});"
+                ));
             }
         }
         if let Some(path) = creator_probe.as_deref() {

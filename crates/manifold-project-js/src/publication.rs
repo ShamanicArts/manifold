@@ -56,7 +56,8 @@ pub(crate) fn accepted_bookkeeping(
     // audio publication while source, descriptors and graph remain identical.
     if expected["liveAuthoring"]["network"].is_object()
         && project["liveAuthoring"]["network"].is_object()
-        && project["liveAuthoring"]["network"].to_string().len() <= 4096 {
+        && project["liveAuthoring"]["network"].to_string().len() <= 4096
+    {
         expected["liveAuthoring"]["network"] = project["liveAuthoring"]["network"].clone();
     }
     // Project scripts and visual assets are authoring resources. A file edit
@@ -65,18 +66,27 @@ pub(crate) fn accepted_bookkeeping(
     if project["liveAuthoring"]["files"].is_array() {
         expected["liveAuthoring"]["files"] = project["liveAuthoring"]["files"].clone();
     }
-    if expected["liveAuthoring"]["eventStateSchema"].as_str().is_some() {
+    if expected["liveAuthoring"]["eventStateSchema"]
+        .as_str()
+        .is_some()
+    {
         expected["liveAuthoring"]["eventState"] = project["liveAuthoring"]["eventState"].clone();
     }
-    if let (Some(old), Some(new)) = (expected.get_mut("controls").and_then(Value::as_array_mut), project["controls"].as_array()) {
+    if let (Some(old), Some(new)) = (
+        expected.get_mut("controls").and_then(Value::as_array_mut),
+        project["controls"].as_array(),
+    ) {
         for entry in old {
             if let Some(next) = new.iter().find(|next| next["path"] == entry["path"]) {
                 entry["value"] = next["value"].clone();
             }
         }
     }
-    if !equal(expected, project) { return Err(WorkerError::StateMismatch); }
-    NativeProject::parse_with_registry(snapshot, registry).map_err(|_| WorkerError::StateMismatch)?;
+    if !equal(expected, project) {
+        return Err(WorkerError::StateMismatch);
+    }
+    NativeProject::parse_with_registry(snapshot, registry)
+        .map_err(|_| WorkerError::StateMismatch)?;
     Ok(snapshot.to_vec())
 }
 
@@ -87,7 +97,9 @@ pub(crate) fn accepted_project(
     registry: &Arc<NodeRegistry>,
 ) -> Result<Vec<u8>, WorkerError> {
     let mut expected = match command {
-        HostCommandKind::ReplaceGraph { document } | HostCommandKind::Metadata { document } => parse(document)?,
+        HostCommandKind::ReplaceGraph { document } | HostCommandKind::Metadata { document } => {
+            parse(document)?
+        }
         _ => parse(current)?,
     };
     let set = |document: &mut Value, node: u32, id: u32, value: f64| -> Result<(), WorkerError> {
@@ -133,19 +145,19 @@ pub(crate) fn accepted_project(
     if let (Some(previous), Some(current)) = (
         expected.get_mut("controls").and_then(Value::as_array_mut),
         project["controls"].as_array(),
-    ) {
-        if previous.len() == current.len() {
-            for entry in previous {
-                if let Some(next) = current.iter().find(|next| next["path"] == entry["path"]) {
-                    entry["value"] = next["value"].clone();
-                }
+    ) && previous.len() == current.len()
+    {
+        for entry in previous {
+            if let Some(next) = current.iter().find(|next| next["path"] == entry["path"]) {
+                entry["value"] = next["value"].clone();
             }
         }
     }
     if !equal(expected, project) {
         return Err(WorkerError::StateMismatch);
     }
-    NativeProject::parse_with_registry(snapshot, registry).map_err(|_| WorkerError::StateMismatch)?;
+    NativeProject::parse_with_registry(snapshot, registry)
+        .map_err(|_| WorkerError::StateMismatch)?;
     Ok(snapshot.to_vec())
 }
 
@@ -301,7 +313,8 @@ mod tests {
         candidate["liveAuthoring"]["source"] = format!(
             "{}\n// Edited face",
             original["liveAuthoring"]["source"].as_str().unwrap()
-        ).into();
+        )
+        .into();
         candidate["signal"]["initialParameters"][0]["value"] = 0.into();
         let mut expected = candidate.clone();
         expected["signal"]["initialParameters"] = original["signal"]["initialParameters"].clone();
@@ -314,12 +327,20 @@ mod tests {
         }
         expected["liveAuthoring"] = original["liveAuthoring"].clone();
         assert!(super::equal(expected, original.clone()));
-        let merged = super::merge_published_metadata(bytes, &serde_json::to_vec(&candidate).unwrap()).unwrap();
+        let merged =
+            super::merge_published_metadata(bytes, &serde_json::to_vec(&candidate).unwrap())
+                .unwrap();
         let result: serde_json::Value = serde_json::from_slice(&merged).unwrap();
         assert_eq!(result["signal"], original["signal"]);
-        assert_eq!(result["liveAuthoring"]["source"], candidate["liveAuthoring"]["source"]);
+        assert_eq!(
+            result["liveAuthoring"]["source"],
+            candidate["liveAuthoring"]["source"]
+        );
         candidate["signal"]["nodes"][0]["type"] = "gain".into();
-        assert!(super::merge_published_metadata(bytes, &serde_json::to_vec(&candidate).unwrap()).is_err());
+        assert!(
+            super::merge_published_metadata(bytes, &serde_json::to_vec(&candidate).unwrap())
+                .is_err()
+        );
     }
 
     #[test]
@@ -330,7 +351,10 @@ mod tests {
         let mut state = original.clone();
         state["liveAuthoring"]["eventState"]["sustain"] = serde_json::json!({"test:0":true});
         let empty = std::sync::Arc::new(manifold_core::custom_node::NodeRegistry::new());
-        assert!(super::accepted_bookkeeping(bytes, &serde_json::to_vec(&state).unwrap(), &empty).is_ok());
+        assert!(
+            super::accepted_bookkeeping(bytes, &serde_json::to_vec(&state).unwrap(), &empty)
+                .is_ok()
+        );
         for changed in ["parameter", "source", "schema"] {
             let mut invalid = state.clone();
             match changed {
@@ -338,7 +362,11 @@ mod tests {
                 "source" => invalid["liveAuthoring"]["source"] = "changed".into(),
                 _ => invalid["liveAuthoring"]["eventStateSchema"] = "changed".into(),
             }
-            assert!(super::accepted_bookkeeping(bytes, &serde_json::to_vec(&invalid).unwrap(), &empty).is_err(), "{changed}");
+            assert!(
+                super::accepted_bookkeeping(bytes, &serde_json::to_vec(&invalid).unwrap(), &empty)
+                    .is_err(),
+                "{changed}"
+            );
         }
     }
 }

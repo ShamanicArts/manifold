@@ -16,8 +16,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for asset in document["assets"].as_array().into_iter().flatten() {
         let bytes = STANDARD.decode(asset["pcmF32Base64"].as_str().unwrap())?;
         let stereo: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
         graph
             .set_sample_asset(

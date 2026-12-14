@@ -620,7 +620,6 @@ impl PlaybackGate {
     }
 }
 
-
 /// The `musical-quantizer` graph node. Input 0 is a take length in frames
 /// (an event: non-zero for one sample); input 1 is a tempo in bpm, with the
 /// tempo parameter used while that input is zero or unconnected. Outputs
@@ -639,7 +638,10 @@ impl MusicalQuantizerNode {
             quantizer: MusicalQuantizer::new(divisions),
             sample_rate,
             tempo: 120.0,
-            last: Quantized { frames: 0, bars: 0.0 },
+            last: Quantized {
+                frames: 0,
+                bars: 0.0,
+            },
         }
     }
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -666,11 +668,17 @@ impl MusicalQuantizerNode {
         self.last
     }
     pub fn reset(&mut self) {
-        self.last = Quantized { frames: 0, bars: 0.0 };
+        self.last = Quantized {
+            frames: 0,
+            bars: 0.0,
+        };
     }
     pub fn process_sample(&mut self, frames: f32, tempo: f32) -> Quantized {
         if frames <= 0.0 {
-            return Quantized { frames: 0, bars: 0.0 };
+            return Quantized {
+                frames: 0,
+                bars: 0.0,
+            };
         }
         let tempo = if tempo > 0.0 { tempo } else { self.tempo };
         self.last = self
@@ -927,8 +935,16 @@ mod tests {
     fn quantizer_and_scheduler_nodes_fall_back_to_their_tempo_parameter() {
         let mut quantizer = MusicalQuantizerNode::new(8_000.0, Division::STRAIGHT);
         assert_eq!(quantizer.process_sample(0.0, 0.0).frames, 0);
-        assert_eq!(quantizer.process_sample(5_888.0, 0.0).frames, 6_000, "120 bpm parameter");
-        assert_eq!(quantizer.process_sample(5_888.0, 60.0).frames, 6_000, "60 bpm: 1/16 bar grid is 2,000");
+        assert_eq!(
+            quantizer.process_sample(5_888.0, 0.0).frames,
+            6_000,
+            "120 bpm parameter"
+        );
+        assert_eq!(
+            quantizer.process_sample(5_888.0, 60.0).frames,
+            6_000,
+            "60 bpm: 1/16 bar grid is 2,000"
+        );
         assert!(quantizer.set_parameter(1, 240.0));
         assert_eq!(quantizer.process_sample(5_888.0, 0.0).frames, 6_000);
         assert_eq!(quantizer.last().bars, 0.75);

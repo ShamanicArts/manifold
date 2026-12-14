@@ -290,15 +290,33 @@ impl ExecutionPlan {
                     *last_effective = *old_effective;
                     transferred += 1;
                 }
-                (Kernel::ModulatedSvf {filter:next,..},Some(Kernel::ModulatedSvf {filter:old,..})) => {
-                    transferred+=usize::from(next.transfer_processing_state_from(old));
+                (
+                    Kernel::ModulatedSvf { filter: next, .. },
+                    Some(Kernel::ModulatedSvf { filter: old, .. }),
+                ) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
                 }
-                (Kernel::Slew(next),Some(Kernel::Slew(old))) => {next.transfer_processing_state_from(old);transferred+=1;}
-                (Kernel::SampleHold(next),Some(Kernel::SampleHold(old))) => {transferred+=usize::from(next.restore(old.meter(),old.trigger_high()));}
-                (Kernel::CvCompare(next),Some(Kernel::CvCompare(old))) => {next.transfer_processing_state_from(old);transferred+=1;}
-                (Kernel::CvRange(next),Some(Kernel::CvRange(old))) => {next.transfer_processing_state_from(old);transferred+=1;}
-                (Kernel::NoiseGenerator(next),Some(Kernel::NoiseGenerator(old))) => {transferred+=usize::from(next.transfer_processing_state_from(old));}
-                (Kernel::RingModulator(next),Some(Kernel::RingModulator(old))) => {transferred+=usize::from(next.transfer_processing_state_from(old));}
+                (Kernel::Slew(next), Some(Kernel::Slew(old))) => {
+                    next.transfer_processing_state_from(old);
+                    transferred += 1;
+                }
+                (Kernel::SampleHold(next), Some(Kernel::SampleHold(old))) => {
+                    transferred += usize::from(next.restore(old.meter(), old.trigger_high()));
+                }
+                (Kernel::CvCompare(next), Some(Kernel::CvCompare(old))) => {
+                    next.transfer_processing_state_from(old);
+                    transferred += 1;
+                }
+                (Kernel::CvRange(next), Some(Kernel::CvRange(old))) => {
+                    next.transfer_processing_state_from(old);
+                    transferred += 1;
+                }
+                (Kernel::NoiseGenerator(next), Some(Kernel::NoiseGenerator(old))) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
+                }
+                (Kernel::RingModulator(next), Some(Kernel::RingModulator(old))) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
+                }
                 (Kernel::Crossfader(next), Some(Kernel::Crossfader(old))) => {
                     next.current = old.current;
                     transferred += 1;
@@ -343,13 +361,20 @@ impl ExecutionPlan {
                 continue;
             };
             if let (
-                Kernel::Custom { node: next, spec: next_spec, .. },
-                Kernel::Custom { node: old, spec: old_spec, .. },
+                Kernel::Custom {
+                    node: next,
+                    spec: next_spec,
+                    ..
+                },
+                Kernel::Custom {
+                    node: old,
+                    spec: old_spec,
+                    ..
+                },
             ) = (&mut self.nodes[index].kernel, &mut old.kernel)
+                && next_spec.type_id == old_spec.type_id
             {
-                if next_spec.type_id == old_spec.type_id {
-                    transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
-                }
+                transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
             }
         }
         // Every voice must own its old state before any transform emits a
@@ -436,8 +461,8 @@ impl ExecutionPlan {
         let mut transferred = 0;
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
-            let Some(old_index) =
-                previous_id(node.id).and_then(|id| previous.nodes.iter().position(|old| old.id == id))
+            let Some(old_index) = previous_id(node.id)
+                .and_then(|id| previous.nodes.iter().position(|old| old.id == id))
             else {
                 continue;
             };
@@ -447,7 +472,11 @@ impl ExecutionPlan {
             }
             let listed = resources.contains(&(node.id, old.id));
             if let (
-                Kernel::Custom { spec: next_spec, caps, .. },
+                Kernel::Custom {
+                    spec: next_spec,
+                    caps,
+                    ..
+                },
                 Kernel::Custom { spec: old_spec, .. },
             ) = (&node.kernel, &old.kernel)
             {
@@ -490,10 +519,14 @@ impl ExecutionPlan {
             // (e.g. a spectral node whose latency changed) also breaks the
             // continuity of everything downstream of it.
             if let (
-                Kernel::Custom { node: next, caps, .. },
+                Kernel::Custom {
+                    node: next, caps, ..
+                },
                 Kernel::Custom { node: old, .. },
-            ) = (&mut self.nodes[index].kernel, &mut previous.nodes[old_index].kernel)
-            {
+            ) = (
+                &mut self.nodes[index].kernel,
+                &mut previous.nodes[old_index].kernel,
+            ) {
                 // Capture rings and loop layers are only gated by this table;
                 // their storage moves through the owned-loop and retrospective
                 // paths, which carry the control intent this path lacks.
@@ -541,13 +574,20 @@ impl ExecutionPlan {
                 continue;
             }
             if let (
-                Kernel::Custom { node: next, spec: next_spec, .. },
-                Kernel::Custom { node: old, spec: old_spec, .. },
+                Kernel::Custom {
+                    node: next,
+                    spec: next_spec,
+                    ..
+                },
+                Kernel::Custom {
+                    node: old,
+                    spec: old_spec,
+                    ..
+                },
             ) = (&mut next.kernel, &mut old.kernel)
+                && next_spec.type_id == old_spec.type_id
             {
-                if next_spec.type_id == old_spec.type_id {
-                    count += usize::from(next.transfer_state_from(old.as_mut(), &parameters));
-                }
+                count += usize::from(next.transfer_state_from(old.as_mut(), &parameters));
             }
         }
         count
@@ -573,13 +613,20 @@ impl ExecutionPlan {
                 continue;
             };
             if let (
-                Kernel::Custom { node: next, spec: next_spec, .. },
-                Kernel::Custom { node: old, spec: old_spec, .. },
+                Kernel::Custom {
+                    node: next,
+                    spec: next_spec,
+                    ..
+                },
+                Kernel::Custom {
+                    node: old,
+                    spec: old_spec,
+                    ..
+                },
             ) = (&mut node.kernel, &mut old.kernel)
+                && next_spec.type_id == old_spec.type_id
             {
-                if next_spec.type_id == old_spec.type_id {
-                    transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
-                }
+                transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
             }
         }
         transferred
@@ -686,10 +733,10 @@ impl ExecutionPlan {
             node.active = false;
             node.refresh_modulated();
         }
-        if self.io.is_none() {
-            if let Some(output) = self.output_index {
-                self.nodes[output].active = true;
-            }
+        if self.io.is_none()
+            && let Some(output) = self.output_index
+        {
+            self.nodes[output].active = true;
         }
         for node in &mut self.nodes {
             if node.processing_root {
@@ -853,10 +900,10 @@ impl ExecutionPlan {
     /// in a host. Unsupported target introspection is explicit.
     pub fn parameter_target(&self, node: NodeId, parameter: u32) -> Option<f32> {
         let entry = self.nodes.iter().find(|entry| entry.id == node)?;
-        if let Some(slot) = entry.parameter_port_slot(parameter) {
-            if entry.sources[entry.signal_inputs + slot].is_some() {
-                return Some(entry.parameter_ports[slot].1);
-            }
+        if let Some(slot) = entry.parameter_port_slot(parameter)
+            && entry.sources[entry.signal_inputs + slot].is_some()
+        {
+            return Some(entry.parameter_ports[slot].1);
         }
         entry.kernel.target_parameter(parameter)
     }

@@ -28,7 +28,7 @@ pub(crate) unsafe fn utf16_string(pointer: *const TChar, limit: usize) -> Option
     while len < limit && unsafe { *pointer.add(len) } != 0 {
         len += 1;
     }
-    let units = unsafe { std::slice::from_raw_parts(pointer as *const u16, len) };
+    let units = unsafe { std::slice::from_raw_parts(pointer, len) };
     String::from_utf16(units).ok()
 }
 

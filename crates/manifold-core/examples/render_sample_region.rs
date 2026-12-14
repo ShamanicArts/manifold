@@ -16,8 +16,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid interleaved stereo sample".into());
     }
     let sample = raw
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect();
     let source_rate: f32 = args[3].parse()?;
     let output_rate: f32 = args[4].parse()?;

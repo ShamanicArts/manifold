@@ -20,10 +20,18 @@ impl RangeMapper {
     }
 
     pub fn transfer_processing_state_from(&mut self, old: &Self) {
-        self.input=old.input;self.output=old.output;
+        self.input = old.input;
+        self.output = old.output;
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{match id{0=>Some(self.min),1=>Some(self.max),2=>Some(self.mode as f32),_=>None}}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0 => Some(self.min),
+            1 => Some(self.max),
+            2 => Some(self.mode as f32),
+            _ => None,
+        }
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {
@@ -63,6 +71,12 @@ impl RangeMapper {
     pub fn reset_state(&mut self) {
         self.input = 0.0;
         self.output = 0.0;
+    }
+}
+
+impl Default for RangeMapper {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -28,7 +28,13 @@ impl GraphDescription {
         layout: &IoLayout,
     ) -> Result<ExecutionPlan, GraphError> {
         layout.validate(self)?;
-        self.compile_inner(sample_rate, max_frames, patchable, Some(layout), &NodeRegistry::new())
+        self.compile_inner(
+            sample_rate,
+            max_frames,
+            patchable,
+            Some(layout),
+            &NodeRegistry::new(),
+        )
     }
 
     /// Compile a graph that may contain [`NodeKind::Custom`] nodes resolved
@@ -71,10 +77,8 @@ impl GraphDescription {
             if !spec.kind.valid() {
                 return Err(GraphError::InvalidParameter(spec.id));
             }
-            if matches!(spec.kind, NodeKind::Output) {
-                if output.replace(index).is_some() {
-                    return Err(GraphError::WrongOutputCount);
-                }
+            if matches!(spec.kind, NodeKind::Output) && output.replace(index).is_some() {
+                return Err(GraphError::WrongOutputCount);
             }
         }
         if output.is_none() && io.is_none() {
@@ -171,9 +175,9 @@ impl GraphDescription {
         }
         let is_always_active = |kind: &NodeKind| -> bool {
             match kind {
-                NodeKind::Custom { spec, .. } => {
-                    registry.get(&spec.type_id).is_some_and(|f| f.always_active())
-                }
+                NodeKind::Custom { spec, .. } => registry
+                    .get(&spec.type_id)
+                    .is_some_and(|f| f.always_active()),
                 _ => false,
             }
         };
@@ -191,7 +195,10 @@ impl GraphDescription {
             }
         }
         let mut old_to_new = vec![usize::MAX; self.nodes.len()];
-        let order: Vec<usize> = order.into_iter().filter(|index| patchable || live[*index]).collect();
+        let order: Vec<usize> = order
+            .into_iter()
+            .filter(|index| patchable || live[*index])
+            .collect();
         for (new, old) in order.iter().enumerate() {
             old_to_new[*old] = new;
         }
@@ -235,12 +242,12 @@ impl GraphDescription {
                 processing_root: is_always_active(&self.nodes[index].kind)
                     || matches!(self.nodes[index].kind, NodeKind::SignalAnalysis { .. })
                     || io.is_some_and(|layout| {
-                    layout
-                        .output_bindings
-                        .iter()
-                        .flatten()
-                        .any(|b| b.node == self.nodes[index].id)
-                }),
+                        layout
+                            .output_bindings
+                            .iter()
+                            .flatten()
+                            .any(|b| b.node == self.nodes[index].id)
+                    }),
                 host_input: io.and_then(|layout| {
                     layout
                         .input_bindings
@@ -275,11 +282,15 @@ impl GraphDescription {
                 .and_then(|index| (old_to_new[index] != usize::MAX).then_some(old_to_new[index])),
             io: io.map(|layout| CompiledIo {
                 layout: layout.clone(),
-                input_offsets: layout.inputs.iter().scan(0, |offset, bus| {
-                    let start = *offset;
-                    *offset += bus.channels;
-                    Some(start)
-                }).collect(),
+                input_offsets: layout
+                    .inputs
+                    .iter()
+                    .scan(0, |offset, bus| {
+                        let start = *offset;
+                        *offset += bus.channels;
+                        Some(start)
+                    })
+                    .collect(),
                 outputs: layout
                     .output_bindings
                     .iter()

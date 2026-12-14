@@ -66,7 +66,7 @@ impl MainTranspose {
             .get(index)
             .and_then(|entry| *entry)
             .map_or(-1.0, |(input, output)| {
-                if (id - 1) % 2 == 0 {
+                if (id - 1).is_multiple_of(2) {
                     input as f32
                 } else {
                     output as f32

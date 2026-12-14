@@ -79,7 +79,9 @@ impl VoiceAllocator {
         let Some(lane) = self.lanes.get_mut(index) else {
             return;
         };
-        lane.level = level.filter(|level| level.is_finite()).map(|level| level.clamp(0.0, 1.0));
+        lane.level = level
+            .filter(|level| level.is_finite())
+            .map(|level| level.clamp(0.0, 1.0));
         if lane.releasing() && lane.level.is_some_and(|level| level <= 1e-4) {
             lane.active = false;
         }
@@ -112,7 +114,11 @@ impl VoiceAllocator {
 
     pub fn event(&mut self, event: EventKind) {
         match event {
-            EventKind::NoteOn { channel, note, velocity } if velocity > 0 => {
+            EventKind::NoteOn {
+                channel,
+                note,
+                velocity,
+            } if velocity > 0 => {
                 let index = self.choose();
                 self.stamp = self.stamp.wrapping_add(1);
                 let level = self.lanes[index].level;
@@ -128,7 +134,8 @@ impl VoiceAllocator {
             }
             EventKind::NoteOn { channel, note, .. } | EventKind::NoteOff { channel, note } => {
                 for lane in &mut self.lanes {
-                    if lane.active && lane.gate && lane.note == note && lane.channel == channel & 15 {
+                    if lane.active && lane.gate && lane.note == note && lane.channel == channel & 15
+                    {
                         lane.gate = false;
                         if lane.level.is_none() {
                             lane.active = false;
@@ -159,7 +166,8 @@ impl VoiceAllocator {
     /// last note so a releasing envelope keeps its pitch.
     pub fn outputs(&self, index: usize) -> [f32; 4] {
         let lane = self.lanes[index];
-        let pitch = 440.0 * 2f64.powf((f64::from(lane.note) - 69.0) / 12.0)
+        let pitch = 440.0
+            * 2f64.powf((f64::from(lane.note) - 69.0) / 12.0)
             * self.bend_ratio[usize::from(lane.channel)];
         [
             if lane.gate { 1.0 } else { 0.0 },
@@ -175,7 +183,11 @@ mod tests {
     use super::*;
 
     fn on(note: u8, velocity: u8) -> EventKind {
-        EventKind::NoteOn { channel: 0, note, velocity }
+        EventKind::NoteOn {
+            channel: 0,
+            note,
+            velocity,
+        }
     }
     fn off(note: u8) -> EventKind {
         EventKind::NoteOff { channel: 0, note }
@@ -209,11 +221,18 @@ mod tests {
         let mut allocator = VoiceAllocator::new(1);
         allocator.event(on(69, 127));
         assert!((allocator.outputs(0)[2] - 440.0).abs() < 1e-3);
-        allocator.event(EventKind::PitchBend { channel: 0, value: 16383 });
+        allocator.event(EventKind::PitchBend {
+            channel: 0,
+            value: 16383,
+        });
         assert!((allocator.outputs(0)[2] - 440.0 * 2f32.powf(2.0 / 12.0)).abs() < 1e-2);
         allocator.event(off(69));
         assert!(!allocator.lane(0).unwrap().active);
-        assert_eq!(allocator.outputs(0)[1], 69.0, "pitch holds for the release tail");
+        assert_eq!(
+            allocator.outputs(0)[1],
+            69.0,
+            "pitch holds for the release tail"
+        );
         allocator.event(on(60, 1));
         assert_eq!(allocator.outputs(0)[1], 60.0);
     }

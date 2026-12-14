@@ -24,7 +24,11 @@ pub struct ControlInput {
 impl ControlInput {
     pub fn new(sample_rate: f32, params: [f32; 2]) -> Self {
         let mut node = Self {
-            sample_rate: if sample_rate > 1.0 { sample_rate } else { 48_000.0 },
+            sample_rate: if sample_rate > 1.0 {
+                sample_rate
+            } else {
+                48_000.0
+            },
             smooth_ms: 5.0,
             coefficient: 1.0,
             target: 0.0,
@@ -122,7 +126,11 @@ pub struct LinkClock {
 impl LinkClock {
     pub fn new(sample_rate: f32, params: [f32; 1]) -> Self {
         let mut node = Self {
-            sample_rate: if sample_rate > 1.0 { f64::from(sample_rate) } else { 48_000.0 },
+            sample_rate: if sample_rate > 1.0 {
+                f64::from(sample_rate)
+            } else {
+                48_000.0
+            },
             quantum: 4.0,
             tempo: 120.0,
             beat: 0.0,
@@ -227,26 +235,48 @@ mod tests {
         let mut out = [0.0; 8];
         node.process(&mut out);
         assert_eq!(out, [220.0; 8], "starts on its parameter value");
-        node.event(EventKind::Control { index: 0, value: 440.0 });
+        node.event(EventKind::Control {
+            index: 0,
+            value: 440.0,
+        });
         node.process(&mut out);
         assert_eq!(out, [440.0; 8], "no smoothing: immediate");
-        assert_eq!(node.target_parameter(0), Some(440.0), "the event is the new parameter value");
-        node.event(EventKind::Control { index: 1, value: 1.0 });
+        assert_eq!(
+            node.target_parameter(0),
+            Some(440.0),
+            "the event is the new parameter value"
+        );
+        node.event(EventKind::Control {
+            index: 1,
+            value: 1.0,
+        });
         node.process(&mut out);
         assert_eq!(out, [440.0; 8], "other indices are ignored");
         assert!(node.set_parameter(1, 10.0));
         assert!(node.set_parameter(0, 0.0));
         node.process(&mut out);
-        assert!(out[0] > 400.0 && out[7] < out[0], "ramps down over 10 ms: {out:?}");
+        assert!(
+            out[0] > 400.0 && out[7] < out[0],
+            "ramps down over 10 ms: {out:?}"
+        );
     }
 
     #[test]
     fn link_clock_runs_the_beat_between_snapshots_and_ticks_bars() {
         // 120 BPM at 1 kHz: a beat every 500 samples, a bar every 2000.
         let mut node = LinkClock::new(1_000.0, [4.0]);
-        node.event(EventKind::Control { index: LINK_TEMPO, value: 120.0 });
-        node.event(EventKind::Control { index: LINK_BEAT, value: 0.0 });
-        node.event(EventKind::Control { index: LINK_PLAYING, value: 1.0 });
+        node.event(EventKind::Control {
+            index: LINK_TEMPO,
+            value: 120.0,
+        });
+        node.event(EventKind::Control {
+            index: LINK_BEAT,
+            value: 0.0,
+        });
+        node.event(EventKind::Control {
+            index: LINK_PLAYING,
+            value: 1.0,
+        });
         let (mut beats, mut bars) = (0, 0);
         // 4100 samples: beat 8.2, so the eighth beat and second bar have passed.
         for _ in 0..4_100 {
@@ -256,24 +286,53 @@ mod tests {
         }
         assert_eq!((beats, bars), (8, 2));
         let frame = node.last();
-        assert!((frame.phase - 0.05).abs() < 0.005, "0.2 beats into the bar: {}", frame.phase);
+        assert!(
+            (frame.phase - 0.05).abs() < 0.005,
+            "0.2 beats into the bar: {}",
+            frame.phase
+        );
         assert_eq!((frame.tempo, frame.playing), (120.0, 1.0));
         // A slightly late snapshot nudges the beat; a jump is taken at once.
-        node.event(EventKind::Control { index: LINK_BEAT, value: 8.1 });
+        node.event(EventKind::Control {
+            index: LINK_BEAT,
+            value: 8.1,
+        });
         let nudged = node.process_sample().phase;
-        assert!(nudged > 0.045 && nudged < 0.05, "a fraction of the 0.1 beat error: {nudged}");
+        assert!(
+            nudged > 0.045 && nudged < 0.05,
+            "a fraction of the 0.1 beat error: {nudged}"
+        );
         // Snapshots that stay the same amount behind stop moving the clock.
         for _ in 0..40 {
             let behind = (node.beat - 0.1) as f32;
-            node.event(EventKind::Control { index: LINK_BEAT, value: behind });
+            node.event(EventKind::Control {
+                index: LINK_BEAT,
+                value: behind,
+            });
             node.process_sample();
         }
         let before = node.beat;
-        node.event(EventKind::Control { index: LINK_BEAT, value: (before - 0.1) as f32 });
-        assert!((node.beat - before).abs() < 1e-3, "a steady delay is bias, not drift: {}", node.beat - before);
-        node.event(EventKind::Control { index: LINK_BEAT, value: 10.0 });
-        assert!((node.process_sample().phase - 0.5).abs() < 0.01, "jumped to beat 10 of a 4 quantum");
-        node.event(EventKind::Control { index: LINK_PLAYING, value: 0.0 });
+        node.event(EventKind::Control {
+            index: LINK_BEAT,
+            value: (before - 0.1) as f32,
+        });
+        assert!(
+            (node.beat - before).abs() < 1e-3,
+            "a steady delay is bias, not drift: {}",
+            node.beat - before
+        );
+        node.event(EventKind::Control {
+            index: LINK_BEAT,
+            value: 10.0,
+        });
+        assert!(
+            (node.process_sample().phase - 0.5).abs() < 0.01,
+            "jumped to beat 10 of a 4 quantum"
+        );
+        node.event(EventKind::Control {
+            index: LINK_PLAYING,
+            value: 0.0,
+        });
         assert_eq!(node.process_sample().playing, 0.0);
     }
 }

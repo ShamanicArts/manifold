@@ -218,7 +218,9 @@ impl<E> GraphHost<E> {
         let (id, generation, kind) = script.in_flight?;
         let accepted = match kind {
             ScriptEditKind::Event => self.live_events.status(generation)?,
-            ScriptEditKind::Route => self.live_route_status(generation, settle_route_when_inactive)?,
+            ScriptEditKind::Route => {
+                self.live_route_status(generation, settle_route_when_inactive)?
+            }
             ScriptEditKind::Parameter => self.live_parameter_status(generation)?,
             ScriptEditKind::Graph => {
                 if self.published_generation.load(Ordering::Acquire) < generation {
@@ -241,12 +243,7 @@ impl<E> GraphHost<E> {
             }
             Ok(WorkerResult::Command(command)) => {
                 if self
-                    .dispatch_script_command(
-                        script,
-                        command,
-                        require_active_route,
-                        replace_graph,
-                    )
+                    .dispatch_script_command(script, command, require_active_route, replace_graph)
                     .is_ok()
                 {
                     None
@@ -271,7 +268,9 @@ impl<E> GraphHost<E> {
                     let pkg = script.package.as_ref()?;
                     serde_json::from_slice::<serde_json::Value>(pkg.state())
                         .ok()
-                        .map(|project| project["liveAuthoring"]["format"] == "manifold.live-project")
+                        .map(|project| {
+                            project["liveAuthoring"]["format"] == "manifold.live-project"
+                        })
                 })
             })
             .unwrap_or(false)
@@ -283,7 +282,11 @@ impl<E> GraphHost<E> {
         settle_route_when_inactive: bool,
         replace_graph: &impl Fn(Vec<u8>, &[u8]) -> bool,
     ) -> Option<serde_json::Value> {
-        self.scripted_finish(require_active_route, settle_route_when_inactive, replace_graph);
+        self.scripted_finish(
+            require_active_route,
+            settle_route_when_inactive,
+            replace_graph,
+        );
         let installed = self.script.lock().ok()?;
         let script = installed.as_ref()?;
         if script.in_flight.is_some()
@@ -317,7 +320,11 @@ impl<E> GraphHost<E> {
         retire_on_poll: bool,
         replace_graph: &impl Fn(Vec<u8>, &[u8]) -> bool,
     ) -> u8 {
-        self.scripted_finish(require_active_route, settle_route_when_inactive, replace_graph);
+        self.scripted_finish(
+            require_active_route,
+            settle_route_when_inactive,
+            replace_graph,
+        );
         if retire_on_poll {
             self.retire_old();
         }
@@ -345,7 +352,11 @@ impl<E> GraphHost<E> {
         settle_route_when_inactive: bool,
         replace_graph: &impl Fn(Vec<u8>, &[u8]) -> bool,
     ) -> Option<Vec<u8>> {
-        self.scripted_finish(require_active_route, settle_route_when_inactive, replace_graph);
+        self.scripted_finish(
+            require_active_route,
+            settle_route_when_inactive,
+            replace_graph,
+        );
         let (graph, committed_package) = self.published_snapshot()?;
         match committed_package {
             Some(package) => package.save_with_state(&graph).ok(),

@@ -45,10 +45,10 @@ impl Chorus {
             ((sample_rate as f64 * 0.08_f32 as f64).ceil() as usize + max_block.max(8)).max(512);
         let smooth = (1.0 - (-1.0 / (0.01 * sample_rate as f64)).exp()) as f32;
         let mut phase = [[0.0; 4]; 2];
-        for channel in 0..2 {
-            for voice in 0..4 {
-                phase[channel][voice] =
-                    ((voice as f32 * 0.23) + if channel == 0 { 0.0 } else { 0.25 }) % 1.0;
+        for (channel, voices) in phase.iter_mut().enumerate() {
+            let channel_offset = if channel == 0 { 0.0 } else { 0.25 };
+            for (voice, voice_phase) in voices.iter_mut().enumerate() {
+                *voice_phase = (voice as f32 * 0.23 + channel_offset) % 1.0;
             }
         }
         Self {
@@ -124,6 +124,7 @@ impl Chorus {
         a + (b - a) * fraction
     }
 
+    #[allow(clippy::needless_range_loop)] // `channel` addresses parallel per-channel DSP state
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_left, in_right] = input;
         let [out_left, out_right] = output;
@@ -174,8 +175,8 @@ impl Chorus {
                     wet[channel] += self.read_delay(channel, delay_samples);
                 }
             }
-            for channel in 0..2 {
-                wet[channel] /= voices as f32;
+            for sample in &mut wet {
+                *sample /= voices as f32;
             }
             out_left[frame] = input_frame[0] * (1.0 - self.current[4]) + wet[0] * self.current[4];
             out_right[frame] = input_frame[1] * (1.0 - self.current[4]) + wet[1] * self.current[4];

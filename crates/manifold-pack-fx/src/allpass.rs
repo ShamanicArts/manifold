@@ -44,7 +44,11 @@ pub struct Allpass {
 
 impl Allpass {
     pub fn new(sample_rate: f32, max_delay_ms: f32, params: [f32; PARAM_COUNT]) -> Self {
-        let rate = if sample_rate > 1.0 { sample_rate } else { 44_100.0 };
+        let rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
         let max_delay_ms = if max_delay_ms.is_finite() {
             max_delay_ms.clamp(0.1, ABSOLUTE_MAX_DELAY_MS)
         } else {
@@ -102,7 +106,11 @@ impl Allpass {
         let mut out = [0.0; 2];
         for channel in 0..2 {
             let delayed = read_interpolated(&self.lines[channel], read_index);
-            let x = if input[channel].is_finite() { input[channel] } else { 0.0 };
+            let x = if input[channel].is_finite() {
+                input[channel]
+            } else {
+                0.0
+            };
             let state = x + feedback * delayed;
             let y = delayed - feedback * state;
             self.lines[channel][self.write] = if state.is_finite() { state } else { 0.0 };
@@ -135,7 +143,11 @@ mod tests {
             out.push(allpass.process_sample([x, x])[0]);
         }
         assert!((out[0] + 0.5).abs() < 1e-6, "direct path is −g: {}", out[0]);
-        assert!((out[10] - 0.75).abs() < 1e-6, "first echo 1 − g²: {}", out[10]);
+        assert!(
+            (out[10] - 0.75).abs() < 1e-6,
+            "first echo 1 − g²: {}",
+            out[10]
+        );
         let energy: f32 = out.iter().map(|v| v * v).sum();
         assert!((energy - 1.0).abs() < 1e-3, "unit energy: {energy}");
     }

@@ -11,7 +11,6 @@ use crate::native_host::{
     NativeHostError, NativeScriptAudio, NativeScriptControl, prepare_native_script_with_registry,
 };
 
-
 #[derive(Debug)]
 pub enum PackageError {
     Invalid(&'static str),

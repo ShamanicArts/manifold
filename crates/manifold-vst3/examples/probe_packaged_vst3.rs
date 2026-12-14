@@ -437,8 +437,8 @@ mod probe {
             error < 1e-6,
             "packaged VST3/native mismatch in block {block}: {error}"
         );
-        for i in 0..FRAMES {
-            recording.extend_from_slice(&[host_output[0][i], host_output[1][i]]);
+        for (&left, &right) in host_output[0].iter().zip(&host_output[1]).take(FRAMES) {
+            recording.extend_from_slice(&[left, right]);
         }
         error
     }
@@ -471,11 +471,18 @@ mod probe {
         }
     }
 
-    mod declared_io { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/declared_io.rs")); }
+    mod declared_io {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/support/declared_io.rs"
+        ));
+    }
 
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<_> = std::env::args().skip(1).collect();
-        if args.first().is_some_and(|arg| arg == "--arbitrary-io") { return declared_io::run(&args); }
+        if args.first().is_some_and(|arg| arg == "--arbitrary-io") {
+            return declared_io::run(&args);
+        }
         if args.first().is_some_and(|arg| arg == "--samples") {
             if args.len() != 4 {
                 return Err("expected --samples LIBRARY RACK_PACKAGE INSTRUMENT_PACKAGE; set MANIFOLD_SCRIPT_SAMPLE_EVIDENCE_DIR".into());

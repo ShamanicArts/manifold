@@ -2,7 +2,10 @@ use super::*;
 
 pub(super) enum Kernel {
     MidiInput,
-    MidiArpeggiator(MidiArpeggiator),
+    // Kernels with large fixed tables (MIDI note maps, the voice synth) are boxed so
+    // they do not set the size of every compiled node. Kernels are built off the
+    // audio thread, so the box costs nothing there.
+    MidiArpeggiator(Box<MidiArpeggiator>),
     MidiTranspose(MidiTranspose),
     MidiNoteFilter(MidiNoteFilter),
     MidiScaleQuantizer(MidiScaleQuantizer),
@@ -51,7 +54,7 @@ pub(super) enum Kernel {
     CvCurve(CvCurve),
     CvSelect(CvSelect),
     AudioSwitch(AudioSwitch),
-    MidiSwitch(MidiSwitch),
+    MidiSwitch(Box<MidiSwitch>),
     CvConvert(CvConvert),
     Clock(Clock),
     Ramp(Ramp),
@@ -69,7 +72,7 @@ pub(super) enum Kernel {
     AudioSync(AudioSync),
     EnvelopeFollower(EnvelopeFollower),
     EnvelopeControl(EnvelopeFollower),
-    VoiceSynth(VoiceSynth),
+    VoiceSynth(Box<VoiceSynth>),
     Oscillator(Oscillator),
     AdsrEnvelope(AdsrEnvelope),
     NoiseGenerator(NoiseGenerator),
@@ -211,11 +214,15 @@ impl Kernel {
         Self::from_kind(kind, sample_rate, max_frames)
     }
 
-    pub(super) fn from_kind(kind: &NodeKind, sample_rate: f32, max_frames: usize) -> Result<Self, GraphError> {
+    pub(super) fn from_kind(
+        kind: &NodeKind,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<Self, GraphError> {
         Ok(match kind {
             NodeKind::MidiInput => Self::MidiInput,
             NodeKind::MidiArpeggiator { rate, mode } => {
-                Self::MidiArpeggiator(MidiArpeggiator::new(sample_rate, *rate, *mode))
+                Self::MidiArpeggiator(Box::new(MidiArpeggiator::new(sample_rate, *rate, *mode)))
             }
             NodeKind::MidiTranspose { semitones } => {
                 let mut effect = MidiTranspose::new();
@@ -279,12 +286,15 @@ impl Kernel {
                 pans,
                 master,
             } => {
-                let prepare = |values: &[f32], min: f32, max: f32| -> Result<Vec<f32>, GraphError> {
-                    let mut result = crate::io::prepare_planar_buffer(1, values.len())
-                        .map_err(|_| GraphError::ResourceAllocation)?;
-                    for (target, value) in result.iter_mut().zip(values) { *target = value.clamp(min, max); }
-                    Ok(result)
-                };
+                let prepare =
+                    |values: &[f32], min: f32, max: f32| -> Result<Vec<f32>, GraphError> {
+                        let mut result = crate::io::prepare_planar_buffer(1, values.len())
+                            .map_err(|_| GraphError::ResourceAllocation)?;
+                        for (target, value) in result.iter_mut().zip(values) {
+                            *target = value.clamp(min, max);
+                        }
+                        Ok(result)
+                    };
                 let gains = prepare(gains, 0.0, 2.0)?;
                 let pans = prepare(pans, -1.0, 1.0)?;
                 let master = master.clamp(0.0, 2.0);
@@ -327,7 +337,7 @@ impl Kernel {
             NodeKind::AudioSwitch { select } => {
                 Self::AudioSwitch(AudioSwitch::new(sample_rate, *select))
             }
-            NodeKind::MidiSwitch { select } => Self::MidiSwitch(MidiSwitch::new(*select)),
+            NodeKind::MidiSwitch { select } => Self::MidiSwitch(Box::new(MidiSwitch::new(*select))),
             NodeKind::CvConvert { mode } => Self::CvConvert(CvConvert::new(*mode)),
             NodeKind::Clock { tempo, division } => {
                 Self::Clock(Clock::new(sample_rate, *tempo, *division))
@@ -341,15 +351,19 @@ impl Kernel {
             NodeKind::SignalAnalysis { params } => {
                 Self::SignalAnalysis(SignalAnalysis::new(sample_rate, *params))
             }
-            NodeKind::VoiceAllocator { voices } => Self::VoiceAllocator(VoiceAllocator::new(*voices)),
+            NodeKind::VoiceAllocator { voices } => {
+                Self::VoiceAllocator(VoiceAllocator::new(*voices))
+            }
             NodeKind::CvFeedback => Self::CvFeedback,
             NodeKind::Keytrack { params } => Self::Keytrack(Keytrack::new(*params)),
             NodeKind::PitchMotion { params } => {
                 Self::PitchMotion(PitchMotion::new(sample_rate, *params))
             }
-            NodeKind::MidiCc { params } => {
-                Self::MidiCv(MidiCv::new(sample_rate, MidiCvSource::ControlChange, params))
-            }
+            NodeKind::MidiCc { params } => Self::MidiCv(MidiCv::new(
+                sample_rate,
+                MidiCvSource::ControlChange,
+                params,
+            )),
             NodeKind::MidiBend { params } => {
                 Self::MidiCv(MidiCv::new(sample_rate, MidiCvSource::PitchBend, params))
             }
@@ -392,7 +406,7 @@ impl Kernel {
                     Self::EnvelopeFollower(follower)
                 }
             }
-            NodeKind::VoiceSynth => Self::VoiceSynth(VoiceSynth::new(sample_rate)),
+            NodeKind::VoiceSynth => Self::VoiceSynth(Box::new(VoiceSynth::new(sample_rate))),
             NodeKind::Oscillator {
                 frequency,
                 amplitude,
@@ -479,13 +493,21 @@ impl Kernel {
                 }
             }
             (Self::Mixer(state), id) => {
-                let Some((index, pan)) = crate::parameter_catalog::mixer_input_for_parameter(id) else { return false; };
-                if index >= state.gains.len() { return false; }
-                if pan { state.target_pans[index] = value.clamp(-1.0, 1.0); }
+                let Some((index, pan)) = crate::parameter_catalog::mixer_input_for_parameter(id)
                 else {
+                    return false;
+                };
+                if index >= state.gains.len() {
+                    return false;
+                }
+                if pan {
+                    state.target_pans[index] = value.clamp(-1.0, 1.0);
+                } else {
                     let gain = value.clamp(0.0, 2.0);
                     state.independent_gains[index] = gain;
-                    if !state.linked_enabled { state.target_gains[index] = gain; }
+                    if !state.linked_enabled {
+                        state.target_gains[index] = gain;
+                    }
                 }
             }
             (Self::Svf(filter), id) => return filter.set_parameter(id, value),
@@ -609,17 +631,17 @@ impl Kernel {
             (Kernel::Svf(filter), 1) => Some(filter.cutoff()),
             (Kernel::Svf(filter), 2) => Some(filter.resonance()),
             (Kernel::Svf(filter), 3) => Some(filter.drive()),
-            (Kernel::ModulatedSvf{filter,..},0)=>Some(filter.mode() as u32 as f32),
-            (Kernel::ModulatedSvf{filter,..},1)=>Some(filter.cutoff()),
-            (Kernel::ModulatedSvf{filter,..},2)=>Some(filter.resonance()),
-            (Kernel::ModulatedSvf{depth_hz,..},3)=>Some(*depth_hz),
-            (Kernel::ModulatedSvf{filter,..},4)=>Some(filter.drive()),
-            (Kernel::Slew(node),id)=>node.target_parameter(id),
-            (Kernel::AttenuverterBias(node),id)=>node.target_parameter(id),
-            (Kernel::SampleHold(node),id)=>node.target_parameter(id),
-            (Kernel::CvMix(node),id)=>node.target_parameter(id),
-            (Kernel::CvCompare(node),id)=>node.target_parameter(id),
-            (Kernel::CvRange(node),id)=>node.target_parameter(id),
+            (Kernel::ModulatedSvf { filter, .. }, 0) => Some(filter.mode() as u32 as f32),
+            (Kernel::ModulatedSvf { filter, .. }, 1) => Some(filter.cutoff()),
+            (Kernel::ModulatedSvf { filter, .. }, 2) => Some(filter.resonance()),
+            (Kernel::ModulatedSvf { depth_hz, .. }, 3) => Some(*depth_hz),
+            (Kernel::ModulatedSvf { filter, .. }, 4) => Some(filter.drive()),
+            (Kernel::Slew(node), id) => node.target_parameter(id),
+            (Kernel::AttenuverterBias(node), id) => node.target_parameter(id),
+            (Kernel::SampleHold(node), id) => node.target_parameter(id),
+            (Kernel::CvMix(node), id) => node.target_parameter(id),
+            (Kernel::CvCompare(node), id) => node.target_parameter(id),
+            (Kernel::CvRange(node), id) => node.target_parameter(id),
             (Kernel::ControlValue { value }, 0) => Some(*value),
             (Kernel::CvMath(node), id) => node.target_parameter(id),
             (Kernel::CvCurve(node), id) => node.target_parameter(id),
@@ -637,8 +659,8 @@ impl Kernel {
             (Kernel::MidiCv(node), id) => node.target_parameter(id),
             (Kernel::ControlInput(node), id) => node.target_parameter(id),
             (Kernel::LinkClock(node), id) => node.target_parameter(id),
-            (Kernel::NoiseGenerator(node),id)=>node.target_parameter(id),
-            (Kernel::RingModulator(node),id)=>node.target_parameter(id),
+            (Kernel::NoiseGenerator(node), id) => node.target_parameter(id),
+            (Kernel::RingModulator(node), id) => node.target_parameter(id),
             (Kernel::Oscillator(node), id) => node.target_parameter(id),
             (Kernel::AdsrEnvelope(node), id) => node.target_parameter(id),
             (Kernel::Lfo(node), id) => node.target_parameter(id),
@@ -661,7 +683,11 @@ impl Kernel {
             }
             (Kernel::Mixer(state), id) => {
                 let (index, pan) = crate::parameter_catalog::mixer_input_for_parameter(id)?;
-                if pan { state.target_pans.get(index).copied() } else { state.independent_gains.get(index).copied() }
+                if pan {
+                    state.target_pans.get(index).copied()
+                } else {
+                    state.independent_gains.get(index).copied()
+                }
             }
             (Kernel::Custom { node, .. }, id) => node.parameter_target(id),
             _ => None,

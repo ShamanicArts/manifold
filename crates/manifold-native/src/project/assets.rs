@@ -16,7 +16,7 @@ pub fn replace_sample_asset(
     capture: Option<u32>,
 ) -> Result<(), ProjectError> {
     let frames = stereo.len() / 2;
-    if stereo.len() % 2 != 0
+    if !stereo.len().is_multiple_of(2)
         || !(8_000..=384_000).contains(&source_rate)
         || frames == 0
         || !stereo.iter().all(|sample| sample.is_finite())

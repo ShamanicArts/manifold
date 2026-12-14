@@ -1,7 +1,7 @@
 //! Project-sized VST3 parameter surface for arbitrary authored graph projects.
 
-use std::ffi::{c_char, c_void};
 use std::collections::BTreeMap;
+use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -42,49 +42,112 @@ impl GraphShared {
     fn replace_parameters(&self, values: BTreeMap<usize, f64>, project: &NativeProject) -> bool {
         let mut current = self.parameters.lock().unwrap();
         let displays = host_parameter_displays(project, &slot_descriptors(project));
-        let changed = !current.normalized.keys().eq(values.keys()) || crate::product::EXPORTED && displays.iter().any(|(slot, display)| {
-            display.parameter.map(|p| (p.min,p.max,p.discrete)) != current.displays.get(slot).and_then(|d| d.parameter).map(|p| (p.min,p.max,p.discrete))
-                || Some(display.default_value) != current.displays.get(slot).map(|d| d.default_value)
-        });
-        *current = ControllerParameters { displays, defaults: values.clone(), normalized: values };
+        let changed = !current.normalized.keys().eq(values.keys())
+            || crate::product::EXPORTED
+                && displays.iter().any(|(slot, display)| {
+                    display.parameter.map(|p| (p.min, p.max, p.discrete))
+                        != current
+                            .displays
+                            .get(slot)
+                            .and_then(|d| d.parameter)
+                            .map(|p| (p.min, p.max, p.discrete))
+                        || Some(display.default_value)
+                            != current.displays.get(slot).map(|d| d.default_value)
+                });
+        *current = ControllerParameters {
+            displays,
+            defaults: values.clone(),
+            normalized: values,
+        };
         changed
     }
 
     pub fn has_parameter(&self, id: u32) -> bool {
-        GraphController::slot(id).is_some_and(|slot| self.parameters.lock().is_ok_and(|p| p.normalized.contains_key(&slot)))
+        GraphController::slot(id).is_some_and(|slot| {
+            self.parameters
+                .lock()
+                .is_ok_and(|p| p.normalized.contains_key(&slot))
+        })
     }
 
     fn notify_parameters(&self, changed: bool, io_changed: bool) {
         if let Some(handler) = self.handler.lock().ok().and_then(|handler| handler.clone()) {
-            unsafe { handler.restartComponent(RestartFlags_::kParamValuesChanged | RestartFlags_::kParamTitlesChanged
-                | if changed { RestartFlags_::kReloadComponent } else { 0 }
-                | if io_changed { RestartFlags_::kIoChanged } else { 0 }); }
+            unsafe {
+                handler.restartComponent(
+                    RestartFlags_::kParamValuesChanged
+                        | RestartFlags_::kParamTitlesChanged
+                        | if changed {
+                            RestartFlags_::kReloadComponent
+                        } else {
+                            0
+                        }
+                        | if io_changed {
+                            RestartFlags_::kIoChanged
+                        } else {
+                            0
+                        },
+                );
+            }
         }
     }
 
-    fn script_message(&self, kind: &std::ffi::CStr, key: &std::ffi::CStr, bytes: &[u8], reply: &std::ffi::CStr) -> Result<Vec<u8>, &'static str> {
+    fn script_message(
+        &self,
+        kind: &std::ffi::CStr,
+        key: &std::ffi::CStr,
+        bytes: &[u8],
+        reply: &std::ffi::CStr,
+    ) -> Result<Vec<u8>, &'static str> {
         let (message, peer) = self.capture_message(kind)?;
-        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }.ok_or("host message has no attributes")?;
-        if !bytes.is_empty() && unsafe { attributes.setBinary(key.as_ptr(), bytes.as_ptr().cast(), bytes.len() as u32) } != kResultOk { return Err("host rejected creator message"); }
-        if unsafe { peer.notify(message.as_ptr()) } != kResultOk { return Err("Native creator rejected the request"); }
-        let mut data: *const c_void = std::ptr::null(); let mut size = 0;
-        if unsafe { attributes.getBinary(reply.as_ptr(), &mut data, &mut size) } != kResultOk || data.is_null() || size == 0 { return Err("missing creator reply"); }
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        if !bytes.is_empty()
+            && unsafe {
+                attributes.setBinary(key.as_ptr(), bytes.as_ptr().cast(), bytes.len() as u32)
+            } != kResultOk
+        {
+            return Err("host rejected creator message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("Native creator rejected the request");
+        }
+        let mut data: *const c_void = std::ptr::null();
+        let mut size = 0;
+        if unsafe { attributes.getBinary(reply.as_ptr(), &mut data, &mut size) } != kResultOk
+            || data.is_null()
+            || size == 0
+        {
+            return Err("missing creator reply");
+        }
         Ok(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) }.to_vec())
     }
 
     pub fn has_creator(&self) -> bool {
-        self.project.lock().ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()).is_some_and(|project| project["liveAuthoring"]["format"] == "manifold.live-project")
+        self.project
+            .lock()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|project| project["liveAuthoring"]["format"] == "manifold.live-project")
     }
 
     pub fn creator_presentation(&self) -> Option<serde_json::Value> {
-        let bytes = self.script_message(c"manifold.graph.creator.presentation.v1", c"unused", &[], c"presentation").ok()?;
+        let bytes = self
+            .script_message(
+                c"manifold.graph.creator.presentation.v1",
+                c"unused",
+                &[],
+                c"presentation",
+            )
+            .ok()?;
         let view: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         let mut graph = view["graph"].clone();
         graph["liveAuthoring"] = serde_json::json!({"format":"manifold.live-project","version":1,"source":view["source"],"view":view["view"],"eventState":view["eventState"],"eventStateSchema":view["eventStateSchema"]});
         let graph = serde_json::to_vec(&graph).ok()?;
         let project = parse_project(&graph).ok()?;
         let mut current = self.project.lock().ok()?;
-        if *current == graph { return Some(view); }
+        if *current == graph {
+            return Some(view);
+        }
         *current = graph.clone();
         drop(current);
         *self.presentation.lock().ok()? = presentation(&graph, &project)?;
@@ -95,13 +158,29 @@ impl GraphShared {
     }
 
     pub fn creator_request(&self, command: serde_json::Value) -> Result<u64, &'static str> {
-        let bytes = serde_json::to_vec(&serde_json::json!({"method":"request","args":[command]})).map_err(|_| "invalid creator request")?;
-        let generation = self.script_message(c"manifold.graph.script.call.v1", c"call", &bytes, c"generation")?;
-        Ok(u64::from_le_bytes(generation.as_slice().try_into().map_err(|_| "invalid creator generation")?))
+        let bytes = serde_json::to_vec(&serde_json::json!({"method":"request","args":[command]}))
+            .map_err(|_| "invalid creator request")?;
+        let generation = self.script_message(
+            c"manifold.graph.script.call.v1",
+            c"call",
+            &bytes,
+            c"generation",
+        )?;
+        Ok(u64::from_le_bytes(
+            generation
+                .as_slice()
+                .try_into()
+                .map_err(|_| "invalid creator generation")?,
+        ))
     }
 
     pub fn creator_status(&self, generation: u64) -> Result<u8, &'static str> {
-        let status = self.script_message(c"manifold.graph.script.status.v1", c"generation", &generation.to_le_bytes(), c"status")?;
+        let status = self.script_message(
+            c"manifold.graph.script.status.v1",
+            c"generation",
+            &generation.to_le_bytes(),
+            c"status",
+        )?;
         status.first().copied().ok_or("missing creator status")
     }
 
@@ -178,8 +257,7 @@ impl GraphShared {
                     attributes.getBinary(c"project".as_ptr(), &mut project_data, &mut project_size)
                 } != kResultOk
                     || project_data.is_null()
-                    || project_size <= 0
-
+                    || project_size == 0
                 {
                     return Err("missing published route project");
                 }
@@ -335,8 +413,7 @@ impl GraphShared {
             attributes.getBinary(c"project".as_ptr(), &mut project_data, &mut project_size)
         } != kResultOk
             || project_data.is_null()
-            || project_size <= 0
-
+            || project_size == 0
         {
             return Err("missing captured project");
         }
@@ -361,8 +438,7 @@ impl GraphShared {
         let next = presentation(bytes, &project).ok_or("unsupported graph presentation")?;
         let io_changed = {
             let previous = self.project.lock().map_err(|_| "project unavailable")?;
-            let previous =
-                parse_project(&previous).map_err(|_| "previous project unavailable")?;
+            let previous = parse_project(&previous).map_err(|_| "previous project unavailable")?;
             match (previous.io_layout(), project.io_layout()) {
                 (None, None) => false,
                 (Some(a), Some(b)) => a.inputs != b.inputs || a.outputs != b.outputs,
@@ -428,7 +504,12 @@ impl GraphShared {
             .lock()
             .map_err(|_| "project unavailable")?
             .clone();
-        let values = self.parameters.lock().map_err(|_| "parameters unavailable")?.normalized.clone();
+        let values = self
+            .parameters
+            .lock()
+            .map_err(|_| "parameters unavailable")?
+            .normalized
+            .clone();
         let updated = reassigned_project(&bytes, source, slot, &values)?;
         self.import_project(&updated)
     }
@@ -446,8 +527,12 @@ impl GraphShared {
         if !value.is_finite() || !(0. ..=1.).contains(&value) {
             return false;
         }
-        let Ok(mut parameters) = self.parameters.lock() else { return false; };
-        let Some(current) = parameters.normalized.get_mut(&slot) else { return false; };
+        let Ok(mut parameters) = self.parameters.lock() else {
+            return false;
+        };
+        let Some(current) = parameters.normalized.get_mut(&slot) else {
+            return false;
+        };
         *current = value;
         self.version.fetch_add(1, Ordering::Release);
         true
@@ -467,7 +552,9 @@ impl GraphShared {
 }
 
 fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Value> {
-    if !crate::graph_contract::host_ids_fit(project) { return None; }
+    if !crate::graph_contract::host_ids_fit(project) {
+        return None;
+    }
     let document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let nodes: Vec<_> = document["signal"]["nodes"]
         .as_array()?
@@ -505,8 +592,11 @@ fn reassigned_project(
     destination: u32,
     values: &BTreeMap<usize, f64>,
 ) -> Result<Vec<u8>, &'static str> {
-    if source > u32::MAX - HOST_SLOT_BASE || destination > u32::MAX - HOST_SLOT_BASE
-        || !crate::product::EXPORTED && destination >= manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as u32 {
+    if source > u32::MAX - HOST_SLOT_BASE
+        || destination > u32::MAX - HOST_SLOT_BASE
+        || !crate::product::EXPORTED
+            && destination >= manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as u32
+    {
         return Err("invalid host slot");
     }
     let project = parse_project(bytes).map_err(|_| "invalid graph project")?;
@@ -526,7 +616,9 @@ fn reassigned_project(
             .iter()
             .find(|parameter| parameter.id == binding.graph_parameter)
             .ok_or("invalid host binding")?;
-        let Some(value) = values.get(&(binding.slot as usize)) else { continue; };
+        let Some(value) = values.get(&(binding.slot as usize)) else {
+            continue;
+        };
         let physical = descriptor
             .from_normalized(*value as f32)
             .ok_or("invalid host value")?;
@@ -555,6 +647,303 @@ fn reassigned_project(
             .collect(),
     );
     serde_json::to_vec(&document).map_err(|_| "project serialization failed")
+}
+
+impl GraphController {
+    pub const CID: TUID = uid(
+        crate::product::CONTROLLER[0],
+        crate::product::CONTROLLER[1],
+        crate::product::CONTROLLER[2],
+        crate::product::CONTROLLER[3],
+    );
+
+    pub fn new() -> Self {
+        let project = parse_project(DEFAULT_PROJECT).expect("authored default graph");
+        let defaults = normalized_values(&slot_descriptors(&project));
+        Self {
+            shared: Arc::new(GraphShared {
+                parameters: Mutex::new(ControllerParameters {
+                    displays: host_parameter_displays(&project, &slot_descriptors(&project)),
+                    normalized: defaults.clone(),
+                    defaults,
+                }),
+                project: Mutex::new(DEFAULT_PROJECT.to_vec()),
+                handler: Mutex::new(None),
+                host: Mutex::new(None),
+                peer: Mutex::new(None),
+                presentation: Mutex::new(
+                    presentation(DEFAULT_PROJECT, &project).expect("authored graph presentation"),
+                ),
+                version: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    fn slot(id: u32) -> Option<usize> {
+        id.checked_sub(HOST_SLOT_BASE).map(|slot| slot as usize)
+    }
+}
+
+impl Class for GraphController {
+    type Interfaces = (IEditController, IConnectionPoint);
+}
+
+impl IPluginBaseTrait for GraphController {
+    unsafe fn initialize(&self, context: *mut FUnknown) -> tresult {
+        if let Ok(mut host) = self.shared.host.lock() {
+            *host = unsafe { ComRef::from_raw(context) }
+                .and_then(|context| context.cast::<IHostApplication>());
+        }
+        kResultOk
+    }
+    unsafe fn terminate(&self) -> tresult {
+        if let Ok(mut peer) = self.shared.peer.lock() {
+            *peer = None;
+        }
+        if let Ok(mut host) = self.shared.host.lock() {
+            *host = None;
+        }
+        kResultOk
+    }
+}
+
+impl IConnectionPointTrait for GraphController {
+    unsafe fn connect(&self, other: *mut IConnectionPoint) -> tresult {
+        let Some(other) = (unsafe { ComRef::from_raw(other) }) else {
+            return kInvalidArgument;
+        };
+        let Ok(mut peer) = self.shared.peer.lock() else {
+            return kResultFalse;
+        };
+        *peer = Some(other.to_com_ptr());
+        kResultOk
+    }
+    unsafe fn disconnect(&self, _other: *mut IConnectionPoint) -> tresult {
+        let Ok(mut peer) = self.shared.peer.lock() else {
+            return kResultFalse;
+        };
+        *peer = None;
+        kResultOk
+    }
+    unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
+        kResultFalse
+    }
+}
+
+impl IEditControllerTrait for GraphController {
+    unsafe fn setComponentState(&self, stream: *mut IBStream) -> tresult {
+        let Some(bytes) = (unsafe { read_project_stream(stream) }) else {
+            return kResultFalse;
+        };
+        let bytes = if serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .is_some_and(|document| document["format"] == "manifold.package")
+        {
+            let Ok(package) = ProjectPackage::parse_with_registry(
+                &bytes,
+                &manifold_plugin_host::default_node_registry(),
+            ) else {
+                return kResultFalse;
+            };
+            package.state().to_vec()
+        } else {
+            bytes
+        };
+        let Ok(project) = parse_project(&bytes) else {
+            return kResultFalse;
+        };
+        let Some(presentation) = presentation(&bytes, &project) else {
+            return kResultFalse;
+        };
+        let io_changed = self
+            .shared
+            .project
+            .lock()
+            .ok()
+            .and_then(|bytes| parse_project(&bytes).ok())
+            .is_some_and(
+                |previous| match (previous.io_layout(), project.io_layout()) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => a.inputs != b.inputs || a.outputs != b.outputs,
+                    _ => true,
+                },
+            );
+        let values = normalized_values(&slot_descriptors(&project));
+        let Ok(mut current) = self.shared.presentation.lock() else {
+            return kResultFalse;
+        };
+        *current = presentation;
+        let Ok(mut saved_project) = self.shared.project.lock() else {
+            return kResultFalse;
+        };
+        *saved_project = bytes;
+        let parameters_changed = self.shared.replace_parameters(values, &project);
+        self.shared.version.fetch_add(1, Ordering::Release);
+        drop(saved_project);
+        drop(current);
+        self.shared
+            .notify_parameters(parameters_changed, io_changed);
+        kResultOk
+    }
+
+    unsafe fn setState(&self, _stream: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn getState(&self, _stream: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn getParameterCount(&self) -> i32 {
+        self.shared
+            .parameters
+            .lock()
+            .map(|p| p.normalized.len() as i32)
+            .unwrap_or(0)
+    }
+
+    unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
+        if index < 0 || info.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(parameters) = self.shared.parameters.lock() else {
+            return kResultFalse;
+        };
+        let Some((&slot, _)) = parameters.defaults.iter().nth(index as usize) else {
+            return kInvalidArgument;
+        };
+        let info = unsafe { &mut *info };
+        info.id = HOST_SLOT_BASE + slot as u32;
+        let Some(display) = parameters.displays.get(&slot) else {
+            return kInvalidArgument;
+        };
+        let title = if display.module.is_empty() {
+            display.name.clone()
+        } else {
+            format!("{} / {}", display.module, display.name)
+        };
+        copy_wstring(&title, &mut info.title);
+        copy_wstring(&display.name, &mut info.shortTitle);
+        copy_wstring(&display.unit, &mut info.units);
+        info.stepCount = if crate::product::EXPORTED {
+            display
+                .parameter
+                .filter(|p| p.discrete)
+                .map(|p| (p.max - p.min) as i32)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        info.defaultNormalizedValue = if crate::product::EXPORTED {
+            display
+                .parameter
+                .and_then(|p| p.to_normalized(display.default_value))
+                .unwrap_or(0.) as f64
+        } else {
+            0.
+        };
+        info.unitId = 0;
+        info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate;
+        kResultOk
+    }
+
+    unsafe fn getParamStringByValue(&self, id: u32, value: f64, result: *mut String128) -> tresult {
+        if !self.shared.has_parameter(id)
+            || result.is_null()
+            || !value.is_finite()
+            || !(0. ..=1.).contains(&value)
+        {
+            return kInvalidArgument;
+        }
+        let Ok(parameters) = self.shared.parameters.lock() else {
+            return kResultFalse;
+        };
+        let Some(display) = Self::slot(id).and_then(|slot| parameters.displays.get(&slot)) else {
+            return kInvalidArgument;
+        };
+        copy_wstring(&display.text(value), unsafe { &mut *result });
+        kResultOk
+    }
+
+    unsafe fn getParamValueByString(
+        &self,
+        id: u32,
+        string: *mut TChar,
+        result: *mut f64,
+    ) -> tresult {
+        if !self.shared.has_parameter(id) || result.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(parameters) = self.shared.parameters.lock() else {
+            return kResultFalse;
+        };
+        let Some(display) = Self::slot(id).and_then(|slot| parameters.displays.get(&slot)) else {
+            return kInvalidArgument;
+        };
+        let Some(value) = (unsafe { utf16_string(string, 128) })
+            .and_then(|text| display.normalized(&text))
+            .filter(|value| value.is_finite() && (0. ..=1.).contains(value))
+        else {
+            return kInvalidArgument;
+        };
+        unsafe { *result = value };
+        kResultOk
+    }
+
+    unsafe fn normalizedParamToPlain(&self, id: u32, value: f64) -> f64 {
+        if !crate::product::EXPORTED {
+            return value;
+        }
+        self.shared
+            .parameters
+            .lock()
+            .ok()
+            .and_then(|parameters| {
+                let p = parameters.displays.get(&Self::slot(id)?)?.parameter?;
+                p.from_normalized(value as f32).map(f64::from)
+            })
+            .unwrap_or(value)
+    }
+    unsafe fn plainParamToNormalized(&self, id: u32, value: f64) -> f64 {
+        if !crate::product::EXPORTED {
+            return value;
+        }
+        self.shared
+            .parameters
+            .lock()
+            .ok()
+            .and_then(|parameters| {
+                let p = parameters.displays.get(&Self::slot(id)?)?.parameter?;
+                p.to_normalized(value as f32).map(f64::from)
+            })
+            .unwrap_or(value)
+    }
+    unsafe fn getParamNormalized(&self, id: u32) -> f64 {
+        self.shared.value(id)
+    }
+    unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
+        if self.shared.set_value(id, value) {
+            kResultOk
+        } else {
+            kInvalidArgument
+        }
+    }
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        let Ok(mut slot) = self.shared.handler.lock() else {
+            return kResultFalse;
+        };
+        *slot = unsafe { ComRef::from_raw(handler) }.map(|handler| handler.to_com_ptr());
+        kResultOk
+    }
+    unsafe fn createView(&self, name: *const c_char) -> *mut IPlugView {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            crate::graph_editor::create_view(name, self.shared.clone())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            let _ = name;
+            std::ptr::null_mut()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -657,247 +1046,5 @@ mod assignment_tests {
                 .any(|binding| binding.slot == 17 && binding.graph_parameter == second.id)
         );
         assert!(reassigned_project(&swapped, 99, 1, &values).is_err());
-    }
-}
-
-impl GraphController {
-    pub const CID: TUID = uid(crate::product::CONTROLLER[0], crate::product::CONTROLLER[1], crate::product::CONTROLLER[2], crate::product::CONTROLLER[3]);
-
-    pub fn new() -> Self {
-        let project = parse_project(DEFAULT_PROJECT).expect("authored default graph");
-        let defaults = normalized_values(&slot_descriptors(&project));
-        Self {
-            shared: Arc::new(GraphShared {
-                parameters: Mutex::new(ControllerParameters { displays: host_parameter_displays(&project, &slot_descriptors(&project)), normalized: defaults.clone(), defaults }),
-                project: Mutex::new(DEFAULT_PROJECT.to_vec()),
-                handler: Mutex::new(None),
-                host: Mutex::new(None),
-                peer: Mutex::new(None),
-                presentation: Mutex::new(
-                    presentation(DEFAULT_PROJECT, &project).expect("authored graph presentation"),
-                ),
-                version: AtomicU64::new(0),
-            }),
-        }
-    }
-
-    fn slot(id: u32) -> Option<usize> {
-        id.checked_sub(HOST_SLOT_BASE)
-            .map(|slot| slot as usize)
-    }
-}
-
-impl Class for GraphController {
-    type Interfaces = (IEditController, IConnectionPoint);
-}
-
-impl IPluginBaseTrait for GraphController {
-    unsafe fn initialize(&self, context: *mut FUnknown) -> tresult {
-        if let Ok(mut host) = self.shared.host.lock() {
-            *host = unsafe { ComRef::from_raw(context) }
-                .and_then(|context| context.cast::<IHostApplication>());
-        }
-        kResultOk
-    }
-    unsafe fn terminate(&self) -> tresult {
-        if let Ok(mut peer) = self.shared.peer.lock() {
-            *peer = None;
-        }
-        if let Ok(mut host) = self.shared.host.lock() {
-            *host = None;
-        }
-        kResultOk
-    }
-}
-
-impl IConnectionPointTrait for GraphController {
-    unsafe fn connect(&self, other: *mut IConnectionPoint) -> tresult {
-        let Some(other) = (unsafe { ComRef::from_raw(other) }) else {
-            return kInvalidArgument;
-        };
-        let Ok(mut peer) = self.shared.peer.lock() else {
-            return kResultFalse;
-        };
-        *peer = Some(other.to_com_ptr());
-        kResultOk
-    }
-    unsafe fn disconnect(&self, _other: *mut IConnectionPoint) -> tresult {
-        let Ok(mut peer) = self.shared.peer.lock() else {
-            return kResultFalse;
-        };
-        *peer = None;
-        kResultOk
-    }
-    unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
-        kResultFalse
-    }
-}
-
-impl IEditControllerTrait for GraphController {
-    unsafe fn setComponentState(&self, stream: *mut IBStream) -> tresult {
-        let Some(bytes) = (unsafe { read_project_stream(stream) }) else {
-            return kResultFalse;
-        };
-        let bytes = if serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .is_some_and(|document| document["format"] == "manifold.package")
-        {
-            let Ok(package) = ProjectPackage::parse_with_registry(
-                &bytes,
-                &manifold_plugin_host::default_node_registry(),
-            ) else {
-                return kResultFalse;
-            };
-            package.state().to_vec()
-        } else {
-            bytes
-        };
-        let Ok(project) = parse_project(&bytes) else {
-            return kResultFalse;
-        };
-        let Some(presentation) = presentation(&bytes, &project) else {
-            return kResultFalse;
-        };
-        let io_changed = self
-            .shared
-            .project
-            .lock()
-            .ok()
-            .and_then(|bytes| parse_project(&bytes).ok())
-            .is_some_and(
-                |previous| match (previous.io_layout(), project.io_layout()) {
-                    (None, None) => false,
-                    (Some(a), Some(b)) => a.inputs != b.inputs || a.outputs != b.outputs,
-                    _ => true,
-                },
-            );
-        let values = normalized_values(&slot_descriptors(&project));
-        let Ok(mut current) = self.shared.presentation.lock() else {
-            return kResultFalse;
-        };
-        *current = presentation;
-        let Ok(mut saved_project) = self.shared.project.lock() else {
-            return kResultFalse;
-        };
-        *saved_project = bytes;
-        let parameters_changed = self.shared.replace_parameters(values, &project);
-        self.shared.version.fetch_add(1, Ordering::Release);
-        drop(saved_project);
-        drop(current);
-        self.shared.notify_parameters(parameters_changed, io_changed);
-        kResultOk
-    }
-
-    unsafe fn setState(&self, _stream: *mut IBStream) -> tresult {
-        kResultOk
-    }
-    unsafe fn getState(&self, _stream: *mut IBStream) -> tresult {
-        kResultOk
-    }
-    unsafe fn getParameterCount(&self) -> i32 {
-        self.shared.parameters.lock().map(|p| p.normalized.len() as i32).unwrap_or(0)
-    }
-
-    unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
-        if index < 0 || info.is_null() {
-            return kInvalidArgument;
-        }
-        let Ok(parameters) = self.shared.parameters.lock() else { return kResultFalse; };
-        let Some((&slot, _)) = parameters.defaults.iter().nth(index as usize) else { return kInvalidArgument; };
-        let info = unsafe { &mut *info };
-        info.id = HOST_SLOT_BASE + slot as u32;
-        let Some(display) = parameters.displays.get(&slot) else { return kInvalidArgument; };
-        let title = if display.module.is_empty() { display.name.clone() }
-            else { format!("{} / {}", display.module, display.name) };
-        copy_wstring(&title, &mut info.title);
-        copy_wstring(&display.name, &mut info.shortTitle);
-        copy_wstring(&display.unit, &mut info.units);
-        info.stepCount = if crate::product::EXPORTED {
-            display.parameter.filter(|p| p.discrete).map(|p| (p.max - p.min) as i32).unwrap_or(0)
-        } else { 0 };
-        info.defaultNormalizedValue = if crate::product::EXPORTED {
-            display.parameter.and_then(|p| p.to_normalized(display.default_value)).unwrap_or(0.) as f64
-        } else { 0. };
-        info.unitId = 0;
-        info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
-        kResultOk
-    }
-
-    unsafe fn getParamStringByValue(&self, id: u32, value: f64, result: *mut String128) -> tresult {
-        if !self.shared.has_parameter(id)
-            || result.is_null()
-            || !value.is_finite()
-            || !(0. ..=1.).contains(&value)
-        {
-            return kInvalidArgument;
-        }
-        let Ok(parameters) = self.shared.parameters.lock() else { return kResultFalse; };
-        let Some(display) = Self::slot(id).and_then(|slot| parameters.displays.get(&slot)) else { return kInvalidArgument; };
-        copy_wstring(&display.text(value), unsafe { &mut *result });
-        kResultOk
-    }
-
-    unsafe fn getParamValueByString(
-        &self,
-        id: u32,
-        string: *mut TChar,
-        result: *mut f64,
-    ) -> tresult {
-        if !self.shared.has_parameter(id) || result.is_null() {
-            return kInvalidArgument;
-        }
-        let Ok(parameters) = self.shared.parameters.lock() else { return kResultFalse; };
-        let Some(display) = Self::slot(id).and_then(|slot| parameters.displays.get(&slot)) else { return kInvalidArgument; };
-        let Some(value) = (unsafe { utf16_string(string, 128) })
-            .and_then(|text| display.normalized(&text))
-            .filter(|value| value.is_finite() && (0. ..=1.).contains(value))
-        else {
-            return kInvalidArgument;
-        };
-        unsafe { *result = value };
-        kResultOk
-    }
-
-    unsafe fn normalizedParamToPlain(&self, id: u32, value: f64) -> f64 {
-        if !crate::product::EXPORTED { return value; }
-        self.shared.parameters.lock().ok().and_then(|parameters| {
-            let p = parameters.displays.get(&Self::slot(id)?)?.parameter?;
-            p.from_normalized(value as f32).map(f64::from)
-        }).unwrap_or(value)
-    }
-    unsafe fn plainParamToNormalized(&self, id: u32, value: f64) -> f64 {
-        if !crate::product::EXPORTED { return value; }
-        self.shared.parameters.lock().ok().and_then(|parameters| {
-            let p = parameters.displays.get(&Self::slot(id)?)?.parameter?;
-            p.to_normalized(value as f32).map(f64::from)
-        }).unwrap_or(value)
-    }
-    unsafe fn getParamNormalized(&self, id: u32) -> f64 {
-        self.shared.value(id)
-    }
-    unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
-        if self.shared.set_value(id, value) {
-            kResultOk
-        } else {
-            kInvalidArgument
-        }
-    }
-    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
-        let Ok(mut slot) = self.shared.handler.lock() else {
-            return kResultFalse;
-        };
-        *slot = unsafe { ComRef::from_raw(handler) }.map(|handler| handler.to_com_ptr());
-        kResultOk
-    }
-    unsafe fn createView(&self, name: *const c_char) -> *mut IPlugView {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        {
-            crate::graph_editor::create_view(name, self.shared.clone())
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        {
-            let _ = name;
-            std::ptr::null_mut()
-        }
     }
 }

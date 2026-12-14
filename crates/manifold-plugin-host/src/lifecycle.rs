@@ -156,10 +156,10 @@ impl<E> GraphHost<E> {
         if let Ok(mut publication) = self.publication.lock() {
             had_staged = !publication.staged.is_empty();
             if let Some((generation, mut snapshot)) = publication.staged.pop() {
-                if let Some((saved_generation, bytes)) = pending_loop_state.take() {
-                    if saved_generation == generation {
-                        snapshot.bytes = Arc::new(bytes);
-                    }
+                if let Some((saved_generation, bytes)) = pending_loop_state.take()
+                    && saved_generation == generation
+                {
+                    snapshot.bytes = Arc::new(bytes);
                 }
                 let live_edit = publication.route_generation == Some(generation)
                     || publication.parameter_generation == Some(generation);
@@ -183,16 +183,15 @@ impl<E> GraphHost<E> {
                     None => true,
                 };
                 if merged {
-                    if pending_parameter == Some(generation)
+                    if (pending_parameter == Some(generation)
                         || (publication.parameter_generation == Some(generation)
-                            && self.live_parameters.accepted() != generation)
+                            && self.live_parameters.accepted() != generation))
+                        && let Ok(project) = self.parse_project(snapshot.bytes.as_slice())
                     {
-                        if let Ok(project) = self.parse_project(snapshot.bytes.as_slice()) {
-                            let descriptors = self.slots_for(&project);
-                            snapshot
-                                .values
-                                .write_slots(normalized_host_values(&descriptors));
-                        }
+                        let descriptors = self.slots_for(&project);
+                        snapshot
+                            .values
+                            .write_slots(normalized_host_values(&descriptors));
                     }
                     staged_state = Some(Arc::clone(&snapshot.bytes));
                     publication.committed = snapshot;
@@ -214,15 +213,13 @@ impl<E> GraphHost<E> {
             if let Ok(mut state) = self.state.lock() {
                 *state = bytes;
             }
-        } else if !had_staged {
-            if let Some(bytes) = loop_state {
-                let bytes = Arc::new(bytes);
-                if let Ok(mut state) = self.state.lock() {
-                    if let Ok(mut publication) = self.publication.lock() {
-                        *state = Arc::clone(&bytes);
-                        publication.committed.bytes = bytes;
-                    }
-                }
+        } else if !had_staged && let Some(bytes) = loop_state {
+            let bytes = Arc::new(bytes);
+            if let Ok(mut state) = self.state.lock()
+                && let Ok(mut publication) = self.publication.lock()
+            {
+                *state = Arc::clone(&bytes);
+                publication.committed.bytes = bytes;
             }
         }
     }

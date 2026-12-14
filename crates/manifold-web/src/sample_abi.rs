@@ -24,19 +24,22 @@ pub extern "C" fn manifold_resource_begin(
         return std::ptr::null_mut();
     }
     ENGINE.with(|slot_cell| {
-        slot_cell.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |engine| {
-            let Ok(payload) = prepare_planar_buffer(1, total) else {
-                return std::ptr::null_mut();
-            };
-            let upload = engine.resource_upload.insert(ResourceUpload {
-                node: node_id,
-                slot,
-                kind,
-                meta_len: meta_len as usize,
-                payload,
-            });
-            upload.payload.as_mut_ptr()
-        })
+        slot_cell
+            .borrow_mut()
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |engine| {
+                let Ok(payload) = prepare_planar_buffer(1, total) else {
+                    return std::ptr::null_mut();
+                };
+                let upload = engine.resource_upload.insert(ResourceUpload {
+                    node: node_id,
+                    slot,
+                    kind,
+                    meta_len: meta_len as usize,
+                    payload,
+                });
+                upload.payload.as_mut_ptr()
+            })
     })
 }
 
@@ -67,12 +70,14 @@ pub extern "C" fn manifold_command_args(len: u32) -> *mut f32 {
         return std::ptr::null_mut();
     }
     ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |engine| {
-            if engine.command_args.len() < MAX_COMMAND_ARGS {
-                engine.command_args.resize(MAX_COMMAND_ARGS, 0.0);
-            }
-            engine.command_args.as_mut_ptr()
-        })
+        slot.borrow_mut()
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |engine| {
+                if engine.command_args.len() < MAX_COMMAND_ARGS {
+                    engine.command_args.resize(MAX_COMMAND_ARGS, 0.0);
+                }
+                engine.command_args.as_mut_ptr()
+            })
     })
 }
 
@@ -85,7 +90,9 @@ pub extern "C" fn manifold_command(node_id: u32, opcode: u32, args_len: u32) -> 
             if len > engine.command_args.len() {
                 return 0;
             }
-            let WorkletEngine { plan, command_args, .. } = engine;
+            let WorkletEngine {
+                plan, command_args, ..
+            } = engine;
             u32::from(plan.apply_node_command(node_id.into(), opcode, &command_args[..len]))
         })
     })
@@ -149,10 +156,8 @@ pub extern "C" fn manifold_resource_export(
                 return 0;
             }
             if meta_len < max_meta as usize && data_len > 0 {
-                resource_export.copy_within(
-                    max_meta as usize..max_meta as usize + data_len,
-                    meta_len,
-                );
+                resource_export
+                    .copy_within(max_meta as usize..max_meta as usize + data_len, meta_len);
             }
             *resource_export_meta_len = meta_len;
             *resource_export_data_len = data_len;

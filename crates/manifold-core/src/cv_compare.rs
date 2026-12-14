@@ -20,10 +20,18 @@ impl MainCompare {
     }
 
     pub fn transfer_processing_state_from(&mut self, old: &Self) {
-        self.gate=old.gate;self.pulse_remaining=old.pulse_remaining;
+        self.gate = old.gate;
+        self.pulse_remaining = old.pulse_remaining;
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{match id{0=>Some(self.direction as f32),1=>Some(self.threshold),2=>Some(self.hysteresis),_=>None}}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0 => Some(self.direction as f32),
+            1 => Some(self.threshold),
+            2 => Some(self.hysteresis),
+            _ => None,
+        }
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {
@@ -88,6 +96,12 @@ impl MainCompare {
             self.pulse_remaining = 2;
         }
         (self.gate(), self.trigger())
+    }
+}
+
+impl Default for MainCompare {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

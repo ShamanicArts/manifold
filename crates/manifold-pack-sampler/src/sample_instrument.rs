@@ -1,7 +1,7 @@
 //! Eight note voices read one shared, immutable decoded sample buffer.
 
-use manifold_node::events::EventKind;
 use crate::sample_region::{SampleRegion, ValidatedStereo};
+use manifold_node::events::EventKind;
 
 const VOICES: usize = 8;
 const MAX_UNISON: usize = 4;

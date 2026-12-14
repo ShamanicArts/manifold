@@ -136,7 +136,8 @@ impl LoopStateMailbox {
                 AtomicU32::new(value.to_bits())
             });
             let free = ArrayQueue::new(1);
-            free.push(manifold_core::io::prepare_planar_buffer(2, max_frames).ok()?).ok()?;
+            free.push(manifold_core::io::prepare_planar_buffer(2, max_frames).ok()?)
+                .ok()?;
             let shared = Arc::new(Slot {
                 node,
                 source_rate,
@@ -342,10 +343,10 @@ impl WorkerSlot {
         if frames > self.shared.max_frames {
             return;
         }
-        if self.completed == current {
-            if !self.shared.retry.swap(false, Ordering::AcqRel) || !self.shared.ready.is_empty() {
-                return;
-            }
+        if self.completed == current
+            && (!self.shared.retry.swap(false, Ordering::AcqRel) || !self.shared.ready.is_empty())
+        {
+            return;
         }
         if self.active.is_none() {
             let Some(pcm) = self.shared.free.pop() else {

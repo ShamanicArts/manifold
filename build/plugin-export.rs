@@ -61,8 +61,8 @@ fn main() {
             ("controller", &mut controller),
         ] {
             let hash = Sha256::digest(format!("manifold.export.v1/{id}/{kind}"));
-            for (word, chunk) in words.iter_mut().zip(hash[..16].chunks_exact(4)) {
-                *word = u32::from_be_bytes(chunk.try_into().unwrap());
+            for (word, chunk) in words.iter_mut().zip(hash[..16].as_chunks::<4>().0.iter()) {
+                *word = u32::from_be_bytes(*chunk);
             }
         }
     } else {

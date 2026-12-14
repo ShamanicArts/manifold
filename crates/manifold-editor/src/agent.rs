@@ -42,10 +42,7 @@ impl AgentBridge {
                     continue;
                 }
                 let mut bytes = Vec::new();
-                let valid = request
-                    .as_reader()
-                    .read_to_end(&mut bytes)
-                    .is_ok();
+                let valid = request.as_reader().read_to_end(&mut bytes).is_ok();
                 let command = if valid {
                     serde_json::from_slice::<Value>(&bytes).ok()
                 } else {

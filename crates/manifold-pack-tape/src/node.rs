@@ -6,8 +6,8 @@
 //! Meters: 0 transport position (0..1), 1 bpm, 2 playing (0/1), 3 shuffle step.
 
 use manifold_node::{
-    resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry, resource,
 };
 
 use crate::tape_deck::{CaptureSource, TapeDeck};
@@ -51,8 +51,12 @@ fn index(value: f32, count: usize) -> Option<usize> {
 
 impl CustomNode for TapeDeckNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         self.deck.process(input, output);
     }
 
@@ -98,14 +102,15 @@ impl CustomNode for TapeDeckNode {
         };
         if kind != resource::STEREO_PCM
             || (*rate - self.deck.sample_rate()).abs() > 0.5
-            || data.len() % 2 != 0
+            || !data.len().is_multiple_of(2)
             || !bars.is_finite()
             || !gain.is_finite()
         {
             return false;
         }
         let (left, right) = data.split_at(data.len() / 2);
-        self.deck.load_track(track, left.to_vec(), right.to_vec(), *bars, *gain)
+        self.deck
+            .load_track(track, left.to_vec(), right.to_vec(), *bars, *gain)
     }
 
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
@@ -113,9 +118,13 @@ impl CustomNode for TapeDeckNode {
         match (opcode, args) {
             (command::PLAY, []) => self.deck.play(),
             (command::PAUSE, []) => self.deck.pause(),
-            (command::FINISH_REEL, [bpm, autoplay]) => self.deck.finish_reel_load(*bpm, *autoplay != 0.0),
+            (command::FINISH_REEL, [bpm, autoplay]) => {
+                self.deck.finish_reel_load(*bpm, *autoplay != 0.0)
+            }
             (command::CLEAR_TRACK, [track]) => {
-                let Some(track) = index(*track, tracks) else { return false; };
+                let Some(track) = index(*track, tracks) else {
+                    return false;
+                };
                 return self.deck.clear_track(track);
             }
             (command::CLEAR_ALL, [bpm]) => self.deck.clear_all(*bpm),
@@ -123,20 +132,31 @@ impl CustomNode for TapeDeckNode {
                 self.deck.set_capture_source(CaptureSource::External)
             }
             (command::CAPTURE_SOURCE, [track]) => {
-                let Some(track) = index(*track, tracks) else { return false; };
+                let Some(track) = index(*track, tracks) else {
+                    return false;
+                };
                 self.deck.set_capture_source(CaptureSource::Track(track));
             }
             (command::FIRST_LOOP_START, []) => self.deck.first_loop_start(),
             (command::FIRST_LOOP_STOP, [track, bpm]) => {
-                let Some(track) = index(*track, tracks) else { return false; };
+                let Some(track) = index(*track, tracks) else {
+                    return false;
+                };
                 return self.deck.first_loop_stop(track, *bpm).is_some();
             }
             (command::COMMIT_BARS, [track, bars, overdub]) => {
-                let Some(track) = index(*track, tracks) else { return false; };
-                return self.deck.commit_bars(track, *bars, *overdub != 0.0).is_some();
+                let Some(track) = index(*track, tracks) else {
+                    return false;
+                };
+                return self
+                    .deck
+                    .commit_bars(track, *bars, *overdub != 0.0)
+                    .is_some();
             }
             (command::TRACK_GAIN, [track, gain]) => {
-                let Some(track) = index(*track, tracks) else { return false; };
+                let Some(track) = index(*track, tracks) else {
+                    return false;
+                };
                 self.deck.set_track_gain(track, *gain);
             }
             _ => return false,
@@ -212,16 +232,29 @@ mod tests {
             buf[3 + i] = v;
             buf[3 + frames + i] = v;
         }
-        assert_eq!(host.receive_resource(handle, 1, resource::STEREO_PCM, 3, frames * 2), 1);
+        assert_eq!(
+            host.receive_resource(handle, 1, resource::STEREO_PCM, 3, frames * 2),
+            1
+        );
         // Out-of-range track and mismatched rate are rejected.
-        assert_eq!(host.receive_resource(handle, 2, resource::STEREO_PCM, 3, frames * 2), 0);
+        assert_eq!(
+            host.receive_resource(handle, 2, resource::STEREO_PCM, 3, frames * 2),
+            0
+        );
         unsafe { *ptr = 44_100.0 };
-        assert_eq!(host.receive_resource(handle, 1, resource::STEREO_PCM, 3, frames * 2), 0);
+        assert_eq!(
+            host.receive_resource(handle, 1, resource::STEREO_PCM, 3, frames * 2),
+            0
+        );
 
         let args = host.resource_buffer(2);
         unsafe { std::slice::from_raw_parts_mut(args, 2).copy_from_slice(&[120.0, 1.0]) };
         assert_eq!(host.apply_command(handle, command::FINISH_REEL, 2), 1);
-        assert_eq!(host.meter(handle, 2), 1.0, "autoplay should start the transport");
+        assert_eq!(
+            host.meter(handle, 2),
+            1.0,
+            "autoplay should start the transport"
+        );
 
         let mut energy = 0.0_f32;
         for _ in 0..40 {
@@ -229,7 +262,10 @@ mod tests {
             let out = unsafe { std::slice::from_raw_parts(host.output_ptr(handle, 0, 0), 256) };
             energy += out.iter().map(|s| s * s).sum::<f32>();
         }
-        assert!(energy > 1.0, "tape deck produced no reel playback ({energy})");
+        assert!(
+            energy > 1.0,
+            "tape deck produced no reel playback ({energy})"
+        );
         assert!(host.meter(handle, 0) > 0.0);
 
         assert_eq!(host.apply_command(handle, command::PAUSE, 0), 1);

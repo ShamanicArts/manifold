@@ -47,9 +47,7 @@ pub fn retrospective_frames(samples_per_bar: f64, bars: f64) -> Option<u32> {
     if !samples_per_bar.is_finite() || samples_per_bar <= 0.0 || !bars.is_finite() || bars <= 0.0 {
         return None;
     }
-    let frames = (samples_per_bar * bars + 0.5)
-        .floor()
-        .max(1.0);
+    let frames = (samples_per_bar * bars + 0.5).floor().max(1.0);
     (frames <= u32::MAX as f64).then_some(frames as u32)
 }
 

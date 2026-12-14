@@ -199,7 +199,7 @@ impl PreparedNativeProject {
     pub fn has_prepared_loops(&self) -> bool {
         self.node_identities.iter().any(|node| {
             records_takes(node_capabilities(&node.kind, &self.registry))
-                && self.processor.has_prepared_node(node.id.into())
+                && self.processor.has_prepared_node(node.id)
         })
     }
 
@@ -217,17 +217,16 @@ impl PreparedNativeProject {
     pub fn finish_recording_loops_for_host_stop(&mut self) -> bool {
         for node in &self.node_identities {
             if !records_takes(node_capabilities(&node.kind, &self.registry))
-                || !self.processor.has_prepared_node(node.id.into())
+                || !self.processor.has_prepared_node(node.id)
             {
                 continue;
             }
-            if self.processor.capture_length(node.id.into()).is_none() {
-                if !self.processor.set_parameter(node.id.into(), 0, 0.0)
-                    || !self.processor.set_parameter(node.id.into(), 1, 0.0)
-                    || !self.processor.set_parameter(node.id.into(), 2, 0.0)
-                {
-                    return false;
-                }
+            if self.processor.capture_length(node.id).is_none()
+                && (!self.processor.set_parameter(node.id, 0, 0.0)
+                    || !self.processor.set_parameter(node.id, 1, 0.0)
+                    || !self.processor.set_parameter(node.id, 2, 0.0))
+            {
+                return false;
             }
             if !self.processor.set_parameter(node.id, 2, 0.0) {
                 return false;

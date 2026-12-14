@@ -45,10 +45,7 @@ pub extern "C" fn manifold_version() -> u32 {
 /// Background-worker sample analysis ABI. Never runs on the live audio worklet.
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_analysis_begin(frames: u32, source_rate: f32) -> u32 {
-    if frames == 0
-        || !source_rate.is_finite()
-        || !(8_000.0..=384_000.0).contains(&source_rate)
-    {
+    if frames == 0 || !source_rate.is_finite() || !(8_000.0..=384_000.0).contains(&source_rate) {
         return 0;
     }
     let Ok(stereo) = prepare_planar_buffer(2, frames as usize) else {

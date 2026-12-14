@@ -6,6 +6,16 @@ use serde_json::Value;
 
 use super::*;
 
+/// A Main temporal recipe as saved under the project's `temporal` list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemporalReplacement {
+    pub mode: u32,
+    pub speed: f32,
+    pub smooth: f32,
+    pub contrast: f32,
+    pub recipe: [f32; 11],
+}
+
 impl PreparedNativeProject {
     /// Build a complete replacement on the control thread. The current instance
     /// remains usable if decoding, validation, analysis, or preparation fails.
@@ -29,6 +39,7 @@ impl PreparedNativeProject {
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors the public sample-replacement entry points
     fn prepare_sample_replacement_with_capture(
         &mut self,
         node: u32,
@@ -132,14 +143,17 @@ impl PreparedNativeProject {
     pub fn prepare_temporal_replacement(
         &mut self,
         node: u32,
-        mode: u32,
-        speed: f32,
-        smooth: f32,
-        contrast: f32,
-        recipe: [f32; 11],
+        temporal: TemporalReplacement,
         sample_rate: f32,
         max_frames: usize,
     ) -> Result<Self, ProjectError> {
+        let TemporalReplacement {
+            mode,
+            speed,
+            smooth,
+            contrast,
+            recipe,
+        } = temporal;
         if ![speed, smooth, contrast]
             .iter()
             .all(|value| value.is_finite())

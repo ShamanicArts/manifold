@@ -26,6 +26,7 @@ mod replacement;
 mod save;
 
 pub use assets::replace_sample_asset;
+pub use replacement::TemporalReplacement;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProjectError {
@@ -170,32 +171,78 @@ impl NativeProject {
         self.io.as_ref()
     }
 
-    pub(crate) fn host_parameter_display(&self, slot: usize, parameter: Option<HostParameter>)
-        -> crate::parameters::HostParameterDisplay
-    {
-        let endpoint = parameter.and_then(|p| self.endpoints.iter()
-            .find(|endpoint| u64::from(endpoint.node) == p.node && endpoint.id == p.local_id));
-        let view = endpoint.and_then(|endpoint| self.document["liveAuthoring"]["view"].as_array()
-            .and_then(|view| view.iter().find(|item| item["path"] == endpoint.path)));
-        let reserved = self.document["hostAssignments"].as_array().and_then(|assignments|
-            assignments.iter().find(|entry| entry["slot"].as_u64() == Some(slot as u64)))
+    pub(crate) fn host_parameter_display(
+        &self,
+        slot: usize,
+        parameter: Option<HostParameter>,
+    ) -> crate::parameters::HostParameterDisplay {
+        let endpoint = parameter.and_then(|p| {
+            self.endpoints
+                .iter()
+                .find(|endpoint| u64::from(endpoint.node) == p.node && endpoint.id == p.local_id)
+        });
+        let view = endpoint.and_then(|endpoint| {
+            self.document["liveAuthoring"]["view"]
+                .as_array()
+                .and_then(|view| view.iter().find(|item| item["path"] == endpoint.path))
+        });
+        let reserved = self.document["hostAssignments"]
+            .as_array()
+            .and_then(|assignments| {
+                assignments
+                    .iter()
+                    .find(|entry| entry["slot"].as_u64() == Some(slot as u64))
+            })
             .and_then(|entry| entry["path"].as_str());
-        let path = endpoint.map(|e| e.path.as_str()).or(reserved).unwrap_or("").trim_start_matches('/');
+        let path = endpoint
+            .map(|e| e.path.as_str())
+            .or(reserved)
+            .unwrap_or("")
+            .trim_start_matches('/');
         let (module, leaf) = path.rsplit_once('/').unwrap_or(("", path));
-        let name = view.and_then(|v| v["label"].as_str()).filter(|name| !name.is_empty())
-            .map(str::to_owned).unwrap_or_else(|| {
-                if leaf.is_empty() { format!("Automation {}", slot + 1) }
-                else { leaf.replace(['-', '_'], " ") }
+        let name = view
+            .and_then(|v| v["label"].as_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if leaf.is_empty() {
+                    format!("Automation {}", slot + 1)
+                } else {
+                    leaf.replace(['-', '_'], " ")
+                }
             });
-        let unit = view.and_then(|v| v["unit"].as_str()).unwrap_or("").to_owned();
-        let choices = view.and_then(|v| v["choices"].as_array()).map(|choices| {
-            choices.iter().enumerate().filter_map(|(index, choice)| Some((
-                view.and_then(|v| v["choiceValues"][index].as_f64()).unwrap_or(index as f64),
-                choice.as_str()?.to_owned(),
-            ))).collect()
-        }).unwrap_or_default();
-        let default_value = endpoint.map(|e| e.default as f32).or_else(|| parameter.map(|p| p.initial)).unwrap_or(0.);
-        crate::parameters::HostParameterDisplay { name, module: module.to_owned(), unit, parameter, default_value, choices }
+        let unit = view
+            .and_then(|v| v["unit"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        let choices = view
+            .and_then(|v| v["choices"].as_array())
+            .map(|choices| {
+                choices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, choice)| {
+                        Some((
+                            view.and_then(|v| v["choiceValues"][index].as_f64())
+                                .unwrap_or(index as f64),
+                            choice.as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_value = endpoint
+            .map(|e| e.default as f32)
+            .or_else(|| parameter.map(|p| p.initial))
+            .unwrap_or(0.);
+        crate::parameters::HostParameterDisplay {
+            name,
+            module: module.to_owned(),
+            unit,
+            parameter,
+            default_value,
+            choices,
+        }
     }
 
     pub fn host_parameters(&self) -> &[HostParameter] {

@@ -10,30 +10,32 @@ mod scale_quantizer;
 mod transpose;
 mod velocity_mapper;
 
-use manifold_core::envelope::AdsrEnvelope;
-use manifold_core::envelope_follower::EnvelopeFollower;
-use manifold_core::events::EventKind;
+use self::allocator::{EnvelopePhase, MAIN_VOICE_COUNT, MainVoiceAllocator, MainVoiceSlot};
 use self::arpeggiator::{ArpChanges, MainArpeggiator};
-use manifold_core::pitch_motion::MainDirectionalMotion;
 use self::note_filter::MainNoteFilter;
-use manifold_core::pitch_routing::route_main_pitch;
 use self::scale_quantizer::MainScaleQuantizer;
 use self::transpose::MainTranspose;
 use self::velocity_mapper::MainVelocityMapper;
-use self::allocator::{
-    EnvelopePhase, MAIN_VOICE_COUNT, MainVoiceAllocator, MainVoiceSlot,
-};
+use manifold_core::envelope::AdsrEnvelope;
+use manifold_core::envelope_follower::EnvelopeFollower;
+use manifold_core::events::EventKind;
 use manifold_core::oscillator::Oscillator;
-use manifold_pack_spectral::phase_vocoder::PhaseVocoder;
 use manifold_core::phrase_gain::PhraseGain;
+use manifold_core::pitch_motion::MainDirectionalMotion;
+use manifold_core::pitch_routing::route_main_pitch;
 use manifold_core::ring_modulator::RingModulator;
-use manifold_pack_sampler::sample_region::{PreparedStereo, RetiredStereo, SampleRegion, ValidatedStereo};
+use manifold_core::wave_add_oscillator::{WaveAddOscillator, prepare_default_tables};
+use manifold_pack_sampler::sample_region::{
+    PreparedStereo, RetiredStereo, SampleRegion, ValidatedStereo,
+};
+use manifold_pack_spectral::phase_vocoder::PhaseVocoder;
 use manifold_pack_spectral::sine_bank::{DEFAULTS as SINE_DEFAULTS, PartialSet, SineBank};
 use manifold_pack_spectral::spectral_targets::{
     AddFlavor, MorphRecipe, SpectralShape, prepare_add_target, prepare_morph_target,
 };
-use manifold_pack_spectral::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames};
-use manifold_core::wave_add_oscillator::{WaveAddOscillator, prepare_default_tables};
+use manifold_pack_spectral::temporal_partials::{
+    MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames,
+};
 
 pub const MAX_MAIN_TEMPORAL_TARGETS: usize = 256;
 
@@ -568,7 +570,9 @@ impl MainVoiceBank {
                     self.arp_sources.note_on(note, velocity);
                 }
                 EventKind::AllNotesOff => self.panic(),
-                EventKind::PitchBend { .. } | EventKind::ControlChange { .. } | EventKind::Control { .. } => {}
+                EventKind::PitchBend { .. }
+                | EventKind::ControlChange { .. }
+                | EventKind::Control { .. } => {}
             }
             return;
         }
@@ -583,7 +587,9 @@ impl MainVoiceBank {
             }
             EventKind::NoteOff { note, .. } => self.release(note),
             EventKind::AllNotesOff => self.panic(),
-            EventKind::PitchBend { .. } | EventKind::ControlChange { .. } | EventKind::Control { .. } => {}
+            EventKind::PitchBend { .. }
+            | EventKind::ControlChange { .. }
+            | EventKind::Control { .. } => {}
         }
     }
 

@@ -170,7 +170,9 @@ impl MidiArpeggiator {
                 self.latched.fill(Note::default());
                 self.refresh_sequence(now, out)
             }
-            EventKind::PitchBend { .. } | EventKind::ControlChange { .. } | EventKind::Control { .. } => {
+            EventKind::PitchBend { .. }
+            | EventKind::ControlChange { .. }
+            | EventKind::Control { .. } => {
                 out[0] = event;
                 1
             }

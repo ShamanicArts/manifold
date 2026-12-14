@@ -586,7 +586,6 @@ impl LoopLayer {
     }
 }
 
-
 /// The `loop-layer` graph node: a `LoopLayer` driven by control signals.
 /// Inputs: audio, `commit` (bars; fires on its rise above zero), `play`
 /// (a gate whose rising edge plays and falling edge pauses), `stop` and
@@ -779,7 +778,10 @@ impl LoopLayerNode {
         let mut offset = 0;
         while offset < frames {
             let end = (offset + COPY_PER_BLOCK).min(frames);
-            if !self.layer.load_chunk(offset, &resampled[offset * 2..end * 2]) {
+            if !self
+                .layer
+                .load_chunk(offset, &resampled[offset * 2..end * 2])
+            {
                 return false;
             }
             offset = end;
@@ -1154,6 +1156,9 @@ mod tests {
         assert_eq!(next.layer().length(), 1_000);
         assert!((next.process_sample([0.0, 0.0], 0.0625, 0.0, 0.0, 0.0)[0] - 0.1).abs() < 1e-6);
         let mut other = LoopLayerNode::new(8_000.0, 0.25).unwrap();
-        assert!(!other.transfer_from(&mut next), "different capacity keeps its own storage");
+        assert!(
+            !other.transfer_from(&mut next),
+            "different capacity keeps its own storage"
+        );
     }
 }

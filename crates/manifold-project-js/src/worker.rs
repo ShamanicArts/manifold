@@ -231,8 +231,14 @@ impl ProjectScriptWorker {
                                     project,
                                     script.registry(),
                                 ) {
-                                    Ok(accepted) => {current=accepted;result},
-                                    Err(error) => {faulted=true;Err(error)},
+                                    Ok(accepted) => {
+                                        current = accepted;
+                                        result
+                                    }
+                                    Err(error) => {
+                                        faulted = true;
+                                        Err(error)
+                                    }
                                 }
                             } else {
                                 result

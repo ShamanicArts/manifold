@@ -1,8 +1,8 @@
 //! Bounded temporal partial extraction for the background source-analysis worker.
 //! Audio callbacks only receive a selected, validated `PartialSet` snapshot.
 
-use manifold_pack_sampler::sample_analysis::analyze_stereo;
 use crate::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
+use manifold_pack_sampler::sample_analysis::analyze_stereo;
 use std::f64::consts::TAU;
 use std::ops::Range;
 
@@ -207,7 +207,7 @@ pub fn analyze_temporal_stereo(
     requested_frames: usize,
 ) -> Option<TemporalAnalysis> {
     let source_frames = stereo.len() / 2;
-    if stereo.len() % 2 != 0
+    if !stereo.len().is_multiple_of(2)
         || region.start >= region.end
         || region.end > source_frames
         || requested_frames == 0
@@ -219,7 +219,9 @@ pub fn analyze_temporal_stereo(
     let source = &stereo[region.start * 2..region.end * 2];
     let summary = analyze_stereo(source, source_rate)?;
     let mono: Vec<f32> = source
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|channels| 0.5 * (channels[0] + channels[1]))
         .collect();
     let window_size = WINDOW.min(mono.len());
@@ -254,7 +256,7 @@ pub fn analyze_temporal_stereo(
     } else {
         peak_partials_with_projection(&mono[..global_size], &mono, source_rate)
     };
-    let global_fundamental = tracked_pitch.unwrap_or_else(|| {
+    let global_fundamental = tracked_pitch.unwrap_or({
         if global_partials.count > 0 {
             global_partials.fundamental
         } else {
@@ -521,10 +523,11 @@ fn peak_partials_with_projection(
                 best_local = Some((bin, level));
             }
         }
-        if let Some((bin, level)) = best_local.or(best_any) {
-            if level >= band_floor && !too_close(&selected_bins, bin) {
-                selected_bins.push(bin);
-            }
+        if let Some((bin, level)) = best_local.or(best_any)
+            && level >= band_floor
+            && !too_close(&selected_bins, bin)
+        {
+            selected_bins.push(bin);
         }
     }
     local_peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -635,7 +638,7 @@ mod tests {
         assert!(empty.frames.iter().all(|frame| frame.partials.count == 0));
         let mut noise = vec![0.0; 8192 * 2];
         let mut seed = 0x9e37_79b9_u32;
-        for stereo_frame in noise.chunks_exact_mut(2) {
+        for stereo_frame in noise.as_chunks_mut::<2>().0 {
             seed ^= seed << 13;
             seed ^= seed >> 17;
             seed ^= seed << 5;
@@ -651,7 +654,11 @@ mod tests {
     #[test]
     fn rejects_invalid_regions_and_samples() {
         let mut stereo = vec![0.0; 1024 * 2];
-        assert!(analyze_temporal_stereo(&stereo, 48_000.0, 500..200, 1).is_none());
+        let inverted = std::ops::Range {
+            start: 500,
+            end: 200,
+        };
+        assert!(analyze_temporal_stereo(&stereo, 48_000.0, inverted, 1).is_none());
         assert!(analyze_temporal_stereo(&stereo, 48_000.0, 0..2048, 1).is_none());
         stereo[8] = f32::NAN;
         assert!(analyze_temporal_stereo(&stereo, 48_000.0, 0..1024, 1).is_none());

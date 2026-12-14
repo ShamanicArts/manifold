@@ -82,7 +82,7 @@ impl MainNoteFilter {
             .get(index)
             .and_then(|entry| *entry)
             .map_or(-1.0, |(note, passes)| {
-                if (id - 1) % 2 == 0 {
+                if (id - 1).is_multiple_of(2) {
                     note as f32
                 } else if passes {
                     1.0

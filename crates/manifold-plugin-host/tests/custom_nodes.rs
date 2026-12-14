@@ -28,7 +28,9 @@ impl CustomNode for Trim {
     }
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        (id == 0 && (0.0..=2.0).contains(&value)).then(|| self.gain = value).is_some()
+        (id == 0 && (0.0..=2.0).contains(&value))
+            .then(|| self.gain = value)
+            .is_some()
     }
 
     fn parameter_target(&self, id: u32) -> Option<f32> {
@@ -78,7 +80,11 @@ fn project(registry: &Arc<NodeRegistry>) -> Vec<u8> {
     graph.to_project_json().unwrap()
 }
 
-const PRODUCT: ProductMeta = ProductMeta { name: "Custom", id: "test.custom", exported: true };
+const PRODUCT: ProductMeta = ProductMeta {
+    name: "Custom",
+    id: "test.custom",
+    exported: true,
+};
 
 #[test]
 fn host_with_registry_prepares_automates_and_saves_custom_node_projects() {
@@ -115,7 +121,11 @@ fn host_with_registry_prepares_automates_and_saves_custom_node_projects() {
     bank.write_slot(slot, 0.75);
     let saved = GraphHost::<()>::encode_state(&bytes, &descriptors, &bank, None).unwrap();
     let reopened = host.parse_project(&saved).unwrap();
-    let restored = reopened.host_parameters().iter().find(|p| p.node == 2).unwrap();
+    let restored = reopened
+        .host_parameters()
+        .iter()
+        .find(|p| p.node == 2)
+        .unwrap();
     assert_eq!(restored.initial, 1.5);
     assert_eq!(
         normalized_host_values(&host_slots(&reopened, HostSurface::Exported))[&slot],

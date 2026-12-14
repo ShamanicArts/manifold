@@ -1,16 +1,16 @@
 //! Native host boundary for the same prepared graph used by the browser.
 //! The host owns device I/O and calls this adapter with planar f32 blocks.
 
+pub use capabilities::node_capabilities;
 pub use manifold_core::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, NodeCapabilities, NodeRegistry,
 };
-pub use capabilities::node_capabilities;
 use manifold_core::events::{EventError, TimedEvent};
 use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
-    AudioBus, InputBinding, InputBus, InputChannel, IoError, IoLayout, OutputBus, OutputChannel,
-    InputBuffers, OutputBuffers, prepare_planar_buffer,
+    AudioBus, InputBinding, InputBuffers, InputBus, InputChannel, IoError, IoLayout, OutputBuffers,
+    OutputBus, OutputChannel, prepare_planar_buffer,
 };
 use manifold_core::node_catalog::WorkspaceType;
 use manifold_node::resource;
@@ -33,7 +33,6 @@ pub mod author;
 pub mod capabilities;
 pub mod capture_mailbox;
 pub mod host_buffers;
-pub mod visual_analysis;
 pub mod host_transport;
 pub mod host_values;
 mod io_automation;
@@ -44,13 +43,12 @@ pub mod loop_state_mailbox;
 pub mod pack_port;
 pub mod packs;
 pub mod parameters;
+pub mod visual_analysis;
 
 pub use pack_port::PackPort;
 pub mod project;
 
-use parameters::{
-    AutomationError, HOST_SLOT_BASE, HostParameter, TimedAutomation,
-};
+use parameters::{AutomationError, HOST_SLOT_BASE, HostParameter, TimedAutomation};
 
 const MAX_SPLIT_MIDI_EVENTS: usize = 1024;
 const MAX_AUTOMATION_POINTS: usize = 4096;
@@ -317,10 +315,10 @@ impl NativeProcessor {
             return;
         }
         for (index, parameter) in parameters.iter().enumerate() {
-            if parameter.node == node {
-                if let Some(value) = plan.parameter_target(node, parameter.local_id) {
-                    values[index] = value;
-                }
+            if parameter.node == node
+                && let Some(value) = plan.parameter_target(node, parameter.local_id)
+            {
+                values[index] = value;
             }
         }
     }
@@ -450,12 +448,10 @@ impl NativeProcessor {
             .host_parameters
             .iter()
             .find(|entry| entry.node == node && entry.local_id == parameter)
+            && (descriptor.to_normalized(value).is_none()
+                || (descriptor.discrete && value.fract() != 0.0))
         {
-            if descriptor.to_normalized(value).is_none()
-                || (descriptor.discrete && value.fract() != 0.0)
-            {
-                return false;
-            }
+            return false;
         }
         if !self.plan.set_parameter(node, parameter, value) {
             return false;
@@ -475,7 +471,6 @@ impl NativeProcessor {
     /// Call between blocks; descriptors were allocated during preparation.
     pub fn set_parameter_batch(&mut self, edits: &[(u32, u32, f64)]) -> bool {
         if edits.is_empty()
-           
             || edits.iter().any(|&(node, id, value)| {
                 !value.is_finite()
                     || !self.host_parameters.iter().any(|entry| {

@@ -1,5 +1,7 @@
 #[allow(dead_code)]
-mod product { include!(concat!(env!("OUT_DIR"), "/plugin-export.rs")); }
+mod product {
+    include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
+}
 // VST3 host adapter for an authored Manifold graph product.
 // The browser Wasm and native host paths both execute manifold-core DSP.
 
@@ -40,7 +42,11 @@ fn fill_class_info(index: i32, info: &mut PClassInfo) -> tresult {
     info.cid = cid;
     info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as i32;
     copy_cstring(
-        if index == 0 { "Audio Module Class" } else { "Component Controller Class" },
+        if index == 0 {
+            "Audio Module Class"
+        } else {
+            "Component Controller Class"
+        },
         &mut info.category,
     );
     copy_cstring(product::NAME, &mut info.name);
@@ -109,7 +115,11 @@ impl IPluginFactory2Trait for Factory {
         info.cid = cid;
         info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as i32;
         copy_cstring(
-            if index == 0 { "Audio Module Class" } else { "Component Controller Class" },
+            if index == 0 {
+                "Audio Module Class"
+            } else {
+                "Component Controller Class"
+            },
             &mut info.category,
         );
         copy_cstring(product::NAME, &mut info.name);
@@ -310,7 +320,10 @@ mod tests {
             unsafe { controller.setComponentState(controller_input.as_ptr()) },
             kResultOk
         );
-        assert_eq!(unsafe { controller.getParameterCount() }, manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as i32);
+        assert_eq!(
+            unsafe { controller.getParameterCount() },
+            manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as i32
+        );
         let snapshot = controller.shared.snapshot().unwrap();
         assert!(
             snapshot["nodes"]

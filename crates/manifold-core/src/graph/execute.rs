@@ -5,10 +5,10 @@ impl ExecutionPlan {
         let Some(index) = self.nodes.iter().position(|entry| entry.id == node) else {
             return false;
         };
-        if value.is_finite() {
-            if let Some(slot) = self.nodes[index].parameter_port_slot(parameter) {
-                self.nodes[index].parameter_ports[slot].1 = value;
-            }
+        if value.is_finite()
+            && let Some(slot) = self.nodes[index].parameter_port_slot(parameter)
+        {
+            self.nodes[index].parameter_ports[slot].1 = value;
         }
         if let Kernel::MidiTranspose(effect) = &mut self.nodes[index].kernel {
             if parameter != 0 || !value.is_finite() {
@@ -97,7 +97,12 @@ impl ExecutionPlan {
         self.midi_trace_count = (self.midi_trace_count + 1).min(MIDI_TRACE_CAPACITY);
     }
 
-    pub(super) fn route_midi_outputs(&mut self, source: usize, events: &[EventKind], offset: usize) {
+    pub(super) fn route_midi_outputs(
+        &mut self,
+        source: usize,
+        events: &[EventKind],
+        offset: usize,
+    ) {
         self.midi_stack.clear();
         self.push_midi_children(source, events);
         while let Some((index, input_port, event)) = self.midi_stack.pop() {
@@ -464,7 +469,8 @@ impl ExecutionPlan {
             // control source becomes the parameter value for this span.
             for slot in 0..current.modulated.len() {
                 let port_index = current.modulated[slot];
-                let Some((source, output_port)) = current.sources[current.signal_inputs + port_index]
+                let Some((source, output_port)) =
+                    current.sources[current.signal_inputs + port_index]
                 else {
                     continue;
                 };
@@ -719,16 +725,17 @@ impl ExecutionPlan {
                     }
                     for voice in 0..node.voices() {
                         let values = node.outputs(voice);
-                        for lane in 0..4 {
+                        for (lane, &value) in values.iter().enumerate().take(4) {
                             let port = voice * 4 + lane;
                             let (lane_left, lane_right) = if port == 0 {
                                 (&mut *left, &mut *right)
                             } else {
-                                let (l, r) = current.additional_outputs[port - 1].split_at_mut(self.max_frames);
+                                let (l, r) = current.additional_outputs[port - 1]
+                                    .split_at_mut(self.max_frames);
                                 (&mut l[..frames], &mut r[..frames])
                             };
-                            lane_left.fill(values[lane]);
-                            lane_right.fill(values[lane]);
+                            lane_left.fill(value);
+                            lane_right.fill(value);
                         }
                     }
                 }
@@ -769,7 +776,12 @@ impl ExecutionPlan {
                     let select = source(SELECT_INPUTS, 0);
                     for frame in 0..frames {
                         let out = node.process_sample(
-                            [inputs[0][frame], inputs[1][frame], inputs[2][frame], inputs[3][frame]],
+                            [
+                                inputs[0][frame],
+                                inputs[1][frame],
+                                inputs[2][frame],
+                                inputs[3][frame],
+                            ],
                             select[frame],
                         );
                         left[frame] = out;
@@ -874,8 +886,9 @@ impl ExecutionPlan {
                         let out = node.process_sample();
                         left[frame] = out.phase;
                         right[frame] = out.phase;
-                        for (lane, value) in
-                            [out.beat, out.bar, out.gate, out.tempo, out.playing].into_iter().enumerate()
+                        for (lane, value) in [out.beat, out.bar, out.gate, out.tempo, out.playing]
+                            .into_iter()
+                            .enumerate()
                         {
                             lanes[lane].0[frame] = value;
                             lanes[lane].1[frame] = value;
@@ -887,22 +900,26 @@ impl ExecutionPlan {
                     let values = node.outputs(pitch);
                     left.fill(values[0]);
                     right.fill(values[0]);
-                    for lane in 1..3 {
-                        let (l, r) = current.additional_outputs[lane - 1].split_at_mut(self.max_frames);
-                        l[..frames].fill(values[lane]);
-                        r[..frames].fill(values[lane]);
+                    let lanes = current.additional_outputs.iter_mut().zip(&values[1..3]);
+                    for (output, &value) in lanes {
+                        let (l, r) = output.split_at_mut(self.max_frames);
+                        l[..frames].fill(value);
+                        r[..frames].fill(value);
                     }
                 }
                 Kernel::PitchMotion(node) => {
-                    let read = |port: usize, fallback: f32| current.sources[port].map_or(fallback, |_| source(port, 0)[0]);
+                    let read = |port: usize, fallback: f32| {
+                        current.sources[port].map_or(fallback, |_| source(port, 0)[0])
+                    };
                     let gate = current.sources[3].is_none() || source(3, 0)[0] >= 0.5;
                     let values = node.tick(frames, read(0, 0.0), read(1, 0.0), read(2, 0.0), gate);
                     left.fill(values[0]);
                     right.fill(values[0]);
-                    for lane in 1..5 {
-                        let (l, r) = current.additional_outputs[lane - 1].split_at_mut(self.max_frames);
-                        l[..frames].fill(values[lane]);
-                        r[..frames].fill(values[lane]);
+                    let lanes = current.additional_outputs.iter_mut().zip(&values[1..5]);
+                    for (output, &value) in lanes {
+                        let (l, r) = output.split_at_mut(self.max_frames);
+                        l[..frames].fill(value);
+                        r[..frames].fill(value);
                     }
                 }
                 Kernel::EnvelopeFollower(follower) => {
@@ -1019,8 +1036,8 @@ impl ExecutionPlan {
                     }
                     let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
                     let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
-                    for port in 0..out_count {
-                        output_signals[port] = spec.outputs[port].signal;
+                    for (signal, output) in output_signals.iter_mut().zip(&spec.outputs) {
+                        *signal = output.signal;
                     }
                     left.fill(0.0);
                     right.fill(0.0);
@@ -1057,24 +1074,24 @@ impl ExecutionPlan {
                         );
                         node.process(&mut ctx);
                     }
-                    if out0_is_partials {
-                        if partials_scratch[1..] != current.partial_output[1..]
-                            || (current.partial_revision == 0 && partials_scratch[1] > 0.0)
-                        {
-                            current.partial_revision = current.partial_revision.wrapping_add(1);
-                            current.partial_output = partials_scratch;
-                            let rev = (current.partial_revision & 0x00FF_FFFF).max(1) as f32;
-                            current.partial_output[0] = rev;
-                        }
+                    if out0_is_partials
+                        && (partials_scratch[1..] != current.partial_output[1..]
+                            || (current.partial_revision == 0 && partials_scratch[1] > 0.0))
+                    {
+                        current.partial_revision = current.partial_revision.wrapping_add(1);
+                        current.partial_output = partials_scratch;
+                        let rev = (current.partial_revision & 0x00FF_FFFF).max(1) as f32;
+                        current.partial_output[0] = rev;
                     }
                     // Mirror mono Control outputs into channel 1 to match built-in CV nodes.
                     if out_count > 0 && output_signals[0] == SignalKind::Control {
                         right.copy_from_slice(left);
                     }
-                    for port in 1..out_count {
-                        if output_signals[port] == SignalKind::Control {
-                            let (cl, cr) =
-                                current.additional_outputs[port - 1].split_at_mut(self.max_frames);
+                    let extra_signals = output_signals[1..out_count.max(1)].iter();
+                    for (signal, output) in extra_signals.zip(current.additional_outputs.iter_mut())
+                    {
+                        if *signal == SignalKind::Control {
+                            let (cl, cr) = output.split_at_mut(self.max_frames);
                             cr[..frames].copy_from_slice(&cl[..frames]);
                         }
                     }

@@ -2,7 +2,7 @@
 //! as the VST3 Graph view. IPC readers never call host main-thread methods.
 
 use std::ffi::{CStr, c_char};
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 use std::io::BufReader;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,15 +18,15 @@ use manifold_plugin_host::editor::{
     EditorSession, HEIGHT, HIDE_COMMAND, SHOW_COMMAND, WIDTH, creator_parameter_updates,
 };
 
-use crate::graph::{Instance, get};
 use crate::PLUGIN_PATH;
+use crate::graph::{Instance, get};
 
-#[cfg(target_os="linux")]
-use clap_sys::ext::gui::CLAP_WINDOW_API_X11 as WINDOW_API;
-#[cfg(target_os="macos")]
+#[cfg(target_os = "macos")]
 use clap_sys::ext::gui::CLAP_WINDOW_API_COCOA as WINDOW_API;
-#[cfg(target_os="windows")]
+#[cfg(target_os = "windows")]
 use clap_sys::ext::gui::CLAP_WINDOW_API_WIN32 as WINDOW_API;
+#[cfg(target_os = "linux")]
+use clap_sys::ext::gui::CLAP_WINDOW_API_X11 as WINDOW_API;
 
 pub(super) use manifold_plugin_host::editor::GestureKind as GuiMessageKind;
 
@@ -49,7 +49,7 @@ pub(super) struct GuiState {
     creator: CreatorEdits,
     actions: Mutex<Vec<EditorRequest>>,
     link: EditorLink,
-    #[cfg(any(target_os="macos",target_os="windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     inbox: Mutex<manifold_plugin_host::editor::EditorInbox>,
 }
 impl GuiState {
@@ -63,7 +63,7 @@ impl GuiState {
             creator: CreatorEdits::new(),
             actions: Mutex::new(Vec::with_capacity(MAX_ACTIONS)),
             link: EditorLink::new(),
-            #[cfg(any(target_os="macos",target_os="windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             inbox: Mutex::new(Default::default()),
         }
     }
@@ -106,9 +106,11 @@ impl GuiState {
         }
     }
     pub fn main_thread(&self, instance: &Instance) {
-        #[cfg(any(target_os="macos",target_os="windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            let Some(incoming) = self.link.poll() else { return; };
+            let Some(incoming) = self.link.poll() else {
+                return;
+            };
             if let Ok(mut inbox) = self.inbox.lock() {
                 for line in incoming {
                     if let Some(request) = inbox.decode(&line) {
@@ -116,7 +118,7 @@ impl GuiState {
                     }
                 }
             }
-            self.refresh.store(true,Ordering::Release);
+            self.refresh.store(true, Ordering::Release);
         }
         if self.flush_retry.swap(false, Ordering::AcqRel) {
             request_flush(instance.host);
@@ -138,9 +140,11 @@ impl GuiState {
                 }
                 EditorRequest::Import(Ok(import)) => {
                     if instance.restore(import.bytes) {
-                        self.link.status(&format!("Loaded {} into the CLAP graph.", import.name));
+                        self.link
+                            .status(&format!("Loaded {} into the CLAP graph.", import.name));
                     } else {
-                        self.link.status("Project unchanged: graph could not be prepared.");
+                        self.link
+                            .status("Project unchanged: graph could not be prepared.");
                     }
                 }
                 EditorRequest::Import(Err(reason)) => {
@@ -152,7 +156,8 @@ impl GuiState {
                             self.link.status(&format!("Assigned host slot {} to {}. Graph reloaded; voices and tails reset.",
                                 id - HOST_SLOT_BASE + 1, slot + 1));
                         } else {
-                            self.link.status("Host slot unchanged: graph could not be prepared.");
+                            self.link
+                                .status("Host slot unchanged: graph could not be prepared.");
                         }
                     } else {
                         self.link.status("Host slot unchanged: invalid binding.");
@@ -167,7 +172,8 @@ impl GuiState {
                         self.route_pending.store(generation, Ordering::Release);
                         self.link.status("Updating graph route…");
                     } else {
-                        self.link.status("Graph route unchanged: invalid or unavailable.");
+                        self.link
+                            .status("Graph route unchanged: invalid or unavailable.");
                     }
                 }
                 _ => {}
@@ -187,15 +193,15 @@ impl GuiState {
             self.creator_result(instance, outcome);
         }
         let route = self.route_pending.load(Ordering::Acquire);
-        if route != 0 {
-            if let Some(accepted) = instance.live_route_status(route) {
-                self.route_pending.store(0, Ordering::Release);
-                self.link.status(if accepted {
-                    "Graph route applied and saved."
-                } else {
-                    "Graph route unchanged: audio host rejected it."
-                });
-            }
+        if route != 0
+            && let Some(accepted) = instance.live_route_status(route)
+        {
+            self.route_pending.store(0, Ordering::Release);
+            self.link.status(if accepted {
+                "Graph route applied and saved."
+            } else {
+                "Graph route unchanged: audio host rejected it."
+            });
         }
         if self.refresh.swap(false, Ordering::AcqRel) {
             self.snapshot(instance);
@@ -214,7 +220,11 @@ impl GuiState {
         let document = instance.creator_presentation();
         if outcome.error.is_none() {
             for (id, value) in creator_parameter_updates(document.as_ref(), &outcome.paths) {
-                for kind in [GuiMessageKind::Begin, GuiMessageKind::Value, GuiMessageKind::End] {
+                for kind in [
+                    GuiMessageKind::Begin,
+                    GuiMessageKind::Value,
+                    GuiMessageKind::End,
+                ] {
                     self.enqueue(
                         instance.host,
                         GuiMessage {
@@ -226,15 +236,16 @@ impl GuiState {
                 }
             }
         }
-        self.link.creator_result(outcome.id, outcome.error, document.as_ref());
+        self.link
+            .creator_result(outcome.id, outcome.error, document.as_ref());
     }
 }
 
 fn request_callback(host: *const clap_host) {
-    if !host.is_null() {
-        if let Some(callback) = unsafe { (*host).request_callback } {
-            unsafe { callback(host) };
-        }
+    if !host.is_null()
+        && let Some(callback) = unsafe { (*host).request_callback }
+    {
+        unsafe { callback(host) };
     }
 }
 pub(super) fn request_flush(host: *const clap_host) {
@@ -251,27 +262,34 @@ pub(super) fn request_flush(host: *const clap_host) {
         }
     }
 }
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 fn bundle() -> Option<EditorBundle> {
     let module = PLUGIN_PATH.get()?.canonicalize().ok()?;
     let directory = module.parent()?;
     manifold_plugin_host::editor::child_editor_bundle(directory, directory.join("assets"))
 }
 
-#[cfg(any(target_os="macos",target_os="windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn bundle() -> Option<EditorBundle> {
-    let module=PLUGIN_PATH.get()?.canonicalize().ok()?;
-    #[cfg(target_os="macos")]
-    let assets=if module.is_dir(){module.join("Contents/Resources/assets")}else{module.parent()?.parent()?.join("Resources/assets")};
-    #[cfg(target_os="windows")]
-    let assets=module.parent()?.join("assets");
-    manifold_plugin_host::editor::native_editor_bundle(module,assets)
+    let module = PLUGIN_PATH.get()?.canonicalize().ok()?;
+    #[cfg(target_os = "macos")]
+    let assets = if module.is_dir() {
+        module.join("Contents/Resources/assets")
+    } else {
+        module.parent()?.parent()?.join("Resources/assets")
+    };
+    #[cfg(target_os = "windows")]
+    let assets = module.parent()?.join("assets");
+    manifold_plugin_host::editor::native_editor_bundle(module, assets)
 }
 
 fn reassigned(instance: &Instance, source: u32, destination: u32) -> Option<Vec<u8>> {
     let source = source.checked_sub(HOST_SLOT_BASE)?;
-    if source > u32::MAX - HOST_SLOT_BASE || destination > u32::MAX - HOST_SLOT_BASE
-        || !crate::product::EXPORTED && destination >= manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as u32 {
+    if source > u32::MAX - HOST_SLOT_BASE
+        || destination > u32::MAX - HOST_SLOT_BASE
+        || !crate::product::EXPORTED
+            && destination >= manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as u32
+    {
         return None;
     }
     let bytes = instance.state_bytes()?;
@@ -299,29 +317,6 @@ fn reassigned(instance: &Instance, source: u32, destination: u32) -> Option<Vec<
     serde_json::to_vec(&document).ok()
 }
 
-#[cfg(test)]
-mod assignment_tests {
-    use super::*;
-    mod fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../manifold-native/tests/support/mixer_scale.rs"
-        ));
-    }
-
-    #[test]
-    fn mixer_wide_local_ids_survive_slot_swap_and_move() {
-        let instance = Instance::new(std::ptr::null(), &crate::GRAPH_DESCRIPTOR);
-        assert!(instance.restore(fixture::wide_mixer()));
-        let swapped = reassigned(&instance, HOST_SLOT_BASE, 1).unwrap();
-        fixture::assert_mixer_assignments(&swapped, 1, 0);
-        assert!(instance.restore(swapped));
-        let moved = reassigned(&instance, HOST_SLOT_BASE + 1, 17).unwrap();
-        fixture::assert_mixer_assignments(&moved, 17, 0);
-        assert!(instance.restore(moved));
-    }
-}
-
 /// Apply one editor request off the host main thread: capture and gesture
 /// requests go straight to their lock-free mailboxes; everything that
 /// rebuilds the graph waits for the host's main-thread callback.
@@ -336,7 +331,9 @@ fn handle(instance: &Instance, request: EditorRequest) {
         EditorRequest::CaptureStart { node, length } => {
             let accepted = match length {
                 Some(CaptureLength::Bars(bars)) => instance.request_capture_bars(node, bars),
-                Some(CaptureLength::Seconds(seconds)) => instance.request_capture_seconds(node, seconds),
+                Some(CaptureLength::Seconds(seconds)) => {
+                    instance.request_capture_seconds(node, seconds)
+                }
                 None => false,
             };
             if accepted {
@@ -354,13 +351,16 @@ fn handle(instance: &Instance, request: EditorRequest) {
                     gui.snapshot(instance);
                     gui.link.capture_result(true, "Captured source published. New notes use this take; compatible capture history was retained.");
                 }
-                Some(false) => gui.link.capture_result(false, "Capture failed; the project was not changed."),
+                Some(false) => gui
+                    .link
+                    .capture_result(false, "Capture failed; the project was not changed."),
                 None => {}
             }
         }
         EditorRequest::CaptureFreeArm { node } => {
             if instance.request_capture_free_arm(node) {
-                gui.link.status("Free capture armed. Press Stop free capture to publish.");
+                gui.link
+                    .status("Free capture armed. Press Stop free capture to publish.");
             } else {
                 gui.link.capture_result(false, "Free capture request was rejected. Keep the DAW processing audio and try again.");
             }
@@ -373,7 +373,11 @@ fn handle(instance: &Instance, request: EditorRequest) {
             }
         }
         EditorRequest::Gesture { kind, id, value } => {
-            let message = GuiMessage { kind, id, value: value as f32 };
+            let message = GuiMessage {
+                kind,
+                id,
+                value: value as f32,
+            };
             while gui.created.load(Ordering::Acquire) && !gui.enqueue(instance.host, message) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -484,19 +488,29 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
     let Some(bundle) = bundle() else {
         return false;
     };
-    #[cfg(any(target_os="macos",target_os="windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let (session, creator) = {
-        if !instance.has_creator() {return false;}
-        #[cfg(target_os="macos")]
-        let parent=unsafe {window.specific.cocoa} as usize;
-        #[cfg(target_os="windows")]
-        let parent=unsafe {window.specific.win32} as usize;
-        if parent==0 {return false;}
-        let host=instance.host as usize;
-        let Some(session)=(unsafe {EditorSession::embed(parent,bundle.assets,move || request_callback(host as *const clap_host))}) else{return false;};
+        if !instance.has_creator() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        let parent = unsafe { window.specific.cocoa } as usize;
+        #[cfg(target_os = "windows")]
+        let parent = unsafe { window.specific.win32 } as usize;
+        if parent == 0 {
+            return false;
+        }
+        let host = instance.host as usize;
+        let Some(session) = (unsafe {
+            EditorSession::embed(parent, bundle.assets, move || {
+                request_callback(host as *const clap_host)
+            })
+        }) else {
+            return false;
+        };
         (session, true)
     };
-    #[cfg(target_os="linux")]
+    #[cfg(target_os = "linux")]
     let (session, creator) = {
         let xid = unsafe { window.specific.x11 };
         if xid == 0 {
@@ -504,13 +518,15 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
         }
         let creator = instance.has_creator();
         let address = instance as *const Instance as usize;
-        let Some(session) = EditorSession::spawn(&bundle, xid as usize, creator, move |stdout, _running| {
-            let instance = unsafe { &*(address as *const Instance) };
-            manifold_plugin_host::editor::read_requests(BufReader::new(stdout), |request| {
-                handle(instance, request);
-                true
-            });
-        }) else {
+        let Some(session) =
+            EditorSession::spawn(&bundle, xid as usize, creator, move |stdout, _running| {
+                let instance = unsafe { &*(address as *const Instance) };
+                manifold_plugin_host::editor::read_requests(BufReader::new(stdout), |request| {
+                    handle(instance, request);
+                    true
+                });
+            })
+        else {
             return false;
         };
         (session, creator)
@@ -522,4 +538,27 @@ unsafe extern "C" fn show(plugin: *const clap_plugin) -> bool {
 }
 unsafe extern "C" fn hide(plugin: *const clap_plugin) -> bool {
     unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(HIDE_COMMAND))
+}
+
+#[cfg(test)]
+mod assignment_tests {
+    use super::*;
+    mod fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../manifold-native/tests/support/mixer_scale.rs"
+        ));
+    }
+
+    #[test]
+    fn mixer_wide_local_ids_survive_slot_swap_and_move() {
+        let instance = Instance::new(std::ptr::null(), &crate::GRAPH_DESCRIPTOR);
+        assert!(instance.restore(fixture::wide_mixer()));
+        let swapped = reassigned(&instance, HOST_SLOT_BASE, 1).unwrap();
+        fixture::assert_mixer_assignments(&swapped, 1, 0);
+        assert!(instance.restore(swapped));
+        let moved = reassigned(&instance, HOST_SLOT_BASE + 1, 17).unwrap();
+        fixture::assert_mixer_assignments(&moved, 17, 0);
+        assert!(instance.restore(moved));
+    }
 }

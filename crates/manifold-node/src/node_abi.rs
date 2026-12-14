@@ -141,7 +141,11 @@ impl ModuleHost {
             return 0;
         };
         let (meta, rest) = self.resource_staging.split_at(meta_len);
-        u32::from(node_slot.node.receive_resource(slot, kind, meta, &rest[..data_len]))
+        u32::from(
+            node_slot
+                .node
+                .receive_resource(slot, kind, meta, &rest[..data_len]),
+        )
     }
 
     /// Deliver `resource_staging[..args_len]` to [`CustomNode::apply_command`].
@@ -156,7 +160,11 @@ impl ModuleHost {
         let Some(Some(node_slot)) = self.slots.get_mut(index) else {
             return 0;
         };
-        u32::from(node_slot.node.apply_command(opcode, &self.resource_staging[..args_len]))
+        u32::from(
+            node_slot
+                .node
+                .apply_command(opcode, &self.resource_staging[..args_len]),
+        )
     }
 
     /// Export a typed resource (or probe its `(total_meta, total_data)` size when
@@ -185,7 +193,9 @@ impl ModuleHost {
         };
         if total == 0 {
             let Some((meta_len, data_len)) =
-                node_slot.node.export_resource(slot, kind, offset, &mut [], &mut [])
+                node_slot
+                    .node
+                    .export_resource(slot, kind, offset, &mut [], &mut [])
             else {
                 return 0;
             };
@@ -198,8 +208,9 @@ impl ModuleHost {
         }
         let (meta_buf, rest) = self.resource_staging.split_at_mut(max_meta);
         let data_buf = &mut rest[..max_data];
-        let Some((meta_len, data_len)) =
-            node_slot.node.export_resource(slot, kind, offset, meta_buf, data_buf)
+        let Some((meta_len, data_len)) = node_slot
+            .node
+            .export_resource(slot, kind, offset, meta_buf, data_buf)
         else {
             return 0;
         };
@@ -386,10 +397,10 @@ impl ModuleHost {
     }
 
     pub fn destroy(&mut self, handle: u32) {
-        if let Some(index) = handle.checked_sub(1).map(|i| i as usize) {
-            if let Some(entry) = self.slots.get_mut(index) {
-                *entry = None;
-            }
+        if let Some(index) = handle.checked_sub(1).map(|i| i as usize)
+            && let Some(entry) = self.slots.get_mut(index)
+        {
+            *entry = None;
         }
     }
 
@@ -484,8 +495,8 @@ impl ModuleHost {
 
         let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
         let out_count = slot.spec.outputs.len().min(MAX_CUSTOM_PORTS);
-        for port in 0..out_count {
-            output_signals[port] = slot.spec.outputs[port].signal;
+        for (signal, output) in output_signals.iter_mut().zip(&slot.spec.outputs) {
+            *signal = output.signal;
         }
 
         let out0_len = if out_count > 0 && output_signals[0] == SignalKind::Partials {
@@ -536,7 +547,15 @@ impl ModuleHost {
             .unwrap_or(f32::NAN)
     }
 
-    pub fn send_event(&mut self, handle: u32, kind: u32, a: u32, b: u32, c: u32, value: f32) -> u32 {
+    pub fn send_event(
+        &mut self,
+        handle: u32,
+        kind: u32,
+        a: u32,
+        b: u32,
+        c: u32,
+        value: f32,
+    ) -> u32 {
         let Some(slot) = self.slot_mut(handle) else {
             return 0;
         };
@@ -566,15 +585,29 @@ pub fn encode_event(event: EventKind) -> (u32, u32, u32, u32, f32) {
             channel,
             note,
             velocity,
-        } => (0, u32::from(channel), u32::from(note), u32::from(velocity), 0.0),
+        } => (
+            0,
+            u32::from(channel),
+            u32::from(note),
+            u32::from(velocity),
+            0.0,
+        ),
         EventKind::NoteOff { channel, note } => (1, u32::from(channel), u32::from(note), 0, 0.0),
         EventKind::AllNotesOff => (2, 0, 0, 0, 0.0),
-        EventKind::PitchBend { channel, value } => (3, u32::from(channel), u32::from(value), 0, 0.0),
+        EventKind::PitchBend { channel, value } => {
+            (3, u32::from(channel), u32::from(value), 0, 0.0)
+        }
         EventKind::ControlChange {
             channel,
             controller,
             value,
-        } => (4, u32::from(channel), u32::from(controller), u32::from(value), 0.0),
+        } => (
+            4,
+            u32::from(channel),
+            u32::from(controller),
+            u32::from(value),
+            0.0,
+        ),
         EventKind::Control { index, value } => (5, u32::from(index), 0, 0, value),
     }
 }
@@ -825,8 +858,8 @@ macro_rules! export_node_module {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::custom_node::{CustomParamSpec, CustomPortSpec};
     use crate::GraphError;
+    use crate::custom_node::{CustomParamSpec, CustomPortSpec};
 
     struct GainNode {
         gain: f32,
@@ -856,7 +889,11 @@ mod tests {
             None
         }
         fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-            if slot != 0 || kind != crate::resource::STEREO_PCM || meta.len() != 1 || data.len() % 2 != 0 {
+            if slot != 0
+                || kind != crate::resource::STEREO_PCM
+                || meta.len() != 1
+                || !data.len().is_multiple_of(2)
+            {
                 return false;
             }
             self.table = data[..data.len() / 2].to_vec();
@@ -915,8 +952,16 @@ mod tests {
         fn spec(&self) -> &CustomNodeSpec {
             &self.0
         }
-        fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
-            Ok(Box::new(TableNode { table: Vec::new(), offset: 0 }))
+        fn prepare(
+            &self,
+            _c: &CustomNodeConfig,
+            _sr: f32,
+            _mf: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(TableNode {
+                table: Vec::new(),
+                offset: 0,
+            }))
         }
     }
 
@@ -983,7 +1028,9 @@ mod tests {
             version: "0.1.0".into(),
             inputs: vec![CustomPortSpec::audio("audio")],
             outputs: vec![CustomPortSpec::audio("out")],
-            parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 4.0, 1.0, "x")],
+            parameters: vec![CustomParamSpec::float(
+                0, "gain", "Gain", 0.0, 4.0, 1.0, "x",
+            )],
         })
     }
 
@@ -1003,14 +1050,25 @@ mod tests {
         let gain = host.create("acme/gain", "{}", 48_000.0, 4);
 
         // meta [rate] + planar stereo [L0..L5, R0..R5]
-        let payload = [44_100.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0];
+        let payload = [
+            44_100.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0,
+        ];
         let ptr = host.resource_buffer(payload.len());
         unsafe { std::slice::from_raw_parts_mut(ptr, payload.len()).copy_from_slice(&payload) };
-        assert_eq!(host.receive_resource(table, 0, crate::resource::STEREO_PCM, 1, 12), 1);
+        assert_eq!(
+            host.receive_resource(table, 0, crate::resource::STEREO_PCM, 1, 12),
+            1
+        );
         // Nodes without a resource port reject uploads instead of breaking.
-        assert_eq!(host.receive_resource(gain, 0, crate::resource::STEREO_PCM, 1, 12), 0);
+        assert_eq!(
+            host.receive_resource(gain, 0, crate::resource::STEREO_PCM, 1, 12),
+            0
+        );
         // Out-of-range lengths are rejected before reaching the node.
-        assert_eq!(host.receive_resource(table, 0, crate::resource::STEREO_PCM, 1, 9999), 0);
+        assert_eq!(
+            host.receive_resource(table, 0, crate::resource::STEREO_PCM, 1, 9999),
+            0
+        );
 
         unsafe { *host.resource_buffer(1) = 2.0 };
         assert_eq!(host.apply_command(table, 1, 1), 1);
@@ -1020,9 +1078,15 @@ mod tests {
         assert_eq!(out, &[0.3, 0.4, 0.5, 0.6]);
 
         // Probe & export resource back out through the generic port.
-        assert_eq!(host.export_resource(table, 0, crate::resource::STEREO_PCM, 0, 0, 0), 1);
+        assert_eq!(
+            host.export_resource(table, 0, crate::resource::STEREO_PCM, 0, 0, 0),
+            1
+        );
         assert_eq!((host.export_meta_len(), host.export_data_len()), (1, 6));
-        assert_eq!(host.export_resource(table, 0, crate::resource::STEREO_PCM, 2, 1, 4), 1);
+        assert_eq!(
+            host.export_resource(table, 0, crate::resource::STEREO_PCM, 2, 1, 4),
+            1
+        );
         let exported = unsafe { std::slice::from_raw_parts(host.export_ptr(), 5) };
         assert_eq!(exported, &[6.0, 0.3, 0.4, 0.5, 0.6]);
 

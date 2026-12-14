@@ -12,8 +12,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("stereo float32 input required".into());
     }
     let source: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|part| f32::from_le_bytes(part.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|part| f32::from_le_bytes(*part))
         .collect();
     let rate: f32 = args[3].parse()?;
     let block: usize = args[4].parse()?;

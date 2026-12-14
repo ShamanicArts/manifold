@@ -74,9 +74,16 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 Before pushing or opening a PR, run the checks matching what you changed:
 
 ```sh
-# Rust core, services, and QuickJS host tests
-cargo test -p manifold-core -p manifold-services
-cargo test -p manifold-project-js --test custom_nodes --test interrupted_array_search
+# Rust formatting, lints, and tests (every crate except the GUI clients
+# manifold-editor and manifold-ui, which need GTK/WebKit dev headers)
+RUST_PACKAGES="-p manifold-node -p manifold-core \
+  -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper \
+  -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape \
+  -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services \
+  -p manifold-plugin-host -p manifold-clap -p manifold-vst3"
+cargo fmt --all --check
+cargo clippy $RUST_PACKAGES --all-targets -- -D warnings
+cargo test $RUST_PACKAGES
 
 # WebAssembly runtimes (requires: rustup target add wasm32-unknown-unknown)
 ./scripts/build-wasm.sh
@@ -86,6 +93,7 @@ cargo test -p manifold-project-js --test custom_nodes --test interrupted_array_s
 npm --prefix packages/manifold ci
 npm --prefix packages/manifold-ui-web ci
 npm --prefix web install
+npm --prefix web run format:check
 npx --prefix web tsc --project packages/manifold/tsconfig.json
 npm --prefix web test
 npm --prefix web run build
@@ -106,7 +114,20 @@ Write tests that verify real behavior someone depends on (audio output, state ro
 
 ---
 
-## 5. Commit & Attribution Policy
+## 5. Coding Style & Hygiene
+
+- **Minimal dependencies.** Add a crate or npm package only when it earns its place, and keep it MIT-clean (§1). `manifold-core` depends on no pack crates. The JS packages stay dependency-light: plain ESM with hand-authored `.d.ts` files, usable without a bundler.
+- **Readable, breathable code.** Write code for the next reader. No token-golfed multi-statement one-liners, no long chained ternaries, no clever compression that hides control flow. Name things for what they mean in the audio domain.
+- **Formatters and lints are enforced in CI:**
+  - Rust: `rustfmt.toml` (`edition = "2024"`, `max_width = 100`) — run `cargo fmt --all`.
+  - Rust: `cargo clippy --all-targets -- -D warnings` must be clean. Fix lints in code. A narrow `#[allow(clippy::...)]` is acceptable only where the lint is genuinely wrong for the site (for example `too_many_arguments` on a DSP kernel, or `not_unsafe_ptr_arg_deref` on an FFI entry point), with a short comment saying why. Never blanket-allow lints at crate level.
+  - JS/TS: Prettier (`.prettierrc.json`) — run `npm --prefix web run format:check`.
+- **Focused modules.** Split files by responsibility. When a consumer-facing file grows past roughly 600 lines, it is usually doing more than one job; break it up along those jobs rather than letting it grow.
+- **Invariants first.** Style never overrides §2: real-time audio discipline, typed multi-port routing, and the single `manifold-node-v1` port still come first.
+
+---
+
+## 6. Commit & Attribution Policy
 
 - **Human authorship only:** Commits are authored by the human contributor responsible for the change.
 - **No `Co-Authored-By:` trailers and no AI/agent/bot author or committer names/emails.** CI (`commit-attribution`) scans every commit and fails automatically if any `Co-Authored-By:` trailer or AI tool identity appears.

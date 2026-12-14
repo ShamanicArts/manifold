@@ -190,20 +190,28 @@ impl EditorInbox {
                 ))
             }
             "slot-assign" => {
-                let id = message["id"].as_u64().and_then(|id| u32::try_from(id).ok())?;
-                let slot = message["slot"].as_u64().and_then(|slot| u32::try_from(slot).ok())?;
+                let id = message["id"]
+                    .as_u64()
+                    .and_then(|id| u32::try_from(id).ok())?;
+                let slot = message["slot"]
+                    .as_u64()
+                    .and_then(|slot| u32::try_from(slot).ok())?;
                 (id >= HOST_SLOT_BASE && slot <= u32::MAX - HOST_SLOT_BASE)
                     .then_some(EditorRequest::Assign { id, slot })
             }
             "route" => {
-                let to = message["to"].as_u64().and_then(|to| u32::try_from(to).ok())?;
+                let to = message["to"]
+                    .as_u64()
+                    .and_then(|to| u32::try_from(to).ok())?;
                 let input = message["input"]
                     .as_str()
                     .filter(|input| input.len() <= MAX_PORT_NAME)?;
                 let from = if message["from"].is_null() {
                     None
                 } else {
-                    let node = message["from"].as_u64().and_then(|node| u32::try_from(node).ok())?;
+                    let node = message["from"]
+                        .as_u64()
+                        .and_then(|node| u32::try_from(node).ok())?;
                     let port = message["output"]
                         .as_str()
                         .filter(|port| port.len() <= MAX_PORT_NAME)?;
@@ -262,10 +270,10 @@ pub fn read_requests(reader: impl BufRead, mut handle: impl FnMut(EditorRequest)
     let mut inbox = EditorInbox::new();
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        if let Some(request) = inbox.decode(&line) {
-            if !handle(request) {
-                break;
-            }
+        if let Some(request) = inbox.decode(&line)
+            && !handle(request)
+        {
+            break;
         }
     }
 }
@@ -303,7 +311,9 @@ pub fn loaded_module_path() -> Option<PathBuf> {
     if unsafe { libc::dladdr(address, &mut info) } == 0 || info.dli_fname.is_null() {
         return None;
     }
-    Some(PathBuf::from(unsafe { CStr::from_ptr(info.dli_fname) }.to_str().ok()?))
+    Some(PathBuf::from(
+        unsafe { CStr::from_ptr(info.dli_fname) }.to_str().ok()?,
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -328,7 +338,9 @@ pub fn loaded_module_path() -> Option<PathBuf> {
     if len == 0 || len as usize >= text.len() {
         return None;
     }
-    Some(PathBuf::from(String::from_utf16(&text[..len as usize]).ok()?))
+    Some(PathBuf::from(
+        String::from_utf16(&text[..len as usize]).ok()?,
+    ))
 }
 
 /// One live editor: a Linux child process with its stdout reader thread, or
@@ -412,7 +424,11 @@ pub struct EditorSession {
 impl EditorSession {
     /// # Safety
     /// `parent` is a live NSView/HWND on this thread, valid until `stop`.
-    pub unsafe fn embed(parent: usize, assets: PathBuf, on_tick: impl Fn() + 'static) -> Option<Self> {
+    pub unsafe fn embed(
+        parent: usize,
+        assets: PathBuf,
+        on_tick: impl Fn() + 'static,
+    ) -> Option<Self> {
         match unsafe { manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, on_tick) } {
             Ok(view) => Some(Self { view }),
             Err(error) => {
@@ -461,7 +477,9 @@ impl EditorLink {
     /// True when a session is installed (or the lock is unusable), so a
     /// second attach must be refused.
     pub fn is_open(&self) -> bool {
-        self.session.lock().map_or(true, |session| session.is_some())
+        self.session
+            .lock()
+            .map_or(true, |session| session.is_some())
     }
 
     /// Install a freshly opened session. Refuses (and stops it) if another
@@ -526,13 +544,22 @@ impl EditorLink {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn poll(&self) -> Option<Vec<String>> {
         let session = self.session.try_lock().ok()?;
-        Some(session.as_ref().map(EditorSession::poll).unwrap_or_default())
+        Some(
+            session
+                .as_ref()
+                .map(EditorSession::poll)
+                .unwrap_or_default(),
+        )
     }
 
     /// Close the editor and join its reader. Safe to call repeatedly.
     pub fn close(&self) {
         self.ready.store(false, Ordering::Release);
-        let session = self.session.lock().ok().and_then(|mut session| session.take());
+        let session = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|mut session| session.take());
         if let Some(session) = session {
             session.stop();
         }
@@ -638,12 +665,20 @@ mod tests {
     fn chunked_import_reassembles_and_rejects_bad_transfers() {
         let mut inbox = EditorInbox::new();
         let project = b"{\"signal\":{}}".repeat(400);
-        assert!(inbox
-            .decode(&line(json!({"kind":"import-start","name":"p.json","size":project.len()})))
-            .is_none());
+        assert!(
+            inbox
+                .decode(&line(
+                    json!({"kind":"import-start","name":"p.json","size":project.len()})
+                ))
+                .is_none()
+        );
         for chunk in project.chunks(2048) {
             let data = base64::engine::general_purpose::STANDARD.encode(chunk);
-            assert!(inbox.decode(&line(json!({"kind":"import-chunk","data":data}))).is_none());
+            assert!(
+                inbox
+                    .decode(&line(json!({"kind":"import-chunk","data":data})))
+                    .is_none()
+            );
         }
         assert_eq!(
             inbox.decode(&line(json!({"kind":"import-end"}))),
@@ -657,7 +692,9 @@ mod tests {
         let data = base64::engine::general_purpose::STANDARD.encode(b"abc");
         assert_eq!(
             inbox.decode(&line(json!({"kind":"import-chunk","data":data}))),
-            Some(EditorRequest::Import(Err("project transfer exceeded its size")))
+            Some(EditorRequest::Import(Err(
+                "project transfer exceeded its size"
+            )))
         );
         assert!(inbox.decode(&line(json!({"kind":"import-end"}))).is_none());
 
@@ -676,12 +713,26 @@ mod tests {
         let id = HOST_SLOT_BASE + 3;
         assert_eq!(
             inbox.decode(&line(json!({"kind":"parameter","id":id,"value":0.25}))),
-            Some(EditorRequest::Gesture { kind: GestureKind::Value, id, value: 0.25 })
+            Some(EditorRequest::Gesture {
+                kind: GestureKind::Value,
+                id,
+                value: 0.25
+            })
         );
-        assert!(inbox.decode(&line(json!({"kind":"parameter","id":id,"value":1.5}))).is_none());
-        assert!(inbox.decode(&line(json!({"kind":"gesture-begin","id":3}))).is_none());
-        assert!(inbox
-            .decode(&json!({"kind":"gesture-begin","id":id,"version":2}).to_string())
-            .is_none());
+        assert!(
+            inbox
+                .decode(&line(json!({"kind":"parameter","id":id,"value":1.5})))
+                .is_none()
+        );
+        assert!(
+            inbox
+                .decode(&line(json!({"kind":"gesture-begin","id":3})))
+                .is_none()
+        );
+        assert!(
+            inbox
+                .decode(&json!({"kind":"gesture-begin","id":id,"version":2}).to_string())
+                .is_none()
+        );
     }
 }

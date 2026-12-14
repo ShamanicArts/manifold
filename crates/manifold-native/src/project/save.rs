@@ -30,14 +30,14 @@ impl PreparedNativeProject {
         // rings on this control thread, never in the audio callback.
         for node in &self.node_identities {
             if !saves_ring_as_asset(node_capabilities(&node.kind, &self.registry))
-                || !self.processor.has_prepared_node(node.id.into())
+                || !self.processor.has_prepared_node(node.id)
             {
                 continue;
             }
             let node_id = node.id as u32;
             let frames = self
                 .processor
-                .capture_length(node.id.into())
+                .capture_length(node.id)
                 .ok_or(ProjectError::Invalid("recording loop cannot be saved"))?;
             if frames == 0 {
                 if let Some(assets) = self
@@ -52,7 +52,7 @@ impl PreparedNativeProject {
             let mut stereo = vec![0.0; frames * 2];
             if self
                 .processor
-                .copy_stopped_loop_interleaved(node.id.into(), 0, &mut stereo)
+                .copy_stopped_loop_interleaved(node.id, 0, &mut stereo)
                 != frames
             {
                 return Err(ProjectError::Invalid("loop changed during save"));
