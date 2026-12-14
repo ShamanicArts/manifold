@@ -3,7 +3,7 @@ name = "manifold-pack-tape"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "M-201 TapeDeck pack for Manifold — standalone manifold-tape.wasm host ABI plus a manifold/tape-deck CustomNode."
+description = "M-201 TapeDeck pack for Manifold — manifold/tape-deck CustomNode over manifold-node-v1."
 repository = "https://github.com/ShamanicArts/manifold"
 keywords = ["audio", "dsp", "wasm", "manifold"]
 categories = ["multimedia::audio", "wasm"]
@@ -18,6 +18,6 @@ manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper", de
 
 [features]
 default = ["module"]
-# Export the standalone manifold-tape.wasm ABI (manifold_tape_* + manifold-node-v1).
+# Export the manifold-node-v1 cdylib ABI for packs/manifold-tape.wasm.
 # Crates that link this pack as an rlib turn default features off.
 module = []

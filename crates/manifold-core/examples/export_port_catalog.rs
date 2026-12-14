@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use manifold_core::custom_node::NodeRegistry;
+use manifold_core::custom_node::{NodeRegistry, decimal_f64};
 use manifold_core::node_catalog::{WORKSPACE_TYPES, constructor_fields};
 use manifold_core::parameter_catalog::workspace_parameters;
 use serde_json::{Value, json};
@@ -62,15 +62,38 @@ fn main() {
                     })
                 })
                 .collect();
-            let parameters: Vec<_> = workspace_parameters(id)
-                .iter()
-                .map(|spec| {
-                    json!({
-                        "id": spec.id, "min": spec.min, "max": spec.max,
-                        "default": spec.default, "discrete": spec.discrete,
+            let parameters: Vec<_> = match &kind {
+                manifold_core::graph::NodeKind::Custom { spec, .. } => spec
+                    .parameters
+                    .iter()
+                    .map(|param| {
+                        json!({
+                            "id": param.id,
+                            "min": decimal_f64(param.min),
+                            "max": decimal_f64(param.max),
+                            "default": decimal_f64(param.default),
+                            "discrete": param.discrete,
+                        })
                     })
-                })
-                .collect();
+                    .collect(),
+                _ => workspace_parameters(id)
+                    .iter()
+                    .map(|spec| {
+                        json!({
+                            "id": spec.id, "min": spec.min, "max": spec.max,
+                            "default": spec.default, "discrete": spec.discrete,
+                        })
+                    })
+                    .collect(),
+            };
+            let capabilities = match &kind {
+                manifold_core::graph::NodeKind::Custom { spec, .. } => registry
+                    .get(&spec.type_id)
+                    .map(|factory| factory.capabilities())
+                    .filter(|caps| !caps.is_none())
+                    .map(|caps| caps.to_json()),
+                _ => None,
+            };
             let args = match arg_count {
                 0 => json!({}),
                 1 => json!({ "a": a }),
@@ -83,11 +106,18 @@ fn main() {
                 if let Some(max) = field.max { value["max"] = json!(max); }
                 (field.name, value)
             }).collect();
-            (
-                id,
-                json!({ "code": code, "args": args, "inputs": inputs, "outputs": outputs,
-                    "parameters": parameters, "configuration": configuration }),
-            )
+            let mut record = json!({
+                "code": code,
+                "args": args,
+                "inputs": inputs,
+                "outputs": outputs,
+                "parameters": parameters,
+                "configuration": configuration,
+            });
+            if let Some(caps) = capabilities {
+                record["capabilities"] = caps;
+            }
+            (id, record)
         })
         .collect();
     println!("// Generated from manifold-core graph metadata. Run scripts/update-port-catalog.sh.");

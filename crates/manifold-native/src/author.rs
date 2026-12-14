@@ -65,10 +65,14 @@ impl AuthoredNode {
 
     /// Physical bounds of one node-local parameter.
     fn parameter_bounds(&self, id: u32) -> Option<(f64, f64, bool)> {
-        if let (None, NodeKind::Custom { spec, .. }) = (&self.spec, &self.kind) {
-            return spec
-                .parameter_by_id(id)
-                .map(|p| (f64::from(p.min), f64::from(p.max), p.discrete));
+        if let NodeKind::Custom { spec, .. } = &self.kind {
+            return spec.parameter_by_id(id).map(|p| {
+                (
+                    manifold_core::custom_node::decimal_f64(p.min),
+                    manifold_core::custom_node::decimal_f64(p.max),
+                    p.discrete,
+                )
+            });
         }
         workspace_parameter(self.spec?.id, id).map(|p| (p.min, p.max, p.discrete))
     }
@@ -792,6 +796,15 @@ impl GraphWorkspace {
         if !spec.matches_kind(&kind) {
             return Err(AuthorError::UnknownType);
         }
+        let custom_params: Option<Vec<(u32, f64)>> = match &kind {
+            NodeKind::Custom { spec, .. } => Some(
+                spec.parameters
+                    .iter()
+                    .map(|p| (p.id, manifold_core::custom_node::decimal_f64(p.default)))
+                    .collect(),
+            ),
+            _ => None,
+        };
         self.nodes.insert(
             id,
             AuthoredNode {
@@ -800,9 +813,15 @@ impl GraphWorkspace {
                 arguments: [spec.a, spec.b],
             },
         );
-        for parameter in workspace_parameters(type_id) {
-            self.parameters
-                .insert((id, parameter.id), parameter.default);
+        if let Some(params) = custom_params {
+            for (param_id, default) in params {
+                self.parameters.insert((id, param_id), default);
+            }
+        } else {
+            for parameter in workspace_parameters(type_id) {
+                self.parameters
+                    .insert((id, parameter.id), parameter.default);
+            }
         }
         Ok(())
     }

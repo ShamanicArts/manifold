@@ -15,6 +15,12 @@ for (const id of ids) {
     console.log(`    readonly ${direction}: readonly [${ports.join(', ')}];`);
   }
   console.log('    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];');
+  if (spec.capabilities) {
+    const capFields = Object.entries(spec.capabilities)
+      .map(([key, value]) => `readonly ${key}: ${typeof value === 'number' ? value : value ? 'true' : 'false'}`)
+      .join('; ');
+    console.log(`    readonly capabilities: { ${capFields} };`);
+  }
   console.log('  };');
 }
 console.log('};');

@@ -1,4 +1,6 @@
 // Control-side resource compatibility. PCM comparison never runs in audio.
+import { nodeCapabilities } from './workspace-validation.js';
+
 export function resourceTransfers(previous, next, identity) {
   if (!previous) return [];
   const effectiveAssets = (project) => {
@@ -11,15 +13,11 @@ export function resourceTransfers(previous, next, identity) {
     newAssets = effectiveAssets(next);
   return identity.filter((pair) => {
     const node = next.signal.nodes.find((node) => node.id === pair.nextId);
+    const caps = nodeCapabilities(node);
+    if (!caps.transfersState || caps.captureRing || caps.loopLayer) return false;
+    if (!caps.acceptsPcmAsset) return true; // Rust also checks capture size and upstream audio identity.
     if (
-      node.type === 'phase-vocoder' ||
-      node.type === 'sample-instrument' ||
-      node.type === 'granulator'
-    )
-      return true; // Rust also checks capture size and upstream audio identity.
-    if (!['sample-region', 'sample-instrument'].includes(node.type)) return false;
-    if (
-      node.type === 'sample-region' &&
+      caps.supportsSampleSharing &&
       next.signal.initialParameters.some(
         (p) => p.nodeId === pair.nextId && p.id === 7 && p.value >= 0.5,
       )

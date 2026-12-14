@@ -565,13 +565,23 @@ fn every_pack_catalog_parameter_reads_back_its_target() {
         if plan.node_active(2).is_none() {
             continue; // pruned: not on an audible path and not a root
         }
-        for parameter in manifold_core::parameter_catalog::workspace_parameters(spec.id) {
+        let param_ids: Vec<u32> = if let Some(factory) =
+            manifold_native::packs::official_registry().get(&format!("manifold/{}", spec.id))
+        {
+            factory.spec().parameters.iter().map(|p| p.id).collect()
+        } else {
+            manifold_core::parameter_catalog::workspace_parameters(spec.id)
+                .iter()
+                .map(|p| p.id)
+                .collect()
+        };
+        for param_id in param_ids {
             assert!(
-                plan.parameter_target(2, parameter.id)
+                plan.parameter_target(2, param_id)
                     .is_some_and(f32::is_finite),
                 "{} parameter {} has no target readback",
                 spec.id,
-                parameter.id
+                param_id
             );
         }
     }

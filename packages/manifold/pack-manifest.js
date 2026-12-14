@@ -113,7 +113,7 @@ export const PACK_MANIFEST = Object.freeze({
     url: new URL('./runtime/packs/manifold-looper.wasm', import.meta.url),
     types: packTypes(LOOPER_TYPES),
   }),
-  // Standalone M-201 TapeDeck: `manifold/tape-deck` node plus the manifold_tape_* ABI.
+  // Standalone M-201 TapeDeck: `manifold/tape-deck` node over manifold-node-v1.
   // No built-in catalog type maps here; load it explicitly by URL.
   'manifold-tape': Object.freeze({
     id: 'manifold-tape',

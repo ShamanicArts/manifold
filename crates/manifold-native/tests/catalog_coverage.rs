@@ -111,12 +111,39 @@ fn expanded_catalog_prepares_wires_and_processes_real_audio_and_midi() {
                 connections.extend([edge(4, 12, 0), edge(12, 3, 0)]);
             }
         }
+        let node_params = |type_id: &str| -> Vec<(u32, f64, f64, f64)> {
+            if let Some(factory) =
+                manifold_native::packs::official_registry().get(&format!("manifold/{type_id}"))
+            {
+                factory
+                    .spec()
+                    .parameters
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.id,
+                            manifold_core::custom_node::decimal_f64(p.min),
+                            manifold_core::custom_node::decimal_f64(p.max),
+                            manifold_core::custom_node::decimal_f64(p.default),
+                        )
+                    })
+                    .collect()
+            } else {
+                workspace_parameters(type_id)
+                    .iter()
+                    .map(|p| (p.id, p.min, p.max, p.default))
+                    .collect()
+            }
+        };
         let parameters: Vec<_> = nodes
             .iter()
             .flat_map(|node| {
-                workspace_parameters(node["type"].as_str().unwrap())
-                    .iter()
-                    .map(|p| json!({"nodeId":node["id"],"id":p.id,"value":p.default}))
+                let node_id = node["id"].clone();
+                node_params(node["type"].as_str().unwrap())
+                    .into_iter()
+                    .map(move |(param_id, _, _, default)| {
+                        json!({"nodeId": node_id, "id": param_id, "value": default})
+                    })
             })
             .collect();
         let document = json!({"format":"manifold.project","schemaVersion":1,"projectId":"manifold.graph-workspace",
@@ -125,9 +152,12 @@ fn expanded_catalog_prepares_wires_and_processes_real_audio_and_midi() {
         let project = NativeProject::parse(&serde_json::to_vec(&document).unwrap())
             .unwrap_or_else(|error| panic!("{id}: {error:?}"));
         let mut plan = project.prepare_patchable(48_000., 128).unwrap().into_plan();
-        for p in workspace_parameters(id) {
-            for value in [p.min, p.max, p.default] {
-                assert!(plan.set_parameter(4, p.id, value as f32), "{id}:{}", p.id);
+        for (param_id, min, max, default) in node_params(id) {
+            for value in [min, max, default] {
+                assert!(
+                    plan.set_parameter(4, param_id, value as f32),
+                    "{id}:{param_id}"
+                );
             }
         }
         if id == "constant" {

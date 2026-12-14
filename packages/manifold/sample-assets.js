@@ -1,10 +1,20 @@
-export const SAMPLE_TYPES = new Set([
-  'sample-region',
-  'sample-instrument',
-  'granulator',
-  'main-voice-bank',
-]);
-export const PCM_ASSET_TYPES = new Set([...SAMPLE_TYPES, 'loop-capture', 'loop-layer']);
+import { PORT_CATALOG } from './catalog.generated.js';
+
+export const PCM_ASSET_TYPES = new Set(
+  Object.entries(PORT_CATALOG)
+    .filter(([, entry]) => entry.capabilities?.acceptsPcmAsset)
+    .map(([type]) => type),
+);
+export const SAMPLE_TYPES = new Set(
+  Object.entries(PORT_CATALOG)
+    .filter(
+      ([, entry]) =>
+        entry.capabilities?.acceptsPcmAsset &&
+        !entry.capabilities?.captureRing &&
+        !entry.capabilities?.loopLayer,
+    )
+    .map(([type]) => type),
+);
 
 // Cache successful validation of immutable encoded strings, never decoded
 // buffers or caller-owned objects. Bound both entry count and UTF-16 storage;

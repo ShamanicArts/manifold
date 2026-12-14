@@ -233,10 +233,29 @@ fn native_reader_accepts_every_shared_workspace_type_and_legacy_fixed_gain() {
         if spec.arg_count >= 2 {
             node["b"] = json!(spec.b);
         }
-        let parameters: Vec<_> = workspace_parameters(spec.id)
-            .iter()
-            .map(|parameter| json!({ "nodeId": 4, "id": parameter.id, "value": parameter.default }))
-            .collect();
+        let parameters: Vec<_> = if let Some(factory) =
+            crate::packs::official_registry().get(&format!("manifold/{}", spec.id))
+        {
+            factory
+                .spec()
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    json!({
+                        "nodeId": 4,
+                        "id": parameter.id,
+                        "value": manifold_core::custom_node::decimal_f64(parameter.default),
+                    })
+                })
+                .collect()
+        } else {
+            workspace_parameters(spec.id)
+                    .iter()
+                    .map(|parameter| {
+                        json!({ "nodeId": 4, "id": parameter.id, "value": parameter.default })
+                    })
+                    .collect()
+        };
         let mut document = json!({
             "format": "manifold.project", "schemaVersion": 1,
             "projectId": "manifold.graph-workspace",
