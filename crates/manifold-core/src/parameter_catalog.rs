@@ -120,11 +120,6 @@ const WAVE_SHAPER: [ParameterSpec; 8] = [
     p(6, 0.0, 1.0, 1.0, false),
     p(7, 1.0, 4.0, 2.0, true),
 ];
-const LEGACY_FILTER: [ParameterSpec; 3] = [
-    p(0, 20.0, 18000.0, 1400.0, false),
-    p(1, 0.0, 1.0, 0.1, false),
-    p(2, 0.0, 1.0, 1.0, false),
-];
 
 const SVF: [ParameterSpec; 4] = [
     p(0, 0.0, 3.0, 0.0, true),
@@ -473,7 +468,6 @@ pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
         "modulated-svf" => &MODULATED_SVF,
         "eq8" => &EQ8,
         "wave-shaper" => &WAVE_SHAPER,
-        "legacy-filter" => &LEGACY_FILTER,
         "loop-capture" => &LOOP_CAPTURE,
         "oscillator" => &OSCILLATOR,
         "extended-oscillator" => &EXTENDED_OSCILLATOR,

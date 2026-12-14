@@ -7,7 +7,6 @@
 //! additionally exported through the `manifold-node-v1` ABI as
 //! `manifold-spectral.wasm` so the lean core `manifold.wasm` can omit them.
 
-pub mod biquad_filter;
 pub mod eq8;
 pub mod fft_spectrum;
 pub mod granulator;

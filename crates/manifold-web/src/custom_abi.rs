@@ -59,21 +59,19 @@ pub unsafe extern "C" fn manifold_custom_registry_manifest_copy(ptr: *mut u8, ca
     json.len()
 }
 
-/// Add to the active `manifold_graph_begin` builder (selector 0). Config is a JSON
-/// object. No borrowed bytes survive this call.
+/// Add a registered custom/external node to the active `manifold_graph_begin` builder.
+/// Config is a JSON object. No borrowed bytes survive this call.
 ///
 /// # Safety
 /// Both non-null pointers must be readable for the corresponding byte lengths.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_add_custom_node(
-    builder: u32,
+pub(crate) unsafe fn add_custom_node(
     id: u32,
     type_ptr: *const u8,
     type_len: usize,
     config_ptr: *const u8,
     config_len: usize,
 ) -> u32 {
-    if builder != 0 || type_ptr.is_null() || config_ptr.is_null() {
+    if type_ptr.is_null() || config_ptr.is_null() {
         return 0;
     }
     let type_bytes = unsafe { std::slice::from_raw_parts(type_ptr, type_len) };
@@ -175,8 +173,7 @@ mod tests {
         );
 
         let add = |name: &str, cfg: &str| unsafe {
-            manifold_prepared_add_custom_node(
-                0,
+            crate::external_abi::manifold_graph_custom_node(
                 2,
                 name.as_ptr(),
                 name.len(),

@@ -19,8 +19,11 @@ fn main() {
                 b,
                 arg_count,
             } = entry;
-            let kind =
-                NodeKind::from_abi_code(code, a as f32, b as f32).expect("catalog type code");
+            let kind = if id == "main-voice-bank" {
+                manifold_pack_main::main_voice_bank_kind(a as u32)
+            } else {
+                NodeKind::from_abi_code(code, a as f32, b as f32).expect("catalog type code")
+            };
             assert_eq!(
                 kind.workspace_type_id(),
                 Some(id),

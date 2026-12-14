@@ -70,9 +70,6 @@ const NODE_PRESENTATION = {
     {id:3,label:'Pre-filter Hz (0 disables)'},{id:4,label:'Post-filter Hz (0 disables)'},
     {id:5,label:'Bias'},{id:6,label:'Wet mix'},{id:7,label:'Legacy tone factor (source: 1, 2 or 4)',discrete:true},
   ]},
-  'legacy-filter': {label:'Legacy Filter',parameters:[
-    {id:0,label:'Cutoff Hz'},{id:1,label:'Resonance'},{id:2,label:'Wet mix'},
-  ]},
   sum2: { label: 'Audio sum' },
   mixer9: { label: 'Nine-input mixer', parameters: [{ id: 0, label: 'Master level' }] },
   mixer: { label: 'Mixer', parameters: [{ id: 0, label: 'Master level' },

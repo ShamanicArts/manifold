@@ -213,7 +213,7 @@ function discoverCustomNodes() {
 
 function addCustomNode(node) {
   const definition = getCustomNode(node.type);
-  if (!definition || !wasm.manifold_prepared_add_custom_node) {
+  if (!definition || !wasm.manifold_graph_custom_node) {
     throw new Error(`No prepared Wasm factory for ${node.type}`);
   }
   assertCustomMatch(definition.customSpec, validateCustomSpec(node.customSpec));
@@ -224,7 +224,7 @@ function addCustomNode(node) {
   const bytes = new Uint8Array(wasm.memory.buffer, ptr, length);
   bytes.set(type);
   bytes.set(config, type.length);
-  return wasm.manifold_prepared_add_custom_node(0, node.id, ptr, type.length, ptr + type.length, config.length);
+  return wasm.manifold_graph_custom_node(node.id, ptr, type.length, ptr + type.length, config.length);
 }
 
 const handles = new Set();

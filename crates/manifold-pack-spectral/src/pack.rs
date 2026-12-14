@@ -9,7 +9,6 @@ use manifold_node::{
     CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry, PARTIALS_BLOCK_FLOATS,
 };
 
-use crate::biquad_filter::{self, LegacyFilter};
 use crate::eq8::{self, Eq8};
 use crate::fft_spectrum::FftSpectrum;
 use crate::granulator::{self, Granulator};
@@ -123,19 +122,6 @@ pub fn eq8_factory() -> Eq8Factory {
             param(39, "band8Q", 0.1, 24.0, 1.0, false),
             param(40, "outputDb", -24.0, 24.0, 0.0, false),
             param(41, "mix", 0.0, 1.0, 1.0, false),
-    ]))
-}
-
-stereo_node!(LegacyFilterNode, LegacyFilter, LegacyFilterFactory,
-    |_, sr, _| LegacyFilter::new(sr, biquad_filter::DEFAULTS),
-    meter = no_meter::<LegacyFilter>,
-    target = |f: &LegacyFilter, id: u32| f.target_parameter(id));
-
-pub fn legacy_filter_factory() -> LegacyFilterFactory {
-    LegacyFilterFactory(stereo_spec("manifold/legacy-filter", "Legacy Filter", vec![
-            param(0, "cutoffHz", 20.0, 18000.0, 1400.0, false),
-            param(1, "resonance", 0.0, 1.0, 0.1, false),
-            param(2, "wetMix", 0.0, 1.0, 1.0, false),
     ]))
 }
 
@@ -681,7 +667,6 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register(eq8_factory())?;
     registry.register(fft_spectrum_factory())?;
     registry.register(granulator_factory())?;
-    registry.register(legacy_filter_factory())?;
     registry.register(partial_drive_factory())?;
     registry.register(partial_morph_factory())?;
     registry.register(partial_set_factory())?;
@@ -699,7 +684,6 @@ manifold_node::export_node_module!(
     eq8_factory,
     fft_spectrum_factory,
     granulator_factory,
-    legacy_filter_factory,
     partial_drive_factory,
     partial_morph_factory,
     partial_set_factory,

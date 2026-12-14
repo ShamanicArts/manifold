@@ -84,11 +84,6 @@ export const PARAMETER_NAMES = {
     "6": "wetMix",
     "7": "legacyToneFactor"
   },
-  "legacy-filter": {
-    "0": "cutoffHz",
-    "1": "resonance",
-    "2": "wetMix"
-  },
   "mixer9": {
     "0": "masterLevel"
   },

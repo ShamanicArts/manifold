@@ -291,8 +291,6 @@ pub extern "C" fn manifold_graph_initial_parameter(
             (NodeKind::WaveShaper { params }, id @ 0..=7) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
             (NodeKind::StereoWidener { params }, id @ 0..=2) => params[id as usize] = value,
-            #[cfg(feature = "pack-spectral")]
-            (NodeKind::LegacyFilter { params }, id @ 0..=2) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
             (NodeKind::Reverb { params }, id @ 0..=4) => params[id as usize] = value,
             #[cfg(feature = "pack-fx")]
@@ -595,12 +593,6 @@ pub extern "C" fn manifold_graph_live_state_import(count: u32) -> u32 {
     })
 }
 
-/// Reserve interleaved stereo storage before playback. Call commit after writing through the pointer.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_set_parameter(id: u32, value: f32) -> u32 {
-    manifold_set_node_parameter(2, id, value)
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_set_node_parameter(node_id: u32, id: u32, value: f32) -> u32 {
     ENGINE.with(|slot| {
@@ -667,11 +659,6 @@ fn midi_trace_field(entry: manifold_core::graph::MidiTraceEntry, field: u32) -> 
 }
 
 /// Source ID zero disconnects the target. Called between process blocks only.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_set_route(target_id: u32, port: u32, source_id: u32) -> u32 {
-    manifold_set_route_from(target_id, port, source_id, 0)
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_set_route_from(
     target_id: u32,

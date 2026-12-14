@@ -25,7 +25,7 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 
 | Entrypoint | Purpose |
 |---|---|
-| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 103 DSP primitives (55 core + 48 across on-demand packs) |
+| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 102 DSP primitives (55 core + 47 across on-demand packs) |
 | `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
@@ -73,7 +73,7 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
 
 1. **Always author through `Device` (`createDevice`, `createEffect`, `createInstrument`).** `createEffect` declares stereo `audio` input/output buses by default and `createInstrument` declares a `midi` input + stereo `audio` output (use `createDevice` for custom mono or multi-channel buses). Declare nodes, typed connections, controls, and presentation once; the exact same `Device` runs in headless Node, browsers, plain iframes, and native CLAP/VST3 hosts. Never drop to low-level `createGraphWorkspace` for normal authoring.
 2. **Audio stays lock-free in Rust/WASM.** Never use `ScriptProcessorNode`. All DSP runs in Rust/WASM inside an `AudioWorklet` (browser) or `manifold.wasm` (headless Node).
-3. **Browser execution adapts automatically (COOP/COEP optional) + modular dynamic packs:** `startInstrument`, `startEffect`, and `BrowserDeviceHost` run `prepared` mode (`SharedArrayBuffer`, off-thread graph compilation) when cross-origin isolated and `worklet` mode in plain pages and iframes. Both modes load the lean `368 KiB` core (`manifold.wasm` / `manifold-prepared.wasm`, 42 generic exports) plus only the needed on-demand `manifold-node-v1` packs (`packs/manifold-fx.wasm`, `packs/manifold-spectral.wasm`, `packs/manifold-main.wasm`, `packs/manifold-sampler.wasm`, `packs/manifold-looper.wasm`) and any user `modules: ['./my_node.wasm']` dynamically (`packs/manifold-tape.wasm` and `packs/manifold-analysis.wasm` are standalone packs loaded explicitly by URL), so passing `modules` never changes the mode. Stateful pack/custom nodes take PCM, readbacks, and commands through `uploadNodeResource`, `exportNodeResource`, and `sendNodeCommand` (`NODE_RESOURCE`) from `@shamanicarts/manifold/wasm-bridge` (Rust side: `CustomNode::{receive_resource, export_resource, apply_command, transfer_state_from}`).
+3. **Browser execution adapts automatically (COOP/COEP optional) + modular dynamic packs:** `startInstrument`, `startEffect`, and `BrowserDeviceHost` run `prepared` mode (`SharedArrayBuffer`, off-thread graph compilation) when cross-origin isolated and `worklet` mode in plain pages and iframes. Both modes load the lean `368 KiB` core (`manifold.wasm` / `manifold-prepared.wasm`, 39 generic exports) plus only the needed on-demand `manifold-node-v1` packs (`packs/manifold-fx.wasm`, `packs/manifold-spectral.wasm`, `packs/manifold-main.wasm`, `packs/manifold-sampler.wasm`, `packs/manifold-looper.wasm`) and any user `modules: ['./my_node.wasm']` dynamically (`packs/manifold-tape.wasm` and `packs/manifold-analysis.wasm` are standalone packs loaded explicitly by URL), so passing `modules` never changes the mode. Stateful pack/custom nodes take PCM, readbacks, and commands through `uploadNodeResource`, `exportNodeResource`, and `sendNodeCommand` (`NODE_RESOURCE`) from `@shamanicarts/manifold/wasm-bridge` (Rust side: `CustomNode::{receive_resource, export_resource, apply_command, transfer_state_from}`).
 4. **Controls inherit native ranges and validate immediately:**
    - `device.control(name, param, opts?)` inherits `label`, `min`, `max`, and `default` automatically when omitted (or merges partial overrides on both built-in primitives and forwarded nested child controls).
    - Custom `min`/`max` must stay inside the native Rust parameter range (values are in the native domain, not remapped). Invalid ranges or defaults throw immediately with the exact allowed `[min, max]`.
@@ -128,13 +128,13 @@ fx.present((ui, live) => {
 export default fx;
 ```
 
-## 5. Available Primitives (103 Rust/WASM Nodes: 55 Core + On-Demand Packs)
+## 5. Available Primitives (102 Rust/WASM Nodes: 55 Core + On-Demand Packs)
 
 Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices. Manifold ships both **atomic building blocks** (oscillators, filters, combs, allpasses, pitch shifters, voice allocators, CV math, switches — compose your own custom voices, shimmers, and FX networks freely!) and **high-level convenience macros** (like `voiceSynth` or `shimmer` when you want a ready-made stage).
 
 - **Atomic Oscillators & Sources:** `sineOscillator`, `sawOscillator`, `pulseOscillator`, `oscillator`, `extendedOscillator`, `noise`, `sineBank`, `sampleRegion`
 - **All-in-One Voice Macros:** `voiceSynth`, `mainVoiceBank`, `sampleInstrument`, `granulator`, `temporalResynth`
-- **Filters, Resonators & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `legacyFilter`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
+- **Filters, Resonators & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
 - **Time, Space & Pitch:** `stereoDelay`, `multitapDelay`, `reverseDelay`, `pitchShifter`, `phaseVocoder`, `frequencyShift`, `chorus`, `phaser`, `stutter`, `loopCapture`, `loopLayer`, `retrospectiveCapture`, plus space macros `reverb`, `shimmer`
 - **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion`, `waveShaper`, `bitCrusher`, `compressor`, `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
 - **Modulation, Clocks & Control:** `lfo`, `adsr`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock`, `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`

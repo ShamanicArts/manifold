@@ -280,7 +280,7 @@ pub struct EditorBundle {
 /// Linux child editor: `manifold-editor` in `module_dir` plus web editor assets.
 pub fn child_editor_bundle(module_dir: &Path, assets: PathBuf) -> Option<EditorBundle> {
     let program = module_dir.join(CHILD_EDITOR_BINARY);
-    let has_entry = assets.join("index.html").is_file() || assets.join("graph-module.html").is_file();
+    let has_entry = assets.join("index.html").is_file();
     (program.is_file() && has_entry).then_some(EditorBundle { program, assets })
 }
 

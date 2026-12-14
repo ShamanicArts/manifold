@@ -6,14 +6,23 @@ pub use manifold_core::custom_node::{
     CustomPortSpec, CustomProcessCtx, NodeRegistry,
 };
 use manifold_core::events::{EventError, TimedEvent};
-use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId};
+use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
     AudioBus, InputBinding, InputBus, InputChannel, IoError, IoLayout, OutputBus, OutputChannel,
     InputBuffers, OutputBuffers, prepare_planar_buffer,
 };
-use manifold_core::voice_bank::MainTemporalRecipe;
+use manifold_core::node_catalog::WorkspaceType;
 use manifold_core::sine_bank::PartialSet;
 use manifold_core::temporal_partials::TemporalFrame;
+use manifold_pack_main::voice_bank::MainTemporalRecipe;
+
+pub(crate) fn workspace_node_kind(spec: &WorkspaceType, a: f32, b: f32) -> Option<NodeKind> {
+    if spec.id == "main-voice-bank" {
+        return (a.is_finite() && a.fract() == 0.0 && (9.0..=12.0).contains(&a))
+            .then(|| manifold_pack_main::main_voice_bank_kind(a as u32));
+    }
+    NodeKind::from_abi_code(spec.code, a, b)
+}
 
 pub mod author;
 pub mod capture_mailbox;
@@ -149,7 +158,20 @@ impl NativeProcessor {
         if max_frames > 65_536 {
             return Err(NativeError::BlockTooLarge);
         }
-        let plan = graph.compile_with_registry(sample_rate, max_frames, patchable, io, registry)?;
+        let needs_main_pack = !registry.contains("manifold/main-voice-bank")
+            && graph.nodes.iter().any(|n| {
+                matches!(
+                    &n.kind,
+                    NodeKind::Custom { spec, .. } if spec.type_id == "manifold/main-voice-bank"
+                )
+            });
+        let plan = if needs_main_pack {
+            let mut combined = registry.clone();
+            manifold_pack_main::register_all(&mut combined)?;
+            graph.compile_with_registry(sample_rate, max_frames, patchable, io, &combined)?
+        } else {
+            graph.compile_with_registry(sample_rate, max_frames, patchable, io, registry)?
+        };
         Ok(Self::from_plan(plan, max_frames))
     }
 
@@ -505,11 +527,14 @@ impl NativeProcessor {
         frames: Vec<TemporalFrame>,
         recipe: MainTemporalRecipe,
     ) -> bool {
-        self.plan.load_main_temporal_frames(node, frames, recipe)
+        let (meta, data) = manifold_pack_main::encode_temporal_frames_resource(&frames, &recipe);
+        self.plan
+            .load_node_resource(node, 0, manifold_node::resource::TEMPORAL_RAW_FRAMES, &meta, &data)
     }
 
     pub fn set_main_temporal_speed(&mut self, node: NodeId, speed: f32) -> bool {
-        self.plan.set_main_temporal_speed(node, speed)
+        self.plan
+            .apply_node_command(node, manifold_pack_main::CMD_SET_TEMPORAL_SPEED, &[speed])
     }
 
     /// Render one host block without allocating. Missing buses are silence.

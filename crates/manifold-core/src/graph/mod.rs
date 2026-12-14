@@ -31,10 +31,6 @@ use crate::io::{
 use crate::three_band_eq as legacy_eq;
 #[cfg(feature = "pack-spectral")]
 use crate::three_band_eq::LegacyEq;
-#[cfg(feature = "pack-spectral")]
-use crate::biquad_filter as legacy_filter;
-#[cfg(feature = "pack-spectral")]
-use crate::biquad_filter::LegacyFilter;
 use crate::lfo::Lfo;
 #[cfg(feature = "pack-fx")]
 use crate::limiter::{self, Limiter};
@@ -61,9 +57,7 @@ use crate::looper_control::{
     TempoInference, TransportState,
 };
 use crate::cv_compare::MainCompare;
-use crate::cv_range::MainRangeMapper;
-#[cfg(feature = "pack-spectral")]
-use crate::voice_bank::{MainTemporalRecipe, MainVoiceBank};
+use crate::cv_range::RangeMapper;
 use crate::voice_allocator::VoiceAllocator;
 #[cfg(feature = "pack-spectral")]
 use crate::partial_nodes::{PartialDrive, PartialMorph, PartialShape, PartialSource, TemporalResynth};
@@ -114,8 +108,6 @@ use crate::stereo_delay::StereoDelay;
 use crate::stereo_widener::{self, StereoWidener};
 #[cfg(feature = "pack-fx")]
 use crate::stutter::{self, Stutter};
-#[cfg(feature = "pack-spectral")]
-use crate::temporal_partials::TemporalFrame;
 #[cfg(feature = "pack-fx")]
 use crate::transient_shaper::{self, TransientShaper};
 use crate::voice::VoiceSynth;
@@ -371,10 +363,6 @@ pub enum NodeKind {
     StereoWidener {
         params: [f32; stereo_widener::PARAM_COUNT],
     },
-    #[cfg(feature = "pack-spectral")]
-    LegacyFilter {
-        params: [f32; legacy_filter::PARAM_COUNT],
-    },
     #[cfg(feature = "pack-fx")]
     Reverb {
         params: [f32; reverb::PARAM_COUNT],
@@ -453,10 +441,6 @@ pub enum NodeKind {
     SampleRegion,
     #[cfg(feature = "pack-sampler")]
     SampleInstrument,
-    #[cfg(feature = "pack-spectral")]
-    MainVoiceBank {
-        fft_order: u32,
-    },
     #[cfg(feature = "pack-spectral")]
     SpectrumAnalyzer {
         sensitivity: f32,
@@ -818,9 +802,7 @@ impl NodeKind {
             Self::LegacyEq { .. }
             | Self::Granulator { .. }
             | Self::Eq8 { .. }
-            | Self::LegacyFilter { .. }
             | Self::PhaseVocoder { .. }
-            | Self::MainVoiceBank { .. }
             | Self::SpectrumAnalyzer { .. }
             | Self::FftSpectrum { .. } => 1,
             #[cfg(feature = "pack-fx")]
@@ -984,10 +966,6 @@ impl NodeKind {
         if matches!(self, Self::SampleRegion | Self::SampleInstrument) && port == 0 {
             return SignalKind::Midi;
         }
-        #[cfg(feature = "pack-spectral")]
-        if matches!(self, Self::MainVoiceBank { .. }) && port == 0 {
-            return SignalKind::Midi;
-        }
         if matches!(
             self,
             Self::VoiceAllocator { .. }
@@ -1113,8 +1091,6 @@ impl NodeKind {
                     && width.is_finite()
                     && (0.01..=0.99).contains(width)
             }
-            #[cfg(feature = "pack-spectral")]
-            Self::MainVoiceBank { fft_order } => (9..=12).contains(fft_order),
             Self::NoiseGenerator { level, color } => level.is_finite() && color.is_finite(),
             Self::Lfo { waveform, rate } => *waveform <= 2 && rate.is_finite(),
             Self::ModulatedGain { base, depth } => base.is_finite() && depth.is_finite(),
@@ -1220,8 +1196,6 @@ impl NodeKind {
             Self::WaveShaper { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::StereoWidener { params } => params.iter().all(|value| value.is_finite()),
-            #[cfg(feature = "pack-spectral")]
-            Self::LegacyFilter { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]
             Self::Reverb { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-fx")]

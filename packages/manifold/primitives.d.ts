@@ -40,7 +40,6 @@ export const granulator: AuthorPrimitive<'granulator'>;
 export const inputRaw: AuthorPrimitive<'input.raw'>;
 export const inputSidechain: AuthorPrimitive<'input.sidechain'>;
 export const keytrack: AuthorPrimitive<'keytrack'>;
-export const legacyFilter: AuthorPrimitive<'legacy-filter'>;
 export const lfo: AuthorPrimitive<'lfo'>;
 export const limiter: AuthorPrimitive<'limiter'>;
 export const linearBlend: AuthorPrimitive<'linear-blend'>;

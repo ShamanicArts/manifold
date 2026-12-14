@@ -274,10 +274,6 @@ impl ExecutionPlan {
                 (Kernel::WaveShaper(next), Some(Kernel::WaveShaper(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
-                #[cfg(feature = "pack-spectral")]
-                (Kernel::LegacyFilter(next), Some(Kernel::LegacyFilter(old))) => {
-                    transferred += usize::from(next.transfer_processing_state_from(old));
-                }
                 (Kernel::Gain { current, .. }, Some(Kernel::Gain { current: old, .. })) => {
                     *current = *old;
                     transferred += 1;
@@ -946,8 +942,6 @@ impl ExecutionPlan {
                 Kernel::PhaseVocoder(vocoder) if band <= 3 => Some(vocoder.target_parameter(band)),
                 #[cfg(feature = "pack-sampler")]
                 Kernel::SampleInstrument(instrument) => instrument.meter(band),
-                #[cfg(feature = "pack-spectral")]
-                Kernel::MainVoiceBank(bank) => bank.meter(band),
                 Kernel::Custom { node, .. } => node.meter(band),
                 _ => None,
             })

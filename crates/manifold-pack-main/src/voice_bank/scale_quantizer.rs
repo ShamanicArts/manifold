@@ -1,7 +1,7 @@
 //! Main's per-voice Scale Quantizer. Source note ownership stays with the voice allocator.
 
 use super::allocator::{MAIN_VOICE_COUNT, MainVoiceSlot};
-use crate::midi_scale_quantizer::quantize;
+use manifold_core::midi_scale_quantizer::quantize;
 
 pub struct MainScaleQuantizer {
     root: u8,

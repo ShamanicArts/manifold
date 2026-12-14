@@ -1975,6 +1975,7 @@ dependencies = [
  "manifold-node",
  "manifold-pack-fx",
  "manifold-pack-looper",
+ "manifold-pack-main",
  "manifold-pack-sampler",
  "manifold-pack-spectral",
  "manifold-pack-tape",
@@ -1985,7 +1986,6 @@ dependencies = [
 name = "manifold-editor"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "gtk",
  "raw-window-handle",
  "serde_json",
@@ -2001,6 +2001,8 @@ dependencies = [
  "base64 0.23.1",
  "crossbeam-queue",
  "manifold-core",
+ "manifold-node",
+ "manifold-pack-main",
  "serde_json",
 ]
 

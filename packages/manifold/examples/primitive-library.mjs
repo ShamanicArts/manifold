@@ -540,14 +540,6 @@ export const programs = Object.freeze([
     { reference: 'dsp/core/nodes/WaveShaperNode.cpp' },
   ),
   program(
-    'legacy-filter',
-    'Legacy Filter',
-    'Original FilterNode scalar algorithm, with cutoff, resonance and wet mix. Distinct from the four-mode SVF primitive.',
-    [node('legacy-filter', {}, { name: 'filter' })],
-    serial,
-    { reference: 'dsp/core/nodes/FilterNode.cpp' },
-  ),
-  program(
     'looper',
     'Quantized looper',
     'A chopped tone recorded into a loop layer. Record arms and ends a take, the take length snaps to the nearest musical division at the tempo, the finished take starts the transport, and the transport gates playback with pause, stop, overdub, speed, direction and seek.',

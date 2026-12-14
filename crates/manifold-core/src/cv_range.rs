@@ -1,6 +1,6 @@
 //! Main's scalar Range utility, following range_mapper_runtime.lua.
 
-pub struct MainRangeMapper {
+pub struct RangeMapper {
     min: f32,
     max: f32,
     mode: u32,
@@ -8,7 +8,7 @@ pub struct MainRangeMapper {
     output: f32,
 }
 
-impl MainRangeMapper {
+impl RangeMapper {
     pub fn new() -> Self {
         Self {
             min: 0.0,
@@ -68,11 +68,11 @@ impl MainRangeMapper {
 
 #[cfg(test)]
 mod tests {
-    use super::MainRangeMapper;
+    use super::RangeMapper;
 
     #[test]
     fn clamp_and_remap_match_lua_with_reversed_limits() {
-        let mut range = MainRangeMapper::new();
+        let mut range = RangeMapper::new();
         assert!(range.set_parameter(0, 0.2));
         assert!(range.set_parameter(1, 0.7));
         assert_eq!(range.process(0.9), 0.7);

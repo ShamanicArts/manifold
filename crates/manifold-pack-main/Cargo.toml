@@ -8,6 +8,10 @@ description = "Dynamically loadable manifold-node-v1 pack hosting the Main addit
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["module"]
+module = []
+
 [dependencies]
 manifold-node = { version = "0.1.0", path = "../manifold-node" }
 manifold-core = { version = "0.1.0", path = "../manifold-core", default-features = false, features = ["pack-spectral"] }
