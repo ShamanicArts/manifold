@@ -59,7 +59,9 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # psychoscript 0.20.0 requires Node >= 24. Its typed-array globals
+          # read globalThis.Float16Array.BYTES_PER_ELEMENT, which is absent on 22.
+          node-version: 24
 
       - name: Verify public hygiene and SKILL.md parity
         run: |
