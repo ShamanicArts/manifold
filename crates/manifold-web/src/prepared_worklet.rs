@@ -291,13 +291,6 @@ pub unsafe extern "C" fn manifold_prepared_loop_parameter(
     1
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_loop_length(handle: *mut c_void, node: u32) -> u32 {
-    unsafe { handle.cast::<PreparedEngine>().as_ref() }
-        .and_then(|prepared| prepared.engine.plan.stable_capture_length(node.into()))
-        .map_or(u32::MAX, |length| length as u32)
-}
-
 /// Read one presentation meter of a prepared node; NaN means no such meter.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn manifold_prepared_node_meter(handle: *mut c_void, node: u32, band: u32) -> f32 {
@@ -306,81 +299,120 @@ pub unsafe extern "C" fn manifold_prepared_node_meter(handle: *mut c_void, node:
         .unwrap_or(f32::NAN)
 }
 
+/// Reusable command-argument buffer for a prepared engine (preallocated at prepare).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_loop_revision(handle: *mut c_void, node: u32) -> u32 {
-    unsafe { handle.cast::<PreparedEngine>().as_ref() }
-        .and_then(|prepared| prepared.engine.plan.capture_revision(node.into()))
-        .map_or(u32::MAX, |revision| revision as u32)
+pub unsafe extern "C" fn manifold_prepared_command_args(handle: *mut c_void, len: u32) -> *mut f32 {
+    unsafe { handle.cast::<PreparedEngine>().as_mut() }.map_or(std::ptr::null_mut(), |prepared| {
+        if len as usize > prepared.engine.command_args.len() {
+            return std::ptr::null_mut();
+        }
+        prepared.engine.command_args.as_mut_ptr()
+    })
 }
 
+/// Apply a node-defined command (`CustomNode::apply_command`) to a prepared engine between blocks.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_capture_cursor(
+pub unsafe extern "C" fn manifold_prepared_command(
     handle: *mut c_void,
-    node: u32,
-    field: u32,
-) -> u32 {
-    unsafe { handle.cast::<PreparedEngine>().as_ref() }
-        .and_then(|prepared| prepared.engine.plan.retrospective_cursor(node.into()))
-        .map_or(u32::MAX, |(cursor, capacity)| match field {
-            0 => cursor as u32,
-            1 => capacity as u32,
-            _ => u32::MAX,
-        })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_loop_copy(
-    handle: *mut c_void,
-    node: u32,
-    start: u32,
-    frames: u32,
+    node_id: u32,
+    opcode: u32,
+    args_len: u32,
 ) -> u32 {
     let Some(prepared) = (unsafe { handle.cast::<PreparedEngine>().as_mut() }) else {
         return 0;
     };
-    if frames == 0 || frames > prepared.engine.capacity as u32 {
+    let len = args_len as usize;
+    if len > prepared.engine.command_args.len() {
         return 0;
     }
-    prepared.engine.plan.copy_capture_interleaved(
-        node.into(),
-        start as usize,
-        &mut prepared.engine.output[..frames as usize * 2],
-    ) as u32
+    let WorkletEngine {
+        plan, command_args, ..
+    } = &mut prepared.engine;
+    u32::from(plan.apply_node_command(node_id.into(), opcode, &command_args[..len]))
 }
 
-/// Begin only against storage reserved by the compiler Worker.
+/// Export a typed resource chunk from a prepared engine node into its preallocated export buffer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_capture_begin(handle: *mut c_void, node: u32, frames: u32) -> u32 {
-    unsafe { handle.cast::<PreparedEngine>().as_mut() }.map_or(0, |prepared|
-        u32::from(prepared.engine.plan.begin_prepared_capture_staging(node.into(), frames as usize)))
+pub unsafe extern "C" fn manifold_prepared_resource_export(
+    handle: *mut c_void,
+    node_id: u32,
+    slot: u32,
+    kind: u32,
+    offset: u32,
+    max_meta: u32,
+    max_data: u32,
+) -> u32 {
+    let Some(prepared) = (unsafe { handle.cast::<PreparedEngine>().as_mut() }) else {
+        return 0;
+    };
+    let Some(total) = (max_meta as usize).checked_add(max_data as usize) else {
+        return 0;
+    };
+    let engine = &mut prepared.engine;
+    engine.resource_export_meta_len = 0;
+    engine.resource_export_data_len = 0;
+    if total == 0 {
+        let Some((meta_len, data_len)) = engine.plan.export_node_resource(
+            node_id.into(),
+            slot,
+            kind,
+            offset,
+            &mut [],
+            &mut [],
+        ) else {
+            return 0;
+        };
+        engine.resource_export_meta_len = meta_len;
+        engine.resource_export_data_len = data_len;
+        return 1;
+    }
+    if total > engine.resource_export.len() {
+        return 0;
+    }
+    let WorkletEngine {
+        plan,
+        resource_export,
+        resource_export_meta_len,
+        resource_export_data_len,
+        ..
+    } = engine;
+    let (meta_buf, rest) = resource_export.split_at_mut(max_meta as usize);
+    let data_buf = &mut rest[..max_data as usize];
+    let Some((meta_len, data_len)) =
+        plan.export_node_resource(node_id.into(), slot, kind, offset, meta_buf, data_buf)
+    else {
+        return 0;
+    };
+    if meta_len > max_meta as usize || data_len > max_data as usize {
+        return 0;
+    }
+    if meta_len < max_meta as usize && data_len > 0 {
+        resource_export.copy_within(
+            max_meta as usize..max_meta as usize + data_len,
+            meta_len,
+        );
+    }
+    *resource_export_meta_len = meta_len;
+    *resource_export_data_len = data_len;
+    1
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_capture_step(handle: *mut c_void, node: u32) -> u32 {
-    unsafe { handle.cast::<PreparedEngine>().as_mut() }
-        .and_then(|prepared| prepared.engine.plan.advance_capture_staging(node.into()))
-        .map_or(u32::MAX, u32::from)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_capture_length(handle: *mut c_void, node: u32) -> u32 {
+pub unsafe extern "C" fn manifold_prepared_resource_export_meta_len(handle: *mut c_void) -> u32 {
     unsafe { handle.cast::<PreparedEngine>().as_ref() }
-        .and_then(|prepared| prepared.engine.plan.capture_staged_length(node.into()))
-        .map_or(u32::MAX, |frames| frames as u32)
+        .map_or(0, |p| p.engine.resource_export_meta_len as u32)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_capture_copy(handle: *mut c_void, node: u32, start: u32, frames: u32) -> u32 {
-    let Some(prepared) = (unsafe { handle.cast::<PreparedEngine>().as_mut() }) else { return 0; };
-    if frames == 0 || frames > prepared.engine.capacity as u32 { return 0; }
-    prepared.engine.plan.copy_capture_staged_interleaved(node.into(), start as usize,
-        &mut prepared.engine.output[..frames as usize * 2]) as u32
+pub unsafe extern "C" fn manifold_prepared_resource_export_data_len(handle: *mut c_void) -> u32 {
+    unsafe { handle.cast::<PreparedEngine>().as_ref() }
+        .map_or(0, |p| p.engine.resource_export_data_len as u32)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_capture_cancel(handle: *mut c_void, node: u32) -> u32 {
-    unsafe { handle.cast::<PreparedEngine>().as_mut() }.map_or(0, |prepared|
-        u32::from(prepared.engine.plan.cancel_capture_staging(node.into())))
+pub unsafe extern "C" fn manifold_prepared_resource_export_ptr(handle: *mut c_void) -> *const f32 {
+    unsafe { handle.cast::<PreparedEngine>().as_ref() }
+        .map_or(std::ptr::null(), |p| p.engine.resource_export.as_ptr())
 }
 
 // Count the actual Rust allocator calls in the experiment. Reading these

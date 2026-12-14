@@ -20,8 +20,10 @@ test('direct Wasm loop loading restores authored overdub after loading PCM', asy
   graph.connect(loop.output('out'), graph.output.input('in'));
   graph.setSampleAsset(loop, Float32Array.from({ length: 64 }, (_, index) => index % 2 ? -.3 : .2), 48000, 'overdub clip');
   graph.setParameter(loop, 1, 1); graph.setParameter(loop, 2, 1);
+  const looperWasm = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-looper.wasm', import.meta.url));
   const project = graph.toProject(), worklet = new Worklet();
   await worklet.port.onmessage({ data: { type: 'init', wasmBytes: readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url)),
+    nodeModules: [looperWasm],
     graph: { ...project.signal, patchable: true }, samples: project.assets.map(decodeSampleAsset),
     kindCodes: Object.fromEntries(Object.entries(PORT_CATALOG).map(([type, spec]) => [type, spec.code])) } });
   assert.equal(worklet.sent.at(-1).type, 'ready');
@@ -58,8 +60,9 @@ test('public sample assets survive authoring and trigger real Wasm sample playba
   ] }), { code: 'invalid-asset' });
 
   const wasmBytes = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
+  const samplerWasm = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-sampler.wasm', import.meta.url));
   const worklet = new Worklet();
-  await worklet.port.onmessage({ data: { type: 'init', wasmBytes,
+  await worklet.port.onmessage({ data: { type: 'init', wasmBytes, nodeModules: [samplerWasm],
     graph: { ...project.signal, patchable: true }, samples: project.assets.map(decodeSampleAsset) } });
   assert.equal(worklet.sent.at(-1).type, 'ready');
   const left = new Float32Array(128);
@@ -96,8 +99,9 @@ test('one portable PCM asset feeds independent public Sample Region voices in Wa
     { code: 'invalid-asset-node' });
 
   const wasmBytes = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
+  const samplerWasm = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-sampler.wasm', import.meta.url));
   const worklet = new Worklet();
-  await worklet.port.onmessage({ data: { type: 'init', wasmBytes,
+  await worklet.port.onmessage({ data: { type: 'init', wasmBytes, nodeModules: [samplerWasm],
     graph: { ...project.signal, patchable: true }, samples: project.assets.map(decodeSampleAsset),
     sampleBindings: project.sampleBindings } });
   assert.equal(worklet.sent.at(-1).type, 'ready');
@@ -132,8 +136,9 @@ test('public Sample Region unison, detune, and spread change running Wasm audio'
   graph.setSampleAsset(region, pcm, 48_000, 'unison source');
   const project = graph.toProject();
   const wasmBytes = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
+  const samplerWasm = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-sampler.wasm', import.meta.url));
   const worklet = new Worklet();
-  await worklet.port.onmessage({ data: { type: 'init', wasmBytes,
+  await worklet.port.onmessage({ data: { type: 'init', wasmBytes, nodeModules: [samplerWasm],
     graph: { ...project.signal, patchable: true }, samples: project.assets.map(decodeSampleAsset) } });
   assert.equal(worklet.sent.at(-1).type, 'ready', JSON.stringify(worklet.sent.at(-1)));
   const render = () => {

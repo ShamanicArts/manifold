@@ -280,9 +280,12 @@ self.onmessage = async ({ data }) => {
       if (wasm.manifold_graph_reset_processing() !== 1) throw new Error('Initial graph state reset failed');
       for (const asset of data.project.assets ?? []) {
         const { nodeId, stereo, sourceRate } = decodeSampleAsset(asset);
-        if (wasm.manifold_sample_begin(nodeId, stereo.length / 2, sourceRate) !== 1) throw new Error('Sample asset preparation failed');
-        new Float32Array(wasm.memory.buffer, wasm.manifold_sample_ptr(), stereo.length).set(stereo);
-        if (wasm.manifold_sample_commit() !== 1) throw new Error('Loop asset loading failed');
+        const ptr = wasm.manifold_resource_begin(nodeId, 0, NODE_RESOURCE.STEREO_PCM, 1, stereo.length);
+        if (!ptr) throw new Error('Sample asset preparation failed');
+        const view = new Float32Array(wasm.memory.buffer, ptr, 1 + stereo.length);
+        view[0] = sourceRate;
+        view.set(stereo, 1);
+        if (wasm.manifold_resource_commit() !== 1) throw new Error('Loop asset loading failed');
         // Loading a stopped take clears transport. Restore all authored
         // controls afterward, in declared parameter order.
         for (const parameter of graph.initialParameters.filter(p => p.nodeId === nodeId && graph.nodes.find(node => node.id === nodeId).type === 'loop-capture')) {
@@ -304,11 +307,27 @@ self.onmessage = async ({ data }) => {
         if (wasm.manifold_resource_commit() !== 1) throw new Error('Partial set loading failed');
       }
       for (const binding of data.project.sampleBindings ?? []) {
-        if (wasm.manifold_sample_share(binding.sourceNodeId, binding.nodeId) !== 1) throw new Error('Sample binding failed');
+        if (wasm.manifold_resource_export(binding.sourceNodeId, 0, NODE_RESOURCE.STEREO_PCM, 0, 0, 0) !== 1) {
+          throw new Error('Sample binding failed');
+        }
+        const metaLen = wasm.manifold_resource_export_meta_len();
+        const dataLen = wasm.manifold_resource_export_data_len();
+        if (!dataLen || wasm.manifold_resource_export(binding.sourceNodeId, 0, NODE_RESOURCE.STEREO_PCM, 0, metaLen, dataLen) !== 1) {
+          throw new Error('Sample binding failed');
+        }
+        const srcBase = wasm.manifold_resource_export_ptr() >>> 2;
+        const exported = new Float32Array(wasm.memory.buffer).slice(srcBase, srcBase + metaLen + dataLen);
+        const dstPtr = wasm.manifold_resource_begin(binding.nodeId, 0, NODE_RESOURCE.STEREO_PCM, metaLen, dataLen);
+        if (!dstPtr) throw new Error('Sample binding failed');
+        new Float32Array(wasm.memory.buffer, dstPtr, metaLen + dataLen).set(exported);
+        if (wasm.manifold_resource_commit() !== 1) throw new Error('Sample binding failed');
       }
       for (const node of graph.nodes.filter(node => node.type === 'retrospective-capture')) {
-        const frames = wasm.manifold_capture_capacity(node.id);
-        if (wasm.manifold_capture_stage_reserve(node.id, frames) !== 1) throw new Error('Capture staging preparation failed');
+        const frames = wasm.manifold_get_node_meter(node.id, 13);
+        const argPtr = wasm.manifold_command_args(1);
+        if (!Number.isFinite(frames) || !argPtr) throw new Error('Capture staging preparation failed');
+        new Float32Array(wasm.memory.buffer, argPtr, 1)[0] = frames;
+        if (wasm.manifold_command(node.id, 1, 1) !== 1) throw new Error('Capture staging preparation failed');
       }
       const handle = wasm.manifold_prepared_take();
       if (!handle) throw new Error('Missing prepared engine');

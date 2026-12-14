@@ -44,7 +44,9 @@ test('normal Wasm honors configured capture capacity through actual record and p
   graph.connect(graph.input.output('out'),loop.input('audio'));graph.connect(loop.output('out'),gain.input('audio'));
   graph.connect(gain.output('out'),graph.output.input('in'));
   const worklet=new Worklet();await worklet.port.onmessage({data:{type:'init',
-    wasmBytes:readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm',import.meta.url)),graph:{...graph.toProject().signal,patchable:true}}});
+    wasmBytes:readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm',import.meta.url)),
+    nodeModules:[readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-looper.wasm',import.meta.url))],
+    graph:{...graph.toProject().signal,patchable:true}}});
   assert.equal(worklet.sent.at(-1).type,'ready');
   const parameter=async(id,value)=>{await worklet.port.onmessage({data:{type:'parameter-request',requestId:id+1,nodeId:2,id,value}});assert.equal(worklet.sent.at(-1).accepted,true);};
   await parameter(0,1);
@@ -53,7 +55,7 @@ test('normal Wasm honors configured capture capacity through actual record and p
     worklet.process([[input,input]],[[left,right]]);assert.deepEqual(left,input.map(value=>value*.25));
   }
   await parameter(0,0);await parameter(1,1);
-  assert.equal(worklet.engine.manifold_capture_length(2),2400);
+  assert.equal(worklet.engine.manifold_get_node_meter(2, 10),2400);
   const left=new Float32Array(128),right=new Float32Array(128);
   worklet.process([[],[]],[[left,right]]);
   assert.deepEqual(left,Float32Array.from({length:128},(_,frame)=>(672+frame)/4096*.25));

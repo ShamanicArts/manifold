@@ -9,5 +9,5 @@ description = "Standalone off-thread PCM, pitch, and temporal-partial analysis W
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-pack-sampler = { path = "../manifold-pack-sampler" }
-manifold-pack-spectral = { path = "../manifold-pack-spectral" }
+manifold-pack-sampler = { path = "../manifold-pack-sampler", default-features = false }
+manifold-pack-spectral = { path = "../manifold-pack-spectral", default-features = false }

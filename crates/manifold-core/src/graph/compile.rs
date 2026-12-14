@@ -5,8 +5,13 @@ impl GraphDescription {
         if !sample_rate.is_finite() || sample_rate <= 1.0 {
             return Err(GraphError::InvalidPreparation);
         }
+        #[cfg(not(feature = "pack-looper"))]
+        {
+            Ok(0)
+        }
+        #[cfg(feature = "pack-looper")]
         self.nodes.iter().try_fold(0usize, |total, node| {
-            let (seconds, buffers) = match node.kind {
+            let (seconds, buffers): (f32, usize) = match node.kind {
                 NodeKind::LoopCapture {
                     capacity_seconds, ..
                 }
@@ -197,14 +202,19 @@ impl GraphDescription {
                     .map(|b| index_by_id[&b.node]),
             );
         }
+        let is_always_active = |kind: &NodeKind| -> bool {
+            match kind {
+                #[cfg(feature = "pack-looper")]
+                NodeKind::RetrospectiveCapture { .. } | NodeKind::LoopLayer { .. } => true,
+                NodeKind::Custom { spec, .. } => {
+                    registry.get(&spec.type_id).is_some_and(|f| f.always_active())
+                }
+                _ => false,
+            }
+        };
         stack.extend(self.nodes.iter().enumerate().filter_map(|(index, node)| {
-            matches!(
-                node.kind,
-                NodeKind::RetrospectiveCapture { .. }
-                    | NodeKind::LoopLayer { .. }
-                    | NodeKind::SignalAnalysis { .. }
-            )
-            .then_some(index)
+            (is_always_active(&node.kind) || matches!(node.kind, NodeKind::SignalAnalysis { .. }))
+                .then_some(index)
         }));
         while let Some(index) = stack.pop() {
             if live[index] {
@@ -254,18 +264,12 @@ impl GraphDescription {
                     .map(|port| self.nodes[index].kind.output_port_signal(port).unwrap())
                     .collect(),
                 active: live[index],
-                always_active: matches!(
-                    self.nodes[index].kind,
-                    NodeKind::RetrospectiveCapture { .. } | NodeKind::LoopLayer { .. }
-                ),
+                always_active: is_always_active(&self.nodes[index].kind),
                 // Analysis is useful with nothing downstream: its readings are
                 // observed through node meters, so it runs like a capture.
-                processing_root: matches!(
-                    self.nodes[index].kind,
-                    NodeKind::RetrospectiveCapture { .. }
-                        | NodeKind::LoopLayer { .. }
-                        | NodeKind::SignalAnalysis { .. }
-                ) || io.is_some_and(|layout| {
+                processing_root: is_always_active(&self.nodes[index].kind)
+                    || matches!(self.nodes[index].kind, NodeKind::SignalAnalysis { .. })
+                    || io.is_some_and(|layout| {
                     layout
                         .output_bindings
                         .iter()

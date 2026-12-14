@@ -13,7 +13,6 @@ use manifold_core::io::IoLayout;
 use manifold_core::limiter;
 #[cfg(feature = "pack-fx")]
 use manifold_core::phaser;
-use manifold_core::sample_region::StereoSampleUpload;
 use manifold_core::io::prepare_planar_buffer;
 #[cfg(feature = "pack-fx")]
 use manifold_core::stereo_delay;
@@ -33,9 +32,6 @@ struct WorkletEngine {
     output: Vec<f32>,
     events: Vec<TimedEvent>,
     live_state: Vec<LiveStateRecord>,
-    sample_upload: Option<(u32, f32, Vec<f32>)>,
-    sample_replace_upload: Option<(u32, StereoSampleUpload)>,
-    capture_publish: Option<CapturePublish>,
     resource_upload: Option<ResourceUpload>,
     resource_export: Vec<f32>,
     resource_export_meta_len: usize,
@@ -50,15 +46,6 @@ struct ResourceUpload {
     kind: u32,
     meta_len: usize,
     payload: Vec<f32>,
-}
-
-struct CapturePublish {
-    capture: u32,
-    instrument: u32,
-    source_rate: f32,
-    frames: usize,
-    copied: usize,
-    stereo: Vec<f32>,
 }
 
 struct GraphBuilder {
@@ -541,14 +528,11 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
             output,
             events: Vec::with_capacity(256),
             live_state: vec![LiveStateRecord::default(); description.nodes.len()],
-            sample_upload: None,
             resource_upload: None,
-            resource_export: Vec::new(),
+            resource_export: vec![0.0; capacity * 2 + 16],
             resource_export_meta_len: 0,
             resource_export_data_len: 0,
-            command_args: Vec::new(),
-            sample_replace_upload: None,
-            capture_publish: None,
+            command_args: vec![0.0; 64],
         });
     });
     1
@@ -730,321 +714,6 @@ pub extern "C" fn manifold_get_node_meter(node_id: u32, band: u32) -> f32 {
             .as_ref()
             .and_then(|engine| engine.plan.node_meter(node_id.into(), band as usize))
             .unwrap_or(f32::NAN)
-    })
-}
-
-/// A stopped loop take's frame count; zero means empty, recording, or wrong node.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_length(node_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|engine| engine.plan.capture_length(node_id.into()))
-            .and_then(|frames| u32::try_from(frames).ok())
-            .unwrap_or(0)
-    })
-}
-
-/// The retrospective ring's next write offset. `u32::MAX` means unavailable;
-/// zero is a valid offset at startup and after wrapping.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_write_offset(node_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|engine| engine.plan.retrospective_cursor(node_id.into()))
-            .and_then(|(offset, _)| u32::try_from(offset).ok())
-            .unwrap_or(u32::MAX)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_capacity(node_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|engine| engine.plan.capture_capacity(node_id.into()))
-            .and_then(|capacity| u32::try_from(capacity).ok())
-            .unwrap_or(0)
-    })
-}
-
-/// The original free trigger measures one circular span between two cursor
-/// reads. The host reads and stages both on the AudioWorklet thread.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_free_frames(start: u32, end: u32, capacity: u32) -> u32 {
-    if start >= capacity || end >= capacity {
-        return 0;
-    }
-    manifold_core::capture_timing::free_frames_from_offsets(
-        i64::from(start),
-        i64::from(end),
-        capacity,
-    )
-    .unwrap_or(0)
-}
-
-/// Preallocate a bounded capture window before audio starts.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_reserve(node_id: u32, frames: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            u32::from(
-                engine
-                    .plan
-                    .reserve_capture_staging(node_id.into(), frames as usize),
-            )
-        })
-    })
-}
-
-/// Begin a frozen recording-window copy; later render blocks advance it in bounded slices.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_begin(node_id: u32, requested_frames: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            u32::from(
-                engine
-                    .plan
-                    .begin_prepared_capture_staging(node_id.into(), requested_frames as usize),
-            )
-        })
-    })
-}
-
-/// Convert a browser tempo and bar length to the original sample-synth frame
-/// decision. Hosts with an explicit samples-per-bar value use the core helper.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_tempo_frames(
-    sample_rate: f64,
-    tempo_bpm: f64,
-    bars: f64,
-) -> u32 {
-    manifold_core::capture_timing::samples_per_bar(None, sample_rate, tempo_bpm)
-        .and_then(|samples| manifold_core::capture_timing::retrospective_frames(samples, bars))
-        .unwrap_or(0)
-}
-
-/// Convert an explicit meter and tempo into the same bounded retrospective
-/// frame decision used by native hosts.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_meter_frames(
-    sample_rate: f64,
-    tempo_bpm: f64,
-    numerator: u32,
-    denominator: u32,
-    bars: f64,
-) -> u32 {
-    manifold_core::capture_timing::samples_per_bar_at_meter(
-        sample_rate,
-        tempo_bpm,
-        numerator,
-        denominator,
-    )
-    .and_then(|samples| manifold_core::capture_timing::retrospective_frames(samples, bars))
-    .unwrap_or(0)
-}
-
-/// 0 idle/invalid, 1 copying, 2 ready.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_status(node_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|engine| engine.plan.capture_staging_status(node_id.into()))
-            .map_or(0, |ready| if ready { 2 } else { 1 })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_length(node_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|engine| engine.plan.capture_staged_length(node_id.into()))
-            .and_then(|frames| u32::try_from(frames).ok())
-            .unwrap_or(0)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_cancel(node_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            if engine
-                .capture_publish
-                .as_ref()
-                .is_some_and(|job| job.capture == node_id)
-            {
-                engine.capture_publish = None;
-            }
-            u32::from(engine.plan.cancel_capture_staging(node_id.into()))
-        })
-    })
-}
-
-/// Allocate the destination vector once in a user-triggered message handler.
-/// Its pages are filled in bounded slices after subsequent render blocks.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_publish_begin(
-    capture_id: u32,
-    instrument_id: u32,
-    source_rate: f32,
-) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            let Some(frames) = engine.plan.capture_staged_length(capture_id.into()) else {
-                return 0;
-            };
-            if capture_id == instrument_id
-                || !engine.plan.accepts_sample_instrument(instrument_id.into())
-                || engine.capture_publish.is_some()
-                || !source_rate.is_finite()
-                || !(8_000.0..=384_000.0).contains(&source_rate)
-                || frames == 0
-            {
-                return 0;
-            }
-            let Some(count) = frames.checked_mul(2) else { return 0; };
-            let mut stereo = Vec::new();
-            if stereo.try_reserve_exact(count).is_err() { return 0; }
-            engine.capture_publish = Some(CapturePublish {
-                capture: capture_id,
-                instrument: instrument_id,
-                source_rate,
-                frames,
-                copied: 0,
-                stereo,
-            });
-            1
-        })
-    })
-}
-
-/// Copy at most 2,048 frames into already reserved storage after a render
-/// block. Return 1 while copying, 2 when ready for control-side publication.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_publish_step(max_frames: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            let Some(job) = engine.capture_publish.as_mut() else {
-                return 0;
-            };
-            if max_frames == 0
-                || engine.plan.capture_staged_length(job.capture.into()) != Some(job.frames)
-            {
-                engine.capture_publish = None;
-                return 0;
-            }
-            if job.copied == job.frames {
-                return 2;
-            }
-            let next = (job.copied + (max_frames as usize).min(2048)).min(job.frames);
-            job.stereo.resize(next * 2, 0.0);
-            let copied = engine.plan.copy_capture_staged_interleaved(
-                job.capture.into(),
-                job.copied,
-                &mut job.stereo[job.copied * 2..next * 2],
-            );
-            if copied != next - job.copied {
-                engine.capture_publish = None;
-                return 0;
-            }
-            job.copied = next;
-            if next == job.frames { 2 } else { 1 }
-        })
-    })
-}
-
-/// Move the complete source into the instrument in a message handler. This
-/// does no full-window PCM copy; held notes retain their previous source.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_publish_finish() -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            let Some(job) = engine.capture_publish.take() else {
-                return 0;
-            };
-            if job.copied != job.frames {
-                engine.capture_publish = Some(job);
-                return 0;
-            }
-            let accepted = engine.plan.publish_prepared_sample_to_instrument(
-                job.instrument.into(),
-                job.stereo,
-                job.source_rate,
-            );
-            if accepted {
-                engine.plan.cancel_capture_staging(job.capture.into());
-            }
-            u32::from(accepted)
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_publish(capture_id: u32, instrument_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            if engine.capture_publish.is_some() {
-                return 0;
-            }
-            u32::from(
-                engine
-                    .plan
-                    .publish_staged_capture_to_instrument(capture_id.into(), instrument_id.into()),
-            )
-        })
-    })
-}
-
-/// Copy a chunk as interleaved stereo into the prepared output scratch buffer.
-/// Call only between process blocks; the next process() overwrites this buffer.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_copy(node_id: u32, start_frame: u32, frames: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            if frames == 0 || frames as usize > engine.capacity {
-                return 0;
-            }
-            engine.plan.copy_capture_interleaved(
-                node_id.into(),
-                start_frame as usize,
-                &mut engine.output[..frames as usize * 2],
-            ) as u32
-        })
-    })
-}
-
-/// Copy a bounded chunk from the frozen window into prepared output scratch.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_stage_copy(node_id: u32, start_frame: u32, frames: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            if frames == 0 || frames as usize > engine.capacity {
-                return 0;
-            }
-            engine.plan.copy_capture_staged_interleaved(
-                node_id.into(),
-                start_frame as usize,
-                &mut engine.output[..frames as usize * 2],
-            ) as u32
-        })
-    })
-}
-
-/// Publish a stopped loop take to a running sample instrument between blocks.
-/// Returns zero for an empty/recording capture or a wrong destination.
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_capture_publish(capture_id: u32, instrument_id: u32) -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            u32::from(
-                engine
-                    .plan
-                    .publish_capture_to_instrument(capture_id.into(), instrument_id.into()),
-            )
-        })
     })
 }
 

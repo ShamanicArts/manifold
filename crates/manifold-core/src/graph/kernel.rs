@@ -44,13 +44,21 @@ pub(super) enum Kernel {
     CvMix(CvMix),
     CvCompare(MainCompare),
     CvRange(MainRangeMapper),
+    #[cfg(feature = "pack-looper")]
     LoopLayer(LoopLayerNode),
+    #[cfg(feature = "pack-looper")]
     PlaybackGate(PlaybackGate),
+    #[cfg(feature = "pack-looper")]
     TransportState(TransportState),
+    #[cfg(feature = "pack-looper")]
     RecordState(RecordState),
+    #[cfg(feature = "pack-looper")]
     RecordModePolicy(RecordModePolicy),
+    #[cfg(feature = "pack-looper")]
     MusicalQuantizer(MusicalQuantizerNode),
+    #[cfg(feature = "pack-looper")]
     TempoInference(TempoInference),
+    #[cfg(feature = "pack-looper")]
     ForwardCommitScheduler(ForwardCommitSchedulerNode),
     ControlValue {
         value: f32,
@@ -141,8 +149,11 @@ pub(super) enum Kernel {
     Shimmer(Shimmer),
     #[cfg(feature = "pack-spectral")]
     Granulator(Granulator),
+    #[cfg(feature = "pack-looper")]
     LoopCapture(LoopCapture),
+    #[cfg(feature = "pack-sampler")]
     SampleRegion(SampleRegion),
+    #[cfg(feature = "pack-sampler")]
     SampleInstrument(SampleInstrument),
     #[cfg(feature = "pack-spectral")]
     MainVoiceBank(Box<MainVoiceBank>),
@@ -224,13 +235,21 @@ impl Kernel {
             Self::CvMix(node) => node.reset(),
             Self::CvCompare(node) => node.reset_state(),
             Self::CvRange(node) => node.reset_state(),
+            #[cfg(feature = "pack-looper")]
             Self::LoopLayer(node) => node.reset_processing(),
+            #[cfg(feature = "pack-looper")]
             Self::PlaybackGate(node) => node.reset(),
+            #[cfg(feature = "pack-looper")]
             Self::TransportState(node) => node.reset(),
+            #[cfg(feature = "pack-looper")]
             Self::RecordState(node) => node.reset(),
+            #[cfg(feature = "pack-looper")]
             Self::RecordModePolicy(_) => {}
+            #[cfg(feature = "pack-looper")]
             Self::MusicalQuantizer(node) => node.reset(),
+            #[cfg(feature = "pack-looper")]
             Self::TempoInference(node) => node.reset(),
+            #[cfg(feature = "pack-looper")]
             Self::ForwardCommitScheduler(node) => node.reset(),
             Self::ControlValue { .. } => {}
             #[cfg(feature = "pack-fx")]
@@ -314,8 +333,11 @@ impl Kernel {
             Self::Shimmer(node) => node.reset(),
             #[cfg(feature = "pack-spectral")]
             Self::Granulator(node) => node.reset(),
+            #[cfg(feature = "pack-looper")]
             Self::LoopCapture(node) => node.reset_processing(),
+            #[cfg(feature = "pack-sampler")]
             Self::SampleRegion(node) => node.reset(),
+            #[cfg(feature = "pack-sampler")]
             Self::SampleInstrument(node) => node.reset(),
             #[cfg(feature = "pack-spectral")]
             Self::MainVoiceBank(node) => node.reset_processing(),
@@ -475,21 +497,29 @@ impl Kernel {
             NodeKind::CvMix { levels, offset } => Self::CvMix(CvMix::new(*levels, *offset)),
             NodeKind::CvCompare => Self::CvCompare(MainCompare::new()),
             NodeKind::CvRange => Self::CvRange(MainRangeMapper::new()),
+            #[cfg(feature = "pack-looper")]
             NodeKind::LoopLayer { capacity_seconds } => Self::LoopLayer(
                 LoopLayerNode::new(sample_rate, *capacity_seconds)
                     .ok_or(GraphError::ResourceAllocation)?,
             ),
+            #[cfg(feature = "pack-looper")]
             NodeKind::PlaybackGate => Self::PlaybackGate(PlaybackGate::new(sample_rate)),
+            #[cfg(feature = "pack-looper")]
             NodeKind::TransportState => Self::TransportState(TransportState::new()),
+            #[cfg(feature = "pack-looper")]
             NodeKind::RecordState => Self::RecordState(RecordState::new()),
+            #[cfg(feature = "pack-looper")]
             NodeKind::RecordModePolicy => Self::RecordModePolicy(RecordModePolicy::new(0)),
+            #[cfg(feature = "pack-looper")]
             NodeKind::MusicalQuantizer => Self::MusicalQuantizer(MusicalQuantizerNode::new(
                 sample_rate,
                 crate::looper_control::Division::STRAIGHT,
             )),
+            #[cfg(feature = "pack-looper")]
             NodeKind::TempoInference => {
                 Self::TempoInference(TempoInference::new(sample_rate, 120.0))
             }
+            #[cfg(feature = "pack-looper")]
             NodeKind::ForwardCommitScheduler => {
                 Self::ForwardCommitScheduler(ForwardCommitSchedulerNode::new(sample_rate))
             }
@@ -687,14 +717,18 @@ impl Kernel {
                 #[cfg(feature = "pack-spectral")]
                 Self::Granulator(Granulator::new(sample_rate, max_frames, *params))
             }
+            #[cfg(feature = "pack-looper")]
             NodeKind::LoopCapture {
                 capacity_seconds,
                 mix,
             } => Self::LoopCapture(LoopCapture::new(sample_rate, *capacity_seconds, *mix).ok_or(GraphError::ResourceAllocation)?),
+            #[cfg(feature = "pack-looper")]
             NodeKind::RetrospectiveCapture { capacity_seconds } => Self::LoopCapture(
                 LoopCapture::new_retrospective(sample_rate, *capacity_seconds).ok_or(GraphError::ResourceAllocation)?,
             ),
+            #[cfg(feature = "pack-sampler")]
             NodeKind::SampleRegion => Self::SampleRegion(SampleRegion::new(sample_rate)),
+            #[cfg(feature = "pack-sampler")]
             NodeKind::SampleInstrument => {
                 Self::SampleInstrument(SampleInstrument::new(sample_rate))
             }
@@ -858,11 +892,17 @@ impl Kernel {
             (Self::CvMix(control), id) => return control.set_parameter(id, value),
             (Self::CvCompare(control), id) => return control.set_parameter(id, value),
             (Self::CvRange(control), id) => return control.set_parameter(id, value),
+            #[cfg(feature = "pack-looper")]
             (Self::LoopLayer(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-looper")]
             (Self::PlaybackGate(node), 0) => return node.set_muted(value),
+            #[cfg(feature = "pack-looper")]
             (Self::RecordModePolicy(node), 0) => return node.set_mode(value),
+            #[cfg(feature = "pack-looper")]
             (Self::MusicalQuantizer(node), id) => return node.set_parameter(id, value),
+            #[cfg(feature = "pack-looper")]
             (Self::TempoInference(node), 0) => return node.set_target_bpm(value),
+            #[cfg(feature = "pack-looper")]
             (Self::ForwardCommitScheduler(node), 0) => return node.set_tempo(value),
             (Self::ControlValue { value: current }, 0) => *current = value,
             #[cfg(feature = "pack-fx")]
@@ -947,8 +987,11 @@ impl Kernel {
             (Self::Shimmer(shimmer), id) => return shimmer.set_parameter(id, value),
             #[cfg(feature = "pack-spectral")]
             (Self::Granulator(granulator), id) => return granulator.set_parameter(id, value),
+            #[cfg(feature = "pack-looper")]
             (Self::LoopCapture(loop_node), id) => return loop_node.set_parameter(id, value),
+            #[cfg(feature = "pack-sampler")]
             (Self::SampleRegion(player), id) => return player.set_parameter(id, value),
+            #[cfg(feature = "pack-sampler")]
             (Self::SampleInstrument(instrument), id) => return instrument.set_parameter(id, value),
             #[cfg(feature = "pack-spectral")]
             (Self::MainVoiceBank(bank), id) => return bank.set_parameter(id, value),
@@ -983,10 +1026,12 @@ impl Kernel {
                 synth.event(event);
                 true
             }
+            #[cfg(feature = "pack-sampler")]
             Self::SampleRegion(player) => {
                 player.event(event);
                 true
             }
+            #[cfg(feature = "pack-sampler")]
             Self::SampleInstrument(instrument) => {
                 instrument.event(event);
                 true
@@ -1030,12 +1075,12 @@ impl Kernel {
             | Self::MidiVelocityMapper(_)
             | Self::MidiSwitch(_)
             | Self::VoiceSynth(_)
-            | Self::SampleRegion(_)
-            | Self::SampleInstrument(_)
             | Self::VoiceAllocator(_)
             | Self::MidiCv(_)
             | Self::ControlInput(_)
             | Self::LinkClock(_) => true,
+            #[cfg(feature = "pack-sampler")]
+            Self::SampleRegion(_) | Self::SampleInstrument(_) => true,
             #[cfg(feature = "pack-spectral")]
             Self::MainVoiceBank(_) => true,
             Self::Custom { spec, .. } => spec.accepts_midi(),
@@ -1078,11 +1123,17 @@ impl Kernel {
             (Kernel::CvMix(node),id)=>node.target_parameter(id),
             (Kernel::CvCompare(node),id)=>node.target_parameter(id),
             (Kernel::CvRange(node),id)=>node.target_parameter(id),
+            #[cfg(feature = "pack-looper")]
             (Kernel::LoopLayer(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-looper")]
             (Kernel::PlaybackGate(node), 0) => Some(f32::from(node.muted())),
+            #[cfg(feature = "pack-looper")]
             (Kernel::RecordModePolicy(node), 0) => Some(node.mode() as u32 as f32),
+            #[cfg(feature = "pack-looper")]
             (Kernel::MusicalQuantizer(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-looper")]
             (Kernel::TempoInference(node), 0) => Some(node.target_bpm()),
+            #[cfg(feature = "pack-looper")]
             (Kernel::ForwardCommitScheduler(node), 0) => Some(node.tempo()),
             (Kernel::ControlValue { value }, 0) => Some(*value),
             #[cfg(feature = "pack-fx")]
@@ -1128,8 +1179,11 @@ impl Kernel {
             (Kernel::Lfo(node), id) => node.target_parameter(id),
             (Kernel::VoiceSynth(node), id) => node.target_parameter(id),
             (Kernel::MidiTranspose(node), 0) => Some(node.semitones() as f32),
+            #[cfg(feature = "pack-looper")]
             (Kernel::LoopCapture(node), id) => node.parameter_target(id),
+            #[cfg(feature = "pack-sampler")]
             (Kernel::SampleRegion(node), id) => node.target_parameter(id),
+            #[cfg(feature = "pack-sampler")]
             (Kernel::SampleInstrument(node), id) => node.target_parameter(id),
             #[cfg(feature = "pack-spectral")]
             (Kernel::PhaseVocoder(node), id) if id < 5 => Some(node.target_parameter(id as usize)),
