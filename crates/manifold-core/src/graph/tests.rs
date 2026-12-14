@@ -876,61 +876,6 @@
     }
 
     #[test]
-    fn main_voice_bank_renders_timed_chord_and_releases_one_note() {
-        let description = GraphDescription {
-            nodes: vec![
-                node(1, NodeKind::MainVoiceBank { fft_order: 9 }),
-                node(2, NodeKind::Output),
-            ],
-            connections: vec![edge(1, 2, 0)],
-        };
-        let mut plan = description.compile(8_000.0, 128).unwrap();
-        assert!(plan.load_sample_stereo(1, vec![0.5; 8_000 * 2], 8_000.0));
-        assert!(plan.set_parameter(1, 1, 1.0));
-        assert!(plan.set_parameter(1, 11, 0.001));
-        assert!(plan.set_parameter(1, 14, 0.001));
-        let silence = [0.0; 128];
-        let mut left = [0.0; 128];
-        let mut right = [0.0; 128];
-        let events = [
-            TimedEvent {
-                offset: 10,
-                node: 1,
-                kind: EventKind::NoteOn {
-                    channel: 0,
-                    note: 60,
-                    velocity: 100,
-                },
-            },
-            TimedEvent {
-                offset: 32,
-                node: 1,
-                kind: EventKind::NoteOn {
-                    channel: 0,
-                    note: 67,
-                    velocity: 100,
-                },
-            },
-            TimedEvent {
-                offset: 64,
-                node: 1,
-                kind: EventKind::NoteOff {
-                    channel: 0,
-                    note: 60,
-                },
-            },
-        ];
-        plan.process_with_events([&silence, &silence], [&mut left, &mut right], &events)
-            .unwrap();
-        assert!(left[..10].iter().all(|value| *value == 0.0));
-        assert!(left[18..32].iter().any(|value| *value > 0.01));
-        assert!(left[40] > left[25]);
-        assert_eq!(plan.node_meter(1, 0), Some(1.0));
-        assert!(left[100] > 0.01);
-        assert_eq!(left, right);
-    }
-
-    #[test]
     fn note_events_take_effect_at_sample_offsets() {
         let description = GraphDescription {
             nodes: vec![node(1, NodeKind::VoiceSynth), node(2, NodeKind::Output)],

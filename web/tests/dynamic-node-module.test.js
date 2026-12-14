@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  createEffect, chorus, reverb, lowPassFilter, limiter, shimmer, gain, legacyFilter, granulator, eq8, fftSpectrum,
+  createEffect, chorus, reverb, lowPassFilter, limiter, shimmer, gain, threeBandEq, granulator, eq8, fftSpectrum,
 } from '../../packages/manifold/index.js';
 import { renderDevice, compareAudio } from '../../packages/manifold/headless.js';
 import { resolveRequiredPackUrls, packNodeConfig, PACK_MANIFEST } from '../../packages/manifold/pack-manifest.js';
@@ -151,23 +151,23 @@ function loadWorkletProcessor(tag) {
 
 test('lean core omits spectral nodes; spectral devices auto-resolve manifold-spectral.wasm and render', async () => {
   const fx = createEffect({ id: 'spectral-fx', name: 'Spectral FX' });
-  const lp = fx.add('lp', legacyFilter);
+  const tone = fx.add('tone', threeBandEq);
   const eq = fx.add('eq', eq8);
   const fft = fx.add('fft', fftSpectrum);
-  fx.connect(fx.inputs.audio, lp.inputs.audio);
-  fx.connect(lp.outputs.out, eq.inputs.audio);
+  fx.connect(fx.inputs.audio, tone.inputs.audio);
+  fx.connect(tone.outputs.out, eq.inputs.audio);
   fx.connect(eq.outputs.out, fft.inputs.audio);
   fx.connect(fft.outputs.out, fx.outputs.audio);
-  fx.control('cutoff', lp.parameters.cutoffHz, { label: 'Cutoff' });
+  fx.control('highGain', tone.parameters.highGainDb, { label: 'High Gain' });
   const urls = resolveRequiredPackUrls(lowerDevice(fx).project.signal).map((url) => url.href);
   assert.deepEqual(urls, [PACK_MANIFEST['manifold-spectral'].url.href]);
 
-  const dark = await renderDevice(fx, { seconds: 0.3, input: 'chord', controls: { cutoff: 150 } });
-  const open = await renderDevice(fx, { seconds: 0.3, input: 'chord', controls: { cutoff: 16000 } });
+  const dark = await renderDevice(fx, { seconds: 0.3, input: 'chord', controls: { highGain: -18 } });
+  const open = await renderDevice(fx, { seconds: 0.3, input: 'chord', controls: { highGain: 12 } });
   assert.equal(open.stats.nanCount, 0);
   assert.equal(open.stats.silent, false);
   assert.equal(compareAudio(dark.outputs, open.outputs, 48000).audibleDifference, true,
-    'legacy-filter served by manifold-spectral.wasm should follow its cutoff control');
+    'three-band-eq served by manifold-spectral.wasm should follow its highGain control');
 
   // Positional constructor args reach pack nodes as named config.
   assert.deepEqual(packNodeConfig({ type: 'spectrum-analyzer', a: 2, b: 0.5 }), { sensitivity: 2, smoothing: 0.5 });

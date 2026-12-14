@@ -34,7 +34,6 @@ const SPECTRAL_TYPES = Object.freeze([
   'eq8',
   'fft-spectrum',
   'granulator',
-  'legacy-filter',
   'partial-drive',
   'partial-morph',
   'partial-set',

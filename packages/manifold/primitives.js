@@ -40,7 +40,6 @@ export const granulator = getPrimitive('granulator');
 export const inputRaw = getPrimitive('input.raw');
 export const inputSidechain = getPrimitive('input.sidechain');
 export const keytrack = getPrimitive('keytrack');
-export const legacyFilter = getPrimitive('legacy-filter');
 export const lfo = getPrimitive('lfo');
 export const limiter = getPrimitive('limiter');
 export const linearBlend = getPrimitive('linear-blend');

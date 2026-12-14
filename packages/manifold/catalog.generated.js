@@ -2928,61 +2928,6 @@ export const PORT_CATALOG = {
       }
     ]
   },
-  "legacy-filter": {
-    "args": {},
-    "code": 39,
-    "configuration": {},
-    "inputs": [
-      {
-        "name": "audio",
-        "signal": "audio"
-      },
-      {
-        "name": "parameter:0",
-        "parameter": 0,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:1",
-        "parameter": 1,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:2",
-        "parameter": 2,
-        "signal": "control"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "out",
-        "signal": "audio"
-      }
-    ],
-    "parameters": [
-      {
-        "default": 1400.0,
-        "discrete": false,
-        "id": 0,
-        "max": 18000.0,
-        "min": 20.0
-      },
-      {
-        "default": 0.1,
-        "discrete": false,
-        "id": 1,
-        "max": 1.0,
-        "min": 0.0
-      },
-      {
-        "default": 1.0,
-        "discrete": false,
-        "id": 2,
-        "max": 1.0,
-        "min": 0.0
-      }
-    ]
-  },
   "lfo": {
     "args": {
       "a": 2.0

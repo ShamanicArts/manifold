@@ -772,7 +772,7 @@ impl GraphWorkspace {
         let Some(spec) = workspace_type(type_id) else {
             return self.insert_custom(id, type_id, CustomNodeConfig::new());
         };
-        let kind = NodeKind::from_abi_code(spec.code, spec.a as f32, spec.b as f32)
+        let kind = crate::workspace_node_kind(spec, spec.a as f32, spec.b as f32)
             .ok_or(AuthorError::UnknownType)?;
         if !spec.matches_kind(&kind) {
             return Err(AuthorError::UnknownType);
@@ -927,7 +927,7 @@ impl GraphWorkspace {
             return Err(AuthorError::InvalidConfiguration);
         }
         let kind =
-            NodeKind::from_abi_code(spec.code, arguments[0] as f32, arguments[1] as f32)
+            crate::workspace_node_kind(spec, arguments[0] as f32, arguments[1] as f32)
                 .ok_or(AuthorError::InvalidConfiguration)?;
         if spec.id == "mixer" {
             let inputs = arguments[0] as u32;

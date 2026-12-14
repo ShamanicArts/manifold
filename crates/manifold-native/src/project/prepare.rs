@@ -6,7 +6,7 @@ use std::sync::Arc;
 use manifold_core::custom_node::NodeRegistry;
 
 use manifold_core::graph::NodeKind;
-use manifold_core::voice_bank::MainTemporalRecipe;
+use manifold_pack_main::voice_bank::MainTemporalRecipe;
 use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
 use manifold_core::temporal_partials::analyze_temporal_stereo;
 

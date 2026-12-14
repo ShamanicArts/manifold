@@ -425,7 +425,7 @@ impl NativeProject {
                 return Err(ProjectError::Invalid("node arguments"));
             }
             let constructed =
-                NodeKind::from_abi_code(spec.code, arguments[0] as f32, arguments[1] as f32)
+                crate::workspace_node_kind(spec, arguments[0] as f32, arguments[1] as f32)
                     .filter(|node| spec.matches_kind(node))
                     .ok_or(ProjectError::Invalid("node arguments"))?;
             if (id == 1 && kind != "input.raw")

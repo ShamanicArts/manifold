@@ -533,7 +533,6 @@ pub unsafe extern "C" fn manifold_register_external_node(
 }
 
 /// Add a registered custom/external node to the active `manifold_graph_begin` builder.
-/// Clean alias of `manifold_prepared_add_custom_node(0, ...)`.
 ///
 /// # Safety
 /// Both pointers must be readable for their corresponding byte lengths.
@@ -546,9 +545,7 @@ pub unsafe extern "C" fn manifold_graph_custom_node(
     config_len: usize,
 ) -> u32 {
     unsafe {
-        super::custom_abi::manifold_prepared_add_custom_node(
-            0, id, type_ptr, type_len, config_ptr, config_len,
-        )
+        super::custom_abi::add_custom_node(id, type_ptr, type_len, config_ptr, config_len)
     }
 }
 

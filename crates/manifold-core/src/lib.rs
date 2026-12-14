@@ -23,7 +23,7 @@ pub use manifold_pack_looper::{capture_timing, loop_capture, loop_layer, looper_
 pub use manifold_pack_sampler::{sample_analysis, sample_instrument, sample_region};
 #[cfg(feature = "pack-spectral")]
 pub use manifold_pack_spectral::{
-    biquad_filter, eq8, fft_spectrum, granulator, partial_nodes, phase_vocoder, sine_bank,
+    eq8, fft_spectrum, granulator, partial_nodes, phase_vocoder, sine_bank,
     spectral_targets, spectrum_analyzer, temporal_partials, three_band_eq,
 };
 #[cfg(feature = "pack-tape")]
@@ -59,8 +59,6 @@ pub mod signal_analysis;
 pub mod slew_limiter;
 pub mod voice;
 pub mod voice_allocator;
-#[cfg(feature = "pack-spectral")]
-pub mod voice_bank;
 pub mod pitch_nodes;
 pub mod midi_cv;
 pub mod remote_control;

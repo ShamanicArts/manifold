@@ -31,3 +31,6 @@ manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper", de
 manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false, optional = true }
 manifold-pack-tape = { version = "0.1.0", path = "../manifold-pack-tape", default-features = false, optional = true }
 serde_json = "1"
+
+[dev-dependencies]
+manifold-pack-main = { version = "0.1.0", path = "../manifold-pack-main", default-features = false }

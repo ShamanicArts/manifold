@@ -206,8 +206,6 @@ impl ExecutionPlan {
                 #[cfg(feature = "pack-sampler")]
                 Kernel::SampleInstrument(instrument) => instrument.load_stereo(stereo, source_rate),
                 #[cfg(feature = "pack-spectral")]
-                Kernel::MainVoiceBank(bank) => bank.load_stereo(stereo, source_rate),
-                #[cfg(feature = "pack-spectral")]
                 Kernel::Granulator(granulator) => granulator.load_stereo(stereo, source_rate),
                 #[cfg(feature = "pack-looper")]
                 Kernel::LoopCapture(loop_node) => {
@@ -327,63 +325,21 @@ impl ExecutionPlan {
             .find(|entry| entry.id == node)
             .is_some_and(|entry| match &mut entry.kernel {
                 Kernel::SineBank(bank) if target == 0 => bank.load_partials(partials),
-                Kernel::MainVoiceBank(bank) => bank.load_partials(target, partials),
                 Kernel::PartialSource(node) if target == 0 => node.load(partials),
                 Kernel::TemporalResynth(node) => node.load_frame(target as usize, partials),
-                _ => false,
-            })
-    }
-
-    /// Install prepared Main source spectra between process calls. Each voice
-    /// then follows its own sample playhead through the shared target table.
-    #[cfg(feature = "pack-spectral")]
-    pub fn load_main_temporal_targets(&mut self, node: NodeId, targets: Vec<PartialSet>) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::MainVoiceBank(bank) => bank.load_temporal_source_targets(targets),
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-spectral")]
-    pub fn load_main_temporal_frames(
-        &mut self,
-        node: NodeId,
-        frames: Vec<TemporalFrame>,
-        recipe: MainTemporalRecipe,
-    ) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::MainVoiceBank(bank) => bank.load_temporal_source_frames(frames, recipe),
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-spectral")]
-    pub fn clear_main_temporal_targets(&mut self, node: NodeId) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::MainVoiceBank(bank) => {
-                    bank.clear_temporal_source_targets();
-                    true
+                Kernel::Custom { node, .. } => {
+                    let count = partials.count.min(crate::sine_bank::MAX_PARTIALS);
+                    let mut data = Vec::with_capacity(count * 4);
+                    for p in &partials.partials[..count] {
+                        data.extend_from_slice(&[p.frequency, p.amplitude, p.phase, p.decay_rate]);
+                    }
+                    node.receive_resource(
+                        target,
+                        manifold_node::resource::PARTIAL_SET,
+                        &[partials.fundamental, count as f32],
+                        &data,
+                    )
                 }
-                _ => false,
-            })
-    }
-
-    #[cfg(feature = "pack-spectral")]
-    pub fn set_main_temporal_speed(&mut self, node: NodeId, speed: f32) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::MainVoiceBank(bank) => bank.set_temporal_speed(speed),
                 _ => false,
             })
     }
@@ -1139,10 +1095,6 @@ impl ExecutionPlan {
                 Kernel::StereoWidener(widener) => {
                     widener.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::LegacyFilter(filter) => {
-                    filter.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
                 #[cfg(feature = "pack-fx")]
                 Kernel::Reverb(reverb) => {
                     reverb.process_planar([source(0, 0), source(0, 1)], [left, right])
@@ -1346,8 +1298,6 @@ impl ExecutionPlan {
                         right[frame] = value[1];
                     }
                 }
-                #[cfg(feature = "pack-spectral")]
-                Kernel::MainVoiceBank(bank) => bank.process_planar([left, right]),
                 #[cfg(feature = "pack-spectral")]
                 Kernel::SpectrumAnalyzer(analyzer) => {
                     analyzer.process_planar([source(0, 0), source(0, 1)], [left, right])

@@ -2,7 +2,8 @@
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::granulator;
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
-use manifold_core::voice_bank::MainTemporalRecipe;
+use manifold_core::custom_node::NodeRegistry;
+use manifold_pack_main::voice_bank::MainTemporalRecipe;
 use manifold_core::sine_bank::{Partial, PartialSet};
 use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
 use manifold_core::temporal_partials::TemporalFrame;
@@ -212,7 +213,7 @@ fn main_bank() -> GraphDescription {
         .iter_mut()
         .find(|node| node.id == 5)
         .unwrap()
-        .kind = NodeKind::MainVoiceBank { fft_order: 9 };
+        .kind = manifold_pack_main::main_voice_bank_kind(9);
     description
 }
 
@@ -395,14 +396,16 @@ fn render(
     main_add: bool,
     main_follow: u8,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut plan = description.compile(48_000.0, 2048)?;
+    let mut registry = NodeRegistry::new();
+    manifold_pack_main::register_all(&mut registry)?;
+    let mut plan = description.compile_with_registry(48_000.0, 2048, false, None, &registry)?;
     if note_events && !sample_source && !plan.set_parameter(5, 0, 7.0) {
         return Err("MIDI transpose parameter unavailable".into());
     }
     let main_bank = description
         .nodes
         .iter()
-        .any(|node| matches!(node.kind, NodeKind::MainVoiceBank { .. }));
+        .any(|node| node.kind.workspace_type_id() == Some("main-voice-bank"));
     if main_bank {
         for (id, value) in [
             (0, 0.0),
@@ -533,8 +536,9 @@ fn render(
                 curve: 2,
             },
         };
-        if !plan.load_main_temporal_frames(5, frames, recipe)
-            || !plan.set_main_temporal_speed(5, 1.0)
+        let (meta, data) = manifold_pack_main::encode_temporal_frames_resource(&frames, &recipe);
+        if !plan.load_node_resource(5, 0, manifold_node::resource::TEMPORAL_RAW_FRAMES, &meta, &data)
+            || !plan.apply_node_command(5, manifold_pack_main::CMD_SET_TEMPORAL_SPEED, &[1.0])
         {
             return Err("graph temporal frame upload rejected".into());
         }

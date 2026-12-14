@@ -264,10 +264,6 @@ export const NODE_METADATA = {
     category: 'Filters & EQ',
     description: 'Filters audio while CV moves the cutoff frequency.',
   },
-  'legacy-filter': {
-    category: 'Filters & EQ',
-    description: 'Runs the legacy filter response with cutoff and resonance.',
-  },
   eq8: {
     category: 'Filters & EQ',
     description: 'Shapes audio with eight configurable EQ bands.',

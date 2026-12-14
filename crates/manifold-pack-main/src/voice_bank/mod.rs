@@ -10,30 +10,30 @@ mod scale_quantizer;
 mod transpose;
 mod velocity_mapper;
 
-use crate::envelope::AdsrEnvelope;
-use crate::envelope_follower::EnvelopeFollower;
-use crate::events::EventKind;
+use manifold_core::envelope::AdsrEnvelope;
+use manifold_core::envelope_follower::EnvelopeFollower;
+use manifold_core::events::EventKind;
 use self::arpeggiator::{ArpChanges, MainArpeggiator};
-use crate::pitch_motion::MainDirectionalMotion;
+use manifold_core::pitch_motion::MainDirectionalMotion;
 use self::note_filter::MainNoteFilter;
-use crate::pitch_routing::route_main_pitch;
+use manifold_core::pitch_routing::route_main_pitch;
 use self::scale_quantizer::MainScaleQuantizer;
 use self::transpose::MainTranspose;
 use self::velocity_mapper::MainVelocityMapper;
 use self::allocator::{
     EnvelopePhase, MAIN_VOICE_COUNT, MainVoiceAllocator, MainVoiceSlot,
 };
-use crate::oscillator::Oscillator;
-use crate::phase_vocoder::PhaseVocoder;
-use crate::phrase_gain::PhraseGain;
-use crate::ring_modulator::RingModulator;
-use crate::sample_region::{PreparedStereo, RetiredStereo, SampleRegion, ValidatedStereo};
-use crate::sine_bank::{DEFAULTS as SINE_DEFAULTS, PartialSet, SineBank};
-use crate::spectral_targets::{
+use manifold_core::oscillator::Oscillator;
+use manifold_core::phase_vocoder::PhaseVocoder;
+use manifold_core::phrase_gain::PhraseGain;
+use manifold_core::ring_modulator::RingModulator;
+use manifold_core::sample_region::{PreparedStereo, RetiredStereo, SampleRegion, ValidatedStereo};
+use manifold_core::sine_bank::{DEFAULTS as SINE_DEFAULTS, PartialSet, SineBank};
+use manifold_core::spectral_targets::{
     AddFlavor, MorphRecipe, SpectralShape, prepare_add_target, prepare_morph_target,
 };
-use crate::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames};
-use crate::wave_add_oscillator::{WaveAddOscillator, prepare_default_tables};
+use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames};
+use manifold_core::wave_add_oscillator::{WaveAddOscillator, prepare_default_tables};
 
 pub const MAX_MAIN_TEMPORAL_TARGETS: usize = 256;
 
@@ -1515,7 +1515,7 @@ mod tests {
         assert_eq!(left, expected_left);
         assert_eq!(right, expected_right);
     }
-    use crate::sine_bank::Partial;
+    use manifold_core::sine_bank::Partial;
 
     fn target(harmonics: &[(f32, f32)]) -> PartialSet {
         let mut set = PartialSet {

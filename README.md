@@ -12,7 +12,7 @@ If you build audio software, you run into two walls fast:
 **Manifold exists so you don't have to pick between those worlds.**
 
 It is also a different philosophy for how audio plug-ins and instruments are put together:
-- **Pure MIT-licensed Rust at the core** (`crates/manifold-core`), with a lean `368 KiB` core (`manifold.wasm`, 55 core primitives, 42 generic exports) plus 7 modular `.wasm` DSP packs (`fx`, `spectral`, `main`, `sampler`, `looper`, `tape`, `analysis`) loaded on demand — 103+ real-time-safe DSP processors total.
+- **Pure MIT-licensed Rust at the core** (`crates/manifold-core`), with a lean `368 KiB` core (`manifold.wasm`, 55 core primitives, 39 generic exports) plus 7 modular `.wasm` DSP packs (`fx`, `spectral`, `main`, `sampler`, `looper`, `tape`, `analysis`) loaded on demand — 102+ real-time-safe DSP processors total.
 - **[Custom DSP nodes](docs/custom-nodes.md)** let you implement `CustomNode` against the lightweight `manifold-node` crate, compile a standalone dynamic `.wasm` module with stable Rust (`export_node_module!`), and load it straight into stock `manifold.wasm`, `manifold-prepared.wasm`, headless Node (`npx manifold render --module`), or native CLAP/VST3 hosts — the exact same `manifold-node-v1` port that official packs use.
 - **High-level JS/TS when you want speed, Rust when you want raw performance.** Declare graphs, controls, and UI faces in plain JS/TS (or directly in Rust). Every graph is compiled and allocated **off** the audio thread and swapped atomically across a lock-free boundary, so you can live-edit and hot-swap running audio without clicks.
 - **Built to embed and talk to everything else.** The exact same engine runs in a browser `AudioWorklet` (WebAssembly), inside inline HTML widgets, wired up to Three.js or WebGL, inside live-coding tools, in standalone desktop apps, and in native **CLAP** (also MIT) and **VST3** plug-ins.
@@ -130,7 +130,7 @@ Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/ma
 
 Don't grep the whole repo — start at the right door:
 
-1. **Building *with* Manifold:** [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md) — install via `npx skills add ShamanicArts/manifold` (also bundled at `node_modules/@shamanicarts/manifold/SKILL.md`). Covers verified imports, the `npx manifold` CLI (`describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), all 103 primitives across core + packs, `startInstrument` / `startEffect`, `BrowserDeviceHost` (auto-adapting across COOP/COEP and plain iframes), custom Rust `.wasm` nodes, and CLAP/VST3 export.
+1. **Building *with* Manifold:** [`skills/manifold/SKILL.md`](skills/manifold/SKILL.md) — install via `npx skills add ShamanicArts/manifold` (also bundled at `node_modules/@shamanicarts/manifold/SKILL.md`). Covers verified imports, the `npx manifold` CLI (`describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), all 102 primitives across core + packs, `startInstrument` / `startEffect`, `BrowserDeviceHost` (auto-adapting across COOP/COEP and plain iframes), custom Rust `.wasm` nodes, and CLAP/VST3 export.
 2. **Contributing *to* Manifold:** [`AGENTS.md`](AGENTS.md) — crate ownership, real-time audio invariants, MIT-only dependency boundaries, build/test commands, and commit policy.
 3. **WebMCP (`navigator.modelContext`):** the experiment workbench registers 7 live JSON-Schema tools (`manifold_get_source`, `manifold_apply_source`, `manifold_list_primitives`, `manifold_get_graph`, `manifold_set_parameter`, `manifold_send_note`, `manifold_get_skill`) directly onto `navigator.modelContext` and exposes the same registry in its interactive console.
 
@@ -160,7 +160,7 @@ The audio-thread guarantee is enforced at the crate boundary:
   - `manifold-node` — lightweight `manifold-node-v1` port (`CustomNode`, `CustomNodeFactory`, typed resource/command/state-transfer/partials ports, `export_node_module!`).
   - `manifold-core` — lean real-time-safe graph compiler, `ExecutionPlan`, 55 core DSP/MIDI/CV kernels, and portable graph execution (`native` + `wasm32-unknown-unknown`); pack crates are optional Cargo features (`--no-default-features` links zero packs).
   - `manifold-pack-{fx,spectral,main,sampler,looper,tape,analysis}` — 7 modular DSP packs built as dynamic `manifold-node-v1` `.wasm` modules (`runtime/packs/manifold-*.wasm`) and optionally linked statically into native hosts.
-  - `manifold-web` — thin WebAssembly `AudioWorklet` ABI (`manifold.wasm` `368 KiB` / 42 pure generic exports, `manifold-prepared.wasm` `368 KiB`), loading required packs and user `.wasm` modules dynamically.
+  - `manifold-web` — thin WebAssembly `AudioWorklet` ABI (`manifold.wasm` `368 KiB` / 39 pure generic exports, `manifold-prepared.wasm` `368 KiB`), loading required packs and user `.wasm` modules dynamically.
   - `manifold-native`, `manifold-plugin-host`, `manifold-clap`, `manifold-vst3`, `manifold-editor` — native audio preparation, shared lock-free plug-in host runtime, thin CLAP / VST3 format adapters, and WebView editor host.
   - `manifold-services` — OSC / TCP / UDP / Link clock adapters (strictly off the audio thread).
   - `manifold-ui` — presentation-only `egui` client.

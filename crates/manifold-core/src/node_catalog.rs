@@ -15,9 +15,8 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 107] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 106] = [
     WorkspaceType { id: "wave-shaper", code: 37, a: 0.0, b: 0.0, arg_count: 0 },
-    WorkspaceType { id: "legacy-filter", code: 39, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "adsr", code: 12, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType {
         id: "input.raw",
@@ -509,8 +508,6 @@ impl NodeKind {
             Self::Eq8 { .. } => "eq8",
             #[cfg(feature = "pack-fx")]
             Self::WaveShaper { .. } => "wave-shaper",
-            #[cfg(feature = "pack-spectral")]
-            Self::LegacyFilter { .. } => "legacy-filter",
             Self::Sum2 { .. } => "sum2",
             Self::Mixer { inputs: 9, .. } => "mixer9",
             Self::Mixer { .. } => "mixer",
@@ -600,8 +597,9 @@ impl NodeKind {
             Self::PhaseVocoder { .. } => "phase-vocoder",
             #[cfg(feature = "pack-spectral")]
             Self::Granulator { .. } => "granulator",
-            #[cfg(feature = "pack-spectral")]
-            Self::MainVoiceBank { .. } => "main-voice-bank",
+            Self::Custom { spec, .. } if spec.type_id == "manifold/main-voice-bank" => {
+                "main-voice-bank"
+            }
             #[cfg(feature = "pack-spectral")]
             Self::SineBank { .. } => "sine-bank",
             #[cfg(feature = "pack-fx")]
@@ -868,10 +866,6 @@ impl NodeKind {
             38 => Self::StereoWidener {
                 params: crate::stereo_widener::DEFAULTS,
             },
-            #[cfg(feature = "pack-spectral")]
-            39 => Self::LegacyFilter {
-                params: crate::biquad_filter::DEFAULTS,
-            },
             #[cfg(feature = "pack-fx")]
             40 => Self::Reverb {
                 params: crate::reverb::DEFAULTS,
@@ -933,12 +927,6 @@ impl NodeKind {
                 amount: a,
                 reference: b,
             },
-            #[cfg(feature = "pack-spectral")]
-            64 if a.is_finite() && a.fract() == 0.0 && (9.0..=12.0).contains(&a) => {
-                Self::MainVoiceBank {
-                    fft_order: a as u32,
-                }
-            }
             65 => Self::InputSidechain,
             #[cfg(feature = "pack-fx")]
             50 => Self::Shimmer {

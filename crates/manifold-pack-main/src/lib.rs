@@ -5,14 +5,19 @@
 //! cross the generic `manifold-node-v1` resource/command port — zero bespoke
 //! `manifold_main_*` exports in core `manifold.wasm`.
 
+pub mod voice_bank;
+
+use std::sync::Arc;
+
+use manifold_core::graph::NodeKind;
 use manifold_core::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
 use manifold_core::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
 use manifold_core::temporal_partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
-use manifold_core::voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe, MainVoiceBank};
 use manifold_node::{
     resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeRegistry,
 };
+use voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe, MainVoiceBank};
 
 /// Command opcodes accepted by `manifold/main-voice-bank`:
 /// - `1`: clear temporal source targets (no args)
@@ -283,9 +288,140 @@ pub fn main_voice_bank_factory() -> MainVoiceBankFactory {
     })
 }
 
+pub fn main_voice_bank_kind(fft_order: u32) -> NodeKind {
+    NodeKind::Custom {
+        spec: Arc::new(main_voice_bank_factory().spec().clone()),
+        config: CustomNodeConfig::new().with("fftOrder", fft_order as f64),
+    }
+}
+
+/// Encode temporal frames + recipe into the `(meta, data)` slices expected by
+/// `manifold/main-voice-bank`'s `resource::TEMPORAL_FRAMES` resource port.
+pub fn encode_temporal_frames_resource(
+    frames: &[TemporalFrame],
+    recipe: &MainTemporalRecipe,
+) -> (Vec<f32>, Vec<f32>) {
+    let (driven, waveform, pulse_width) = match recipe.add_flavor {
+        AddFlavor::SelfResynthesis => (0.0, 0.0, 0.5),
+        AddFlavor::Driven {
+            waveform,
+            pulse_width,
+        } => (1.0, waveform as f32, pulse_width),
+    };
+    let meta = vec![
+        frames.len() as f32,
+        recipe.smooth,
+        recipe.contrast,
+        recipe.shape.stretch,
+        recipe.shape.tilt_mode as f32,
+        driven,
+        waveform,
+        pulse_width,
+        recipe.morph.position,
+        recipe.morph.depth,
+        recipe.morph.curve as f32,
+    ];
+    let stride = 3 + MAX_PARTIALS * 4;
+    let mut data = vec![0.0f32; 1 + frames.len() * stride];
+    data[0] = frames.len() as f32;
+    for (idx, frame) in frames.iter().enumerate() {
+        let base = 1 + idx * stride;
+        data[base] = frame.position;
+        data[base + 1] = frame.partials.fundamental;
+        data[base + 2] = frame.partials.count as f32;
+        for p in 0..frame.partials.count.min(MAX_PARTIALS) {
+            let part = frame.partials.partials[p];
+            let pbase = base + 3 + p * 4;
+            data[pbase] = part.frequency;
+            data[pbase + 1] = part.amplitude;
+            data[pbase + 2] = part.phase;
+            data[pbase + 3] = part.decay_rate;
+        }
+    }
+    (meta, data)
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
-    registry.register(main_voice_bank_factory())?;
+    registry.register_or_match(main_voice_bank_factory())?;
     Ok(())
 }
 
+#[cfg(feature = "module")]
 manifold_node::export_node_module!(main_voice_bank_factory);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_core::events::TimedEvent;
+    use manifold_core::graph::{Connection, GraphDescription, NodeSpec};
+
+    #[test]
+    fn main_voice_bank_renders_timed_chord_and_releases_one_note() {
+        let mut registry = NodeRegistry::new();
+        register_all(&mut registry).unwrap();
+        let description = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: main_voice_bank_kind(9),
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![Connection {
+                from: 1,
+                output_port: 0,
+                to: 2,
+                input_port: 0,
+            }],
+        };
+        let mut plan = description
+            .compile_with_registry(8_000.0, 128, false, None, &registry)
+            .unwrap();
+        assert!(plan.load_sample_stereo(1, vec![0.5; 8_000 * 2], 8_000.0));
+        assert!(plan.set_parameter(1, 1, 1.0));
+        assert!(plan.set_parameter(1, 11, 0.001));
+        assert!(plan.set_parameter(1, 14, 0.001));
+        let silence = [0.0; 128];
+        let mut left = [0.0; 128];
+        let mut right = [0.0; 128];
+        let events = [
+            TimedEvent {
+                offset: 10,
+                node: 1,
+                kind: EventKind::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 100,
+                },
+            },
+            TimedEvent {
+                offset: 32,
+                node: 1,
+                kind: EventKind::NoteOn {
+                    channel: 0,
+                    note: 67,
+                    velocity: 100,
+                },
+            },
+            TimedEvent {
+                offset: 64,
+                node: 1,
+                kind: EventKind::NoteOff {
+                    channel: 0,
+                    note: 60,
+                },
+            },
+        ];
+        plan.process_with_events([&silence, &silence], [&mut left, &mut right], &events)
+            .unwrap();
+        assert!(left[..10].iter().all(|value| *value == 0.0));
+        assert!(left[18..32].iter().any(|value| *value > 0.01));
+        assert!(left[40] > left[25]);
+        assert_eq!(plan.node_meter(1, 0), Some(1.0));
+        assert!(left[100] > 0.01);
+        assert_eq!(left, right);
+    }
+}

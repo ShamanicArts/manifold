@@ -43,7 +43,7 @@ pub(super) enum Kernel {
     SampleHold(SampleHold),
     CvMix(CvMix),
     CvCompare(MainCompare),
-    CvRange(MainRangeMapper),
+    CvRange(RangeMapper),
     #[cfg(feature = "pack-looper")]
     LoopLayer(LoopLayerNode),
     #[cfg(feature = "pack-looper")]
@@ -116,8 +116,6 @@ pub(super) enum Kernel {
     WaveShaper(WaveShaper),
     #[cfg(feature = "pack-fx")]
     StereoWidener(StereoWidener),
-    #[cfg(feature = "pack-spectral")]
-    LegacyFilter(LegacyFilter),
     #[cfg(feature = "pack-fx")]
     Reverb(Reverb),
     #[cfg(feature = "pack-fx")]
@@ -155,8 +153,6 @@ pub(super) enum Kernel {
     SampleRegion(SampleRegion),
     #[cfg(feature = "pack-sampler")]
     SampleInstrument(SampleInstrument),
-    #[cfg(feature = "pack-spectral")]
-    MainVoiceBank(Box<MainVoiceBank>),
     #[cfg(feature = "pack-spectral")]
     SpectrumAnalyzer(SpectrumAnalyzer),
     #[cfg(feature = "pack-spectral")]
@@ -300,8 +296,6 @@ impl Kernel {
             Self::WaveShaper(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::StereoWidener(node) => node.reset(),
-            #[cfg(feature = "pack-spectral")]
-            Self::LegacyFilter(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
             Self::Reverb(node) => node.reset(),
             #[cfg(feature = "pack-fx")]
@@ -339,8 +333,6 @@ impl Kernel {
             Self::SampleRegion(node) => node.reset(),
             #[cfg(feature = "pack-sampler")]
             Self::SampleInstrument(node) => node.reset(),
-            #[cfg(feature = "pack-spectral")]
-            Self::MainVoiceBank(node) => node.reset_processing(),
             #[cfg(feature = "pack-spectral")]
             Self::SpectrumAnalyzer(node) => node.reset(),
             #[cfg(feature = "pack-spectral")]
@@ -496,7 +488,7 @@ impl Kernel {
             NodeKind::SampleHold { mode } => Self::SampleHold(SampleHold::new(*mode)),
             NodeKind::CvMix { levels, offset } => Self::CvMix(CvMix::new(*levels, *offset)),
             NodeKind::CvCompare => Self::CvCompare(MainCompare::new()),
-            NodeKind::CvRange => Self::CvRange(MainRangeMapper::new()),
+            NodeKind::CvRange => Self::CvRange(RangeMapper::new()),
             #[cfg(feature = "pack-looper")]
             NodeKind::LoopLayer { capacity_seconds } => Self::LoopLayer(
                 LoopLayerNode::new(sample_rate, *capacity_seconds)
@@ -631,11 +623,6 @@ impl Kernel {
                 #[cfg(feature = "pack-fx")]
                 Self::StereoWidener(StereoWidener::new(sample_rate, *params))
             }
-            #[cfg(feature = "pack-spectral")]
-            NodeKind::LegacyFilter { params } => {
-                #[cfg(feature = "pack-spectral")]
-                Self::LegacyFilter(LegacyFilter::new(sample_rate, *params))
-            }
             #[cfg(feature = "pack-fx")]
             NodeKind::Reverb { params } => Self::Reverb(Reverb::new(sample_rate, *params)),
             #[cfg(feature = "pack-fx")]
@@ -732,10 +719,6 @@ impl Kernel {
             NodeKind::SampleInstrument => {
                 Self::SampleInstrument(SampleInstrument::new(sample_rate))
             }
-            #[cfg(feature = "pack-spectral")]
-            NodeKind::MainVoiceBank { fft_order } => Self::MainVoiceBank(Box::new(
-                MainVoiceBank::new(sample_rate, max_frames, *fft_order),
-            )),
             #[cfg(feature = "pack-spectral")]
             NodeKind::SpectrumAnalyzer {
                 sensitivity,
@@ -954,8 +937,6 @@ impl Kernel {
             (Self::WaveShaper(shaper), id) => return shaper.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::StereoWidener(widener), id) => return widener.set_parameter(id, value),
-            #[cfg(feature = "pack-spectral")]
-            (Self::LegacyFilter(filter), id) => return filter.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
             (Self::Reverb(reverb), id) => return reverb.set_parameter(id, value),
             #[cfg(feature = "pack-fx")]
@@ -993,8 +974,6 @@ impl Kernel {
             (Self::SampleRegion(player), id) => return player.set_parameter(id, value),
             #[cfg(feature = "pack-sampler")]
             (Self::SampleInstrument(instrument), id) => return instrument.set_parameter(id, value),
-            #[cfg(feature = "pack-spectral")]
-            (Self::MainVoiceBank(bank), id) => return bank.set_parameter(id, value),
             #[cfg(feature = "pack-spectral")]
             (Self::SpectrumAnalyzer(analyzer), id) => return analyzer.set_parameter(id, value),
             #[cfg(feature = "pack-spectral")]
@@ -1034,11 +1013,6 @@ impl Kernel {
             #[cfg(feature = "pack-sampler")]
             Self::SampleInstrument(instrument) => {
                 instrument.event(event);
-                true
-            }
-            #[cfg(feature = "pack-spectral")]
-            Self::MainVoiceBank(bank) => {
-                bank.event(event);
                 true
             }
             Self::VoiceAllocator(node) => {
@@ -1081,8 +1055,6 @@ impl Kernel {
             | Self::LinkClock(_) => true,
             #[cfg(feature = "pack-sampler")]
             Self::SampleRegion(_) | Self::SampleInstrument(_) => true,
-            #[cfg(feature = "pack-spectral")]
-            Self::MainVoiceBank(_) => true,
             Self::Custom { spec, .. } => spec.accepts_midi(),
             _ => false,
         }
@@ -1110,8 +1082,6 @@ impl Kernel {
             (Kernel::Eq8(eq), id) => eq.control_snapshot().get(id as usize).copied(),
             #[cfg(feature = "pack-fx")]
             (Kernel::WaveShaper(node), id) => node.target_parameter(id),
-            #[cfg(feature = "pack-spectral")]
-            (Kernel::LegacyFilter(node), id) => node.target_parameter(id),
             (Kernel::ModulatedSvf{filter,..},0)=>Some(filter.mode() as u32 as f32),
             (Kernel::ModulatedSvf{filter,..},1)=>Some(filter.cutoff()),
             (Kernel::ModulatedSvf{filter,..},2)=>Some(filter.resonance()),
@@ -1232,8 +1202,6 @@ impl Kernel {
             (Kernel::AudioSync(node), id) => node.target_parameter(id),
             #[cfg(feature = "pack-spectral")]
             (Kernel::SineBank(node), id) => node.target_parameter(id),
-            #[cfg(feature = "pack-spectral")]
-            (Kernel::MainVoiceBank(node), id) => node.target_parameter(id),
             (Kernel::MidiNoteFilter(node), id) => node.target_parameter(id),
             (Kernel::MidiScaleQuantizer(node), id) => node.target_parameter(id),
             (Kernel::MidiVelocityMapper(node), id) => node.target_parameter(id),
