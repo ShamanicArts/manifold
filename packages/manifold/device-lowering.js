@@ -186,17 +186,28 @@ export function lowerDevice(device, { previous } = {}) {
     }
     return context.handles.get(target.node).input(target.parameter);
   }
+  const wiredParameters = new Set();
   for (const context of contexts) {
     for (const edge of context.state.connections) {
       const to = references.get(edge.to);
       if (to.controlTarget) {
         const from = source(context, edge.from);
-        if (from) graph.connect(from, parameterInput(context, to.controlTarget));
+        if (from) {
+          const targetParam = parameter(context, to.controlTarget);
+          wiredParameters.add(targetParam.node.id + ':' + targetParam.description.id);
+          graph.connect(from, parameterInput(context, to.controlTarget));
+        }
         continue;
       }
       if (to.boundary || to.lanes || to.node.device) continue;
       const from = source(context, edge.from);
-      if (from) graph.connect(from, context.handles.get(to.node).input(to.name));
+      if (from) {
+        const input = context.handles.get(to.node).input(to.name);
+        if (input.parameter !== undefined) {
+          wiredParameters.add(input.nodeId + ':' + input.parameter);
+        }
+        graph.connect(from, input);
+      }
     }
   }
   // Host buses come in the order the author declared them.
@@ -303,6 +314,9 @@ export function lowerDevice(device, { previous } = {}) {
       const targetParameter = parameter(context, target);
       const targetKey = targetParameter.node.id + ':' + targetParameter.description.id;
       if (exposed.has(targetKey)) continue;
+      // Do not auto-promote an inner child control whose target is already driven
+      // by an outer wire or macro (leaving a dead knob in the host/UI).
+      if (context !== root && wiredParameters.has(targetKey)) continue;
       exposed.add(targetKey);
       const initial = context.instance?.values[key] ?? control.default;
       const path = `${controlPrefix}/${key}`;

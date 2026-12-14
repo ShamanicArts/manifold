@@ -1,3 +1,4 @@
+import { PORT_CATALOG } from './catalog.generated.js';
 import {
   attenuverterBias,
   controlValue,
@@ -460,9 +461,18 @@ export function validateDevice(device) {
   const { project } = lowered;
   const warnings = [];
   const connectedIds = new Set();
+  const nodesById = new Map(project.signal.nodes.map((node) => [node.id, node]));
+  const drivenParams = new Set();
   for (const edge of project.signal.connections) {
     connectedIds.add(edge.from);
     connectedIds.add(edge.to);
+    const targetNode = nodesById.get(edge.to);
+    if (!targetNode) continue;
+    const spec = targetNode.customSpec ?? PORT_CATALOG[targetNode.type];
+    const port = spec?.inputs?.[edge.inputPort];
+    if (port && port.parameter !== undefined) {
+      drivenParams.add(`${edge.to}:${port.parameter}`);
+    }
   }
   const instanceById = new Map((project.instances ?? []).map((i) => [i.nodeId, i.path]));
   for (const node of project.signal.nodes) {
@@ -484,6 +494,14 @@ export function validateDevice(device) {
         path: ep.path,
         nodeId: ep.nodeId,
         message: `Control ${ep.path} targets disconnected node #${ep.nodeId}`,
+      });
+    } else if (drivenParams.has(`${ep.nodeId}:${ep.id}`)) {
+      warnings.push({
+        code: 'control-overridden-by-wire',
+        path: ep.path,
+        nodeId: ep.nodeId,
+        parameterId: ep.id,
+        message: `Control ${ep.path} targets a parameter already driven by a control wire or macro (static/preset writes to ${ep.path} will be overridden)`,
       });
     }
   }

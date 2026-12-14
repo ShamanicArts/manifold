@@ -30,7 +30,7 @@ export interface NamedParameters {
   'loop-capture': 'record' | 'play' | 'overdub' | 'speed' | 'reverse' | 'loopMix' | 'overdubLevel';
   /** waveform [int 0..4, def 0], frequency [20..16000, def 220], level [0..1, def 0.4] */
   'oscillator': 'waveform' | 'frequency' | 'level';
-  /** waveform [int 0..7, def 1], frequency [20..16000, def 220], level [0..1, def 0], syncEnabled [int 0..1, def 0], pulseWidth [0.01..0.99, def 0.5], drive [0..20, def 0], driveShape [int 0..3, def 0], driveBias [-1..1, def 0], driveMix [0..1, def 1], retriggerOnLevelRise [int 0..1, def 0], unisonVoices [1..8, def 1], detuneCents [0..100, def 0], stereoSpread [0..1, def 0], renderMode [int 0..1, def 0], additivePartials [1..32, def 8], additiveTilt [-1..1, def 0], additiveDrift [0..1, def 0] */
+  /** waveform [int 0..7, def 1], frequency [20..16000, def 220], level [0..1, def 0.4], syncEnabled [int 0..1, def 0], pulseWidth [0.01..0.99, def 0.5], drive [0..20, def 0], driveShape [int 0..3, def 0], driveBias [-1..1, def 0], driveMix [0..1, def 1], retriggerOnLevelRise [int 0..1, def 0], unisonVoices [1..8, def 1], detuneCents [0..100, def 0], stereoSpread [0..1, def 0], renderMode [int 0..1, def 0], additivePartials [1..32, def 8], additiveTilt [-1..1, def 0], additiveDrift [0..1, def 0] */
   'extended-oscillator': 'waveform' | 'frequency' | 'level' | 'syncEnabled' | 'pulseWidth' | 'drive' | 'driveShape' | 'driveBias' | 'driveMix' | 'retriggerOnLevelRise' | 'unisonVoices' | 'detuneCents' | 'stereoSpread' | 'renderMode' | 'additivePartials' | 'additiveTilt' | 'additiveDrift';
   /** frequency [20..16000, def 220], level [0..1, def 0.4], pulseWidth [0.01..0.99, def 0.25] */
   'pulse-oscillator': 'frequency' | 'level' | 'pulseWidth';
