@@ -3,12 +3,15 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { lowerDevice } from '../device.js';
 import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from '../headless.js';
-import { loadDeviceModule, parseCompares, parseControlAssignments } from './args.js';
+import { loadDeviceForCommand, parseCompares, parseControlAssignments } from './args.js';
 
 export async function cmdInspect(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
-      'Usage: manifold inspect <device.js | device.ts> [--json]\n  Lower and validate a Device, listing buses, nodes, edges, controls, and warnings. Exits 2 on error.',
+      'Usage: manifold inspect <device.js | device.ts> [--confined [--timeout <ms>]] [--json]\n' +
+        '  Lower and validate a Device, listing buses, nodes, edges, controls, and warnings. Exits 2 on error.\n' +
+        '  --confined  Run the file inside the PsychoScript sandbox (no fs, network, process, timers,\n' +
+        '              eval or Proxy) instead of importing it; for untrusted or generated devices.',
     );
     return positionals[0] ? 0 : 2;
   }
@@ -17,8 +20,10 @@ export async function cmdInspect(positionals, flags) {
     device,
     foreignDevice,
     project: rawProject,
-  } = await loadDeviceModule(positionals[0]);
-  const lowered = device ? lowerDevice(device) : null;
+    lowered: confinedLowered,
+    confined,
+  } = await loadDeviceForCommand(positionals[0], flags);
+  const lowered = confinedLowered ?? (device ? lowerDevice(device) : null);
   const project = lowered ? lowered.project : rawProject;
   const identity =
     lowered?.identity ??
@@ -121,6 +126,7 @@ export async function cmdInspect(positionals, flags) {
     presentation: lowered?.view ?? [],
     warnings,
     valid: true,
+    ...(confined ? { confined: true, logs: confined.logs } : {}),
   };
 
   if (flags.json) {
@@ -132,7 +138,9 @@ export async function cmdInspect(positionals, flags) {
     (b) => `${b.id}(${b.channels}ch${b.optional ? ', opt' : ''})`,
   );
   if (summary.io.midiInputs) inputParts.push('midi');
-  console.log(`Device: ${summary.identity.name} (${summary.identity.id})`);
+  console.log(
+    `Device: ${summary.identity.name} (${summary.identity.id})${confined ? '  [confined]' : ''}`,
+  );
   console.log(`  Inputs:  ${inputParts.join(', ') || 'none'}`);
   console.log(
     `  Outputs: ${summary.io.outputs.map((b) => `${b.id}(${b.channels}ch)`).join(', ') || 'none'}`,
@@ -166,7 +174,9 @@ export async function cmdInspect(positionals, flags) {
 export async function cmdRender(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
-      'Usage: manifold render <device.js> [options]\n' +
+      'Usage: manifold render <device.js | device.ts> [options]\n' +
+        '  --confined            Build the Device inside the PsychoScript sandbox (untrusted code)\n' +
+        '  --timeout <ms>        Confined build time budget (default: 2000)\n' +
         '  --input <chord|saw|sine|noise|impulse|silence|path.wav>  Test signal (default: chord)\n' +
         '  --seconds <n>         Duration in seconds (default: 1.5)\n' +
         '  --rate <hz>           Sample rate (default: 48000)\n' +
@@ -181,7 +191,7 @@ export async function cmdRender(positionals, flags) {
     return positionals[0] ? 0 : 2;
   }
 
-  const { device, project } = await loadDeviceModule(positionals[0]);
+  const { device, project, confined } = await loadDeviceForCommand(positionals[0], flags);
   const target = device ?? project;
   let sampleRate = Number(flags.rate ?? 48000);
   const seconds = Number(flags.seconds ?? 1.5);
@@ -277,6 +287,7 @@ export async function cmdRender(positionals, flags) {
     ...(comparisons.length === 1 ? { compare: comparisons[0] } : {}),
     ...(comparisons.length > 0 ? { comparisons } : {}),
     ...(outPath ? { wav: outPath } : {}),
+    ...(confined ? { confined: true } : {}),
   };
 
   if (flags.json) {

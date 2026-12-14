@@ -41,6 +41,7 @@ export function parseArgs(argv) {
             'instrument',
             'no-web-build',
             'no-editor',
+            'confined',
           ].includes(key)
         ) {
           setFlag(key, next);
@@ -135,4 +136,48 @@ export function parseCompares(raw) {
     }
     return { key, a, b };
   });
+}
+
+/**
+ * Load a Device inside the PsychoScript sandbox instead of importing it: the file is read as
+ * text and never executed by Node. Failures throw with the confined diagnostic attached, so
+ * `--json` prints its kind, location and suggestions.
+ */
+export async function loadConfinedDeviceModule(filePath, flags = {}) {
+  const abs = resolve(filePath);
+  if (!existsSync(abs)) throw new Error(`File not found: ${abs}`);
+  const { runConfinedDevice } = await import('../confined-runner.js');
+  const timeoutMs = flags.timeout === undefined ? undefined : Number(flags.timeout);
+  const result = await runConfinedDevice(await readFile(abs, 'utf8'), {
+    typescript: /\.[cm]?ts$/.test(abs),
+    ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
+  });
+  if (!result.ok) {
+    const { kind, message, code, location, suggestions } = result.error;
+    const where = location ? ` (${abs}:${location.line}:${location.column})` : '';
+    const error = new Error(`${message.split('\n')[0]}${where}`);
+    error.name = kind;
+    error.code = code ?? kind;
+    error.details = {
+      kind,
+      confined: true,
+      ...(location ? { location } : {}),
+      ...(suggestions ? { suggestions } : {}),
+      ...(result.logs.length ? { logs: result.logs } : {}),
+      message,
+    };
+    throw error;
+  }
+  return {
+    abs,
+    device: null,
+    project: result.project,
+    lowered: { project: result.project, view: result.view, identity: result.identity },
+    confined: { logs: result.logs, warnings: result.warnings },
+  };
+}
+
+/** `--confined` picks the sandboxed loader; otherwise the module is imported natively. */
+export function loadDeviceForCommand(filePath, flags) {
+  return flags.confined ? loadConfinedDeviceModule(filePath, flags) : loadDeviceModule(filePath);
 }

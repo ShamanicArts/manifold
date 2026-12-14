@@ -80,6 +80,10 @@
       "types": "./presentation.d.ts",
       "default": "./presentation.js"
     },
+    "./confined": {
+      "types": "./confined-runner.d.ts",
+      "default": "./confined-runner.js"
+    },
     "./SKILL.md": "./SKILL.md"
   },
   "files": [
@@ -181,9 +185,24 @@
     "workspace-session.js",
     "graph-workspace.d.ts",
     "graph-host.js",
-    "graph-host.d.ts"
+    "graph-host.d.ts",
+    "confined-runner.js",
+    "confined-runner.d.ts",
+    "confined-source.js",
+    "confined-bundle.generated.js"
   ],
   "dependencies": {
     "acorn": "8.15.0"
+  },
+  "peerDependencies": {
+    "psychoscript": "^0.20.0"
+  },
+  "peerDependenciesMeta": {
+    "psychoscript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "psychoscript": "0.20.0"
   }
 }
