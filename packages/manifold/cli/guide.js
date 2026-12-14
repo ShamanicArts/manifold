@@ -14,6 +14,7 @@ Topics (run 'manifold guide <topic>'):
   presets       First-class factory presets (device.preset, --preset, loadPreset)
   browser       startEffect / startInstrument, player.values / loadPreset / readMeters
   headless      CLI verification loop: inspect, render --preset, --compare, --analyze
+  confined      Untrusted/AI-generated devices in the PsychoScript sandbox (--confined)
   custom-nodes  External Rust DSP nodes over manifold-node-v1 (native + Wasm)
 
 Quick discovery commands:
@@ -168,7 +169,36 @@ Verify DSP without a browser:
   manifold preview . --port 0
 
 Checks every render reports: RMS/peak dBFS, DC offset, NaN/Inf count, clipping count,
-stereo correlation, diff RMS & audibleDifference for --compare, and pitch sequence.`,
+stereo correlation, diff RMS & audibleDifference for --compare, and pitch sequence.
+Untrusted file? Add --confined to inspect/render (see 'manifold guide confined').`,
+
+  confined: `Topic: Confined Devices (PsychoScript sandbox)
+==============================================
+
+Run untrusted or AI-generated Device code without letting it touch the machine. The file is
+never imported by Node: it runs inside PsychoScript, a confined JS interpreter with no fetch,
+fs, process, timers, eval, Function, Proxy or Reflect. Authors write ordinary modules
+(import from '@shamanicarts/manifold', export default device; .ts may use erasable types).
+
+  npm install psychoscript             # optional peer of @shamanicarts/manifold
+  manifold inspect generated.ts --confined --json
+  manifold render generated.ts --confined --input chord --json [--timeout 2000]
+
+From code:
+  import { runConfinedDevice } from '@shamanicarts/manifold/confined';
+  const res = await runConfinedDevice(source, { typescript: true, timeoutMs: 2000 });
+  if (res.ok) await renderDevice(res.project, { seconds: 1 });
+  else console.log(res.error.kind, res.error.location, res.error.suggestions);
+
+Results never throw. Failures keep the author's line/column, PsychoScript syntax carets,
+TimeoutExceeded for runaway loops, and Manifold's "did you mean" suggestions.
+The lowered project is the same JSON a native import produces.
+
+Stateful controllers (the manifold.package 'var ManifoldProject = ...' bundle shape):
+  const { session } = await createConfinedControllerSession(bundle, { host });
+  await session.call('step');
+  const bytes = await session.save();              // live closures -> Uint8Array
+  const { session: again } = await restoreConfinedControllerSession(bytes, { host });`,
 
   'custom-nodes': `Topic: External Rust DSP Nodes (manifold-node-v1)
 =================================================

@@ -29,12 +29,14 @@
     "acorn": "8.15.0",
     "codemirror": "6.0.2",
     "manifold": "file:../packages/manifold",
+    "psychoscript": "^0.20.0",
     "three": "0.184.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.3.0",
     "@modelcontextprotocol/node": "2.1.1",
     "@modelcontextprotocol/server": "2.3.0",
+    "esbuild": "0.28.2",
     "markdown-it": "15.0.2",
     "playwright-core": "^1.63.0",
     "prettier": "3.6.2",

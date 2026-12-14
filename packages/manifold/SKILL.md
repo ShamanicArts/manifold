@@ -28,6 +28,7 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 | `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument` (`chain`, `mix`, `wetDry`, `modulate`, `expose`, `macro`, `preset`, `poly`, `validate`), `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 106 DSP primitives (58 core + 48 across on-demand packs) |
 | `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect` (players with `setControl`, `setControls`, `loadPreset`, `getControl`, `values`, `controls`, `presets`, `onControl`, `readMeters`), `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold.wasm` DSP in Node |
+| `'@shamanicarts/manifold/confined'` | `runConfinedDevice(source, { typescript, timeoutMs })` — run untrusted or AI-generated Device `.js` / erasable `.ts` (written verbatim, `export default device`) inside the PsychoScript sandbox (no `fetch`, `fs`, `process`, timers, `eval`, `Proxy`); returns `{ ok, project, view, presets, warnings, logs }` or `{ ok: false, error: { kind, message, location, suggestions } }`, never throws. `createConfinedControllerSession` / `restoreConfinedControllerSession` save a live controller's JS state to bytes and resume it. Needs the optional peer `psychoscript@^0.20.0` |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
 | `'@shamanicarts/manifold-ui-web/slider'` | Optional compact fill-bar slider widget — Manifold hooks into any UI framework or visual style kit (bespoke HTML/CSS/SVG/Canvas/WebGL/Three.js, React/Solid, etc.); adapt the UI creatively to what the user asks for |
 | `'@shamanicarts/manifold-ui-web'` | `mountDeviceView(el, device, player)` — a started device's live face (`present(ui, live)` or its controls by `group`, plus the keyboard for instruments); `mountProjectView` for a `LiveProjectRuntime` |
@@ -51,12 +52,16 @@ npx manifold init my-fx --effect
 
 # 3. Validate graph topology, I/O buses, controls, ranges, and catch unwired/silent nodes (accepts .js or erasable .ts; exits 2 on error):
 npx manifold inspect effect.js --json
+#    Untrusted or generated code? Add --confined: the file is never imported by Node, it runs in the
+#    PsychoScript sandbox (needs `npm install psychoscript`); errors keep their line, column and suggestions:
+npx manifold inspect generated.ts --confined --json
 
 # 4. Render real Rust/WASM audio headlessly in Node (~0.2s, zero browser):
 #    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves controls change the sound:
 npx manifold render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
 npx manifold render instrument.js --note 60,64,67 --preset "Glass Arp" --analyze pitches --out take.wav
 npx manifold render custom-fx.js --module ./my_node.wasm --input sine --compare fold=1:7
+npx manifold render generated.ts --confined --input chord --json
 
 # 5. Audition live in a browser (auto free port, application/wasm MIME):
 #    Passing a bare .js serves an auto-generated slider UI; passing a directory serves its index.html + node_modules/.
