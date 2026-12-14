@@ -58,6 +58,8 @@ pub trait CustomNode: Send + Sync + 'static {
     fn export_resource(&self, _slot: u32, _kind: u32, _offset: u32, _meta_out: &mut [f32], _data_out: &mut [f32]) -> Option<(usize, usize)> { None }
     /// Audio-thread safe, zero-allocation state handoff during atomic live-graph hot-swaps.
     fn transfer_state_from(&mut self, _previous: &mut dyn CustomNode, _meta: &[f32]) -> bool { false }
+    /// Off-callback sharing of an owned immutable resource buffer (e.g. decoded PCM) with another node.
+    fn share_resource_with(&self, _target: &mut dyn CustomNode) -> bool { false }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { None }
 }
 
@@ -71,6 +73,10 @@ pub trait CustomNodeFactory: Send + Sync + 'static {
     ) -> Result<Box<dyn CustomNode>, GraphError>;
     /// Return `true` for capture/recording roots that must stay active even when disconnected downstream.
     fn always_active(&self) -> bool { false }
+    /// Declare portable asset / state capabilities (e.g. `accepts_pcm_asset: true`, `partial_target_slots: 1`,
+    /// `capture_ring`, `loop_layer`, `transfers_state`, `transfers_live_state`, `supports_sample_sharing`)
+    /// so hosts admit portable assets and hot-swap continuity for third-party nodes on equal footing with packs.
+    fn capabilities(&self) -> NodeCapabilities { NodeCapabilities::default() }
 }
 ```
 
@@ -84,7 +90,7 @@ Key `CustomProcessCtx<'a>` methods:
 - `ctx.output_partials(port: usize) -> Option<&mut [f32]>`
 - `ctx.input_count() / output_count() / input_signal(port) / output_signal(port)`
 
-Stateful nodes (samplers, loopers, tables) exchange data strictly through the generic resource/command port — never custom Wasm exports. From JS call `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })`, `exportNodeResource(engine, nodeId, { slot, kind, offset, metaCap, dataCap })`, and `sendNodeCommand(engine, nodeId, opcode, args)` from `@shamanicarts/manifold/wasm-bridge`. Official packs (`manifold-sampler`, `manifold-looper`, `manifold-spectral`, `manifold-tape`, `manifold-main`, `manifold-fx`) all use this exact same `manifold-node-v1` port.
+Stateful nodes (samplers, loopers, tables) exchange data strictly through the generic resource/command port — never custom Wasm exports. From JS call `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })`, `exportNodeResource(engine, nodeId, { slot, kind, offset, metaCap, dataCap })`, and `sendNodeCommand(engine, nodeId, opcode, args)` from `@shamanicarts/manifold/wasm-bridge`, or attach portable assets directly on the Device processor with `node.sample(pcm, { rate })` / `node.partials(set)`. Declare `capabilities()` on your `CustomNodeFactory` (e.g. `accepts_pcm_asset: true`) so native hosts (`NativeProject`) and CLAP/VST3 admit portable assets for your custom node identically to official packs (`manifold-sampler`, `manifold-looper`, `manifold-spectral`, `manifold-tape`, `manifold-main`, `manifold-fx`).
 
 Key spec & config constructors:
 - `CustomPortSpec::audio("audio")` · `CustomPortSpec::control("cv")` · `CustomPortSpec::midi("midi")` · `CustomPortSpec::partials("partials")`

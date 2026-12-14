@@ -1978,7 +1978,6 @@ dependencies = [
  "manifold-pack-main",
  "manifold-pack-sampler",
  "manifold-pack-spectral",
- "manifold-pack-tape",
  "serde_json",
 ]
 
@@ -2002,7 +2001,12 @@ dependencies = [
  "crossbeam-queue",
  "manifold-core",
  "manifold-node",
+ "manifold-pack-fx",
+ "manifold-pack-looper",
  "manifold-pack-main",
+ "manifold-pack-sampler",
+ "manifold-pack-spectral",
+ "manifold-pack-tape",
  "serde_json",
 ]
 
@@ -2041,6 +2045,8 @@ version = "0.1.0"
 dependencies = [
  "manifold-core",
  "manifold-node",
+ "manifold-pack-sampler",
+ "manifold-pack-spectral",
 ]
 
 [[package]]
