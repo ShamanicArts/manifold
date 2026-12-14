@@ -355,8 +355,14 @@ pub fn encode_temporal_frames_resource(
         data[base] = frame.position;
         data[base + 1] = frame.partials.fundamental;
         data[base + 2] = frame.partials.count as f32;
-        for p in 0..frame.partials.count.min(MAX_PARTIALS) {
-            let part = frame.partials.partials[p];
+        let partial_count = frame.partials.count.min(MAX_PARTIALS);
+        for (p, part) in frame
+            .partials
+            .partials
+            .iter()
+            .enumerate()
+            .take(partial_count)
+        {
             let pbase = base + 3 + p * 4;
             data[pbase] = part.frequency;
             data[pbase + 1] = part.amplitude;
