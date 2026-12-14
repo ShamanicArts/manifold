@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Manifold</title>
+    <link rel="stylesheet" href="./editor.css" />
+    <style>
+      body {
+        color-scheme: dark;
+        margin: 0;
+        background: #14182b;
+        color: #dae1f0;
+        font:
+          14px system-ui,
+          sans-serif;
+      }
+      h1 {
+        margin: 12px;
+        font-size: 18px;
+      }
+      h1:empty,
+      #error:empty {
+        display: none;
+      }
+      #error {
+        padding: 12px;
+        color: #ffada8;
+      }
+      #face.instrument {
+        min-height: 100vh;
+      }
+    </style>
+    <script defer src="./editor.js"></script>
+  </head>
+  <body>
+    <div id="error" role="alert"></div>
+    <h1></h1>
+    <div id="face"></div>
+    <div id="panel"></div>
+  </body>
+</html>

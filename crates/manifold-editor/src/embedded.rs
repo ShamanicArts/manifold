@@ -5,13 +5,13 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::HashMap,
-    ffi::c_void,
     fs,
     path::{Path, PathBuf},
-    ptr::NonNull,
     sync::mpsc,
     thread::{self, ThreadId},
 };
+#[cfg(target_os = "macos")]
+use std::{ffi::c_void, ptr::NonNull};
 use wry::{WebView, WebViewBuilder};
 
 struct Parent(usize);
@@ -33,7 +33,7 @@ impl HasWindowHandle for Parent {
 struct Embedded {
     webview: WebView,
     receiver: mpsc::Receiver<String>,
-    agent: AgentBridge,
+    agent: Option<AgentBridge>,
     #[cfg(target_os = "windows")]
     _profile: BrowserProfile,
 }
@@ -87,6 +87,7 @@ impl NativeView {
         root: PathBuf,
         width: u32,
         height: u32,
+        creator: bool,
         on_tick: impl Fn() + 'static,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let root = root.canonicalize()?;
@@ -113,9 +114,11 @@ impl NativeView {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        let agent = AgentBridge::start()?;
-        eprintln!("Manifold creator agent endpoint: {}", agent.address);
-        let pending = agent.pending.clone();
+        let agent = creator.then(AgentBridge::start).transpose()?;
+        let pending = agent.as_ref().map(|agent| {
+            eprintln!("Manifold creator agent endpoint: {}", agent.address);
+            agent.pending.clone()
+        });
         let (sender, receiver) = mpsc::sync_channel(32);
         #[cfg(target_os = "macos")]
         let url = "manifold://editor/index.html?editor=1";
@@ -149,7 +152,7 @@ impl NativeView {
           .with_ipc_handler(move |request| {
             if request.body().len()>1024*1024 {return;}
             if let Ok(message)=serde_json::from_str::<serde_json::Value>(request.body()) {
-              if message["kind"]=="agent-result" {AgentBridge::reply(&pending,&message);return;}
+              if message["kind"]=="agent-result" {if let Some(pending) = &pending { AgentBridge::reply(pending,&message); }return;}
               if message["kind"]=="editor-error" {eprintln!("Manifold editor script: {}",message["message"]);return;}
             }
             let _=sender.try_send(request.body().clone());
@@ -196,10 +199,12 @@ impl NativeView {
             let Some(view) = views.get(&self.id) else {
                 return Vec::new();
             };
-            for (id, command) in view.agent.incoming.try_iter().take(16) {
-                let _ = view.webview.evaluate_script(&format!(
-                    "window.manifoldNativeAgentRequest?.({id},{command});"
-                ));
+            if let Some(agent) = &view.agent {
+                for (id, command) in agent.incoming.try_iter().take(16) {
+                    let _ = view.webview.evaluate_script(&format!(
+                        "window.manifoldNativeAgentRequest?.({id},{command});"
+                    ));
+                }
             }
             view.receiver.try_iter().take(32).collect()
         })
@@ -214,7 +219,7 @@ impl NativeView {
         VIEWS.with(|views|{
             let views=views.borrow();let Some(view)=views.get(&self.id) else{return false;};
             match message["kind"].as_str() {
-                Some("state")=>{message["document"]["agentAddress"]=view.agent.address.clone().into();let document=&message["document"];view.webview.evaluate_script(&format!("window.manifoldEditorReceive?window.manifoldEditorReceive({document}):(window.__manifoldPendingState={document});")).is_ok()},
+                Some("state")=>{if let Some(agent) = &view.agent {message["document"]["agentAddress"]=agent.address.clone().into();}let document=&message["document"];view.webview.evaluate_script(&format!("window.manifoldEditorReceive?window.manifoldEditorReceive({document}):(window.__manifoldPendingState={document});")).is_ok()},
                 Some("creator-result")=>view.webview.evaluate_script(&format!("window.manifoldCreatorResult?.({message});")).is_ok(),
                 Some("show")=>view.webview.set_visible(true).is_ok(),Some("hide")=>view.webview.set_visible(false).is_ok(),
                 _=>true,

@@ -32,6 +32,7 @@ pub struct ProjectPackage {
     pub version: String,
     pub bundle: String,
     pub bundle_sha256: String,
+    presentation: Option<Value>,
     state: Vec<u8>,
     registry: Arc<NodeRegistry>,
 }
@@ -59,8 +60,21 @@ impl ProjectPackage {
         bytes: &[u8],
         registry: &Arc<NodeRegistry>,
     ) -> Result<Self, PackageError> {
-        let value: Value =
+        let mut value: Value =
             serde_json::from_slice(bytes).map_err(|error| PackageError::Json(error.to_string()))?;
+        // Presentation is opaque UI data here. Only the exported editor may
+        // execute the face shipped in the product, never a restored preset.
+        let presentation = value
+            .as_object_mut()
+            .and_then(|map| map.remove("presentation"));
+        if let Some(face) = &presentation
+            && (!face["view"].is_array()
+                || face
+                    .get("webView")
+                    .is_some_and(|view| view["version"] != 1 || !view["source"].is_string()))
+        {
+            return Err(PackageError::Invalid("presentation"));
+        }
         if !exact_keys(
             &value,
             &[
@@ -112,6 +126,7 @@ impl ProjectPackage {
             version: version.into(),
             bundle: bundle.into(),
             bundle_sha256: actual_hash,
+            presentation,
             state,
             registry: Arc::clone(registry),
         })
@@ -130,15 +145,17 @@ impl ProjectPackage {
             .map_err(|error| PackageError::Project(format!("{error:?}")))?;
         let state: Value =
             serde_json::from_slice(state).map_err(|error| PackageError::Json(error.to_string()))?;
-        let encoded = serde_json::to_vec(&json!({
+        let mut document = json!({
             "format": "manifold.package", "schemaVersion": 1,
             "packageId": self.id, "packageVersion": self.version,
             "control": { "language": "javascript", "format": "iife",
                 "bundle": self.bundle, "sha256": self.bundle_sha256 },
             "state": state,
-        }))
-        .map_err(|error| PackageError::Json(error.to_string()))?;
-        Ok(encoded)
+        });
+        if let Some(face) = &self.presentation {
+            document["presentation"] = face.clone();
+        }
+        serde_json::to_vec(&document).map_err(|error| PackageError::Json(error.to_string()))
     }
 
     pub fn prepare_native(

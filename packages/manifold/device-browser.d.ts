@@ -23,6 +23,7 @@ export class BrowserDeviceHost {
   prepare(device: Device): Promise<this>;
   /** Portable project with accepted controls. Await pending edits first. */
   toProjectJson(): string;
+  toPresentation(): ReturnType<Device['toPresentation']>;
   connectInput(name: string, source: AudioNode | null, sourceOutput?: number): this;
   connectOutput(name: string, destination: AudioNode, destinationInput?: number): this;
   sendMidi(

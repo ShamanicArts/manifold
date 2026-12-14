@@ -196,6 +196,11 @@ export class BrowserDeviceHost {
         });
   }
 
+  toPresentation() {
+    this.#requireReady();
+    return this.#device.toPresentation();
+  }
+
   toProjectJson() {
     this.#requireReady();
     return JSON.stringify(this.#session.toProject());

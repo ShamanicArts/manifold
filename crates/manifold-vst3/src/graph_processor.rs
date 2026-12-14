@@ -28,6 +28,17 @@ use crate::util::{copy_wstring, read_project_stream, write_stream};
 #[path = "graph_io.rs"]
 mod io_ports;
 
+// SDK enum constants are signed on Windows and unsigned on Unix. The ABI
+// fields that carry these bit masks are always u32.
+#[allow(clippy::unnecessary_cast)]
+const DEFAULT_ACTIVE: u32 = BusInfo_::BusFlags_::kDefaultActive as u32;
+#[allow(clippy::unnecessary_cast)]
+const CLOCK_VALID: u32 = (ProcessContext_::StatesAndFlags_::kTempoValid
+    | ProcessContext_::StatesAndFlags_::kTimeSigValid) as u32;
+#[allow(clippy::unnecessary_cast)]
+const CLOCK_REQUEST: u32 = (IProcessContextRequirements_::Flags_::kNeedTempo
+    | IProcessContextRequirements_::Flags_::kNeedTimeSignature) as u32;
+
 const MAX_MESSAGES: usize = 1024;
 type Runtime = GraphRuntime<Arc<io_ports::ChannelLayout>>;
 
@@ -503,11 +514,7 @@ impl IComponentTrait for GraphProcessor {
                 } else {
                     BusTypes_::kAux
                 } as BusType;
-                bus.flags = if index == 0 {
-                    BusInfo_::BusFlags_::kDefaultActive
-                } else {
-                    0
-                };
+                bus.flags = if index == 0 { DEFAULT_ACTIVE } else { 0 };
                 return kResultOk;
             }
             if direction == BusDirections_::kOutput as BusDirection && index == 0 {
@@ -516,7 +523,7 @@ impl IComponentTrait for GraphProcessor {
                 bus.channelCount = 2;
                 copy_wstring("Main Out", &mut bus.name);
                 bus.busType = BusTypes_::kMain as BusType;
-                bus.flags = BusInfo_::BusFlags_::kDefaultActive;
+                bus.flags = DEFAULT_ACTIVE;
                 return kResultOk;
             }
         } else if media_type == MediaTypes_::kEvent as MediaType
@@ -528,7 +535,7 @@ impl IComponentTrait for GraphProcessor {
             bus.channelCount = 16;
             copy_wstring("MIDI In", &mut bus.name);
             bus.busType = BusTypes_::kMain as BusType;
-            bus.flags = BusInfo_::BusFlags_::kDefaultActive;
+            bus.flags = DEFAULT_ACTIVE;
             return kResultOk;
         }
         kInvalidArgument
@@ -1157,9 +1164,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         if !data.processContext.is_null() {
             let context = unsafe { &*data.processContext };
-            let required = ProcessContext_::StatesAndFlags_::kTempoValid
-                | ProcessContext_::StatesAndFlags_::kTimeSigValid;
-            if context.state & required == required {
+            if context.state & CLOCK_VALID == CLOCK_VALID {
                 self.bar_clock.publish(
                     runtime.sample_rate,
                     context.tempo,
@@ -1284,8 +1289,7 @@ impl IAudioProcessorTrait for GraphProcessor {
 
 impl IProcessContextRequirementsTrait for GraphProcessor {
     unsafe fn getProcessContextRequirements(&self) -> u32 {
-        IProcessContextRequirements_::Flags_::kNeedTempo
-            | IProcessContextRequirements_::Flags_::kNeedTimeSignature
+        CLOCK_REQUEST
     }
 }
 

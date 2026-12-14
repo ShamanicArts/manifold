@@ -247,6 +247,8 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   output(name: string, kind: AudioBus, options?: { name?: string }): DevicePort<'audio', 'inputs'>;
   /** Serialize the detached, portable graph, including inline custom specs. */
   toProjectJson(): string;
+  /** Serializable face for a package, separate from graph/preset state. */
+  toPresentation(): Pick<ReturnType<typeof lowerDevice>, 'view' | 'webView'>;
   /** Lower and check for disconnected processors or controls targeting disconnected nodes. */
   validate(): DeviceValidationResult;
   /** options: constructor `config` plus initial parameter values, e.g. { cutoff: 1400, mode: 'lowpass' }. Name may be omitted to auto-derive a deterministic key. */
@@ -451,5 +453,6 @@ export function lowerDevice(
   graph: GraphWorkspace;
   project: GraphWorkspaceProject;
   identity: Readonly<DeviceIdentity>;
+  webView?: import('./web-view.js').WebView;
   view: { id: string; type: 'parameter'; path: string; label: string; unit?: string }[];
 };

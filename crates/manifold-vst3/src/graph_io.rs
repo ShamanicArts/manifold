@@ -191,7 +191,7 @@ impl Ports {
             BusTypes_::kAux
         } as i32;
         bus.flags = if direction == BusDirections_::kOutput as i32 || !port.optional {
-            BusInfo_::BusFlags_::kDefaultActive
+            super::DEFAULT_ACTIVE
         } else {
             0
         };
