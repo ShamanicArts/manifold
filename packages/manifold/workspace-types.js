@@ -529,7 +529,16 @@ const NODE_PRESENTATION = {
     label: 'LFO',
     parameters: [
       { id: 0, name: 'waveform', label: 'Waveform', choices: ['Sine', 'Triangle', 'Square'] },
-      { id: 1, name: 'rate', label: 'Rate' },
+      { id: 1, name: 'rate', label: 'Rate', unit: 'Hz' },
+      { id: 2, name: 'sync', label: 'Tempo sync', choices: ['Free', 'Sync'] },
+      {
+        id: 3,
+        name: 'division',
+        label: 'Division',
+        choices: ['4/1', '2/1', '1/1', '1/2', '1/4', '1/8', '1/8d', '1/16', '1/16t'],
+      },
+      { id: 4, name: 'tempo', label: 'Tempo', unit: 'BPM' },
+      { id: 5, name: 'reset', label: 'Reset', choices: ['Off', 'On'] },
     ],
   },
   'modulated-gain': {

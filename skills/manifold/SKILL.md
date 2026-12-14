@@ -25,8 +25,8 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 
 | Entrypoint | Purpose |
 |---|---|
-| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 101 DSP primitives (54 core + 47 across on-demand packs) |
-| `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect` (players with `setControl`, `setControls`, `getControl`, `values`, `controls`, `onControl`), `BrowserDeviceHost`, `BrowserGraphHost` |
+| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument` (`chain`, `mix`, `wetDry`, `modulate`, `expose`, `macro`, `preset`, `poly`, `validate`), `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 106 DSP primitives (58 core + 48 across on-demand packs) |
+| `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect` (players with `setControl`, `setControls`, `loadPreset`, `getControl`, `values`, `controls`, `presets`, `onControl`, `readMeters`), `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold.wasm` DSP in Node |
 | `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
 | `'@shamanicarts/manifold-ui-web/slider'` | Optional compact fill-bar slider widget — Manifold hooks into any UI framework or visual style kit (bespoke HTML/CSS/SVG/Canvas/WebGL/Three.js, React/Solid, etc.); adapt the UI creatively to what the user asks for |
@@ -37,7 +37,8 @@ cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-c
 **Do not spelunk `node_modules/` or write throwaway Playwright/HTTP harnesses just to verify DSP.** Use the CLI shipped inside `@shamanicarts/manifold`:
 
 ```bash
-# 1. Discover exact ports, parameter names, [min..max], defaults & choices (zero guessing):
+# 1. Discover idioms, exact ports, parameter names, [min..max], defaults & choices (zero guessing):
+npx manifold guide            # or `npx manifold guide poly|macros|presets|device|browser|headless`
 npx manifold describe list
 npx manifold describe modulatedSvf --json
 
@@ -54,7 +55,7 @@ npx manifold inspect effect.js --json
 # 4. Render real Rust/WASM audio headlessly in Node (~0.2s, zero browser):
 #    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves controls change the sound:
 npx manifold render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
-npx manifold render instrument.js --note 60,64,67 --analyze pitches --out take.wav
+npx manifold render instrument.js --note 60,64,67 --preset "Glass Arp" --analyze pitches --out take.wav
 npx manifold render custom-fx.js --module ./my_node.wasm --input sine --compare fold=1:7
 
 # 5. Audition live in a browser (auto free port, application/wasm MIME):
@@ -84,7 +85,14 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
    const space = synth.add('space', spaceRack);
    synth.control('fxMix', space.controls.fxMix, { group: 'Space FX' }); // exposed at synth.controls.fxMix
    ```
-6. **Wiring with `chain` and whole stages:** `fx.chain(fx.inputs.audio, drive, filter, delay, fx.outputs.audio)` connects each stage to the next; `device.connect(drive, filter)` takes processors and nested Devices too. A stage resolves to its one matching audio, MIDI or partials port (the main `inputs.audio` / `inputs.midi` / `outputs.out` when there are several, e.g. `bitCrusher`'s audio over its sidechain). Ambiguous stages (`crossfader` a/b, `mixer`, carrier/modulator) throw and the whole chain is undone — name the port: `fx.connect(dry, blend.inputs.a)`. Control (CV) wiring always names its ports.
+6. **High-level graph combinators (`chain`, `mix`, `wetDry`, `modulate`, `poly`, `macro`, `expose`, `preset`):**
+   - `fx.chain(fx.inputs.audio, drive, filter, delay, fx.outputs.audio)` connects each stage in series; `device.connect(drive, filter)` takes processors and nested Devices too.
+   - `fx.mix('bus', [[a, 1], [b, 0.7]])` sums 2+ audio stages; `fx.wetDry('wet', src, [a, b], { mix: 0.5 })` wires parallel dry/wet; `fx.modulate('depth', srcPort, dstPort, { amount: 0.5 })` scales/biases CV.
+   - `synth.poly('voices', 6, (voice) => { ... })` stamps out an N-voice polyphonic sub-device with `voiceAllocator` (`pitch` in Hz, `gate`, `note`, `velocity`), `voice.level(amp.outputs.level)` (`cvFeedback` quietest-release stealing), and automatically ganged voice controls.
+   - `fx.macro('character', [[filter.parameters.cutoff, 8000, 500], [sat.parameters.drive, 1, 18]])` drives multiple parameters (ascending or inverted) purely in Rust (`controlValue` + `cvMath`).
+   - `fx.expose('Filter', { cutoff: filter.parameters.cutoff, resonance: [filter.parameters.resonance, { default: 0.4 }] })` batch-declares grouped controls with auto-inferred `scale: 'log'` for Hz/s/ms ranges (overridable via `'linear' | 'log' | 'exp'`).
+   - `fx.preset('Dark Pad', { cutoff: 900, waveform: 'supersaw' })` validates and stores factory presets into `project.json`, `player.loadPreset()`, `mountDeviceView()`, and `manifold render --preset`.
+   - `fx.validate()` checks for disconnected nodes or dead controls without throwing.
 7. **Initial values inline:** `fx.add('filter', lowPassFilter, { cutoff: 1400, mode: 'lowpass' })`; constructor options sit beside them under `config`: `fx.add('mix', mixer, { config: { inputs: 4 }, masterLevel: 0.8 })`. `.configure(...)` still works identically.
 8. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
 9. **Common signal conventions:**
@@ -129,18 +137,18 @@ fx.present((ui, live) => {
 export default fx;
 ```
 
-## 5. Available Primitives (101 Rust/WASM Nodes: 54 Core + 47 Across On-Demand Packs)
+## 5. Available Primitives (106 Rust/WASM Nodes: 58 Core + 48 Across On-Demand Packs)
 
-Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices. Manifold ships both **atomic building blocks** (oscillators, filters, combs, allpasses, pitch shifters, voice allocators, CV math, switches — compose your own custom voices, shimmers, and FX networks freely!) and **high-level convenience macros** (like `voiceSynth` or `shimmer` when you want a ready-made stage).
+Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices. Manifold ships both **atomic building blocks** (oscillators, filters, short CV delay, DC blocker, panner, AD envelope, combs, allpasses, pitch shifters, voice allocators, CV math, switches — compose your own custom polyphonic voices, shimmers, and FX networks freely!) and **high-level convenience macros** (like `voiceSynth` or `shimmer` when you want a ready-made stage).
 
 - **Atomic Oscillators & Sources:** `sineOscillator`, `sawOscillator`, `pulseOscillator`, `oscillator`, `extendedOscillator`, `noise`, `sineBank`, `sampleRegion`
 - **All-in-One Voice Macros:** `voiceSynth`, `mainVoiceBank`, `sampleInstrument`, `granulator`, `temporalResynth`
-- **Filters, Resonators & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
-- **Time, Space & Pitch:** `stereoDelay`, `multitapDelay`, `reverseDelay`, `pitchShifter`, `phaseVocoder`, `frequencyShift`, `chorus`, `phaser`, `stutter`, `loopCapture`, `loopLayer`, `retrospectiveCapture`, plus space macros `reverb`, `shimmer`
-- **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion`, `waveShaper`, `bitCrusher`, `compressor`, `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
-- **Modulation, Clocks & Control:** `lfo`, `adsr`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock`, `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`
+- **Filters, Resonators & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `dcBlocker`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
+- **Time, Space & Pitch:** `delay`, `stereoDelay`, `multitapDelay`, `reverseDelay`, `pitchShifter`, `phaseVocoder`, `frequencyShift`, `chorus`, `phaser`, `stutter`, `loopCapture`, `loopLayer`, `retrospectiveCapture`, plus space macros `reverb`, `shimmer`
+- **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion`, `waveShaper`, `bitCrusher`, `compressor` (with sidechain), `noiseGate` (with sidechain), `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
+- **Modulation, Clocks & Control:** `lfo` (free or tempo-synced + phase reset), `adsr`, `adEnvelope`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock`, `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`
 - **MIDI & Harmony:** `midiSwitch`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer`
-- **Routing & Analysis:** `mixer`, `sum2`, `crossfader`, `linearBlend`, `audioSwitch`, `fftSpectrum`, `spectrumAnalyzer`, `signalAnalysis`, `tempoInference`
+- **Routing & Analysis:** `mixer`, `sum2`, `crossfader`, `linearBlend`, `panner`, `audioSwitch`, `fftSpectrum`, `spectrumAnalyzer`, `signalAnalysis`, `tempoInference`
 
 ## 6. Further Docs
 

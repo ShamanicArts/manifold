@@ -255,7 +255,9 @@ export function validateTopology(signal) {
         !parameterKeys.has(`${node.id}:${parameter.id}`) &&
         !(node.type === 'sample-region' && parameter.id >= 9 && parameter.id <= 11) &&
         !(node.type === 'svf' && parameter.id === 3) &&
-        !(node.type === 'modulated-svf' && parameter.id === 4)
+        !(node.type === 'modulated-svf' && parameter.id === 4) &&
+        !(node.type === 'lfo' && parameter.id >= 2 && parameter.id <= 5) &&
+        !(node.type === 'compressor' && parameter.id === 11)
       ) {
         throw new Error('Graph parameter missing.');
       }

@@ -465,7 +465,9 @@ export class GraphWorkspace {
       if (
         (nodeType === 'sample-region' && id >= 9 && id <= 11) ||
         (nodeType === 'svf' && id === 3) ||
-        (nodeType === 'modulated-svf' && id === 4)
+        (nodeType === 'modulated-svf' && id === 4) ||
+        (nodeType === 'lfo' && id >= 2 && id <= 5) ||
+        (nodeType === 'compressor' && id === 11)
       ) {
         graph.#omittedParameters.add(key);
       } else {

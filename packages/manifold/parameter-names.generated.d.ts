@@ -36,8 +36,8 @@ export interface NamedParameters {
   'pulse-oscillator': 'frequency' | 'level' | 'pulseWidth';
   /** level [0..1, def 0.08], color [0..1, def 0.5] */
   'noise': 'level' | 'color';
-  /** waveform [int 0..2, def 0], rate [0.05..20, def 2] */
-  'lfo': 'waveform' | 'rate';
+  /** waveform [int 0..2, def 0], rate [0.05..20, def 2], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], reset [int 0..1, def 0] */
+  'lfo': 'waveform' | 'rate' | 'sync' | 'division' | 'tempo' | 'reset';
   /** base [0..2, def 0.5], depth [-2..2, def 0.4] */
   'modulated-gain': 'base' | 'depth';
   /** riseSamples [1..1024, def 16], fallSamples [1..1024, def 16] */
@@ -134,8 +134,8 @@ export interface NamedParameters {
   'granulator': 'grainSize' | 'density' | 'position' | 'pitch' | 'spray' | 'wetMix' | 'freeze' | 'envelope' | 'enabled' | 'regionStart' | 'regionEnd';
   /** waveShape [int 0..4, def 0], waveSample [-1..1, def 0], sampleRoot [36..84, def 60], keytrack [int 0..2, def 2], samplePitch [-24..24, def 0], pitchEngine [int 0..2, def 0], blendMode [int 0..5, def 0], directionDepth [0..1, def 0.5], waveToSample [0..1, def 0.5], sampleToWave [0..1, def 0], syncRetrigger [int 0..1, def 1], attack [0.001..0.5, def 0.005], decay [0.001..1, def 0.08], sustain [0..1, def 0.8], release [0.001..2, def 0.16], output [0..2, def 1], vocoderTime [0.25..4, def 1], phraseContour [0..1, def 0], phraseReference [0.05..0.6, def 0.2], addWaveSource [int 0..1, def 0] */
   'main-voice-bank': 'waveShape' | 'waveSample' | 'sampleRoot' | 'keytrack' | 'samplePitch' | 'pitchEngine' | 'blendMode' | 'directionDepth' | 'waveToSample' | 'sampleToWave' | 'syncRetrigger' | 'attack' | 'decay' | 'sustain' | 'release' | 'output' | 'vocoderTime' | 'phraseContour' | 'phraseReference' | 'addWaveSource';
-  /** thresholdDb [-60..0, def -12], ratio [1..100, def 4], makeupDb [0..40, def 0], mix [0..1, def 1] */
-  'compressor': 'thresholdDb' | 'ratio' | 'makeupDb' | 'mix';
+  /** thresholdDb [-60..0, def -12], ratio [1..100, def 4], makeupDb [0..40, def 0], mix [0..1, def 1], sidechain [int 0..1, def 0] */
+  'compressor': 'thresholdDb' | 'ratio' | 'makeupDb' | 'mix' | 'sidechain';
   /** thresholdDb [-24..0, def -1], releaseMs [1..500, def 60], makeupDb [0..18, def 0], softClip [0..1, def 0.2], mix [0..1, def 1] */
   'limiter': 'thresholdDb' | 'releaseMs' | 'makeupDb' | 'softClip' | 'mix';
   /** leftTimeMs [1..5000, def 250], rightTimeMs [1..5000, def 375], feedback [0..1.2, def 0.3], crossfeed [0..1, def 0], lowpassEnabled [int 0..1, def 0], cutoffHz [20..20000, def 4000], mix [0..1, def 0.5], pingPong [int 0..1, def 0], width [0..1, def 1], freeze [int 0..1, def 0], ducking [0..1, def 0], tempoSync [int 0..1, def 0], leftDivision [int 0..10, def 3], rightDivision [int 0..10, def 6], tempoBpm [20..300, def 120] */
@@ -190,4 +190,14 @@ export interface NamedParameters {
   'slew-audio': 'riseSamples' | 'fallSamples';
   /** amount [0..1, def 1], reference [0.05..0.6, def 0.2] */
   'phrase-gain': 'amount' | 'reference';
+  /** cutoffHz [5..100, def 20] */
+  'dc-blocker': 'cutoffHz';
+  /** pan [-1..1, def 0], law [int 0..1, def 0] */
+  'panner': 'pan' | 'law';
+  /** timeMs [0.1..2000, def 15], feedback [-0.98..0.98, def 0], mix [0..1, def 1], cvDepthMs [0..50, def 0] */
+  'delay': 'timeMs' | 'feedback' | 'mix' | 'cvDepthMs';
+  /** attack [0.001..5, def 0.005], decay [0.001..10, def 0.25], curve [0.25..4, def 2], loop [int 0..1, def 0] */
+  'ad-envelope': 'attack' | 'decay' | 'curve' | 'loop';
+  /** thresholdDb [-80..0, def -40], attackMs [0.1..100, def 1], holdMs [0..500, def 30], releaseMs [5..2000, def 120], rangeDb [-80..0, def -60], mix [0..1, def 1], sidechain [int 0..1, def 0] */
+  'noise-gate': 'thresholdDb' | 'attackMs' | 'holdMs' | 'releaseMs' | 'rangeDb' | 'mix' | 'sidechain';
 }

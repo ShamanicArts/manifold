@@ -444,4 +444,28 @@ export const NODE_METADATA = {
     category: 'Modulation & CV',
     description: 'Shapes audio gain from a control envelope relative to a chosen reference level.',
   },
+  'dc-blocker': {
+    category: 'Shape & FX',
+    description: 'Removes DC offset from stereo audio with a one-pole high-pass blocker.',
+  },
+  panner: {
+    category: 'Mix & routing',
+    description:
+      'Positions stereo audio left-to-right with equal-power or linear law and CV modulation.',
+  },
+  delay: {
+    category: 'Time & space',
+    description:
+      'Short modulatable stereo fractional delay line for plucks, flangers, and Haas width.',
+  },
+  'ad-envelope': {
+    category: 'Modulation & CV',
+    description:
+      'Triggerable percussive attack/decay envelope with shaped curve and optional loop.',
+  },
+  'noise-gate': {
+    category: 'Shape & FX',
+    description:
+      'Stereo noise gate and expander with attack, hold, release, range floor, and sidechain key.',
+  },
 };

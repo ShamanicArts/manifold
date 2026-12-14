@@ -80,6 +80,26 @@
         "value": 2
       },
       {
+        "nodeId": 5,
+        "id": 2,
+        "value": 0
+      },
+      {
+        "nodeId": 5,
+        "id": 3,
+        "value": 4
+      },
+      {
+        "nodeId": 5,
+        "id": 4,
+        "value": 120
+      },
+      {
+        "nodeId": 5,
+        "id": 5,
+        "value": 0
+      },
+      {
         "nodeId": 6,
         "id": 0,
         "value": 0.5

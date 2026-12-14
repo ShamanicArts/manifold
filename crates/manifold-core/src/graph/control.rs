@@ -271,6 +271,15 @@ impl ExecutionPlan {
                 (Kernel::AdsrEnvelope(next), Some(Kernel::AdsrEnvelope(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
+                (Kernel::AdEnvelope(next), Some(Kernel::AdEnvelope(old))) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
+                }
+                (Kernel::DcBlocker(next), Some(Kernel::DcBlocker(old))) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
+                }
+                (Kernel::Delay(next), Some(Kernel::Delay(old))) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
+                }
                 (Kernel::Lfo(next), Some(Kernel::Lfo(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }

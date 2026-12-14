@@ -13,6 +13,7 @@ mod custom_node_tests;
 // here: they are `manifold-node-v1` custom nodes that hosts register in a
 // `NodeRegistry` and compile through `NodeKind::Custom`.
 
+pub mod ad_envelope;
 pub mod audio_fm;
 pub mod audio_switch;
 pub mod audio_sync;
@@ -20,6 +21,7 @@ pub mod control_math;
 pub mod cv_compare;
 pub mod cv_range;
 pub mod cv_utilities;
+pub mod dc_blocker;
 pub mod envelope;
 pub mod envelope_follower;
 pub mod extended_additive;
@@ -36,12 +38,14 @@ pub mod midi_transpose;
 pub mod midi_velocity_mapper;
 pub mod noise;
 pub mod oscillator;
+pub mod panner;
 pub mod phrase_gain;
 pub mod pitch_motion;
 pub mod pitch_nodes;
 pub mod pitch_routing;
 pub mod remote_control;
 pub mod ring_modulator;
+pub mod short_delay;
 pub mod signal_analysis;
 pub mod slew_limiter;
 pub mod voice;

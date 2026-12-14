@@ -1,5 +1,80 @@
 // Generated from manifold-core graph metadata. Run scripts/update-port-catalog.sh.
 export const PORT_CATALOG = {
+  "ad-envelope": {
+    "args": {},
+    "code": 113,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      },
+      {
+        "name": "level",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.005,
+        "discrete": false,
+        "id": 0,
+        "max": 5.0,
+        "min": 0.001
+      },
+      {
+        "default": 0.25,
+        "discrete": false,
+        "id": 1,
+        "max": 10.0,
+        "min": 0.001
+      },
+      {
+        "default": 2.0,
+        "discrete": false,
+        "id": 2,
+        "max": 4.0,
+        "min": 0.25
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "adsr": {
     "args": {},
     "code": 12,
@@ -708,6 +783,10 @@ export const PORT_CATALOG = {
         "signal": "audio"
       },
       {
+        "name": "sidechain",
+        "signal": "audio"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -725,6 +804,11 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:10",
         "parameter": 10,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
         "signal": "control"
       }
     ],
@@ -760,6 +844,13 @@ export const PORT_CATALOG = {
         "default": 1.0,
         "discrete": false,
         "id": 10,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 11,
         "max": 1.0,
         "min": 0.0
       }
@@ -1371,6 +1462,119 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 0,
         "max": 3.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "dc-blocker": {
+    "args": {
+      "a": 20.0
+    },
+    "code": 110,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 20.0,
+        "discrete": false,
+        "id": 0,
+        "max": 100.0,
+        "min": 5.0
+      }
+    ]
+  },
+  "delay": {
+    "args": {
+      "a": 200.0
+    },
+    "code": 112,
+    "configuration": {
+      "maxDelayMs": {
+        "argument": "a",
+        "default": 200.0,
+        "max": 2000.0,
+        "min": 1.0
+      }
+    },
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "cv",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 15.0,
+        "discrete": false,
+        "id": 0,
+        "max": 2000.0,
+        "min": 0.1
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 0.98,
+        "min": -0.98
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 50.0,
         "min": 0.0
       }
     ]
@@ -2957,6 +3161,26 @@ export const PORT_CATALOG = {
         "name": "parameter:1",
         "parameter": 1,
         "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -2987,6 +3211,34 @@ export const PORT_CATALOG = {
         "id": 1,
         "max": 20.0,
         "min": 0.05
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 4.0,
+        "discrete": true,
+        "id": 3,
+        "max": 8.0,
+        "min": 0.0
+      },
+      {
+        "default": 120.0,
+        "discrete": false,
+        "id": 4,
+        "max": 300.0,
+        "min": 20.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
       }
     ]
   },
@@ -5701,6 +5953,113 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "noise-gate": {
+    "args": {},
+    "code": 114,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "sidechain",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": -40.0,
+        "discrete": false,
+        "id": 0,
+        "max": 0.0,
+        "min": -80.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 1,
+        "max": 100.0,
+        "min": 0.1
+      },
+      {
+        "default": 30.0,
+        "discrete": false,
+        "id": 2,
+        "max": 500.0,
+        "min": 0.0
+      },
+      {
+        "default": 120.0,
+        "discrete": false,
+        "id": 3,
+        "max": 2000.0,
+        "min": 5.0
+      },
+      {
+        "default": -60.0,
+        "discrete": false,
+        "id": 4,
+        "max": 0.0,
+        "min": -80.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "oscillator": {
     "args": {
       "a": 220.0,
@@ -5771,6 +6130,56 @@ export const PORT_CATALOG = {
     ],
     "outputs": [],
     "parameters": []
+  },
+  "panner": {
+    "args": {
+      "a": 0.0,
+      "b": 0.0
+    },
+    "code": 111,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "cv",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 0,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
   },
   "partial-drive": {
     "args": {},

@@ -84,6 +84,10 @@ pub(super) enum Kernel {
         last_effective: f32,
     },
     PhraseGain(PhraseGain),
+    DcBlocker(DcBlocker),
+    Panner(Panner),
+    Delay(Box<ShortDelay>),
+    AdEnvelope(AdEnvelope),
     Custom {
         node: Box<dyn CustomNode>,
         spec: Arc<CustomNodeSpec>,
@@ -186,6 +190,10 @@ impl Kernel {
                 *last_effective = target[0];
             }
             Self::PhraseGain(node) => node.reset(),
+            Self::DcBlocker(node) => node.reset(),
+            Self::Panner(node) => node.reset(),
+            Self::Delay(node) => node.reset(),
+            Self::AdEnvelope(node) => node.reset(),
             Self::Custom { node, .. } => node.reset(),
         }
     }
@@ -449,6 +457,14 @@ impl Kernel {
             NodeKind::PhraseGain { amount, reference } => {
                 Self::PhraseGain(PhraseGain::new(sample_rate, *amount, *reference))
             }
+            NodeKind::DcBlocker { cutoff_hz } => {
+                Self::DcBlocker(DcBlocker::new(sample_rate, *cutoff_hz))
+            }
+            NodeKind::Panner { pan, law } => Self::Panner(Panner::new(*pan, *law)),
+            NodeKind::Delay { max_delay_ms } => {
+                Self::Delay(Box::new(ShortDelay::new(sample_rate, *max_delay_ms)))
+            }
+            NodeKind::AdEnvelope => Self::AdEnvelope(AdEnvelope::new(sample_rate)),
             NodeKind::Custom { spec, .. } => {
                 return Err(GraphError::UnknownCustomNode(spec.type_id.clone()));
             }
@@ -558,6 +574,10 @@ impl Kernel {
                 }
             }
             (Self::PhraseGain(gain), id) => return gain.set_parameter(id, value),
+            (Self::DcBlocker(node), id) => return node.set_parameter(id, value),
+            (Self::Panner(node), id) => return node.set_parameter(id, value),
+            (Self::Delay(node), id) => return node.set_parameter(id, value),
+            (Self::AdEnvelope(node), id) => return node.set_parameter(id, value),
             (Self::Custom { node, .. }, id) => return node.set_parameter(id, value),
             _ => return false,
         }
@@ -669,6 +689,10 @@ impl Kernel {
             (Kernel::EnvelopeFollower(node), id) => node.target_parameter(id),
             (Kernel::EnvelopeControl(node), id) => node.target_parameter(id),
             (Kernel::PhraseGain(node), id) => node.target_parameter(id),
+            (Kernel::DcBlocker(node), id) => node.target_parameter(id),
+            (Kernel::Panner(node), id) => node.target_parameter(id),
+            (Kernel::Delay(node), id) => node.target_parameter(id),
+            (Kernel::AdEnvelope(node), id) => node.target_parameter(id),
             (Kernel::AudioFm(node), id) => node.target_parameter(id),
             (Kernel::AudioSync(node), id) => node.target_parameter(id),
             (Kernel::MidiNoteFilter(node), id) => node.target_parameter(id),

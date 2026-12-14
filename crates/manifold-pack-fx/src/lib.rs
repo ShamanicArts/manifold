@@ -15,6 +15,7 @@ pub mod frequency_shift;
 pub mod limiter;
 pub mod mid_side;
 pub mod multitap_delay;
+pub mod noise_gate;
 pub mod phaser;
 pub mod pitch_shifter;
 pub mod resonator;

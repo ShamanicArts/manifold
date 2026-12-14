@@ -15,6 +15,7 @@ const FX_TYPES = Object.freeze([
   'limiter',
   'mid-side',
   'multitap-delay',
+  'noise-gate',
   'phaser',
   'pitch-shifter',
   'resonator',
