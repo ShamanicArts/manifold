@@ -13,7 +13,9 @@ use manifold_plugin_host::editor::{
     CaptureLength, CreatorEdits, CreatorOutcome, EditorBundle, EditorLink, EditorRequest,
     EditorSession, GestureKind, HEIGHT, WIDTH, creator_parameter_updates,
 };
-use vst3::{Class, ComPtr, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*};
+use vst3::{Class, ComWrapper, Steinberg::Vst::*, Steinberg::*};
+#[cfg(target_os = "linux")]
+use vst3::{ComPtr, ComRef};
 
 use crate::graph_controller::GraphShared;
 use manifold_native::parameters::HOST_SLOT_BASE;
@@ -71,7 +73,10 @@ impl State {
     /// request dropped (UI thread).
     fn accept(&self, request: EditorRequest, retry: &dyn Fn() -> bool) {
         match request {
-            EditorRequest::Ready => self.link.mark_ready(),
+            EditorRequest::Ready => {
+                self.last_sent.store(u64::MAX, Ordering::Release);
+                self.link.mark_ready();
+            }
             EditorRequest::CaptureStart { length: None, .. } => {}
             EditorRequest::Gesture { kind, id, value } => {
                 let message = Message { kind, id, value };
@@ -97,7 +102,7 @@ impl State {
         } else {
             self.shared.snapshot()
         };
-        document.is_some_and(|document| self.link.send_state(&document))
+        document.is_some_and(|document| self.link.send_state(document, crate::product::EDITOR))
     }
 
     fn tick(&self) {
@@ -356,12 +361,10 @@ impl IPlugViewTrait for View {
         };
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let (session, creator) = {
-            if !self.state.shared.has_creator() {
-                return kResultFalse;
-            }
+            let creator = self.state.shared.has_creator();
             let state = Arc::downgrade(&self.state);
             let Some(session) = (unsafe {
-                EditorSession::embed(parent as usize, bundle.assets, move || {
+                EditorSession::embed(parent as usize, bundle.assets, creator, move || {
                     if let Some(state) = state.upgrade() {
                         state.tick();
                     }
@@ -369,7 +372,7 @@ impl IPlugViewTrait for View {
             }) else {
                 return kResultFalse;
             };
-            (session, true)
+            (session, creator)
         };
         #[cfg(target_os = "linux")]
         let (session, creator) = {

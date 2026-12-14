@@ -1,3 +1,4 @@
+import { validateWebView } from './web-view.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { isDevice, lowerDevice } from './device.js';
 
@@ -62,14 +63,17 @@ export async function createDevicePackage(
   deviceOrProject,
   { packageId, packageVersion = '0.1.0', bundle = PORTABLE_CONTROLLER_BUNDLE } = {},
 ) {
-  let state;
+  let state, presentation;
   let inferredId = 'device';
   if (isDevice(deviceOrProject)) {
     const lowered = lowerDevice(deviceOrProject);
     state = lowered.project;
+    presentation = { view: lowered.view, ...(lowered.webView ? { webView: lowered.webView } : {}) };
     inferredId = lowered.identity?.id ?? deviceOrProject.id ?? inferredId;
   } else if (deviceOrProject && typeof deviceOrProject.toProjectJson === 'function') {
     state = JSON.parse(deviceOrProject.toProjectJson());
+    // Includes live players and Devices from a separate npm installation.
+    presentation = deviceOrProject.toPresentation?.();
     inferredId = deviceOrProject.id ?? inferredId;
   } else if (deviceOrProject && typeof deviceOrProject === 'object') {
     state = structuredClone(deviceOrProject);
@@ -93,6 +97,7 @@ export async function createDevicePackage(
       bundle: String(bundle),
       sha256: await sha256Hex(String(bundle)),
     },
+    ...(presentation ? { presentation } : {}),
     state,
   };
   return await readProjectPackage(doc);
@@ -151,13 +156,28 @@ export async function readProjectPackage(input) {
     fail('JSON');
   }
   if (
-    !exactKeys(value, PACKAGE_KEYS) ||
+    !exactKeys(
+      value,
+      value && Object.hasOwn(value, 'presentation')
+        ? [...PACKAGE_KEYS, 'presentation']
+        : PACKAGE_KEYS,
+    ) ||
     value.format !== 'manifold.package' ||
     value.schemaVersion !== 1 ||
     !label(value.packageId) ||
     !label(value.packageVersion)
   )
     fail('manifest');
+  if (Object.hasOwn(value, 'presentation')) {
+    const face = value.presentation;
+    if (!Array.isArray(face?.view)) fail('presentation');
+    const custom = Object.hasOwn(face, 'webView');
+    if (
+      !exactKeys(face, custom ? ['view', 'webView'] : ['view']) ||
+      (custom && !validateWebView(face.webView))
+    )
+      fail('presentation');
+  }
   const control = value.control;
   if (
     !exactKeys(control, CONTROL_KEYS) ||

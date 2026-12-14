@@ -1,0 +1,50 @@
+import { mountCustomView } from '@shamanicarts/manifold-ui-web/custom-view';
+import { mountProjectView } from '@shamanicarts/manifold-ui-web/project-view';
+import '@shamanicarts/manifold-ui-web/project-view.css';
+import { pluginRuntime } from './plugin-runtime.js';
+import { editorModules } from '../editor-modules.js';
+
+const send = (command) => window.ipc.postMessage(JSON.stringify({ version: 1, ...command }));
+const error = (reason) => {
+  document.getElementById('error').textContent = String(reason);
+  console.error(reason);
+};
+let runtime,
+  face,
+  panel,
+  disposed = false;
+async function mount(device) {
+  const webView = device.presentation?.webView;
+  document.title = device.name;
+  if (webView?.role !== 'instrument') {
+    document.querySelector('h1').textContent = device.name;
+    panel = mountProjectView(document.getElementById('panel'), runtime, { onError: error });
+  }
+  if (webView) {
+    if (webView.role === 'instrument') document.getElementById('face').className = 'instrument';
+    face = await mountCustomView(document.getElementById('face'), webView, runtime, {
+      modules: editorModules,
+      onError: error,
+    });
+    if (disposed) face.dispose();
+  }
+}
+window.manifoldEditorReceive = (message) => {
+  if (disposed) return;
+  if (!runtime) {
+    if (!message.device) return error('Missing packaged instrument definition');
+    runtime = pluginRuntime(message.device, send);
+    runtime.receive(message);
+    mount(message.device).catch(error);
+  } else runtime.receive(message);
+};
+window.addEventListener(
+  'pagehide',
+  () => {
+    disposed = true;
+    panel?.destroy();
+    face?.dispose();
+  },
+  { once: true },
+);
+send({ kind: 'editor-ready' });
