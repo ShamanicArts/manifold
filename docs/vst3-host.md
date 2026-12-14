@@ -34,7 +34,7 @@ is a Rust VST3 processor and controller around the same prepared
 `manifold-core` graph used by browser Wasm, `manifold-native`, and CLAP. It
 does not load the Wasm binary in the audio callback and has no JUCE or Lua
 dependency. The Linux x86_64 bundle is built with `./scripts/build-vst3.sh`
-at `target/vst3/ManifoldFX.vst3`.
+at `target/vst3/Manifold.vst3`.
 
 ### Implemented host contract
 
@@ -68,12 +68,12 @@ visible controls in the same window.
 cargo test -p manifold-vst3
 ./scripts/build-vst3.sh
 # With Steinberg VST3 SDK 3.8.1 validator built locally:
-/path/to/validator -e target/vst3/ManifoldFX.vst3
+/path/to/validator -e target/vst3/Manifold.vst3
 # Under an isolated headless Weston/Xwayland display:
 MANIFOLD_ISOLATED_DISPLAY=1 python3 scripts/probe-vst3-gui.py
 # For the real pointer gate, use a disposable Xvfb display with XTEST:
 DISPLAY=:88 MANIFOLD_ISOLATED_DISPLAY=1 python3 scripts/probe-vst3-gui.py \
-  target/vst3/ManifoldFX.vst3/Contents/x86_64-linux/ManifoldFX.so --gesture
+  target/vst3/Manifold.vst3/Contents/x86_64-linux/Manifold.so --gesture
 # With REAPER installed, on the same disposable Xvfb/XTEST display:
 DISPLAY=:88 MANIFOLD_ISOLATED_DISPLAY=1 python3 scripts/probe-reaper-vst3.py
 ```

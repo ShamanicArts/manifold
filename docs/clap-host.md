@@ -150,7 +150,7 @@ fixed host slots, and processes timed automation in native Rust. It does not
 execute Lua or depend on JUCE.
 
 Build a loadable file with `./scripts/build-clap.sh`. It prints the path under
-`target/clap/ManifoldFX.clap`. The bundle also contains `ManifoldFX-editor` and
+`target/clap/Manifold.clap`. The bundle also contains `manifold-editor` and
 the built browser assets. The CLAP GUI extension embeds the ported widgets in
 an X11 child window; generic host parameters remain available.
 

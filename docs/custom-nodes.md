@@ -1,18 +1,36 @@
 # Custom DSP nodes
 
 A **Device** is an authored graph with controls and a face. A **custom node**
-is a Rust processor that any Device can use. Share the processor's metadata
-with JS and link its factory into each engine that will run the graph. A
-saved project contains the metadata and settings. It cannot install code.
+is a Rust processor compiled against the lightweight `manifold-node` crate.
+Official DSP packs (`fx`, `spectral`, `main`, `sampler`, `looper`, `tape`,
+`analysis`) and third-party custom nodes cross the **exact same
+`manifold-node-v1` port**.
+
+Compile your node to a standalone dynamic `.wasm` module with **stable Rust**
+(`export_node_module!`) and load it directly into stock `manifold.wasm`,
+`manifold-prepared.wasm`, headless Node (`npx manifold render --module`), or
+browsers/iframes — **no rebuilding `manifold.wasm`, no Rust nightly, and no
+COOP/COEP headers required**. Link the exact same Rust factory into native
+hosts and CLAP/VST3 plug-ins through `NodeRegistry`.
 
 ## 1. Write an external Rust library
 
-Start a library crate named `acme-clip` with a dependency on `manifold-core`.
-Use the same Manifold revision for the node, host and Wasm dependencies so
-they share the same Rust traits. This entire example goes in `src/lib.rs`.
+Start a library crate named `acme-clip` depending only on `manifold-node` (fast
+builds, tiny `.wasm`). Put this in `Cargo.toml` and `src/lib.rs`:
+
+```toml
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+manifold-node = { path = "../manifold/crates/manifold-node" }
+```
 
 ```rust
-use manifold_core::{custom_node::*, graph::GraphError};
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec,
+    CustomParamSpec, CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+};
 
 struct Clip { drive: f32, scratch: [Vec<f32>; 2] }
 
@@ -53,6 +71,10 @@ pub fn factory() -> Factory {
     })
 }
 
+pub fn register(registry: &mut NodeRegistry) -> Result<(), GraphError> {
+    registry.register(factory())
+}
+
 impl CustomNodeFactory for Factory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
     fn prepare(&self, config: &CustomNodeConfig, _: f32, frames: usize)
@@ -64,98 +86,51 @@ impl CustomNodeFactory for Factory {
     }
 }
 
+// Export as a dynamically loadable `manifold-node-v1` Wasm module (gated to wasm32 automatically):
+manifold_node::export_node_module!(factory);
 ```
 
-The factory owns allocation. The scratch planes let the processor finish
-reading the input before borrowing the output mutably. Process only the
-current frame count. Keep processing, resets, event handlers, parameter
-updates and readback free of allocations, locks, logging and I/O. A reset
-clears processing history while preserving accepted parameter targets.
+The factory owns allocation. Process only `ctx.frames()`. Keep `process`,
+`set_parameter`, `parameter_target`, `send_event`, `meter`, `reset`, and
+`transfer_state_from` completely free of allocations, locks, logging, and I/O.
+A reset clears processing history while preserving accepted parameter targets.
 
-## 2. Register native and plug-in hosts
+### Full `manifold-node-v1` port capabilities
 
-On the control thread, build one registry before opening the project.
-This example uses the project bytes exported in section 4.
+In addition to audio/control/MIDI I/O, parameters, and meters, `CustomNode` and
+`CustomNodeFactory` expose the same generic ports used by all official DSP packs:
 
-```rust
-use manifold_core::custom_node::NodeRegistry;
-use manifold_native::project::NativeProject;
-use std::sync::Arc;
+- **Typed wire signals (`SignalKind`):** `CustomPortSpec::audio`, `control`, `midi`, and `partials` (`PARTIALS_BLOCK_FLOATS = 131` block-rate additive partial frames via `ctx.input_partials` / `ctx.output_partials`).
+- **Off-callback typed resources (`receive_resource` / `export_resource`):** upload PCM, wavetables, or partial tables (`uploadNodeResource`) and read back captured rings or metadata (`exportNodeResource`) through generic `manifold_resource_*` exports — never bespoke per-feature Wasm exports.
+- **Bounded commands (`apply_command`):** arm/clear/seek/stage between process blocks via `sendNodeCommand` (`manifold_command*`).
+- **Atomic hot-swap continuity (`transfer_state_from` + `as_any_mut`):** zero-allocation audio-thread handoff of ring buffers or playback state between consecutive prepared graph instances.
+- **Processing roots (`CustomNodeFactory::always_active`):** return `true` for capture/recording nodes that must remain active even when their audio output is disconnected downstream.
 
-let mut registry = NodeRegistry::new();
-registry.register(acme_clip::factory()).unwrap();
-std::fs::write("nodes.json", registry.manifest_json().to_string()).unwrap();
-let registry = Arc::new(registry);
-let project = NativeProject::parse_with_registry(&project_bytes, &registry).unwrap();
-let processor = project.prepare(48_000.0, 2048).unwrap();
-```
+*(If another crate links your pack crate as an `rlib`, gate `export_node_module!` behind `#[cfg(feature = "module")]` with `default = ["module"]` and use `default-features = false` on the `rlib` dependency so `cdylib` Wasm builds never collide on `manifold_node_*` symbols.)*
 
-For a hand-built Rust graph, use `NodeKind::Custom` with an `Arc` of the
-factory spec and a `CustomNodeConfig`. Call
-`graph.compile_with_registry(rate, max_frames, patchable, layout.as_ref(), &registry)`.
-Ordinary compilation has an empty registry.
-
-For CLAP and VST3, link the factory into each product binary. In that
-binary's startup code, before the first graph host or controller reads the
-default registry, install it once with
-`manifold_plugin_host::install_node_registry(Arc::clone(&registry))`.
-Check the returned boolean. A false result means a registry was already
-installed or read. Hosts that manage independent registries can use
-`manifold_plugin_host::GraphHost::new_with_registry` instead. Use the same
-factory set for project parsing, preparation and state recall. A stock
-plug-in binary cannot execute an external crate it never linked.
-
-## 3. Build a prepared Wasm engine
-
-Create another crate, `my-engine`. Its manifest needs a `cdylib` target and
-the prepared feature. Adjust these relative paths to your checkout.
-
-```toml
-[lib]
-crate-type = ["cdylib"]
-
-[dependencies]
-acme-clip = { path = "../acme-clip" }
-manifold-core = { path = "../manifold/crates/manifold-core" }
-manifold-web = { path = "../manifold/crates/manifold-web", features = ["prepared-worklet"] }
-```
-
-Export this hook in the engine's `src/lib.rs`. The compiler Worker calls
-it once after initializing its own TLS and stack. Return 1 on success.
-
-```rust
-#[unsafe(no_mangle)]
-pub extern "C" fn manifold_register_custom_nodes() -> u32 {
-    u32::from(manifold_web::register_custom_node_factory(acme_clip::factory()).is_ok())
-}
-```
-
-The registry belongs to the preparing thread. Rust callers can inspect it
-with `manifold_web::with_custom_registry(|r| r.manifest_json())`. The
-AudioWorklet receives the prepared instances through the existing handle.
-
-Build from the engine directory using nightly with `rust-src` and the same
-shared-memory flags as [the prepared build](../scripts/build-prepared-wasm.sh).
+## 2. Build a standalone dynamic `.wasm` module (Stable Rust)
 
 ```sh
-rustup component add rust-src --toolchain nightly
-export RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=16777216 -C link-arg=--max-memory=536870912 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__stack_pointer'
-cargo +nightly build -Z build-std=std,panic_abort --release --target wasm32-unknown-unknown
+# 1. Emit spec.json from factory().spec().to_json()
+cargo run --example emit_spec
+
+# 2. Build standalone dynamic .wasm module with stable Rust
+cargo build --release --target wasm32-unknown-unknown --lib
+# Output: target/wasm32-unknown-unknown/release/acme_clip.wasm
 ```
 
-Serve `target/wasm32-unknown-unknown/release/my_engine.wasm` from the site.
-The page needs cross-origin isolation for shared memory (COOP
-`same-origin` and COEP `require-corp`). Pass the URL as `preparedWasmUrl`.
+No custom core engine build, no Rust nightly, and no COOP/COEP headers are needed.
+Stock `manifold.wasm` (worklet + headless Node) and `manifold-prepared.wasm`
+(cross-origin isolated off-thread compilation) both load dynamic
+`manifold-node-v1` modules at runtime through the `manifold_ext` bridge.
 
-## 4. Author the Device in JS or TypeScript
+## 3. Author the Device in JS or TypeScript
 
-Generate the spec from `factory().spec().to_json()` or use the corresponding
-entry of `nodes.json`. Here is the full v1 spec as a literal so TypeScript
-can infer the port and parameter names.
+Import the emitted `spec.json` (or pass the v1 spec literal) to `defineCustomNode`:
 
 ```js
 import { createEffect, defineCustomNode } from '@shamanicarts/manifold';
-import { BrowserDeviceHost } from '@shamanicarts/manifold/browser';
+import { startEffect } from '@shamanicarts/manifold/browser';
 
 const clip = defineCustomNode({
   schemaVersion: 1, typeId: 'acme/clip', displayName: 'Soft Clip', version: '0.1.0',
@@ -174,57 +149,64 @@ fx.present((ui, live) => {
   ui.control(drive);
 });
 
-const projectJson = fx.toProjectJson();
-// In a user gesture, with an AudioContext and a stereo source:
-const host = new BrowserDeviceHost(context, { preparedWasmUrl: '/my_engine.wasm' });
-await host.prepare(fx);
-host.connectInput('audio', source);
-host.connectOutput('audio', context.destination);
-await host.setControl(drive, 3);
+// Test headlessly in Node:
+//   npx manifold inspect effect.js
+//   npx manifold render effect.js --module ./acme_clip.wasm --input sine --compare drive=1:10
+
+// Run in any browser page or iframe (works in both worklet and prepared modes):
+const player = await startEffect(fx, {
+  input: source,
+  output: context.destination,
+  modules: ['./acme_clip.wasm'],
+});
+await player.setControl(drive, 3);
 ```
 
 `defineCustomNode(spec)` and `registerCustomNode(spec)` return the same
 immutable definition. Use `registerCustomManifest(JSON.parse(text))` for
 a registry export shaped like `{ schemaVersion: 1, nodes: [spec, ...] }`.
 Look up definitions with `getCustomNode(typeId)` or `listCustomNodes()`.
-Registering identical metadata is safe. Conflicting definitions for one
-type ID are rejected. Use stable namespaced IDs, unique port names per
-direction and stable unsigned 32-bit parameter IDs. Signal kinds are
-`audio`, `control` and `midi`. Modulation inputs follow the declared
-signal inputs in parameter order. A name collision uses `parameter:<id>`
-for the modulation input.
+Signal kinds are `audio`, `control`, `midi`, and `partials`. Modulation inputs
+follow the declared signal inputs in parameter order; a name collision uses
+`parameter:<id>` for the modulation input.
 
 `fx.toProjectJson()` serializes the portable graph. Keep the Device source
 for the presentation callback. Each custom entry in `signal.nodes` has
-`id`, `type`, `config` and `customSpec`. Use `fx.add('sat', clip,
+`id`, `type`, `config`, and `customSpec`. Use `fx.add('sat', clip,
 { config: { warmth: 0.65 } })` for numeric constructor settings understood
-by your factory. Device `configure` adds named initial parameter values to
-that config. The graph carries accepted targets separately in
-`signal.initialParameters` as `{ nodeId, id, value }`. Controls expose stable
-paths through `endpoints` and host bindings. Live changes use the parameter
-IDs and leave constructor settings intact.
+by your factory. Live changes use parameter IDs and leave constructor settings intact.
 
-### Prepared ABI and discovery
+## 4. Register native and plug-in hosts
 
-The compiler reads the registry after the optional hook and sends the
-manifest to the host during initialization. Definitions are available
-there after preparation. To author before the first host loads, use the
-exported metadata as above. A missing factory or mismatched spec fails
-preparation. Built-in graphs still work with engines lacking the custom
-exports. The engine and prepared versions remain 5 and 4.
+On the control thread, build one `NodeRegistry` before opening the project:
 
-| Export | Compiler-side contract |
-| --- | --- |
-| `manifold_custom_registry_manifest_len()` | UTF-8 byte length of `NodeRegistry::manifest_json()`. |
-| `manifold_custom_buffer(len)` | Reusable upload or download storage until the next request on this thread. |
-| `manifold_custom_registry_manifest_copy(ptr, cap)` | Bytes copied without a terminator, or zero for insufficient space. |
-| `manifold_prepared_add_custom_node(0, id, type_ptr, type_len, config_ptr, config_len)` | Append to the current `manifold_graph_begin` builder. Pass a UTF-8 type ID and UTF-8 JSON config object. Returns 1 on success. |
+```rust
+use manifold_core::custom_node::NodeRegistry;
+use manifold_native::project::NativeProject;
+use std::sync::Arc;
 
-## 5. Package manifests for the two registries
+let mut registry = NodeRegistry::new();
+acme_clip::register(&mut registry).unwrap();
+std::fs::write("nodes.json", registry.manifest_json().to_string()).unwrap();
+let registry = Arc::new(registry);
+let project = NativeProject::parse_with_registry(&project_bytes, &registry).unwrap();
+let processor = project.prepare(48_000.0, 2048).unwrap();
+```
 
-These v1 **packaging conventions** describe dependencies for distributors.
-The current runtime accepts the spec and registry export above. It does
-not search a package index or load binaries from these files.
+For a hand-built Rust graph, use `NodeKind::Custom` with an `Arc` of the
+factory spec and a `CustomNodeConfig`, and call
+`graph.compile_with_registry(rate, max_frames, patchable, layout.as_ref(), &registry)`.
+
+For CLAP and VST3 binaries, link your node crate into the plug-in binary and
+install the registry once at startup before any graph host or controller reads
+the default registry:
+`manifold_plugin_host::install_node_registry(Arc::clone(&registry))`.
+Hosts managing independent registries can use
+`manifold_plugin_host::GraphHost::new_with_registry`.
+
+## 5. Package manifests (`manifold-device.json` / `manifold-node.json`)
+
+These v1 packaging conventions describe dependencies for distributors:
 
 ### JS/TS Device registry · `manifold-device.json`
 
@@ -239,12 +221,6 @@ not search a package index or load binaries from these files.
 }
 ```
 
-Key each Device by `id` and `version`. The relative ES module `entry`
-default-exports the Device. Compile TypeScript before distribution. List
-required node type IDs and exact versions in `customNodes`, using an empty
-array for built-in-only Devices. Distributors can match those dependencies
-against the target engine's registry export before loading the Device.
-
 ### Rust custom node registry · `manifold-node.json`
 
 ```json
@@ -254,18 +230,9 @@ against the target engine's registry export before loading the Device.
   "version": "0.1.0",
   "spec": "./spec.json",
   "rust": { "crate": "acme-clip", "factory": "acme_clip::factory" },
-  "wasmModule": null
+  "wasmModule": "./acme_clip.wasm"
 }
 ```
 
-Key each node by `typeId` and `version`. Both must match the referenced
-`CustomNodeSpec::to_json()` document. The Rust crate and factory path
-identify a build-time dependency. The same factory can be linked into
-native products and a prepared browser engine.
-
-`wasmModule` is reserved for Phase 2. Omit it or use `null` today.
-A future descriptor could contain a module path, ABI version and integrity
-digest. A future host adapter would instantiate that module during
-preparation and implement `CustomNode` for the prepared instance. Standalone
-dynamic Wasm loading and its ABI are unimplemented. The prepared engine
-built in section 3 is a complete host binary.
+`wasmModule` points to the compiled `manifold-node-v1` `.wasm` binary loaded via
+`modules: [...]` (browsers) or `--module` (`npx manifold render`).

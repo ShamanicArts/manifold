@@ -33,7 +33,7 @@ use manifold_node::{
   - In JS `defineCustomNode(spec)`, parameter-modulation inputs appear on `node.inputs.<paramName>` (e.g. `sat.inputs.drive`), falling back to `node.inputs['parameter:<id>']` only if a parameter name collides with a signal port name.
 - **Unconnected declared inputs** are passed as **zero-filled silence slices**, not `None` (`None` only occurs if `port >= input_count` or the signal kind doesn't match).
 - **Borrow rule in `process`:** `ctx.output_audio(&mut self, ...)` borrows `ctx` mutably. Always read `ctx.frames()`, `ctx.input_audio(...)`, and `ctx.input_control(...)` **before** calling `ctx.output_audio(...)` (their returned slices carry `'a` and stay live while writing outputs, or copy into pre-allocated scratch buffers).
-- **Real-time rules:** allocate all scratch buffers inside `CustomNodeFactory::prepare(...)`. Keep `process`, `set_parameter`, `parameter_target`, `send_event`, `meter`, and `reset` completely lock-free and allocation-free. `reset()` must clear filter/delay/DC state while **preserving** accepted parameter targets.
+- **Real-time rules:** allocate all scratch buffers inside `CustomNodeFactory::prepare(...)`. Keep `process`, `set_parameter`, `parameter_target`, `send_event`, `meter`, `reset`, and `transfer_state_from` completely lock-free and allocation-free. `reset()` must clear filter/delay/DC state while **preserving** accepted parameter targets.
 
 ### Trait & Context Signatures
 ```rust
@@ -53,6 +53,12 @@ pub trait CustomNode: Send + Sync + 'static {
     fn receive_resource(&mut self, _slot: u32, _kind: u32, _meta: &[f32], _data: &[f32]) -> bool { false }
     /// Bounded node-defined command between process blocks (arm, clear, seek, ...).
     fn apply_command(&mut self, _opcode: u32, _args: &[f32]) -> bool { false }
+    /// Off-callback typed resource readback (e.g., captured PCM or loaded sample frames).
+    /// Empty `meta_out` & `data_out` act as a size probe returning `Some((total_meta, total_data))`.
+    fn export_resource(&self, _slot: u32, _kind: u32, _offset: u32, _meta_out: &mut [f32], _data_out: &mut [f32]) -> Option<(usize, usize)> { None }
+    /// Audio-thread safe, zero-allocation state handoff during atomic live-graph hot-swaps.
+    fn transfer_state_from(&mut self, _previous: &mut dyn CustomNode, _meta: &[f32]) -> bool { false }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { None }
 }
 
 pub trait CustomNodeFactory: Send + Sync + 'static {
@@ -63,6 +69,8 @@ pub trait CustomNodeFactory: Send + Sync + 'static {
         sample_rate: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError>;
+    /// Return `true` for capture/recording roots that must stay active even when disconnected downstream.
+    fn always_active(&self) -> bool { false }
 }
 ```
 
@@ -70,14 +78,16 @@ Key `CustomProcessCtx<'a>` methods:
 - `ctx.frames() -> usize`, `ctx.sample_rate() -> f32`
 - `ctx.input_audio(port: usize) -> Option<[&'a [f32]; 2]>` (stereo planar `[left, right]`)
 - `ctx.input_control(port: usize) -> Option<&'a [f32]>` (mono sample-rate CV slice)
+- `ctx.input_partials(port: usize) -> Option<&'a [f32]>` (block-rate `PARTIALS_BLOCK_FLOATS = 131` additive partial frame)
 - `ctx.output_audio(port: usize) -> Option<[&mut [f32]; 2]>`
 - `ctx.output_control(port: usize) -> Option<&mut [f32]>`
+- `ctx.output_partials(port: usize) -> Option<&mut [f32]>`
 - `ctx.input_count() / output_count() / input_signal(port) / output_signal(port)`
 
-Stateful nodes (samplers, loopers, tables) receive data through the resource port instead of new Wasm exports: from JS call `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })` / `sendNodeCommand(engine, nodeId, opcode, args)` (`@shamanicarts/manifold/wasm-bridge`); the existing sample upload path (`manifold_sample_*`, worklet `samples`) also delivers `STEREO_PCM` to a custom node's slot 0. Modules built before the port simply reject uploads.
+Stateful nodes (samplers, loopers, tables) exchange data strictly through the generic resource/command port — never custom Wasm exports. From JS call `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })`, `exportNodeResource(engine, nodeId, { slot, kind, offset, metaCap, dataCap })`, and `sendNodeCommand(engine, nodeId, opcode, args)` from `@shamanicarts/manifold/wasm-bridge`. Official packs (`manifold-sampler`, `manifold-looper`, `manifold-spectral`, `manifold-tape`, `manifold-main`, `manifold-fx`) all use this exact same `manifold-node-v1` port.
 
 Key spec & config constructors:
-- `CustomPortSpec::audio("audio")` · `CustomPortSpec::control("cv")` · `CustomPortSpec::midi("midi")`
+- `CustomPortSpec::audio("audio")` · `CustomPortSpec::control("cv")` · `CustomPortSpec::midi("midi")` · `CustomPortSpec::partials("partials")`
 - `CustomParamSpec::float(id, name, label, min, max, default, unit)` — argument order: `label` 3rd, `default` before `unit`; set `discrete: true` if discrete.
 - `CustomNodeConfig::new().with("drive", 4.0)` — builder for constructor config & direct unit tests (`config.get_f32("drive")`, `config.get("drive")`).
 - `spec.to_json() -> serde_json::Value` and `registry.manifest_json() -> serde_json::Value`.
