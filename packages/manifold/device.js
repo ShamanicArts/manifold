@@ -16,6 +16,16 @@ import {
 } from './device-ports.js';
 import { addInstance } from './device-instances.js';
 import { declareControl } from './device-controls.js';
+import {
+  addMix,
+  addModulate,
+  addPoly,
+  addWetDry,
+  declareMacro,
+  declarePreset,
+  exposeControls,
+  validateDevice,
+} from './device-combinators.js';
 import { lowerDevice } from './device-lowering.js';
 
 // Control-side declarations only. A lowered graph is always a detached draft.
@@ -53,6 +63,7 @@ export function createDevice({ id, name } = {}) {
     inputs: new Map(),
     outputs: new Map(),
     controls: new Map(),
+    presets: [],
     connections: [],
     layout: [],
     groups: [],
@@ -176,10 +187,16 @@ export function createDevice({ id, name } = {}) {
         Object.fromEntries([...state.controls.entries()].map(([k, entry]) => [k, entry.control])),
       );
     },
+    get presets() {
+      return Object.freeze([...state.presets]);
+    },
     input: (key, kind, options) => boundary('inputs', key, kind, options),
     output: (key, kind, options) => boundary('outputs', key, kind, options),
     toProjectJson() {
       return JSON.stringify(lowerDevice(device).project);
+    },
+    validate() {
+      return validateDevice(device);
     },
     // options: { config?: constructor configuration, ...initial parameter values }.
     add(key, definition, options = {}) {
@@ -187,6 +204,27 @@ export function createDevice({ id, name } = {}) {
     },
     control(key, parameter, options) {
       return declareControl(device, state, key, parameter, options);
+    },
+    expose(mapOrGroup, maybeMap) {
+      return exposeControls(device, mapOrGroup, maybeMap);
+    },
+    macro(key, targets, options) {
+      return declareMacro(device, state, key, targets, options);
+    },
+    preset(name, values) {
+      return declarePreset(device, state, name, values);
+    },
+    mix(key, stages, options) {
+      return addMix(device, key, stages, options);
+    },
+    wetDry(key, source, wetStages, options) {
+      return addWetDry(device, key, source, wetStages, options);
+    },
+    modulate(key, sourcePort, targetPort, options) {
+      return addModulate(device, key, sourcePort, targetPort, options);
+    },
+    poly(key, voiceCount, buildVoice, options) {
+      return addPoly(device, state, createDevice, key, voiceCount, buildVoice, options);
     },
     group(id, instances, { label } = {}) {
       named(id);

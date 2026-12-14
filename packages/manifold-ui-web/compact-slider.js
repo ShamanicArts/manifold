@@ -68,12 +68,19 @@ export function mountCompactSlider(element, spec = {}) {
   let fineDrag = false;
   let onChange = () => {};
   const logarithmic = spec.scale === 'log' && min > 0 && max > min;
+  const exponential = spec.scale === 'exp' && max > min;
   const toUnit = (next) =>
     logarithmic
-      ? Math.log(next / min) / Math.log(max / min)
-      : (next - min) / Math.max(0.001, max - min);
+      ? Math.log(Math.max(min, next) / min) / Math.log(max / min)
+      : exponential
+        ? Math.sqrt(clamp((next - min) / Math.max(0.001, max - min), 0, 1))
+        : (next - min) / Math.max(0.001, max - min);
   const fromUnit = (unit) =>
-    logarithmic ? min * Math.pow(max / min, unit) : min + unit * (max - min);
+    logarithmic
+      ? min * Math.pow(max / min, unit)
+      : exponential
+        ? min + unit * unit * (max - min)
+        : min + unit * (max - min);
 
   function formatValue() {
     if (spec.format) return spec.format(value);

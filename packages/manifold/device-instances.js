@@ -114,6 +114,7 @@ export function addInstance(device, state, key, definition, options = {}) {
     },
   });
   if (Object.keys(initial).length) instance.configure(initial);
+  node.instance = instance;
   references.set(instance, { owner: device, node });
   state.nodes.set(key, node);
   return instance;

@@ -61,10 +61,13 @@ function player(context, host, close, extra = {}) {
       return host.values;
     },
     controls: host.controls,
+    presets: host.presets,
     setControl: (control, value) => host.setControl(control, value),
     setControls: (values) => host.setControls(values),
+    loadPreset: (name) => host.loadPreset(name),
     getControl: (control) => host.getControl(control),
     onControl: (listener) => host.onControl(listener),
+    readMeters: (processorOrKey, count) => host.readMeters(processorOrKey, count),
     ...extra,
     close,
   });

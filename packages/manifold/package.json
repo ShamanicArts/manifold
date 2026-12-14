@@ -151,6 +151,7 @@
     "custom-nodes.js",
     "custom-nodes.d.ts",
     "device.js",
+    "device-combinators.js",
     "device-ports.js",
     "device-instances.js",
     "device-controls.js",

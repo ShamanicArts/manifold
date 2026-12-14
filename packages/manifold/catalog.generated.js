@@ -8598,131 +8598,131 @@ export const PORT_CATALOG = {
     ],
     "outputs": [
       {
-        "name": "gate",
+        "name": "gate-1",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-1",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-1",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-1",
         "signal": "control"
       },
       {
-        "name": "gate",
+        "name": "gate-2",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-2",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-2",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-2",
         "signal": "control"
       },
       {
-        "name": "gate",
+        "name": "gate-3",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-3",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-3",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-3",
         "signal": "control"
       },
       {
-        "name": "gate",
+        "name": "gate-4",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-4",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-4",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-4",
         "signal": "control"
       },
       {
-        "name": "gate",
+        "name": "gate-5",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-5",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-5",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-5",
         "signal": "control"
       },
       {
-        "name": "gate",
+        "name": "gate-6",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-6",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-6",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-6",
         "signal": "control"
       },
       {
-        "name": "gate",
+        "name": "gate-7",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-7",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-7",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-7",
         "signal": "control"
       },
       {
-        "name": "gate",
+        "name": "gate-8",
         "signal": "control"
       },
       {
-        "name": "note",
+        "name": "note-8",
         "signal": "control"
       },
       {
-        "name": "pitch",
+        "name": "pitch-8",
         "signal": "control"
       },
       {
-        "name": "velocity",
+        "name": "velocity-8",
         "signal": "control"
       }
     ],

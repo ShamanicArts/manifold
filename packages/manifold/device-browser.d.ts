@@ -1,4 +1,4 @@
-import type { Device, DeviceControl } from './device.js';
+import type { ControlScale, Device, DeviceControl, DevicePreset } from './device.js';
 import type { ParameterInput } from './graph-workspace.js';
 import type { BrowserGraphHost, EventAdmission } from './graph-host.js';
 
@@ -40,6 +40,8 @@ export class BrowserDeviceHost {
   readonly values: Readonly<Record<string, number>>;
   /** Declared control metadata by name (nested Device controls are named 'voice/cutoff'). */
   readonly controls: Readonly<Record<string, DeviceControlInfo>>;
+  /** Declared factory presets. */
+  readonly presets: readonly DevicePreset[];
   /** Await the runtime's acceptance. Returns the accepted value. Accepts a control reference,
    *  name ('cutoff') or path ('/cutoff'); choice names and true/false for discrete controls. */
   setControl(control: ControlSelector, value: ParameterInput): Promise<number>;
@@ -47,10 +49,17 @@ export class BrowserDeviceHost {
   setControls(
     values: Readonly<Record<string, ParameterInput>>,
   ): Promise<Readonly<Record<string, number>>>;
+  /** Apply a declared preset by name. Returns the updated values snapshot. */
+  loadPreset(name: string): Promise<Readonly<Record<string, number>>>;
   /** The current accepted value. */
   getControl(control: ControlSelector): number;
   /** Called after each accepted change. Returns an unsubscribe function. */
   onControl(listener: (change: ControlChange) => void): () => void;
+  /** Read bounded DSP meter bands for a processor (by ref, key, path, or numeric node ID). */
+  readMeters(
+    processorOrKey: string | number | { readonly name: string },
+    count?: number,
+  ): Promise<readonly number[]>;
   /** Disconnect owned routes and dispose the runtime; leave the caller's context open. */
   close(): Promise<void>;
 }
@@ -66,6 +75,7 @@ export interface DeviceControlInfo {
   readonly default: number;
   readonly unit?: string;
   readonly group?: string;
+  readonly scale?: ControlScale;
   readonly discrete: boolean;
   readonly choices?: readonly string[];
   readonly choiceValues?: readonly number[];

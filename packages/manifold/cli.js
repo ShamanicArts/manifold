@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from './cli/args.js';
 import { cmdDescribe, cmdPacks } from './cli/describe.js';
+import { cmdGuide } from './cli/guide.js';
 import { cmdInit } from './cli/init.js';
 import { cmdInspect, cmdRender } from './cli/inspect-render.js';
 import { cmdExport, cmdPackage } from './cli/package-export.js';
@@ -9,11 +10,12 @@ import { cmdPreview } from './cli/preview.js';
 const HELP = `manifold — inspect, render, preview, package, export, and scaffold Manifold audio devices
 
 Usage:
+  manifold guide    [topic] [--json]
   manifold describe [primitive | list] [--json]
   manifold packs    [core | <pack-id>] [--json]
   manifold inspect  <device.js> [--json]
   manifold render   <device.js> [--input chord|saw|sine|noise|impulse|silence|<in.wav>]
-                    [--seconds 1.5] [--rate 48000] [--note 60,64,67]
+                    [--seconds 1.5] [--rate 48000] [--note 60,64,67] [--preset <name>]
                     [--set key=val,...] [--compare key=a:b] [--analyze pitches]
                     [--module <node.wasm>] [--out out.wav] [--json]
   manifold preview  <device.js | dir> [--port 0] [--isolated]
@@ -33,6 +35,8 @@ async function main() {
   }
   const { positionals, flags } = parseArgs(rest);
   switch (command) {
+    case 'guide':
+      return cmdGuide(positionals, flags);
     case 'describe':
       return cmdDescribe(positionals, flags);
     case 'packs':

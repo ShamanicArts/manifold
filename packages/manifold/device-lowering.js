@@ -313,6 +313,8 @@ export function lowerDevice(device, { previous } = {}) {
         usedSlots.add(slot);
         graph.bindHostSlot(slot, targetParameter.node, targetParameter.description.id);
       }
+      const choices = targetParameter.description.choices ?? control.choices;
+      const choiceValues = targetParameter.description.choiceValues ?? control.choiceValues;
       view.push({
         order: [
           contexts.indexOf(context),
@@ -322,20 +324,20 @@ export function lowerDevice(device, { previous } = {}) {
         type: 'parameter',
         path,
         label: control.label,
-        ...(targetParameter.description.choices
+        ...(control.discrete ? { discrete: true } : {}),
+        ...(choices
           ? {
-              choices: [...targetParameter.description.choices],
-              choiceValues: targetParameter.description.choices.map(
-                (_, index) => targetParameter.description.choiceValues?.[index] ?? index,
-              ),
-              disabledChoices: targetParameter.description.choices.flatMap((_, index) => {
-                const value = targetParameter.description.choiceValues?.[index] ?? index;
+              choices: [...choices],
+              choiceValues: choices.map((_, index) => choiceValues?.[index] ?? index),
+              disabledChoices: choices.flatMap((_, index) => {
+                const value = choiceValues?.[index] ?? index;
                 return value < control.min || value > control.max ? [index] : [];
               }),
             }
           : {}),
         ...(control.unit ? { unit: control.unit } : {}),
         ...(control.group ? { group: control.group } : {}),
+        ...(control.scale && control.scale !== 'linear' ? { scale: control.scale } : {}),
         ...(control.style ? { style: { ...control.style } } : {}),
       });
     }
@@ -357,6 +359,7 @@ export function lowerDevice(device, { previous } = {}) {
   for (const entry of view) delete entry.order;
   for (const context of contexts)
     if (context !== root && context.state.network) fail('Declare networking on the outer Device');
+  if (root.state.presets.length) graph.setPresets(root.state.presets);
   const project = graph.toProject();
   const layout = contexts.flatMap((context) =>
     context.state.layout.map(({ key, ...position }) => ({

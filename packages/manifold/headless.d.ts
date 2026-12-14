@@ -15,6 +15,7 @@ export interface HeadlessRenderOptions {
   readonly sampleRate?: number;
   readonly seconds?: number;
   readonly input?: TestInputKind | readonly Float32Array[];
+  readonly preset?: string | null;
   readonly controls?: Readonly<Record<string, number | string | boolean>>;
   readonly notes?: readonly HeadlessNoteEvent[];
   readonly wasmUrl?: string | URL;

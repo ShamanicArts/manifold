@@ -78,6 +78,7 @@ export class GraphWorkspace {
   #sidechainSource = undefined;
   #captureWindow = {};
   #io = null;
+  #presets = [];
 
   constructor() {
     this.#insert(1, 'input.raw');
@@ -208,6 +209,7 @@ export class GraphWorkspace {
             'assets',
             'sampleBindings',
             'targets',
+            'presets',
             'liveAuthoring',
           ].includes(key),
       ) ||
@@ -497,6 +499,9 @@ export class GraphWorkspace {
     for (const instance of validateNamedInstances(graph.snapshot(), project.instances ?? [])) {
       graph.#instances.set(instance.path, instance.nodeId);
     }
+    if (project.presets !== undefined) {
+      graph.setPresets(project.presets);
+    }
     if (signal.io !== undefined) {
       graph.setIoLayout(signal.io);
       if (
@@ -540,6 +545,7 @@ export class GraphWorkspace {
     next.#assets = new Map(this.#assets);
     next.#targets = new Map(this.#targets);
     next.#sampleBindings = new Map(this.#sampleBindings);
+    next.#presets = this.#presets.map(copy);
     next.#generations = new Map(this.#generations);
     next.#revision = this.#revision;
     next.#inputSource = this.#inputSource;
@@ -614,6 +620,38 @@ export class GraphWorkspace {
         .sort((a, b) => a[0] - b[0])
         .map(([nodeId, sourceNodeId]) => ({ sourceNodeId, nodeId })),
     );
+  }
+
+  setPresets(presets) {
+    if (!Array.isArray(presets)) fail('invalid-presets', 'Presets must be an array');
+    const seen = new Set();
+    const cleaned = [];
+    for (const entry of presets) {
+      if (!record(entry) || !exactKeys(entry, ['name', 'values']))
+        fail('invalid-presets', 'Each preset needs { name, values }');
+      if (typeof entry.name !== 'string' || !entry.name.trim() || seen.has(entry.name))
+        fail(
+          'invalid-presets',
+          `Preset needs a unique non-empty name (got ${JSON.stringify(entry.name)})`,
+        );
+      seen.add(entry.name);
+      if (!record(entry.values))
+        fail('invalid-presets', `Preset "${entry.name}" values must be an object`);
+      const values = {};
+      for (const [path, value] of Object.entries(entry.values)) {
+        if (!path.startsWith('/') || typeof value !== 'number' || !Number.isFinite(value))
+          fail('invalid-presets', `Preset "${entry.name}" has invalid value for ${path}`);
+        values[path] = value;
+      }
+      cleaned.push({ name: entry.name, values });
+    }
+    this.#presets = cleaned;
+    this.#revision++;
+    return this;
+  }
+
+  listPresets() {
+    return stable(this.#presets.map(copy));
   }
 
   listSampleAssets() {
@@ -1173,6 +1211,7 @@ export class GraphWorkspace {
       ...(this.#assets.size ? { assets: this.listSampleAssets() } : {}),
       ...(this.#targets.size ? { targets: this.listPartialTargets() } : {}),
       ...(this.#sampleBindings.size ? { sampleBindings: this.listSampleBindings() } : {}),
+      ...(this.#presets.length ? { presets: this.listPresets() } : {}),
     });
   }
 }
