@@ -20,29 +20,149 @@ two.configure({ loopMix: 1 });
 three.configure({ loopMix: 1 });
 four.configure({ loopMix: 1 });
 
-effect.control('record-1', one.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 1' });
-effect.control('play-1', one.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 1' });
-effect.control('overdub-1', one.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 1' });
-effect.control('speed-1', one.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 1' });
-effect.control('reverse-1', one.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 1' });
+effect.control('record-1', one.parameters.record, {
+  label: 'Record',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 1',
+});
+effect.control('play-1', one.parameters.play, {
+  label: 'Play',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 1',
+});
+effect.control('overdub-1', one.parameters.overdub, {
+  label: 'Overdub',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 1',
+});
+effect.control('speed-1', one.parameters.speed, {
+  label: 'Speed',
+  min: 0.25,
+  max: 2,
+  default: 1,
+  group: 'Layer 1',
+});
+effect.control('reverse-1', one.parameters.reverse, {
+  label: 'Reverse',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 1',
+});
 
-effect.control('record-2', two.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 2' });
-effect.control('play-2', two.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 2' });
-effect.control('overdub-2', two.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 2' });
-effect.control('speed-2', two.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 2' });
-effect.control('reverse-2', two.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 2' });
+effect.control('record-2', two.parameters.record, {
+  label: 'Record',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 2',
+});
+effect.control('play-2', two.parameters.play, {
+  label: 'Play',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 2',
+});
+effect.control('overdub-2', two.parameters.overdub, {
+  label: 'Overdub',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 2',
+});
+effect.control('speed-2', two.parameters.speed, {
+  label: 'Speed',
+  min: 0.25,
+  max: 2,
+  default: 1,
+  group: 'Layer 2',
+});
+effect.control('reverse-2', two.parameters.reverse, {
+  label: 'Reverse',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 2',
+});
 
-effect.control('record-3', three.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 3' });
-effect.control('play-3', three.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 3' });
-effect.control('overdub-3', three.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 3' });
-effect.control('speed-3', three.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 3' });
-effect.control('reverse-3', three.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 3' });
+effect.control('record-3', three.parameters.record, {
+  label: 'Record',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 3',
+});
+effect.control('play-3', three.parameters.play, {
+  label: 'Play',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 3',
+});
+effect.control('overdub-3', three.parameters.overdub, {
+  label: 'Overdub',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 3',
+});
+effect.control('speed-3', three.parameters.speed, {
+  label: 'Speed',
+  min: 0.25,
+  max: 2,
+  default: 1,
+  group: 'Layer 3',
+});
+effect.control('reverse-3', three.parameters.reverse, {
+  label: 'Reverse',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 3',
+});
 
-effect.control('record-4', four.parameters.record, { label: 'Record', min: 0, max: 1, default: 0, group: 'Layer 4' });
-effect.control('play-4', four.parameters.play, { label: 'Play', min: 0, max: 1, default: 0, group: 'Layer 4' });
-effect.control('overdub-4', four.parameters.overdub, { label: 'Overdub', min: 0, max: 1, default: 0, group: 'Layer 4' });
-effect.control('speed-4', four.parameters.speed, { label: 'Speed', min: 0.25, max: 2, default: 1, group: 'Layer 4' });
-effect.control('reverse-4', four.parameters.reverse, { label: 'Reverse', min: 0, max: 1, default: 0, group: 'Layer 4' });
+effect.control('record-4', four.parameters.record, {
+  label: 'Record',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 4',
+});
+effect.control('play-4', four.parameters.play, {
+  label: 'Play',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 4',
+});
+effect.control('overdub-4', four.parameters.overdub, {
+  label: 'Overdub',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 4',
+});
+effect.control('speed-4', four.parameters.speed, {
+  label: 'Speed',
+  min: 0.25,
+  max: 2,
+  default: 1,
+  group: 'Layer 4',
+});
+effect.control('reverse-4', four.parameters.reverse, {
+  label: 'Reverse',
+  min: 0,
+  max: 1,
+  default: 0,
+  group: 'Layer 4',
+});
 
 effect.connect(effect.inputs.audio, one.inputs.audio);
 effect.connect(effect.inputs.audio, two.inputs.audio);

@@ -5,12 +5,14 @@ const AUDIO_CATALOG = Object.fromEntries(
 );
 const configuredCatalog = new Map();
 const constructorConfig = (node, catalog = AUDIO_CATALOG) =>
-  node.customSpec ? node.config : Object.fromEntries(
-    Object.entries(catalog[node.type].configuration ?? {}).map(([name, field]) => [
-      name,
-      node[field.argument],
-    ]),
-  );
+  node.customSpec
+    ? node.config
+    : Object.fromEntries(
+        Object.entries(catalog[node.type].configuration ?? {}).map(([name, field]) => [
+          name,
+          node[field.argument],
+        ]),
+      );
 function primitiveSpec(node) {
   const custom = getCustomNode(node.type);
   if (custom) return custom;
@@ -55,11 +57,7 @@ const namedPort = (ports, value) =>
 
 export function validateAudioGraphs(value = empty()) {
   const audio = clone(value);
-  if (
-    audio.version !== 1 ||
-    !Array.isArray(audio.definitions) ||
-    !Array.isArray(audio.instances)
-  )
+  if (audio.version !== 1 || !Array.isArray(audio.definitions) || !Array.isArray(audio.instances))
     fail('Expected version 1 audio graphs with definitions and instances');
   const defs = new Map();
   for (const d of audio.definitions) {
@@ -81,7 +79,7 @@ export function validateAudioGraphs(value = empty()) {
         fail('Audio graph children need unique keys and a primitive type or graph definition');
       if (
         n.type &&
-        (!AUDIO_CATALOG[n.type] && !getCustomNode(n.type) ||
+        ((!AUDIO_CATALOG[n.type] && !getCustomNode(n.type)) ||
           ['input.raw', 'output', 'monitor', 'input.sidechain'].includes(n.type))
       )
         fail(`Unsupported contained audio primitive ${n.type}`);
@@ -160,10 +158,14 @@ function expand(value, project = {}) {
     paths = new Set();
   // Reuse authored identities on reopen. Hashes are preferences, not a finite
   // pool: resolve collisions against every real or explicitly bound node.
-  const previous = new Map((project.instances ?? []).map(node => [node.path, node.nodeId]));
-  const occupied = new Set([1, 3, ...(project.signal?.nodes ?? []).map(node => node.id),
-    ...audio.instances.flatMap(root => Object.values(root.nodes ?? {}).map(node => node.id))]);
-  const available = preferred => {
+  const previous = new Map((project.instances ?? []).map((node) => [node.path, node.nodeId]));
+  const occupied = new Set([
+    1,
+    3,
+    ...(project.signal?.nodes ?? []).map((node) => node.id),
+    ...audio.instances.flatMap((root) => Object.values(root.nodes ?? {}).map((node) => node.id)),
+  ]);
+  const available = (preferred) => {
     let id = preferred;
     while (occupied.has(id) || ids.has(id)) {
       id = id === 0xffffffff ? 4 : id + 1;
@@ -203,7 +205,10 @@ function expand(value, project = {}) {
       const binding = root.nodes?.[key];
       const leaf = {
         ...n,
-        id: binding?.id ?? previous.get(root.path + '/' + key) ?? available(leafId(root.path + '/' + key)),
+        id:
+          binding?.id ??
+          previous.get(root.path + '/' + key) ??
+          available(leafId(root.path + '/' + key)),
         path: binding?.path ?? root.path + '/' + key,
         scope: path,
         root,
@@ -258,7 +263,10 @@ function expand(value, project = {}) {
 
 export function applyAudioGraphs(graph, value) {
   const snapshot = graph.snapshot();
-  const result = expand(value, { instances: snapshot.instances, signal: { nodes: snapshot.nodes } });
+  const result = expand(value, {
+    instances: snapshot.instances,
+    signal: { nodes: snapshot.nodes },
+  });
   for (const leaf of result.leaves) {
     let handle = graph.find(leaf.id);
     if (leaf.adopt) {
@@ -792,8 +800,13 @@ export function editAudioGraphs(edits, command, project, catalog = AUDIO_CATALOG
         // Unplugged parameter ports stay internal: a composition exposes
         // parameters through its parameter list, not as boundary inputs.
         for (const p of n.inputs)
-          if (!(p.parameter !== undefined && !view.audioEdges.some((e) => e.to === n.id && n.inputs[e.inputPort] === p))
-            && !connections.some((e) => e.to === keyOf(n) && e.input === p.name && keys.has(e.from)))
+          if (
+            !(
+              p.parameter !== undefined &&
+              !view.audioEdges.some((e) => e.to === n.id && n.inputs[e.inputPort] === p)
+            ) &&
+            !connections.some((e) => e.to === keyOf(n) && e.input === p.name && keys.has(e.from))
+          )
             inputs.push({ node: keyOf(n), port: p.name, signal: p.signal });
         for (const p of n.outputs)
           if (

@@ -1,0 +1,138 @@
+// Argument parsing and device loading shared by every manifold CLI command.
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isDevice } from '../device.js';
+
+export function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  const repeatable = new Set(['compare', 'module']);
+  const setFlag = (key, value) => {
+    if (repeatable.has(key)) {
+      if (!Array.isArray(flags[key])) flags[key] = [];
+      flags[key].push(value);
+    } else {
+      flags[key] = value;
+    }
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      if (eq > 0) {
+        setFlag(arg.slice(2, eq), arg.slice(eq + 1));
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (
+          next !== undefined &&
+          !next.startsWith('--') &&
+          ![
+            'json',
+            'help',
+            'isolated',
+            'effect',
+            'instrument',
+            'no-web-build',
+            'no-editor',
+          ].includes(key)
+        ) {
+          setFlag(key, next);
+          i++;
+        } else {
+          setFlag(key, true);
+        }
+      }
+    } else if (arg === '-h') {
+      flags.help = true;
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { positionals, flags };
+}
+
+export async function loadDeviceModule(filePath) {
+  const abs = resolve(filePath);
+  if (!existsSync(abs)) throw new Error(`File not found: ${abs}`);
+  if (abs.endsWith('.json')) {
+    return { abs, device: null, project: JSON.parse(await readFile(abs, 'utf8')) };
+  }
+  const mod = await import(pathToFileURL(abs).href);
+  const candidates = [mod.default, ...Object.values(mod)];
+  for (const val of candidates) {
+    if (isDevice(val)) return { abs, device: val, project: null };
+  }
+  // Support Devices created by a separate installed copy of @shamanicarts/manifold (e.g. global CLI vs local node_modules).
+  for (const val of candidates) {
+    if (
+      val &&
+      typeof val === 'object' &&
+      typeof val.toProjectJson === 'function' &&
+      typeof val.id === 'string'
+    ) {
+      return { abs, device: null, foreignDevice: val, project: JSON.parse(val.toProjectJson()) };
+    }
+  }
+  throw new Error(`${filePath} does not export a Manifold Device (export default device)`);
+}
+
+export function parseCliControlValue(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return NaN;
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : trimmed;
+}
+
+export function parseControlAssignments(str) {
+  if (!str) return {};
+  const result = {};
+  for (const part of String(str)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) throw new Error(`Invalid --set entry "${part}". Expected key=value`);
+    const key = part.slice(0, eq).trim();
+    const val = parseCliControlValue(part.slice(eq + 1));
+    if (typeof val === 'number' && !Number.isFinite(val))
+      throw new Error(`Invalid value in --set "${part}"`);
+    result[key] = val;
+  }
+  return result;
+}
+
+export function parseCompares(raw) {
+  if (!raw) return [];
+  const entries = (Array.isArray(raw) ? raw : [raw])
+    .flatMap((item) => String(item).split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return entries.map((str) => {
+    const eq = str.indexOf('=');
+    const colon = str.indexOf(':', eq + 1);
+    if (eq <= 0 || colon <= eq + 1) {
+      throw new Error(
+        `Invalid --compare "${str}". Expected key=valA:valB (e.g. cutoff=300:8000 or mode=lowpass:highpass)`,
+      );
+    }
+    const key = str.slice(0, eq).trim();
+    const a = parseCliControlValue(str.slice(eq + 1, colon));
+    const b = parseCliControlValue(str.slice(colon + 1));
+    if (
+      (typeof a === 'number' && !Number.isFinite(a)) ||
+      (typeof b === 'number' && !Number.isFinite(b))
+    ) {
+      throw new Error(`Invalid values in --compare "${str}"`);
+    }
+    return { key, a, b };
+  });
+}

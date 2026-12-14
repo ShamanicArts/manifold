@@ -32,7 +32,11 @@ async function start(device, { context, output, ...options }, input) {
         audio.resume(),
         new Promise((_, reject) => {
           timer = setTimeout(() => {
-            reject(new Error('AudioContext.resume() did not complete; call startInstrument/startEffect inside a trusted user gesture (click or pointerdown)'));
+            reject(
+              new Error(
+                'AudioContext.resume() did not complete; call startInstrument/startEffect inside a trusted user gesture (click or pointerdown)',
+              ),
+            );
           }, 2_500);
         }),
       ]).finally(() => clearTimeout(timer));
@@ -67,21 +71,32 @@ function player(context, host, close, extra = {}) {
 }
 
 export async function startInstrument(instrument, options = {}) {
-  if (!isDevice(instrument) || instrument.inputs.midi?.signal !== 'midi' || instrument.outputs.audio?.signal !== 'audio')
-    throw new TypeError('Expected an instrument with a MIDI input named "midi" and an output named "audio"');
+  if (
+    !isDevice(instrument) ||
+    instrument.inputs.midi?.signal !== 'midi' ||
+    instrument.outputs.audio?.signal !== 'audio'
+  )
+    throw new TypeError(
+      'Expected an instrument with a MIDI input named "midi" and an output named "audio"',
+    );
   const { context, host, close } = await start(instrument, options);
   const midi = (event) => host.sendMidi('midi', event);
   return player(context, host, close, {
     noteOn: (note, velocity, channel = 0) => midi({ type: 'noteOn', note, velocity, channel }),
     noteOff: (note, channel = 0) => midi({ type: 'noteOff', note, channel }),
     allNotesOff: (channel = 0) => midi({ type: 'allNotesOff', channel }),
-    controlChange: (controller, value, channel = 0) => midi({ type: 'controlChange', controller, value, channel }),
+    controlChange: (controller, value, channel = 0) =>
+      midi({ type: 'controlChange', controller, value, channel }),
     pitchBend: (value, channel = 0) => midi({ type: 'pitchBend', value, channel }),
   });
 }
 
 export async function startEffect(effect, { input, ...options } = {}) {
-  if (!isDevice(effect) || effect.inputs.audio?.signal !== 'audio' || effect.outputs.audio?.signal !== 'audio')
+  if (
+    !isDevice(effect) ||
+    effect.inputs.audio?.signal !== 'audio' ||
+    effect.outputs.audio?.signal !== 'audio'
+  )
     throw new TypeError('Expected an effect with an input and output named "audio"');
   if (!input?.context || typeof input.connect !== 'function')
     throw new TypeError('Pass a Web Audio source to startEffect(effect, { input })');

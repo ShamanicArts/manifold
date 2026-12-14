@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveProjectRuntime } from 'manifold/live-project';
-import { replaceWebViewSource } from 'manifold/web-view';
-import { getProgram } from 'manifold/examples/primitive-library';
+import { replaceWebViewSource } from '../../packages/manifold/web-view.js';
+import { getProgram } from '../../packages/manifold/examples/primitive-library.mjs';
 import { mountCustomView } from '@manifold/ui-web/custom-view';
 
 test('custom view source follows accepted edits, undo and cold recall; malformed edits never reach audio', async () => {
@@ -54,7 +54,7 @@ export default function createView(){return {mount(element,api){
 });
 
 test('arranged instrument presentation survives undo and cold recall with sound targets intact', async () => {
-  const { replacePresentationLayout, validateWebView } = await import('manifold/web-view');
+  const { replacePresentationLayout, validateWebView } = await import('../../packages/manifold/web-view.js');
   const runtime = new LiveProjectRuntime(null,getProgram('ui-orbit').source);
   await runtime.request({operation:'parameter.set',path:'/cutoff',value:2345});
   const before = runtime.snapshot().webView;

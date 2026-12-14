@@ -25,12 +25,18 @@ export function devicePresentation(editor, project, catalog) {
   const rootPath = contexts.find((c) => c.root)?.path;
   for (const node of nodes) {
     const segments = node.instance?.startsWith(`${rootPath}/inputs/`)
-      ? node.instance.slice(rootPath.length + '/inputs/'.length).split('/') : [];
+      ? node.instance.slice(rootPath.length + '/inputs/'.length).split('/')
+      : [];
     if (segments.length < 2) continue;
     const lanes = [];
     for (let i = 0; i < segments.length; )
-      if (segments[i] === 'silent') { lanes.push('silent'); i += 1; }
-      else { lanes.push(`${segments[i]} ${Number(segments[i + 1]) + 1}`); i += 2; }
+      if (segments[i] === 'silent') {
+        lanes.push('silent');
+        i += 1;
+      } else {
+        lanes.push(`${segments[i]} ${Number(segments[i + 1]) + 1}`);
+        i += 2;
+      }
     node.label = `Input · ${lanes.join(', ')}`;
   }
   for (const context of contexts) {
@@ -114,8 +120,14 @@ export function devicePresentation(editor, project, catalog) {
     }
   }
   // Channel routes to Device outputs come from the output bindings.
-  const outputIds = new Set(nodes.filter((n) => n.instance?.startsWith('/@outputs/')).map((n) => n.id));
-  const same = (a, b) => a.from === b.from && a.outputPort === b.outputPort && a.to === b.to && a.inputPort === b.inputPort;
+  const outputIds = new Set(
+    nodes.filter((n) => n.instance?.startsWith('/@outputs/')).map((n) => n.id),
+  );
+  const same = (a, b) =>
+    a.from === b.from &&
+    a.outputPort === b.outputPort &&
+    a.to === b.to &&
+    a.inputPort === b.inputPort;
   for (const edge of base.audioEdges)
     if (outputIds.has(edge.to) && !edges.some((existing) => same(existing, edge))) edges.push(edge);
   return {

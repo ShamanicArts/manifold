@@ -1,25 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createEffect, createInstrument, defineCustomNode, getCustomNode, listCustomNodes,
-  registerCustomManifest, registerCustomNode, voiceSynth,
+  createEffect,
+  createInstrument,
+  defineCustomNode,
+  getCustomNode,
+  listCustomNodes,
+  registerCustomManifest,
+  registerCustomNode,
+  voiceSynth,
 } from '@shamanicarts/manifold';
 import {
-  GraphWorkspace, getPrimitive, listPrimitives, lowerDevice, parameterValue,
+  GraphWorkspace,
+  getPrimitive,
+  listPrimitives,
+  lowerDevice,
+  parameterValue,
 } from '@shamanicarts/manifold/graph';
 import { LiveProjectRuntime } from '@shamanicarts/manifold/live-project';
 
 const audio = { name: 'audio', signal: 'audio' };
-const drive = { id: 42, name: 'drive', label: 'Drive', unit: 'x', min: .5, max: 12, default: 2, discrete: false };
+const drive = {
+  id: 42,
+  name: 'drive',
+  label: 'Drive',
+  unit: 'x',
+  min: 0.5,
+  max: 12,
+  default: 2,
+  discrete: false,
+};
 const spec = {
-  schemaVersion: 1, typeId: 'example/tape', displayName: 'Tape', version: '0.1.0',
-  inputs: [audio], outputs: [{ name: 'out', signal: 'audio' }], parameters: [drive],
+  schemaVersion: 1,
+  typeId: 'example/tape',
+  displayName: 'Tape',
+  version: '0.1.0',
+  inputs: [audio],
+  outputs: [{ name: 'out', signal: 'audio' }],
+  parameters: [drive],
 };
 
 test('an effect exposes a custom control and renders its accepted value after save and reload', () => {
   const tape = defineCustomNode(spec);
   const fx = createEffect({ id: 'effect', name: 'Effect' });
-  const sat = fx.add('sat', tape, { config: { warmth: .65 } }).configure({ drive: 2.8 });
+  const sat = fx.add('sat', tape, { config: { warmth: 0.65 } }).configure({ drive: 2.8 });
   fx.connect(fx.inputs.audio, sat.inputs.audio);
   fx.connect(sat.outputs.out, fx.outputs.audio);
   const control = fx.control('drive', sat.parameters.drive);
@@ -27,8 +51,13 @@ test('an effect exposes a custom control and renders its accepted value after sa
   const { project, paint } = lowerDevice(fx);
   const saved = JSON.parse(fx.toProjectJson());
   assert.deepEqual(saved, project);
-  const node = saved.signal.nodes.find(n => n.type === spec.typeId);
-  assert.deepEqual(node, { id: node.id, type: spec.typeId, config: { drive: 2.8, warmth: .65 }, customSpec: spec });
+  const node = saved.signal.nodes.find((n) => n.type === spec.typeId);
+  assert.deepEqual(node, {
+    id: node.id,
+    type: spec.typeId,
+    config: { drive: 2.8, warmth: 0.65 },
+    customSpec: spec,
+  });
   assert.deepEqual(saved.signal.initialParameters, [{ nodeId: node.id, id: drive.id, value: 2.8 }]);
   assert.equal(saved.signal.io.outputBindings[0].nodeId, node.id);
   const graph = GraphWorkspace.fromProject(saved);
@@ -48,8 +77,8 @@ test('a manifest registers named inputs, modulation ports and outputs alongside 
   const [tape] = registerCustomManifest({ schemaVersion: 1, nodes: [spec] });
   assert.equal(registerCustomNode(structuredClone(spec)), tape);
   assert.equal(getCustomNode(spec.typeId), tape);
-  assert.equal(listCustomNodes().filter(d => d.type === spec.typeId).length, 1);
-  assert.ok(listPrimitives().some(d => d.type === tape.type && d.label === spec.displayName));
+  assert.equal(listCustomNodes().filter((d) => d.type === spec.typeId).length, 1);
+  assert.ok(listPrimitives().some((d) => d.type === tape.type && d.label === spec.displayName));
   assert.deepEqual(getPrimitive(tape.type).parameters, [drive]);
   const synth = createInstrument({ id: 'synth', name: 'Synth' });
   const voice = synth.add('voice', voiceSynth);
@@ -61,8 +90,10 @@ test('a manifest registers named inputs, modulation ports and outputs alongside 
   const handle = graph.findInstance('/device/synth/processors/sat');
   const mod = graph.add('lfo', { id: 90 });
   graph.connect(mod.output('out'), handle.input('drive'));
-  assert.equal(graph.toProject().signal.connections.find(c => c.from === mod.id).inputPort, 1);
-  assert.throws(() => graph.connect(graph.input.output('out'), handle.input('drive')), { code: 'signal-mismatch' });
+  assert.equal(graph.toProject().signal.connections.find((c) => c.from === mod.id).inputPort, 1);
+  assert.throws(() => graph.connect(graph.input.output('out'), handle.input('drive')), {
+    code: 'signal-mismatch',
+  });
 });
 
 test('live Device source discovers new definitions after module initialization', async () => {
@@ -80,20 +111,33 @@ test('live Device source discovers new definitions after module initialization',
   const runtime = new LiveProjectRuntime(null, source);
   const catalog = await runtime.request({ operation: 'catalog.list' });
   assert.deepEqual(catalog['example/live'].parameters, [drive]);
-  assert.equal(runtime.presentation().parameters.find(p => p.path === '/drive').default, 2);
+  assert.equal(runtime.presentation().parameters.find((p) => p.path === '/drive').default, 2);
 });
 
 test('invalid specs, incompatible definitions and malformed manifests cannot replace a node', () => {
   const tape = registerCustomNode(spec);
   for (const patch of [
-    { schemaVersion: 2 }, { typeId: 'gain' }, { typeId: 'a//b' }, { inputs: [audio, audio] },
-    { outputs: [{ name: 'out', signal: 'video' }] }, { parameters: [{ ...drive, default: 15 }] },
-    { parameters: [drive, { ...drive, name: 'mix' }] }, { parameters: [{ ...drive, id: -1 }] },
-    { parameters: [{ ...drive, min: -Infinity }] }, { version: '2' },
-  ]) assert.throws(() => defineCustomNode({ ...spec, ...patch }), /Invalid custom node/);
-  assert.throws(() => registerCustomManifest({ schemaVersion: 1, nodes: [
-    { ...spec, typeId: 'example/other' }, { ...spec, version: '2' },
-  ] }));
+    { schemaVersion: 2 },
+    { typeId: 'gain' },
+    { typeId: 'a//b' },
+    { inputs: [audio, audio] },
+    { outputs: [{ name: 'out', signal: 'video' }] },
+    { parameters: [{ ...drive, default: 15 }] },
+    { parameters: [drive, { ...drive, name: 'mix' }] },
+    { parameters: [{ ...drive, id: -1 }] },
+    { parameters: [{ ...drive, min: -Infinity }] },
+    { version: '2' },
+  ])
+    assert.throws(() => defineCustomNode({ ...spec, ...patch }), /Invalid custom node/);
+  assert.throws(() =>
+    registerCustomManifest({
+      schemaVersion: 1,
+      nodes: [
+        { ...spec, typeId: 'example/other' },
+        { ...spec, version: '2' },
+      ],
+    }),
+  );
   assert.equal(getCustomNode('example/other'), undefined);
   assert.equal(getCustomNode(spec.typeId), tape);
   const graph = new GraphWorkspace();
@@ -108,7 +152,7 @@ test('an embedded spec can be inspected without registering project data as a fa
   fx.connect(fx.inputs.audio, sat.inputs.audio);
   fx.connect(sat.outputs.out, fx.outputs.audio);
   const project = JSON.parse(fx.toProjectJson());
-  const node = project.signal.nodes.find(n => n.customSpec);
+  const node = project.signal.nodes.find((n) => n.customSpec);
   node.type = node.customSpec.typeId = 'third-party/offline';
   const graph = GraphWorkspace.fromProject(project);
   assert.equal(getCustomNode(node.type), undefined);

@@ -10,7 +10,10 @@ export function workletGraph(signal) {
   return {
     ...signal,
     nodes: signal.nodes.map((node) =>
-      !node.customSpec && Object.hasOwn(PORT_CATALOG, node.type) ? { ...node, code: PORT_CATALOG[node.type].code } : node),
+      !node.customSpec && Object.hasOwn(PORT_CATALOG, node.type)
+        ? { ...node, code: PORT_CATALOG[node.type].code }
+        : node,
+    ),
   };
 }
 
@@ -31,12 +34,18 @@ export class BrowserGraphHost {
   #currentProject = null;
   #preparedRuntime = null;
 
-  constructor(context, { workletUrl = new URL('./runtime/worklet-processor.js', import.meta.url),
-    wasmUrl = new URL('./runtime/manifold.wasm', import.meta.url),
-    modules = [],
-    execution = 'worklet',
-    preparedWasmUrl = new URL('./runtime/manifold-prepared.wasm', import.meta.url),
-    preparedWorkletUrl = new URL('./prepared-processor.js', import.meta.url), preparedCompilerUrl = null } = {}) {
+  constructor(
+    context,
+    {
+      workletUrl = new URL('./runtime/worklet-processor.js', import.meta.url),
+      wasmUrl = new URL('./runtime/manifold.wasm', import.meta.url),
+      modules = [],
+      execution = 'worklet',
+      preparedWasmUrl = new URL('./runtime/manifold-prepared.wasm', import.meta.url),
+      preparedWorkletUrl = new URL('./prepared-processor.js', import.meta.url),
+      preparedCompilerUrl = null,
+    } = {},
+  ) {
     if (!context?.audioWorklet) {
       throw new TypeError('An AudioContext is required');
     }
@@ -48,34 +57,57 @@ export class BrowserGraphHost {
     this.#wasmUrl = wasmUrl;
     this.#modules = Array.isArray(modules) ? [...modules] : [];
     if (execution === 'prepared') {
-      if (typeof SharedArrayBuffer === 'undefined' || !globalThis.crossOriginIsolated) throw new Error('Prepared execution requires a cross-origin isolated document');
-      this.#preparedRuntime = new PreparedGraphRuntime(context, { wasmUrl: preparedWasmUrl, workletUrl: preparedWorkletUrl, compilerUrl: preparedCompilerUrl, modules: this.#modules });
+      if (typeof SharedArrayBuffer === 'undefined' || !globalThis.crossOriginIsolated)
+        throw new Error('Prepared execution requires a cross-origin isolated document');
+      this.#preparedRuntime = new PreparedGraphRuntime(context, {
+        wasmUrl: preparedWasmUrl,
+        workletUrl: preparedWorkletUrl,
+        compilerUrl: preparedCompilerUrl,
+        modules: this.#modules,
+      });
     }
   }
 
-  get ready() { return this.#preparedRuntime?.ready ?? this.#ready; }
-  get ioLayout() { return this.#preparedRuntime?.current?.project.signal.io ?? this.#currentProject?.signal.io ?? null; }
+  get ready() {
+    return this.#preparedRuntime?.ready ?? this.#ready;
+  }
+  get ioLayout() {
+    return (
+      this.#preparedRuntime?.current?.project.signal.io ?? this.#currentProject?.signal.io ?? null
+    );
+  }
   connectInput(busId, source, sourceOutput = 0) {
-    if (this.#preparedRuntime) { this.#preparedRuntime.connectInput(busId, source, sourceOutput); return this; }
+    if (this.#preparedRuntime) {
+      this.#preparedRuntime.connectInput(busId, source, sourceOutput);
+      return this;
+    }
     if (!this.#ready || !this.#node) throw new Error('Prepare the graph before connecting audio');
-    const index = this.#currentProject?.signal.io?.inputs.findIndex(bus => bus.id === busId) ?? -1;
+    const index =
+      this.#currentProject?.signal.io?.inputs.findIndex((bus) => bus.id === busId) ?? -1;
     if (index < 0 || !Number.isInteger(sourceOutput) || sourceOutput < 0) {
       throw new Error('Unknown input bus or source output');
     }
     const previous = this.#busSources.get(busId);
     if (source) source.connect(this.#node, sourceOutput, index);
     if (previous && (previous.source !== source || previous.output !== sourceOutput)) {
-      try { previous.source.disconnect(this.#node, previous.output, index); }
-      catch (error) { if (error.name !== 'InvalidAccessError') throw error; }
+      try {
+        previous.source.disconnect(this.#node, previous.output, index);
+      } catch (error) {
+        if (error.name !== 'InvalidAccessError') throw error;
+      }
     }
     if (source) this.#busSources.set(busId, { source, output: sourceOutput, index });
     else this.#busSources.delete(busId);
     return this;
   }
   connectOutput(busId, destination, destinationInput = 0) {
-    if (this.#preparedRuntime) { this.#preparedRuntime.connectOutput(busId, destination, destinationInput); return this; }
+    if (this.#preparedRuntime) {
+      this.#preparedRuntime.connectOutput(busId, destination, destinationInput);
+      return this;
+    }
     if (!this.#ready || !this.#node) throw new Error('Prepare the graph before connecting audio');
-    const index = this.#currentProject?.signal.io?.outputs.findIndex(bus => bus.id === busId) ?? -1;
+    const index =
+      this.#currentProject?.signal.io?.outputs.findIndex((bus) => bus.id === busId) ?? -1;
     if (index < 0 || !Number.isInteger(destinationInput) || destinationInput < 0) {
       throw new Error('Unknown output bus or destination input');
     }
@@ -89,7 +121,10 @@ export class BrowserGraphHost {
   }
 
   async prepare(project, { patchable = true } = {}) {
-    if (this.#preparedRuntime) { await this.#preparedRuntime.prepare(project); return this; }
+    if (this.#preparedRuntime) {
+      await this.#preparedRuntime.prepare(project);
+      return this;
+    }
     if (this.#node) throw new Error('Graph host is already prepared');
     GraphWorkspace.fromProject(project).captureRingBytes(this.#context.sampleRate);
     const samples = (project.assets ?? []).map(decodeSampleAsset);
@@ -100,7 +135,8 @@ export class BrowserGraphHost {
     const nodeModules = [];
     for (const packUrl of resolveRequiredPackUrls(project.signal)) {
       const packRes = await fetch(packUrl);
-      if (!packRes.ok) throw new Error(`Pack module Wasm fetch failed (${packUrl}): ${packRes.status}`);
+      if (!packRes.ok)
+        throw new Error(`Pack module Wasm fetch failed (${packUrl}): ${packRes.status}`);
       nodeModules.push(await packRes.arrayBuffer());
     }
     for (const mod of this.#modules) {
@@ -116,20 +152,29 @@ export class BrowserGraphHost {
     }
     const io = project.signal.io ?? null;
     const ioBytes = io ? new TextEncoder().encode(JSON.stringify(io)) : null;
-    const node = new AudioWorkletNode(this.#context, 'manifold-project', io
-      ? {
-          numberOfInputs: io.inputs.length,
-          numberOfOutputs: io.outputs.length,
-          ...(io.outputs.length === 0 ? {} : { outputChannelCount: io.outputs.map(bus => bus.channels) }),
-          channelCountMode: 'max',
-          channelInterpretation: 'discrete',
-        }
-      : { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [2] });
+    const node = new AudioWorkletNode(
+      this.#context,
+      'manifold-project',
+      io
+        ? {
+            numberOfInputs: io.inputs.length,
+            numberOfOutputs: io.outputs.length,
+            ...(io.outputs.length === 0
+              ? {}
+              : { outputChannelCount: io.outputs.map((bus) => bus.channels) }),
+            channelCountMode: 'max',
+            channelInterpretation: 'discrete',
+          }
+        : { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [2] },
+    );
     this.#node = node;
     try {
       await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('Graph preparation timed out')), 10_000);
-        const settle = (callback, value) => { clearTimeout(timeout); callback(value); };
+        const settle = (callback, value) => {
+          clearTimeout(timeout);
+          callback(value);
+        };
         node.onprocessorerror = () => settle(reject, new Error('AudioWorklet processor failed'));
         node.port.onmessage = ({ data }) => {
           if (data.type === 'ready') {
@@ -138,35 +183,72 @@ export class BrowserGraphHost {
           } else if (data.type === 'error') {
             if (!this.#ready) settle(reject, new Error(data.message));
             else this.#rejectAll(new Error(data.message));
-          } else if (data.type === 'loop-snapshot-empty' || data.type === 'capture-stage-started' || data.type === 'capture-stage-status'
-            || data.type === 'capture-stage-chunk' || data.type === 'capture-published') {
+          } else if (
+            data.type === 'loop-snapshot-empty' ||
+            data.type === 'capture-stage-started' ||
+            data.type === 'capture-stage-status' ||
+            data.type === 'capture-stage-chunk' ||
+            data.type === 'capture-published'
+          ) {
             this.#captureMessage(data);
           } else if (data.type === 'capture-free-armed') {
             const pending = this.#pending.get(data.requestId);
             if (pending?.kind === 'freeArm') {
               if (data.accepted) this.#armedCaptureId = pending.captureId;
-              this.#finish(data.requestId, data.accepted ? null : new Error('Free capture source unavailable'),
-                data.accepted ? { startOffset: data.startOffset, capacity: data.capacity } : undefined);
+              this.#finish(
+                data.requestId,
+                data.accepted ? null : new Error('Free capture source unavailable'),
+                data.accepted
+                  ? { startOffset: data.startOffset, capacity: data.capacity }
+                  : undefined,
+              );
             }
           } else if (data.type === 'capture-cursor') {
-            this.#finish(data.requestId, data.accepted ? null : new Error('Capture source unavailable'),
-              data.accepted ? { startOffset: data.startOffset, capacity: data.capacity } : undefined);
-          } else if (data.type === 'sample-replace-started' || data.type === 'sample-replace-progress'
-            || data.type === 'sample-replaced') {
+            this.#finish(
+              data.requestId,
+              data.accepted ? null : new Error('Capture source unavailable'),
+              data.accepted
+                ? { startOffset: data.startOffset, capacity: data.capacity }
+                : undefined,
+            );
+          } else if (
+            data.type === 'sample-replace-started' ||
+            data.type === 'sample-replace-progress' ||
+            data.type === 'sample-replaced'
+          ) {
             this.#sampleMessage(data);
-          } else if (data.type === 'route-applied' || data.type === 'parameter-applied'
-            || data.type === 'parameter-batch-applied') {
+          } else if (
+            data.type === 'route-applied' ||
+            data.type === 'parameter-applied' ||
+            data.type === 'parameter-batch-applied'
+          ) {
             const pending = this.#pending.get(data.requestId);
             if (!pending) return;
             this.#pending.delete(data.requestId);
             clearTimeout(pending.timeout);
-            data.accepted ? pending.resolve() : pending.reject(new Error('Rust rejected the graph edit'));
+            data.accepted
+              ? pending.resolve()
+              : pending.reject(new Error('Rust rejected the graph edit'));
           }
         };
-        node.port.postMessage({ type: 'init', wasmBytes, nodeModules, graph: workletGraph({ ...project.signal, patchable }),
-        ...(ioBytes ? { ioBytes } : {}),
-        samples, sampleBindings: project.sampleBindings ?? [], partials: project.targets ?? [] },
-        [wasmBytes, ...nodeModules, ...(ioBytes ? [ioBytes.buffer] : []), ...samples.map(asset => asset.stereo.buffer)]);
+        node.port.postMessage(
+          {
+            type: 'init',
+            wasmBytes,
+            nodeModules,
+            graph: workletGraph({ ...project.signal, patchable }),
+            ...(ioBytes ? { ioBytes } : {}),
+            samples,
+            sampleBindings: project.sampleBindings ?? [],
+            partials: project.targets ?? [],
+          },
+          [
+            wasmBytes,
+            ...nodeModules,
+            ...(ioBytes ? [ioBytes.buffer] : []),
+            ...samples.map((asset) => asset.stereo.buffer),
+          ],
+        );
       });
     } catch (error) {
       this.close();
@@ -177,7 +259,10 @@ export class BrowserGraphHost {
   }
 
   connect(source, destination = this.#context.destination, sidechainSource = null) {
-    if (this.#preparedRuntime) { this.#preparedRuntime.connect(source, destination, sidechainSource); return this; }
+    if (this.#preparedRuntime) {
+      this.#preparedRuntime.connect(source, destination, sidechainSource);
+      return this;
+    }
     if (!this.#ready) throw new Error('Prepare the graph before connecting audio');
     if (this.#source) this.#source.disconnect(this.#node);
     if (this.#sidechainSource) this.#sidechainSource.disconnect(this.#node);
@@ -224,30 +309,53 @@ export class BrowserGraphHost {
     const requestId = data.requestId;
     const captureId = pending.captureId;
     if (data.type === 'loop-snapshot-empty') {
-      this.#finish(requestId, null, { sourceRate: this.#context.sampleRate, stereo: new Float32Array(0) });
-    } else if (data.type === 'capture-published' || (data.type === 'capture-stage-started' && !data.accepted)) {
+      this.#finish(requestId, null, {
+        sourceRate: this.#context.sampleRate,
+        stereo: new Float32Array(0),
+      });
+    } else if (
+      data.type === 'capture-published' ||
+      (data.type === 'capture-stage-started' && !data.accepted)
+    ) {
       this.#finish(requestId, new Error(data.message ?? 'Capture window was unavailable'));
     } else if (data.type === 'capture-stage-started') {
       if (pending.freeStop) this.#armedCaptureId = null;
       this.#node.port.postMessage({ type: 'capture-stage-status', requestId, captureId });
     } else if (data.type === 'capture-stage-status') {
       if (data.state === 1) {
-        pending.poll = setTimeout(() => this.#node?.port.postMessage({ type: 'capture-stage-status',
-          requestId, captureId }), 10);
+        pending.poll = setTimeout(
+          () =>
+            this.#node?.port.postMessage({ type: 'capture-stage-status', requestId, captureId }),
+          10,
+        );
       } else if (data.state === 2 && data.frames > 0) {
         pending.stereo = new Float32Array(data.frames * 2);
-        this.#node.port.postMessage({ type: 'capture-stage-chunk', requestId, captureId,
-          offset: 0, frames: Math.min(data.frames, 16384) });
+        this.#node.port.postMessage({
+          type: 'capture-stage-chunk',
+          requestId,
+          captureId,
+          offset: 0,
+          frames: Math.min(data.frames, 16384),
+        });
       } else this.#finish(requestId, new Error('Capture window was reset'));
     } else if (data.type === 'capture-stage-chunk') {
       pending.stereo.set(data.stereo, data.offset * 2);
       const next = data.offset + data.stereo.length / 2;
       const frames = pending.stereo.length / 2;
-      if (next < frames) this.#node.port.postMessage({ type: 'capture-stage-chunk',
-        requestId, captureId, offset: next, frames: Math.min(frames - next, 16384) });
+      if (next < frames)
+        this.#node.port.postMessage({
+          type: 'capture-stage-chunk',
+          requestId,
+          captureId,
+          offset: next,
+          frames: Math.min(frames - next, 16384),
+        });
       else {
         this.#node.port.postMessage({ type: 'capture-stage-cancel', captureId });
-        this.#finish(requestId, null, { sourceRate: this.#context.sampleRate, stereo: pending.stereo });
+        this.#finish(requestId, null, {
+          sourceRate: this.#context.sampleRate,
+          stereo: pending.stereo,
+        });
       }
     }
   }
@@ -255,12 +363,18 @@ export class BrowserGraphHost {
   #sampleMessage(data) {
     const pending = this.#pending.get(data.requestId);
     if (pending?.kind !== 'sample') return;
-    if (data.type === 'sample-replace-started' || (data.type === 'sample-replace-progress' && !data.done)) {
+    if (
+      data.type === 'sample-replace-started' ||
+      (data.type === 'sample-replace-progress' && !data.done)
+    ) {
       this.#node.port.postMessage({ type: 'sample-replace-step', requestId: data.requestId });
     } else if (data.type === 'sample-replace-progress') {
       this.#node.port.postMessage({ type: 'sample-replace-commit', requestId: data.requestId });
     } else if (data.type === 'sample-replaced') {
-      this.#finish(data.requestId, data.accepted ? null : new Error(data.message ?? 'Sample replacement failed'));
+      this.#finish(
+        data.requestId,
+        data.accepted ? null : new Error(data.message ?? 'Sample replacement failed'),
+      );
     }
   }
 
@@ -272,18 +386,30 @@ export class BrowserGraphHost {
     const bars = timing && 'windowBars' in timing;
     const freeStop = timing?.freeStop === true;
     const manualFree = timing && Object.hasOwn(timing, 'manualStartOffsetFrames');
-    if (!Number.isInteger(captureId) || captureId < 1 || !timing || typeof timing !== 'object'
-      || (freeStop ? this.#armedCaptureId !== captureId : manualFree
-        ? !Number.isSafeInteger(timing.manualStartOffsetFrames)
-          || timing.manualStartOffsetFrames === 0
-          || this.#armedCaptureId !== null : bars
-        ? !(Number.isFinite(timing.windowBars) && timing.windowBars > 0
-        && Number.isFinite(timing.tempoBpm)
-        && timing.tempoBpm >= 20 && timing.tempoBpm <= 300)
-        : !(Number.isFinite(timing.windowSeconds) && timing.windowSeconds > 0))) {
+    if (
+      !Number.isInteger(captureId) ||
+      captureId < 1 ||
+      !timing ||
+      typeof timing !== 'object' ||
+      (freeStop
+        ? this.#armedCaptureId !== captureId
+        : manualFree
+          ? !Number.isSafeInteger(timing.manualStartOffsetFrames) ||
+            timing.manualStartOffsetFrames === 0 ||
+            this.#armedCaptureId !== null
+          : bars
+            ? !(
+                Number.isFinite(timing.windowBars) &&
+                timing.windowBars > 0 &&
+                Number.isFinite(timing.tempoBpm) &&
+                timing.tempoBpm >= 20 &&
+                timing.tempoBpm <= 300
+              )
+            : !(Number.isFinite(timing.windowSeconds) && timing.windowSeconds > 0))
+    ) {
       return Promise.reject(new RangeError('Invalid capture window'));
     }
-    if ([...this.#pending.values()].some(pending => pending.kind === 'capture')) {
+    if ([...this.#pending.values()].some((pending) => pending.kind === 'capture')) {
       return Promise.reject(new Error('A capture window is already being exported'));
     }
     const requestId = this.#nextRequest++;
@@ -291,10 +417,21 @@ export class BrowserGraphHost {
       const timeout = setTimeout(() => {
         this.#finish(requestId, new Error('Capture window timed out'));
       }, 20_000);
-      this.#pending.set(requestId, { kind: 'capture', captureId, freeStop, resolve, reject,
-        timeout, poll: null });
-      this.#node.port.postMessage({ type: 'capture-publish-live', requestId,
-        captureId, ...timing });
+      this.#pending.set(requestId, {
+        kind: 'capture',
+        captureId,
+        freeStop,
+        resolve,
+        reject,
+        timeout,
+        poll: null,
+      });
+      this.#node.port.postMessage({
+        type: 'capture-publish-live',
+        requestId,
+        captureId,
+        ...timing,
+      });
     });
   }
 
@@ -304,29 +441,43 @@ export class BrowserGraphHost {
     if (!this.#ready || !Number.isInteger(captureId) || captureId < 1) {
       return Promise.reject(new Error('Prepare a loop graph before snapshotting'));
     }
-    if ([...this.#pending.values()].some(pending => pending.kind === 'capture')) {
+    if ([...this.#pending.values()].some((pending) => pending.kind === 'capture')) {
       return Promise.reject(new Error('A capture is already being exported'));
     }
     const requestId = this.#nextRequest++;
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => this.#finish(requestId,
-        new Error('Loop snapshot timed out')), 30_000);
-      this.#pending.set(requestId, { kind: 'capture', captureId, resolve, reject,
-        timeout, poll: null });
+      const timeout = setTimeout(
+        () => this.#finish(requestId, new Error('Loop snapshot timed out')),
+        30_000,
+      );
+      this.#pending.set(requestId, {
+        kind: 'capture',
+        captureId,
+        resolve,
+        reject,
+        timeout,
+        poll: null,
+      });
       this.#node.port.postMessage({ type: 'loop-snapshot-start', requestId, captureId });
     });
   }
 
   armFreeCapture(captureId) {
     if (!this.#ready) return Promise.reject(new Error('Prepare the graph before arming capture'));
-    if (!Number.isInteger(captureId) || captureId < 1 || this.#armedCaptureId !== null
-      || [...this.#pending.values()].some(pending => pending.kind === 'freeArm')) {
+    if (
+      !Number.isInteger(captureId) ||
+      captureId < 1 ||
+      this.#armedCaptureId !== null ||
+      [...this.#pending.values()].some((pending) => pending.kind === 'freeArm')
+    ) {
       return Promise.reject(new Error('A free capture is already armed or the source is invalid'));
     }
     const requestId = this.#nextRequest++;
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => this.#finish(requestId,
-        new Error('Free capture arm timed out')), 10_000);
+      const timeout = setTimeout(
+        () => this.#finish(requestId, new Error('Free capture arm timed out')),
+        10_000,
+      );
       this.#pending.set(requestId, { kind: 'freeArm', captureId, resolve, reject, timeout });
       this.#node.port.postMessage({ type: 'capture-free-arm', requestId, captureId });
     });
@@ -348,13 +499,21 @@ export class BrowserGraphHost {
 
   /** Publish decoded PCM to one Sample Region and its named shared bindings. */
   replaceSample(nodeId, sourceRate, stereo, bindingTargets = []) {
-    if (!this.#ready) return Promise.reject(new Error('Prepare the graph before replacing a sample'));
-    if (!Number.isInteger(nodeId) || nodeId < 1 || !(stereo instanceof Float32Array)
-      || stereo.length < 2 || stereo.length % 2 || !Number.isFinite(sourceRate)
-      || !Array.isArray(bindingTargets) || bindingTargets.some(id => !Number.isInteger(id) || id < 1)) {
+    if (!this.#ready)
+      return Promise.reject(new Error('Prepare the graph before replacing a sample'));
+    if (
+      !Number.isInteger(nodeId) ||
+      nodeId < 1 ||
+      !(stereo instanceof Float32Array) ||
+      stereo.length < 2 ||
+      stereo.length % 2 ||
+      !Number.isFinite(sourceRate) ||
+      !Array.isArray(bindingTargets) ||
+      bindingTargets.some((id) => !Number.isInteger(id) || id < 1)
+    ) {
       return Promise.reject(new TypeError('Invalid decoded Sample source'));
     }
-    if ([...this.#pending.values()].some(pending => pending.kind === 'sample')) {
+    if ([...this.#pending.values()].some((pending) => pending.kind === 'sample')) {
       return Promise.reject(new Error('A sample replacement is already running'));
     }
     const requestId = this.#nextRequest++;
@@ -364,8 +523,17 @@ export class BrowserGraphHost {
         this.#finish(requestId, new Error('Sample replacement timed out'));
       }, 20_000);
       this.#pending.set(requestId, { kind: 'sample', resolve, reject, timeout });
-      this.#node.port.postMessage({ type: 'sample-replace-begin', requestId,
-        nodeId, sourceRate, stereo: transfer, bindingTargets }, [transfer.buffer]);
+      this.#node.port.postMessage(
+        {
+          type: 'sample-replace-begin',
+          requestId,
+          nodeId,
+          sourceRate,
+          stereo: transfer,
+          bindingTargets,
+        },
+        [transfer.buffer],
+      );
     });
   }
 
@@ -376,7 +544,8 @@ export class BrowserGraphHost {
   }
 
   async setRoute({ to, inputPort, from = null, outputPort = 0 }) {
-    if (this.#preparedRuntime) return this.#preparedRuntime.setRoute({ to, inputPort, from, outputPort });
+    if (this.#preparedRuntime)
+      return this.#preparedRuntime.setRoute({ to, inputPort, from, outputPort });
     const graph = GraphWorkspace.fromProject(this.#currentProject);
     const targetNode = graph.find(to);
     const target = targetNode.input(graph.describeNode(targetNode).inputs[inputPort]?.name);
@@ -394,7 +563,10 @@ export class BrowserGraphHost {
     latest.disconnect(latestTarget);
     if (from !== null) {
       const source = latest.find(from);
-      latest.connect(source.output(latest.describeNode(source).outputs[outputPort]?.name), latestTarget);
+      latest.connect(
+        source.output(latest.describeNode(source).outputs[outputPort]?.name),
+        latestTarget,
+      );
     }
     this.#currentProject.signal.connections = latest.toProject().signal.connections;
   }
@@ -419,7 +591,9 @@ export class BrowserGraphHost {
     try {
       const graph = GraphWorkspace.fromProject(this.#currentProject);
       for (const edit of edits) graph.setParameter(graph.find(edit.nodeId), edit.id, edit.value);
-    } catch (error) { throw new Error(`Graph edit rejected: ${error.message}`); }
+    } catch (error) {
+      throw new Error(`Graph edit rejected: ${error.message}`);
+    }
   }
 
   #commitPublishedParameters(edits) {
@@ -431,27 +605,55 @@ export class BrowserGraphHost {
   /** Prepare another complete graph and publish it at a block boundary. */
   async replaceGraph(project) {
     if (this.#preparedRuntime) return this.#preparedRuntime.replaceGraph(project);
-    throw new Error('Live graph replacement requires prepared browser execution (cross-origin isolated COOP/COEP)');
+    throw new Error(
+      'Live graph replacement requires prepared browser execution (cross-origin isolated COOP/COEP)',
+    );
   }
 
   sendEvent({ nodeId, kind, channel = 0, note = 0, velocity = 0, offset = 0, value = 0 }) {
-    if (this.#preparedRuntime) return this.#preparedRuntime.sendEventBatch([{ nodeId, kind, channel, note, velocity, offset, value }]);
+    if (this.#preparedRuntime)
+      return this.#preparedRuntime.sendEventBatch([
+        { nodeId, kind, channel, note, velocity, offset, value },
+      ]);
     if (!this.#ready) throw new Error('Prepare the graph before sending an event');
-    if (![nodeId, kind, channel, note, velocity, offset].every(Number.isInteger) || !Number.isFinite(value)
-      || nodeId < 1 || nodeId > 0xffffffff || kind < 0 || kind > 5
-      || channel < 0 || channel > 15 || note < 0 || note > 127
-      || velocity < 0 || velocity > 127 || offset < 0 || offset > 4096) {
+    if (
+      ![nodeId, kind, channel, note, velocity, offset].every(Number.isInteger) ||
+      !Number.isFinite(value) ||
+      nodeId < 1 ||
+      nodeId > 0xffffffff ||
+      kind < 0 ||
+      kind > 5 ||
+      channel < 0 ||
+      channel > 15 ||
+      note < 0 ||
+      note > 127 ||
+      velocity < 0 ||
+      velocity > 127 ||
+      offset < 0 ||
+      offset > 4096
+    ) {
       throw new RangeError('Invalid graph event');
     }
-    this.#node.port.postMessage({ type: 'event', nodeId, kind, channel, note, velocity, offset, value });
+    this.#node.port.postMessage({
+      type: 'event',
+      nodeId,
+      kind,
+      channel,
+      note,
+      velocity,
+      offset,
+      value,
+    });
   }
 
   sendEventBatch(events) {
-    if (!this.#preparedRuntime) throw new Error('Atomic event batch admission requires prepared execution');
+    if (!this.#preparedRuntime)
+      throw new Error('Atomic event batch admission requires prepared execution');
     return this.#preparedRuntime.sendEventBatch(events);
   }
   readMidiTrace() {
-    if (!this.#preparedRuntime) throw new Error('Public MIDI trace readback requires prepared execution');
+    if (!this.#preparedRuntime)
+      throw new Error('Public MIDI trace readback requires prepared execution');
     return this.#preparedRuntime.readMidiTrace();
   }
   readNodeMeters(nodeId, count = 8) {
@@ -463,10 +665,16 @@ export class BrowserGraphHost {
     for (const [requestId, pending] of this.#pending) {
       clearTimeout(pending.timeout);
       clearTimeout(pending.poll);
-      if (pending.kind === 'capture') this.#node?.port.postMessage({
-        type: 'capture-stage-cancel', captureId: pending.captureId });
-      if (pending.kind === 'sample') this.#node?.port.postMessage({
-        type: 'sample-replace-cancel', requestId });
+      if (pending.kind === 'capture')
+        this.#node?.port.postMessage({
+          type: 'capture-stage-cancel',
+          captureId: pending.captureId,
+        });
+      if (pending.kind === 'sample')
+        this.#node?.port.postMessage({
+          type: 'sample-replace-cancel',
+          requestId,
+        });
       if (pending.kind === 'freeArm') this.#node?.port.postMessage({ type: 'capture-free-cancel' });
       pending.reject(error);
     }
@@ -481,8 +689,11 @@ export class BrowserGraphHost {
     if (this.#sidechainSource && this.#node) this.#sidechainSource.disconnect(this.#node);
     for (const previous of this.#busSources.values()) {
       if (this.#node) {
-        try { previous.source.disconnect(this.#node, previous.output, previous.index); }
-        catch (error) { if (error.name !== 'InvalidAccessError') throw error; }
+        try {
+          previous.source.disconnect(this.#node, previous.output, previous.index);
+        } catch (error) {
+          if (error.name !== 'InvalidAccessError') throw error;
+        }
       }
     }
     this.#busSources.clear();

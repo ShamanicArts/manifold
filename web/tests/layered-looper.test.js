@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import looper from 'manifold/examples/layered-looper';
+import looper from '../../packages/manifold/examples/layered-looper.js';
 import { lowerDevice } from 'manifold/graph';
 import { LiveProjectRuntime } from 'manifold/live-project';
-import { getProgram } from 'manifold/examples/primitive-library';
+import { getProgram } from '../../packages/manifold/examples/primitive-library.mjs';
 
 test('the layered looper is an effect with four independent layers that Studio can edit', async () => {
   const { project, view } = lowerDevice(looper);

@@ -36,9 +36,21 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
+    "./browser": {
+      "types": "./browser.d.ts",
+      "default": "./browser.js"
+    },
     "./headless": {
       "types": "./headless.d.ts",
       "default": "./headless.js"
+    },
+    "./live-project": {
+      "types": "./live-project.d.ts",
+      "default": "./live-project.js"
+    },
+    "./graph": {
+      "types": "./graph.d.ts",
+      "default": "./graph.js"
     },
     "./wasm-bridge": {
       "types": "./wasm-bridge.d.ts",
@@ -48,26 +60,6 @@
       "types": "./pack-manifest.d.ts",
       "default": "./pack-manifest.js"
     },
-    "./browser": {
-      "types": "./browser.d.ts",
-      "default": "./browser.js"
-    },
-    "./primitives": {
-      "types": "./primitives.d.ts",
-      "default": "./primitives.js"
-    },
-    "./live-project": {
-      "types": "./live-project.d.ts",
-      "default": "./live-project.js"
-    },
-    "./catalog": {
-      "types": "./catalog.generated.d.ts",
-      "default": "./catalog.generated.js"
-    },
-    "./workspace-types": {
-      "types": "./workspace-types.d.ts",
-      "default": "./workspace-types.js"
-    },
     "./package": {
       "types": "./package.d.ts",
       "default": "./package.js"
@@ -76,69 +68,19 @@
       "types": "./analysis.d.ts",
       "default": "./analysis.js"
     },
-    "./midi-control": {
-      "types": "./midi-control.d.ts",
-      "default": "./midi-control.js"
+    "./catalog": {
+      "types": "./catalog.generated.d.ts",
+      "default": "./catalog.generated.js"
     },
-    "./examples/primitive-library": {
-      "types": "./examples/primitive-library.d.mts",
-      "default": "./examples/primitive-library.mjs"
-    },
-    "./host-services": {
-      "types": "./host-services.d.ts",
-      "default": "./host-services.js"
-    },
-    "./web-view": {
-      "types": "./web-view.d.ts",
-      "default": "./web-view.js"
-    },
-    "./project-source": "./project-source.js",
-    "./project-files": {
-      "types": "./project-files.d.ts",
-      "default": "./project-files.js"
-    },
-    "./studio-graph": {
-      "types": "./studio-graph.d.ts",
-      "default": "./studio-graph.js"
-    },
-    "./studio-source": {
-      "types": "./studio-source.d.ts",
-      "default": "./studio-source.js"
-    },
-    "./composition": {
-      "types": "./composition.d.ts",
-      "default": "./composition.js"
-    },
-    "./project-modules": {
-      "types": "./project-modules.d.ts",
-      "default": "./project-modules.js"
-    },
-    "./node-sources": {
-      "types": "./node-sources.d.ts",
-      "default": "./node-sources.js"
-    },
-    "./creative": {
-      "types": "./creative.d.ts",
-      "default": "./creative.js"
-    },
-    "./creative-graph": {
-      "types": "./creative-graph.d.ts",
-      "default": "./creative-graph.js"
-    },
-    "./audio-routing": "./audio-routing.js",
-    "./presentation-types": "./presentation-types.js",
     "./visual-primitives": {
       "types": "./visual-primitives.d.ts",
       "default": "./visual-primitives.js"
     },
-    "./graph": {
-      "types": "./graph.d.ts",
-      "default": "./graph.js"
+    "./presentation": {
+      "types": "./presentation.d.ts",
+      "default": "./presentation.js"
     },
-    "./SKILL.md": "./SKILL.md",
-    "./examples/*": {
-      "default": "./examples/*.js"
-    }
+    "./SKILL.md": "./SKILL.md"
   },
   "files": [
     "device-browser.js",
@@ -178,13 +120,13 @@
     "catalog.generated.d.ts",
     "workspace-types.js",
     "workspace-types.d.ts",
-    "examples",
     "runtime",
     "README.md",
     "LICENSE",
     "SKILL.md",
     "references",
     "cli.js",
+    "cli",
     "headless.js",
     "headless.d.ts",
     "wasm-bridge.js",
@@ -209,6 +151,11 @@
     "custom-nodes.js",
     "custom-nodes.d.ts",
     "device.js",
+    "device-ports.js",
+    "device-instances.js",
+    "device-controls.js",
+    "device-lowering.js",
+    "device-live.js",
     "device-primitives.js",
     "device-primitives.d.ts",
     "device-source.js",
@@ -223,9 +170,14 @@
     "node-metadata.js",
     "visual-primitives.js",
     "visual-primitives.d.ts",
+    "presentation.js",
+    "presentation.d.ts",
     "graph.js",
     "graph.d.ts",
     "graph-workspace.js",
+    "workspace-validation.js",
+    "workspace-handles.js",
+    "workspace-session.js",
     "graph-workspace.d.ts",
     "graph-host.js",
     "graph-host.d.ts"

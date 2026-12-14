@@ -58,11 +58,22 @@ export interface PackageController {
   set?(path: string, value: number): Promise<GraphWorkspaceProject>;
 }
 
-export function createDevicePackage(deviceOrProject: Device | GraphWorkspaceProject, options?: CreateDevicePackageOptions): Promise<ProjectPackage>;
-export function createPluginExportManifest(options: CreatePluginExportManifestOptions): PluginExportManifest;
+export function createDevicePackage(
+  deviceOrProject: Device | GraphWorkspaceProject,
+  options?: CreateDevicePackageOptions,
+): Promise<ProjectPackage>;
+export function createPluginExportManifest(
+  options: CreatePluginExportManifestOptions,
+): PluginExportManifest;
 export function readProjectPackage(input: string | ProjectPackage): Promise<ProjectPackage>;
-export function instantiateProjectPackage<T extends PackageController = PackageController>(input: string | ProjectPackage, host: PackageHost): Promise<{
+export function instantiateProjectPackage<T extends PackageController = PackageController>(
+  input: string | ProjectPackage,
+  host: PackageHost,
+): Promise<{
   package: ProjectPackage;
   controller: T;
 }>;
-export function saveProjectPackage(packaged: ProjectPackage, project: GraphWorkspaceProject): ProjectPackage;
+export function saveProjectPackage(
+  packaged: ProjectPackage,
+  project: GraphWorkspaceProject,
+): ProjectPackage;

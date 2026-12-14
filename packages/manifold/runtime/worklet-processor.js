@@ -20,7 +20,11 @@ function _decodeUtf8(bytes) {
 }
 
 function createExternalNodeBridge() {
-  let core = null, coreBuf = null, coreU8 = null, coreU32 = null, coreF32 = null;
+  let core = null,
+    coreBuf = null,
+    coreU8 = null,
+    coreU32 = null,
+    coreF32 = null;
   const factories = new Map();
   const slots = [null];
   function syncCore() {
@@ -34,7 +38,10 @@ function createExternalNodeBridge() {
   }
   function syncModF32(slot) {
     const buf = slot.mod.memory.buffer;
-    if (buf !== slot.modBuf) { slot.modBuf = buf; slot.modF32 = new Float32Array(buf); }
+    if (buf !== slot.modBuf) {
+      slot.modBuf = buf;
+      slot.modF32 = new Float32Array(buf);
+    }
     return slot.modF32;
   }
   const imports = {
@@ -52,27 +59,55 @@ function createExternalNodeBridge() {
         const modU8 = new Uint8Array(mod.memory.buffer);
         modU8.set(typeBytes, modPtr);
         modU8.set(cfgBytes, modPtr + typeBytes.length);
-        const modHandle = mod.manifold_node_create(modPtr, typeBytes.length, modPtr + typeBytes.length, cfgBytes.length, sampleRate, maxFrames);
+        const modHandle = mod.manifold_node_create(
+          modPtr,
+          typeBytes.length,
+          modPtr + typeBytes.length,
+          cfgBytes.length,
+          sampleRate,
+          maxFrames,
+        );
         if (!modHandle) return 0;
-        const inPorts = spec.inputs.length, outPorts = spec.outputs.length;
-        const inIdx = new Int32Array(inPorts * 2), outIdx = new Int32Array(outPorts * 2);
-        const inPartials = new Uint8Array(inPorts), outPartials = new Uint8Array(outPorts);
+        const inPorts = spec.inputs.length,
+          outPorts = spec.outputs.length;
+        const inIdx = new Int32Array(inPorts * 2),
+          outIdx = new Int32Array(outPorts * 2);
+        const inPartials = new Uint8Array(inPorts),
+          outPartials = new Uint8Array(outPorts);
         for (let p = 0; p < inPorts; p++) {
           inPartials[p] = spec.inputs[p].signal === 'partials' ? 1 : 0;
           const p0 = mod.manifold_node_input_ptr(modHandle, p, 0);
           inIdx[p * 2] = p0 ? p0 >>> 2 : -1;
-          const p1 = spec.inputs[p].signal === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
+          const p1 =
+            spec.inputs[p].signal === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
           inIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
         for (let p = 0; p < outPorts; p++) {
           outPartials[p] = spec.outputs[p].signal === 'partials' ? 1 : 0;
           const p0 = mod.manifold_node_output_ptr(modHandle, p, 0);
           outIdx[p * 2] = p0 ? p0 >>> 2 : -1;
-          const p1 = spec.outputs[p].signal === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
+          const p1 =
+            spec.outputs[p].signal === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
           outIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
-        const slot = { mod, modHandle, modBuf: mod.memory.buffer, modF32: new Float32Array(mod.memory.buffer), inIdx, outIdx, inPartials, outPartials, inPorts, outPorts };
-        for (let i = 1; i < slots.length; i++) { if (slots[i] === null) { slots[i] = slot; return i; } }
+        const slot = {
+          mod,
+          modHandle,
+          modBuf: mod.memory.buffer,
+          modF32: new Float32Array(mod.memory.buffer),
+          inIdx,
+          outIdx,
+          inPartials,
+          outPartials,
+          inPorts,
+          outPorts,
+        };
+        for (let i = 1; i < slots.length; i++) {
+          if (slots[i] === null) {
+            slots[i] = slot;
+            return i;
+          }
+        }
         slots.push(slot);
         return slots.length - 1;
       },
@@ -91,9 +126,13 @@ function createExternalNodeBridge() {
         const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
         for (let p = 0; p < inCount; p++) {
           const len = slot.inPartials[p] ? 131 : frames;
-          const k0 = p * 2, src0 = coreU32[inBase + k0] >>> 2, dst0 = slot.inIdx[k0];
+          const k0 = p * 2,
+            src0 = coreU32[inBase + k0] >>> 2,
+            dst0 = slot.inIdx[k0];
           if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
-          const k1 = k0 + 1, src1 = coreU32[inBase + k1] >>> 2, dst1 = slot.inIdx[k1];
+          const k1 = k0 + 1,
+            src1 = coreU32[inBase + k1] >>> 2,
+            dst1 = slot.inIdx[k1];
           if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
         }
         slot.mod.manifold_node_process(slot.modHandle, frames);
@@ -103,17 +142,36 @@ function createExternalNodeBridge() {
         const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
         for (let p = 0; p < outCount; p++) {
           const len = slot.outPartials[p] ? 131 : frames;
-          const k0 = p * 2, dst0 = coreU32[outBase + k0] >>> 2, src0 = slot.outIdx[k0];
+          const k0 = p * 2,
+            dst0 = coreU32[outBase + k0] >>> 2,
+            src0 = slot.outIdx[k0];
           if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
-          const k1 = k0 + 1, dst1 = coreU32[outBase + k1] >>> 2, src1 = slot.outIdx[k1];
+          const k1 = k0 + 1,
+            dst1 = coreU32[outBase + k1] >>> 2,
+            src1 = slot.outIdx[k1];
           if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
         }
       },
-      ext_set_parameter(handle, id, value) { const s = slots[handle]; return s ? s.mod.manifold_node_set_parameter(s.modHandle, id, value) : 0; },
-      ext_parameter_target(handle, id) { const s = slots[handle]; return s ? s.mod.manifold_node_parameter_target(s.modHandle, id) : Number.NaN; },
-      ext_send_event(handle, kind, a, b, c, value) { const s = slots[handle]; if (s) s.mod.manifold_node_send_event(s.modHandle, kind, a, b, c, value); },
-      ext_reset(handle) { const s = slots[handle]; if (s) s.mod.manifold_node_reset(s.modHandle); },
-      ext_meter(handle, band) { const s = slots[handle]; return s ? s.mod.manifold_node_meter(s.modHandle, band) : Number.NaN; },
+      ext_set_parameter(handle, id, value) {
+        const s = slots[handle];
+        return s ? s.mod.manifold_node_set_parameter(s.modHandle, id, value) : 0;
+      },
+      ext_parameter_target(handle, id) {
+        const s = slots[handle];
+        return s ? s.mod.manifold_node_parameter_target(s.modHandle, id) : Number.NaN;
+      },
+      ext_send_event(handle, kind, a, b, c, value) {
+        const s = slots[handle];
+        if (s) s.mod.manifold_node_send_event(s.modHandle, kind, a, b, c, value);
+      },
+      ext_reset(handle) {
+        const s = slots[handle];
+        if (s) s.mod.manifold_node_reset(s.modHandle);
+      },
+      ext_meter(handle, band) {
+        const s = slots[handle];
+        return s ? s.mod.manifold_node_meter(s.modHandle, band) : Number.NaN;
+      },
       // Typed resource/command port: only reached between process blocks (sample uploads, commands).
       ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {
         const s = slots[handle];
@@ -123,8 +181,17 @@ function createExternalNodeBridge() {
         syncCore();
         const modF32 = new Float32Array(s.mod.memory.buffer);
         modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
-        modF32.set(coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen), (dst >>> 2) + metaLen);
-        return s.mod.manifold_node_receive_resource(s.modHandle, resourceSlot, kind, metaLen, dataLen);
+        modF32.set(
+          coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen),
+          (dst >>> 2) + metaLen,
+        );
+        return s.mod.manifold_node_receive_resource(
+          s.modHandle,
+          resourceSlot,
+          kind,
+          metaLen,
+          dataLen,
+        );
       },
       ext_apply_command(handle, opcode, argsPtr, argsLen) {
         const s = slots[handle];
@@ -132,74 +199,131 @@ function createExternalNodeBridge() {
         const dst = s.mod.manifold_node_resource_buffer(argsLen);
         if (argsLen && !dst) return 0;
         syncCore();
-        new Float32Array(s.mod.memory.buffer).set(coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen), dst >>> 2);
+        new Float32Array(s.mod.memory.buffer).set(
+          coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen),
+          dst >>> 2,
+        );
         return s.mod.manifold_node_apply_command(s.modHandle, opcode, argsLen);
       },
-      ext_export_resource(handle, resourceSlot, kind, offset, metaPtr, metaCap, dataPtr, dataCap, outLensPtr) {
+      ext_export_resource(
+        handle,
+        resourceSlot,
+        kind,
+        offset,
+        metaPtr,
+        metaCap,
+        dataPtr,
+        dataCap,
+        outLensPtr,
+      ) {
         const s = slots[handle];
         if (!s || !core || typeof s.mod.manifold_node_export_resource !== 'function') return 0;
-        if (s.mod.manifold_node_export_resource(s.modHandle, resourceSlot, kind, offset, metaCap, dataCap) !== 1) return 0;
+        if (
+          s.mod.manifold_node_export_resource(
+            s.modHandle,
+            resourceSlot,
+            kind,
+            offset,
+            metaCap,
+            dataCap,
+          ) !== 1
+        )
+          return 0;
         const metaLen = s.mod.manifold_node_export_meta_len();
         const dataLen = s.mod.manifold_node_export_data_len();
         syncCore();
         const srcBase = s.mod.manifold_node_export_ptr() >>> 2;
         const modF32 = new Float32Array(s.mod.memory.buffer);
         if (metaCap > 0 && metaLen > 0) {
-          coreF32.set(modF32.subarray(srcBase, srcBase + Math.min(metaLen, metaCap)), metaPtr >>> 2);
+          coreF32.set(
+            modF32.subarray(srcBase, srcBase + Math.min(metaLen, metaCap)),
+            metaPtr >>> 2,
+          );
         }
         if (dataCap > 0 && dataLen > 0) {
-          coreF32.set(modF32.subarray(srcBase + metaLen, srcBase + metaLen + Math.min(dataLen, dataCap)), dataPtr >>> 2);
+          coreF32.set(
+            modF32.subarray(srcBase + metaLen, srcBase + metaLen + Math.min(dataLen, dataCap)),
+            dataPtr >>> 2,
+          );
         }
         coreU32[outLensPtr >>> 2] = metaLen >>> 0;
         coreU32[(outLensPtr >>> 2) + 1] = dataLen >>> 0;
         return 1;
       },
       ext_transfer_state(nextHandle, prevHandle, metaPtr, metaLen) {
-        const nextSlot = slots[nextHandle], prevSlot = slots[prevHandle];
-        if (!nextSlot || !prevSlot || nextSlot.mod !== prevSlot.mod || typeof nextSlot.mod.manifold_node_transfer_state !== 'function') return 0;
+        const nextSlot = slots[nextHandle],
+          prevSlot = slots[prevHandle];
+        if (
+          !nextSlot ||
+          !prevSlot ||
+          nextSlot.mod !== prevSlot.mod ||
+          typeof nextSlot.mod.manifold_node_transfer_state !== 'function'
+        )
+          return 0;
         if (metaLen > 0) {
           syncCore();
           const dst = nextSlot.mod.manifold_node_transfer_meta_ptr();
           if (!dst) return 0;
           const modF32 = syncModF32(nextSlot);
-          const srcBase = metaPtr >>> 2, dstBase = dst >>> 2;
+          const srcBase = metaPtr >>> 2,
+            dstBase = dst >>> 2;
           for (let i = 0; i < metaLen; i++) modF32[dstBase + i] = coreF32[srcBase + i];
         }
-        return nextSlot.mod.manifold_node_transfer_state(nextSlot.modHandle, prevSlot.modHandle, metaLen);
+        return nextSlot.mod.manifold_node_transfer_state(
+          nextSlot.modHandle,
+          prevSlot.modHandle,
+          metaLen,
+        );
       },
     },
   };
   return {
     imports,
-    bindCore(engine) { core = engine; coreBuf = null; },
+    bindCore(engine) {
+      core = engine;
+      coreBuf = null;
+    },
     async loadModule(wasmBytes) {
-      const modModule = wasmBytes instanceof WebAssembly.Module ? wasmBytes : await WebAssembly.compile(wasmBytes);
+      const modModule =
+        wasmBytes instanceof WebAssembly.Module ? wasmBytes : await WebAssembly.compile(wasmBytes);
       const instance = await WebAssembly.instantiate(modModule, {});
       const mod = instance.exports;
-      if (mod.manifold_node_abi_version?.() !== 1) throw new Error('Incompatible Manifold node module ABI');
+      if (mod.manifold_node_abi_version?.() !== 1)
+        throw new Error('Incompatible Manifold node module ABI');
       const len = mod.manifold_node_manifest_len();
       if (!len) throw new Error('Empty node module manifest');
       const ptr = mod.manifold_node_buffer(len);
-      if (mod.manifold_node_manifest_copy(ptr, len) !== len) throw new Error('Failed to copy node module manifest');
+      if (mod.manifold_node_manifest_copy(ptr, len) !== len)
+        throw new Error('Failed to copy node module manifest');
       const manifestBytes = new Uint8Array(mod.memory.buffer, ptr, len).slice();
       const manifest = JSON.parse(_decodeUtf8(manifestBytes));
       const corePtr = core.manifold_custom_buffer(manifestBytes.length);
       new Uint8Array(core.memory.buffer, corePtr, manifestBytes.length).set(manifestBytes);
-      if (core.manifold_register_external_node(corePtr, manifestBytes.length) !== 1) throw new Error('External node manifest rejected');
+      if (core.manifold_register_external_node(corePtr, manifestBytes.length) !== 1)
+        throw new Error('External node manifest rejected');
       for (const spec of manifest.nodes ?? []) factories.set(spec.typeId, { mod, spec });
       return manifest;
     },
-    hasExternalType(typeId) { return factories.has(typeId); },
+    hasExternalType(typeId) {
+      return factories.has(typeId);
+    },
     addCustomNode(nodeId, typeId, config = {}) {
-      const tb = _encodeUtf8(typeId), cb = _encodeUtf8(JSON.stringify(config ?? {}));
+      const tb = _encodeUtf8(typeId),
+        cb = _encodeUtf8(JSON.stringify(config ?? {}));
       const ptr = core.manifold_custom_buffer(tb.length + cb.length);
       const u8 = new Uint8Array(core.memory.buffer);
-      u8.set(tb, ptr); u8.set(cb, ptr + tb.length);
-      return core.manifold_graph_custom_node(nodeId, ptr, tb.length, ptr + tb.length, cb.length) === 1;
+      u8.set(tb, ptr);
+      u8.set(cb, ptr + tb.length);
+      return (
+        core.manifold_graph_custom_node(nodeId, ptr, tb.length, ptr + tb.length, cb.length) === 1
+      );
     },
     destroyAll() {
       for (let i = 1; i < slots.length; i++) {
-        if (slots[i]) { slots[i].mod.manifold_node_destroy(slots[i].modHandle); slots[i] = null; }
+        if (slots[i]) {
+          slots[i].mod.manifold_node_destroy(slots[i].modHandle);
+          slots[i] = null;
+        }
       }
     },
   };
@@ -224,18 +348,37 @@ const NODE_RESOURCE = {
 };
 
 function freeFramesFromOffsets(start, end, capacity) {
-  if (!Number.isInteger(start) || !Number.isInteger(end) || !Number.isInteger(capacity)
-    || capacity <= 0 || start < 0 || end < 0 || start >= capacity || end >= capacity) return 0;
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    !Number.isInteger(capacity) ||
+    capacity <= 0 ||
+    start < 0 ||
+    end < 0 ||
+    start >= capacity ||
+    end >= capacity
+  )
+    return 0;
   let duration = end - start;
   if (duration < 0) duration += capacity;
   return Math.max(1, duration);
 }
 
 function meterFrames(sr, tempoBpm, numerator, denominator, bars) {
-  if (!Number.isFinite(sr) || sr <= 0 || !Number.isFinite(tempoBpm) || tempoBpm <= 0
-    || !Number.isInteger(numerator) || numerator <= 0 || !Number.isInteger(denominator) || denominator <= 0
-    || !Number.isFinite(bars) || bars <= 0) return 0;
-  const spb = (sr * 60 / tempoBpm) * (numerator * 4 / denominator);
+  if (
+    !Number.isFinite(sr) ||
+    sr <= 0 ||
+    !Number.isFinite(tempoBpm) ||
+    tempoBpm <= 0 ||
+    !Number.isInteger(numerator) ||
+    numerator <= 0 ||
+    !Number.isInteger(denominator) ||
+    denominator <= 0 ||
+    !Number.isFinite(bars) ||
+    bars <= 0
+  )
+    return 0;
+  const spb = ((sr * 60) / tempoBpm) * ((numerator * 4) / denominator);
   if (!Number.isFinite(spb) || spb <= 0) return 0;
   const frames = Math.max(1, Math.floor(spb * bars + 0.5));
   return frames <= 0xffffffff ? frames : 0;
@@ -302,8 +445,11 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             values.set(parameter.id, parameter.value);
           }
           const postPrepareParameters = [];
-          const reachable = new Set(graph.nodes.filter((node) =>
-            node.type === 'output' || node.type === 'retrospective-capture').map((node) => node.id));
+          const reachable = new Set(
+            graph.nodes
+              .filter((node) => node.type === 'output' || node.type === 'retrospective-capture')
+              .map((node) => node.id),
+          );
           if (!graph.patchable) {
             let changed;
             do {
@@ -316,58 +462,98 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               }
             } while (changed);
           }
-          if (engine.manifold_graph_begin(graph.nodes.length, graph.connections.length) !== 1) throw new Error('Graph too large');
-          if (graph.patchable && engine.manifold_graph_patchable(1) !== 1) throw new Error('Patchable graph unavailable');
+          if (engine.manifold_graph_begin(graph.nodes.length, graph.connections.length) !== 1)
+            throw new Error('Graph too large');
+          if (graph.patchable && engine.manifold_graph_patchable(1) !== 1)
+            throw new Error('Patchable graph unavailable');
           for (const node of graph.nodes) {
             const packType = `manifold/${node.type}`;
             if (node.customSpec || (node.code === undefined && bridge.hasExternalType(node.type))) {
               if (!bridge.addCustomNode(node.id, node.type, node.config ?? {})) {
-                throw new Error(`Custom node "${node.type}" is not loaded; pass its .wasm module in { modules: [...] }`);
+                throw new Error(
+                  `Custom node "${node.type}" is not loaded; pass its .wasm module in { modules: [...] }`,
+                );
               }
             } else if (bridge.hasExternalType(packType)) {
               // Mirrors PACK_CONSTRUCTOR_ARGS in packages/manifold/pack-manifest.js
               // (the worklet is a standalone script and cannot import it).
               const cfg = { ...(node.config ?? {}) };
               const argNames = PACK_CONSTRUCTOR_ARGS[node.type];
-              if (argNames) [node.a, node.b].forEach((value, i) => {
-                if (argNames[i] && Number.isFinite(value) && !(argNames[i] in cfg)) cfg[argNames[i]] = value;
-              });
+              if (argNames)
+                [node.a, node.b].forEach((value, i) => {
+                  if (argNames[i] && Number.isFinite(value) && !(argNames[i] in cfg))
+                    cfg[argNames[i]] = value;
+                });
               if (node.type === 'phase-vocoder' && !('fftOrder' in cfg)) {
-                const order = (graph.initialParameters ?? []).find((p) => p.nodeId === node.id && p.id === 4);
+                const order = (graph.initialParameters ?? []).find(
+                  (p) => p.nodeId === node.id && p.id === 4,
+                );
                 if (order && Number.isFinite(order.value)) cfg.fftOrder = order.value;
               }
               if (!bridge.addCustomNode(node.id, packType, cfg)) {
                 throw new Error(`Failed to instantiate pack node: ${node.id} (${packType})`);
               }
-            } else if (!Number.isInteger(node.code) || engine.manifold_graph_node(node.id, node.code, node.a ?? 0, node.b ?? 0) !== 1) {
+            } else if (
+              !Number.isInteger(node.code) ||
+              engine.manifold_graph_node(node.id, node.code, node.a ?? 0, node.b ?? 0) !== 1
+            ) {
               throw new Error(`Invalid graph node: ${node.id}`);
             }
           }
           for (const edge of graph.connections) {
-            if (engine.manifold_graph_edge_ports(edge.from, edge.outputPort ?? 0, edge.to, edge.inputPort) !== 1) {
+            if (
+              engine.manifold_graph_edge_ports(
+                edge.from,
+                edge.outputPort ?? 0,
+                edge.to,
+                edge.inputPort,
+              ) !== 1
+            ) {
               throw new Error('Invalid graph connection');
             }
           }
           this.io = graph.io ?? null;
-          this.inputChannels = this.io ? this.io.inputs.reduce((sum, bus) => sum + bus.channels, 0) : 4;
-          this.outputChannels = this.io ? Math.max(2, this.io.outputs.reduce((sum, bus) => sum + bus.channels, 0)) : 2;
+          this.inputChannels = this.io
+            ? this.io.inputs.reduce((sum, bus) => sum + bus.channels, 0)
+            : 4;
+          this.outputChannels = this.io
+            ? Math.max(
+                2,
+                this.io.outputs.reduce((sum, bus) => sum + bus.channels, 0),
+              )
+            : 2;
           if (data.ioBytes) {
-            const bytes = data.ioBytes instanceof Uint8Array ? data.ioBytes : new Uint8Array(data.ioBytes);
-            if (engine.manifold_graph_io_begin(bytes.length) !== 1) throw new Error('Invalid graph I/O layout');
+            const bytes =
+              data.ioBytes instanceof Uint8Array ? data.ioBytes : new Uint8Array(data.ioBytes);
+            if (engine.manifold_graph_io_begin(bytes.length) !== 1)
+              throw new Error('Invalid graph I/O layout');
             const ioPtr = engine.manifold_graph_io_ptr();
             if (!ioPtr) throw new Error('Graph I/O storage unavailable');
             new Uint8Array(engine.memory.buffer, ioPtr, bytes.length).set(bytes);
-            if (engine.manifold_graph_io_commit() !== 1) throw new Error('Invalid graph I/O layout');
+            if (engine.manifold_graph_io_commit() !== 1)
+              throw new Error('Invalid graph I/O layout');
           }
           for (const parameter of graph.initialParameters ?? []) {
-            if (!Number.isFinite(parameter.value)) throw new Error(`Invalid initial parameter: ${parameter.nodeId}/${parameter.id}`);
-            if (engine.manifold_graph_initial_parameter(parameter.nodeId, parameter.id, parameter.value) !== 1) postPrepareParameters.push(parameter);
+            if (!Number.isFinite(parameter.value))
+              throw new Error(`Invalid initial parameter: ${parameter.nodeId}/${parameter.id}`);
+            if (
+              engine.manifold_graph_initial_parameter(
+                parameter.nodeId,
+                parameter.id,
+                parameter.value,
+              ) !== 1
+            )
+              postPrepareParameters.push(parameter);
           }
-          if (engine.manifold_prepare(sampleRate, this.capacity) !== 1) throw new Error('Graph preparation failed');
+          if (engine.manifold_prepare(sampleRate, this.capacity) !== 1)
+            throw new Error('Graph preparation failed');
           this.engine = engine;
           for (const node of graph.nodes) {
-            if (!['loop-capture', 'retrospective-capture'].includes(node.type)
-              || (!graph.patchable && !reachable.has(node.id))) continue;
+            if (
+              !['loop-capture', 'retrospective-capture'].includes(node.type) ||
+              (!graph.patchable && !reachable.has(node.id))
+            )
+              continue;
             const frames = this.captureCapacity(node.id);
             if (!this.sendCommand(node.id, 1, [frames])) {
               throw new Error(`Capture staging preparation failed: ${node.id}`);
@@ -375,21 +561,40 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           }
           for (const parameter of postPrepareParameters) {
             if (!graph.patchable && !reachable.has(parameter.nodeId)) continue;
-            if (engine.manifold_set_node_parameter(parameter.nodeId, parameter.id, parameter.value) !== 1) {
+            if (
+              engine.manifold_set_node_parameter(
+                parameter.nodeId,
+                parameter.id,
+                parameter.value,
+              ) !== 1
+            ) {
               throw new Error(`Invalid initial parameter: ${parameter.nodeId}/${parameter.id}`);
             }
           }
-          if (engine.manifold_graph_reset_processing() !== 1) throw new Error('Initial graph state reset failed');
-          for (const { nodeId, sourceRate, stereo } of data.samples ?? (data.sample ? [data.sample] : [])) {
+          if (engine.manifold_graph_reset_processing() !== 1)
+            throw new Error('Initial graph state reset failed');
+          for (const { nodeId, sourceRate, stereo } of data.samples ??
+            (data.sample ? [data.sample] : [])) {
             if (!this.uploadResource(nodeId, 0, NODE_RESOURCE.STEREO_PCM, [sourceRate], stereo)) {
               throw new Error('Sample loading failed');
             }
           }
-          const restoredLoopIds = new Set((data.samples ?? []).map(asset => asset.nodeId)
-            .filter(id => graph.nodes.some(node => node.id === id && node.type === 'loop-capture')));
+          const restoredLoopIds = new Set(
+            (data.samples ?? [])
+              .map((asset) => asset.nodeId)
+              .filter((id) =>
+                graph.nodes.some((node) => node.id === id && node.type === 'loop-capture'),
+              ),
+          );
           for (const parameter of graph.initialParameters ?? []) {
-            if (restoredLoopIds.has(parameter.nodeId)
-              && engine.manifold_set_node_parameter(parameter.nodeId, parameter.id, parameter.value) !== 1) {
+            if (
+              restoredLoopIds.has(parameter.nodeId) &&
+              engine.manifold_set_node_parameter(
+                parameter.nodeId,
+                parameter.id,
+                parameter.value,
+              ) !== 1
+            ) {
               throw new Error('Loop control restoration failed');
             }
           }
@@ -399,32 +604,51 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             }
           }
           this.refreshViews();
-          for (const partials of data.partials == null ? [] : Array.isArray(data.partials) ? data.partials : [data.partials]) {
+          for (const partials of data.partials == null
+            ? []
+            : Array.isArray(data.partials)
+              ? data.partials
+              : [data.partials]) {
             if (!this.uploadPartials(partials)) throw new Error('Invalid initial partial set');
           }
           for (const temporal of data.temporals ?? []) {
-            if (!this.uploadTemporalFrames({ nodeId: temporal.nodeId, frames: temporal.frames,
-              packed: temporal.rawFrames, recipe: temporal.rawRecipe })
-              || !this.sendCommand(temporal.nodeId, 2, [temporal.speed])) {
+            if (
+              !this.uploadTemporalFrames({
+                nodeId: temporal.nodeId,
+                frames: temporal.frames,
+                packed: temporal.rawFrames,
+                recipe: temporal.rawRecipe,
+              }) ||
+              !this.sendCommand(temporal.nodeId, 2, [temporal.speed])
+            ) {
               throw new Error('Invalid initial Main source motion');
             }
           }
           this.port.postMessage({ type: 'ready' });
         } else if (data.type === 'parameter-request' && this.engine) {
-          const accepted = Number.isInteger(data.nodeId) && Number.isInteger(data.id)
-            && Number.isFinite(data.value)
-            && this.engine.manifold_set_node_parameter(data.nodeId, data.id, data.value) === 1;
+          const accepted =
+            Number.isInteger(data.nodeId) &&
+            Number.isInteger(data.id) &&
+            Number.isFinite(data.value) &&
+            this.engine.manifold_set_node_parameter(data.nodeId, data.id, data.value) === 1;
           if (accepted) this.parameterValues.get(data.nodeId)?.set(data.id, data.value);
           this.port.postMessage({ type: 'parameter-applied', requestId: data.requestId, accepted });
         } else if (data.type === 'parameter-batch-request' && this.engine) {
           const updates = data.updates;
-          let accepted = Array.isArray(updates) && updates.length > 0 && updates.length <= this.batchOldValues.length;
+          let accepted =
+            Array.isArray(updates) &&
+            updates.length > 0 &&
+            updates.length <= this.batchOldValues.length;
           if (accepted) {
             for (let index = 0; index < updates.length; index++) {
               const update = updates[index];
               const values = this.parameterValues.get(update.nodeId);
-              if (!Number.isInteger(update.nodeId) || !Number.isInteger(update.id)
-                || !Number.isFinite(update.value) || !values?.has(update.id)) {
+              if (
+                !Number.isInteger(update.nodeId) ||
+                !Number.isInteger(update.id) ||
+                !Number.isFinite(update.value) ||
+                !values?.has(update.id)
+              ) {
                 accepted = false;
                 break;
               }
@@ -439,7 +663,10 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           if (accepted) {
             let applied = 0;
             for (const update of updates) {
-              if (this.engine.manifold_set_node_parameter(update.nodeId, update.id, update.value) !== 1) {
+              if (
+                this.engine.manifold_set_node_parameter(update.nodeId, update.id, update.value) !==
+                1
+              ) {
                 accepted = false;
                 break;
               }
@@ -448,26 +675,44 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             if (!accepted) {
               for (let index = applied - 1; index >= 0; index--) {
                 const edit = updates[index];
-                if (this.engine.manifold_set_node_parameter(edit.nodeId, edit.id,
-                  this.batchOldValues[index]) !== 1) throw new Error('Graph parameter rollback failed');
+                if (
+                  this.engine.manifold_set_node_parameter(
+                    edit.nodeId,
+                    edit.id,
+                    this.batchOldValues[index],
+                  ) !== 1
+                )
+                  throw new Error('Graph parameter rollback failed');
               }
             } else {
-              for (const edit of updates) this.parameterValues.get(edit.nodeId).set(edit.id, edit.value);
+              for (const edit of updates)
+                this.parameterValues.get(edit.nodeId).set(edit.id, edit.value);
             }
           }
-          this.port.postMessage({ type: 'parameter-batch-applied', requestId: data.requestId, accepted });
+          this.port.postMessage({
+            type: 'parameter-batch-applied',
+            requestId: data.requestId,
+            accepted,
+          });
         } else if (data.type === 'parameter' && this.engine) {
           if (this.engine.manifold_set_node_parameter(data.nodeId, data.id, data.value) === 1)
             this.parameterValues.get(data.nodeId)?.set(data.id, data.value);
         } else if (data.type === 'parameter-batch' && this.engine) {
-          if (!Array.isArray(data.updates) || data.updates.length > this.batchOldValues.length) throw new Error('Invalid parameter batch');
+          if (!Array.isArray(data.updates) || data.updates.length > this.batchOldValues.length)
+            throw new Error('Invalid parameter batch');
           for (const update of data.updates) {
-            if (!Number.isInteger(update.nodeId) || !Number.isInteger(update.id) || !Number.isFinite(update.value)) {
+            if (
+              !Number.isInteger(update.nodeId) ||
+              !Number.isInteger(update.id) ||
+              !Number.isFinite(update.value)
+            ) {
               throw new Error('Invalid parameter update');
             }
           }
           for (const update of data.updates) {
-            if (this.engine.manifold_set_node_parameter(update.nodeId, update.id, update.value) === 1)
+            if (
+              this.engine.manifold_set_node_parameter(update.nodeId, update.id, update.value) === 1
+            )
               this.parameterValues.get(update.nodeId)?.set(update.id, update.value);
           }
         } else if (data.type === 'partials' && this.engine) {
@@ -487,49 +732,87 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             throw new Error('Temporal speed rejected');
           }
         } else if (data.type === 'route') {
-          const accepted = this.engine?.manifold_set_route_from(
-            data.to, data.port, data.from ?? 0, data.outputPort ?? 0) === 1;
+          const accepted =
+            this.engine?.manifold_set_route_from(
+              data.to,
+              data.port,
+              data.from ?? 0,
+              data.outputPort ?? 0,
+            ) === 1;
           this.port.postMessage({ type: 'route-applied', requestId: data.requestId, accepted });
         } else if (data.type === 'event' && this.engine) {
           this.queueEvent(data);
         } else if (data.type === 'meter-request' && this.engine) {
           const count = Math.min(33, Math.max(1, data.count ?? 8));
-          const values = Array.from({ length: count }, (_, band) => this.engine.manifold_get_node_meter(data.nodeId, band));
+          const values = Array.from({ length: count }, (_, band) =>
+            this.engine.manifold_get_node_meter(data.nodeId, band),
+          );
           const active = this.engine.manifold_node_active(data.nodeId) === 1;
           this.port.postMessage({ type: 'meters', nodeId: data.nodeId, values, active });
         } else if (data.type === 'midi-trace-request' && this.engine) {
           const count = this.engine.manifold_midi_trace_count();
           const events = Array.from({ length: count }, (_, index) => {
-            const fields = Array.from({ length: 8 }, (_, field) => this.engine.manifold_midi_trace_field(index, field));
-            return { sequence: fields[0], nodeId: fields[1], offset: fields[2], kind: fields[3],
-              channel: fields[4], note: fields[5], velocity: fields[6], emitted: fields[7] === 1 };
+            const fields = Array.from({ length: 8 }, (_, field) =>
+              this.engine.manifold_midi_trace_field(index, field),
+            );
+            return {
+              sequence: fields[0],
+              nodeId: fields[1],
+              offset: fields[2],
+              kind: fields[3],
+              channel: fields[4],
+              note: fields[5],
+              velocity: fields[6],
+              emitted: fields[7] === 1,
+            };
           });
           this.port.postMessage({ type: 'midi-trace', events });
         } else if (data.type === 'eq8-response-request' && this.engine) {
           for (let bin = 0; bin < this.eqResponse.length; bin++) {
             this.eqResponse[bin] = this.engine.manifold_get_node_meter(data.nodeId, bin);
           }
-          this.port.postMessage({ type: 'eq8-response', nodeId: data.nodeId, values: this.eqResponse });
+          this.port.postMessage({
+            type: 'eq8-response',
+            nodeId: data.nodeId,
+            values: this.eqResponse,
+          });
         } else if (data.type === 'sample-replace-begin' && this.engine) {
           const bindingTargets = data.bindingTargets ?? [];
           const sourceType = this.nodeTypes.get(data.nodeId);
-          const accepted = !this.sampleReplace && Number.isInteger(data.requestId)
-            && data.stereo instanceof Float32Array && data.stereo.length >= 2
-            && data.stereo.length % 2 === 0
-            && (sourceType === 'sample-region' || sourceType === 'sample-instrument')
-            && Array.isArray(bindingTargets) && bindingTargets.length <= 127
-            && bindingTargets.every(nodeId => Number.isInteger(nodeId) && nodeId > 0 && nodeId !== data.nodeId)
-            && new Set(bindingTargets).size === bindingTargets.length
-            && (bindingTargets.length === 0 || (sourceType === 'sample-region'
-              && bindingTargets.every(nodeId => this.nodeTypes.get(nodeId) === 'sample-region')))
-            && this.sendCommand(data.nodeId, 1, [data.stereo.length / 2, data.sourceRate]);
+          const accepted =
+            !this.sampleReplace &&
+            Number.isInteger(data.requestId) &&
+            data.stereo instanceof Float32Array &&
+            data.stereo.length >= 2 &&
+            data.stereo.length % 2 === 0 &&
+            (sourceType === 'sample-region' || sourceType === 'sample-instrument') &&
+            Array.isArray(bindingTargets) &&
+            bindingTargets.length <= 127 &&
+            bindingTargets.every(
+              (nodeId) => Number.isInteger(nodeId) && nodeId > 0 && nodeId !== data.nodeId,
+            ) &&
+            new Set(bindingTargets).size === bindingTargets.length &&
+            (bindingTargets.length === 0 ||
+              (sourceType === 'sample-region' &&
+                bindingTargets.every(
+                  (nodeId) => this.nodeTypes.get(nodeId) === 'sample-region',
+                ))) &&
+            this.sendCommand(data.nodeId, 1, [data.stereo.length / 2, data.sourceRate]);
           if (accepted) {
-            this.sampleReplace = { requestId: data.requestId, nodeId: data.nodeId,
-              bindingTargets, stereo: data.stereo, offset: 0 };
+            this.sampleReplace = {
+              requestId: data.requestId,
+              nodeId: data.nodeId,
+              bindingTargets,
+              stereo: data.stereo,
+              offset: 0,
+            };
             this.refreshViews();
           }
-          this.port.postMessage({ type: accepted ? 'sample-replace-started' : 'sample-replaced',
-            requestId: data.requestId, ...(accepted ? {} : { accepted: false, message: 'Sample replacement unavailable.' }) });
+          this.port.postMessage({
+            type: accepted ? 'sample-replace-started' : 'sample-replaced',
+            requestId: data.requestId,
+            ...(accepted ? {} : { accepted: false, message: 'Sample replacement unavailable.' }),
+          });
         } else if (data.type === 'sample-replace-step' && this.engine) {
           const job = this.sampleReplace;
           if (!job || job.requestId !== data.requestId || job.offset >= job.stereo.length / 2) {
@@ -541,20 +824,28 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             throw new Error('Decoded sample contains invalid PCM.');
           }
           job.offset += count;
-          this.port.postMessage({ type: 'sample-replace-progress', requestId: data.requestId,
-            done: job.offset === job.stereo.length / 2 });
+          this.port.postMessage({
+            type: 'sample-replace-progress',
+            requestId: data.requestId,
+            done: job.offset === job.stereo.length / 2,
+          });
         } else if (data.type === 'sample-replace-commit' && this.engine) {
           const job = this.sampleReplace;
           if (!job || job.requestId !== data.requestId || job.offset !== job.stereo.length / 2) {
             throw new Error('Sample replacement has not finished copying.');
           }
           let accepted = this.sendCommand(job.nodeId, 2, []);
-          if (accepted) for (const target of job.bindingTargets) {
-            accepted = this.shareSample(job.nodeId, target) && accepted;
-          }
+          if (accepted)
+            for (const target of job.bindingTargets) {
+              accepted = this.shareSample(job.nodeId, target) && accepted;
+            }
           this.sampleReplace = null;
-          this.port.postMessage({ type: 'sample-replaced', requestId: data.requestId, accepted,
-            ...(accepted ? {} : { message: 'Rust rejected the decoded sample.' }) });
+          this.port.postMessage({
+            type: 'sample-replaced',
+            requestId: data.requestId,
+            accepted,
+            ...(accepted ? {} : { message: 'Rust rejected the decoded sample.' }),
+          });
         } else if (data.type === 'sample-replace-cancel' && this.engine) {
           if (this.sampleReplace?.requestId === data.requestId) {
             const nodeId = this.sampleReplace.nodeId;
@@ -564,33 +855,59 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
         } else if (data.type === 'capture-request' && this.engine) {
           const frames = this.captureLength(data.nodeId);
           if (!frames) {
-            this.port.postMessage({ type: 'capture-error', message: 'Stop recording a take before sending it to the sampler.' });
+            this.port.postMessage({
+              type: 'capture-error',
+              message: 'Stop recording a take before sending it to the sampler.',
+            });
             return;
           }
           const stereo = this.exportCaptureBuffer(data.nodeId, 0, 0, frames);
           if (!stereo) throw new Error('Captured take changed during export');
-          this.port.postMessage({ type: 'capture', nodeId: data.nodeId, sourceRate: sampleRate, stereo }, [stereo.buffer]);
+          this.port.postMessage(
+            { type: 'capture', nodeId: data.nodeId, sourceRate: sampleRate, stereo },
+            [stereo.buffer],
+          );
         } else if (data.type === 'capture-publish' && this.engine) {
           const frames = this.captureLength(data.captureId);
-          const stereo = data.captureId !== data.instrumentId && frames > 0
-            && this.nodeTypes.get(data.instrumentId) === 'sample-instrument'
-            ? this.exportCaptureBuffer(data.captureId, 0, 0, frames) : null;
-          const accepted = stereo != null
-            && this.uploadResource(data.instrumentId, 1, NODE_RESOURCE.STEREO_PCM, [sampleRate], stereo);
+          const stereo =
+            data.captureId !== data.instrumentId &&
+            frames > 0 &&
+            this.nodeTypes.get(data.instrumentId) === 'sample-instrument'
+              ? this.exportCaptureBuffer(data.captureId, 0, 0, frames)
+              : null;
+          const accepted =
+            stereo != null &&
+            this.uploadResource(
+              data.instrumentId,
+              1,
+              NODE_RESOURCE.STEREO_PCM,
+              [sampleRate],
+              stereo,
+            );
           this.refreshViews();
           this.port.postMessage({ type: 'capture-published', requestId: data.requestId, accepted });
         } else if (data.type === 'capture-cursor-request' && this.engine) {
           const startOffset = this.captureWriteOffset(data.captureId);
           const capacity = this.captureCapacity(data.captureId);
-          this.port.postMessage({ type: 'capture-cursor', requestId: data.requestId,
-            accepted: capacity > 0 && startOffset < capacity, startOffset, capacity });
+          this.port.postMessage({
+            type: 'capture-cursor',
+            requestId: data.requestId,
+            accepted: capacity > 0 && startOffset < capacity,
+            startOffset,
+            capacity,
+          });
         } else if (data.type === 'capture-free-arm' && this.engine) {
           const startOffset = this.captureWriteOffset(data.captureId);
           const capacity = this.captureCapacity(data.captureId);
           const accepted = capacity > 0 && startOffset < capacity;
           if (accepted) this.freeCapture = { captureId: data.captureId, startOffset, capacity };
-          this.port.postMessage({ type: 'capture-free-armed', requestId: data.requestId,
-            accepted, startOffset, capacity });
+          this.port.postMessage({
+            type: 'capture-free-armed',
+            requestId: data.requestId,
+            accepted,
+            startOffset,
+            capacity,
+          });
         } else if (data.type === 'capture-free-cancel') {
           this.freeCapture = null;
         } else if (data.type === 'loop-snapshot-start' && this.engine) {
@@ -600,72 +917,142 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             return;
           }
           const accepted = frames > 0 && this.sendCommand(data.captureId, 2, [frames]);
-          this.port.postMessage({ type: 'capture-stage-started', requestId: data.requestId, accepted });
+          this.port.postMessage({
+            type: 'capture-stage-started',
+            requestId: data.requestId,
+            accepted,
+          });
         } else if (data.type === 'capture-publish-live' && this.engine) {
           const free = data.freeStop ? this.freeCapture : null;
-          const endOffset = free?.captureId === data.captureId
-            ? this.captureWriteOffset(data.captureId) : 0;
-          const freeFrames = free && endOffset < free.capacity
-            ? freeFramesFromOffsets(free.startOffset, endOffset, free.capacity) : 0;
+          const endOffset =
+            free?.captureId === data.captureId ? this.captureWriteOffset(data.captureId) : 0;
+          const freeFrames =
+            free && endOffset < free.capacity
+              ? freeFramesFromOffsets(free.startOffset, endOffset, free.capacity)
+              : 0;
           const manualOffset = data.manualStartOffsetFrames;
           const manualFree = Number.isSafeInteger(manualOffset) && manualOffset !== 0;
           const manualCapacity = manualFree ? this.captureCapacity(data.captureId) : 0;
-          const manualEnd = manualFree && manualCapacity > 0
-            ? this.captureWriteOffset(data.captureId) : 0;
-          const manualFrames = manualFree && manualOffset < 0 ? -manualOffset
-            : manualFree && manualOffset < manualCapacity && manualEnd < manualCapacity
-              ? freeFramesFromOffsets(manualOffset, manualEnd, manualCapacity) : 0;
+          const manualEnd =
+            manualFree && manualCapacity > 0 ? this.captureWriteOffset(data.captureId) : 0;
+          const manualFrames =
+            manualFree && manualOffset < 0
+              ? -manualOffset
+              : manualFree && manualOffset < manualCapacity && manualEnd < manualCapacity
+                ? freeFramesFromOffsets(manualOffset, manualEnd, manualCapacity)
+                : 0;
           const barsRequested = data.windowBars !== undefined;
           const numerator = data.meterNumerator ?? 4;
           const denominator = data.meterDenominator ?? 4;
-          const requestedFrames = data.freeStop ? freeFrames : manualFree ? manualFrames : barsRequested
-            ? meterFrames(sampleRate, data.tempoBpm, numerator, denominator, data.windowBars)
-            : Number.isFinite(data.windowSeconds) && data.windowSeconds > 0
-              ? Math.round(data.windowSeconds * sampleRate) : 0;
+          const requestedFrames = data.freeStop
+            ? freeFrames
+            : manualFree
+              ? manualFrames
+              : barsRequested
+                ? meterFrames(sampleRate, data.tempoBpm, numerator, denominator, data.windowBars)
+                : Number.isFinite(data.windowSeconds) && data.windowSeconds > 0
+                  ? Math.round(data.windowSeconds * sampleRate)
+                  : 0;
           const cap = this.captureCapacity(data.captureId);
-          const validWindow = data.freeStop ? freeFrames > 0 : manualFree
-            ? manualFrames > 0 && manualFrames <= manualCapacity : !barsRequested || (Number.isFinite(data.tempoBpm) && data.tempoBpm >= 20
-            && data.tempoBpm <= 300 && Number.isFinite(data.windowBars)
-            && data.windowBars > 0
-            && Number.isInteger(numerator) && numerator >= 1 && numerator <= 128
-            && Number.isInteger(denominator) && denominator >= 1 && denominator <= 128
-            && requestedFrames > 0 && requestedFrames <= cap);
-          const accepted = validWindow && Number.isSafeInteger(requestedFrames) && requestedFrames > 0
-            && requestedFrames <= cap && this.sendCommand(data.captureId, 2, [requestedFrames]);
+          const validWindow = data.freeStop
+            ? freeFrames > 0
+            : manualFree
+              ? manualFrames > 0 && manualFrames <= manualCapacity
+              : !barsRequested ||
+                (Number.isFinite(data.tempoBpm) &&
+                  data.tempoBpm >= 20 &&
+                  data.tempoBpm <= 300 &&
+                  Number.isFinite(data.windowBars) &&
+                  data.windowBars > 0 &&
+                  Number.isInteger(numerator) &&
+                  numerator >= 1 &&
+                  numerator <= 128 &&
+                  Number.isInteger(denominator) &&
+                  denominator >= 1 &&
+                  denominator <= 128 &&
+                  requestedFrames > 0 &&
+                  requestedFrames <= cap);
+          const accepted =
+            validWindow &&
+            Number.isSafeInteger(requestedFrames) &&
+            requestedFrames > 0 &&
+            requestedFrames <= cap &&
+            this.sendCommand(data.captureId, 2, [requestedFrames]);
           if (accepted && data.freeStop) this.freeCapture = null;
           this.refreshViews();
-          this.port.postMessage({ type: 'capture-stage-started', requestId: data.requestId, accepted,
-            freeWindow: accepted && data.freeStop ? { startOffset: free.startOffset,
-              endOffset, capacity: free.capacity, frames: requestedFrames } : undefined });
+          this.port.postMessage({
+            type: 'capture-stage-started',
+            requestId: data.requestId,
+            accepted,
+            freeWindow:
+              accepted && data.freeStop
+                ? {
+                    startOffset: free.startOffset,
+                    endOffset,
+                    capacity: free.capacity,
+                    frames: requestedFrames,
+                  }
+                : undefined,
+          });
         } else if (data.type === 'capture-stage-status' && this.engine) {
           const state = this.captureStageStatus(data.captureId);
           const frames = state === 2 ? this.captureStagedLength(data.captureId) : 0;
-          this.port.postMessage({ type: 'capture-stage-status', requestId: data.requestId, state, frames });
+          this.port.postMessage({
+            type: 'capture-stage-status',
+            requestId: data.requestId,
+            state,
+            frames,
+          });
         } else if (data.type === 'capture-stage-chunk' && this.engine) {
           const length = this.captureStagedLength(data.captureId);
-          if (!Number.isInteger(data.offset) || !Number.isInteger(data.frames) || data.offset < 0
-            || data.frames < 1 || data.frames > this.capacity * 8 || data.offset + data.frames > length) {
+          if (
+            !Number.isInteger(data.offset) ||
+            !Number.isInteger(data.frames) ||
+            data.offset < 0 ||
+            data.frames < 1 ||
+            data.frames > this.capacity * 8 ||
+            data.offset + data.frames > length
+          ) {
             throw new Error('Invalid staged capture chunk');
           }
           const stereo = this.exportCaptureBuffer(data.captureId, 1, data.offset, data.frames);
           if (!stereo) throw new Error('Staged capture changed during export');
-          this.port.postMessage({ type: 'capture-stage-chunk', requestId: data.requestId,
-            offset: data.offset, stereo }, [stereo.buffer]);
+          this.port.postMessage(
+            { type: 'capture-stage-chunk', requestId: data.requestId, offset: data.offset, stereo },
+            [stereo.buffer],
+          );
         } else if (data.type === 'capture-stage-commit' && this.engine) {
           const frames = !this.captureCommit ? this.captureStagedLength(data.captureId) : 0;
-          const stereo = data.captureId !== data.instrumentId && frames > 0
-            && this.nodeTypes.get(data.instrumentId) === 'sample-instrument'
-            ? this.exportCaptureBuffer(data.captureId, 1, 0, frames) : null;
-          const accepted = stereo != null
-            && this.uploadResource(data.instrumentId, 1, NODE_RESOURCE.STEREO_PCM, [sampleRate], stereo);
+          const stereo =
+            data.captureId !== data.instrumentId &&
+            frames > 0 &&
+            this.nodeTypes.get(data.instrumentId) === 'sample-instrument'
+              ? this.exportCaptureBuffer(data.captureId, 1, 0, frames)
+              : null;
+          const accepted =
+            stereo != null &&
+            this.uploadResource(
+              data.instrumentId,
+              1,
+              NODE_RESOURCE.STEREO_PCM,
+              [sampleRate],
+              stereo,
+            );
           if (accepted) this.sendCommand(data.captureId, 4, []);
           this.refreshViews();
-          this.port.postMessage({ type: 'capture-published', requestId: data.requestId, accepted, sourceRate: sampleRate });
+          this.port.postMessage({
+            type: 'capture-published',
+            requestId: data.requestId,
+            accepted,
+            sourceRate: sampleRate,
+          });
         } else if (data.type === 'capture-stage-commit-bounded' && this.engine) {
           const frames = this.captureStagedLength(data.captureId);
-          const accepted = !this.captureCommit && frames > 0
-            && data.captureId !== data.instrumentId
-            && this.nodeTypes.get(data.instrumentId) === 'sample-instrument';
+          const accepted =
+            !this.captureCommit &&
+            frames > 0 &&
+            data.captureId !== data.instrumentId &&
+            this.nodeTypes.get(data.instrumentId) === 'sample-instrument';
           if (accepted) {
             this.captureCommit = {
               requestId: data.requestId,
@@ -677,32 +1064,62 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               stereo: new Float32Array(frames * 2),
               phase: 'copying',
             };
-            this.port.postMessage({ type: 'capture-stage-commit-started', requestId: data.requestId });
+            this.port.postMessage({
+              type: 'capture-stage-commit-started',
+              requestId: data.requestId,
+            });
           } else {
-            this.port.postMessage({ type: 'capture-published', requestId: data.requestId, accepted: false });
+            this.port.postMessage({
+              type: 'capture-published',
+              requestId: data.requestId,
+              accepted: false,
+            });
           }
         } else if (data.type === 'capture-stage-commit-status' && this.engine) {
-          const phase = this.captureCommit?.requestId === data.requestId ? this.captureCommit.phase : null;
+          const phase =
+            this.captureCommit?.requestId === data.requestId ? this.captureCommit.phase : null;
           if (phase === 'failed') {
-            this.port.postMessage({ type: 'capture-published', requestId: data.requestId,
-              accepted: false, message: 'Recording window changed during source preparation.' });
+            this.port.postMessage({
+              type: 'capture-published',
+              requestId: data.requestId,
+              accepted: false,
+              message: 'Recording window changed during source preparation.',
+            });
           } else {
-            this.port.postMessage({ type: 'capture-stage-commit-status', requestId: data.requestId,
-              state: phase === 'copying' ? 1 : phase === 'ready' ? 2 : 0 });
+            this.port.postMessage({
+              type: 'capture-stage-commit-status',
+              requestId: data.requestId,
+              state: phase === 'copying' ? 1 : phase === 'ready' ? 2 : 0,
+            });
           }
         } else if (data.type === 'capture-stage-commit-final' && this.engine) {
           const job = this.captureCommit;
           const ready = job?.requestId === data.requestId && job.phase === 'ready';
           if (!ready) {
-            this.port.postMessage({ type: 'capture-published', requestId: data.requestId, accepted: false,
-              message: 'Recording window has not finished source preparation.' });
+            this.port.postMessage({
+              type: 'capture-published',
+              requestId: data.requestId,
+              accepted: false,
+              message: 'Recording window has not finished source preparation.',
+            });
             return;
           }
-          const accepted = this.uploadResource(job.instrumentId, 1, NODE_RESOURCE.STEREO_PCM, [job.sourceRate], job.stereo);
+          const accepted = this.uploadResource(
+            job.instrumentId,
+            1,
+            NODE_RESOURCE.STEREO_PCM,
+            [job.sourceRate],
+            job.stereo,
+          );
           this.sendCommand(job.captureId, 4, []);
           this.captureCommit = null;
           this.refreshViews();
-          this.port.postMessage({ type: 'capture-published', requestId: data.requestId, accepted, sourceRate: sampleRate });
+          this.port.postMessage({
+            type: 'capture-published',
+            requestId: data.requestId,
+            accepted,
+            sourceRate: sampleRate,
+          });
         } else if (data.type === 'capture-stage-cancel' && this.engine) {
           this.sendCommand(data.captureId, 4, []);
           if (this.captureCommit?.captureId === data.captureId) this.captureCommit = null;
@@ -714,17 +1131,40 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             this.sampleReplace = null;
             if (this.engine) this.sendCommand(nodeId, 3, []);
           }
-          this.port.postMessage({ type: 'sample-replaced', requestId: data.requestId,
-            accepted: false, message: String(error) });
+          this.port.postMessage({
+            type: 'sample-replaced',
+            requestId: data.requestId,
+            accepted: false,
+            message: String(error),
+          });
         } else if (data.type === 'capture-free-arm') {
-          this.port.postMessage({ type: 'capture-free-armed', requestId: data.requestId, accepted: false });
-        } else if (data.type === 'loop-snapshot-start' || data.type === 'capture-publish-live' || data.type === 'capture-publish'
-          || data.type === 'capture-stage-status' || data.type === 'capture-stage-chunk' || data.type === 'capture-stage-commit'
-          || data.type === 'capture-stage-commit-bounded' || data.type === 'capture-stage-commit-status'
-          || data.type === 'capture-stage-commit-final') {
-          this.port.postMessage({ type: 'capture-published', requestId: data.requestId, accepted: false, message: String(error) });
+          this.port.postMessage({
+            type: 'capture-free-armed',
+            requestId: data.requestId,
+            accepted: false,
+          });
+        } else if (
+          data.type === 'loop-snapshot-start' ||
+          data.type === 'capture-publish-live' ||
+          data.type === 'capture-publish' ||
+          data.type === 'capture-stage-status' ||
+          data.type === 'capture-stage-chunk' ||
+          data.type === 'capture-stage-commit' ||
+          data.type === 'capture-stage-commit-bounded' ||
+          data.type === 'capture-stage-commit-status' ||
+          data.type === 'capture-stage-commit-final'
+        ) {
+          this.port.postMessage({
+            type: 'capture-published',
+            requestId: data.requestId,
+            accepted: false,
+            message: String(error),
+          });
         } else {
-          this.port.postMessage({ type: data.type === 'capture-request' ? 'capture-error' : 'error', message: String(error) });
+          this.port.postMessage({
+            type: data.type === 'capture-request' ? 'capture-error' : 'error',
+            message: String(error),
+          });
         }
       }
     };
@@ -757,10 +1197,19 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
 
   exportCaptureBuffer(nodeId, slot, startOffset, frames) {
     const stereo = new Float32Array(frames * 2);
-    for (let offset = 0; offset < frames;) {
+    for (let offset = 0; offset < frames; ) {
       const count = Math.min(this.capacity, frames - offset);
-      if (this.engine.manifold_resource_export(nodeId, slot, NODE_RESOURCE.STEREO_PCM, startOffset + offset, 1, count * 2) !== 1
-        || this.engine.manifold_resource_export_data_len() !== count * 2) {
+      if (
+        this.engine.manifold_resource_export(
+          nodeId,
+          slot,
+          NODE_RESOURCE.STEREO_PCM,
+          startOffset + offset,
+          1,
+          count * 2,
+        ) !== 1 ||
+        this.engine.manifold_resource_export_data_len() !== count * 2
+      ) {
         return null;
       }
       const metaLen = this.engine.manifold_resource_export_meta_len();
@@ -773,16 +1222,34 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
 
   shareSample(sourceNodeId, targetNodeId) {
     if (sourceNodeId === targetNodeId) return false;
-    if (this.engine.manifold_resource_export(sourceNodeId, 0, NODE_RESOURCE.STEREO_PCM, 0, 0, 0) !== 1) return false;
+    if (
+      this.engine.manifold_resource_export(sourceNodeId, 0, NODE_RESOURCE.STEREO_PCM, 0, 0, 0) !== 1
+    )
+      return false;
     const metaLen = this.engine.manifold_resource_export_meta_len();
     const dataLen = this.engine.manifold_resource_export_data_len();
-    if (!dataLen || this.engine.manifold_resource_export(sourceNodeId, 0, NODE_RESOURCE.STEREO_PCM, 0, metaLen, dataLen) !== 1) {
+    if (
+      !dataLen ||
+      this.engine.manifold_resource_export(
+        sourceNodeId,
+        0,
+        NODE_RESOURCE.STEREO_PCM,
+        0,
+        metaLen,
+        dataLen,
+      ) !== 1
+    ) {
       return false;
     }
     const base = this.engine.manifold_resource_export_ptr() >>> 2;
     const full = new Float32Array(this.engine.memory.buffer).slice(base, base + metaLen + dataLen);
-    return this.uploadResource(targetNodeId, 0, NODE_RESOURCE.STEREO_PCM,
-      full.subarray(0, metaLen), full.subarray(metaLen));
+    return this.uploadResource(
+      targetNodeId,
+      0,
+      NODE_RESOURCE.STEREO_PCM,
+      full.subarray(0, metaLen),
+      full.subarray(metaLen),
+    );
   }
 
   sendCommand(nodeId, opcode, args = []) {
@@ -808,23 +1275,48 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
   uploadPartials(data) {
     const { nodeId, fundamental, values } = data;
     if (!Array.isArray(values) && !(values instanceof Float32Array)) return false;
-    if (values.length % 4 !== 0 || values.length > 32 * 4 || !Number.isFinite(fundamental) || fundamental <= 0) return false;
-    return this.uploadResource(nodeId, data.target ?? 0, NODE_RESOURCE.PARTIAL_SET, [fundamental], values);
+    if (
+      values.length % 4 !== 0 ||
+      values.length > 32 * 4 ||
+      !Number.isFinite(fundamental) ||
+      fundamental <= 0
+    )
+      return false;
+    return this.uploadResource(
+      nodeId,
+      data.target ?? 0,
+      NODE_RESOURCE.PARTIAL_SET,
+      [fundamental],
+      values,
+    );
   }
 
   uploadTemporalTargets(data) {
     const { nodeId, frames, values } = data;
     const stride = 2 + 32 * 4;
-    if (!(values instanceof Float32Array) || !Number.isInteger(frames)
-      || frames < 2 || frames > 256 || values.length !== frames * stride) return false;
+    if (
+      !(values instanceof Float32Array) ||
+      !Number.isInteger(frames) ||
+      frames < 2 ||
+      frames > 256 ||
+      values.length !== frames * stride
+    )
+      return false;
     return this.uploadResource(nodeId, 0, NODE_RESOURCE.TEMPORAL_FRAMES, [frames], values);
   }
 
   uploadTemporalFrames(data) {
     const { nodeId, frames, packed, recipe } = data;
-    if (!(packed instanceof Float32Array) || !(recipe instanceof Float32Array)
-      || !Number.isInteger(frames) || frames < 2 || frames > 128
-      || packed.length !== 1 + frames * 131 || recipe.length !== 10) return false;
+    if (
+      !(packed instanceof Float32Array) ||
+      !(recipe instanceof Float32Array) ||
+      !Number.isInteger(frames) ||
+      frames < 2 ||
+      frames > 128 ||
+      packed.length !== 1 + frames * 131 ||
+      recipe.length !== 10
+    )
+      return false;
     const meta = new Float32Array(11);
     meta[0] = frames;
     meta.set(recipe, 1);
@@ -833,7 +1325,8 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
 
   queueEvent(data) {
     const offset = Number.isFinite(data.offset) ? Math.max(0, Math.trunc(data.offset)) : 0;
-    const frame = Number.isSafeInteger(data.frame) && data.frame >= 0 ? data.frame : currentFrame + offset;
+    const frame =
+      Number.isSafeInteger(data.frame) && data.frame >= 0 ? data.frame : currentFrame + offset;
     if (data.kind === 2) {
       let kept = 0;
       for (let index = 0; index < this.pendingCount; index++) {
@@ -877,8 +1370,17 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     let due = 0;
     while (due < this.pendingCount && this.pendingFrame[due] < end) {
       const offset = Math.max(0, this.pendingFrame[due] - currentFrame);
-      if (this.engine.manifold_event_push(this.pendingNode[due], offset,
-        this.pendingKind[due], this.pendingChannel[due], this.pendingNote[due], this.pendingVelocity[due], this.pendingValueBits[due]) !== 1) {
+      if (
+        this.engine.manifold_event_push(
+          this.pendingNode[due],
+          offset,
+          this.pendingKind[due],
+          this.pendingChannel[due],
+          this.pendingNote[due],
+          this.pendingVelocity[due],
+          this.pendingValueBits[due],
+        ) !== 1
+      ) {
         this.port.postMessage({ type: 'error', message: 'Rust rejected a scheduled MIDI event' });
       }
       due++;
@@ -912,7 +1414,8 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     const frames = firstOut?.[0]?.length ?? inputs[0]?.[0]?.length ?? 128;
     if (!this.engine || frames > this.capacity) {
       for (let bus = 0; bus < outputs.length; bus++) {
-        for (let channel = 0; channel < outputs[bus].length; channel++) outputs[bus][channel].fill(0);
+        for (let channel = 0; channel < outputs[bus].length; channel++)
+          outputs[bus][channel].fill(0);
       }
       return true;
     }
@@ -923,10 +1426,12 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       for (let bus = 0; bus < this.io.inputs.length; bus++) {
         const channels = this.io.inputs[bus].channels;
         const actual = inputs[bus];
-        if (actual?.length ? actual.length !== channels : !this.io.inputs[bus].optional) invalidIo = true;
+        if (actual?.length ? actual.length !== channels : !this.io.inputs[bus].optional)
+          invalidIo = true;
         for (let channel = 0; channel < channels; channel++) {
           const src = actual?.[channel];
-          for (let frame = 0; frame < frames; frame++) buffer[offset + frame] = src ? src[frame] : 0;
+          for (let frame = 0; frame < frames; frame++)
+            buffer[offset + frame] = src ? src[frame] : 0;
           offset += this.capacity;
         }
       }
@@ -948,7 +1453,8 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     this.pushDueEvents(frames);
     if (invalidIo || this.engine.manifold_process(frames) !== 1) {
       for (let bus = 0; bus < outputs.length; bus++) {
-        for (let channel = 0; channel < outputs[bus].length; channel++) outputs[bus][channel].fill(0);
+        for (let channel = 0; channel < outputs[bus].length; channel++)
+          outputs[bus][channel].fill(0);
       }
       return true;
     }
@@ -976,11 +1482,23 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       } else {
         const count = Math.min(2048, job.frames - job.copied);
         if (count > 0) {
-          if (this.engine.manifold_resource_export(job.captureId, 1, NODE_RESOURCE.STEREO_PCM, job.copied, 1, count * 2) === 1
-            && this.engine.manifold_resource_export_data_len() === count * 2) {
+          if (
+            this.engine.manifold_resource_export(
+              job.captureId,
+              1,
+              NODE_RESOURCE.STEREO_PCM,
+              job.copied,
+              1,
+              count * 2,
+            ) === 1 &&
+            this.engine.manifold_resource_export_data_len() === count * 2
+          ) {
             const metaLen = this.engine.manifold_resource_export_meta_len();
             const base = (this.engine.manifold_resource_export_ptr() >>> 2) + metaLen;
-            job.stereo.set(new Float32Array(this.engine.memory.buffer, base * 4, count * 2), job.copied * 2);
+            job.stereo.set(
+              new Float32Array(this.engine.memory.buffer, base * 4, count * 2),
+              job.copied * 2,
+            );
             job.copied += count;
           } else {
             job.phase = 'failed';

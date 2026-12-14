@@ -103,6 +103,12 @@ Both helpers accept `{ modules: ['./my_node.wasm'] }` for dynamic custom Rust `.
 | `@shamanicarts/manifold/live-project` | Live source evaluation, accepted edits, rollback, and portable live-project runtime |
 | `@shamanicarts/manifold/graph` | Low-level graph inspection, transformations, and detached Device lowering |
 | `@shamanicarts/manifold/analysis` | Offline/worker spectral & waveform analysis utilities |
+| `@shamanicarts/manifold/package` | `createDevicePackage`, `readProjectPackage`, `saveProjectPackage`, `createPluginExportManifest` — portable device packages and plug-in export manifests |
+| `@shamanicarts/manifold/catalog` | `PORT_CATALOG` — the generated port/parameter catalog of every Rust primitive |
+| `@shamanicarts/manifold/visual-primitives` | Presentation-side visual primitives (image frames, transforms, layers) for composition views |
+| `@shamanicarts/manifold/presentation` | Project, file and view helpers a UI host needs (`evaluateProjectModules`, `projectFileDataUrl`, `validateWebView`, `WORKSPACE_TYPES`, …); used by `@shamanicarts/manifold-ui-web` |
+
+Only these subpaths (plus `./SKILL.md`) are exported; every other module in the package is internal.
 
 ## Hosting Modes
 

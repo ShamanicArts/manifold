@@ -129,8 +129,7 @@ function loadImage(url) {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => {
-      if (!image.naturalWidth || !image.naturalHeight)
-        reject(new Error('Image has no pixels'));
+      if (!image.naturalWidth || !image.naturalHeight) reject(new Error('Image has no pixels'));
       else resolve(image);
     };
     image.onerror = () => reject(new Error('Unable to decode project image'));

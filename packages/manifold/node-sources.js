@@ -57,7 +57,12 @@ function declarationIndex(source) {
   for (const declaration of tree?.body ?? []) {
     if (
       declaration.type !== 'ImportDeclaration' ||
-      !['manifold', 'manifold/creative', '@shamanicarts/manifold', '@shamanicarts/manifold/creative'].includes(declaration.source.value)
+      ![
+        'manifold',
+        'manifold/creative',
+        '@shamanicarts/manifold',
+        '@shamanicarts/manifold/creative',
+      ].includes(declaration.source.value)
     )
       continue;
     for (const specifier of declaration.specifiers) {
@@ -143,15 +148,24 @@ export function describeNodeSources(source, graph, composition, definitions) {
   for (const node of objects) {
     const definition = definitions.find((d) => d.id === node.definition);
     if (definition.implementation.kind === 'parameter') {
-      const endpoint = graph.endpoints.find(endpoint => endpoint.path === definition.implementation.path);
-      const target = graph.signal.nodes.find(node => node.id === endpoint?.nodeId);
-      links[node.id] = target ? [nodeDeclaration(source, target, graph)] :
-        [{ role: 'declaration', label: 'Control source', path: '/project.mjs' }];
+      const endpoint = graph.endpoints.find(
+        (endpoint) => endpoint.path === definition.implementation.path,
+      );
+      const target = graph.signal.nodes.find((node) => node.id === endpoint?.nodeId);
+      links[node.id] = target
+        ? [nodeDeclaration(source, target, graph)]
+        : [{ role: 'declaration', label: 'Control source', path: '/project.mjs' }];
       continue;
     }
     if (definition.implementation.kind === 'visual-primitive') {
-      links[node.id] = [{ role: 'definition', label: 'Image graph definition', path: '/composition.json' },
-        ...(definition.implementation.frames ?? []).map(path => ({ role: 'asset', label: 'Image frame', path }))];
+      links[node.id] = [
+        { role: 'definition', label: 'Image graph definition', path: '/composition.json' },
+        ...(definition.implementation.frames ?? []).map((path) => ({
+          role: 'asset',
+          label: 'Image frame',
+          path,
+        })),
+      ];
       continue;
     }
     if (definition.implementation.kind === 'composition' || node.interface) {

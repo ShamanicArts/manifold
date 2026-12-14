@@ -53,5 +53,14 @@ export interface NodeResourceExport {
 }
 
 export function uploadNodeResource(engine: any, nodeId: number, resource: NodeResource): boolean;
-export function sendNodeCommand(engine: any, nodeId: number, opcode: number, args?: ArrayLike<number>): boolean;
-export function exportNodeResource(engine: any, nodeId: number, query: NodeResourceExportQuery): NodeResourceExport | null;
+export function sendNodeCommand(
+  engine: any,
+  nodeId: number,
+  opcode: number,
+  args?: ArrayLike<number>,
+): boolean;
+export function exportNodeResource(
+  engine: any,
+  nodeId: number,
+  query: NodeResourceExportQuery,
+): NodeResourceExport | null;

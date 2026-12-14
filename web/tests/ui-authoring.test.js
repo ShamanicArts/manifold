@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveProjectRuntime } from 'manifold/live-project';
-import { getProgram } from 'manifold/examples/primitive-library';
-import styledTone from 'manifold/examples/styled-tone';
-import reactiveTone from 'manifold/examples/reactive-tone';
+import { getProgram } from '../../packages/manifold/examples/primitive-library.mjs';
+import styledTone from '../../packages/manifold/examples/styled-tone.js';
+import reactiveTone from '../../packages/manifold/examples/reactive-tone.js';
 import { lowerDevice } from 'manifold/graph';
 
 test('UI examples import as ordinary library modules and as editable live programs', () => {

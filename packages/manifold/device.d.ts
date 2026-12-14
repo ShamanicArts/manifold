@@ -50,11 +50,12 @@ type Parameters<T extends PrimitiveType> = T extends keyof NamedParameters
   ? NamedParameters[T]
   : never;
 type Ports<T extends PrimitiveType, D extends 'inputs' | 'outputs'> = T extends 'mixer'
-  ? D extends 'inputs' ? Readonly<Record<`in-${number}`, DevicePort<'audio', 'inputs'>>>
+  ? D extends 'inputs'
+    ? Readonly<Record<`in-${number}`, DevicePort<'audio', 'inputs'>>>
     : { readonly out: DevicePort<'audio', 'outputs'> }
   : {
-  readonly [P in (typeof PORT_CATALOG)[T][D][number] as P['name']]: DevicePort<P['signal'], D>;
-};
+      readonly [P in (typeof PORT_CATALOG)[T][D][number] as P['name']]: DevicePort<P['signal'], D>;
+    };
 export interface DeviceProcessor<T extends PrimitiveType> {
   readonly name: string;
   readonly definition: AuthorPrimitive<T>;
@@ -73,15 +74,20 @@ export interface PartialSetData {
   readonly target?: number;
   readonly fundamental: number;
   readonly values?: readonly number[];
-  readonly partials?: readonly ({ frequency: number; amplitude: number; phase?: number; decay?: number } | readonly number[])[];
+  readonly partials?: readonly (
+    | { frequency: number; amplitude: number; phase?: number; decay?: number }
+    | readonly number[]
+  )[];
 }
 export interface SampleOptions {
   readonly rate: number;
   readonly label?: string;
 }
 type CustomNames<S extends CustomNodeSpec> = S['parameters'][number]['name'];
-type ModulationName<S extends CustomNodeSpec, P extends S['parameters'][number]> =
-  P['name'] extends S['inputs'][number]['name'] ? `parameter:${P['id']}` : P['name'];
+type ModulationName<
+  S extends CustomNodeSpec,
+  P extends S['parameters'][number],
+> = P['name'] extends S['inputs'][number]['name'] ? `parameter:${P['id']}` : P['name'];
 
 export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec> {
   readonly name: string;
@@ -90,7 +96,10 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
   readonly inputs: {
     readonly [P in S['inputs'][number] as P['name']]: DevicePort<P['signal'], 'inputs'>;
   } & {
-    readonly [P in S['parameters'][number] as ModulationName<S, P>]: DevicePort<'control', 'inputs'>;
+    readonly [P in S['parameters'][number] as ModulationName<S, P>]: DevicePort<
+      'control',
+      'inputs'
+    >;
   };
   readonly outputs: {
     readonly [P in S['outputs'][number] as P['name']]: DevicePort<P['signal'], 'outputs'>;
@@ -144,14 +153,21 @@ export interface DeviceInstance<I, O> {
   configure(values: Record<string, ParameterInput>): this;
 }
 /** A processor or nested Device used as a whole; its one matching port is resolved. */
-export type DeviceNode = DeviceProcessor<any> | CustomDeviceProcessor<any> | DeviceInstance<any, any>;
+export type DeviceNode =
+  | DeviceProcessor<any>
+  | CustomDeviceProcessor<any>
+  | DeviceInstance<any, any>;
 /** What a chain stage may be: a port, a processor or a nested Device. */
 export type DeviceStage = DevicePort<SignalType, 'inputs' | 'outputs'> | DeviceNode;
 export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
   readonly inputs: Readonly<I>;
   readonly outputs: Readonly<O>;
   readonly controls: Readonly<Record<string, DeviceControl>>;
-  input(name: string, kind: AudioBus, options?: { name?: string; optional?: boolean }): DevicePort<'audio', 'outputs'>;
+  input(
+    name: string,
+    kind: AudioBus,
+    options?: { name?: string; optional?: boolean },
+  ): DevicePort<'audio', 'outputs'>;
   input(name: string, kind: Boundary<'midi'>): DevicePort<'midi', 'outputs'>;
   output(name: string, kind: AudioBus, options?: { name?: string }): DevicePort<'audio', 'inputs'>;
   /** Serialize the detached, portable graph, including inline custom specs. */
@@ -165,13 +181,23 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   add<T extends PrimitiveType>(
     name: string,
     definition: AuthorPrimitive<T>,
-    options?: { config?: ConstructorConfiguration<NoInfer<T>> } & Partial<Record<Parameters<NoInfer<T>>, ParameterInput>>,
+    options?: { config?: ConstructorConfiguration<NoInfer<T>> } & Partial<
+      Record<Parameters<NoInfer<T>>, ParameterInput>
+    >,
   ): DeviceProcessor<T>;
   /** initial: values for the nested Device's declared controls. */
-  add<I, O>(name: string, definition: Device<I, O>, initial?: Record<string, ParameterInput>): DeviceInstance<I, O>;
+  add<I, O>(
+    name: string,
+    definition: Device<I, O>,
+    initial?: Record<string, ParameterInput>,
+  ): DeviceInstance<I, O>;
   group(
     id: string,
-    instances: readonly (DeviceProcessor<any> | CustomDeviceProcessor<any> | DeviceInstance<any, any>)[],
+    instances: readonly (
+      | DeviceProcessor<any>
+      | CustomDeviceProcessor<any>
+      | DeviceInstance<any, any>
+    )[],
     options: { label: string },
   ): this;
   place(
@@ -197,7 +223,11 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   label(
     id: string,
     text: string,
-    options?: { readonly group?: string; readonly fontSize?: number; readonly style?: DeviceControlOptions['style'] },
+    options?: {
+      readonly group?: string;
+      readonly fontSize?: number;
+      readonly style?: DeviceControlOptions['style'];
+    },
   ): this;
   /** A face drawn every frame from accepted values. */
   present(paint: (ui: DeviceSurface, live: LiveValues) => void): this;
@@ -228,7 +258,15 @@ export interface LiveValues {
 }
 export interface DeviceSurface {
   control(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
-  label(text: string, options?: { readonly id?: string; readonly group?: string; readonly fontSize?: number; readonly style?: DeviceControlOptions['style'] }): void;
+  label(
+    text: string,
+    options?: {
+      readonly id?: string;
+      readonly group?: string;
+      readonly fontSize?: number;
+      readonly style?: DeviceControlOptions['style'];
+    },
+  ): void;
   curve(options: Readonly<Record<string, unknown>>): void;
   keyboard(options?: Readonly<Record<string, unknown>>): void;
   filterResponse(id?: string): void;

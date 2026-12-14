@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGraphWorkspace, GraphWorkspace, validatePartialTarget } from 'manifold/graph';
-import { sineBank, oscillator } from 'manifold/primitives';
+import { sineBank, oscillator } from '../../packages/manifold/primitives.js';
 import { LiveProjectRuntime } from 'manifold/live-project';
-import { getProgram } from 'manifold/examples/primitive-library';
+import { getProgram } from '../../packages/manifold/examples/primitive-library.mjs';
 
 const harmonics = {
   fundamental: 220,

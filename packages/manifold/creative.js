@@ -1,5 +1,9 @@
 // The creative front door. Expert graph operations have a separate entry point.
-import { GraphContractError, getPrimitive, listPrimitives as listAllPrimitives } from './graph-workspace.js';
+import {
+  GraphContractError,
+  getPrimitive,
+  listPrimitives as listAllPrimitives,
+} from './graph-workspace.js';
 
 export { GraphContractError };
 
@@ -46,7 +50,11 @@ function suggestPrimitives(query, all) {
 
 /** Inspect any built-in or registered custom primitive's ports, parameters, ranges, and defaults. */
 export function describePrimitive(typeOrDefinition) {
-  if (typeOrDefinition && typeof typeOrDefinition === 'object' && typeof typeOrDefinition.type === 'string') {
+  if (
+    typeOrDefinition &&
+    typeof typeOrDefinition === 'object' &&
+    typeof typeOrDefinition.type === 'string'
+  ) {
     const spec = getPrimitive(typeOrDefinition.type);
     return Object.freeze({ ...spec, exportName: toExportName(spec.type) });
   }
@@ -57,7 +65,9 @@ export function describePrimitive(typeOrDefinition) {
     if (match) return Object.freeze({ ...match, exportName: toExportName(match.type) });
     const suggestions = suggestPrimitives(typeOrDefinition, all);
     const hint = suggestions.length ? ` Did you mean: ${suggestions.join(', ')}?` : '';
-    throw new RangeError(`Unknown primitive: ${typeOrDefinition}.${hint} Run 'manifold describe list' to see all primitives.`);
+    throw new RangeError(
+      `Unknown primitive: ${typeOrDefinition}.${hint} Run 'manifold describe list' to see all primitives.`,
+    );
   }
   throw new TypeError('describePrimitive expects a primitive definition, type id, or export name');
 }
@@ -85,4 +95,10 @@ export {
 // (@shamanicarts/manifold/graph, @shamanicarts/manifold/visual-primitives).
 export * from './device-primitives.js';
 
-export { defineCustomNode, registerCustomNode, getCustomNode, listCustomNodes, registerCustomManifest } from './custom-nodes.js';
+export {
+  defineCustomNode,
+  registerCustomNode,
+  getCustomNode,
+  listCustomNodes,
+  registerCustomManifest,
+} from './custom-nodes.js';

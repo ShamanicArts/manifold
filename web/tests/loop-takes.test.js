@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveProjectRuntime } from 'manifold/live-project';
-import { getProgram } from 'manifold/examples/primitive-library';
+import { getProgram } from '../../packages/manifold/examples/primitive-library.mjs';
 import { encodeSampleAsset } from 'manifold/graph';
 
 const loopId = (project) => project.instances.find((i) => i.path.endsWith('/processors/loop')).nodeId;

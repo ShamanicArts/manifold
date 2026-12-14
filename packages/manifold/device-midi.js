@@ -73,6 +73,7 @@ export class DeviceMidiInput {
       await send({ ...event, type: 'pitchBend' });
     } else if (event.type === 'control-change') {
       await send({ ...event, type: 'controlChange' });
-    } else throw new Error('Device MIDI supports notes, sustain, pitch bend, control change and panic');
+    } else
+      throw new Error('Device MIDI supports notes, sustain, pitch bend, control change and panic');
   }
 }

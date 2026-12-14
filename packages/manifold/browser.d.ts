@@ -19,7 +19,10 @@ export interface StartEffectOptions extends StartInstrumentOptions {
 }
 
 export interface StartedDevice
-  extends Pick<BrowserDeviceHost, 'values' | 'controls' | 'setControl' | 'setControls' | 'getControl' | 'onControl' | 'close'> {
+  extends Pick<
+    BrowserDeviceHost,
+    'values' | 'controls' | 'setControl' | 'setControls' | 'getControl' | 'onControl' | 'close'
+  > {
   /** The AudioContext driving this device (either supplied or created by startInstrument). */
   readonly context: AudioContext;
 }

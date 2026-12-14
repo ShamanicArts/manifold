@@ -114,8 +114,7 @@ export function validateVisualPrimitive(value, files) {
     if (frames !== undefined) throw new Error('Only Image frames declares asset paths');
     return;
   }
-  if (!Array.isArray(frames))
-    throw new Error('Expected image frames');
+  if (!Array.isArray(frames)) throw new Error('Expected image frames');
   for (const path of frames) {
     projectFilePath(path);
     if (!files.some((file) => file.path === path && file.mediaType.startsWith('image/')))

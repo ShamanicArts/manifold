@@ -20,10 +20,15 @@ export interface WorkspaceType {
 export type CustomWorkspaceType = Omit<WorkspaceType, 'code'> & {
   readonly customSpec: CustomNodeSpec;
 };
-export const WORKSPACE_TYPES: Readonly<Record<PrimitiveType, WorkspaceType> & Record<CustomTypeId, CustomWorkspaceType>>;
+export const WORKSPACE_TYPES: Readonly<
+  Record<PrimitiveType, WorkspaceType> & Record<CustomTypeId, CustomWorkspaceType>
+>;
 export const VISUAL_NAMES: readonly string[];
 export function validMixerInputs(inputs: number): boolean;
 export function configuredWorkspaceType(node: { type: PrimitiveType; a?: number }): WorkspaceType;
 
 export function customWorkspaceType(spec: CustomNodeSpec): CustomWorkspaceType;
-export function configuredWorkspaceType(node: { type: CustomTypeId; customSpec?: CustomNodeSpec }): CustomWorkspaceType;
+export function configuredWorkspaceType(node: {
+  type: CustomTypeId;
+  customSpec?: CustomNodeSpec;
+}): CustomWorkspaceType;

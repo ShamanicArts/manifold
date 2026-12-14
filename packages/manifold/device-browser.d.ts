@@ -4,7 +4,13 @@ import type { BrowserGraphHost, EventAdmission } from './graph-host.js';
 
 export type BrowserDeviceOptions = Pick<
   NonNullable<ConstructorParameters<typeof BrowserGraphHost>[1]>,
-  'execution' | 'workletUrl' | 'wasmUrl' | 'modules' | 'preparedWasmUrl' | 'preparedWorkletUrl' | 'preparedCompilerUrl'
+  | 'execution'
+  | 'workletUrl'
+  | 'wasmUrl'
+  | 'modules'
+  | 'preparedWasmUrl'
+  | 'preparedWorkletUrl'
+  | 'preparedCompilerUrl'
 >;
 
 /** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,
@@ -38,7 +44,9 @@ export class BrowserDeviceHost {
    *  name ('cutoff') or path ('/cutoff'); choice names and true/false for discrete controls. */
   setControl(control: ControlSelector, value: ParameterInput): Promise<number>;
   /** Apply several controls as one acknowledged group. Returns the updated values snapshot. */
-  setControls(values: Readonly<Record<string, ParameterInput>>): Promise<Readonly<Record<string, number>>>;
+  setControls(
+    values: Readonly<Record<string, ParameterInput>>,
+  ): Promise<Readonly<Record<string, number>>>;
   /** The current accepted value. */
   getControl(control: ControlSelector): number;
   /** Called after each accepted change. Returns an unsubscribe function. */

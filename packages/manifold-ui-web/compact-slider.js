@@ -4,16 +4,15 @@ const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const round = (value) => Math.floor(value + 0.5);
 
 export function rgba(argb) {
-  if (typeof argb === "string") return argb;
+  if (typeof argb === 'string') return argb;
   const value = argb;
   return `rgba(${(value >>> 16) & 255},${(value >>> 8) & 255},${value & 255},${((value >>> 24) & 255) / 255})`;
 }
 
 export function brighten(hex, amount) {
   const value = Number.parseInt(hex.slice(1), 16);
-  const channels = [16, 8, 0].map((shift) =>
-    Math.min(255, ((value >>> shift) & 255) + amount));
-  return `#${channels.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+  const channels = [16, 8, 0].map((shift) => Math.min(255, ((value >>> shift) & 255) + amount));
+  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
 }
 
 export function fillRoundedRect(ctx, x, y, width, height, radius, color) {
@@ -30,50 +29,55 @@ export function drawText(ctx, text, x, y, width, height, color, align, fontSize)
   ctx.rect(x, y, width, height);
   ctx.clip();
   ctx.font = `${fontSize}px sans-serif`;
-  ctx.textBaseline = "top";
+  ctx.textBaseline = 'top';
   ctx.fillStyle = rgba(color);
   // RuntimeNodeRenderer.cpp applies a 4px text inset on both alignments.
   const measured = ctx.measureText(text);
-  const textX = align === "right"
-    ? x + Math.max(0, width - measured.width - 4)
-    : align === "center"
-      ? x + Math.max(0, (width - measured.width) / 2)
-      : x + 4;
+  const textX =
+    align === 'right'
+      ? x + Math.max(0, width - measured.width - 4)
+      : align === 'center'
+        ? x + Math.max(0, (width - measured.width) / 2)
+        : x + 4;
   const textY = y + Math.max(0, (height - fontSize) / 2);
   ctx.fillText(text, textX, textY);
   ctx.restore();
 }
 
 export function mountCompactSlider(element, spec = {}) {
-  const DEFAULT_STYLE = { colour: "#6e9cd2", bg: "#1b1f26" };
+  const DEFAULT_STYLE = { colour: '#6e9cd2', bg: '#1b1f26' };
   let style = { ...DEFAULT_STYLE, ...(spec.style ?? {}) };
-  const canvas = document.createElement("canvas");
-  canvas.style.display = "block";
-  canvas.style.width = "100%";
-  canvas.style.height = "100%";
+  const canvas = document.createElement('canvas');
+  canvas.style.display = 'block';
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
   element.append(canvas);
   element.tabIndex = 0;
-  element.setAttribute("role", "slider");
-  element.setAttribute("aria-orientation", "horizontal");
-  element.style.touchAction = "none";
+  element.setAttribute('role', 'slider');
+  element.setAttribute('aria-orientation', 'horizontal');
+  element.style.touchAction = 'none';
   const min = spec.min ?? 0;
   const max = spec.max ?? 1;
   const step = spec.step ?? 0;
   const defaultValue = spec.value ?? min;
   let value = defaultValue;
-  let label = spec.label ?? "";
+  let label = spec.label ?? '';
   let hovered = false;
   let dragging = false;
   let pointerAnchor;
   let fineDrag = false;
   let onChange = () => {};
   const logarithmic = spec.scale === 'log' && min > 0 && max > min;
-  const toUnit = next => logarithmic ? Math.log(next / min) / Math.log(max / min) : (next - min) / Math.max(.001, max - min);
-  const fromUnit = unit => logarithmic ? min * Math.pow(max / min, unit) : min + unit * (max - min);
+  const toUnit = (next) =>
+    logarithmic
+      ? Math.log(next / min) / Math.log(max / min)
+      : (next - min) / Math.max(0.001, max - min);
+  const fromUnit = (unit) =>
+    logarithmic ? min * Math.pow(max / min, unit) : min + unit * (max - min);
 
   function formatValue() {
     if (spec.format) return spec.format(value);
-    const suffix = spec.suffix ?? "";
+    const suffix = spec.suffix ?? '';
     if (step >= 1) return `${round(value)}${suffix}`;
     if (Math.abs(value) >= 1000) return `${value.toFixed(0)}${suffix}`;
     if (Math.abs(value) >= 100) return `${value.toFixed(1)}${suffix}`;
@@ -92,19 +96,31 @@ export function mountCompactSlider(element, spec = {}) {
       canvas.width = pixelWidth;
       canvas.height = pixelHeight;
     }
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext('2d');
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     fillRoundedRect(ctx, 0, 0, width, height, 2, style.bg);
     const fill = dragging
       ? brighten(style.colour, 20)
-      : hovered ? brighten(style.colour, 10) : style.colour;
+      : hovered
+        ? brighten(style.colour, 10)
+        : style.colour;
     const baseT = clamp(toUnit(value), 0, 1);
     const fontSize = spec.fontSize ?? Math.min(10, Math.max(7, height - 4));
     if (spec.bidirectional) {
-      const centerX = round(width * clamp(((min + max) / 2 - min) / Math.max(.001, max - min), 0, 1));
+      const centerX = round(
+        width * clamp(((min + max) / 2 - min) / Math.max(0.001, max - min), 0, 1),
+      );
       const valueX = round(width * baseT);
-      fillRoundedRect(ctx, Math.min(centerX, valueX), 0, Math.abs(valueX - centerX), height, 2, fill);
+      fillRoundedRect(
+        ctx,
+        Math.min(centerX, valueX),
+        0,
+        Math.abs(valueX - centerX),
+        height,
+        2,
+        fill,
+      );
       ctx.fillStyle = rgba(0x70e2e8f0);
       ctx.fillRect(Math.max(0, centerX - 1), 2, 2, Math.max(1, height - 4));
     } else {
@@ -112,22 +128,34 @@ export function mountCompactSlider(element, spec = {}) {
     }
     fillRoundedRect(ctx, 0, 0, width, height, 2, hovered ? 0x50000000 : 0x44000000);
     if (label) {
-      let caption = label, labelWidth = Math.max(1, width - 6);
+      let caption = label,
+        labelWidth = Math.max(1, width - 6);
       if (spec.fitLabel && spec.showValue !== false) {
         ctx.font = `${fontSize}px sans-serif`;
-        labelWidth = Math.max(1,width-ctx.measureText(formatValue()).width-18);
-        if (ctx.measureText(caption).width > labelWidth-8) {
-          while(caption.length && ctx.measureText(caption+'…').width > labelWidth-8) caption=caption.slice(0,-1);
+        labelWidth = Math.max(1, width - ctx.measureText(formatValue()).width - 18);
+        if (ctx.measureText(caption).width > labelWidth - 8) {
+          while (caption.length && ctx.measureText(caption + '…').width > labelWidth - 8)
+            caption = caption.slice(0, -1);
           caption += '…';
         }
       }
-      drawText(ctx, caption, 4, 1, labelWidth, height, 0xb0000000, "left", fontSize);
-      drawText(ctx, caption, 3, 0, labelWidth, height, style.text ?? 0xfff8fafc, "left", fontSize);
+      drawText(ctx, caption, 4, 1, labelWidth, height, 0xb0000000, 'left', fontSize);
+      drawText(ctx, caption, 3, 0, labelWidth, height, style.text ?? 0xfff8fafc, 'left', fontSize);
     }
     if (spec.showValue !== false) {
       const formatted = formatValue();
-      drawText(ctx, formatted, 4, 1, Math.max(1, width - 6), height, 0xb0000000, "right", fontSize);
-      drawText(ctx, formatted, 3, 0, Math.max(1, width - 6), height, style.text ?? 0xffe2e8f0, "right", fontSize);
+      drawText(ctx, formatted, 4, 1, Math.max(1, width - 6), height, 0xb0000000, 'right', fontSize);
+      drawText(
+        ctx,
+        formatted,
+        3,
+        0,
+        Math.max(1, width - 6),
+        height,
+        style.text ?? 0xffe2e8f0,
+        'right',
+        fontSize,
+      );
     }
   }
 
@@ -137,8 +165,8 @@ export function mountCompactSlider(element, spec = {}) {
     const normalized = clamp(numeric, min, max);
     if (normalized === value) return;
     value = normalized;
-    element.setAttribute("aria-valuenow", String(value));
-    element.setAttribute("aria-valuetext", formatValue());
+    element.setAttribute('aria-valuenow', String(value));
+    element.setAttribute('aria-valuetext', formatValue());
     paint();
     if (emit) onChange(value);
   }
@@ -146,69 +174,90 @@ export function mountCompactSlider(element, spec = {}) {
   function valueFromPointer(event) {
     const bounds = element.getBoundingClientRect();
     const fraction = clamp((event.clientX - bounds.left) / Math.max(1, bounds.width), 0, 1);
-    const unit = fineDrag ? clamp(pointerAnchor.unit + (event.clientX - pointerAnchor.x) / Math.max(1, bounds.width) * .1, 0, 1) : fraction;
+    const unit = fineDrag
+      ? clamp(
+          pointerAnchor.unit +
+            ((event.clientX - pointerAnchor.x) / Math.max(1, bounds.width)) * 0.1,
+          0,
+          1,
+        )
+      : fraction;
     const raw = fromUnit(unit);
     const snapped = step > 0 ? round(raw / step) * step : raw;
     setValue(clamp(snapped, min, max), true);
   }
 
-  element.addEventListener("pointerdown", (event) => {
+  element.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     dragging = true;
     fineDrag = event.shiftKey;
-    pointerAnchor = {x:event.clientX,unit:toUnit(value)};
-    element.focus({preventScroll:true});
+    pointerAnchor = { x: event.clientX, unit: toUnit(value) };
+    element.focus({ preventScroll: true });
     element.setPointerCapture(event.pointerId);
     valueFromPointer(event);
     paint();
   });
-  element.addEventListener("pointermove", (event) => {
+  element.addEventListener('pointermove', (event) => {
     if (dragging) valueFromPointer(event);
   });
-  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     element.addEventListener(name, () => {
       dragging = false;
       paint();
     });
   }
-  element.addEventListener("pointerenter", () => { hovered = true; paint(); });
-  element.addEventListener("pointerleave", () => { hovered = false; paint(); });
-  element.addEventListener("dblclick", () => setValue(defaultValue, true));
-  element.addEventListener("keydown", (event) => {
+  element.addEventListener('pointerenter', () => {
+    hovered = true;
+    paint();
+  });
+  element.addEventListener('pointerleave', () => {
+    hovered = false;
+    paint();
+  });
+  element.addEventListener('dblclick', () => setValue(defaultValue, true));
+  element.addEventListener('keydown', (event) => {
     const increment = (step || (max - min) / 100) / (event.shiftKey ? 10 : 1);
-    const delta = event.key === "ArrowRight" || event.key === "ArrowUp"
-      ? increment : event.key === "ArrowLeft" || event.key === "ArrowDown"
-        ? -increment : 0;
+    const delta =
+      event.key === 'ArrowRight' || event.key === 'ArrowUp'
+        ? increment
+        : event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+          ? -increment
+          : 0;
     if (delta) {
-      const next = logarithmic ? fromUnit(clamp(toUnit(value) + Math.sign(delta) * (event.shiftKey ? .001 : .01), 0, 1)) : round((value + delta) / increment) * increment;
+      const next = logarithmic
+        ? fromUnit(clamp(toUnit(value) + Math.sign(delta) * (event.shiftKey ? 0.001 : 0.01), 0, 1))
+        : round((value + delta) / increment) * increment;
       setValue(clamp(next, min, max), true);
-    }
-    else if (event.key === "Home") setValue(min, true);
-    else if (event.key === "End") setValue(max, true);
+    } else if (event.key === 'Home') setValue(min, true);
+    else if (event.key === 'End') setValue(max, true);
     else return;
     event.preventDefault();
   });
-  element.setAttribute("aria-valuemin", String(min));
-  element.setAttribute("aria-valuemax", String(max));
-  element.setAttribute("aria-valuenow", String(value));
-  element.setAttribute("aria-valuetext", formatValue());
-  element.setAttribute("aria-label", label);
-  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => paint());
+  element.setAttribute('aria-valuemin', String(min));
+  element.setAttribute('aria-valuemax', String(max));
+  element.setAttribute('aria-valuenow', String(value));
+  element.setAttribute('aria-valuetext', formatValue());
+  element.setAttribute('aria-label', label);
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => paint());
   return {
     getValue: () => value,
     setValue,
     setStyle(next) {
       const merged = { ...DEFAULT_STYLE, ...(next ?? {}) };
-      if (merged.colour === style.colour && merged.bg === style.bg && merged.text === style.text) return;
-      style = merged; paint();
-    },
-    setLabel(next) {
-      if (label === String(next ?? "")) return;
-      label = String(next ?? "");
-      element.setAttribute("aria-label", label);
+      if (merged.colour === style.colour && merged.bg === style.bg && merged.text === style.text)
+        return;
+      style = merged;
       paint();
     },
-    onChange(callback) { onChange = callback; },
+    setLabel(next) {
+      if (label === String(next ?? '')) return;
+      label = String(next ?? '');
+      element.setAttribute('aria-label', label);
+      paint();
+    },
+    onChange(callback) {
+      onChange = callback;
+    },
     paint,
   };
 }

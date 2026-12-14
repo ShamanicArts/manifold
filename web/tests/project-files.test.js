@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {LiveProjectRuntime} from 'manifold/live-project';
-import {projectFileDataUrl} from 'manifold/project-files';
-import {getProgram} from 'manifold/examples/primitive-library';
+import {projectFileDataUrl} from '../../packages/manifold/project-files.js';
+import {getProgram} from '../../packages/manifold/examples/primitive-library.mjs';
 
 test('project files survive save, restore and undo without publishing an audio graph', async () => {
   let graphPublications=0;

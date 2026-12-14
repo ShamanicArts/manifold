@@ -5,7 +5,9 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
 
-const { chromium } = createRequire(new URL('../../../web/package.json', import.meta.url))('playwright-core');
+const { chromium } = createRequire(new URL('../../../web/package.json', import.meta.url))(
+  'playwright-core',
+);
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
   chromiumSandbox: true,
@@ -18,10 +20,12 @@ const server = createServer(({ url }, res) => {
   if (!/^\/(?:[\w.-]+\.js|runtime\/manifold(?:-prepared)?\.wasm)$/.test(url))
     return res.writeHead(404).end();
   res.setHeader('Content-Type', url.endsWith('.wasm') ? 'application/wasm' : 'text/javascript');
-  createReadStream(new URL('..' + url, import.meta.url)).on('error', () => res.writeHead(404).end()).pipe(res);
+  createReadStream(new URL('..' + url, import.meta.url))
+    .on('error', () => res.writeHead(404).end())
+    .pipe(res);
 });
 try {
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.evaluate(async () => {
@@ -44,7 +48,12 @@ try {
 
     const fx = createEffect({ id: 'volume', name: 'Volume' });
     const amp = fx.add('amp', gain);
-    const volume = fx.control('volume', amp.parameters.level, { label: 'Volume', min: 0, max: 1, default: 1 });
+    const volume = fx.control('volume', amp.parameters.level, {
+      label: 'Volume',
+      min: 0,
+      max: 1,
+      default: 1,
+    });
     fx.connect(fx.inputs.audio, amp.inputs.audio);
     fx.connect(amp.outputs.out, fx.outputs.audio);
 
@@ -60,7 +69,7 @@ try {
       const output = context.createAnalyser();
       output.connect(context.destination);
       const peak = async () => {
-        await new Promise(resolve => setTimeout(resolve, 180));
+        await new Promise((resolve) => setTimeout(resolve, 180));
         const samples = new Float32Array(output.fftSize);
         output.getFloatTimeDomainData(samples);
         return Math.max(...samples.map(Math.abs));
@@ -80,11 +89,24 @@ try {
       const shared = context.state;
       await context.close();
 
-      const failed = await startInstrument(keys, { preparedWasmUrl: '/missing.wasm' })
-        .then(() => false, () => true);
-      return { owned, shared, sounding, muted, restored, released, failed, afterFailure: contexts.at(-1).state };
+      const failed = await startInstrument(keys, { preparedWasmUrl: '/missing.wasm' }).then(
+        () => false,
+        () => true,
+      );
+      return {
+        owned,
+        shared,
+        sounding,
+        muted,
+        restored,
+        released,
+        failed,
+        afterFailure: contexts.at(-1).state,
+      };
     }
-    document.querySelector('button').onclick = () => { window.result = run(); };
+    document.querySelector('button').onclick = () => {
+      window.result = run();
+    };
   });
   await page.click('button');
   const result = await page.evaluate(() => window.result);
