@@ -179,9 +179,21 @@ export function lowerDevice(device, { previous } = {}) {
     }
     return context.handles.get(target.node).parameter(target.parameter);
   }
+  function parameterInput(context, target) {
+    if (target.node.device) {
+      const child = context.children.get(target.node);
+      return parameterInput(child, child.state.controls.get(target.parameter).target);
+    }
+    return context.handles.get(target.node).input(target.parameter);
+  }
   for (const context of contexts) {
     for (const edge of context.state.connections) {
       const to = references.get(edge.to);
+      if (to.controlTarget) {
+        const from = source(context, edge.from);
+        if (from) graph.connect(from, parameterInput(context, to.controlTarget));
+        continue;
+      }
       if (to.boundary || to.lanes || to.node.device) continue;
       const from = source(context, edge.from);
       if (from) graph.connect(from, context.handles.get(to.node).input(to.name));
@@ -396,6 +408,12 @@ export function lowerDevice(device, { previous } = {}) {
             return data.channels === undefined || data.channels === 2
               ? { boundary: data.boundary, name: data.key }
               : null;
+          if (data.controlTarget)
+            return {
+              key: data.controlTarget.node.key,
+              direction: 'inputs',
+              name: data.controlTarget.parameter,
+            };
           return { key: data.node.key, direction: data.direction, name: data.name };
         };
         return { from: endpoint(edge.from), to: endpoint(edge.to) };

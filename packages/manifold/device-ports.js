@@ -6,9 +6,66 @@ import { GraphContractError } from './graph-workspace.js';
 // the audio thread.
 export const devices = new WeakMap();
 export const references = new WeakMap();
-export const fail = (message) => {
-  throw new GraphContractError('invalid-device', message);
+export const fail = (message, details) => {
+  throw new GraphContractError('invalid-device', message, details);
 };
+
+function editDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let best = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        best = Math.min(best, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = best;
+    }
+  }
+  return dp[m][n];
+}
+
+export function suggestClosest(input, candidates, limit = 3) {
+  const needle = String(input ?? '')
+    .trim()
+    .toLowerCase();
+  if (!needle) return [];
+  const maxDist = Math.max(2, Math.floor(needle.length / 2));
+  const scored = [];
+  for (const candidate of candidates) {
+    const lower = String(candidate).toLowerCase();
+    const dist = editDistance(needle, lower);
+    const contains = lower.includes(needle) || needle.includes(lower);
+    if (dist <= maxDist || contains) {
+      scored.push({ candidate, score: contains ? Math.min(dist, 1) : dist });
+    }
+  }
+  scored.sort((a, b) => a.score - b.score || a.candidate.localeCompare(b.candidate));
+  return scored.slice(0, limit).map((item) => item.candidate);
+}
+
+export function formatDidYouMean(suggestions) {
+  if (!suggestions?.length) return '';
+  const quoted = suggestions.map((s) => `"${s}"`).join(', ');
+  return ` Did you mean ${quoted}?`;
+}
+
+export function autoKey(state, rawBase) {
+  const clean =
+    String(rawBase ?? 'node')
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'node';
+  if (!state.nodes.has(clean)) return clean;
+  for (let i = 2; ; i++) {
+    const candidate = `${clean}-${i}`;
+    if (!state.nodes.has(candidate)) return candidate;
+  }
+}
 export const named = (value) => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value))
     fail('Use a stable name containing letters, digits, underscores or hyphens');
@@ -121,5 +178,7 @@ export const portLabel = (ref) => {
   const data = references.get(ref);
   if (data.lanes) return 'selected channels';
   if (data.boundary) return `device.${data.boundary}.${data.key}`;
+  if (data.controlTarget)
+    return `${data.controlTarget.node.key}.controls.${data.controlTarget.parameter}`;
   return `${data.node.key}.${data.direction}.${data.name}`;
 };

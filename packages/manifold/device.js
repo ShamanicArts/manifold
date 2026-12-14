@@ -3,6 +3,7 @@ import {
   CHAINABLE,
   audio,
   audioReference,
+  autoKey,
   devices,
   fail,
   isPrimary,
@@ -199,8 +200,16 @@ export function createDevice({ id, name } = {}) {
       return validateDevice(device);
     },
     // options: { config?: constructor configuration, ...initial parameter values }.
-    add(key, definition, options = {}) {
-      return addInstance(device, state, key, definition, options);
+    // Key may be omitted: add(extendedOscillator, { waveform: 'supersaw' }) auto-derives a stable key.
+    add(keyOrDef, defOrOpts, maybeOpts = {}) {
+      if (typeof keyOrDef === 'string') {
+        return addInstance(device, state, keyOrDef, defOrOpts, maybeOpts);
+      }
+      if (keyOrDef && typeof keyOrDef === 'object') {
+        const base = keyOrDef.type ?? devices.get(keyOrDef)?.id ?? 'node';
+        return addInstance(device, state, autoKey(state, base), keyOrDef, defOrOpts ?? {});
+      }
+      return addInstance(device, state, keyOrDef, defOrOpts, maybeOpts);
     },
     control(key, parameter, options) {
       return declareControl(device, state, key, parameter, options);
@@ -214,17 +223,25 @@ export function createDevice({ id, name } = {}) {
     preset(name, values) {
       return declarePreset(device, state, name, values);
     },
-    mix(key, stages, options) {
-      return addMix(device, key, stages, options);
+    mix(keyOrStages, stagesOrOpts, maybeOpts) {
+      return addMix(device, state, keyOrStages, stagesOrOpts, maybeOpts);
     },
-    wetDry(key, source, wetStages, options) {
-      return addWetDry(device, key, source, wetStages, options);
+    wetDry(keyOrSource, sourceOrWet, wetOrOpts, maybeOpts) {
+      return addWetDry(device, state, keyOrSource, sourceOrWet, wetOrOpts, maybeOpts);
     },
-    modulate(key, sourcePort, targetPort, options) {
-      return addModulate(device, key, sourcePort, targetPort, options);
+    modulate(keyOrSource, sourceOrTarget, targetOrOpts, maybeOpts) {
+      return addModulate(device, state, keyOrSource, sourceOrTarget, targetOrOpts, maybeOpts);
     },
-    poly(key, voiceCount, buildVoice, options) {
-      return addPoly(device, state, createDevice, key, voiceCount, buildVoice, options);
+    poly(keyOrCount, countOrBuilder, builderOrOpts, maybeOpts) {
+      return addPoly(
+        device,
+        state,
+        createDevice,
+        keyOrCount,
+        countOrBuilder,
+        builderOrOpts,
+        maybeOpts,
+      );
     },
     group(id, instances, { label } = {}) {
       named(id);

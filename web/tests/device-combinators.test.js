@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   adEnvelope,
   adsr,
+  chorus,
   clock,
   compressor,
   createEffect,
@@ -13,11 +17,14 @@ import {
   delay,
   distortion,
   extendedOscillator,
+  gain,
   lfo,
+  limiter,
   modulatedSvf,
   noiseGate,
   panner,
   reverb,
+  shimmer,
   svf,
 } from '@shamanicarts/manifold';
 import { compareAudio, renderDevice } from '@shamanicarts/manifold/headless';
@@ -178,4 +185,118 @@ test('new core & FX primitives (dcBlocker, panner, delay, adEnvelope, noiseGate,
   assert.ok(leftPanned.stats.perChannel[0].rms > leftPanned.stats.perChannel[1].rms * 5);
   assert.ok(rightPanned.stats.perChannel[1].rms > rightPanned.stats.perChannel[0].rms * 5);
   assert.equal(compareAudio(leftPanned.outputs, rightPanned.outputs).audibleDifference, true);
+});
+
+test('macro composes with poly() ganged controls and optional node IDs lower & render cleanly', async () => {
+  const synth = createInstrument({ id: 'ergonomic-poly', name: 'Ergonomic Poly' });
+  const voices = synth.poly(4, (voice) => {
+    const osc = voice.add(extendedOscillator, {
+      waveform: 'supersaw',
+      unisonVoices: 3,
+      detuneCents: 12,
+      level: 0.75,
+    });
+    const filt = voice.add(modulatedSvf, { mode: 'lowpass', cutoff: 800, resonance: 0.35 });
+    const amp = voice.add(adsr, { attack: 0.005, decay: 0.12, sustain: 0.75, release: 0.25 });
+    voice.connect(voice.inputs.pitch, osc.inputs.frequency);
+    voice.connect(voice.inputs.gate, amp.inputs.gate);
+    voice.level(amp.outputs.level);
+    voice.chain(osc, filt, amp, voice.outputs.audio);
+    voice.expose('Voice', {
+      cutoff: filt.parameters.cutoff,
+      detune: osc.parameters.detuneCents,
+    });
+  });
+  const space = synth.add(reverb, { mix: 0.2 }); // optional node ID + 'mix' alias for reverb.wet!
+  synth.chain(synth.inputs.midi, voices, space, synth.outputs.audio);
+
+  // Macro directly targets ganged poly controls AND a processor parameter!
+  const bloom = synth.macro(
+    'bloom',
+    [
+      [voices.controls.cutoff, 300, 9000],
+      [voices.controls.detune, 4, 35],
+      [space.parameters.wet, 0.1, 0.65],
+    ],
+    { label: 'Bloom', default: 0.2 },
+  );
+  assert.equal(bloom.path, '/bloom');
+  assert.equal(synth.validate().valid, true);
+  assert.deepEqual(synth.validate().warnings, []);
+
+  const chord = [
+    { note: 60, velocity: 100, start: 0.01, duration: 0.45 },
+    { note: 64, velocity: 100, start: 0.01, duration: 0.45 },
+    { note: 67, velocity: 100, start: 0.01, duration: 0.45 },
+  ];
+  const dark = await renderDevice(synth, { seconds: 0.5, notes: chord, controls: { bloom: 0 } });
+  const bright = await renderDevice(synth, { seconds: 0.5, notes: chord, controls: { bloom: 1 } });
+  assert.equal(dark.stats.silent, false);
+  assert.equal(bright.stats.silent, false);
+  assert.equal(compareAudio(dark.outputs, bright.outputs).audibleDifference, true);
+});
+
+test('canonical parameter aliases, conflict checks, fuzzy suggestions, and native .ts CLI support work', () => {
+  const fx = createEffect({ id: 'aliases-fx', name: 'Aliases FX' });
+  const c = fx.add(chorus, { rate: 0.6, mix: 0.4 });
+  const s = fx.add(shimmer, { cutoff: 5500, mix: 0.2 });
+  const d = fx.add(dcBlocker, { cutoff: 25 });
+  const g = fx.add(gain, { gain: 0.85 });
+  const l = fx.add(limiter, { ceilingDb: -1.5 });
+  const blend = fx.wetDry(fx.inputs.audio, [c, s, d, g, l], { mix: 0.8 });
+  fx.connect(blend, fx.outputs.audio);
+  assert.equal(fx.validate().valid, true);
+
+  // Conflicting alias + canonical key fails loudly (no silent shadowing).
+  assert.throws(
+    () => fx.add(chorus, { rate: 1, rateHz: 2 }),
+    /Conflicting .* both set "rateHz"/,
+  );
+
+  // Misspelled parameter includes fuzzy "Did you mean" suggestion & details.suggestions.
+  assert.throws(
+    () => fx.add(modulatedSvf, { cutof: 1200 }),
+    (err) => {
+      assert.match(err.message, /Did you mean "cutoff"/);
+      assert.ok(err.details?.suggestions?.includes('cutoff'));
+      return true;
+    },
+  );
+
+  // Native erasable TypeScript (.ts) device loads cleanly in `manifold inspect` and `render`.
+  const dir = mkdtempSync(path.join(tmpdir(), 'manifold-ts-cli-'));
+  try {
+    const tsFile = path.join(dir, 'typed-fx.ts');
+    const manifoldUrl = new URL('../../packages/manifold/index.js', import.meta.url).href;
+    writeFileSync(
+      tsFile,
+      `import { createEffect, modulatedSvf } from ${JSON.stringify(manifoldUrl)};
+interface FxOpts { cutoff: number; }
+const cfg: FxOpts = { cutoff: 1800 };
+const fx = createEffect({ id: 'typed-fx', name: 'Typed FX' });
+const filt = fx.add(modulatedSvf, { mode: 'lowpass', cutoff: cfg.cutoff });
+fx.chain(fx.inputs.audio, filt, fx.outputs.audio);
+fx.expose('Filter', { cutoff: filt.parameters.cutoff });
+export default fx;
+`,
+    );
+    const inspected = JSON.parse(
+      execFileSync(process.execPath, [CLI, 'inspect', tsFile, '--json'], { encoding: 'utf8' }),
+    );
+    assert.equal(inspected.ok, true);
+    assert.equal(inspected.valid, true);
+    assert.equal(inspected.controls.length, 1);
+
+    const rendered = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [CLI, 'render', tsFile, '--input', 'chord', '--seconds', '0.25', '--json'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(rendered.stats.silent, false);
+    assert.equal(rendered.stats.nanCount, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

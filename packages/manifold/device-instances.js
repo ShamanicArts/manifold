@@ -3,11 +3,38 @@ import {
   audioReference,
   devices,
   fail,
+  formatDidYouMean,
   named,
   ordered,
   reference,
   references,
+  suggestClosest,
 } from './device-ports.js';
+
+// Unambiguous cross-primitive synonyms resolved only when the alias is not
+// already a native parameter on that primitive (never silently shadowed).
+const PARAMETER_ALIASES = Object.freeze({
+  rate: ['rateHz'],
+  rateHz: ['rate'],
+  cutoff: ['cutoffHz'],
+  cutoffHz: ['cutoff'],
+  mix: ['wet', 'wetMix'],
+  wet: ['mix', 'wetMix'],
+  gain: ['level'],
+  ceilingDb: ['thresholdDb'],
+  time: ['timeMs'],
+});
+
+function resolveCanonicalParamName(parameters, name) {
+  if (Object.hasOwn(parameters, name)) return name;
+  const candidates = PARAMETER_ALIASES[name];
+  if (candidates) {
+    for (const target of candidates) {
+      if (Object.hasOwn(parameters, target)) return target;
+    }
+  }
+  return null;
+}
 
 // A processor (rich primitive or custom node) added to a Device. Options are
 // { config?: constructor configuration, ...initial parameter values }.
@@ -78,15 +105,29 @@ export function addInstance(device, state, key, definition, options = {}) {
     configure(values) {
       if (!values || Array.isArray(values) || typeof values !== 'object')
         fail('configure expects named initial parameter values');
-      for (const name of Object.keys(values))
-        if (!Object.hasOwn(parameters, name)) {
-          const available = Object.keys(parameters).join(', ') || 'none';
+      const canonicalEntries = [];
+      const seenCanonical = new Map();
+      const paramNames = Object.keys(parameters);
+      for (const [rawName, value] of Object.entries(values)) {
+        const canonicalName = resolveCanonicalParamName(parameters, rawName);
+        if (!canonicalName) {
+          const suggestions = suggestClosest(rawName, paramNames);
+          const available = paramNames.join(', ') || 'none';
           fail(
-            `Unknown ${key} (${canonical.type}) parameter "${name}". Available parameters: ${available}; constructor options go in { config }`,
+            `Unknown ${key} (${canonical.type}) parameter "${rawName}".${formatDidYouMean(suggestions)} Available parameters: ${available}; constructor options go in { config }`,
+            { suggestions, available: paramNames },
           );
         }
+        if (seenCanonical.has(canonicalName)) {
+          fail(
+            `Conflicting ${key} (${canonical.type}) parameters "${seenCanonical.get(canonicalName)}" and "${rawName}" both set "${canonicalName}"`,
+          );
+        }
+        seenCanonical.set(canonicalName, rawName);
+        canonicalEntries.push([canonicalName, value]);
+      }
       const resolved = Object.fromEntries(
-        Object.entries(values).map(([name, value]) => [
+        canonicalEntries.map(([name, value]) => [
           name,
           resolveParameterValue(parameters[name], value, `${key}.${name}`),
         ]),
@@ -160,15 +201,20 @@ export function addDevice(owner, state, key, definition) {
     controls,
     parameters: controls,
     configure(values) {
-      if (
-        !values ||
-        Array.isArray(values) ||
-        typeof values !== 'object' ||
-        Object.keys(values).some((name) => !Object.hasOwn(controls, name))
-      )
+      if (!values || Array.isArray(values) || typeof values !== 'object')
         fail(
           `Configure ${key} using its declared controls: ${Object.keys(controls).join(', ') || 'none'}`,
         );
+      const controlNames = Object.keys(controls);
+      for (const name of Object.keys(values)) {
+        if (!Object.hasOwn(controls, name)) {
+          const suggestions = suggestClosest(name, controlNames);
+          fail(
+            `Unknown ${key} control "${name}".${formatDidYouMean(suggestions)} Available controls: ${controlNames.join(', ') || 'none'}`,
+            { suggestions, available: controlNames },
+          );
+        }
+      }
       const resolved = {};
       for (const [name, value] of Object.entries(values)) {
         const control = controls[name];

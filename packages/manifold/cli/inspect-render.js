@@ -8,7 +8,7 @@ import { loadDeviceModule, parseCompares, parseControlAssignments } from './args
 export async function cmdInspect(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
-      'Usage: manifold inspect <device.js> [--json]\n  Lower and validate a Device, listing buses, nodes, edges, controls, and warnings. Exits 2 on error.',
+      'Usage: manifold inspect <device.js | device.ts> [--json]\n  Lower and validate a Device, listing buses, nodes, edges, controls, and warnings. Exits 2 on error.',
     );
     return positionals[0] ? 0 : 2;
   }
@@ -92,6 +92,7 @@ export async function cmdInspect(positionals, flags) {
     });
 
   const summary = {
+    ok: true,
     file: abs,
     identity,
     io: {

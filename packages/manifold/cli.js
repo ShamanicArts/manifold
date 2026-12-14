@@ -66,7 +66,14 @@ main()
   .catch((err) => {
     const message = err?.message ?? String(err);
     if (process.argv.includes('--json')) {
-      console.log(JSON.stringify({ ok: false, error: message }, null, 2));
+      const suggestions = err?.details?.suggestions;
+      const errorObj = {
+        code: err?.code ?? err?.name ?? 'error',
+        message,
+        ...(Array.isArray(suggestions) && suggestions.length ? { suggestions } : {}),
+        ...(err?.details && Object.keys(err.details).length ? { details: err.details } : {}),
+      };
+      console.log(JSON.stringify({ ok: false, valid: false, error: errorObj }, null, 2));
     } else {
       console.error(message);
     }
