@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { workletGraph } from '../../packages/manifold/graph-host.js';
 import assert from 'node:assert/strict';
 import { createGraphWorkspace, GraphWorkspace, getPrimitive } from 'manifold/graph';
 import { parseGraphBundle } from '../src/graph/topology.js';
@@ -38,7 +39,7 @@ test('normal Wasm honors configured capture capacity through actual record and p
   let Worklet;
   globalThis.AudioWorkletProcessor=class {constructor(){this.sent=[];this.port={postMessage:message=>this.sent.push(message)};}};
   globalThis.registerProcessor=(_,processor)=>{Worklet=processor;};
-  await import('../src/audio/worklet-processor.js');
+  await import('../../packages/manifold/runtime/worklet-processor.js');
   const graph=createGraphWorkspace(),loop=graph.add('loop-capture',{id:2,config:{capacitySeconds:.05}});
   const gain=graph.add('fixed-gain',{id:4,config:{gain:.25}});
   graph.connect(graph.input.output('out'),loop.input('audio'));graph.connect(loop.output('out'),gain.input('audio'));
@@ -46,7 +47,7 @@ test('normal Wasm honors configured capture capacity through actual record and p
   const worklet=new Worklet();await worklet.port.onmessage({data:{type:'init',
     wasmBytes:readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm',import.meta.url)),
     nodeModules:[readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-looper.wasm',import.meta.url))],
-    graph:{...graph.toProject().signal,patchable:true}}});
+    graph:workletGraph({...graph.toProject().signal,patchable:true})}});
   assert.equal(worklet.sent.at(-1).type,'ready');
   const parameter=async(id,value)=>{await worklet.port.onmessage({data:{type:'parameter-request',requestId:id+1,nodeId:2,id,value}});assert.equal(worklet.sent.at(-1).accepted,true);};
   await parameter(0,1);

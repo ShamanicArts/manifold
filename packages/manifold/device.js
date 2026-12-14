@@ -1,4 +1,4 @@
-import { GraphWorkspace, GraphContractError, getPrimitive, parameterValue } from './graph-workspace.js';
+import { GraphWorkspace, GraphContractError, getPrimitive, parameterValue, resolveParameterValue } from './graph-workspace.js';
 import { svf, oscillator } from './primitives.js';
 import { graphCanvasId } from './audio-graphs.js';
 
@@ -97,6 +97,20 @@ export const sineOscillator = Object.freeze({
   defaults: Object.freeze({ waveform: 0 }),
 });
 
+// Signals a chain follows when neither side names a port. Control inputs exist
+// for every parameter, so control wiring always names its ports.
+const CHAINABLE = new Set(['audio', 'midi', 'partials']);
+// When a stage has several ports of one signal, the conventionally named one
+// (inputs.audio / inputs.midi / outputs.out) is its main port.
+const isPrimary = (port, direction) =>
+  direction === 'outputs' ? port.name === 'out' || port.name === port.signal : port.name === port.signal || port.name === 'in';
+const portLabel = (ref) => {
+  const data = references.get(ref);
+  if (data.lanes) return 'selected channels';
+  if (data.boundary) return `device.${data.boundary}.${data.key}`;
+  return `${data.node.key}.${data.direction}.${data.name}`;
+};
+
 /** Stable authored identity and display name are separate; neither is a plug-in export ID. */
 export function createDevice({ id, name } = {}) {
   named(id);
@@ -148,6 +162,54 @@ export function createDevice({ id, name } = {}) {
     state[direction].set(key, ref);
     return ref;
   };
+  // A stage's ports on one side: a port reference is itself; a processor or
+  // nested Device offers all its ports of that direction.
+  const stage = (value, direction) => {
+    const data = references.get(value);
+    if (!data || data.owner !== device) fail('References must belong to this device');
+    if (data.direction)
+      return { explicit: true, label: portLabel(value), ports: data.direction === direction ? [value] : [] };
+    if (data.node && data.parameter === undefined && !data.target)
+      return { explicit: false, label: data.node.key, ports: Object.values(value[direction]) };
+    fail('Connect ports, processors or nested Devices');
+  };
+  const matchPorts = (from, to) => {
+    const a = stage(from, 'outputs'),
+      b = stage(to, 'inputs');
+    if (!a.ports.length) fail(`${a.label} is an input; it can only receive a connection`);
+    if (!b.ports.length) fail(`${b.label} is an output; it can only send a connection`);
+    if (a.explicit && b.explicit) return [from, to];
+    const usable = (port) => a.explicit || b.explicit || CHAINABLE.has(port.signal);
+    const outs = a.ports.filter(usable),
+      ins = b.ports.filter(usable);
+    const signals = [...new Set(outs.map((port) => port.signal))].filter((signal) =>
+      ins.some((port) => port.signal === signal),
+    );
+    const names = (ports) => ports.map((port) => port.name ?? portLabel(port)).join(', ');
+    if (!signals.length)
+      fail(
+        `Cannot connect ${a.label} to ${b.label}: no matching ${a.explicit || b.explicit ? '' : 'audio, MIDI or partials '}ports ` +
+          `(outputs: ${names(outs) || 'none'}; inputs: ${names(ins) || 'none'})`,
+      );
+    if (signals.length > 1)
+      fail(`Cannot connect ${a.label} to ${b.label}: both ${signals.join(' and ')} match; connect explicit ports`);
+    const [signal] = signals;
+    const pick = (ports, direction) => {
+      const all = ports.filter((port) => port.signal === signal);
+      const primary = all.filter((port) => isPrimary(port, direction));
+      return all.length > 1 && primary.length === 1 ? primary : all;
+    };
+    const o = pick(outs, 'outputs'),
+      i = pick(ins, 'inputs');
+    if (o.length !== 1 || i.length !== 1) {
+      const side = o.length !== 1 ? [a, o, 'outputs'] : [b, i, 'inputs'];
+      fail(
+        `Cannot connect ${a.label} to ${b.label}: ${side[0].label} has ${side[1].length} ${signal} ${side[2]} (${names(side[1])}); ` +
+          `connect an explicit port, e.g. ${side[0].label}.${side[2]}.${side[1][0].name}`,
+      );
+    }
+    return [o[0], i[0]];
+  };
   const device = Object.freeze({
     id,
     name,
@@ -167,13 +229,23 @@ export function createDevice({ id, name } = {}) {
     toProjectJson() {
       return JSON.stringify(lowerDevice(device).project);
     },
+    // options: { config?: constructor configuration, ...initial parameter values }.
     add(key, definition, options = {}) {
       named(key);
       if (state.nodes.has(key)) fail(`Duplicate processor name: ${key}`);
+      if (!options || typeof options !== 'object' || Array.isArray(options))
+        fail('add options are { config?, ...initial parameter values }');
+      const { config: constructorConfig, ...initial } = options;
       if (devices.has(definition)) {
-        if (Object.keys(options).length)
-          fail('Configure a nested Device through its instance.configure method');
-        return addDevice(device, state, key, definition);
+        if (constructorConfig !== undefined)
+          fail('A nested Device has no constructor config; pass initial control values instead');
+        const instance = addDevice(device, state, key, definition);
+        try {
+          return Object.keys(initial).length ? instance.configure(initial) : instance;
+        } catch (error) {
+          state.nodes.delete(key);
+          throw error;
+        }
       }
       if (!definition || typeof definition !== 'object' || typeof definition.type !== 'string')
         fail('Import a processor definition and pass it directly to add');
@@ -181,8 +253,7 @@ export function createDevice({ id, name } = {}) {
       if (canonical.customSpec ? definition !== canonical : definition.code !== canonical.code) fail('Expected a known rich processor definition');
       if (['input.raw', 'input.sidechain', 'midi-input', 'output'].includes(definition.type))
         fail('Declare device boundaries with input/output');
-      const config = options.config ?? {};
-      if (Object.keys(options).some((key) => key !== 'config')) fail('Unknown processor option');
+      const config = constructorConfig ?? {};
       const described = new GraphWorkspace();
       const spec = described.describeNode(described.add(canonical.type, { id: 4, config }));
       const node = {
@@ -224,9 +295,15 @@ export function createDevice({ id, name } = {}) {
           for (const name of Object.keys(values))
             if (!Object.hasOwn(parameters, name)) {
               const available = Object.keys(parameters).join(', ') || 'none';
-              fail(`Unknown ${key} (${canonical.type}) parameter "${name}". Available parameters: ${available}`);
+              fail(`Unknown ${key} (${canonical.type}) parameter "${name}". Available parameters: ${available}; constructor options go in { config }`);
             }
-          node.values = { ...node.values, ...values };
+          const resolved = Object.fromEntries(
+            Object.entries(values).map(([name, value]) => [
+              name,
+              resolveParameterValue(parameters[name], value, `${key}.${name}`),
+            ]),
+          );
+          node.values = { ...node.values, ...resolved };
           return instance;
         },
         // Authored data for partial-set and sine-bank processors; one entry per target.
@@ -248,6 +325,7 @@ export function createDevice({ id, name } = {}) {
           return instance;
         },
       });
+      if (Object.keys(initial).length) instance.configure(initial);
       references.set(instance, { owner: device, node });
       state.nodes.set(key, node);
       return instance;
@@ -284,6 +362,14 @@ export function createDevice({ id, name } = {}) {
             ...(parameter.unit ? { unit: parameter.unit } : {}),
           };
       const merged = { ...baseOptions, ...(options ?? {}) };
+      const isDiscrete = Boolean(paramSpec.discrete ?? paramSpec.parameter?.discrete);
+      const choices = paramSpec.choices ?? paramSpec.parameter?.choices;
+      const choiceValues = choices
+        ? choices.map((_, index) => (paramSpec.choiceValues ?? paramSpec.parameter?.choiceValues)?.[index] ?? index)
+        : null;
+      const readable = { min: paramSpec.min, max: paramSpec.max, discrete: isDiscrete, choices, choiceValues };
+      if (merged.default !== undefined && typeof merged.default !== 'number')
+        merged.default = resolveParameterValue(readable, merged.default, `Control "${key}" default`);
       if (typeof merged.label !== 'string' || !merged.label.trim())
         fail('Give the control a label');
       if (merged.unit !== undefined && typeof merged.unit !== 'string')
@@ -317,7 +403,6 @@ export function createDevice({ id, name } = {}) {
       }
       if (!Number.isFinite(def) || def < min || def > max)
         fail(`Control "${key}" default ${def} must be within [${min}, ${max}]`);
-      const isDiscrete = Boolean(paramSpec.discrete ?? paramSpec.parameter?.discrete);
       if (isDiscrete && [min, max, def].some((value) => !Number.isInteger(value)))
         fail(`Control "${key}" targets discrete parameter ${targetName}; min, max, and default must be integers`);
       const normalized = {
@@ -326,7 +411,14 @@ export function createDevice({ id, name } = {}) {
       };
       const control = reference(
         { owner: device, target },
-        { id: key, path: `/${key}`, parameter, ...normalized },
+        {
+          id: key,
+          path: `/${key}`,
+          parameter,
+          ...normalized,
+          discrete: isDiscrete,
+          ...(choices ? { choices: Object.freeze([...choices]), choiceValues: Object.freeze(choiceValues) } : {}),
+        },
       );
       state.controls.set(key, { target, control });
       state.face.push({ control: key });
@@ -411,7 +503,21 @@ export function createDevice({ id, name } = {}) {
       state.webView = { version: 1, ...view };
       return device;
     },
+    // Each stage feeds the next: ports, processors and nested Devices, resolved
+    // to their one matching audio, MIDI or partials port. All links or none.
+    chain(...stages) {
+      if (stages.length < 2) fail('chain expects at least two stages');
+      const before = state.connections.length;
+      try {
+        for (let i = 1; i < stages.length; i++) device.connect(stages[i - 1], stages[i]);
+      } catch (error) {
+        state.connections.length = before;
+        throw error;
+      }
+      return device;
+    },
     connect(from, to) {
+      [from, to] = matchPorts(from, to);
       const source = ownerOf(from, device),
         target = ownerOf(to, device);
       if (
@@ -500,12 +606,15 @@ function addDevice(owner, state, key, definition) {
         Object.keys(values).some((name) => !Object.hasOwn(controls, name))
       )
         fail(`Configure ${key} using its declared controls: ${Object.keys(controls).join(', ') || 'none'}`);
+      const resolved = {};
       for (const [name, value] of Object.entries(values)) {
         const control = controls[name];
-        if (!Number.isFinite(value) || value < control.min || value > control.max)
+        const number = resolveParameterValue(control, value, `${key}.${name}`);
+        if (!Number.isFinite(number) || number < control.min || number > control.max)
           fail(`Invalid initial value ${value} for ${name}; expected [${control.min}, ${control.max}]`);
+        resolved[name] = number;
       }
-      Object.assign(node.values, values);
+      Object.assign(node.values, resolved);
       return instance;
     },
   });

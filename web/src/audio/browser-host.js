@@ -2,9 +2,8 @@
 import { midiFrame } from './midi-timing.js';
 import { parameterRoutes } from './parameter-routing.js';
 import { analyzeMainTemporal } from '../graph/main-source.js';
-import { PORT_CATALOG } from 'manifold/catalog';
+import { workletGraph } from 'manifold/browser';
 import { resolveRequiredPackUrls } from 'manifold/pack-manifest';
-const AUTHOR_KIND_CODES = Object.fromEntries(Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]));
 export class BrowserAudioHost {
   constructor(onStatus, onMeters = () => {}, onEqResponse = () => {}, onMidiTrace = () => {}) {
     this.onStatus = onStatus;
@@ -42,7 +41,7 @@ export class BrowserAudioHost {
     this.context = context;
     try {
       await context.resume();
-      await context.audioWorklet.addModule(new URL('./worklet-processor.js', import.meta.url));
+      await context.audioWorklet.addModule(new URL('../../../packages/manifold/runtime/worklet-processor.js', import.meta.url));
       const response = await fetch(`${import.meta.env?.BASE_URL ?? '/'}manifold.wasm`);
       if (!response.ok) throw new Error('Wasm filter missing: run ./scripts/build-wasm.sh');
       const wasmBytes = await response.arrayBuffer();
@@ -252,7 +251,7 @@ export class BrowserAudioHost {
       const partials = project.id === 'manifold.graph-workspace'
         ? (project.graphTargets ?? []).filter((target) => reachable.has(target.nodeId))
         : project.extraPartials?.length ? [project.partials, ...project.extraPartials] : project.partials ?? null;
-      processor.port.postMessage({ type: 'init', wasmBytes, nodeModules, graph, kindCodes: AUTHOR_KIND_CODES,
+      processor.port.postMessage({ type: 'init', wasmBytes, nodeModules, graph: workletGraph(graph),
         samples: uploads, sampleBindings, partials, temporals },
         [wasmBytes, ...nodeModules, ...uploads.map((asset) => asset.stereo.buffer),
           ...temporals.flatMap((entry) => [entry.rawFrames.buffer, entry.rawRecipe.buffer])]);

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { workletGraph } from '../../packages/manifold/graph-host.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createGraphWorkspace, createLiveGraphSession, GraphContractError } from 'manifold/graph';
@@ -16,7 +17,7 @@ globalThis.AudioWorkletProcessor = class {
   }
 };
 globalThis.registerProcessor = (_, processor) => { Worklet = processor; };
-await import('../src/audio/worklet-processor.js');
+await import('../../packages/manifold/runtime/worklet-processor.js');
 
 const wasmBytes = readFileSync(new URL('../../packages/manifold/runtime/manifold.wasm', import.meta.url));
 
@@ -34,7 +35,7 @@ function authoredGraph() {
 async function prepare(graph) {
   const worklet = new Worklet();
   await worklet.port.onmessage({ data: { type: 'init', wasmBytes,
-    graph: { ...graph.toProject().signal, patchable: true } } });
+    graph: workletGraph({ ...graph.toProject().signal, patchable: true }) } });
   assert.equal(worklet.sent.at(-1)?.type, 'ready');
   return worklet;
 }
@@ -160,7 +161,7 @@ test('authored loop take survives a live Wasm route edit and browser save/reopen
   const looperWasm = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-looper.wasm', import.meta.url));
   const worklet = new Worklet();
   await worklet.port.onmessage({ data: { type: 'init', wasmBytes, nodeModules: [looperWasm],
-    graph: { ...opened.signal, patchable: true }, samples: opened.assets } });
+    graph: workletGraph({ ...opened.signal, patchable: true }), samples: opened.assets } });
   assert.equal(worklet.sent.at(-1)?.type, 'ready');
   const audio = { setRoute: async (to, port, from, outputPort) => {
     await worklet.port.onmessage({ data: { type: 'route', requestId: 1,
@@ -185,7 +186,7 @@ test('authored loop take survives a live Wasm route edit and browser save/reopen
   parked.connections = [{ from: 1, to: 2, inputPort: 0 }, { from: 1, to: 3, inputPort: 0 }];
   const second = new Worklet();
   await second.port.onmessage({ data: { type: 'init', wasmBytes, nodeModules: [looperWasm],
-    graph: { ...parked, patchable: true }, samples: opened.assets } });
+    graph: workletGraph({ ...parked, patchable: true }), samples: opened.assets } });
   assert.equal(second.sent.at(-1)?.type, 'ready');
   assert.equal(render(second)[0], 0);
   await second.port.onmessage({ data: { type: 'route', requestId: 2,

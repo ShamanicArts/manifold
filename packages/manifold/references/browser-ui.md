@@ -10,9 +10,14 @@ import synth, { cutoff } from './instrument.js';
 import fx, { drive } from './effect.js';
 
 // Instrument — standalone (auto-creates AudioContext; player.close() closes that self-created context)
-// Returns: { context, noteOn(note, vel?), noteOff(note), setControl(controlRef, value), close() }
+// Returns: { context, values, controls, setControl, setControls, getControl, onControl,
+//            noteOn(note, vel?, ch?), noteOff(note, ch?), allNotesOff(ch?), controlChange(cc, value, ch?), pitchBend(0..16383, ch?), close() }
 const player = await startInstrument(synth);
-await player.setControl(cutoff, 3200);          // pass the typed control handle (or synth.controls.cutoff), NOT a string path
+await player.setControl(cutoff, 3200);          // a control reference, a name ('cutoff') or a path ('/cutoff')
+await player.setControl('mode', 'highpass');    // choice names and true/false for discrete controls
+await player.setControls({ cutoff: 1800, resonance: 0.6, waveform: 'saw' }); // one acknowledged batch, returns player.values
+player.getControl('cutoff');                    // current accepted value, synchronous
+const stop = player.onControl(({ name, value, values }) => render(values)); // returns unsubscribe
 await player.noteOn(60, 104);
 setTimeout(() => player.noteOff(60), 220);
 
@@ -24,9 +29,21 @@ const scoped = await startInstrument(synth, { context: ctx, output: analyser });
 // When you supply { context }, scoped.close() tears down the worklet host and leaves ctx open — close ctx yourself on Stop.
 
 // Effect — input already owns an AudioContext, so fxPlayer.close() tears down the host and leaves ctx open
-// Returns: { context, setControl(controlRef, value), close() }
+// Returns: { context, values, controls, setControl, setControls, getControl, onControl, close() }
 const fxPlayer = await startEffect(fx, { input: sourceNode, output: analyser, modules: ['./my_node.wasm'] /* optional dynamic manifold-node-v1 modules */ });
 await fxPlayer.setControl(drive, 6.0);
+```
+
+`player.values` is a frozen `{ [controlName]: number }` that keeps its identity until a control changes, so it plugs straight into React's `useSyncExternalStore(player.onControl, () => player.values)`, a Solid signal, or a Canvas render loop. `player.controls` holds each control's `{ id, path, label, min, max, default, unit, group, discrete, choices }`; nested Device controls are named by path (`'voice/cutoff'`).
+
+**The device's own face, live, in one call:**
+
+```js
+import '@shamanicarts/manifold-ui-web/project-view.css';
+import { mountDeviceView } from '@shamanicarts/manifold-ui-web';
+
+const view = mountDeviceView(panelEl, synth, player); // synth.present(ui, live) or its controls by group, + keyboard
+// view.update() repaints; view.dispose() unmounts
 ```
 
 ## 2. Explicit Context & Multi-Bus Routing (`BrowserDeviceHost`)
@@ -72,7 +89,7 @@ If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl,
 
 ## 4. Building Your UI (Any Style Kit + Optional `mountCompactSlider`)
 
-**Manifold is completely UI-agnostic.** Hook `player.setControl(ref, value)`, `player.noteOn`, and `player.noteOff` into whatever UI technology and visual language fits what the user asked for — bespoke HTML/CSS, SVG rotary knobs, XY pads, animated Canvas scopes, WebGL/Three.js scenes, React/Solid, or minimalist hardware panels. Be creative and let the instrument's identity and the user's brief drive the layout and palette.
+**Manifold is completely UI-agnostic.** Hook `player.setControl(control, value)`, `player.onControl`, `player.noteOn`, and `player.noteOff` into whatever UI technology and visual language fits what the user asked for — bespoke HTML/CSS, SVG rotary knobs, XY pads, animated Canvas scopes, WebGL/Three.js scenes, React/Solid, or minimalist hardware panels. Be creative and let the instrument's identity and the user's brief drive the layout and palette.
 
 `@shamanicarts/manifold-ui-web/slider` (`mountCompactSlider`) is an **optional compact fill-bar widget** when you want quick studio faders. Give different control groups distinct colors when appropriate rather than one monochrome bar everywhere:
 

@@ -5,6 +5,7 @@ import type {
   GraphWorkspace,
   GraphWorkspaceProject,
   ParameterDescription,
+  ParameterInput,
 } from './graph-workspace.js';
 import type { PORT_CATALOG, PrimitiveType, SignalType } from './catalog.generated.js';
 import type { NamedParameters } from './parameter-names.generated.js';
@@ -60,17 +61,23 @@ export interface DeviceProcessor<T extends PrimitiveType> {
   readonly parameters: { readonly [K in Parameters<T>]: DeviceParameter };
   readonly inputs: Ports<T, 'inputs'>;
   readonly outputs: Ports<T, 'outputs'>;
-  /** Declare initial state. Does not mutate a running processor. */
-  configure(values: Partial<Record<Parameters<T>, number>>): this;
+  /** Declare initial state: numbers, choice names ('lowpass', 'saw') or true/false for two-state parameters. Does not mutate a running processor. */
+  configure(values: Partial<Record<Parameters<T>, ParameterInput>>): this;
   /** Partial-set data for partial-set and sine-bank processors. */
-  partials(set: {
-    readonly target?: number;
-    readonly fundamental: number;
-    readonly values?: readonly number[];
-    readonly partials?: readonly ({ frequency: number; amplitude: number; phase?: number; decay?: number } | readonly number[])[];
-  }): this;
+  partials(set: PartialSetData): this;
   /** Interleaved stereo PCM owned by a sample or loop processor. */
-  sample(pcm: Float32Array, options: { readonly rate: number; readonly label?: string }): this;
+  sample(pcm: Float32Array, options: SampleOptions): this;
+}
+/** A partial set: up to 32 (frequency, amplitude, phase, decay) rows around a fundamental. */
+export interface PartialSetData {
+  readonly target?: number;
+  readonly fundamental: number;
+  readonly values?: readonly number[];
+  readonly partials?: readonly ({ frequency: number; amplitude: number; phase?: number; decay?: number } | readonly number[])[];
+}
+export interface SampleOptions {
+  readonly rate: number;
+  readonly label?: string;
 }
 type CustomNames<S extends CustomNodeSpec> = S['parameters'][number]['name'];
 type ModulationName<S extends CustomNodeSpec, P extends S['parameters'][number]> =
@@ -88,14 +95,19 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
   readonly outputs: {
     readonly [P in S['outputs'][number] as P['name']]: DevicePort<P['signal'], 'outputs'>;
   };
-  configure(values: Partial<Record<CustomNames<S>, number>>): this;
+  configure(values: Partial<Record<CustomNames<S>, ParameterInput>>): this;
+  /** A partial set delivered to the node's receive_resource port (target is the resource slot). */
+  partials(set: PartialSetData): this;
+  /** Interleaved stereo PCM delivered to the node's receive_resource port. */
+  sample(pcm: Float32Array, options: SampleOptions): this;
 }
 
 export interface DeviceControlOptions {
   readonly label?: string;
   readonly min?: number;
   readonly max?: number;
-  readonly default?: number;
+  /** A number, a choice name or true/false for two-state parameters. */
+  readonly default?: ParameterInput;
   readonly unit?: string;
   readonly group?: string;
   readonly style?: {
@@ -112,6 +124,12 @@ export interface DeviceControl extends DeviceControlOptions {
   readonly id: string;
   readonly path: string;
   readonly parameter: DeviceParameter;
+  /** Whole-number values only. */
+  readonly discrete: boolean;
+  /** Choice names when the parameter has them; setControl and configure accept them case-insensitively. */
+  readonly choices?: readonly string[];
+  /** The numeric value of each choice, in the same order. */
+  readonly choiceValues?: readonly number[];
 }
 type ReversePorts<P, D extends 'inputs' | 'outputs'> = {
   readonly [K in keyof P]: P[K] extends DevicePort<infer S, any> ? DevicePort<S, D> : never;
@@ -123,8 +141,12 @@ export interface DeviceInstance<I, O> {
   readonly outputs: ReversePorts<O, 'outputs'>;
   readonly controls: Readonly<Record<string, DeviceControl>>;
   readonly parameters: Readonly<Record<string, DeviceControl>>;
-  configure(values: Record<string, number>): this;
+  configure(values: Record<string, ParameterInput>): this;
 }
+/** A processor or nested Device used as a whole; its one matching port is resolved. */
+export type DeviceNode = DeviceProcessor<any> | CustomDeviceProcessor<any> | DeviceInstance<any, any>;
+/** What a chain stage may be: a port, a processor or a nested Device. */
+export type DeviceStage = DevicePort<SignalType, 'inputs' | 'outputs'> | DeviceNode;
 export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
   readonly inputs: Readonly<I>;
   readonly outputs: Readonly<O>;
@@ -134,17 +156,19 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   output(name: string, kind: AudioBus, options?: { name?: string }): DevicePort<'audio', 'inputs'>;
   /** Serialize the detached, portable graph, including inline custom specs. */
   toProjectJson(): string;
+  /** options: constructor `config` plus initial parameter values, e.g. { cutoff: 1400, mode: 'lowpass' }. */
   add<S extends CustomNodeSpec>(
     name: string,
     definition: CustomNodeDefinition<S>,
-    options?: { config?: CustomNodeConfig },
+    options?: { config?: CustomNodeConfig } & Partial<Record<CustomNames<S>, ParameterInput>>,
   ): CustomDeviceProcessor<S>;
   add<T extends PrimitiveType>(
     name: string,
     definition: AuthorPrimitive<T>,
-    options?: { config?: ConstructorConfiguration<NoInfer<T>> },
+    options?: { config?: ConstructorConfiguration<NoInfer<T>> } & Partial<Record<Parameters<NoInfer<T>>, ParameterInput>>,
   ): DeviceProcessor<T>;
-  add<I, O>(name: string, definition: Device<I, O>): DeviceInstance<I, O>;
+  /** initial: values for the nested Device's declared controls. */
+  add<I, O>(name: string, definition: Device<I, O>, initial?: Record<string, ParameterInput>): DeviceInstance<I, O>;
   group(
     id: string,
     instances: readonly (DeviceProcessor<any> | CustomDeviceProcessor<any> | DeviceInstance<any, any>)[],
@@ -189,6 +213,13 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     from: DevicePort<S, 'outputs'>,
     to: DevicePort<NoInfer<S>, 'inputs'>,
   ): this;
+  /** Processors and nested Devices resolve to their one matching audio, MIDI or partials port
+   *  (the main inputs.audio / inputs.midi / outputs.out when there are several). Throws when ambiguous. */
+  connect(from: DeviceNode, to: DeviceNode | DevicePort<SignalType, 'inputs'>): this;
+  connect(from: DevicePort<SignalType, 'outputs'>, to: DeviceNode): this;
+  /** Connect each stage to the next, e.g. fx.chain(fx.inputs.audio, drive, filter, fx.outputs.audio).
+   *  All links are made or none. */
+  chain(...stages: DeviceStage[]): this;
 }
 /** Accepted values, read by control reference. */
 export interface LiveValues {

@@ -40,24 +40,44 @@ async function start(device, { context, output, ...options }, input) {
     await host.prepare(device);
     if (input) host.connectInput('audio', input);
     host.connectOutput('audio', output ?? audio.destination);
-    return { context: audio, host, close, setControl: host.setControl.bind(host) };
+    return { context: audio, host, close };
   } catch (error) {
     await close();
     throw error;
   }
 }
 
+// The control surface both players share: framework-agnostic reads, writes and
+// one subscription. `values` keeps its identity until a control changes, so it
+// works directly as a useSyncExternalStore snapshot.
+function player(context, host, close, extra = {}) {
+  return Object.freeze({
+    context,
+    get values() {
+      return host.values;
+    },
+    controls: host.controls,
+    setControl: (control, value) => host.setControl(control, value),
+    setControls: (values) => host.setControls(values),
+    getControl: (control) => host.getControl(control),
+    onControl: (listener) => host.onControl(listener),
+    ...extra,
+    close,
+  });
+}
+
 export async function startInstrument(instrument, options = {}) {
   if (!isDevice(instrument) || instrument.inputs.midi?.signal !== 'midi' || instrument.outputs.audio?.signal !== 'audio')
     throw new TypeError('Expected an instrument with a MIDI input named "midi" and an output named "audio"');
-  const { context, host, setControl, close } = await start(instrument, options);
-  return {
-    context,
-    noteOn: (note, velocity) => host.sendMidi('midi', { type: 'noteOn', note, velocity }),
-    noteOff: (note) => host.sendMidi('midi', { type: 'noteOff', note }),
-    setControl,
-    close,
-  };
+  const { context, host, close } = await start(instrument, options);
+  const midi = (event) => host.sendMidi('midi', event);
+  return player(context, host, close, {
+    noteOn: (note, velocity, channel = 0) => midi({ type: 'noteOn', note, velocity, channel }),
+    noteOff: (note, channel = 0) => midi({ type: 'noteOff', note, channel }),
+    allNotesOff: (channel = 0) => midi({ type: 'allNotesOff', channel }),
+    controlChange: (controller, value, channel = 0) => midi({ type: 'controlChange', controller, value, channel }),
+    pitchBend: (value, channel = 0) => midi({ type: 'pitchBend', value, channel }),
+  });
 }
 
 export async function startEffect(effect, { input, ...options } = {}) {
@@ -65,6 +85,6 @@ export async function startEffect(effect, { input, ...options } = {}) {
     throw new TypeError('Expected an effect with an input and output named "audio"');
   if (!input?.context || typeof input.connect !== 'function')
     throw new TypeError('Pass a Web Audio source to startEffect(effect, { input })');
-  const { context, setControl, close } = await start(effect, options, input);
-  return { context, setControl, close };
+  const { context, host, close } = await start(effect, options, input);
+  return player(context, host, close);
 }

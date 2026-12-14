@@ -1,5 +1,6 @@
 import type { createEffect, createInstrument } from './device.js';
 import type { BrowserDeviceHost, BrowserDeviceOptions } from './device-browser.js';
+export type { ControlChange, ControlSelector, DeviceControlInfo } from './device-browser.js';
 
 export * from './graph-host.js';
 export { BrowserDeviceHost } from './device-browser.js';
@@ -17,15 +18,22 @@ export interface StartEffectOptions extends StartInstrumentOptions {
   input: AudioNode;
 }
 
-export interface StartedDevice extends Pick<BrowserDeviceHost, 'setControl' | 'close'> {
+export interface StartedDevice
+  extends Pick<BrowserDeviceHost, 'values' | 'controls' | 'setControl' | 'setControls' | 'getControl' | 'onControl' | 'close'> {
   /** The AudioContext driving this device (either supplied or created by startInstrument). */
   readonly context: AudioContext;
 }
 
+type MidiSent = ReturnType<BrowserDeviceHost['sendMidi']>;
 export interface StartedInstrument extends StartedDevice {
-  /** MIDI note and velocity are 0–127. Velocity defaults to 100. */
-  noteOn(note: number, velocity?: number): ReturnType<BrowserDeviceHost['sendMidi']>;
-  noteOff(note: number): ReturnType<BrowserDeviceHost['sendMidi']>;
+  /** MIDI note and velocity are 0–127. Velocity defaults to 100. Channel is 0–15, default 0. */
+  noteOn(note: number, velocity?: number, channel?: number): MidiSent;
+  noteOff(note: number, channel?: number): MidiSent;
+  allNotesOff(channel?: number): MidiSent;
+  /** Controller and value are 0–127. */
+  controlChange(controller: number, value: number, channel?: number): MidiSent;
+  /** 14-bit bend from 0 to 16383; 8192 is the centre. */
+  pitchBend(value: number, channel?: number): MidiSent;
 }
 
 /** Start from a user gesture. Uses prepared execution when cross-origin isolated,

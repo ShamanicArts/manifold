@@ -52,10 +52,6 @@
       "types": "./browser.d.ts",
       "default": "./browser.js"
     },
-    "./device-browser": {
-      "types": "./device-browser.d.ts",
-      "default": "./device-browser.js"
-    },
     "./primitives": {
       "types": "./primitives.d.ts",
       "default": "./primitives.js"
@@ -131,7 +127,10 @@
     },
     "./audio-routing": "./audio-routing.js",
     "./presentation-types": "./presentation-types.js",
-    "./visual-primitives": "./visual-primitives.js",
+    "./visual-primitives": {
+      "types": "./visual-primitives.d.ts",
+      "default": "./visual-primitives.js"
+    },
     "./graph": {
       "types": "./graph.d.ts",
       "default": "./graph.js"
@@ -210,8 +209,9 @@
     "custom-nodes.js",
     "custom-nodes.d.ts",
     "device.js",
+    "device-primitives.js",
+    "device-primitives.d.ts",
     "device-source.js",
-    "native-project.js",
     "device-presentation.js",
     "device.d.ts",
     "audio-routing.js",

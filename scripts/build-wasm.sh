@@ -18,5 +18,4 @@ for pack in fx spectral main sampler looper tape analysis; do
   cp "$release_dir/manifold_pack_$pack.wasm" "$packs_dir/manifold-$pack.wasm"
 done
 
-cp "$repo_dir/web/src/audio/worklet-processor.js" "$repo_dir/packages/manifold/runtime/worklet-processor.js"
 ls -l "$repo_dir/packages/manifold/runtime/manifold.wasm" "$packs_dir"/*.wasm

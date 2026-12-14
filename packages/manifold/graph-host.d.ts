@@ -18,6 +18,8 @@ export type MidiTrace = Readonly<{ requestId: number; publicationId: number;
   entries: readonly Readonly<{ sequence: number; nodeId: number; offset: number; kind: 0 | 1 | 2 | 3;
     channel: number; note: number; velocity: number; emitted: boolean }>[] }>;
 
+/** The signal graph as the worklet builds it, each built-in node carrying its catalog kind code. */
+export function workletGraph<S extends { readonly nodes: readonly { readonly type: string }[] }>(signal: S): S;
 export class BrowserGraphHost {
   readonly ioLayout: import('./graph-workspace.js').IoLayout | null;
   connectInput(busId: string, source: AudioNode | null, sourceOutput?: number): this;

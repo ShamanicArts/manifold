@@ -26,6 +26,14 @@ export interface ParameterDescription {
   readonly choices?: readonly string[];
   readonly choiceValues?: readonly number[];
 }
+/** A parameter value as authors write it: a number, a case-insensitive choice name, or true/false for two-state [0, 1] parameters. */
+export type ParameterInput = number | string | boolean;
+/** Resolve a choice name or boolean to the parameter's numeric value. Throws GraphContractError listing valid choices. */
+export function resolveParameterValue(
+  description: Pick<ParameterDescription, 'min' | 'max' | 'discrete' | 'choices' | 'choiceValues'> & { readonly name?: string },
+  value: ParameterInput,
+  label?: string,
+): number;
 export type AuthorPrimitive<T extends PrimitiveType = PrimitiveType> = Readonly<{
   type: T;
   label: string;
@@ -57,7 +65,8 @@ export class ParameterRef {
   readonly node: NodeHandle;
   readonly name: string;
   readonly description: ParameterDescription;
-  set(value: number): this;
+  /** A number, a choice name ('lowpass', 'Low pass') or true/false for a two-state [0, 1] parameter. */
+  set(value: ParameterInput): this;
   expose(control: { path: string; min: number; max: number; default: number }): this;
 }
 
