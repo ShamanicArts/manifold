@@ -1,10 +1,19 @@
 //! Audio-rate control oscillator. It emits bipolar CV, not an audio signal.
+//! Supports free Hz rates, tempo-synced beat divisions, and rising-edge phase reset.
+
+/// Beats per cycle for tempo-synced LFO divisions:
+/// 0: 4/1, 1: 2/1, 2: 1/1, 3: 1/2, 4: 1/4, 5: 1/8, 6: 1/8d, 7: 1/16, 8: 1/16t.
+const DIVISION_BEATS: [f64; 9] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.75, 0.25, 1.0 / 6.0];
 
 pub struct Lfo {
     sample_rate: f64,
     phase: f64,
     waveform: u32,
     rate: f64,
+    sync: bool,
+    division: usize,
+    tempo: f64,
+    prev_reset: f32,
 }
 
 impl Lfo {
@@ -14,6 +23,10 @@ impl Lfo {
             phase: 0.0,
             waveform,
             rate: rate.clamp(0.05, 20.0) as f64,
+            sync: false,
+            division: 4, // 1/4 note
+            tempo: 120.0,
+            prev_reset: 0.0,
         }
     }
 
@@ -24,6 +37,15 @@ impl Lfo {
         match id {
             0 => self.waveform = value.round().clamp(0.0, 2.0) as u32,
             1 => self.rate = value.clamp(0.05, 20.0) as f64,
+            2 => self.sync = value >= 0.5,
+            3 => self.division = value.round().clamp(0.0, 8.0) as usize,
+            4 => self.tempo = value.clamp(20.0, 300.0) as f64,
+            5 => {
+                if value >= 0.5 && self.prev_reset < 0.5 {
+                    self.phase = 0.0;
+                }
+                self.prev_reset = if value >= 0.5 { 1.0 } else { 0.0 };
+            }
             _ => return false,
         }
         true
@@ -31,12 +53,17 @@ impl Lfo {
 
     pub fn reset(&mut self) {
         self.phase = 0.0;
+        self.prev_reset = 0.0;
     }
 
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
         match id {
             0 => Some(self.waveform as f32),
             1 => Some(self.rate as f32),
+            2 => Some(if self.sync { 1.0 } else { 0.0 }),
+            3 => Some(self.division as f32),
+            4 => Some(self.tempo as f32),
+            5 => Some(self.prev_reset),
             _ => None,
         }
     }
@@ -46,7 +73,26 @@ impl Lfo {
             return false;
         }
         self.phase = previous.phase;
+        self.prev_reset = previous.prev_reset;
         true
+    }
+
+    #[inline]
+    fn effective_rate(&self) -> f64 {
+        if self.sync {
+            (self.tempo / 60.0) / DIVISION_BEATS[self.division]
+        } else {
+            self.rate
+        }
+    }
+
+    #[inline]
+    pub fn process_sample_with_reset(&mut self, reset_cv: f32) -> f32 {
+        if reset_cv > 0.5 && self.prev_reset <= 0.5 {
+            self.phase = 0.0;
+        }
+        self.prev_reset = reset_cv;
+        self.process_sample()
     }
 
     pub fn process_sample(&mut self) -> f32 {
@@ -69,7 +115,7 @@ impl Lfo {
             }
             _ => (std::f64::consts::TAU * self.phase).sin(),
         } as f32;
-        self.phase += self.rate / self.sample_rate;
+        self.phase += self.effective_rate() / self.sample_rate;
         if self.phase >= 1.0 {
             self.phase -= self.phase.floor();
         }
@@ -105,5 +151,19 @@ mod tests {
         }
         let second: Vec<_> = (0..50).map(|_| b.process_sample()).collect();
         assert_eq!(&first[50..], &second);
+    }
+
+    #[test]
+    fn tempo_sync_and_trigger_reset_drive_exact_rate() {
+        let mut lfo = Lfo::new(1000.0, 2, 1.0);
+        assert!(lfo.set_parameter(2, 1.0)); // sync on
+        assert!(lfo.set_parameter(3, 4.0)); // 1/4 note = 1 beat
+        assert!(lfo.set_parameter(4, 120.0)); // 120 BPM => 2 Hz (500 samples/cycle)
+        for _ in 0..250 {
+            assert_eq!(lfo.process_sample_with_reset(0.0), 1.0);
+        }
+        assert_eq!(lfo.process_sample_with_reset(0.0), -1.0);
+        // Rising edge resets phase back to 0 (+1.0 on square wave).
+        assert_eq!(lfo.process_sample_with_reset(1.0), 1.0);
     }
 }

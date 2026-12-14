@@ -3,13 +3,20 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  adEnvelope,
   adsr,
+  clock,
+  compressor,
   createEffect,
   createInstrument,
+  dcBlocker,
+  delay,
   distortion,
   extendedOscillator,
   lfo,
   modulatedSvf,
+  noiseGate,
+  panner,
   reverb,
   svf,
 } from '@shamanicarts/manifold';
@@ -146,4 +153,29 @@ test('manifold guide CLI outputs self-describing topics in text and JSON', () =>
   );
   assert.equal(polyJson.topic, 'poly');
   assert.match(polyJson.content, /voiceAllocator/);
+});
+
+test('new core & FX primitives (dcBlocker, panner, delay, adEnvelope, noiseGate, synced lfo, sidechain compressor) render cleanly in Wasm', async () => {
+  const fx = createEffect({ id: 'phase3-primitives', name: 'Phase 3 Primitives' });
+  const dc = fx.add('dc', dcBlocker, { cutoffHz: 25 });
+  const pan = fx.add('pan', panner, { pan: -0.8, law: 'equal power' });
+  const dly = fx.add('dly', delay, { config: { maxDelayMs: 250 }, timeMs: 12, feedback: 0.4, mix: 0.5, cvDepthMs: 4 });
+  const mod = fx.add('lfo', lfo, { waveform: 'sine', sync: true, division: '1/8', tempo: 128 });
+  const clk = fx.add('clk', clock, { tempo: 128, division: 'Quarter' });
+  const env = fx.add('env', adEnvelope, { attack: 0.004, decay: 0.12, curve: 2.0 });
+  const gate = fx.add('gate', noiseGate, { thresholdDb: -45, rangeDb: -60 });
+  const comp = fx.add('comp', compressor, { thresholdDb: -18, ratio: 4, sidechain: false });
+
+  fx.connect(mod.outputs.out, dly.inputs.cv);
+  fx.connect(clk.outputs.tick, env.inputs.trigger);
+  fx.chain(fx.inputs.audio, dc, pan, dly, env, gate, comp, fx.outputs.audio);
+  fx.expose('Test', { pan: pan.parameters.pan, threshold: gate.parameters.thresholdDb });
+
+  const leftPanned = await renderDevice(fx, { seconds: 0.5, input: 'chord', controls: { pan: -1 } });
+  const rightPanned = await renderDevice(fx, { seconds: 0.5, input: 'chord', controls: { pan: 1 } });
+  assert.equal(leftPanned.stats.nanCount, 0);
+  assert.equal(leftPanned.stats.silent, false);
+  assert.ok(leftPanned.stats.perChannel[0].rms > leftPanned.stats.perChannel[1].rms * 5);
+  assert.ok(rightPanned.stats.perChannel[1].rms > rightPanned.stats.perChannel[0].rms * 5);
+  assert.equal(compareAudio(leftPanned.outputs, rightPanned.outputs).audibleDifference, true);
 });

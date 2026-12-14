@@ -707,6 +707,8 @@ impl NativeProject {
                     && !(kind == "sample-region" && (9..=11).contains(&id))
                     && !(kind == "svf" && id == 3)
                     && !(kind == "modulated-svf" && id == 4)
+                    && !(kind == "lfo" && (2..=5).contains(&id))
+                    && !(kind == "compressor" && id == 11)
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));
             }

@@ -7,6 +7,7 @@ export const ADDITIONAL_NODES = {
       { id: 1, label: 'Ratio' },
       { id: 5, label: 'Makeup (dB)' },
       { id: 10, label: 'Wet mix' },
+      { id: 11, label: 'Sidechain', choices: ['Off', 'On'] },
     ],
   },
   limiter: {
@@ -373,6 +374,47 @@ export const ADDITIONAL_NODES = {
     parameters: [
       { id: 0, label: 'Amount' },
       { id: 1, label: 'Reference level' },
+    ],
+  },
+  'dc-blocker': {
+    label: 'DC blocker',
+    parameters: [{ id: 0, label: 'Cutoff', unit: 'Hz' }],
+  },
+  panner: {
+    label: 'Panner',
+    parameters: [
+      { id: 0, label: 'Pan' },
+      { id: 1, label: 'Law', choices: ['Equal power', 'Linear'] },
+    ],
+  },
+  delay: {
+    label: 'Short delay',
+    parameters: [
+      { id: 0, label: 'Time', unit: 'ms' },
+      { id: 1, label: 'Feedback' },
+      { id: 2, label: 'Mix' },
+      { id: 3, label: 'CV depth', unit: 'ms' },
+    ],
+  },
+  'ad-envelope': {
+    label: 'AD envelope',
+    parameters: [
+      { id: 0, label: 'Attack', unit: 's' },
+      { id: 1, label: 'Decay', unit: 's' },
+      { id: 2, label: 'Curve' },
+      { id: 3, label: 'Loop', choices: ['Off', 'On'] },
+    ],
+  },
+  'noise-gate': {
+    label: 'Noise gate',
+    parameters: [
+      { id: 0, label: 'Threshold', unit: 'dB' },
+      { id: 1, label: 'Attack', unit: 'ms' },
+      { id: 2, label: 'Hold', unit: 'ms' },
+      { id: 3, label: 'Release', unit: 'ms' },
+      { id: 4, label: 'Range', unit: 'dB' },
+      { id: 5, label: 'Mix' },
+      { id: 6, label: 'Sidechain', choices: ['Off', 'On'] },
     ],
   },
 };

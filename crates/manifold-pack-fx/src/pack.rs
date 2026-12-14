@@ -276,11 +276,13 @@ impl CustomNode for CompressorNode {
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
+        let sidechain = ctx.input_audio(1);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
         let _ = frames;
-        self.0.process_planar(input, output);
+        self.0
+            .process_planar_with_sidechain(input, sidechain, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -319,13 +321,17 @@ pub fn compressor_factory() -> CompressorFactory {
         type_id: "manifold/compressor".into(),
         display_name: "Compressor".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::audio("audio")],
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::audio("sidechain"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "thresholdDb", -60.0_f32, 0.0_f32, -12.0_f32, false),
             param(1, "ratio", 1.0_f32, 100.0_f32, 4.0_f32, false),
             param(5, "makeupDb", 0.0_f32, 40.0_f32, 0.0_f32, false),
             param(10, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(11, "sidechain", 0.0_f32, 1.0_f32, 0.0_f32, true),
         ],
     })
 }
@@ -1424,6 +1430,72 @@ pub fn wave_shaper_factory() -> WaveShaperFactory {
     })
 }
 
+struct NoiseGateNode(crate::noise_gate::NoiseGate);
+impl CustomNode for NoiseGateNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let sidechain = ctx.input_audio(1);
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(input, sidechain, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then(|| self.0.gain_reduction_db())
+    }
+}
+
+pub struct NoiseGateFactory(CustomNodeSpec);
+impl CustomNodeFactory for NoiseGateFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(NoiseGateNode(crate::noise_gate::NoiseGate::new(
+            sr,
+        ))))
+    }
+}
+
+pub fn noise_gate_factory() -> NoiseGateFactory {
+    NoiseGateFactory(CustomNodeSpec {
+        type_id: "manifold/noise-gate".into(),
+        display_name: "Noise Gate".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::audio("sidechain"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "thresholdDb", -80.0_f32, 0.0_f32, -40.0_f32, false),
+            param(1, "attackMs", 0.1_f32, 100.0_f32, 1.0_f32, false),
+            param(2, "holdMs", 0.0_f32, 500.0_f32, 30.0_f32, false),
+            param(3, "releaseMs", 5.0_f32, 2000.0_f32, 120.0_f32, false),
+            param(4, "rangeDb", -80.0_f32, 0.0_f32, -60.0_f32, false),
+            param(5, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(6, "sidechain", 0.0_f32, 1.0_f32, 0.0_f32, true),
+        ],
+    })
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(allpass_factory())?;
     registry.register_or_match(bit_crusher_factory())?;
@@ -1436,6 +1508,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(limiter_factory())?;
     registry.register_or_match(mid_side_factory())?;
     registry.register_or_match(multitap_delay_factory())?;
+    registry.register_or_match(noise_gate_factory())?;
     registry.register_or_match(phaser_factory())?;
     registry.register_or_match(pitch_shifter_factory())?;
     registry.register_or_match(resonator_factory())?;
@@ -1463,6 +1536,7 @@ manifold_node::export_node_module!(
     limiter_factory,
     mid_side_factory,
     multitap_delay_factory,
+    noise_gate_factory,
     phaser_factory,
     pitch_shifter_factory,
     resonator_factory,

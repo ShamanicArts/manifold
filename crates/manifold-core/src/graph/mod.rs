@@ -2,6 +2,7 @@
 //! Routing is explicit: a graph without a route to Output emits silence.
 
 use crate::Filter;
+use crate::ad_envelope::AdEnvelope;
 use crate::audio_fm::{self, AudioFm};
 use crate::audio_switch::AudioSwitch;
 use crate::audio_sync::{self, AudioSync};
@@ -11,6 +12,7 @@ use crate::control_math::{
 use crate::cv_compare::MainCompare;
 use crate::cv_range::RangeMapper;
 use crate::cv_utilities::{AttenuverterBias, CvMix, SampleHold};
+use crate::dc_blocker::DcBlocker;
 use crate::envelope::AdsrEnvelope;
 use crate::envelope_follower::EnvelopeFollower;
 use crate::events::{EventError, EventKind, TimedEvent};
@@ -19,8 +21,10 @@ use crate::io::{
 };
 use crate::lfo::Lfo;
 use crate::midi_cv::{MidiCv, MidiCvSource};
+use crate::panner::Panner;
 use crate::pitch_nodes::{Keytrack, PitchMotion};
 use crate::remote_control::{ControlInput, LinkClock};
+use crate::short_delay::ShortDelay;
 use crate::signal_analysis::{self, SignalAnalysis};
 use crate::voice_allocator::VoiceAllocator;
 
@@ -267,6 +271,17 @@ pub enum NodeKind {
         amount: f32,
         reference: f32,
     },
+    DcBlocker {
+        cutoff_hz: f32,
+    },
+    Panner {
+        pan: f32,
+        law: u32,
+    },
+    Delay {
+        max_delay_ms: f32,
+    },
+    AdEnvelope,
     Custom {
         spec: Arc<CustomNodeSpec>,
         config: CustomNodeConfig,
@@ -293,9 +308,20 @@ impl NodeKind {
             Self::Sum2 { .. } | Self::LinearBlend { .. } | Self::Crossfader { .. } => {
                 return Some(if port == 0 { "a" } else { "b" }.into());
             }
-            Self::ModulatedGain { .. } | Self::ModulatedSvf { .. } | Self::PhraseGain { .. } => {
+            Self::ModulatedGain { .. }
+            | Self::ModulatedSvf { .. }
+            | Self::PhraseGain { .. }
+            | Self::Panner { .. }
+            | Self::Delay { .. } => {
                 if port == 1 {
                     "cv"
+                } else {
+                    "audio"
+                }
+            }
+            Self::AdEnvelope => {
+                if port == 1 {
+                    "trigger"
                 } else {
                     "audio"
                 }
@@ -366,7 +392,7 @@ impl NodeKind {
         self.output_port_signal(port)?;
         match self {
             Self::Lfo { .. } => Some(["out", "inv", "uni"][port]),
-            Self::AdsrEnvelope => Some(["out", "level"][port]),
+            Self::AdsrEnvelope | Self::AdEnvelope => Some(["out", "level"][port]),
             Self::VoiceAllocator { .. } => {
                 // Owned static names for the lane outputs are produced by
                 // voice_lane_name; this table only serves fixed kinds.
@@ -462,6 +488,9 @@ impl NodeKind {
             | Self::ModulatedGain { .. }
             | Self::PhraseGain { .. }
             | Self::ModulatedSvf { .. }
+            | Self::Panner { .. }
+            | Self::Delay { .. }
+            | Self::AdEnvelope
             | Self::SampleHold { .. }
             | Self::RingModulator { .. }
             | Self::AudioFm { .. }
@@ -503,6 +532,7 @@ impl NodeKind {
             | Self::CvCompare
             | Self::CvRange
             | Self::AdsrEnvelope
+            | Self::DcBlocker { .. }
             | Self::EnvelopeFollower { .. }
             | Self::EnvelopeControl { .. }
             | Self::Output => 1,
@@ -512,8 +542,8 @@ impl NodeKind {
     pub fn output_port_count(&self) -> usize {
         match self {
             Self::Output => 0,
-            Self::Lfo { .. } => 3,   // OUT, INV, UNI
-            Self::AdsrEnvelope => 2, // audio out, envelope level
+            Self::Lfo { .. } => 3,                      // OUT, INV, UNI
+            Self::AdsrEnvelope | Self::AdEnvelope => 2, // audio out, envelope level
             Self::VoiceAllocator { voices } => 4 * *voices,
             Self::CvCompare => 2,
             // audio, playhead position, playing gate
@@ -574,7 +604,7 @@ impl NodeKind {
                 | Self::MidiBend { .. }
                 | Self::ControlInput { .. }
                 | Self::LinkClock { .. }
-        ) || matches!(self, Self::AdsrEnvelope) && port == 1
+        ) || matches!(self, Self::AdsrEnvelope | Self::AdEnvelope) && port == 1
         {
             return Some(SignalKind::Control);
         }
@@ -633,7 +663,12 @@ impl NodeKind {
                 | Self::EdgeDetector { .. }
         ) || matches!(
             self,
-            Self::ModulatedGain { .. } | Self::ModulatedSvf { .. } | Self::PhraseGain { .. }
+            Self::ModulatedGain { .. }
+                | Self::ModulatedSvf { .. }
+                | Self::PhraseGain { .. }
+                | Self::Panner { .. }
+                | Self::Delay { .. }
+                | Self::AdEnvelope
         ) && port == 1
             || matches!(self, Self::AudioSwitch { .. }) && port == 2
         {
@@ -708,6 +743,14 @@ impl NodeKind {
             Self::Lfo { waveform, rate } => *waveform <= 2 && rate.is_finite(),
             Self::ModulatedGain { base, depth } => base.is_finite() && depth.is_finite(),
             Self::PhraseGain { amount, reference } => amount.is_finite() && reference.is_finite(),
+            Self::DcBlocker { cutoff_hz } => {
+                cutoff_hz.is_finite() && (5.0..=100.0).contains(cutoff_hz)
+            }
+            Self::Panner { pan, law } => pan.is_finite() && *law <= 1,
+            Self::Delay { max_delay_ms } => {
+                max_delay_ms.is_finite() && (1.0..=2000.0).contains(max_delay_ms)
+            }
+            Self::AdEnvelope => true,
             Self::ModulatedSvf { depth_hz } => depth_hz.is_finite(),
             Self::SlewAudio { up, down } | Self::SlewControl { up, down } => {
                 up.is_finite() && down.is_finite()

@@ -963,6 +963,54 @@ impl ExecutionPlan {
                         level_right[frame] = level;
                     }
                 }
+                Kernel::AdEnvelope(envelope) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    let trig = source(1, 0);
+                    let (level_left, level_right) =
+                        current.additional_outputs[0].split_at_mut(self.max_frames);
+                    for frame in 0..frames {
+                        let level = envelope.step(trig[frame]);
+                        left[frame] = from_left[frame] * level;
+                        right[frame] = from_right[frame] * level;
+                        level_left[frame] = level;
+                        level_right[frame] = level;
+                    }
+                }
+                Kernel::DcBlocker(blocker) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    blocker.process_stereo(
+                        &from_left[..frames],
+                        &from_right[..frames],
+                        &mut left[..frames],
+                        &mut right[..frames],
+                    );
+                }
+                Kernel::Panner(panner) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    let cv = current.sources[1].map(|_| &source(1, 0)[..frames]);
+                    panner.process_stereo(
+                        &from_left[..frames],
+                        &from_right[..frames],
+                        cv,
+                        &mut left[..frames],
+                        &mut right[..frames],
+                    );
+                }
+                Kernel::Delay(delay) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    let cv = current.sources[1].map(|_| &source(1, 0)[..frames]);
+                    delay.process_stereo(
+                        &from_left[..frames],
+                        &from_right[..frames],
+                        cv,
+                        &mut left[..frames],
+                        &mut right[..frames],
+                    );
+                }
                 Kernel::NoiseGenerator(noise) => {
                     for frame in 0..frames {
                         let value = noise.process_sample();

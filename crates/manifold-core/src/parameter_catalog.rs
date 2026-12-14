@@ -151,7 +151,14 @@ const PULSE_OSCILLATOR: [ParameterSpec; 3] = [
 ];
 
 const NOISE: [ParameterSpec; 2] = [p(0, 0.0, 1.0, 0.08, false), p(1, 0.0, 1.0, 0.5, false)];
-const LFO: [ParameterSpec; 2] = [p(0, 0.0, 2.0, 0.0, true), p(1, 0.05, 20.0, 2.0, false)];
+const LFO: [ParameterSpec; 6] = [
+    p(0, 0.0, 2.0, 0.0, true),
+    p(1, 0.05, 20.0, 2.0, false),
+    p(2, 0.0, 1.0, 0.0, true),
+    p(3, 0.0, 8.0, 4.0, true),
+    p(4, 20.0, 300.0, 120.0, false),
+    p(5, 0.0, 1.0, 0.0, true),
+];
 const MODULATED_GAIN: [ParameterSpec; 2] =
     [p(0, 0.0, 2.0, 0.5, false), p(1, -2.0, 2.0, 0.4, false)];
 const SLEW_CONTROL: [ParameterSpec; 2] = [
@@ -283,6 +290,20 @@ const SLEW_AUDIO: [ParameterSpec; 2] = [
     p(1, 1.0, 96000.0, 64.0, false),
 ];
 const PHRASE_GAIN: [ParameterSpec; 2] = [p(0, 0.0, 1.0, 1.0, false), p(1, 0.05, 0.6, 0.2, false)];
+const DC_BLOCKER: [ParameterSpec; 1] = [p(0, 5.0, 100.0, 20.0, false)];
+const PANNER: [ParameterSpec; 2] = [p(0, -1.0, 1.0, 0.0, false), p(1, 0.0, 1.0, 0.0, true)];
+const DELAY: [ParameterSpec; 4] = [
+    p(0, 0.1, 2000.0, 15.0, false),
+    p(1, -0.98, 0.98, 0.0, false),
+    p(2, 0.0, 1.0, 1.0, false),
+    p(3, 0.0, 50.0, 0.0, false),
+];
+const AD_ENVELOPE: [ParameterSpec; 4] = [
+    p(0, 0.001, 5.0, 0.005, false),
+    p(1, 0.001, 10.0, 0.25, false),
+    p(2, 0.25, 4.0, 2.0, false),
+    p(3, 0.0, 1.0, 0.0, true),
+];
 
 pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
     match type_id {
@@ -337,6 +358,10 @@ pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
         "linear-blend" => &LINEAR_BLEND,
         "slew-audio" => &SLEW_AUDIO,
         "phrase-gain" => &PHRASE_GAIN,
+        "dc-blocker" => &DC_BLOCKER,
+        "panner" => &PANNER,
+        "delay" => &DELAY,
+        "ad-envelope" => &AD_ENVELOPE,
         _ => &[],
     }
 }

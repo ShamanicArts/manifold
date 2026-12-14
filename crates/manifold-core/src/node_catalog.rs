@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 105] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 110] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -752,6 +752,41 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 105] = [
         b: 0.2,
         arg_count: 2,
     },
+    WorkspaceType {
+        id: "dc-blocker",
+        code: 110,
+        a: 20.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "panner",
+        code: 111,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "delay",
+        code: 112,
+        a: 200.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "ad-envelope",
+        code: 113,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "noise-gate",
+        code: 114,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -951,6 +986,12 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             min: 0.1,
             max: Some(2000.0_f64),
         }],
+        "delay" => &[ConstructorField {
+            name: "maxDelayMs",
+            argument: 0,
+            min: 1.0,
+            max: Some(2000.0_f64),
+        }],
         "fixed-gain" => &[ConstructorField {
             name: "gain",
             argument: 0,
@@ -1096,6 +1137,10 @@ impl NodeKind {
             Self::LinearBlend { .. } => "linear-blend",
             Self::SlewAudio { .. } => "slew-audio",
             Self::PhraseGain { .. } => "phrase-gain",
+            Self::DcBlocker { .. } => "dc-blocker",
+            Self::Panner { .. } => "panner",
+            Self::Delay { .. } => "delay",
+            Self::AdEnvelope => "ad-envelope",
             _ => return None,
         })
     }
@@ -1205,6 +1250,13 @@ impl NodeKind {
                 params: crate::remote_control::LINK_CLOCK_DEFAULTS,
             },
             109 => Self::MidiSwitch { select: a as u32 },
+            110 => Self::DcBlocker { cutoff_hz: a },
+            111 => Self::Panner {
+                pan: a,
+                law: b as u32,
+            },
+            112 => Self::Delay { max_delay_ms: a },
+            113 => Self::AdEnvelope,
             67 => Self::FixedGain { gain: a },
             22 => Self::EnvelopeFollower {
                 attack_ms: a,

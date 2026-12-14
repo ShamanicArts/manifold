@@ -1,10 +1,12 @@
 //! Scalar port of the legacy CompressorNode. The detector envelope is shared by
 //! the two channels and attack/release coefficients are fixed at preparation.
 
-pub const PARAM_COUNT: usize = 11;
+pub const PARAM_COUNT: usize = 12;
 
 pub fn defaults() -> [f32; PARAM_COUNT] {
-    [-12.0, 4.0, 10.0, 100.0, 6.0, 0.0, 1.0, 0.0, 0.0, 20.0, 1.0]
+    [
+        -12.0, 4.0, 10.0, 100.0, 6.0, 0.0, 1.0, 0.0, 0.0, 20.0, 1.0, 0.0,
+    ]
 }
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
@@ -26,6 +28,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
         7 | 8 => value.round(),
         9 => value.clamp(20.0, 1000.0),
         10 => value.clamp(0.0, 1.0),
+        11 => f32::from(value >= 0.5),
         _ => unreachable!(),
     };
     true
@@ -79,7 +82,21 @@ impl Compressor {
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        self.process_planar_with_sidechain(input, None, output);
+    }
+
+    pub fn process_planar_with_sidechain(
+        &mut self,
+        input: [&[f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+    ) {
         let [left, right] = input;
+        let [key_left, key_right] = if self.params[11] >= 0.5 {
+            sidechain.unwrap_or(input)
+        } else {
+            input
+        };
         let [out_left, out_right] = output;
         let threshold = self.params[0];
         let ratio = self.params[1];
@@ -92,7 +109,12 @@ impl Compressor {
                 } else {
                     right[frame]
                 };
-                let level = sample.abs();
+                let detect = if channel == 0 {
+                    key_left[frame]
+                } else {
+                    key_right[frame]
+                };
+                let level = detect.abs();
                 let over_threshold = if level > 0.0 {
                     20.0 * level.log10() - threshold
                 } else {

@@ -222,6 +222,10 @@ export const PARAMETER_NAMES = {
   lfo: {
     0: 'waveform',
     1: 'rate',
+    2: 'sync',
+    3: 'division',
+    4: 'tempo',
+    5: 'reset',
   },
   'modulated-gain': {
     0: 'base',
@@ -492,6 +496,7 @@ export const PARAMETER_NAMES = {
     1: 'ratio',
     5: 'makeupDb',
     10: 'mix',
+    11: 'sidechain',
   },
   limiter: {
     0: 'thresholdDb',
@@ -693,5 +698,33 @@ export const PARAMETER_NAMES = {
   'phrase-gain': {
     0: 'amount',
     1: 'reference',
+  },
+  'dc-blocker': {
+    0: 'cutoffHz',
+  },
+  panner: {
+    0: 'pan',
+    1: 'law',
+  },
+  delay: {
+    0: 'timeMs',
+    1: 'feedback',
+    2: 'mix',
+    3: 'cvDepthMs',
+  },
+  'ad-envelope': {
+    0: 'attack',
+    1: 'decay',
+    2: 'curve',
+    3: 'loop',
+  },
+  'noise-gate': {
+    0: 'thresholdDb',
+    1: 'attackMs',
+    2: 'holdMs',
+    3: 'releaseMs',
+    4: 'rangeDb',
+    5: 'mix',
+    6: 'sidechain',
   },
 };
