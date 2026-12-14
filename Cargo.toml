@@ -19,3 +19,8 @@ strip = "symbols"
 # Keep Manifold itself debuggable; optimize the embedded C interpreter.
 [profile.dev.package.rquickjs-sys]
 opt-level = 2
+
+# Same reasoning for the pure-Rust interpreter: its CPU budget is enforced in
+# debug test runs too, so build the VM optimized while Manifold stays debuggable.
+[profile.dev.package.psychoscript]
+opt-level = 2

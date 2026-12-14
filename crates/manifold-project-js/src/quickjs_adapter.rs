@@ -119,6 +119,46 @@ impl QuickJsEngine {
                   return JSON.stringify(value).replace(/[\u007f-\uffff]/g,
                     character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
                 }
+                // Portable twin of PsychoScript's zero-copy host encoder: the
+                // same `pcmF32Base64` text, computed in JS on this engine.
+                function __manifoldEncodePcm(samples) {
+                  let floats;
+                  if (samples instanceof Float32Array) {
+                    floats = samples;
+                  } else if (Array.isArray(samples)) {
+                    if (!samples.every(value => typeof value === 'number')) {
+                      throw new TypeError('encodePcmBase64: expected numbers');
+                    }
+                    floats = Float32Array.from(samples);
+                  } else {
+                    throw new TypeError('encodePcmBase64: expected a Float32Array or an array of numbers');
+                  }
+                  if (!floats.every(Number.isFinite)) {
+                    throw new TypeError('encodePcmBase64: samples must be finite');
+                  }
+                  const bytes = new Uint8Array(floats.buffer, floats.byteOffset, floats.byteLength);
+                  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+                  const parts = [];
+                  let line = '';
+                  let index = 0;
+                  for (; index + 2 < bytes.length; index += 3) {
+                    const triple = (bytes[index] << 16) | (bytes[index + 1] << 8) | bytes[index + 2];
+                    line += alphabet[triple >> 18] + alphabet[(triple >> 12) & 63]
+                      + alphabet[(triple >> 6) & 63] + alphabet[triple & 63];
+                    if (line.length >= 8192) {
+                      parts.push(line);
+                      line = '';
+                    }
+                  }
+                  const rest = bytes.length - index;
+                  if (rest > 0) {
+                    const triple = (bytes[index] << 16) | (rest > 1 ? bytes[index + 1] << 8 : 0);
+                    line += alphabet[triple >> 18] + alphabet[(triple >> 12) & 63]
+                      + (rest > 1 ? alphabet[(triple >> 6) & 63] : '=') + '=';
+                  }
+                  parts.push(line);
+                  return parts.join('');
+                }
                 const __manifoldResolvers = new Map();
                 let __manifoldCommandId = 0;
                 function __manifoldSubmit(command) {
@@ -151,6 +191,7 @@ impl QuickJsEngine {
                     outputPort: route.outputPort ?? 0}),
                   replaceGraph: project => __manifoldSubmit({kind: 'replaceGraph', project}),
                   updateMetadata: project => __manifoldSubmit({kind: 'metadata', project}),
+                  encodePcmBase64: __manifoldEncodePcm,
                 });
             "#,
             )
