@@ -4,17 +4,9 @@
 pub mod engine;
 pub mod native_host;
 pub mod package;
-#[cfg(feature = "engine-psychoscript")]
 mod psychoscript_adapter;
 pub mod publication;
-#[cfg(feature = "engine-quickjs")]
-mod quickjs_adapter;
 pub mod worker;
-
-#[cfg(not(any(feature = "engine-quickjs", feature = "engine-psychoscript")))]
-compile_error!(
-    "manifold-project-js requires at least one of `engine-quickjs` or `engine-psychoscript`"
-);
 
 use std::sync::Arc;
 
@@ -24,7 +16,6 @@ use manifold_native::project::NativeProject;
 use serde_json::{Value, json};
 
 use crate::engine::ScriptEngine;
-#[cfg(feature = "engine-psychoscript")]
 pub use crate::psychoscript_adapter::CompiledBundle;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -194,42 +185,9 @@ impl ProjectJsRuntime {
 
     /// Restore project logic using a custom [`NodeRegistry`] to validate the
     /// saved document, initial graph, and subsequent script commands. Runs on
-    /// PsychoScript whenever `engine-psychoscript` is enabled (the default),
-    /// otherwise on QuickJS.
+    /// the pure-Rust PsychoScript engine and reuses the process compile cache,
+    /// so a second instance of the same bundle skips parsing and compilation.
     pub fn load_with_project_and_registry(
-        bundle: &str,
-        saved: Option<&[u8]>,
-        registry: Arc<NodeRegistry>,
-    ) -> Result<Self, ScriptError> {
-        #[cfg(feature = "engine-psychoscript")]
-        {
-            Self::load_psychoscript_with_project_and_registry(bundle, saved, registry)
-        }
-        #[cfg(not(feature = "engine-psychoscript"))]
-        {
-            Self::load_quickjs_with_project_and_registry(bundle, saved, registry)
-        }
-    }
-
-    /// Explicitly load a bundle through the QuickJS adapter.
-    #[cfg(feature = "engine-quickjs")]
-    pub fn load_quickjs_with_project_and_registry(
-        bundle: &str,
-        saved: Option<&[u8]>,
-        registry: Arc<NodeRegistry>,
-    ) -> Result<Self, ScriptError> {
-        Ok(Self {
-            engine: Box::new(quickjs_adapter::QuickJsEngine::load(
-                bundle, saved, registry,
-            )?),
-        })
-    }
-
-    /// Explicitly load a bundle (JavaScript or erasable TypeScript) through the
-    /// pure-Rust PsychoScript adapter. Reuses the process compile cache, so a
-    /// second instance of the same bundle skips parsing and compilation.
-    #[cfg(feature = "engine-psychoscript")]
-    pub fn load_psychoscript_with_project_and_registry(
         bundle: &str,
         saved: Option<&[u8]>,
         registry: Arc<NodeRegistry>,
@@ -243,13 +201,11 @@ impl ProjectJsRuntime {
 
     /// Parse and compile a bundle to PsychoScript bytecode once, for any number
     /// of [`Self::load_compiled`] instances.
-    #[cfg(feature = "engine-psychoscript")]
     pub fn precompile_bundle(bundle: &str) -> Result<CompiledBundle, ScriptError> {
         CompiledBundle::compile(bundle)
     }
 
     /// Start a controller from precompiled bytecode: no parse, no compile.
-    #[cfg(feature = "engine-psychoscript")]
     pub fn load_compiled(
         bundle: &CompiledBundle,
         saved: Option<&[u8]>,
@@ -265,7 +221,6 @@ impl ProjectJsRuntime {
     /// Continue a live controller from [`Self::save_session_state`] bytes. The
     /// bundle must be the one it was saved from; its JS closures, counters and
     /// PRNG state carry on exactly where the saved instance stopped.
-    #[cfg(feature = "engine-psychoscript")]
     pub fn load_with_session_state(
         bundle: &str,
         session_state: &[u8],

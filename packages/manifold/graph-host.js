@@ -1,7 +1,7 @@
 import { PORT_CATALOG } from './catalog.generated.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { PreparedGraphRuntime } from './prepared-runtime.js';
-import { decodeSampleAsset } from './sample-assets.js';
+import { decodeSampleAsset, encodePcmBase64 } from './sample-assets.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
 
 /** The signal graph as the worklet builds it: each built-in node carries its
@@ -600,6 +600,11 @@ export class BrowserGraphHost {
     const graph = GraphWorkspace.fromProject(this.#currentProject);
     for (const edit of edits) graph.setParameter(graph.find(edit.nodeId), edit.id, edit.value);
     this.#currentProject.signal.initialParameters = graph.toProject().signal.initialParameters;
+  }
+
+  /** Encode little-endian f32 PCM samples into the portable `pcmF32Base64` form. */
+  encodePcmBase64(samples) {
+    return encodePcmBase64(samples);
   }
 
   /** Prepare another complete graph and publish it at a block boundary. */

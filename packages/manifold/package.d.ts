@@ -49,6 +49,7 @@ export interface PackageHost {
   replaceGraph?(project: GraphWorkspaceProject): Promise<void | boolean> | void | boolean;
   setParameterBatch?(edits: readonly ParameterEdit[]): Promise<void | boolean> | void | boolean;
   sendEvent?(event: GraphEvent): void | Promise<EventAdmission | void>;
+  encodePcmBase64?(samples: Float32Array | readonly number[]): string;
 }
 
 export interface PackageController {

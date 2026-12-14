@@ -4,20 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-default = ["engine-psychoscript"]
-engine-quickjs = ["dep:rquickjs"]
-engine-psychoscript = ["dep:psychoscript", "dep:base64"]
-
 [dependencies]
-base64 = { version = "0.23", optional = true }
+base64 = "0.23"
 manifold-core = { path = "../manifold-core" }
 manifold-native = { path = "../manifold-native" }
-psychoscript = { version = "0.9.0", default-features = false, features = ["compiler"], optional = true }
-rquickjs = { version = "0.15.0", optional = true }
+psychoscript = { version = "0.9.0", default-features = false, features = ["compiler"] }
 serde_json = "1"
 sha2 = "0.10"
-
-[[example]]
-name = "bench_engines"
-required-features = ["engine-psychoscript", "engine-quickjs"]

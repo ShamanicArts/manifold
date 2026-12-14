@@ -147,6 +147,6 @@ pub fn export(host: &str, actual: &[f32], reference: &[f32], state: &[u8]) {
     write("saved-project.json", state);
     write("report.json",&serde_json::to_vec_pretty(&json!({"host":host,"frames":actual.len()/2,
         "sampleRate":48000,"differingSamples":0,"maxDifference":0,"callbackAllocations":0,"callbackDeallocations":0,
-        "scope":if host=="native-js" {"actual public JS author module in QuickJS and native callback; record, transparent insert/remove, speed/reverse, overdub, stop before publication, PCM snapshot and fresh module restore"}
+        "scope":if host=="native-js" {"actual public JS author module in PsychoScript and native callback; record, transparent insert/remove, speed/reverse, overdub, stop before publication, PCM snapshot and fresh module restore"}
           else {"actual callback; recording, staging defer/cancel, named renumber, racing controls, overdub, stop before publication and reopen"}})).unwrap());
 }

@@ -78,6 +78,7 @@ export interface ConfinedControllerHost {
   setRoute?(route: PreparedRoute): unknown;
   replaceGraph?(project: GraphWorkspaceProject): unknown;
   updateMetadata?(project: GraphWorkspaceProject): unknown;
+  encodePcmBase64?(samples: Float32Array | readonly number[]): string;
 }
 
 export interface RecordingControllerHost extends Required<ConfinedControllerHost> {

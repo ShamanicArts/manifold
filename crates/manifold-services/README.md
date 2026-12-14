@@ -43,8 +43,8 @@ await network.close();
 
 `ProjectServices` attaches these services to a `LiveProjectRuntime` and supplies
 JSON message framing, endpoint publication and accepted replies. It is portable
-JS with a replaceable request transport; native QuickJS creator projects use the
-host's declaration/event adapter. Imperative QuickJS socket calls are not yet
+JS with a replaceable request transport; native PsychoScript creator projects use the
+host's declaration/event adapter. Imperative PsychoScript socket calls are not yet
 injected into its `host` object. The low-level byte API works independently of
 JSON and OSC. TCP reads are stream chunks; UDP events preserve datagrams and peer
 addresses. The example explicitly uses newline-framed JSON for TCP.

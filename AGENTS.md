@@ -18,7 +18,7 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 ## 2. Non-Negotiable Architectural Invariants
 
 1. **Real-time audio thread discipline:**
-   - Code running inside audio `process()` callbacks must **never** acquire locks, allocate or free heap memory, perform file/network I/O, or call into JS/QuickJS.
+   - Code running inside audio `process()` callbacks must **never** acquire locks, allocate or free heap memory, perform file/network I/O, or call into JS/PsychoScript.
    - Graph compilation, resource allocation, FFT/table setup, and sample preparation happen **off the audio thread** (`ExecutionPlan`, `NativeProcessor`, `PreparedRuntime`) and swap in atomically across lock-free rings/mailboxes.
    - Do not bypass the SPSC/lock-free boundary from UI callbacks, host services, or script threads.
 2. **Explicit typed ports and multi-port routing:**
@@ -50,7 +50,7 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 | `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan`, 55 core DSP/MIDI/CV primitives, and portable graph execution (`native` + `wasm32-unknown-unknown`). Builds with zero packs under `--no-default-features`. |
 | `crates/manifold-web` | Thin `wasm32` ABI for browser `AudioWorklet` (`manifold.wasm` 39 generic exports, `manifold-prepared.wasm`), both loading dynamic `manifold-node-v1` packs & user custom `.wasm` nodes on demand. |
 | `crates/manifold-native` | Native project parsing, off-thread preparation, state handoff, sample/loop publication, and Rust `GraphWorkspace`. |
-| `crates/manifold-project-js` | Native QuickJS control-thread runtime (`rquickjs`), bounded execution budgets, and packaged JS project host (strictly off the audio thread). |
+| `crates/manifold-project-js` | Pure-Rust PsychoScript control-thread runtime (`psychoscript`, zero C deps), bounded CPU/heap budgets, precompiled bytecode cache, resumable sessions, and packaged JS/TS project host (strictly off the audio thread). |
 | `crates/manifold-services` | Native host services (OSC, TCP/UDP, clock/Link adapters) — strictly off the audio thread, zero GPL. |
 | `crates/manifold-plugin-host` | Shared lock-free native plug-in runtime (`GraphHost`) bridging format adapters and live edits. |
 | `crates/manifold-clap` | Thin MIT CLAP plug-in adapter (`Manifold.clap`, Graph class only). |

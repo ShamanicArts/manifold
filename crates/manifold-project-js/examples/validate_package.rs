@@ -1,4 +1,4 @@
-//! Export preflight in the native QuickJS/graph host, outside the DAW and audio
+//! Export preflight in the native PsychoScript/graph host, outside the DAW and audio
 //! callback. Unlike Node, this runtime exposes only the project host contract.
 use manifold_project_js::package::ProjectPackage;
 

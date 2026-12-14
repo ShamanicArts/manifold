@@ -178,7 +178,7 @@ export async function readProjectPackage(input) {
   return value;
 }
 
-/** Import the same bundled author module used by native QuickJS. */
+/** Import the same bundled author module used by native PsychoScript hosts. */
 export async function instantiateProjectPackage(input, host) {
   const packaged = await readProjectPackage(input);
   const source = `${packaged.control.bundle}\nexport default ManifoldProject;`;

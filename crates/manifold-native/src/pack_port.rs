@@ -3,7 +3,7 @@
 //! `export_node_resource`, `load_node_resource`, `share_node_resource`).
 //!
 //! `manifold-core` knows nothing about capture rings, loops, samples or
-//! partial targets. Hosts (`NativeProcessor`, plug-ins, the QuickJS host, tests)
+//! partial targets. Hosts (`NativeProcessor`, plug-ins, the JS host, tests)
 //! use these names; each call is scoped by the capabilities the node's factory
 //! declared, then crosses the same `CustomNode` port the browser drives.
 //!

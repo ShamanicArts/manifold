@@ -5,7 +5,7 @@
 //! stays in the session closure across calls and commands pause cleanly on
 //! unresolved host promises until the audio host acknowledges each step.
 //!
-//! What this engine adds over QuickJS:
+//! Key properties:
 //! - erasable TypeScript bundles compile natively (no transpiler step);
 //! - a hard reachable-heap cap and a thread-CPU time budget per call, so a
 //!   runaway controller fails with a typed error instead of taking the DAW down;
@@ -40,7 +40,7 @@ const MAX_HEAP_BYTES: u64 = 64 * 1024 * 1024;
 /// acknowledgement, snapshot). CPU time, so a loaded DAW never times out a
 /// controller that was only waiting for a core.
 const CALL_BUDGET_MS: u64 = 2_000;
-/// Host command queue depth, matching the QuickJS adapter.
+/// Host command queue depth per in-flight call.
 const MAX_QUEUED_COMMANDS: usize = 16;
 /// Distinct compiled bundles kept per process for instant re-instantiation.
 const COMPILE_CACHE_ENTRIES: usize = 8;
