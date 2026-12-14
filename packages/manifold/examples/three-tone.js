@@ -4,10 +4,8 @@ import { createDevice, audio, oscillator, svf } from '@shamanicarts/manifold';
 const device = createDevice({ id: 'three-tone', name: 'Three.js tone' });
 device.output('audio', audio.stereo);
 
-const voice = device.add('voice', oscillator);
-const filter = device.add('filter', svf);
-voice.configure({ waveform: 1 });
-filter.configure({ resonance: 0.6 });
+const voice = device.add('voice', oscillator, { waveform: 'saw' });
+const filter = device.add('filter', svf, { resonance: 0.6 });
 
 const sound = { accent: '#38bdf8' };
 device.control('pitch', voice.parameters.frequency, {
@@ -37,8 +35,7 @@ device.control('level', voice.parameters.level, {
   style: sound,
 });
 
-device.connect(voice.outputs.out, filter.inputs.audio);
-device.connect(filter.outputs.out, device.outputs.audio);
+device.chain(voice, filter, device.outputs.audio);
 
 // The face is its own module, with an exact dependency on three. The web
 // host bundles it; it never runs on the audio or control thread.

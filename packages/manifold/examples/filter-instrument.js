@@ -8,7 +8,7 @@ const type = effect.control('type', filter.parameters.mode, {
   label: 'Mode',
   min: 0,
   max: 3,
-  default: 0,
+  default: 'lowpass',
 });
 const cutoff = effect.control('cutoff', filter.parameters.cutoff, {
   label: 'Cutoff',
@@ -24,8 +24,7 @@ const resonance = effect.control('resonance', filter.parameters.resonance, {
   default: 0.75,
 });
 
-effect.connect(effect.inputs.audio, filter.inputs.audio);
-effect.connect(filter.outputs.out, effect.outputs.audio);
+effect.chain(effect.inputs.audio, filter, effect.outputs.audio);
 
 // The face: the filter's response curve above its three controls.
 effect.present((ui) => {

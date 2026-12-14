@@ -388,6 +388,8 @@ export const NODE_RESOURCE = Object.freeze({
   TEMPORAL_FRAMES: 3,
   /** Raw temporal frames + recipe; meta `[frameCount, recipeLen]`, data `[recipe..., frames...]`. */
   TEMPORAL_RAW_FRAMES: 4,
+  /** Peak envelope bins (`0..1`) for waveforms or capture strips. */
+  PEAKS: 5,
 });
 
 /**

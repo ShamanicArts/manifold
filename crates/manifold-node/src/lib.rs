@@ -23,6 +23,8 @@ pub mod resource {
     /// Raw temporal partial frames + recipe: `meta[0]` = frame count, `meta[1]` = recipe len,
     /// `data` = `[recipe..., frames...]`.
     pub const TEMPORAL_RAW_FRAMES: u32 = 4;
+    /// Peak envelope bins (`0..1`) for waveforms or capture strips.
+    pub const PEAKS: u32 = 5;
 }
 
 pub type NodeId = u64;

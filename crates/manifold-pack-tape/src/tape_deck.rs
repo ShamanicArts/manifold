@@ -95,6 +95,14 @@ impl TapeTrack {
         self.last_pos_norm
     }
 
+    pub fn left(&self) -> &[f32] {
+        &self.left
+    }
+
+    pub fn right(&self) -> &[f32] {
+        &self.right
+    }
+
     pub fn write_peaks(&self, out: &mut [f32]) {
         if out.is_empty() {
             return;

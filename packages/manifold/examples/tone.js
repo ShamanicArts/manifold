@@ -1,12 +1,10 @@
 import { createInstrument, oscillator, lowPassFilter } from '@shamanicarts/manifold';
 
 const instrument = createInstrument({ id: 'filtered-tone', name: 'Filtered Tone' });
-const voice = instrument.add('voice', oscillator);
+const voice = instrument.add('voice', oscillator, { frequency: 220, level: 0.12 });
 const filter = instrument.add('filter', lowPassFilter);
 
-voice.configure({ frequency: 220, level: 0.12 });
-
-const cutoff = instrument.control('cutoff', filter.parameters.cutoff, {
+instrument.control('cutoff', filter.parameters.cutoff, {
   label: 'Brightness',
   min: 80,
   max: 8000,
@@ -14,7 +12,6 @@ const cutoff = instrument.control('cutoff', filter.parameters.cutoff, {
   unit: 'Hz',
 });
 
-instrument.connect(voice.outputs.out, filter.inputs.audio);
-instrument.connect(filter.outputs.out, instrument.outputs.audio);
+instrument.chain(voice, filter, instrument.outputs.audio);
 
 export default instrument;

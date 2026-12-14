@@ -28,6 +28,7 @@ export const NODE_RESOURCE: Readonly<{
   PARTIAL_SET: 2;
   TEMPORAL_FRAMES: 3;
   TEMPORAL_RAW_FRAMES: 4;
+  PEAKS: 5;
 }>;
 
 export interface NodeResource {

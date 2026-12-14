@@ -57,7 +57,6 @@ device.control('resonance', filter.parameters.resonance, {
   style: color,
 });
 
-device.connect(voice.outputs.out, filter.inputs.audio);
-device.connect(filter.outputs.out, device.outputs.audio);
+device.chain(voice, filter, device.outputs.audio);
 
 export default device;
