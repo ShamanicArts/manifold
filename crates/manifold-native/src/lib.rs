@@ -3,8 +3,9 @@
 
 pub use manifold_core::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, NodeCapabilities, NodeRegistry,
 };
+pub use capabilities::node_capabilities;
 use manifold_core::events::{EventError, TimedEvent};
 use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
@@ -25,6 +26,7 @@ pub(crate) fn workspace_node_kind(spec: &WorkspaceType, a: f32, b: f32) -> Optio
 }
 
 pub mod author;
+pub mod capabilities;
 pub mod capture_mailbox;
 pub mod host_buffers;
 pub mod visual_analysis;

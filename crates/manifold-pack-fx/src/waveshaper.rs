@@ -1,8 +1,8 @@
-//! Scalar stereo port of the original WaveShaperNode. Its 2x/4x setting
-//! only scales tone-filter cutoff in the legacy scalar path; no FIR is used.
+//! Scalar stereo wave shaper: seven curves, drive/output gain, one-pole
+//! pre/post tone filters, bias and wet mix.
 
-pub const PARAM_COUNT: usize = 8;
-pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, 12.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0];
+pub const PARAM_COUNT: usize = 7;
+pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, 12.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     if !value.is_finite() {
@@ -21,13 +21,6 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
         }
         5 => value.clamp(-1.0, 1.0),
         6 => value.clamp(0.0, 1.0),
-        7 => {
-            if matches!(value as i32, 1 | 2 | 4) {
-                value as i32 as f32
-            } else {
-                2.0
-            }
-        }
         _ => return false,
     };
     params[id as usize] = bounded;
@@ -44,14 +37,13 @@ pub struct WaveShaper {
     post_state: [f32; 2],
     pre_coef: f32,
     post_coef: f32,
-    oversample: i32,
 }
 impl WaveShaper {
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
         self.target.get(id as usize).copied()
     }
     pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
-        if self.sample_rate != previous.sample_rate || self.target[7] != previous.target[7] {
+        if self.sample_rate != previous.sample_rate {
             return false;
         }
         self.current = previous.current;
@@ -59,7 +51,6 @@ impl WaveShaper {
         self.post_state = previous.post_state;
         self.pre_coef = previous.pre_coef;
         self.post_coef = previous.post_coef;
-        self.oversample = previous.oversample;
         true
     }
     pub fn new(sample_rate: f32, params: [f32; PARAM_COUNT]) -> Self {
@@ -79,7 +70,6 @@ impl WaveShaper {
             post_state: [0.0; 2],
             pre_coef: 0.0,
             post_coef: 0.0,
-            oversample: target[7] as i32,
         };
         node.update_filter_coefficients();
         node
@@ -99,7 +89,7 @@ impl WaveShaper {
         if frequency <= 20.0 {
             return 0.0;
         }
-        let fc = frequency / self.oversample as f32;
+        let fc = frequency;
         (-2.0 * std::f32::consts::PI * fc / self.sample_rate)
             .exp()
             .clamp(0.0, 0.999)
@@ -147,9 +137,6 @@ impl WaveShaper {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
-        if self.target[7] as i32 != self.oversample {
-            self.oversample = self.target[7] as i32;
-        }
         for (channel, (source, destination)) in
             [(in_l, out_l), (in_r, out_r)].into_iter().enumerate()
         {

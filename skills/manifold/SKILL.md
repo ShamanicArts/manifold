@@ -139,7 +139,7 @@ Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choice
 - **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion`, `waveShaper`, `bitCrusher`, `compressor`, `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
 - **Modulation, Clocks & Control:** `lfo`, `adsr`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock`, `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`
 - **MIDI & Harmony:** `midiInput`, `midiSwitch`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer`
-- **Routing & Analysis:** `mixer`, `mixer9`, `sum2`, `crossfader`, `linearBlend`, `audioSwitch`, `fftSpectrum`, `spectrumAnalyzer`, `signalAnalysis`, `tempoInference`
+- **Routing & Analysis:** `mixer`, `sum2`, `crossfader`, `linearBlend`, `audioSwitch`, `fftSpectrum`, `spectrumAnalyzer`, `signalAnalysis`, `tempoInference`
 
 ## 6. Further Docs
 

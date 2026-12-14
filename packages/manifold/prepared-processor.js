@@ -198,7 +198,7 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       },
     }, manifold_ext: this.nodeModules.imports() }).exports;
     if (this.wasm.memory !== this.memory || this.wasm.manifold_version?.() !== 5
-      || this.wasm.manifold_prepared_version?.() !== 4) throw new Error('Incompatible shared prepared graph module');
+      || this.wasm.manifold_prepared_version?.() !== 5) throw new Error('Incompatible shared prepared graph module');
     const tls = this.wasm.manifold_prepared_allocate(this.wasm.__tls_size.value, this.wasm.__tls_align.value);
     if (!tls) throw new Error('Audio TLS allocation failed'); this.wasm.__wasm_init_tls(tls);
     const stack = this.wasm.manifold_prepared_allocate(1048576, 16);

@@ -236,10 +236,6 @@ export const NODE_METADATA = {
     category: 'Mix & routing',
     description: 'Adds two audio signals together.',
   },
-  mixer9: {
-    category: 'Mix & routing',
-    description: 'Mixes up to nine audio inputs into one output.',
-  },
   mixer: {
     category: 'Mix & routing',
     description: 'Mixes multiple audio inputs with level and pan controls.',

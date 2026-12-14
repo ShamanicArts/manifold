@@ -2,6 +2,8 @@
 
 use manifold_core::graph::NodeKind;
 
+use crate::capabilities::{node_capabilities, records_takes};
+
 use super::*;
 
 const LIVE_ROUTE_TYPES: &[&str] = &[
@@ -71,10 +73,18 @@ const LIVE_ROUTE_TYPES: &[&str] = &[
 impl NativeProject {
     pub fn supports_live_routes(&self) -> bool {
         self.graph.nodes.len() <= 16
+            // Only loop recorders may carry assets: their takes stay with the
+            // running ring while a cable moves.
             && self.assets.iter().all(|asset| {
                 self.graph.nodes.iter().any(|node| {
+                    let type_id = match &node.kind {
+                        NodeKind::Custom { spec, .. } => Some(spec.type_id.as_str()),
+                        kind => kind.workspace_type_id(),
+                    };
                     node.id == u64::from(asset.node)
-                        && matches!(node.kind, NodeKind::LoopCapture { .. })
+                        && type_id.is_some_and(|id| {
+                            records_takes(node_capabilities(id, &self.registry))
+                        })
                 })
             })
             && self.targets.is_empty()

@@ -25,3 +25,6 @@ pack-spectral = ["manifold-core/pack-spectral"]
 # Explicit ownership ABI for off-audio-thread preparation. Packs load
 # dynamically through `manifold-node-v1` (same as `manifold.wasm`), never baked in.
 prepared-worklet = []
+# Test-only: counting global allocator + `manifold_prepared_{allocations,deallocations,probe_allocation}`
+# exports for asserting zero callback allocations. Never enabled in release artifacts.
+allocation-probe = ["prepared-worklet"]

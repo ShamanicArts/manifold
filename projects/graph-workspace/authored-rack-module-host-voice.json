@@ -194,7 +194,7 @@
       },
       {
         "id": 37,
-        "type": "mixer9",
+        "type": "mixer",
         "a": 9,
         "b": 1
       },
@@ -1730,6 +1730,96 @@
         "nodeId": 37,
         "id": 0,
         "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 1,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 2,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 3,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 4,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 5,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 6,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 7,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 8,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 9,
+        "value": 1
+      },
+      {
+        "nodeId": 37,
+        "id": 33,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 34,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 35,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 36,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 37,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 38,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 39,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 40,
+        "value": 0
+      },
+      {
+        "nodeId": 37,
+        "id": 41,
+        "value": 0
       },
       {
         "nodeId": 38,

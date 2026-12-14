@@ -1,5 +1,6 @@
 //! Stable graph ABI type codes and node construction, independent of host adapters.
 
+use crate::custom_node::NodeCapabilities;
 use crate::graph::NodeKind;
 #[cfg(feature = "pack-fx")]
 use crate::{chorus, compressor, limiter, phaser, stereo_delay};
@@ -15,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 106] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 105] = [
     WorkspaceType { id: "wave-shaper", code: 37, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType { id: "adsr", code: 12, a: 0.0, b: 0.0, arg_count: 0 },
     WorkspaceType {
@@ -85,13 +86,6 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 106] = [
         id: "sum2",
         code: 4,
         a: 1.0,
-        b: 1.0,
-        arg_count: 2,
-    },
-    WorkspaceType {
-        id: "mixer9",
-        code: 9,
-        a: 9.0,
         b: 1.0,
         arg_count: 2,
     },
@@ -362,6 +356,36 @@ pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
     WORKSPACE_TYPES.iter().find(|entry| entry.id == id)
 }
 
+/// Capabilities of the statically linked (built-in) node kinds, keyed by their
+/// workspace type id. Each value is the owning pack's own declaration, the same
+/// one its `CustomNodeFactory::capabilities` reports. Unknown or unlinked ids
+/// report none; registry-backed nodes resolve through their factory instead.
+pub fn builtin_capabilities(id: &str) -> NodeCapabilities {
+    match id {
+        #[cfg(feature = "pack-sampler")]
+        "sample-region" => manifold_pack_sampler::pack::SAMPLE_REGION_CAPABILITIES,
+        #[cfg(feature = "pack-sampler")]
+        "sample-instrument" => manifold_pack_sampler::pack::SAMPLE_INSTRUMENT_CAPABILITIES,
+        #[cfg(feature = "pack-looper")]
+        "loop-capture" => manifold_pack_looper::pack::LOOP_CAPTURE_CAPABILITIES,
+        #[cfg(feature = "pack-looper")]
+        "retrospective-capture" => manifold_pack_looper::pack::RETROSPECTIVE_CAPTURE_CAPABILITIES,
+        #[cfg(feature = "pack-looper")]
+        "loop-layer" => manifold_pack_looper::pack::LOOP_LAYER_CAPABILITIES,
+        #[cfg(feature = "pack-spectral")]
+        "granulator" => manifold_pack_spectral::pack::GRANULATOR_CAPABILITIES,
+        #[cfg(feature = "pack-spectral")]
+        "phase-vocoder" => manifold_pack_spectral::pack::PHASE_VOCODER_CAPABILITIES,
+        #[cfg(feature = "pack-spectral")]
+        "sine-bank" => manifold_pack_spectral::pack::SINE_BANK_CAPABILITIES,
+        #[cfg(feature = "pack-spectral")]
+        "partial-set" => manifold_pack_spectral::pack::PARTIAL_SET_CAPABILITIES,
+        #[cfg(feature = "pack-spectral")]
+        "temporal-resynth" => manifold_pack_spectral::pack::TEMPORAL_RESYNTH_CAPABILITIES,
+        _ => NodeCapabilities::NONE,
+    }
+}
+
 /// Structural settings; live controls continue to use the parameter catalog.
 #[derive(Clone, Copy, Debug)]
 pub struct ConstructorField {
@@ -509,7 +533,6 @@ impl NodeKind {
             #[cfg(feature = "pack-fx")]
             Self::WaveShaper { .. } => "wave-shaper",
             Self::Sum2 { .. } => "sum2",
-            Self::Mixer { inputs: 9, .. } => "mixer9",
             Self::Mixer { .. } => "mixer",
             Self::Crossfader { .. } => "crossfader",
             Self::RingModulator { .. } => "ring-modulator",

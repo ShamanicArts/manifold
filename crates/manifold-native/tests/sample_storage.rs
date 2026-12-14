@@ -84,7 +84,7 @@ fn authored_capture_and_loop_transfers_use_actual_capacity_without_callback_heap
     use manifold_native::loop_state_mailbox::LoopStateMailbox;
     use std::sync::Arc;
     let mut graph = GraphWorkspace::new();
-    graph.add(14, "mixer9").unwrap();
+    graph.add_with_config(14, "mixer", &[("inputs", 9.)]).unwrap();
     graph.connect(14, "out", 3, "in").unwrap();
     // Nine loops cross the old slot quota; the first also crosses the former
     // 80 MiB aggregate transfer limit. This is prepared storage, not a budget.

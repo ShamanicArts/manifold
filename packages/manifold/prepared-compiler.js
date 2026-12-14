@@ -235,7 +235,7 @@ self.onmessage = async ({ data }) => {
         memory: data.memory, manifold_allocation_probe() {},
       }, manifold_ext: extImports })).exports;
       if (wasm.memory !== data.memory || wasm.manifold_version?.() !== 5
-        || wasm.manifold_prepared_version?.() !== 4) throw new Error('Incompatible shared prepared graph module');
+        || wasm.manifold_prepared_version?.() !== 5) throw new Error('Incompatible shared prepared graph module');
       const tls = wasm.manifold_prepared_allocate(wasm.__tls_size.value, wasm.__tls_align.value);
       if (!tls) throw new Error('Compiler TLS allocation failed');
       wasm.__wasm_init_tls(tls);
@@ -341,9 +341,9 @@ self.onmessage = async ({ data }) => {
           if (wasm.manifold_prepared_inherit(handle, parameter.nextId, parameter.id, parameter.previousId) !== 1) throw new Error('Parameter inheritance exceeded capacity');
         }
         for (const loop of data.loops ?? []) {
-          if (wasm.manifold_prepared_loop_identity(handle, loop.nextId, loop.previousId) !== 1) throw new Error('Loop identity preparation failed');
+          if (wasm.manifold_prepared_state_identity(handle, loop.nextId, loop.previousId) !== 1) throw new Error('State identity preparation failed');
           for (const parameter of loop.parameters) {
-            if (wasm.manifold_prepared_loop_parameter(handle, loop.nextId, parameter.id, parameter.value, Number(parameter.inherit)) !== 1) throw new Error('Loop control preparation failed');
+            if (wasm.manifold_prepared_state_meta(handle, loop.nextId, parameter.id, parameter.value, Number(parameter.inherit)) !== 1) throw new Error('State meta preparation failed');
           }
         }
         for (const pair of data.resources ?? []) {

@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use manifold_core::custom_node::{CustomNodeConfig, NodeRegistry};
+use manifold_core::custom_node::{CustomNodeConfig, NodeCapabilities, NodeRegistry};
 use manifold_core::graph::{GraphDescription, GraphError, NodeKind, NodeSpec};
 use manifold_core::io::IoLayout;
 use manifold_core::node_catalog::{WorkspaceType, workspace_type};
@@ -835,6 +835,14 @@ impl GraphWorkspace {
         self.nodes.get(&id).map(AuthoredNode::type_id)
     }
 
+    /// What node `id`'s type opts into (none for a missing node).
+    pub fn capabilities(&self, id: u32) -> NodeCapabilities {
+        self.find(id)
+            .map_or(NodeCapabilities::NONE, |type_id| {
+                crate::capabilities::node_capabilities(type_id, &self.registry)
+            })
+    }
+
     pub fn add_with_config(
         &mut self,
         id: u32,
@@ -971,16 +979,8 @@ impl GraphWorkspace {
         source_rate: u32,
         label: &str,
     ) -> Result<(), AuthorError> {
-        if !matches!(
-            self.find(node),
-            Some(
-                "loop-capture"
-                    | "sample-region"
-                    | "sample-instrument"
-                    | "granulator"
-                    | "main-voice-bank"
-            )
-        ) || self.sample_bindings.contains_key(&node)
+        if !self.capabilities(node).accepts_pcm_asset
+            || self.sample_bindings.contains_key(&node)
             || !(8000..=384000).contains(&source_rate)
             || stereo.is_empty()
             || stereo.len() % 2 != 0
@@ -1013,8 +1013,8 @@ impl GraphWorkspace {
 
     pub fn bind_sample_asset(&mut self, source: u32, target: u32) -> Result<(), AuthorError> {
         if source == target
-            || self.find(source) != Some("sample-region")
-            || self.find(target) != Some("sample-region")
+            || !self.capabilities(source).supports_sample_sharing
+            || !self.capabilities(target).supports_sample_sharing
             || !self.assets.contains_key(&source)
             || self.assets.contains_key(&target)
         {

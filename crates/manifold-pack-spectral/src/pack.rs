@@ -6,7 +6,40 @@
 
 use manifold_node::{
     resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry, PARTIALS_BLOCK_FLOATS,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry,
+    PARTIALS_BLOCK_FLOATS,
+};
+
+/// `granulator`: granulates an embedded PCM asset (or its live input ring).
+pub const GRANULATOR_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    accepts_pcm_asset: true,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
+};
+
+/// `phase-vocoder`: analysis history carries across swaps of equal latency.
+pub const PHASE_VOCODER_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    transfers_state: true,
+    ..NodeCapabilities::NONE
+};
+
+/// `sine-bank`: one partial-set target (slot 0).
+pub const SINE_BANK_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    partial_target_slots: 1,
+    transfers_state: true,
+    ..NodeCapabilities::NONE
+};
+
+/// `partial-set`: one partial-set target (slot 0).
+pub const PARTIAL_SET_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    partial_target_slots: 1,
+    ..NodeCapabilities::NONE
+};
+
+/// `temporal-resynth`: one partial-set target per temporal frame.
+pub const TEMPORAL_RESYNTH_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    partial_target_slots: crate::temporal_partials::MAX_TEMPORAL_FRAMES as u8,
+    ..NodeCapabilities::NONE
 };
 
 use crate::eq8::{self, Eq8};
@@ -210,6 +243,7 @@ impl CustomNode for GranulatorNode {
 pub struct GranulatorFactory(CustomNodeSpec);
 impl CustomNodeFactory for GranulatorFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { GRANULATOR_CAPABILITIES }
     fn prepare(&self, _config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         Ok(Box::new(GranulatorNode(Granulator::new(sr, max_frames, granulator::DEFAULTS))))
     }
@@ -332,6 +366,7 @@ impl CustomNode for PhaseVocoderNode {
 pub struct PhaseVocoderFactory(CustomNodeSpec);
 impl CustomNodeFactory for PhaseVocoderFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { PHASE_VOCODER_CAPABILITIES }
     fn prepare(&self, config: &CustomNodeConfig, sr: f32, _max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         let mut params = phase_vocoder::DEFAULTS;
         if let Some(order) = config.get_f32("fftOrder") {
@@ -387,6 +422,7 @@ impl CustomNode for SineBankNode {
 pub struct SineBankFactory(CustomNodeSpec);
 impl CustomNodeFactory for SineBankFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { SINE_BANK_CAPABILITIES }
     fn prepare(&self, _config: &CustomNodeConfig, sr: f32, _max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         let mut bank = SineBank::new(sr, sine_bank::DEFAULTS);
         let mut set = PartialSet::default();
@@ -451,6 +487,7 @@ impl CustomNode for PartialSetNode {
 pub struct PartialSetFactory(CustomNodeSpec);
 impl CustomNodeFactory for PartialSetFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { PARTIAL_SET_CAPABILITIES }
     fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         Ok(Box::new(PartialSetNode { inner: PartialSource::new(), rev: 1 }))
     }
@@ -642,6 +679,7 @@ impl CustomNode for TemporalResynthNode {
 pub struct TemporalResynthFactory(CustomNodeSpec);
 impl CustomNodeFactory for TemporalResynthFactory {
     fn spec(&self) -> &CustomNodeSpec { &self.0 }
+    fn capabilities(&self) -> NodeCapabilities { TEMPORAL_RESYNTH_CAPABILITIES }
     fn prepare(&self, _c: &CustomNodeConfig, _sr: f32, _mf: usize) -> Result<Box<dyn CustomNode>, GraphError> {
         Ok(Box::new(TemporalResynthNode { inner: TemporalResynth::new(partial_nodes::TEMPORAL_DEFAULTS), rev: 1 }))
     }
