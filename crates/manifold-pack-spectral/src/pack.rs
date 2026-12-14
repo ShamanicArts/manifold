@@ -423,9 +423,8 @@ fn pack_partial_set(set: &PartialSet, revision: u32, out: &mut [f32]) {
     let count = set.count.min(MAX_PARTIALS);
     out[1] = count as f32;
     out[2] = set.fundamental;
-    for i in 0..count {
+    for (i, p) in set.partials.iter().enumerate().take(count) {
         let base = 3 + i * 4;
-        let p = set.partials[i];
         out[base] = p.frequency;
         out[base + 1] = p.amplitude;
         out[base + 2] = p.phase;
@@ -451,9 +450,9 @@ fn unpack_partial_set(buf: &[f32]) -> Option<(u32, PartialSet)> {
         count,
         partials: [Partial::default(); MAX_PARTIALS],
     };
-    for i in 0..count {
+    for (i, partial) in set.partials.iter_mut().enumerate().take(count) {
         let base = 3 + i * 4;
-        set.partials[i] = Partial {
+        *partial = Partial {
             frequency: buf[base],
             amplitude: buf[base + 1],
             phase: buf[base + 2],
