@@ -58,7 +58,6 @@ export const midiSwitch = getPrimitive('midi-switch');
 export const midiTranspose = getPrimitive('midi-transpose');
 export const midiVelocityMapper = getPrimitive('midi-velocity-mapper');
 export const mixer = getPrimitive('mixer');
-export const mixer9 = getPrimitive('mixer9');
 export const modulatedGain = getPrimitive('modulated-gain');
 export const modulatedSvf = getPrimitive('modulated-svf');
 export const multitapDelay = getPrimitive('multitap-delay');

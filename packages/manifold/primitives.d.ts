@@ -58,7 +58,6 @@ export const midiSwitch: AuthorPrimitive<'midi-switch'>;
 export const midiTranspose: AuthorPrimitive<'midi-transpose'>;
 export const midiVelocityMapper: AuthorPrimitive<'midi-velocity-mapper'>;
 export const mixer: AuthorPrimitive<'mixer'>;
-export const mixer9: AuthorPrimitive<'mixer9'>;
 export const modulatedGain: AuthorPrimitive<'modulated-gain'>;
 export const modulatedSvf: AuthorPrimitive<'modulated-svf'>;
 export const multitapDelay: AuthorPrimitive<'multitap-delay'>;

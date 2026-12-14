@@ -166,7 +166,7 @@ export default s;
         '--input', 'sine',
         '--analyze', 'pitches',
         '--compare', 'cutoff=200:10000',
-        '--compare', 'resonance=0.2:1.8',
+        '--compare', 'resonance=0.2:0.95',
         '--out', join(scratch, 'out.wav'),
         '--json',
       ], { encoding: 'utf8' }),

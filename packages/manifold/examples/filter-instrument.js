@@ -20,7 +20,7 @@ const cutoff = effect.control('cutoff', filter.parameters.cutoff, {
 const resonance = effect.control('resonance', filter.parameters.resonance, {
   label: 'Resonance',
   min: 0.1,
-  max: 2,
+  max: 1,
   default: 0.75,
 });
 
