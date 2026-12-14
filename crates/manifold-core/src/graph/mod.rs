@@ -51,8 +51,11 @@ use crate::frequency_shift::{self, FrequencyShift};
 #[cfg(feature = "pack-fx")]
 use crate::mid_side::MidSide;
 use crate::signal_analysis::{self, SignalAnalysis};
+#[cfg(feature = "pack-looper")]
 use crate::loop_capture::LoopCapture;
+#[cfg(feature = "pack-looper")]
 use crate::loop_layer::LoopLayerNode;
+#[cfg(feature = "pack-looper")]
 use crate::looper_control::{
     ForwardCommitSchedulerNode, MusicalQuantizerNode, PlaybackGate, RecordModePolicy, RecordState,
     TempoInference, TransportState,
@@ -94,7 +97,9 @@ use crate::reverb::{self, Reverb};
 #[cfg(feature = "pack-fx")]
 use crate::reverse_delay::{self, ReverseDelay};
 use crate::ring_modulator::{self, RingModulator};
+#[cfg(feature = "pack-sampler")]
 use crate::sample_instrument::SampleInstrument;
+#[cfg(feature = "pack-sampler")]
 use crate::sample_region::{SampleRegion, ValidatedStereo};
 #[cfg(feature = "pack-fx")]
 use crate::shimmer::{self, Shimmer};
@@ -216,15 +221,23 @@ pub enum NodeKind {
     },
     CvCompare,
     CvRange,
+    #[cfg(feature = "pack-looper")]
     LoopLayer {
         capacity_seconds: f32,
     },
+    #[cfg(feature = "pack-looper")]
     PlaybackGate,
+    #[cfg(feature = "pack-looper")]
     TransportState,
+    #[cfg(feature = "pack-looper")]
     RecordState,
+    #[cfg(feature = "pack-looper")]
     RecordModePolicy,
+    #[cfg(feature = "pack-looper")]
     MusicalQuantizer,
+    #[cfg(feature = "pack-looper")]
     TempoInference,
+    #[cfg(feature = "pack-looper")]
     ForwardCommitScheduler,
     ControlValue {
         value: f32,
@@ -427,14 +440,18 @@ pub enum NodeKind {
     Granulator {
         params: [f32; granulator::PARAM_COUNT],
     },
+    #[cfg(feature = "pack-looper")]
     LoopCapture {
         capacity_seconds: f32,
         mix: f32,
     },
+    #[cfg(feature = "pack-looper")]
     RetrospectiveCapture {
         capacity_seconds: f32,
     },
+    #[cfg(feature = "pack-sampler")]
     SampleRegion,
+    #[cfg(feature = "pack-sampler")]
     SampleInstrument,
     #[cfg(feature = "pack-spectral")]
     MainVoiceBank {
@@ -542,12 +559,19 @@ impl NodeKind {
             | Self::AttenuverterBias { .. }
             | Self::CvCompare
             | Self::CvRange => "cv",
+            #[cfg(feature = "pack-looper")]
             Self::LoopLayer { .. } => ["audio", "commit", "play", "stop", "clear"][port],
+            #[cfg(feature = "pack-looper")]
             Self::PlaybackGate => ["audio", "playing"][port],
+            #[cfg(feature = "pack-looper")]
             Self::TransportState => ["play", "pause", "stop"][port],
+            #[cfg(feature = "pack-looper")]
             Self::RecordState => ["record", "stop"][port],
+            #[cfg(feature = "pack-looper")]
             Self::MusicalQuantizer => ["frames", "tempo"][port],
+            #[cfg(feature = "pack-looper")]
             Self::TempoInference => "take",
+            #[cfg(feature = "pack-looper")]
             Self::ForwardCommitScheduler => ["arm", "clear", "tempo"][port],
             Self::CvMath { .. } => ["a", "b"][port],
             Self::CvSelect { .. } => {
@@ -597,6 +621,7 @@ impl NodeKind {
             Self::TemporalResynth { .. } => "position",
             Self::Keytrack { .. } => "pitch",
             Self::PitchMotion { .. } => ["frequency", "speed", "position", "gate"][port],
+            #[cfg(feature = "pack-sampler")]
             Self::SampleRegion => if port == 0 { "midi" } else { "trigger" },
             Self::Mixer { .. } | Self::CvMix { .. } => return Some(format!("in-{}", port + 1)),
             Self::VoiceAllocator { .. } => {
@@ -621,15 +646,23 @@ impl NodeKind {
                 return Some(VOICE_LANE_NAMES[port % 4]);
             }
             Self::CvCompare => Some(["gate", "trig"][port]),
+            #[cfg(feature = "pack-looper")]
             Self::LoopLayer { .. } => Some(["out", "position", "bars", "playing"][port]),
+            #[cfg(feature = "pack-sampler")]
             Self::SampleRegion => Some(["out", "position", "playing"][port]),
             Self::Keytrack { .. } => Some(["frequency", "ratio", "semitones"][port]),
             Self::PitchMotion { .. } => Some(["frequency", "speed", "sync", "retrigger", "play"][port]),
+            #[cfg(feature = "pack-looper")]
             Self::TransportState => Some(["playing", "state", "reset"][port]),
+            #[cfg(feature = "pack-looper")]
             Self::RecordState => Some(["recording", "recorded", "take"][port]),
+            #[cfg(feature = "pack-looper")]
             Self::RecordModePolicy => Some(["tempo", "retrospective", "forward"][port]),
+            #[cfg(feature = "pack-looper")]
             Self::MusicalQuantizer => Some(["frames", "bars"][port]),
+            #[cfg(feature = "pack-looper")]
             Self::TempoInference => Some(["tempo", "bars"][port]),
+            #[cfg(feature = "pack-looper")]
             Self::ForwardCommitScheduler => Some(["armed", "fire", "progress"][port]),
             Self::Clock { .. } => Some(["phase", "tick", "gate"][port]),
             Self::LinkClock { .. } => Some(["phase", "beat", "bar", "gate", "tempo", "playing"][port]),
@@ -729,19 +762,26 @@ impl NodeKind {
             | Self::Comb { .. }
             | Self::Allpass { .. }
             | Self::FrequencyShift { .. } => 1,
-            Self::RecordModePolicy | Self::ControlValue { .. } => 0,
+            Self::ControlValue { .. } => 0,
+            #[cfg(feature = "pack-looper")]
+            Self::RecordModePolicy => 0,
             #[cfg(feature = "pack-spectral")]
             Self::PartialSet => 0,
             #[cfg(feature = "pack-spectral")]
             Self::PartialShape { .. } | Self::PartialDrive { .. } | Self::TemporalResynth { .. } => 1,
             #[cfg(feature = "pack-spectral")]
             Self::PartialMorph { .. } | Self::SineBank { .. } => 2,
+            #[cfg(feature = "pack-sampler")]
             Self::SampleRegion => 2,
             Self::Keytrack { .. } => 1,
             Self::PitchMotion { .. } => 4,
+            #[cfg(feature = "pack-looper")]
             Self::TempoInference => 1,
+            #[cfg(feature = "pack-looper")]
             Self::PlaybackGate | Self::RecordState | Self::MusicalQuantizer => 2,
+            #[cfg(feature = "pack-looper")]
             Self::TransportState | Self::ForwardCommitScheduler => 3,
+            #[cfg(feature = "pack-looper")]
             Self::LoopLayer { .. } => 5,
             Self::Mixer { inputs, .. } => *inputs,
             Self::VoiceAllocator { voices } => 1 + *voices,
@@ -760,7 +800,6 @@ impl NodeKind {
             | Self::Oscillator { .. }
             | Self::ExtendedOscillator { .. }
             | Self::PulseOscillator { .. }
-            | Self::SampleInstrument
             | Self::Svf
             | Self::SlewAudio { .. }
             | Self::SlewControl { .. }
@@ -768,11 +807,13 @@ impl NodeKind {
             | Self::CvCompare
             | Self::CvRange
             | Self::AdsrEnvelope
-            | Self::LoopCapture { .. }
-            | Self::RetrospectiveCapture { .. }
             | Self::EnvelopeFollower { .. }
             | Self::EnvelopeControl { .. }
             | Self::Output => 1,
+            #[cfg(feature = "pack-sampler")]
+            Self::SampleInstrument => 1,
+            #[cfg(feature = "pack-looper")]
+            Self::LoopCapture { .. } | Self::RetrospectiveCapture { .. } => 1,
             #[cfg(feature = "pack-spectral")]
             Self::LegacyEq { .. }
             | Self::Granulator { .. }
@@ -810,12 +851,16 @@ impl NodeKind {
             Self::AdsrEnvelope => 2, // audio out, envelope level
             Self::VoiceAllocator { voices } => 4 * *voices,
             Self::CvCompare => 2,
+            #[cfg(feature = "pack-looper")]
             Self::MusicalQuantizer | Self::TempoInference => 2,
+            #[cfg(feature = "pack-looper")]
             Self::TransportState
             | Self::RecordState
             | Self::RecordModePolicy
             | Self::ForwardCommitScheduler => 3,
+            #[cfg(feature = "pack-looper")]
             Self::LoopLayer { .. } => 4,
+            #[cfg(feature = "pack-sampler")]
             Self::SampleRegion => 3, // audio, playhead position, playing gate
             Self::Keytrack { .. } => 3,
             Self::PitchMotion { .. } => 5,
@@ -868,12 +913,6 @@ impl NodeKind {
                 | Self::CvMix { .. }
                 | Self::CvCompare
                 | Self::CvRange
-                | Self::TransportState
-                | Self::RecordState
-                | Self::RecordModePolicy
-                | Self::MusicalQuantizer
-                | Self::TempoInference
-                | Self::ForwardCommitScheduler
                 | Self::ControlValue { .. }
                 | Self::CvMath { .. }
                 | Self::CvCurve { .. }
@@ -891,13 +930,28 @@ impl NodeKind {
                 | Self::MidiBend { .. }
                 | Self::ControlInput { .. }
                 | Self::LinkClock { .. }
-        ) || matches!(self, Self::LoopLayer { .. } | Self::SampleRegion) && port >= 1
-            || matches!(self, Self::AdsrEnvelope) && port == 1
+        ) || matches!(self, Self::AdsrEnvelope) && port == 1
         {
-            Some(SignalKind::Control)
-        } else {
-            Some(SignalKind::Audio)
+            return Some(SignalKind::Control);
         }
+        #[cfg(feature = "pack-looper")]
+        if matches!(
+            self,
+            Self::TransportState
+                | Self::RecordState
+                | Self::RecordModePolicy
+                | Self::MusicalQuantizer
+                | Self::TempoInference
+                | Self::ForwardCommitScheduler
+        ) || matches!(self, Self::LoopLayer { .. }) && port >= 1
+        {
+            return Some(SignalKind::Control);
+        }
+        #[cfg(feature = "pack-sampler")]
+        if matches!(self, Self::SampleRegion) && port >= 1 {
+            return Some(SignalKind::Control);
+        }
+        Some(SignalKind::Audio)
     }
 
     fn input_signal(&self, port: usize) -> SignalKind {
@@ -921,11 +975,13 @@ impl NodeKind {
                 | Self::MidiCc { .. }
                 | Self::MidiBend { .. }
                 | Self::VoiceSynth
-                | Self::SampleRegion
-                | Self::SampleInstrument
                 | Self::VoiceAllocator { .. }
         ) && port == 0
         {
+            return SignalKind::Midi;
+        }
+        #[cfg(feature = "pack-sampler")]
+        if matches!(self, Self::SampleRegion | Self::SampleInstrument) && port == 0 {
             return SignalKind::Midi;
         }
         #[cfg(feature = "pack-spectral")]
@@ -938,8 +994,11 @@ impl NodeKind {
                 | Self::CvFeedback
                 | Self::Keytrack { .. }
                 | Self::PitchMotion { .. }
-        ) || matches!(self, Self::SampleRegion) && port == 1
-        {
+        ) {
+            return SignalKind::Control;
+        }
+        #[cfg(feature = "pack-sampler")]
+        if matches!(self, Self::SampleRegion) && port == 1 {
             return SignalKind::Control;
         }
         #[cfg(feature = "pack-spectral")]
@@ -952,6 +1011,19 @@ impl NodeKind {
         {
             return SignalKind::Partials;
         }
+        #[cfg(feature = "pack-looper")]
+        if matches!(
+            self,
+            Self::TransportState
+                | Self::RecordState
+                | Self::MusicalQuantizer
+                | Self::TempoInference
+                | Self::ForwardCommitScheduler
+        ) || matches!(self, Self::PlaybackGate) && port == 1
+            || matches!(self, Self::LoopLayer { .. }) && port >= 1
+        {
+            return SignalKind::Control;
+        }
         if matches!(
             self,
             Self::SlewControl { .. }
@@ -960,11 +1032,6 @@ impl NodeKind {
                 | Self::CvMix { .. }
                 | Self::CvCompare
                 | Self::CvRange
-                | Self::TransportState
-                | Self::RecordState
-                | Self::MusicalQuantizer
-                | Self::TempoInference
-                | Self::ForwardCommitScheduler
                 | Self::CvMath { .. }
                 | Self::CvCurve { .. }
                 | Self::CvSelect { .. }
@@ -977,9 +1044,7 @@ impl NodeKind {
             Self::ModulatedGain { .. }
                 | Self::ModulatedSvf { .. }
                 | Self::PhraseGain { .. }
-                | Self::PlaybackGate
         ) && port == 1
-            || matches!(self, Self::LoopLayer { .. }) && port >= 1
             || matches!(self, Self::AudioSwitch { .. }) && port == 2
         {
             SignalKind::Control
@@ -1064,9 +1129,11 @@ impl NodeKind {
                 levels.iter().all(|value| value.is_finite()) && offset.is_finite()
             }
             Self::CvCompare | Self::CvRange => true,
+            #[cfg(feature = "pack-looper")]
             Self::LoopLayer { capacity_seconds } => {
                 capacity_seconds.is_finite() && *capacity_seconds > 0.0
             }
+            #[cfg(feature = "pack-looper")]
             Self::PlaybackGate
             | Self::TransportState
             | Self::RecordState
@@ -1187,6 +1254,7 @@ impl NodeKind {
             Self::Shimmer { params } => params.iter().all(|value| value.is_finite()),
             #[cfg(feature = "pack-spectral")]
             Self::Granulator { params } => params.iter().all(|value| value.is_finite()),
+            #[cfg(feature = "pack-looper")]
             Self::LoopCapture {
                 capacity_seconds,
                 mix,
@@ -1195,6 +1263,7 @@ impl NodeKind {
                     && *capacity_seconds > 0.0
                     && mix.is_finite()
             }
+            #[cfg(feature = "pack-looper")]
             Self::RetrospectiveCapture { capacity_seconds } => {
                 capacity_seconds.is_finite() && *capacity_seconds > 0.0
             }

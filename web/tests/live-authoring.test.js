@@ -157,8 +157,9 @@ test('authored loop take survives a live Wasm route edit and browser save/reopen
   const asset = { nodeId: 2, sourceRate: 48_000, stereo: take, label: 'Authored take' };
   const original = captureGraphProject(signal, [asset]);
   const opened = parseGraphBundle(original);
+  const looperWasm = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-looper.wasm', import.meta.url));
   const worklet = new Worklet();
-  await worklet.port.onmessage({ data: { type: 'init', wasmBytes,
+  await worklet.port.onmessage({ data: { type: 'init', wasmBytes, nodeModules: [looperWasm],
     graph: { ...opened.signal, patchable: true }, samples: opened.assets } });
   assert.equal(worklet.sent.at(-1)?.type, 'ready');
   const audio = { setRoute: async (to, port, from, outputPort) => {
@@ -183,7 +184,7 @@ test('authored loop take survives a live Wasm route edit and browser save/reopen
   const parked = structuredClone(opened.signal);
   parked.connections = [{ from: 1, to: 2, inputPort: 0 }, { from: 1, to: 3, inputPort: 0 }];
   const second = new Worklet();
-  await second.port.onmessage({ data: { type: 'init', wasmBytes,
+  await second.port.onmessage({ data: { type: 'init', wasmBytes, nodeModules: [looperWasm],
     graph: { ...parked, patchable: true }, samples: opened.assets } });
   assert.equal(second.sent.at(-1)?.type, 'ready');
   assert.equal(render(second)[0], 0);
@@ -224,7 +225,11 @@ test('browser host uploads a parked loop take before accepting live routes', asy
     connect(next) { return next; }
     disconnect() {}
   };
-  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => Uint8Array.from(wasmBytes).buffer });
+  const looperWasm = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-looper.wasm', import.meta.url));
+  globalThis.fetch = async (url) => ({
+    ok: true,
+    arrayBuffer: async () => Uint8Array.from(String(url).includes('manifold-looper.wasm') ? looperWasm : wasmBytes).buffer,
+  });
   const host = new BrowserAudioHost(() => {});
   try {
     await host.start('oscillator', new Map(), { id: 'manifold.graph-workspace',

@@ -652,6 +652,13 @@ pub trait CustomNodeFactory: Send + Sync + 'static {
         sample_rate: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError>;
+
+    /// Return `true` for nodes that must remain active even with nothing
+    /// connected downstream (for example, retrospective audio capture rings or
+    /// passive analyzers). Default: `false`.
+    fn always_active(&self) -> bool {
+        false
+    }
 }
 
 /// Registry of external custom Rust DSP nodes keyed by namespaced `type_id`.
@@ -737,7 +744,15 @@ impl NodeRegistry {
     pub fn manifest_json(&self) -> Value {
         json!({
             "schemaVersion": 1,
-            "nodes": self.factories.values().map(|f| f.spec().to_json()).collect::<Vec<_>>(),
+            "nodes": self.factories.values().map(|f| {
+                let mut spec = f.spec().to_json();
+                if f.always_active() {
+                    if let Some(obj) = spec.as_object_mut() {
+                        obj.insert("alwaysActive".into(), Value::Bool(true));
+                    }
+                }
+                spec
+            }).collect::<Vec<_>>(),
         })
     }
 }

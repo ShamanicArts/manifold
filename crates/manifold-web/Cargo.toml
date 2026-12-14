@@ -17,8 +17,10 @@ manifold-core = { version = "0.1.0", path = "../manifold-core", default-features
 serde_json = "1"
 
 [features]
-default = ["pack-fx", "pack-spectral"]
+default = ["pack-fx", "pack-looper", "pack-sampler", "pack-spectral"]
 pack-fx = ["manifold-core/pack-fx"]
+pack-looper = ["manifold-core/pack-looper"]
+pack-sampler = ["manifold-core/pack-sampler"]
 pack-spectral = ["manifold-core/pack-spectral"]
 # Explicit ownership ABI for off-audio-thread preparation. Packs load
 # dynamically through `manifold-node-v1` (same as `manifold.wasm`), never baked in.

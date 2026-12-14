@@ -4,7 +4,7 @@ import { isDevice, lowerDevice } from './device.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { decodeSampleAsset } from './sample-assets.js';
 import { packNodeConfig, resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
-import { NODE_RESOURCE, instantiateManifoldEngine, uploadNodeResource } from './wasm-bridge.js';
+import { NODE_RESOURCE, exportNodeResource, instantiateManifoldEngine, uploadNodeResource } from './wasm-bridge.js';
 
 const KIND_CODES = Object.fromEntries(
   Object.entries(PORT_CATALOG).map(([id, spec]) => [id, spec.code]),
@@ -489,16 +489,35 @@ export async function renderDevice(deviceOrProject, {
   if (engine.manifold_graph_reset_processing() !== 1) throw new Error('Graph state reset failed');
 
   for (const asset of (project.assets ?? []).map(decodeSampleAsset)) {
-    const frames = asset.stereo.length / 2;
-    if (engine.manifold_sample_begin(asset.nodeId, frames, asset.sourceRate) !== 1) {
-      throw new Error(`Sample preparation failed for node ${asset.nodeId}`);
-    }
-    const ptr = engine.manifold_sample_ptr();
-    new Float32Array(engine.memory.buffer, ptr, asset.stereo.length).set(asset.stereo);
-    if (engine.manifold_sample_commit() !== 1) throw new Error(`Sample commit failed for node ${asset.nodeId}`);
+    const ok = uploadNodeResource(engine, asset.nodeId, {
+      slot: 0,
+      kind: NODE_RESOURCE.STEREO_PCM,
+      meta: [asset.sourceRate],
+      data: asset.stereo,
+    });
+    if (!ok) throw new Error(`Sample asset loading failed for node ${asset.nodeId}`);
   }
   for (const binding of project.sampleBindings ?? []) {
-    if (engine.manifold_sample_share(binding.sourceNodeId, binding.nodeId) !== 1) {
+    const probe = exportNodeResource(engine, binding.sourceNodeId, {
+      slot: 0,
+      kind: NODE_RESOURCE.STEREO_PCM,
+    });
+    if (!probe || probe.dataLen === 0) {
+      throw new Error(`Sample binding failed (${binding.sourceNodeId} -> ${binding.nodeId})`);
+    }
+    const exported = exportNodeResource(engine, binding.sourceNodeId, {
+      slot: 0,
+      kind: NODE_RESOURCE.STEREO_PCM,
+      offset: 0,
+      maxMeta: probe.metaLen,
+      maxData: probe.dataLen,
+    });
+    if (!exported || !uploadNodeResource(engine, binding.nodeId, {
+      slot: 0,
+      kind: NODE_RESOURCE.STEREO_PCM,
+      meta: exported.meta,
+      data: exported.data,
+    })) {
       throw new Error(`Sample binding failed (${binding.sourceNodeId} -> ${binding.nodeId})`);
     }
   }

@@ -17,7 +17,9 @@ pub use manifold_pack_fx::{
 };
 
 // Modular packs, re-exported at their historical `manifold_core::*` paths.
+#[cfg(feature = "pack-looper")]
 pub use manifold_pack_looper::{capture_timing, loop_capture, loop_layer, looper_control};
+#[cfg(feature = "pack-sampler")]
 pub use manifold_pack_sampler::{sample_analysis, sample_instrument, sample_region};
 #[cfg(feature = "pack-spectral")]
 pub use manifold_pack_spectral::{

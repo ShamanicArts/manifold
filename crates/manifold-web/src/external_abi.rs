@@ -441,11 +441,16 @@ impl CustomNode for DynamicWasmNode {
 
 struct DynamicWasmFactory {
     spec: CustomNodeSpec,
+    always_active: bool,
 }
 
 impl CustomNodeFactory for DynamicWasmFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.spec
+    }
+
+    fn always_active(&self) -> bool {
+        self.always_active
     }
 
     fn prepare(
@@ -496,24 +501,29 @@ pub unsafe extern "C" fn manifold_register_external_node(
     let Ok(value) = text.parse::<Value>() else {
         return 0;
     };
-    let specs: Vec<CustomNodeSpec> = if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
+    let specs: Vec<(CustomNodeSpec, bool)> = if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
         let mut parsed = Vec::with_capacity(nodes.len());
         for entry in nodes {
             let Ok(spec) = CustomNodeSpec::from_json(entry) else {
                 return 0;
             };
-            parsed.push(spec);
+            let always_active = entry.get("alwaysActive").and_then(Value::as_bool).unwrap_or(false);
+            parsed.push((spec, always_active));
         }
         parsed
     } else {
         let Ok(spec) = CustomNodeSpec::from_json(&value) else {
             return 0;
         };
-        vec![spec]
+        let always_active = value.get("alwaysActive").and_then(Value::as_bool).unwrap_or(false);
+        vec![(spec, always_active)]
     };
 
-    for spec in specs {
-        if super::custom_abi::register_custom_node_factory_or_match(DynamicWasmFactory { spec })
+    for (spec, always_active) in specs {
+        if super::custom_abi::register_custom_node_factory_or_match(DynamicWasmFactory {
+            spec,
+            always_active,
+        })
             .is_err()
         {
             return 0;

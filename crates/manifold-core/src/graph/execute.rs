@@ -195,23 +195,28 @@ impl ExecutionPlan {
 
     /// Replace decoded sample storage between process calls. No decoding or allocation in process.
     pub fn load_sample_stereo(&mut self, node: NodeId, stereo: Vec<f32>, source_rate: f32) -> bool {
+        #[cfg(feature = "pack-looper")]
         let sample_rate = self.sample_rate;
         self.nodes
             .iter_mut()
             .find(|entry| entry.id == node)
             .is_some_and(|entry| match &mut entry.kernel {
+                #[cfg(feature = "pack-sampler")]
                 Kernel::SampleRegion(player) => player.load_stereo(stereo, source_rate),
+                #[cfg(feature = "pack-sampler")]
                 Kernel::SampleInstrument(instrument) => instrument.load_stereo(stereo, source_rate),
                 #[cfg(feature = "pack-spectral")]
                 Kernel::MainVoiceBank(bank) => bank.load_stereo(stereo, source_rate),
                 #[cfg(feature = "pack-spectral")]
                 Kernel::Granulator(granulator) => granulator.load_stereo(stereo, source_rate),
+                #[cfg(feature = "pack-looper")]
                 Kernel::LoopCapture(loop_node) => {
                     loop_node.load_stereo(stereo, source_rate, sample_rate)
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::LoopLayer(layer) => layer.load_stereo(stereo, source_rate, sample_rate),
-                // Pack/custom nodes (e.g. a dynamically loaded granulator) take
-                // the same planar PCM through the typed resource port.
+                // Pack/custom nodes (e.g. a dynamically loaded granulator/sampler/looper) take
+                // the same stereo PCM through the typed resource port.
                 Kernel::Custom { node, .. } => node.receive_resource(
                     0,
                     manifold_node::resource::STEREO_PCM,
@@ -275,6 +280,7 @@ impl ExecutionPlan {
 
     /// Bind another prepared SampleRegion to the same PCM allocation. This is
     /// a control-thread preparation operation; each player keeps its own cursor.
+    #[cfg(feature = "pack-sampler")]
     pub fn share_sample_region(&mut self, source: NodeId, target: NodeId) -> bool {
         if source == target {
             return false;
@@ -817,6 +823,7 @@ impl ExecutionPlan {
                     left.fill(value);
                     right.fill(value);
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::LoopLayer(node) => {
                     node.begin_block();
                     let (in_l, in_r) = (source(0, 0), source(0, 1));
@@ -848,6 +855,7 @@ impl ExecutionPlan {
                         playing_right[frame] = is_playing;
                     }
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::PlaybackGate(gate) => {
                     gate.process_planar(
                         [source(0, 0), source(0, 1)],
@@ -855,6 +863,7 @@ impl ExecutionPlan {
                         [left, right],
                     );
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::TransportState(transport) => {
                     let (play, pause, stop) = (source(0, 0), source(1, 0), source(2, 0));
                     let (state, reset) = current.additional_outputs.split_at_mut(1);
@@ -870,6 +879,7 @@ impl ExecutionPlan {
                         reset_right[frame] = out.reset;
                     }
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::RecordState(record) => {
                     let (arm, stop) = (source(0, 0), source(1, 0));
                     let (recorded, take) = current.additional_outputs.split_at_mut(1);
@@ -885,6 +895,7 @@ impl ExecutionPlan {
                         take_right[frame] = out.take;
                     }
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::RecordModePolicy(policy) => {
                     let out = policy.output();
                     left[..frames].fill(out.infers_tempo);
@@ -897,6 +908,7 @@ impl ExecutionPlan {
                     forward_left[..frames].fill(out.forward);
                     forward_right[..frames].fill(out.forward);
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::MusicalQuantizer(node) => {
                     let (take, tempo) = (source(0, 0), source(1, 0));
                     let (bars_left, bars_right) =
@@ -909,6 +921,7 @@ impl ExecutionPlan {
                         bars_right[frame] = out.bars;
                     }
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::TempoInference(node) => {
                     let take = source(0, 0);
                     let (bars_left, bars_right) =
@@ -1069,6 +1082,7 @@ impl ExecutionPlan {
                         clarity_right[frame] = out.clarity;
                     }
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::ForwardCommitScheduler(node) => {
                     let (arm, clear, tempo) = (source(0, 0), source(1, 0), source(2, 0));
                     let (fire, progress) = current.additional_outputs.split_at_mut(1);
@@ -1296,9 +1310,11 @@ impl ExecutionPlan {
                 Kernel::Granulator(granulator) => {
                     granulator.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-looper")]
                 Kernel::LoopCapture(loop_node) => {
                     loop_node.process_planar([source(0, 0), source(0, 1)], [left, right])
                 }
+                #[cfg(feature = "pack-sampler")]
                 Kernel::SampleRegion(player) => {
                     // Playhead as CV: normalized position and a playing gate,
                     // per frame, so a region can drive anything downstream
@@ -1322,6 +1338,7 @@ impl ExecutionPlan {
                         playing_right[frame] = gate;
                     }
                 }
+                #[cfg(feature = "pack-sampler")]
                 Kernel::SampleInstrument(instrument) => {
                     for frame in 0..frames {
                         let value = instrument.process_sample();

@@ -52,6 +52,28 @@ const MAIN_TYPES = Object.freeze([
   'main-voice-bank',
 ]);
 
+// Sampler nodes (`manifold/sample-region`, `manifold/sample-instrument`) served by
+// `packs/manifold-sampler.wasm` over `manifold-node-v1` resource/command ports.
+const SAMPLER_TYPES = Object.freeze([
+  'sample-instrument',
+  'sample-region',
+]);
+
+// Looper & retrospective-capture nodes served by `packs/manifold-looper.wasm`
+// over `manifold-node-v1` resource/command/meter/transfer ports.
+const LOOPER_TYPES = Object.freeze([
+  'forward-commit-scheduler',
+  'loop-capture',
+  'loop-layer',
+  'musical-quantizer',
+  'playback-gate',
+  'record-mode-policy',
+  'record-state',
+  'retrospective-capture',
+  'tempo-inference',
+  'transport-state',
+]);
+
 /**
  * Graph constructor arguments (`node.a`, `node.b`) that a built-in node takes
  * positionally but a pack node reads from its named config.
@@ -59,7 +81,10 @@ const MAIN_TYPES = Object.freeze([
 export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   allpass: Object.freeze(['maxDelayMs']),
   comb: Object.freeze(['maxDelayMs']),
+  'loop-capture': Object.freeze(['capacitySeconds', 'mix']),
+  'loop-layer': Object.freeze(['capacitySeconds']),
   'main-voice-bank': Object.freeze(['fftOrder']),
+  'retrospective-capture': Object.freeze(['capacitySeconds']),
   'spectrum-analyzer': Object.freeze(['sensitivity', 'smoothing']),
   'fft-spectrum': Object.freeze(['smoothing', 'floorDb']),
 });
@@ -81,6 +106,16 @@ export const PACK_MANIFEST = Object.freeze({
     id: 'manifold-main',
     url: new URL('./runtime/packs/manifold-main.wasm', import.meta.url),
     types: packTypes(MAIN_TYPES),
+  }),
+  'manifold-sampler': Object.freeze({
+    id: 'manifold-sampler',
+    url: new URL('./runtime/packs/manifold-sampler.wasm', import.meta.url),
+    types: packTypes(SAMPLER_TYPES),
+  }),
+  'manifold-looper': Object.freeze({
+    id: 'manifold-looper',
+    url: new URL('./runtime/packs/manifold-looper.wasm', import.meta.url),
+    types: packTypes(LOOPER_TYPES),
   }),
   // Standalone M-201 TapeDeck: `manifold/tape-deck` node plus the manifold_tape_* ABI.
   // No built-in catalog type maps here; load it explicitly by URL.

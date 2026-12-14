@@ -10,8 +10,12 @@ categories = ["multimedia::audio", "wasm"]
 
 [lib]
 name = "manifold_pack_sampler"
-crate-type = ["rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 manifold-node = { version = "0.1.0", path = "../manifold-node" }
+
+[features]
+default = ["module"]
+module = []
 

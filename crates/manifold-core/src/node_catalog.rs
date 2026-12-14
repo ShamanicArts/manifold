@@ -518,15 +518,25 @@ impl NodeKind {
             Self::RingModulator { .. } => "ring-modulator",
             Self::AudioFm { .. } => "audio-fm",
             Self::AudioSync { .. } => "audio-sync",
+            #[cfg(feature = "pack-looper")]
             Self::LoopCapture { .. } => "loop-capture",
+            #[cfg(feature = "pack-looper")]
             Self::RetrospectiveCapture { .. } => "retrospective-capture",
+            #[cfg(feature = "pack-looper")]
             Self::LoopLayer { .. } => "loop-layer",
+            #[cfg(feature = "pack-looper")]
             Self::PlaybackGate => "playback-gate",
+            #[cfg(feature = "pack-looper")]
             Self::TransportState => "transport-state",
+            #[cfg(feature = "pack-looper")]
             Self::RecordState => "record-state",
+            #[cfg(feature = "pack-looper")]
             Self::RecordModePolicy => "record-mode-policy",
+            #[cfg(feature = "pack-looper")]
             Self::MusicalQuantizer => "musical-quantizer",
+            #[cfg(feature = "pack-looper")]
             Self::TempoInference => "tempo-inference",
+            #[cfg(feature = "pack-looper")]
             Self::ForwardCommitScheduler => "forward-commit-scheduler",
             Self::ControlValue { .. } => "control-value",
             #[cfg(feature = "pack-fx")]
@@ -582,7 +592,9 @@ impl NodeKind {
             Self::MidiInput => "midi-input",
             Self::MidiTranspose { .. } => "midi-transpose",
             Self::VoiceSynth => "voice-synth",
+            #[cfg(feature = "pack-sampler")]
             Self::SampleInstrument => "sample-instrument",
+            #[cfg(feature = "pack-sampler")]
             Self::SampleRegion => "sample-region",
             #[cfg(feature = "pack-spectral")]
             Self::PhaseVocoder { .. } => "phase-vocoder",
@@ -706,22 +718,32 @@ impl NodeKind {
                 params[1] = b;
                 Self::StereoDelay { params }
             }
+            #[cfg(feature = "pack-looper")]
             20 => Self::LoopCapture {
                 capacity_seconds: a,
                 mix: b,
             },
+            #[cfg(feature = "pack-looper")]
             66 => Self::RetrospectiveCapture {
                 capacity_seconds: a,
             },
+            #[cfg(feature = "pack-looper")]
             74 => Self::LoopLayer {
                 capacity_seconds: a,
             },
+            #[cfg(feature = "pack-looper")]
             75 => Self::PlaybackGate,
+            #[cfg(feature = "pack-looper")]
             76 => Self::TransportState,
+            #[cfg(feature = "pack-looper")]
             77 => Self::RecordState,
+            #[cfg(feature = "pack-looper")]
             78 => Self::RecordModePolicy,
+            #[cfg(feature = "pack-looper")]
             79 => Self::MusicalQuantizer,
+            #[cfg(feature = "pack-looper")]
             80 => Self::TempoInference,
+            #[cfg(feature = "pack-looper")]
             81 => Self::ForwardCommitScheduler,
             82 => Self::ControlValue { value: a },
             #[cfg(feature = "pack-fx")]
@@ -797,7 +819,9 @@ impl NodeKind {
                 #[cfg(feature = "pack-fx")]
                 Self::Limiter { params }
             }
+            #[cfg(feature = "pack-sampler")]
             26 => Self::SampleRegion,
+            #[cfg(feature = "pack-sampler")]
             27 => Self::SampleInstrument,
             #[cfg(feature = "pack-spectral")]
             28 => Self::FftSpectrum {

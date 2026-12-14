@@ -304,48 +304,76 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
               admittedEvents: resolved.length, pendingEvents: this.eventCount, publicationId: this.active.requestId });
           } catch (error) { Atomics.add(this.control, 14, Array.isArray(data.events) ? data.events.length : 1); throw error; }
         } else if (data.type === 'capture-start') {
-          if (!this.active || !Number.isSafeInteger(data.frames) || data.frames < 1 || data.frames > 0xffffffff
-            || this.wasm.manifold_prepared_capture_begin(this.active.handle, data.nodeId, data.frames) !== 1) throw new Error('Capture window is busy, unavailable or exceeds prepared capacity');
+          if (!this.active || !Number.isSafeInteger(data.frames) || data.frames < 1 || data.frames > 0xffffffff) {
+            throw new Error('Capture window is busy, unavailable or exceeds prepared capacity');
+          }
+          const argPtr = this.wasm.manifold_prepared_command_args(this.active.handle, 1);
+          if (!argPtr) throw new Error('Capture window is busy, unavailable or exceeds prepared capacity');
+          new Float32Array(this.memory.buffer, argPtr, 1)[0] = data.frames;
+          if (this.wasm.manifold_prepared_command(this.active.handle, data.nodeId, 2, 1) !== 1) {
+            throw new Error('Capture window is busy, unavailable or exceeds prepared capacity');
+          }
           this.port.postMessage({ type: 'capture-start', requestId: data.requestId, publicationId: this.active.requestId });
         } else if (['capture-step', 'capture-copy', 'capture-cancel'].includes(data.type)) {
           const active = this.active;
           if (!active || active.requestId !== data.publicationId) throw new Error('Graph changed during capture');
           if (data.type === 'capture-step') {
-            const ready = this.wasm.manifold_prepared_capture_step(active.handle, data.nodeId);
-            if (ready === 0xffffffff) throw new Error('Capture snapshot is unavailable');
-            this.port.postMessage({ type: 'capture-step', requestId: data.requestId, ready: ready === 1,
-              frames: ready === 1 ? this.wasm.manifold_prepared_capture_length(active.handle, data.nodeId) : 0 });
+            if (this.wasm.manifold_prepared_command(active.handle, data.nodeId, 3, 0) !== 1) {
+              throw new Error('Capture snapshot is unavailable');
+            }
+            const status = this.wasm.manifold_prepared_node_meter(active.handle, data.nodeId, 15);
+            const ready = status === 2;
+            const len = ready ? this.wasm.manifold_prepared_node_meter(active.handle, data.nodeId, 16) : 0;
+            this.port.postMessage({ type: 'capture-step', requestId: data.requestId, ready,
+              frames: Number.isFinite(len) ? Math.round(len) : 0 });
           } else if (data.type === 'capture-copy') {
             if (!Number.isInteger(data.frames) || data.frames < 1 || data.frames > CAPACITY
               || !Number.isInteger(data.offset) || data.offset < 0
-              || this.wasm.manifold_prepared_capture_copy(active.handle, data.nodeId, data.offset, data.frames) !== data.frames) throw new Error('Invalid capture snapshot chunk');
-            const stereo = active.output.slice(0, data.frames * 2);
+              || this.wasm.manifold_prepared_resource_export(active.handle, data.nodeId, 1, 1, data.offset, 1, data.frames * 2) !== 1
+              || this.wasm.manifold_prepared_resource_export_data_len(active.handle) !== data.frames * 2) {
+              throw new Error('Invalid capture snapshot chunk');
+            }
+            const metaLen = this.wasm.manifold_prepared_resource_export_meta_len(active.handle);
+            const base = (this.wasm.manifold_prepared_resource_export_ptr(active.handle) >>> 2) + metaLen;
+            const stereo = new Float32Array(this.memory.buffer).slice(base, base + data.frames * 2);
             this.port.postMessage({ type: 'capture-copy', requestId: data.requestId, stereo }, [stereo.buffer]);
           } else {
-            this.wasm.manifold_prepared_capture_cancel(active.handle, data.nodeId);
+            this.wasm.manifold_prepared_command(active.handle, data.nodeId, 4, 0);
             this.port.postMessage({ type: 'capture-cancel', requestId: data.requestId });
           }
         } else if (data.type === 'capture-cursor') {
           if (!this.active) throw new Error('Graph host is not ready');
-          const startOffset = this.wasm.manifold_prepared_capture_cursor(this.active.handle, data.nodeId, 0);
-          const capacity = this.wasm.manifold_prepared_capture_cursor(this.active.handle, data.nodeId, 1);
-          if (startOffset === 0xffffffff || capacity === 0xffffffff) throw new Error('Target is not a retrospective capture');
-          this.port.postMessage({ type: 'capture-cursor', requestId: data.requestId, startOffset, capacity });
+          const startOffset = this.wasm.manifold_prepared_node_meter(this.active.handle, data.nodeId, 14);
+          const capacity = this.wasm.manifold_prepared_node_meter(this.active.handle, data.nodeId, 13);
+          if (!Number.isFinite(startOffset) || !Number.isFinite(capacity) || capacity <= 0) {
+            throw new Error('Target is not a retrospective capture');
+          }
+          this.port.postMessage({ type: 'capture-cursor', requestId: data.requestId,
+            startOffset: Math.round(startOffset), capacity: Math.round(capacity) });
         } else if (data.type === 'loop-info') {
           if (!this.active) throw new Error('Graph host is not ready');
-          const frames = this.wasm.manifold_prepared_loop_length(this.active.handle, data.nodeId);
-          if (frames === 0xffffffff) throw new Error('Stop recording and overdub before saving a loop');
-          const revision = this.wasm.manifold_prepared_loop_revision(this.active.handle, data.nodeId);
-          this.port.postMessage({ type: 'loop-info', requestId: data.requestId, publicationId: this.active.requestId, frames, revision });
+          const frames = this.wasm.manifold_prepared_node_meter(this.active.handle, data.nodeId, 11);
+          if (!Number.isFinite(frames)) throw new Error('Stop recording and overdub before saving a loop');
+          const revision = this.wasm.manifold_prepared_node_meter(this.active.handle, data.nodeId, 12);
+          this.port.postMessage({ type: 'loop-info', requestId: data.requestId, publicationId: this.active.requestId,
+            frames: Math.round(frames), revision: Math.round(revision) });
         } else if (data.type === 'loop-copy') {
           const active = this.active;
+          const rev = active ? this.wasm.manifold_prepared_node_meter(active.handle, data.nodeId, 12) : Number.NaN;
+          const stable = active ? this.wasm.manifold_prepared_node_meter(active.handle, data.nodeId, 11) : Number.NaN;
           if (!active || active.requestId !== data.publicationId
-            || this.wasm.manifold_prepared_loop_revision(active.handle, data.nodeId) !== data.revision
-            || this.wasm.manifold_prepared_loop_length(active.handle, data.nodeId) === 0xffffffff) throw new Error('Loop changed during snapshot');
+            || Math.round(rev) !== data.revision || !Number.isFinite(stable)) {
+            throw new Error('Loop changed during snapshot');
+          }
           if (!Number.isInteger(data.frames) || data.frames < 1 || data.frames > CAPACITY
             || !Number.isInteger(data.offset) || data.offset < 0
-            || this.wasm.manifold_prepared_loop_copy(active.handle, data.nodeId, data.offset, data.frames) !== data.frames) throw new Error('Invalid loop snapshot chunk');
-          const stereo = active.output.slice(0, data.frames * 2);
+            || this.wasm.manifold_prepared_resource_export(active.handle, data.nodeId, 0, 1, data.offset, 1, data.frames * 2) !== 1
+            || this.wasm.manifold_prepared_resource_export_data_len(active.handle) !== data.frames * 2) {
+            throw new Error('Invalid loop snapshot chunk');
+          }
+          const metaLen = this.wasm.manifold_prepared_resource_export_meta_len(active.handle);
+          const base = (this.wasm.manifold_prepared_resource_export_ptr(active.handle) >>> 2) + metaLen;
+          const stereo = new Float32Array(this.memory.buffer).slice(base, base + data.frames * 2);
           this.port.postMessage({ type: 'loop-copy', requestId: data.requestId, stereo }, [stereo.buffer]);
         } else if (data.type === 'node-meters') {
           if (!this.active) throw new Error('Graph host is not ready');
