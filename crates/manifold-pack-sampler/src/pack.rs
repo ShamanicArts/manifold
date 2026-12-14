@@ -12,8 +12,9 @@
 //! - `3`: cancel bounded sample replacement (`args = []`)
 
 use manifold_node::{
-    resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, EventKind, GraphError, NodeCapabilities, NodeRegistry,
+    resource,
 };
 
 /// `sample-region`: plays an embedded PCM asset, can share another region's
@@ -126,7 +127,11 @@ impl CustomNode for SampleRegionNode {
                 true
             }
             2 => {
-                if meta.len() != 1 || data.len() % 2 != 0 || !meta[0].is_finite() || meta[0] < 0.0 {
+                if meta.len() != 1
+                    || !data.len().is_multiple_of(2)
+                    || !meta[0].is_finite()
+                    || meta[0] < 0.0
+                {
                     return false;
                 }
                 let Some((upload, _)) = self.pending_upload.as_mut() else {
@@ -288,7 +293,10 @@ pub fn sample_region_factory() -> SampleRegionFactory {
         type_id: "manifold/sample-region".into(),
         display_name: "Sample Region".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::midi("midi"), CustomPortSpec::control("trigger")],
+        inputs: vec![
+            CustomPortSpec::midi("midi"),
+            CustomPortSpec::control("trigger"),
+        ],
         outputs: vec![
             CustomPortSpec::audio("out"),
             CustomPortSpec::control("position"),
@@ -367,7 +375,11 @@ impl CustomNode for SampleInstrumentNode {
                 self.instrument.publish_stereo(data.to_vec(), meta[0])
             }
             2 => {
-                if meta.len() != 1 || data.len() % 2 != 0 || !meta[0].is_finite() || meta[0] < 0.0 {
+                if meta.len() != 1
+                    || !data.len().is_multiple_of(2)
+                    || !meta[0].is_finite()
+                    || meta[0] < 0.0
+                {
                     return false;
                 }
                 let Some(upload) = self.pending_upload.as_mut() else {

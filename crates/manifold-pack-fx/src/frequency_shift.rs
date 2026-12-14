@@ -49,7 +49,11 @@ pub struct FrequencyShift {
 
 impl FrequencyShift {
     pub fn new(sample_rate: f32, params: [f32; PARAM_COUNT]) -> Self {
-        let rate = if sample_rate > 1.0 { sample_rate as f64 } else { 44_100.0 };
+        let rate = if sample_rate > 1.0 {
+            sample_rate as f64
+        } else {
+            44_100.0
+        };
         let mut target = DEFAULTS;
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut target, id as u32, value);
@@ -112,7 +116,11 @@ impl FrequencyShift {
         };
         let mut out = [0.0; 2];
         for channel in 0..2 {
-            let x = if input[channel].is_finite() { input[channel] } else { 0.0 };
+            let x = if input[channel].is_finite() {
+                input[channel]
+            } else {
+                0.0
+            };
             let (in_phase, quadrature) = self.analytic(channel, x);
             out[channel] = if transparent {
                 x
@@ -147,7 +155,10 @@ mod tests {
                 crossings.push(i);
             }
         }
-        let periods = crossings.windows(2).map(|w| (w[1] - w[0]) as f32).collect::<Vec<_>>();
+        let periods = crossings
+            .windows(2)
+            .map(|w| (w[1] - w[0]) as f32)
+            .collect::<Vec<_>>();
         sample_rate / (periods.iter().sum::<f32>() / periods.len() as f32)
     }
 

@@ -317,7 +317,11 @@ pub struct EdgeDetector {
 impl EdgeDetector {
     pub fn new(sample_rate: f32, threshold: f32, hold_ms: f32) -> Self {
         Self {
-            sample_rate: if sample_rate > 1.0 { sample_rate } else { 44_100.0 },
+            sample_rate: if sample_rate > 1.0 {
+                sample_rate
+            } else {
+                44_100.0
+            },
             threshold: finite(threshold).clamp(-1.0, 1.0),
             hold_ms: finite(hold_ms).clamp(0.0, 1000.0),
             above: false,
@@ -407,7 +411,11 @@ impl Ramp {
     pub fn new(sample_rate: f32, duration_ms: f32, mode: u32) -> Self {
         let mode = mode.min(RAMP_MODES - 1);
         Self {
-            sample_rate: if sample_rate > 1.0 { sample_rate } else { 44_100.0 },
+            sample_rate: if sample_rate > 1.0 {
+                sample_rate
+            } else {
+                44_100.0
+            },
             duration_ms: finite(duration_ms).clamp(1.0, 600_000.0),
             mode,
             position: 0.0,
@@ -521,7 +529,11 @@ pub struct Clock {
 impl Clock {
     pub fn new(sample_rate: f32, tempo: f32, division: u32) -> Self {
         Self {
-            sample_rate: if sample_rate > 1.0 { sample_rate } else { 44_100.0 },
+            sample_rate: if sample_rate > 1.0 {
+                sample_rate
+            } else {
+                44_100.0
+            },
             tempo: finite(tempo).clamp(20.0, 300.0),
             division: division.min(CLOCK_DIVISIONS.len() as u32 - 1),
             running: true,
@@ -671,10 +683,24 @@ mod tests {
     fn edges_fire_once_per_crossing_and_can_hold() {
         let mut edge = EdgeDetector::new(1000.0, 0.5, 0.0);
         let first = edge.process_sample(1.0);
-        assert_eq!(first, EdgeOutput { rise: 1.0, fall: 0.0, state: 1.0 });
+        assert_eq!(
+            first,
+            EdgeOutput {
+                rise: 1.0,
+                fall: 0.0,
+                state: 1.0
+            }
+        );
         assert_eq!(edge.process_sample(1.0).rise, 0.0);
         let fall = edge.process_sample(0.0);
-        assert_eq!(fall, EdgeOutput { rise: 0.0, fall: 1.0, state: 0.0 });
+        assert_eq!(
+            fall,
+            EdgeOutput {
+                rise: 0.0,
+                fall: 1.0,
+                state: 0.0
+            }
+        );
         assert_eq!(edge.process_sample(0.0).fall, 0.0);
         let mut held = EdgeDetector::new(1000.0, 0.5, 3.0);
         assert_eq!(held.process_sample(1.0).rise, 1.0);

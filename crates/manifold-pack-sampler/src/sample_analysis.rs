@@ -13,7 +13,7 @@ pub struct SampleSummary {
 
 pub fn analyze_stereo(stereo: &[f32], source_rate: f32) -> Option<SampleSummary> {
     if stereo.len() < 2
-        || stereo.len() % 2 != 0
+        || !stereo.len().is_multiple_of(2)
         || !source_rate.is_finite()
         || !(8_000.0..=384_000.0).contains(&source_rate)
         || stereo.iter().any(|sample| !sample.is_finite())

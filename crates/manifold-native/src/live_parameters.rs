@@ -55,12 +55,21 @@ impl ParameterMailbox {
     /// Prepare the payload on control. Audio returns it for control-side disposal.
     pub fn submit_batch(&self, generation: u64, edits: &[(u32, u32, f64)]) -> bool {
         self.retire();
-        if edits.is_empty() { return false; }
-        self.queue.push(ParameterMessage::Batch { generation, edits: edits.into() }).is_ok()
+        if edits.is_empty() {
+            return false;
+        }
+        self.queue
+            .push(ParameterMessage::Batch {
+                generation,
+                edits: edits.into(),
+            })
+            .is_ok()
     }
 
     /// Control-side only: reclaim completed transactions without freeing on audio.
-    fn retire(&self) { while self.retired.pop().is_some() {} }
+    fn retire(&self) {
+        while self.retired.pop().is_some() {}
+    }
 
     pub fn cancel_pending(&self) {
         let _ = self.cancel_pending_generation();
@@ -85,22 +94,23 @@ impl ParameterMailbox {
     pub fn apply(&self, processor: &mut NativeProcessor) -> Option<(u64, bool)> {
         // A control status poll or submission reclaims the previous batch.
         // Leave pending work queued until its payload can be retired safely.
-        if self.retired.is_full() { return None; }
+        if self.retired.is_full() {
+            return None;
+        }
         let command = self.queue.pop()?;
         let (generation, ok) = match command {
             ParameterMessage::Single(command) => (
                 command.generation,
                 processor.set_parameter(command.node.into(), command.id, command.value),
             ),
-            ParameterMessage::Batch {
-                generation,
-                edits,
-            } => {
+            ParameterMessage::Batch { generation, edits } => {
                 let ok = processor.set_parameter_batch(&edits);
                 // Only audio pushes; control can only free space after the guard.
-                self.retired.push(edits).expect("parameter retirement slot reserved");
+                self.retired
+                    .push(edits)
+                    .expect("parameter retirement slot reserved");
                 (generation, ok)
-            },
+            }
         };
         if ok {
             self.accepted.store(generation, Ordering::Release);

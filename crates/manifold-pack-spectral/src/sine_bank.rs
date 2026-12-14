@@ -180,14 +180,12 @@ impl SineBank {
         let reference_fundamental = self.partials.fundamental.max(1.0);
         let sync_on = self.target[10] >= 0.5;
         for frame in 0..left.len() {
-            if sync_on {
-                if let Some(sync) = sync {
-                    let sample = sync[frame];
-                    if self.previous_sync <= 0.0 && sample > 0.0 {
-                        self.reset();
-                    }
-                    self.previous_sync = sample;
+            if sync_on && let Some(sync) = sync {
+                let sample = sync[frame];
+                if self.previous_sync <= 0.0 && sample > 0.0 {
+                    self.reset();
                 }
+                self.previous_sync = sample;
             }
             self.current_frequency +=
                 (self.target[0] - self.current_frequency) * self.frequency_smoothing;
@@ -348,8 +346,10 @@ mod tests {
     #[test]
     fn partial_upload_is_atomic_and_bounded() {
         let mut bank = SineBank::new(48_000.0, DEFAULTS);
-        let mut set = PartialSet::default();
-        set.count = 1;
+        let mut set = PartialSet {
+            count: 1,
+            ..PartialSet::default()
+        };
         set.partials[0] = Partial {
             frequency: 440.0,
             amplitude: 1.0,
@@ -368,8 +368,10 @@ mod tests {
         let mut params = DEFAULTS;
         params[1] = 0.8;
         let mut bank = SineBank::new(48_000.0, params);
-        let mut set = PartialSet::default();
-        set.count = 1;
+        let mut set = PartialSet {
+            count: 1,
+            ..PartialSet::default()
+        };
         set.partials[0] = Partial {
             frequency: 440.0,
             amplitude: 1.0,

@@ -21,8 +21,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sync = if args.len() == 12 {
         let bytes = fs::read(&args[11])?;
         let samples: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
         if bytes.len() != frames * 4 {
             process::exit(2);
@@ -31,7 +33,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
-    if block_size == 0 || frames == 0 || step_frame > frames || step_frame % block_size != 0 {
+    if block_size == 0
+        || frames == 0
+        || step_frame > frames
+        || !step_frame.is_multiple_of(block_size)
+    {
         process::exit(2);
     }
     let mut nodes = vec![

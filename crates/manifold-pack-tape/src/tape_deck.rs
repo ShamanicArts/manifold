@@ -173,7 +173,9 @@ impl TapeDeck {
             30.0
         };
         let cap_frames = ((sr * secs).ceil() as usize).max(1024);
-        let tracks = (0..track_count.max(1)).map(|_| TapeTrack::empty()).collect();
+        let tracks = (0..track_count.max(1))
+            .map(|_| TapeTrack::empty())
+            .collect();
         Self {
             sample_rate: sr,
             ring: CaptureRing::new(cap_frames),
@@ -245,12 +247,21 @@ impl TapeDeck {
         if !self.first_loop_active {
             0.0
         } else {
-            self.total_frames.saturating_sub(self.first_loop_start_frame) as f32 / self.sample_rate
+            self.total_frames
+                .saturating_sub(self.first_loop_start_frame) as f32
+                / self.sample_rate
         }
     }
 
     /// Replace a track's stereo PCM buffer (off-callback load).
-    pub fn load_track(&mut self, index: usize, left: Vec<f32>, right: Vec<f32>, bars: f32, gain: f32) -> bool {
+    pub fn load_track(
+        &mut self,
+        index: usize,
+        left: Vec<f32>,
+        right: Vec<f32>,
+        bars: f32,
+        gain: f32,
+    ) -> bool {
         let Some(track) = self.tracks.get_mut(index) else {
             return false;
         };
@@ -270,7 +281,11 @@ impl TapeDeck {
     }
 
     pub fn finish_reel_load(&mut self, bpm: f32, autoplay: bool) {
-        let clamped = if bpm.is_finite() { bpm.clamp(40.0, 240.0) } else { 110.0 };
+        let clamped = if bpm.is_finite() {
+            bpm.clamp(40.0, 240.0)
+        } else {
+            110.0
+        };
         self.bpm = clamped;
         self.base_bpm = clamped;
         self.tempo_ratio = 1.0;
@@ -309,7 +324,11 @@ impl TapeDeck {
         self.vel = 0.0;
         self.target_vel = 0.0;
         self.effective_vel = 0.0;
-        let clamped = if bpm.is_finite() { bpm.clamp(40.0, 240.0) } else { 110.0 };
+        let clamped = if bpm.is_finite() {
+            bpm.clamp(40.0, 240.0)
+        } else {
+            110.0
+        };
         self.bpm = clamped;
         self.base_bpm = clamped;
         self.tempo_ratio = 1.0;
@@ -374,12 +393,16 @@ impl TapeDeck {
 
     pub fn scrub_end(&mut self, release_velocity: Option<f32>) {
         self.scrubbing = false;
-        if let Some(rv) = release_velocity {
-            if rv.is_finite() {
-                self.vel = rv.clamp(-4.0, 4.0);
-            }
+        if let Some(rv) = release_velocity
+            && rv.is_finite()
+        {
+            self.vel = rv.clamp(-4.0, 4.0);
         }
-        self.target_vel = if self.playing { self.speed_setting } else { 0.0 };
+        self.target_vel = if self.playing {
+            self.speed_setting
+        } else {
+            0.0
+        };
     }
 
     pub fn matrix_mut(&mut self) -> &mut ShuffleMatrix {
@@ -416,7 +439,9 @@ impl TapeDeck {
         let clamped_bars = bars.clamp(0.0625, 16.0);
         let spb = (self.sample_rate as f64 * 240.0) / self.bpm.max(40.0) as f64;
         let max_frames = self.ring.capacity().saturating_sub(64).max(1024);
-        let frames = (clamped_bars as f64 * spb).round().clamp(1024.0, max_frames as f64) as usize;
+        let frames = (clamped_bars as f64 * spb)
+            .round()
+            .clamp(1024.0, max_frames as f64) as usize;
         self.commit_from_ring(track_index, frames, clamped_bars, overdub, false)?;
         Some(self.tracks[track_index].bars)
     }
@@ -508,8 +533,10 @@ impl TapeDeck {
             let span = curr_frames.saturating_sub(prev_frames).max(1);
             let base = s * bins;
             for b in 0..bins {
-                let age_hi = prev_frames + ((bins - b) as f64 / bins as f64 * span as f64).ceil() as usize;
-                let age_lo = prev_frames + ((bins - b - 1) as f64 / bins as f64 * span as f64).floor() as usize;
+                let age_hi =
+                    prev_frames + ((bins - b) as f64 / bins as f64 * span as f64).ceil() as usize;
+                let age_lo = prev_frames
+                    + ((bins - b - 1) as f64 / bins as f64 * span as f64).floor() as usize;
                 let peak = if age_lo >= captured {
                     0.0
                 } else {
@@ -537,7 +564,11 @@ impl TapeDeck {
             if self.scrubbing {
                 self.vel += (self.scrub_vel - self.vel) * 0.18;
             } else {
-                let rate = if self.vel.abs() > self.target_vel.abs() { 0.0022 } else { 0.0045 };
+                let rate = if self.vel.abs() > self.target_vel.abs() {
+                    0.0022
+                } else {
+                    0.0045
+                };
                 self.vel += (self.target_vel - self.vel) * rate;
                 if !self.playing && self.vel.abs() < 0.002 {
                     self.vel = 0.0;
@@ -613,7 +644,8 @@ impl TapeDeck {
                     let frac = (t_pos - t_pos.floor()) as f32;
 
                     let sl = (tr.left[idx0] + (tr.left[idx1] - tr.left[idx0]) * frac) * tr.gain;
-                    let sr_s = (tr.right[idx0] + (tr.right[idx1] - tr.right[idx0]) * frac) * tr.gain;
+                    let sr_s =
+                        (tr.right[idx0] + (tr.right[idx1] - tr.right[idx0]) * frac) * tr.gain;
 
                     if active_playback {
                         mix_l += sl;
@@ -696,7 +728,10 @@ mod tests {
         in_r.fill(0.0);
         deck.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
         let energy: f32 = out_l.iter().map(|v| v * v).sum();
-        assert!(energy > 0.5, "expected active loop playback, got energy={energy}");
+        assert!(
+            energy > 0.5,
+            "expected active loop playback, got energy={energy}"
+        );
     }
 
     #[test]
@@ -727,7 +762,10 @@ mod tests {
         // Impulse is ~89,600 samples ago -> lies in the 1-bar strip (0.5..1.0 bars = 48k..96k, index 4)!
         let strip_1bar = &strips[4 * bins..5 * bins];
         let max_peak = strip_1bar.iter().copied().fold(0.0_f32, f32::max);
-        assert!(max_peak > 0.90, "transient lost in 1-bar strip: max={max_peak}");
+        assert!(
+            max_peak > 0.90,
+            "transient lost in 1-bar strip: max={max_peak}"
+        );
     }
 
     #[test]
@@ -738,9 +776,7 @@ mod tests {
 
         // Load a crisp 1/16-bar pulse on track 0 and a 4-bar tone on track 1
         let mut pulse = vec![0.0_f32; 6000];
-        for i in 0..400 {
-            pulse[i] = 0.85;
-        }
+        pulse[..400].fill(0.85);
         deck.load_track(0, pulse.clone(), pulse, 0.0625, 1.0);
         deck.load_track(1, vec![0.1; 96_000], vec![0.1; 96_000], 1.0, 0.0);
         deck.finish_reel_load(120.0, true);
@@ -760,6 +796,10 @@ mod tests {
         for _ in 0..100 {
             deck.process([&silence, &silence], [&mut out_l, &mut out_r]);
         }
-        assert!(deck.velocity() < -0.5, "expected negative reverse velocity, got {}", deck.velocity());
+        assert!(
+            deck.velocity() < -0.5,
+            "expected negative reverse velocity, got {}",
+            deck.velocity()
+        );
     }
 }

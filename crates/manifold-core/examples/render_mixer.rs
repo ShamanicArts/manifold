@@ -25,13 +25,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(2..=32).contains(&bus_count)
         || bytes.len() % 8 != 0
         || block_size == 0
-        || step_frame % block_size != 0
+        || !step_frame.is_multiple_of(block_size)
     {
         process::exit(2);
     }
     let samples: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
         .collect();
     let frames = samples.len() / 2;
     if step_frame > frames {

@@ -55,15 +55,19 @@ pub struct ComponentStyle {
     pub text: String,
 }
 fn color(value: &str, fallback: Color32) -> Color32 {
-    if value.len() != 7 || !value.starts_with('#') { return fallback; }
-    u32::from_str_radix(&value[1..], 16).map(|rgb|
-        Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
-    ).unwrap_or(fallback)
+    if value.len() != 7 || !value.starts_with('#') {
+        return fallback;
+    }
+    u32::from_str_radix(&value[1..], 16)
+        .map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
+        .unwrap_or(fallback)
 }
 fn heading_color(components: &[Component], group: &str) -> Color32 {
-    components.iter().find(|c| c.group == group).map(|c|
-        color(&c.style.accent, Color32::from_rgb(187, 162, 232))
-    ).unwrap_or(Color32::from_rgb(187, 162, 232))
+    components
+        .iter()
+        .find(|c| c.group == group)
+        .map(|c| color(&c.style.accent, Color32::from_rgb(187, 162, 232)))
+        .unwrap_or(Color32::from_rgb(187, 162, 232))
 }
 
 #[derive(Clone, Default, Deserialize, serde::Serialize)]
@@ -107,11 +111,19 @@ pub struct ProjectView {
 impl ProjectView {
     pub fn receive(&mut self, json: &str) -> Result<(), serde_json::Error> {
         let next: ViewSnapshot = serde_json::from_str(json)?;
-        let removed: Vec<_> = self.keyboard_held.keys().filter(|(owner, _)| {
-            !next.components.iter().any(|c| c.kind == "keyboard"
-                && owner.starts_with(&format!("egui:{}:", c.id)))
-        }).cloned().collect();
-        for (owner, note) in removed { self.note(&owner, note, false); }
+        let removed: Vec<_> =
+            self.keyboard_held
+                .keys()
+                .filter(|(owner, _)| {
+                    !next.components.iter().any(|c| {
+                        c.kind == "keyboard" && owner.starts_with(&format!("egui:{}:", c.id))
+                    })
+                })
+                .cloned()
+                .collect();
+        for (owner, note) in removed {
+            self.note(&owner, note, false);
+        }
         self.state = next;
         if let Some(ctx) = &self.repaint {
             ctx.request_repaint();
@@ -127,10 +139,18 @@ impl ProjectView {
     }
     fn change(&mut self, path: &str, value: f64) {
         let current = self.parameter(path);
-        let operation = current.as_ref().filter(|p| !p.operation.is_empty())
-            .map(|p| p.operation.clone()).unwrap_or_else(|| "parameter.set".into());
-        if operation == "parameter.set" && let Some(current) = current {
-            self.gesture_from.entry(path.to_owned()).or_insert((current.value, value)).1 = value;
+        let operation = current
+            .as_ref()
+            .filter(|p| !p.operation.is_empty())
+            .map(|p| p.operation.clone())
+            .unwrap_or_else(|| "parameter.set".into());
+        if operation == "parameter.set"
+            && let Some(current) = current
+        {
+            self.gesture_from
+                .entry(path.to_owned())
+                .or_insert((current.value, value))
+                .1 = value;
         }
         self.commands
             .push(serde_json::json!({"operation":operation, "path":path,
@@ -273,7 +293,8 @@ impl ProjectView {
         }
         for (path, (from, value)) in std::mem::take(&mut self.gesture_from) {
             if value != from {
-                self.commands.push(serde_json::json!({"operation":"parameter.set","path":path,
+                self.commands
+                    .push(serde_json::json!({"operation":"parameter.set","path":path,
                     "value":value,"from":from,"undoable":true,"origin":"egui"}));
             }
         }
@@ -301,22 +322,53 @@ impl ProjectView {
                 } else if components.iter().any(|c| !c.group.is_empty()) {
                     let mut groups = Vec::<String>::new();
                     for c in &components {
-                        if !groups.contains(&c.group) { groups.push(c.group.clone()); }
+                        if !groups.contains(&c.group) {
+                            groups.push(c.group.clone());
+                        }
                     }
-                    for group in groups.iter().filter(|group| components.iter().filter(|c|&c.group==*group).all(|c|c.kind=="curve")) {
-                        ui.label(egui::RichText::new(group).color(heading_color(&components, group)));
-                        let curves:Vec<_>=components.iter().filter(|c|&c.group==group).collect();
-                        if curves.len()==1{self.draw_component(ui,curves[0]);}else{for row in curves.chunks(2){ui.columns(2,|columns|{for (index,curve) in row.iter().enumerate(){self.draw_component(&mut columns[index],curve);}});}}
+                    for group in groups.iter().filter(|group| {
+                        components
+                            .iter()
+                            .filter(|c| &c.group == *group)
+                            .all(|c| c.kind == "curve")
+                    }) {
+                        ui.label(
+                            egui::RichText::new(group).color(heading_color(&components, group)),
+                        );
+                        let curves: Vec<_> =
+                            components.iter().filter(|c| &c.group == group).collect();
+                        if curves.len() == 1 {
+                            self.draw_component(ui, curves[0]);
+                        } else {
+                            for row in curves.chunks(2) {
+                                ui.columns(2, |columns| {
+                                    for (index, curve) in row.iter().enumerate() {
+                                        self.draw_component(&mut columns[index], curve);
+                                    }
+                                });
+                            }
+                        }
                         ui.add_space(12.);
                     }
-                    let regular:Vec<_>=groups.iter().filter(|group|
-                        !components.iter().any(|c|&c.group==*group&&c.kind=="keyboard")
-                        && !components.iter().filter(|c|&c.group==*group).all(|c|c.kind=="curve")
-                    ).collect();
+                    let regular: Vec<_> = groups
+                        .iter()
+                        .filter(|group| {
+                            !components
+                                .iter()
+                                .any(|c| &c.group == *group && c.kind == "keyboard")
+                                && !components
+                                    .iter()
+                                    .filter(|c| &c.group == *group)
+                                    .all(|c| c.kind == "curve")
+                        })
+                        .collect();
                     for row in regular.chunks(2) {
                         ui.columns(2, |columns| {
                             for (index, group) in row.iter().enumerate() {
-                                columns[index].label(egui::RichText::new(*group).color(heading_color(&components, group)));
+                                columns[index].label(
+                                    egui::RichText::new(*group)
+                                        .color(heading_color(&components, group)),
+                                );
                                 for c in components.iter().filter(|c| &c.group == *group) {
                                     self.draw_component(&mut columns[index], c);
                                 }
@@ -324,9 +376,12 @@ impl ProjectView {
                         });
                         ui.add_space(12.);
                     }
-                    for c in components.iter().filter(|c| c.kind=="keyboard") {
-                        ui.label(egui::RichText::new(&c.group).color(heading_color(&components, &c.group)));
-                        self.draw_component(ui,c);
+                    for c in components.iter().filter(|c| c.kind == "keyboard") {
+                        ui.label(
+                            egui::RichText::new(&c.group)
+                                .color(heading_color(&components, &c.group)),
+                        );
+                        self.draw_component(ui, c);
                     }
                 } else {
                     for component in &components {
@@ -339,13 +394,35 @@ impl ProjectView {
     fn note(&mut self, owner: &str, note: u8, on: bool) {
         let key = (owner.to_owned(), note);
         if on {
-            if self.keyboard_held.insert(key, ()).is_some() { return; }
-        } else if self.keyboard_held.remove(&key).is_none() { return; }
+            if self.keyboard_held.insert(key, ()).is_some() {
+                return;
+            }
+        } else if self.keyboard_held.remove(&key).is_none() {
+            return;
+        }
         self.commands.push(serde_json::json!({"operation":"event.send","origin":"egui",
             "event":{"type":if on {"note-on"}else{"note-off"},"note":note,"velocity":100,"owner":owner}}));
     }
     fn keyboard(&mut self, ui: &mut egui::Ui, component: &Component) {
-        const KEYS: [(egui::Key, &str); 17] = [(egui::Key::A,"A"),(egui::Key::W,"W"),(egui::Key::S,"S"),(egui::Key::E,"E"),(egui::Key::D,"D"),(egui::Key::F,"F"),(egui::Key::T,"T"),(egui::Key::G,"G"),(egui::Key::Y,"Y"),(egui::Key::H,"H"),(egui::Key::U,"U"),(egui::Key::J,"J"),(egui::Key::K,"K"),(egui::Key::O,"O"),(egui::Key::L,"L"),(egui::Key::P,"P"),(egui::Key::Semicolon,";")];
+        const KEYS: [(egui::Key, &str); 17] = [
+            (egui::Key::A, "A"),
+            (egui::Key::W, "W"),
+            (egui::Key::S, "S"),
+            (egui::Key::E, "E"),
+            (egui::Key::D, "D"),
+            (egui::Key::F, "F"),
+            (egui::Key::T, "T"),
+            (egui::Key::G, "G"),
+            (egui::Key::Y, "Y"),
+            (egui::Key::H, "H"),
+            (egui::Key::U, "U"),
+            (egui::Key::J, "J"),
+            (egui::Key::K, "K"),
+            (egui::Key::O, "O"),
+            (egui::Key::L, "L"),
+            (egui::Key::P, "P"),
+            (egui::Key::Semicolon, ";"),
+        ];
         let first = component.first_note.unwrap_or(48);
         let count = component.note_count.unwrap_or(25).min(49);
         let release = ui.horizontal(|ui| {
@@ -355,8 +432,15 @@ impl ProjectView {
                 .changed() { self.computer_keys_off = !keys; }
             ui.button("Release all notes").clicked()
         }).inner;
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(),110.),Sense::click_and_drag());
-        let response = if response.has_focus() { response } else { response.on_hover_text("Click the keyboard, then play with A W S E D F T G Y H U J") };
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), 110.),
+            Sense::click_and_drag(),
+        );
+        let response = if response.has_focus() {
+            response
+        } else {
+            response.on_hover_text("Click the keyboard, then play with A W S E D F T G Y H U J")
+        };
         // A component can be drawn more than once (presenter and inspector).
         // Each drawing owns its own notes, so one copy never releases another's.
         let owner = format!("egui:{}:{:x}", component.id, response.id.value());
@@ -366,8 +450,10 @@ impl ProjectView {
             self.keyboard_held.clear();
             self.commands.push(serde_json::json!({"operation":"event.send","origin":"egui","event":{"type":"panic"}}));
         }
-        let sharp = |note: u8| matches!(note % 12, 1|3|6|8|10);
-        let notes: Vec<u8> = (0..count).map(|index| first.saturating_add(index)).collect();
+        let sharp = |note: u8| matches!(note % 12, 1 | 3 | 6 | 8 | 10);
+        let notes: Vec<u8> = (0..count)
+            .map(|index| first.saturating_add(index))
+            .collect();
         let whites = notes.iter().filter(|note| !sharp(**note)).count().max(1) as f32;
         let white_width = rect.width() / whites;
         let mut keys = Vec::with_capacity(notes.len());
@@ -375,14 +461,31 @@ impl ProjectView {
         for &note in &notes {
             if sharp(note) {
                 let center = rect.left() + white_width * white_index;
-                keys.push((note, egui::Rect::from_min_size(Pos2::new(center - white_width * 0.3, rect.top()), Vec2::new(white_width * 0.6, rect.height() * 0.62))));
+                keys.push((
+                    note,
+                    egui::Rect::from_min_size(
+                        Pos2::new(center - white_width * 0.3, rect.top()),
+                        Vec2::new(white_width * 0.6, rect.height() * 0.62),
+                    ),
+                ));
             } else {
-                keys.push((note, egui::Rect::from_min_size(Pos2::new(rect.left() + white_width * white_index, rect.top()), Vec2::new(white_width - 1., rect.height()))));
+                keys.push((
+                    note,
+                    egui::Rect::from_min_size(
+                        Pos2::new(rect.left() + white_width * white_index, rect.top()),
+                        Vec2::new(white_width - 1., rect.height()),
+                    ),
+                ));
                 white_index += 1.;
             }
         }
-        let note_at = |position: Pos2| keys.iter().filter(|(note, _)| sharp(*note)).chain(keys.iter().filter(|(note, _)| !sharp(*note)))
-            .find(|(_, key)| key.contains(position)).map(|(note, _)| *note);
+        let note_at = |position: Pos2| {
+            keys.iter()
+                .filter(|(note, _)| sharp(*note))
+                .chain(keys.iter().filter(|(note, _)| !sharp(*note)))
+                .find(|(_, key)| key.contains(position))
+                .map(|(note, _)| *note)
+        };
         let primary_down = ui.input(|i| i.pointer.primary_down());
         if response.clicked() {
             response.request_focus();
@@ -392,53 +495,140 @@ impl ProjectView {
                 self.note(&pointer_owner, note, false);
             }
         }
-        if primary_down && (response.is_pointer_button_down_on() || response.dragged()) && let Some(position) = response.interact_pointer_pos() {
+        if primary_down
+            && (response.is_pointer_button_down_on() || response.dragged())
+            && let Some(position) = response.interact_pointer_pos()
+        {
             response.request_focus();
             if let Some(note) = note_at(position) {
-                let released:Vec<_>=self.keyboard_held.keys().filter(|(o,n)|o==&pointer_owner&&*n!=note).cloned().collect();
-                for (o,n) in released { self.note(&o,n,false); }
-                self.note(&pointer_owner,note,true);
+                let released: Vec<_> = self
+                    .keyboard_held
+                    .keys()
+                    .filter(|(o, n)| o == &pointer_owner && *n != note)
+                    .cloned()
+                    .collect();
+                for (o, n) in released {
+                    self.note(&o, n, false);
+                }
+                self.note(&pointer_owner, note, true);
             }
         }
         if !primary_down {
-            let released:Vec<_>=self.keyboard_held.keys().filter(|(o,_)|o==&pointer_owner).cloned().collect();
-            for (o,n) in released { self.note(&o,n,false); }
+            let released: Vec<_> = self
+                .keyboard_held
+                .keys()
+                .filter(|(o, _)| o == &pointer_owner)
+                .cloned()
+                .collect();
+            for (o, n) in released {
+                self.note(&o, n, false);
+            }
         }
         let focused = response.has_focus() && !self.computer_keys_off;
-        for (index,(key,_)) in KEYS.into_iter().enumerate().take(count as usize) {
-            let note=first.saturating_add(index as u8);
-            if focused && ui.input(|i|i.key_pressed(key)&&!i.modifiers.command&&!i.modifiers.alt) { self.note(&keys_owner,note,true); }
-            if ui.input(|i|i.key_released(key)) || !focused { self.note(&keys_owner,note,false); }
+        for (index, (key, _)) in KEYS.into_iter().enumerate().take(count as usize) {
+            let note = first.saturating_add(index as u8);
+            if focused
+                && ui.input(|i| i.key_pressed(key) && !i.modifiers.command && !i.modifiers.alt)
+            {
+                self.note(&keys_owner, note, true);
+            }
+            if ui.input(|i| i.key_released(key)) || !focused {
+                self.note(&keys_owner, note, false);
+            }
         }
-        if !ui.input(|i|i.focused) {
-            let released:Vec<_>=self.keyboard_held.keys().filter(|(o,_)|o.starts_with(&owner)).cloned().collect();
-            for (o,n) in released { self.note(&o,n,false); }
+        if !ui.input(|i| i.focused) {
+            let released: Vec<_> = self
+                .keyboard_held
+                .keys()
+                .filter(|(o, _)| o.starts_with(&owner))
+                .cloned()
+                .collect();
+            for (o, n) in released {
+                self.note(&o, n, false);
+            }
         }
         // Every drawing of this keyboard shows notes held in any of them.
         let shared = format!("egui:{}:", component.id);
-        let held = |note: u8| component.active_notes.contains(&note)
-            || self.keyboard_held.keys().any(|(o, n)| *n == note && o.starts_with(&shared));
+        let held = |note: u8| {
+            component.active_notes.contains(&note)
+                || self
+                    .keyboard_held
+                    .keys()
+                    .any(|(o, n)| *n == note && o.starts_with(&shared))
+        };
         let painter = ui.painter_at(rect.expand(2.));
-        let active = Color32::from_rgb(167,139,250);
+        let active = Color32::from_rgb(167, 139, 250);
         let label = |index: usize| (focused && index < KEYS.len()).then(|| KEYS[index].1);
-        for (index, (note, key)) in keys.iter().enumerate().filter(|(_, (note, _))| !sharp(*note)) {
-            painter.rect_filled(*key, 2., if held(*note) { active } else { Color32::from_rgb(222,227,236) });
+        for (index, (note, key)) in keys
+            .iter()
+            .enumerate()
+            .filter(|(_, (note, _))| !sharp(*note))
+        {
+            painter.rect_filled(
+                *key,
+                2.,
+                if held(*note) {
+                    active
+                } else {
+                    Color32::from_rgb(222, 227, 236)
+                },
+            );
             if let Some(letter) = label(index) {
-                painter.text(key.center_bottom()-Vec2::new(0.,22.),egui::Align2::CENTER_BOTTOM,letter,egui::FontId::proportional(10.),Color32::from_rgb(110,118,135));
+                painter.text(
+                    key.center_bottom() - Vec2::new(0., 22.),
+                    egui::Align2::CENTER_BOTTOM,
+                    letter,
+                    egui::FontId::proportional(10.),
+                    Color32::from_rgb(110, 118, 135),
+                );
             }
             if note % 12 == 0 {
-                painter.text(key.center_bottom()-Vec2::new(0.,6.),egui::Align2::CENTER_BOTTOM,format!("C{}",i16::from(*note)/12-1),egui::FontId::proportional(9.),Color32::from_rgb(23,32,52));
+                painter.text(
+                    key.center_bottom() - Vec2::new(0., 6.),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("C{}", i16::from(*note) / 12 - 1),
+                    egui::FontId::proportional(9.),
+                    Color32::from_rgb(23, 32, 52),
+                );
             }
         }
-        for (index, (note, key)) in keys.iter().enumerate().filter(|(_, (note, _))| sharp(*note)) {
-            painter.rect_filled(*key, 2., if held(*note) { active } else { Color32::from_rgb(18,20,26) });
-            painter.rect_stroke(*key, 2., Stroke::new(1., Color32::from_rgb(70,76,90)), egui::StrokeKind::Inside);
+        for (index, (note, key)) in keys
+            .iter()
+            .enumerate()
+            .filter(|(_, (note, _))| sharp(*note))
+        {
+            painter.rect_filled(
+                *key,
+                2.,
+                if held(*note) {
+                    active
+                } else {
+                    Color32::from_rgb(18, 20, 26)
+                },
+            );
+            painter.rect_stroke(
+                *key,
+                2.,
+                Stroke::new(1., Color32::from_rgb(70, 76, 90)),
+                egui::StrokeKind::Inside,
+            );
             if let Some(letter) = label(index) {
-                painter.text(key.center_bottom()-Vec2::new(0.,6.),egui::Align2::CENTER_BOTTOM,letter,egui::FontId::proportional(10.),Color32::from_rgb(190,196,210));
+                painter.text(
+                    key.center_bottom() - Vec2::new(0., 6.),
+                    egui::Align2::CENTER_BOTTOM,
+                    letter,
+                    egui::FontId::proportional(10.),
+                    Color32::from_rgb(190, 196, 210),
+                );
             }
         }
         if focused {
-            painter.rect_stroke(rect.expand(1.), 3., Stroke::new(1.5, active), egui::StrokeKind::Outside);
+            painter.rect_stroke(
+                rect.expand(1.),
+                3.,
+                Stroke::new(1.5, active),
+                egui::StrokeKind::Outside,
+            );
         }
     }
     /// Draw one presentation component. Hosts that compose their own layout
@@ -680,50 +870,120 @@ mod web {
 mod interaction_tests {
     use super::*;
 
-    fn keyboard_frame(context: &egui::Context, view: &mut ProjectView, component: &Component, events: Vec<egui::Event>) {
-        let mut output = context.run_ui(egui::RawInput {
-            screen_rect:Some(egui::Rect::from_min_size(Pos2::ZERO,Vec2::new(700.,200.))),
-            focused:true, events, ..Default::default()
-        }, |ui| { egui::CentralPanel::default().show(ui, |ui| view.draw_component(ui,component)); });
+    fn keyboard_frame(
+        context: &egui::Context,
+        view: &mut ProjectView,
+        component: &Component,
+        events: Vec<egui::Event>,
+    ) {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(700., 200.))),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| view.draw_component(ui, component));
+            },
+        );
         output.textures_delta.clear();
     }
     fn key(key: egui::Key, pressed: bool) -> egui::Event {
-        egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Default::default() }
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        }
     }
     fn notes(view: &mut ProjectView) -> Vec<(String, u64)> {
-        std::mem::take(&mut view.commands).into_iter()
-            .map(|c| (c["event"]["type"].as_str().unwrap_or("").to_owned(), c["event"]["note"].as_u64().unwrap_or(0)))
+        std::mem::take(&mut view.commands)
+            .into_iter()
+            .map(|c| {
+                (
+                    c["event"]["type"].as_str().unwrap_or("").to_owned(),
+                    c["event"]["note"].as_u64().unwrap_or(0),
+                )
+            })
             .collect()
     }
 
-    fn two_copies_frame(context: &egui::Context, view: &mut ProjectView, component: &Component, events: Vec<egui::Event>) {
-        let mut output = context.run_ui(egui::RawInput {
-            screen_rect:Some(egui::Rect::from_min_size(Pos2::ZERO,Vec2::new(700.,400.))),
-            focused:true, events, ..Default::default()
-        }, |ui| { egui::CentralPanel::default().show(ui, |ui| {
-            ui.push_id("presenter", |ui| view.draw_component(ui,component));
-            ui.push_id("inspector", |ui| view.draw_component(ui,component));
-        }); });
+    fn two_copies_frame(
+        context: &egui::Context,
+        view: &mut ProjectView,
+        component: &Component,
+        events: Vec<egui::Event>,
+    ) {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(700., 400.))),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.push_id("presenter", |ui| view.draw_component(ui, component));
+                    ui.push_id("inspector", |ui| view.draw_component(ui, component));
+                });
+            },
+        );
         output.textures_delta.clear();
     }
     fn press(at: Pos2, pressed: bool) -> Vec<egui::Event> {
-        vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos:at,button:egui::PointerButton::Primary,pressed,modifiers:Default::default() }]
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
     }
 
     #[test]
     fn a_second_drawing_of_the_keyboard_does_not_release_keys_held_in_the_first() {
         let context = egui::Context::default();
         let mut view = ProjectView::default();
-        let component = Component { id:"keys".into(),kind:"keyboard".into(),first_note:Some(48),note_count:Some(25), ..Default::default() };
+        let component = Component {
+            id: "keys".into(),
+            kind: "keyboard".into(),
+            first_note: Some(48),
+            note_count: Some(25),
+            ..Default::default()
+        };
         two_copies_frame(&context, &mut view, &component, vec![]);
         let at = Pos2::new(20., 100.);
         two_copies_frame(&context, &mut view, &component, press(at, true));
         two_copies_frame(&context, &mut view, &component, press(at, false));
-        assert_eq!(notes(&mut view), vec![("note-on".to_owned(), 48), ("note-off".to_owned(), 48)], "one click plays one note");
-        two_copies_frame(&context, &mut view, &component, vec![key(egui::Key::A, true)]);
-        for _ in 0..3 { two_copies_frame(&context, &mut view, &component, vec![]); }
-        assert_eq!(notes(&mut view), vec![("note-on".to_owned(), 48)], "the unfocused copy leaves A held");
-        two_copies_frame(&context, &mut view, &component, vec![key(egui::Key::A, false)]);
+        assert_eq!(
+            notes(&mut view),
+            vec![("note-on".to_owned(), 48), ("note-off".to_owned(), 48)],
+            "one click plays one note"
+        );
+        two_copies_frame(
+            &context,
+            &mut view,
+            &component,
+            vec![key(egui::Key::A, true)],
+        );
+        for _ in 0..3 {
+            two_copies_frame(&context, &mut view, &component, vec![]);
+        }
+        assert_eq!(
+            notes(&mut view),
+            vec![("note-on".to_owned(), 48)],
+            "the unfocused copy leaves A held"
+        );
+        two_copies_frame(
+            &context,
+            &mut view,
+            &component,
+            vec![key(egui::Key::A, false)],
+        );
         assert_eq!(notes(&mut view), vec![("note-off".to_owned(), 48)]);
     }
 
@@ -731,15 +991,29 @@ mod interaction_tests {
     fn black_keys_sit_between_white_keys_and_take_the_click() {
         let context = egui::Context::default();
         let mut view = ProjectView::default();
-        let component = Component { id:"keys".into(),kind:"keyboard".into(),first_note:Some(48),note_count:Some(25), ..Default::default() };
+        let component = Component {
+            id: "keys".into(),
+            kind: "keyboard".into(),
+            first_note: Some(48),
+            note_count: Some(25),
+            ..Default::default()
+        };
         keyboard_frame(&context, &mut view, &component, vec![]);
         // 15 white keys over the panel width; C#3 straddles the C3/D3 boundary near the top.
         let white = (700. - 16.) / 15.;
         let boundary = 8. + white;
-        for (at, expected) in [(Pos2::new(boundary, 50.), 49), (Pos2::new(boundary, 135.), 50), (Pos2::new(8. + white * 0.3, 135.), 48)] {
+        for (at, expected) in [
+            (Pos2::new(boundary, 50.), 49),
+            (Pos2::new(boundary, 135.), 50),
+            (Pos2::new(8. + white * 0.3, 135.), 48),
+        ] {
             keyboard_frame(&context, &mut view, &component, press(at, true));
             keyboard_frame(&context, &mut view, &component, press(at, false));
-            assert_eq!(notes(&mut view).first(), Some(&("note-on".to_owned(), expected)), "pointer at {at:?}");
+            assert_eq!(
+                notes(&mut view).first(),
+                Some(&("note-on".to_owned(), expected)),
+                "pointer at {at:?}"
+            );
         }
     }
 
@@ -747,33 +1021,94 @@ mod interaction_tests {
     fn computer_keys_play_the_keyboard_after_it_is_clicked() {
         let context = egui::Context::default();
         let mut view = ProjectView::default();
-        let component = Component { id:"keys".into(),kind:"keyboard".into(),first_note:Some(48),note_count:Some(25), ..Default::default() };
+        let component = Component {
+            id: "keys".into(),
+            kind: "keyboard".into(),
+            first_note: Some(48),
+            note_count: Some(25),
+            ..Default::default()
+        };
         keyboard_frame(&context, &mut view, &component, vec![]);
         let at = Pos2::new(690., 100.);
-        keyboard_frame(&context, &mut view, &component, vec![egui::Event::PointerMoved(at),
-            egui::Event::PointerButton { pos:at,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default() }]);
-        keyboard_frame(&context, &mut view, &component, vec![
-            egui::Event::PointerButton { pos:at,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default() }]);
+        keyboard_frame(
+            &context,
+            &mut view,
+            &component,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        keyboard_frame(
+            &context,
+            &mut view,
+            &component,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
         notes(&mut view);
-        keyboard_frame(&context, &mut view, &component, vec![key(egui::Key::A, true)]);
+        keyboard_frame(
+            &context,
+            &mut view,
+            &component,
+            vec![key(egui::Key::A, true)],
+        );
         keyboard_frame(&context, &mut view, &component, vec![]);
-        assert_eq!(notes(&mut view), vec![("note-on".to_owned(), 48)], "A holds C3");
-        keyboard_frame(&context, &mut view, &component, vec![key(egui::Key::A, false)]);
-        assert_eq!(notes(&mut view), vec![("note-off".to_owned(), 48)], "releasing A releases C3");
+        assert_eq!(
+            notes(&mut view),
+            vec![("note-on".to_owned(), 48)],
+            "A holds C3"
+        );
+        keyboard_frame(
+            &context,
+            &mut view,
+            &component,
+            vec![key(egui::Key::A, false)],
+        );
+        assert_eq!(
+            notes(&mut view),
+            vec![("note-off".to_owned(), 48)],
+            "releasing A releases C3"
+        );
     }
 
     #[test]
     fn continuous_control_paints_current_pointer_without_rounding_or_waiting() {
         let context = egui::Context::default();
         let mut view = ProjectView::default();
-        let component = Component { id:"gain".into(),kind:"parameter".into(),path:"/gain".into(), ..Default::default() };
-        view.state.parameters.push(Parameter {path:"/gain".into(),max:1.,..Default::default()});
+        let component = Component {
+            id: "gain".into(),
+            kind: "parameter".into(),
+            path: "/gain".into(),
+            ..Default::default()
+        };
+        view.state.parameters.push(Parameter {
+            path: "/gain".into(),
+            max: 1.,
+            ..Default::default()
+        });
         let mut frame = |events| {
             view.control_geometry.clear();
-            let mut output = context.run_ui(egui::RawInput {
-                screen_rect:Some(egui::Rect::from_min_size(Pos2::ZERO,Vec2::new(400.,100.))),
-                events, ..Default::default()
-            }, |ui| { egui::CentralPanel::default().show(ui, |ui| view.draw_component(ui,&component)); });
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 100.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| view.draw_component(ui, &component));
+                },
+            );
             output.textures_delta.clear();
             view.control_geometry.last().unwrap().clone()
         };
@@ -782,15 +1117,29 @@ mod interaction_tests {
         let x = rect[0].as_f64().unwrap() as f32;
         let y = rect[1].as_f64().unwrap() as f32 + 12.;
         let width = rect[2].as_f64().unwrap() as f32;
-        let start = Pos2::new(x+width*0.2,y);
-        let pressed = frame(vec![egui::Event::PointerMoved(start),egui::Event::PointerButton {
-            pos:start,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()
-        }]);
-        assert!((pressed["value"].as_f64().unwrap()-0.2).abs()<0.00001, "pointer-down paints immediately");
-        for fraction in [0.3154,0.4963,0.7048] {
-            let current=frame(vec![egui::Event::PointerMoved(Pos2::new(x+width*fraction,y))]);
-            assert!((current["value"].as_f64().unwrap()-fraction as f64).abs()<0.00001,
-                "the fill and number must paint this pointer position in the same frame");
+        let start = Pos2::new(x + width * 0.2, y);
+        let pressed = frame(vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ]);
+        assert!(
+            (pressed["value"].as_f64().unwrap() - 0.2).abs() < 0.00001,
+            "pointer-down paints immediately"
+        );
+        for fraction in [0.3154, 0.4963, 0.7048] {
+            let current = frame(vec![egui::Event::PointerMoved(Pos2::new(
+                x + width * fraction,
+                y,
+            ))]);
+            assert!(
+                (current["value"].as_f64().unwrap() - fraction as f64).abs() < 0.00001,
+                "the fill and number must paint this pointer position in the same frame"
+            );
         }
     }
 
@@ -798,28 +1147,75 @@ mod interaction_tests {
     fn a_drag_is_one_undoable_commit_from_where_it_began() {
         let context = egui::Context::default();
         let mut view = ProjectView::default();
-        let component = Component { id:"gain".into(),kind:"parameter".into(),path:"/gain".into(), ..Default::default() };
-        view.state.parameters.push(Parameter {path:"/gain".into(),max:1.,value:0.5,..Default::default()});
+        let component = Component {
+            id: "gain".into(),
+            kind: "parameter".into(),
+            path: "/gain".into(),
+            ..Default::default()
+        };
+        view.state.parameters.push(Parameter {
+            path: "/gain".into(),
+            max: 1.,
+            value: 0.5,
+            ..Default::default()
+        });
         let mut frame = |view: &mut ProjectView, events| {
             view.control_geometry.clear();
-            let mut output = context.run_ui(egui::RawInput {
-                screen_rect:Some(egui::Rect::from_min_size(Pos2::ZERO,Vec2::new(400.,100.))),
-                events, ..Default::default()
-            }, |ui| { egui::CentralPanel::default().show(ui, |ui| view.draw_component(ui,&component)); });
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 100.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| view.draw_component(ui, &component));
+                },
+            );
             output.textures_delta.clear();
             view.control_geometry.last().unwrap()["rect"].clone()
         };
         let rect = frame(&mut view, vec![]);
-        let (x, y, width) = (rect[0].as_f64().unwrap() as f32, rect[1].as_f64().unwrap() as f32 + 12., rect[2].as_f64().unwrap() as f32);
+        let (x, y, width) = (
+            rect[0].as_f64().unwrap() as f32,
+            rect[1].as_f64().unwrap() as f32 + 12.,
+            rect[2].as_f64().unwrap() as f32,
+        );
         let at = |fraction: f32| Pos2::new(x + width * fraction, y);
-        frame(&mut view, vec![egui::Event::PointerMoved(at(0.2)), egui::Event::PointerButton {
-            pos:at(0.2),button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default() }]);
-        for fraction in [0.4, 0.7] { frame(&mut view, vec![egui::Event::PointerMoved(at(fraction))]); }
-        assert!(view.commands.iter().all(|c| c["undoable"].is_null()), "values moving during the drag are not history");
-        frame(&mut view, vec![egui::Event::PointerButton {
-            pos:at(0.7),button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default() }]);
+        frame(
+            &mut view,
+            vec![
+                egui::Event::PointerMoved(at(0.2)),
+                egui::Event::PointerButton {
+                    pos: at(0.2),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        for fraction in [0.4, 0.7] {
+            frame(&mut view, vec![egui::Event::PointerMoved(at(fraction))]);
+        }
+        assert!(
+            view.commands.iter().all(|c| c["undoable"].is_null()),
+            "values moving during the drag are not history"
+        );
+        frame(
+            &mut view,
+            vec![egui::Event::PointerButton {
+                pos: at(0.7),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
         frame(&mut view, vec![]);
-        let commits: Vec<_> = view.commands.iter().filter(|c| c["undoable"] == true).collect();
+        let commits: Vec<_> = view
+            .commands
+            .iter()
+            .filter(|c| c["undoable"] == true)
+            .collect();
         assert_eq!(commits.len(), 1, "one entry per gesture");
         assert_eq!(commits[0]["from"], 0.5);
         assert!((commits[0]["value"].as_f64().unwrap() - 0.7).abs() < 0.00001);

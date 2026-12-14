@@ -3,7 +3,13 @@
 
 use crate::Filter;
 use crate::audio_fm::{self, AudioFm};
+use crate::audio_switch::AudioSwitch;
 use crate::audio_sync::{self, AudioSync};
+use crate::control_math::{
+    Clock, CvConvert, CvCurve, CvMath, CvSelect, EdgeDetector, Ramp, SELECT_INPUTS,
+};
+use crate::cv_compare::MainCompare;
+use crate::cv_range::RangeMapper;
 use crate::cv_utilities::{AttenuverterBias, CvMix, SampleHold};
 use crate::envelope::AdsrEnvelope;
 use crate::envelope_follower::EnvelopeFollower;
@@ -12,20 +18,18 @@ use crate::io::{
     CompiledIo, InputBuffers, InputBus, InputChannel, IoError, IoLayout, OutputBuffers, OutputBus,
 };
 use crate::lfo::Lfo;
-use crate::audio_switch::AudioSwitch;
-use crate::control_math::{
-    Clock, CvConvert, CvCurve, CvMath, CvSelect, EdgeDetector, Ramp, SELECT_INPUTS,
-};
-use crate::signal_analysis::{self, SignalAnalysis};
-use crate::cv_compare::MainCompare;
-use crate::cv_range::RangeMapper;
-use crate::voice_allocator::VoiceAllocator;
-use crate::pitch_nodes::{Keytrack, PitchMotion};
 use crate::midi_cv::{MidiCv, MidiCvSource};
+use crate::pitch_nodes::{Keytrack, PitchMotion};
 use crate::remote_control::{ControlInput, LinkClock};
+use crate::signal_analysis::{self, SignalAnalysis};
+use crate::voice_allocator::VoiceAllocator;
 
 /// Per-voice control lanes of a voice allocator, repeated per voice.
 pub const VOICE_LANE_NAMES: [&str; 4] = ["gate", "note", "pitch", "velocity"];
+use crate::custom_node::{
+    CustomNode, CustomNodeConfig, CustomNodeSpec, CustomProcessCtx, MAX_CUSTOM_PORTS,
+    NodeCapabilities, NodeRegistry,
+};
 use crate::midi_arpeggiator::MidiArpeggiator;
 use crate::midi_note_filter::MidiNoteFilter;
 use crate::midi_scale_quantizer::MidiScaleQuantizer;
@@ -38,10 +42,6 @@ use crate::phrase_gain::PhraseGain;
 use crate::ring_modulator::{self, RingModulator};
 use crate::slew_limiter::SlewLimiter;
 use crate::voice::VoiceSynth;
-use crate::custom_node::{
-    CustomNode, CustomNodeConfig, CustomNodeSpec, CustomProcessCtx, MAX_CUSTOM_PORTS,
-    NodeCapabilities, NodeRegistry,
-};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -186,19 +186,31 @@ pub enum NodeKind {
     /// way to feed a value back upstream (envelope levels into an allocator).
     CvFeedback,
     /// Main's keytrack: voice frequency in, wave frequency / sample ratio / semitones out.
-    Keytrack { params: [f32; 3] },
+    Keytrack {
+        params: [f32; 3],
+    },
     /// Main's FM/Sync control-block motion with its voice inputs on ports.
-    PitchMotion { params: [f32; 6] },
+    PitchMotion {
+        params: [f32; 6],
+    },
     /// One MIDI controller number as a smoothed 0–1 control signal.
-    MidiCc { params: [f32; 3] },
+    MidiCc {
+        params: [f32; 3],
+    },
     /// The pitch wheel as a smoothed −1–1 control signal.
-    MidiBend { params: [f32; 2] },
+    MidiBend {
+        params: [f32; 2],
+    },
     /// A host-fed control value: OSC/network messages at the node's path,
     /// scripts, or the parameter by hand. Smoothed.
-    ControlInput { params: [f32; 2] },
+    ControlInput {
+        params: [f32; 2],
+    },
     /// The host's Ableton Link session as phase, beat and bar ticks, gate,
     /// tempo and play state, run at audio rate between snapshots.
-    LinkClock { params: [f32; 1] },
+    LinkClock {
+        params: [f32; 1],
+    },
     RingModulator {
         params: [f32; ring_modulator::PARAM_COUNT],
     },
@@ -311,7 +323,10 @@ impl NodeKind {
             Self::MidiSwitch { .. } => ["in-1", "in-2"][port],
             Self::Clock { .. } => ["reset", "tempo"][port],
             Self::Ramp { .. } => "trigger",
-            Self::CvCurve { .. } | Self::CvConvert { .. } | Self::EdgeDetector { .. } | Self::CvFeedback => "cv",
+            Self::CvCurve { .. }
+            | Self::CvConvert { .. }
+            | Self::EdgeDetector { .. }
+            | Self::CvFeedback => "cv",
             Self::RingModulator { .. } => {
                 if port == 0 {
                     "carrier"
@@ -333,7 +348,11 @@ impl NodeKind {
             Self::PitchMotion { .. } => ["frequency", "speed", "position", "gate"][port],
             Self::Mixer { .. } | Self::CvMix { .. } => return Some(format!("in-{}", port + 1)),
             Self::VoiceAllocator { .. } => {
-                return Some(if port == 0 { "midi".into() } else { format!("level-{port}") });
+                return Some(if port == 0 {
+                    "midi".into()
+                } else {
+                    format!("level-{port}")
+                });
             }
             Self::Custom { spec, .. } => {
                 return spec.inputs.get(port).map(|p| p.name.clone());
@@ -351,13 +370,17 @@ impl NodeKind {
             Self::VoiceAllocator { .. } => {
                 // Owned static names for the lane outputs are produced by
                 // voice_lane_name; this table only serves fixed kinds.
-                return Some(VOICE_LANE_NAMES[port % 4]);
+                Some(VOICE_LANE_NAMES[port % 4])
             }
             Self::CvCompare => Some(["gate", "trig"][port]),
             Self::Keytrack { .. } => Some(["frequency", "ratio", "semitones"][port]),
-            Self::PitchMotion { .. } => Some(["frequency", "speed", "sync", "retrigger", "play"][port]),
+            Self::PitchMotion { .. } => {
+                Some(["frequency", "speed", "sync", "retrigger", "play"][port])
+            }
             Self::Clock { .. } => Some(["phase", "tick", "gate"][port]),
-            Self::LinkClock { .. } => Some(["phase", "beat", "bar", "gate", "tempo", "playing"][port]),
+            Self::LinkClock { .. } => {
+                Some(["phase", "beat", "bar", "gate", "tempo", "playing"][port])
+            }
             Self::Ramp { .. } => Some(["out", "done"][port]),
             Self::EdgeDetector { .. } => Some(["rise", "fall", "state"][port]),
             Self::SignalAnalysis { .. } => Some(["rms", "peak", "pitch", "clarity"][port]),
@@ -483,11 +506,11 @@ impl NodeKind {
     pub fn output_port_count(&self) -> usize {
         match self {
             Self::Output => 0,
-            Self::Lfo { .. } => 3, // OUT, INV, UNI
+            Self::Lfo { .. } => 3,   // OUT, INV, UNI
             Self::AdsrEnvelope => 2, // audio out, envelope level
             Self::VoiceAllocator { voices } => 4 * *voices,
             Self::CvCompare => 2,
- // audio, playhead position, playing gate
+            // audio, playhead position, playing gate
             Self::Keytrack { .. } => 3,
             Self::PitchMotion { .. } => 5,
             Self::LinkClock { .. } => 6,
@@ -604,9 +627,7 @@ impl NodeKind {
                 | Self::EdgeDetector { .. }
         ) || matches!(
             self,
-            Self::ModulatedGain { .. }
-                | Self::ModulatedSvf { .. }
-                | Self::PhraseGain { .. }
+            Self::ModulatedGain { .. } | Self::ModulatedSvf { .. } | Self::PhraseGain { .. }
         ) && port == 1
             || matches!(self, Self::AudioSwitch { .. }) && port == 2
         {
@@ -649,7 +670,8 @@ impl NodeKind {
                 pans,
                 master,
             } => {
-                (*inputs > 0 && crate::parameter_catalog::mixer_input_parameter(*inputs - 1, true).is_some())
+                (*inputs > 0
+                    && crate::parameter_catalog::mixer_input_parameter(*inputs - 1, true).is_some())
                     && gains.len() == *inputs
                     && pans.len() == *inputs
                     && master.is_finite()
@@ -691,9 +713,10 @@ impl NodeKind {
             }
             Self::CvCompare | Self::CvRange => true,
             Self::ControlValue { value } => value.is_finite(),
-            Self::CvMath { operation, constant } => {
-                *operation < crate::control_math::MATH_OPERATIONS && constant.is_finite()
-            }
+            Self::CvMath {
+                operation,
+                constant,
+            } => *operation < crate::control_math::MATH_OPERATIONS && constant.is_finite(),
             Self::CvCurve { shape, amount } => {
                 *shape < crate::control_math::CURVE_SHAPES && amount.is_finite()
             }
@@ -702,7 +725,8 @@ impl NodeKind {
             Self::MidiSwitch { select } => *select <= 1,
             Self::CvConvert { mode } => *mode < crate::control_math::CONVERT_MODES,
             Self::Clock { tempo, division } => {
-                tempo.is_finite() && (*division as usize) < crate::control_math::CLOCK_DIVISIONS.len()
+                tempo.is_finite()
+                    && (*division as usize) < crate::control_math::CLOCK_DIVISIONS.len()
             }
             Self::Ramp { duration_ms, mode } => {
                 duration_ms.is_finite() && *mode < crate::control_math::RAMP_MODES
@@ -817,7 +841,9 @@ impl CompiledNode {
     }
 
     fn parameter_port_slot(&self, parameter: u32) -> Option<usize> {
-        self.parameter_ports.iter().position(|(id, _)| *id == parameter)
+        self.parameter_ports
+            .iter()
+            .position(|(id, _)| *id == parameter)
     }
 }
 

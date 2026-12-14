@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use crate::custom_node::*;
     use crate::events::{EventKind, TimedEvent};
     use crate::graph::{Connection, GraphDescription, GraphError, NodeKind, NodeSpec};
+    use std::sync::Arc;
 
     struct SoftClipNode {
         drive: f32,
@@ -231,7 +231,10 @@ mod tests {
         // Spec JSON round-trip
         let round = CustomNodeSpec::from_json(&spec.to_json()).unwrap();
         assert_eq!(round, *spec);
-        assert_eq!(registry.manifest_json()["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            registry.manifest_json()["nodes"].as_array().unwrap().len(),
+            1
+        );
     }
 
     #[test]

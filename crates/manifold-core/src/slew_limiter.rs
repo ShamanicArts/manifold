@@ -22,10 +22,18 @@ impl SlewLimiter {
     }
 
     pub fn transfer_processing_state_from(&mut self, old: &Self) {
-        self.current_up=old.current_up;self.current_down=old.current_down;self.last=old.last;
+        self.current_up = old.current_up;
+        self.current_down = old.current_down;
+        self.last = old.last;
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{match id{0=>Some(self.target_up),1=>Some(self.target_down),_=>None}}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0 => Some(self.target_up),
+            1 => Some(self.target_down),
+            _ => None,
+        }
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {

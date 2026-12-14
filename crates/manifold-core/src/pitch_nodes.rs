@@ -171,8 +171,16 @@ impl PitchMotion {
         position: f32,
         gate: bool,
     ) -> [f32; 5] {
-        let frequency = if frequency.is_finite() && frequency > 0.0 { frequency } else { 220.0 };
-        let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
+        let frequency = if frequency.is_finite() && frequency > 0.0 {
+            frequency
+        } else {
+            220.0
+        };
+        let speed = if speed.is_finite() && speed > 0.0 {
+            speed
+        } else {
+            1.0
+        };
         self.motion.set_parameter(1, frequency);
         self.motion.set_parameter(8, if gate { 1.0 } else { 0.0 });
         match self.motion.tick_with_speed(frames, position, speed) {
@@ -183,7 +191,13 @@ impl PitchMotion {
                 if update.sample_retrigger { 1.0 } else { 0.0 },
                 if update.sample_play { 1.0 } else { 0.0 },
             ],
-            None => [frequency.clamp(20.0, 8000.0), speed.clamp(0.05, 8.0), 0.0, 0.0, 0.0],
+            None => [
+                frequency.clamp(20.0, 8000.0),
+                speed.clamp(0.05, 8.0),
+                0.0,
+                0.0,
+                0.0,
+            ],
         }
     }
 }
@@ -214,7 +228,10 @@ mod tests {
     #[test]
     fn motion_passes_through_when_off_and_pulses_retriggers_in_sync() {
         let mut node = PitchMotion::new(48_000.0, MOTION_DEFAULTS);
-        assert_eq!(node.tick(128, 330.0, 1.5, 0.2, true), [330.0, 1.5, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            node.tick(128, 330.0, 1.5, 0.2, true),
+            [330.0, 1.5, 0.0, 0.0, 0.0]
+        );
         assert!(node.set_parameter(0, 2.0), "sync");
         // 400 Hz at 48 kHz: the phase wraps every 120 frames.
         let mut pulses = 0;
@@ -222,7 +239,11 @@ mod tests {
             pulses += node.tick(64, 400.0, 1.0, 0.3, true)[3] as usize;
         }
         assert_eq!(pulses, 5, "ten 64-frame blocks hold five 120-frame wraps");
-        assert_eq!(node.tick(64, 400.0, 1.0, 0.3, false), [400.0, 1.0, 0.0, 0.0, 0.0], "gate low");
+        assert_eq!(
+            node.tick(64, 400.0, 1.0, 0.3, false),
+            [400.0, 1.0, 0.0, 0.0, 0.0],
+            "gate low"
+        );
         assert!(node.set_parameter(0, 1.0), "fm");
         let fm = node.tick(128, 220.0, 1.0, 0.25, true);
         assert!((fm[1] - 1.0).abs() > 1e-4, "speed is modulated: {fm:?}");

@@ -141,9 +141,17 @@ fn capture_storage_follows_the_project_without_a_combined_quota() {
     let mut graph = GraphWorkspace::new();
     graph.connect(1, "out", 3, "in").unwrap();
     for id in 4..8 {
-        graph.add_with_config(id, "retrospective-capture", &[("capacitySeconds", 120.)]).unwrap();
+        graph
+            .add_with_config(id, "retrospective-capture", &[("capacitySeconds", 120.)])
+            .unwrap();
     }
-    assert_eq!(graph.capture_ring_bytes(48000.).unwrap(), 4 * 120 * 48000 * 8);
+    assert_eq!(
+        graph.capture_ring_bytes(48000.).unwrap(),
+        4 * 120 * 48000 * 8
+    );
     let restored = GraphWorkspace::from_project(&graph.to_project().unwrap()).unwrap();
-    assert_eq!(restored.capture_ring_bytes(48000.).unwrap(), 4 * 120 * 48000 * 8);
+    assert_eq!(
+        restored.capture_ring_bytes(48000.).unwrap(),
+        4 * 120 * 48000 * 8
+    );
 }

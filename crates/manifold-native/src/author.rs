@@ -13,8 +13,7 @@ use manifold_core::parameter_catalog::{workspace_parameter, workspace_parameters
 use serde_json::{Value, json};
 
 use crate::project::{
-    NativeProject, ParameterEndpoint, PreparedNativeProject, ProjectControl,
-    ProjectError,
+    NativeProject, ParameterEndpoint, PreparedNativeProject, ProjectControl, ProjectError,
 };
 use crate::{NativeError, NativeProcessor};
 
@@ -78,7 +77,9 @@ impl AuthoredNode {
 fn custom_config(config: &[(&str, f64)]) -> Result<CustomNodeConfig, AuthorError> {
     let config = config
         .iter()
-        .fold(CustomNodeConfig::new(), |config, &(key, value)| config.with(key, value));
+        .fold(CustomNodeConfig::new(), |config, &(key, value)| {
+            config.with(key, value)
+        });
     if !config.valid() {
         return Err(AuthorError::InvalidConfiguration);
     }
@@ -237,6 +238,9 @@ impl LiveGraphSession {
 
     /// Publish at a block boundary. No graph compilation, allocation, or retirement
     /// happens here; the caller drops the returned old state on its control thread.
+    // The rejection hands the prepared transaction back by value; boxing it would
+    // allocate on the publish path, which must stay allocation-free.
+    #[allow(clippy::result_large_err)]
     pub fn publish_transaction(
         &mut self,
         active: &mut PreparedNativeProject,
@@ -537,8 +541,10 @@ impl GraphWorkspace {
                     .map_err(|_| AuthorError::InvalidConfiguration)?
                     .unwrap_or_default()
                     .values;
-                let config: Vec<(&str, f64)> =
-                    config.iter().map(|(key, value)| (key.as_str(), *value)).collect();
+                let config: Vec<(&str, f64)> = config
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), *value))
+                    .collect();
                 graph.add_with_config(id, kind, &config)?;
                 continue;
             };
@@ -732,12 +738,19 @@ impl GraphWorkspace {
             );
         }
         graph.to_project()?;
-        graph.explicit_host_bindings = root.contains_key("hostBindings") || root.contains_key("hostAssignments");
+        graph.explicit_host_bindings =
+            root.contains_key("hostBindings") || root.contains_key("hostAssignments");
         graph.host_assignments.clear();
         if let Some(assignments) = root.get("hostAssignments").and_then(Value::as_array) {
-            graph.host_assignments = assignments.iter().map(|a| (
-                a["slot"].as_u64().unwrap() as u32, a["path"].as_str().map(str::to_owned)
-            )).collect();
+            graph.host_assignments = assignments
+                .iter()
+                .map(|a| {
+                    (
+                        a["slot"].as_u64().unwrap() as u32,
+                        a["path"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect();
         }
         Ok(graph)
     }
@@ -822,12 +835,7 @@ impl GraphWorkspace {
         &self.registry
     }
     pub fn add(&mut self, id: u32, type_id: &str) -> Result<(), AuthorError> {
-        if id == 0
-            || self.nodes.contains_key(&id)
-            || id == 1
-            || id == 3
-            || type_id == "output"
-        {
+        if id == 0 || self.nodes.contains_key(&id) || id == 1 || id == 3 || type_id == "output" {
             return Err(AuthorError::InvalidId);
         }
         self.insert(id, type_id)
@@ -839,10 +847,9 @@ impl GraphWorkspace {
 
     /// What node `id`'s type opts into (none for a missing node).
     pub fn capabilities(&self, id: u32) -> NodeCapabilities {
-        self.find(id)
-            .map_or(NodeCapabilities::NONE, |type_id| {
-                crate::capabilities::node_capabilities(type_id, &self.registry)
-            })
+        self.find(id).map_or(NodeCapabilities::NONE, |type_id| {
+            crate::capabilities::node_capabilities(type_id, &self.registry)
+        })
     }
 
     pub fn add_with_config(
@@ -871,12 +878,17 @@ impl GraphWorkspace {
     pub fn configure(&mut self, id: u32, config: &[(&str, f64)]) -> Result<(), AuthorError> {
         let node = self.nodes.get(&id).ok_or(AuthorError::MissingNode)?;
         let Some(spec) = node.spec else {
-            let NodeKind::Custom { config: current, .. } = &node.kind else {
+            let NodeKind::Custom {
+                config: current, ..
+            } = &node.kind
+            else {
                 return Err(AuthorError::InvalidConfiguration);
             };
             let merged = config
                 .iter()
-                .fold(current.clone(), |merged, &(key, value)| merged.with(key, value));
+                .fold(current.clone(), |merged, &(key, value)| {
+                    merged.with(key, value)
+                });
             if !merged.valid() {
                 return Err(AuthorError::InvalidConfiguration);
             }
@@ -892,7 +904,11 @@ impl GraphWorkspace {
     /// same starting value the project reader gives it.
     fn configure_custom(&mut self, id: u32, config: CustomNodeConfig) -> Result<(), AuthorError> {
         let node = self.nodes.get_mut(&id).ok_or(AuthorError::MissingNode)?;
-        let NodeKind::Custom { spec, config: current } = &mut node.kind else {
+        let NodeKind::Custom {
+            spec,
+            config: current,
+        } = &mut node.kind
+        else {
             return Err(AuthorError::InvalidConfiguration);
         };
         let mut values = Vec::new();
@@ -925,7 +941,8 @@ impl GraphWorkspace {
             let NodeKind::Custom { spec, config } = &node.kind else {
                 return Ok(total);
             };
-            let Some((seconds, rings)) = manifold_pack_looper::pack::ring_storage(&spec.type_id, config)
+            let Some((seconds, rings)) =
+                manifold_pack_looper::pack::ring_storage(&spec.type_id, config)
             else {
                 return Ok(total);
             };
@@ -948,13 +965,13 @@ impl GraphWorkspace {
         if !spec.valid_arguments(arguments) {
             return Err(AuthorError::InvalidConfiguration);
         }
-        let kind =
-            crate::workspace_node_kind(spec, arguments[0] as f32, arguments[1] as f32)
-                .ok_or(AuthorError::InvalidConfiguration)?;
+        let kind = crate::workspace_node_kind(spec, arguments[0] as f32, arguments[1] as f32)
+            .ok_or(AuthorError::InvalidConfiguration)?;
         if spec.id == "mixer" {
             let inputs = arguments[0] as u32;
             let valid = |parameter: u32| {
-                manifold_core::parameter_catalog::mixer_parameter(inputs as usize, parameter).is_some()
+                manifold_core::parameter_catalog::mixer_parameter(inputs as usize, parameter)
+                    .is_some()
             };
             if self
                 .edges
@@ -973,7 +990,8 @@ impl GraphWorkspace {
             }
             self.parameters
                 .retain(|(node_id, parameter), _| *node_id != id || valid(*parameter));
-            for parameter in manifold_core::parameter_catalog::configured_mixer_parameters(inputs as usize)
+            for parameter in
+                manifold_core::parameter_catalog::configured_mixer_parameters(inputs as usize)
             {
                 self.parameters
                     .entry((id, parameter.id))
@@ -997,9 +1015,8 @@ impl GraphWorkspace {
             || self.sample_bindings.contains_key(&node)
             || !(8000..=384000).contains(&source_rate)
             || stereo.is_empty()
-            || stereo.len() % 2 != 0
+            || !stereo.len().is_multiple_of(2)
             || stereo.iter().any(|value| !value.is_finite())
-
         {
             return Err(AuthorError::InvalidAsset);
         }
@@ -1091,8 +1108,12 @@ impl GraphWorkspace {
         self.parameters.retain(|&(node, _), _| node != id);
         for (&slot, &(node, local)) in &self.host_bindings {
             if node == id {
-                self.host_assignments.entry(slot).or_insert_with(|| self.endpoints.values()
-                    .find(|p| p.node == node && p.id == local).map(|p| p.path.clone()));
+                self.host_assignments.entry(slot).or_insert_with(|| {
+                    self.endpoints
+                        .values()
+                        .find(|p| p.node == node && p.id == local)
+                        .map(|p| p.path.clone())
+                });
             }
         }
         self.endpoints.retain(|_, endpoint| endpoint.node != id);
@@ -1271,12 +1292,23 @@ impl GraphWorkspace {
         {
             return Err(AuthorError::InvalidHostSlot);
         }
-        if let Some(endpoint) = self.endpoints.values().find(|p| p.node == node && p.id == id) {
-            if self.host_assignments.get(&slot).is_some_and(|path| path.as_deref() != Some(endpoint.path.as_str()))
-                || self.host_assignments.iter().any(|(&other, path)| other != slot && path.as_deref() == Some(endpoint.path.as_str())) {
+        if let Some(endpoint) = self
+            .endpoints
+            .values()
+            .find(|p| p.node == node && p.id == id)
+        {
+            if self
+                .host_assignments
+                .get(&slot)
+                .is_some_and(|path| path.as_deref() != Some(endpoint.path.as_str()))
+                || self.host_assignments.iter().any(|(&other, path)| {
+                    other != slot && path.as_deref() == Some(endpoint.path.as_str())
+                })
+            {
                 return Err(AuthorError::InvalidHostSlot);
             }
-            self.host_assignments.insert(slot, Some(endpoint.path.clone()));
+            self.host_assignments
+                .insert(slot, Some(endpoint.path.clone()));
         } else if self.host_assignments.contains_key(&slot) {
             return Err(AuthorError::InvalidHostSlot);
         }
@@ -1295,13 +1327,16 @@ impl GraphWorkspace {
         {
             return Some(slot);
         }
-        if self.explicit_host_bindings { return None; }
+        if self.explicit_host_bindings {
+            return None;
+        }
         let mut occupied: BTreeSet<u32> = self.host_bindings.keys().copied().collect();
         for target in self.parameters.keys() {
             if self.host_bindings.values().any(|bound| bound == target) {
                 continue;
             }
-            let slot = (0..=u32::MAX - crate::parameters::HOST_SLOT_BASE).find(|slot| !occupied.contains(slot))?;
+            let slot = (0..=u32::MAX - crate::parameters::HOST_SLOT_BASE)
+                .find(|slot| !occupied.contains(slot))?;
             if *target == (endpoint.node, endpoint.id) {
                 return Some(slot);
             }
@@ -1312,10 +1347,16 @@ impl GraphWorkspace {
 
     pub fn unbind_host_slot(&mut self, slot: u32) -> bool {
         if let Some((node, id)) = self.host_bindings.remove(&slot) {
-            self.host_assignments.entry(slot).or_insert_with(|| self.endpoints.values()
-                .find(|p| p.node == node && p.id == id).map(|p| p.path.clone()));
+            self.host_assignments.entry(slot).or_insert_with(|| {
+                self.endpoints
+                    .values()
+                    .find(|p| p.node == node && p.id == id)
+                    .map(|p| p.path.clone())
+            });
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     pub fn register_control(
@@ -1435,7 +1476,10 @@ impl GraphWorkspace {
                 "initialParameters": initial_parameters },
         });
         if let Some(io) = &self.io {
-            document["signal"].as_object_mut().unwrap().remove("inputSource");
+            document["signal"]
+                .as_object_mut()
+                .unwrap()
+                .remove("inputSource");
             document["signal"]["io"] = io.to_json();
             document["signal"]["inputs"] =
                 json!(io.inputs.iter().map(|b| b.channels).sum::<usize>());
@@ -1455,8 +1499,18 @@ impl GraphWorkspace {
             ).collect());
         }
         if !self.host_assignments.is_empty() {
-            document["hostAssignments"] = Value::Array(self.host_assignments.iter()
-                .map(|(&slot, path)| if let Some(path) = path { json!({"slot":slot,"path":path}) } else { json!({"slot":slot}) }).collect());
+            document["hostAssignments"] = Value::Array(
+                self.host_assignments
+                    .iter()
+                    .map(|(&slot, path)| {
+                        if let Some(path) = path {
+                            json!({"slot":slot,"path":path})
+                        } else {
+                            json!({"slot":slot})
+                        }
+                    })
+                    .collect(),
+            );
         }
         if !self.controls.is_empty() {
             document["controls"] = Value::Array(self.controls.values().map(|control| json!({

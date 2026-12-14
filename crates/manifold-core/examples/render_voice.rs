@@ -4,7 +4,7 @@ use std::{env, fs, process};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 11 || (args.len() - 11) % 5 != 0 {
+    if args.len() < 11 || !(args.len() - 11).is_multiple_of(5) {
         eprintln!(
             "usage: render_voice OUTPUT SAMPLE_RATE FRAMES BLOCK WAVEFORM ATTACK DECAY SUSTAIN RELEASE LEVEL [FRAME KIND CHANNEL NOTE VELOCITY]..."
         );
@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|value| value.parse())
         .collect::<Result<_, _>>()?;
     let mut events = Vec::new();
-    for event in args[11..].chunks_exact(5) {
+    for event in args[11..].as_chunks::<5>().0 {
         let frame: usize = event[0].parse()?;
         let kind: u32 = event[1].parse()?;
         let channel: u8 = event[2].parse()?;

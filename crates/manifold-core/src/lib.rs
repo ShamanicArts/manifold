@@ -27,6 +27,7 @@ pub mod graph;
 pub mod io;
 pub mod lfo;
 pub mod midi_arpeggiator;
+pub mod midi_cv;
 pub mod midi_note_filter;
 pub mod midi_note_router;
 pub mod midi_scale_quantizer;
@@ -37,15 +38,14 @@ pub mod noise;
 pub mod oscillator;
 pub mod phrase_gain;
 pub mod pitch_motion;
+pub mod pitch_nodes;
 pub mod pitch_routing;
+pub mod remote_control;
 pub mod ring_modulator;
 pub mod signal_analysis;
 pub mod slew_limiter;
 pub mod voice;
 pub mod voice_allocator;
-pub mod pitch_nodes;
-pub mod midi_cv;
-pub mod remote_control;
 pub mod wave_add_oscillator;
 
 use std::f32::consts::PI;
@@ -125,19 +125,26 @@ impl Filter {
     /// Copy bounded integrator/smoothing history, retaining the candidate's
     /// authored targets. Used when the same instance survives a live graph edit.
     pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
-        if self.sample_rate != previous.sample_rate { return false; }
+        if self.sample_rate != previous.sample_rate {
+            return false;
+        }
         self.state = previous.state;
         self.cutoff = previous.cutoff;
         self.resonance = previous.resonance;
         self.drive = previous.drive;
         true
     }
+    // Getters report the authored target; the same-named `cutoff`/`resonance`/`drive`
+    // fields hold the smoothed per-sample value the filter is gliding through.
+    #[allow(clippy::misnamed_getters)]
     pub fn cutoff(&self) -> f32 {
         self.target_cutoff
     }
+    #[allow(clippy::misnamed_getters)]
     pub fn resonance(&self) -> f32 {
         self.target_resonance
     }
+    #[allow(clippy::misnamed_getters)]
     pub fn drive(&self) -> f32 {
         self.target_drive
     }
@@ -314,7 +321,10 @@ mod tests {
         assert!(replacement.transfer_processing_state_from(&reference));
         assert_eq!(replacement.cutoff(), 1200.0);
         reference.set_parameter(1, 1200.0);
-        assert_eq!(run(&mut replacement, &input[512..]), run(&mut reference, &input[512..]));
+        assert_eq!(
+            run(&mut replacement, &input[512..]),
+            run(&mut reference, &input[512..])
+        );
         assert!(!Filter::new(44_100.0).transfer_processing_state_from(&reference));
     }
 

@@ -8,10 +8,10 @@ use manifold_core::io::IoLayout;
 use manifold_core::io::prepare_planar_buffer;
 use std::cell::RefCell;
 
-#[cfg(feature = "prepared-worklet")]
-mod prepared_worklet;
 mod custom_abi;
 mod external_abi;
+#[cfg(feature = "prepared-worklet")]
+mod prepared_worklet;
 pub use custom_abi::{register_custom_node_factory, with_custom_registry};
 mod sample_abi;
 
@@ -366,10 +366,18 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
     let Ok(plan) = plan else {
         return 0;
     };
-    let input_channels = io.as_ref().map_or(4, |l| l.inputs.iter().map(|b| b.channels).sum());
-    let output_channels = io.as_ref().map_or(2, |l| l.outputs.iter().map(|b| b.channels).sum::<usize>().max(2));
-    let Ok(input) = manifold_core::io::prepare_planar_buffer(input_channels, capacity) else { return 0; };
-    let Ok(output) = manifold_core::io::prepare_planar_buffer(output_channels, capacity) else { return 0; };
+    let input_channels = io
+        .as_ref()
+        .map_or(4, |l| l.inputs.iter().map(|b| b.channels).sum());
+    let output_channels = io.as_ref().map_or(2, |l| {
+        l.outputs.iter().map(|b| b.channels).sum::<usize>().max(2)
+    });
+    let Ok(input) = manifold_core::io::prepare_planar_buffer(input_channels, capacity) else {
+        return 0;
+    };
+    let Ok(output) = manifold_core::io::prepare_planar_buffer(output_channels, capacity) else {
+        return 0;
+    };
     ENGINE.with(|slot| {
         *slot.borrow_mut() = Some(WorkletEngine {
             plan,
@@ -492,9 +500,11 @@ fn midi_trace_field(entry: manifold_core::graph::MidiTraceEntry, field: u32) -> 
         EventKind::PitchBend { channel, value } => {
             (3, channel as u32, (value & 127) as u32, (value >> 7) as u32)
         }
-        EventKind::ControlChange { channel, controller, value } => {
-            (4, channel as u32, controller as u32, value as u32)
-        }
+        EventKind::ControlChange {
+            channel,
+            controller,
+            value,
+        } => (4, channel as u32, controller as u32, value as u32),
         EventKind::Control { index, value } => (5, 0, index as u32, value.to_bits()),
     };
     match field {

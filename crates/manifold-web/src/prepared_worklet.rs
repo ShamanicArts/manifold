@@ -231,9 +231,9 @@ pub unsafe extern "C" fn manifold_prepared_resource_identity(
         return 0;
     };
     if prepared
-            .resources
-            .iter()
-            .any(|entry| entry.0 == NodeId::from(node) || entry.1 == NodeId::from(old))
+        .resources
+        .iter()
+        .any(|entry| entry.0 == NodeId::from(node) || entry.1 == NodeId::from(old))
     {
         return 0;
     }
@@ -254,9 +254,9 @@ pub unsafe extern "C" fn manifold_prepared_state_identity(
         return 0;
     };
     if prepared
-            .loops
-            .iter()
-            .any(|entry| entry.0 == NodeId::from(node) || entry.1 == NodeId::from(old))
+        .loops
+        .iter()
+        .any(|entry| entry.0 == NodeId::from(node) || entry.1 == NodeId::from(old))
     {
         return 0;
     }
@@ -298,7 +298,11 @@ pub unsafe extern "C" fn manifold_prepared_state_meta(
 
 /// Read one presentation meter of a prepared node; NaN means no such meter.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn manifold_prepared_node_meter(handle: *mut c_void, node: u32, band: u32) -> f32 {
+pub unsafe extern "C" fn manifold_prepared_node_meter(
+    handle: *mut c_void,
+    node: u32,
+    band: u32,
+) -> f32 {
     unsafe { handle.cast::<PreparedEngine>().as_ref() }
         .and_then(|prepared| prepared.engine.plan.node_meter(node.into(), band as usize))
         .unwrap_or(f32::NAN)
@@ -357,14 +361,11 @@ pub unsafe extern "C" fn manifold_prepared_resource_export(
     engine.resource_export_meta_len = 0;
     engine.resource_export_data_len = 0;
     if total == 0 {
-        let Some((meta_len, data_len)) = engine.plan.export_node_resource(
-            node_id.into(),
-            slot,
-            kind,
-            offset,
-            &mut [],
-            &mut [],
-        ) else {
+        let Some((meta_len, data_len)) =
+            engine
+                .plan
+                .export_node_resource(node_id.into(), slot, kind, offset, &mut [], &mut [])
+        else {
             return 0;
         };
         engine.resource_export_meta_len = meta_len;
@@ -392,10 +393,7 @@ pub unsafe extern "C" fn manifold_prepared_resource_export(
         return 0;
     }
     if meta_len < max_meta as usize && data_len > 0 {
-        resource_export.copy_within(
-            max_meta as usize..max_meta as usize + data_len,
-            meta_len,
-        );
+        resource_export.copy_within(max_meta as usize..max_meta as usize + data_len, meta_len);
     }
     *resource_export_meta_len = meta_len;
     *resource_export_data_len = data_len;
@@ -488,9 +486,9 @@ pub unsafe extern "C" fn manifold_prepared_identity(
         return 0;
     };
     if prepared
-            .identity
-            .iter()
-            .any(|(id, _)| *id == NodeId::from(next))
+        .identity
+        .iter()
+        .any(|(id, _)| *id == NodeId::from(next))
     {
         return 0;
     }

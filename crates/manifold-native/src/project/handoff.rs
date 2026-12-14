@@ -3,9 +3,7 @@
 
 use serde_json::Value;
 
-use crate::capabilities::{
-    node_capabilities, records_takes, transfers_owned_resource,
-};
+use crate::capabilities::{node_capabilities, records_takes, transfers_owned_resource};
 
 use super::*;
 
@@ -196,16 +194,17 @@ impl PreparedNativeProject {
             let old_id = source["id"].as_u64().unwrap();
             // Shareable assets must resolve to the same effective source; other
             // nodes keep their freshly prepared resource across the transfer.
-            let same = !caps.supports_sample_sharing || match (
-                asset(&self.document, identity.id),
-                asset(&previous.document, old_id),
-            ) {
-                (None, None) => true,
-                (Some(next), Some(old)) => ["sourceRate", "frames", "pcmF32Base64"]
-                    .iter()
-                    .all(|key| next[*key] == old[*key]),
-                _ => false,
-            };
+            let same = !caps.supports_sample_sharing
+                || match (
+                    asset(&self.document, identity.id),
+                    asset(&previous.document, old_id),
+                ) {
+                    (None, None) => true,
+                    (Some(next), Some(old)) => ["sourceRate", "frames", "pcmF32Base64"]
+                        .iter()
+                        .all(|key| next[*key] == old[*key]),
+                    _ => false,
+                };
             // A trigger is a fresh action, even if the source is unchanged.
             let retrigger = identity.kind == "sample-region"
                 && self.document["signal"]["initialParameters"]
@@ -274,11 +273,10 @@ impl PreparedNativeProject {
                 .plan
                 .parameter_target(entry.source_node, entry.id)
                 .unwrap_or(previous.processor.current_parameter_values()[entry.source_index]);
-            count += usize::from(self.processor.set_parameter(
-                entry.target_node.into(),
-                entry.id,
-                value,
-            ));
+            count += usize::from(
+                self.processor
+                    .set_parameter(entry.target_node, entry.id, value),
+            );
         }
         count
     }
@@ -312,14 +310,13 @@ impl PreparedNativeProject {
         for history in &mut self.loop_history {
             let mut parameters = history.parameters;
             for (id, value) in parameters.iter_mut().enumerate() {
-                if history.inherit[id] {
-                    if let Some(old) = previous
+                if history.inherit[id]
+                    && let Some(old) = previous
                         .processor
                         .plan
                         .parameter_target(history.source_node, id as u32)
-                    {
-                        *value = old;
-                    }
+                {
+                    *value = old;
                 }
             }
             history.transferred = self.processor.plan.transfer_owned_loop_history(

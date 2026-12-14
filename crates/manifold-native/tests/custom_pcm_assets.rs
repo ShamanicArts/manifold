@@ -54,8 +54,12 @@ impl CustomNode for CustomSampler {
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-        self.deliveries.lock().unwrap().push((slot, kind, meta.to_vec()));
-        if slot != 0 || kind != manifold_node::resource::STEREO_PCM || data.len() % 2 != 0 {
+        self.deliveries
+            .lock()
+            .unwrap()
+            .push((slot, kind, meta.to_vec()));
+        if slot != 0 || kind != manifold_node::resource::STEREO_PCM || !data.len().is_multiple_of(2)
+        {
             return false;
         }
         self.pcm = data.to_vec();
@@ -142,7 +146,9 @@ fn third_party_node_declaring_accepts_pcm_asset_parses_receives_and_plays_embedd
     graph.connect(4, "out", 3, "in").unwrap();
     // Authoring asks the factory, not a list of built-in type ids.
     assert!(graph.set_sample_asset(5, &pcm, 44_100, "nope").is_err());
-    graph.set_sample_asset(4, &pcm, 44_100, "Acme take").unwrap();
+    graph
+        .set_sample_asset(4, &pcm, 44_100, "Acme take")
+        .unwrap();
     let bytes = graph.to_project_json().unwrap();
 
     // The capability travels with the registry manifest too.
@@ -159,8 +165,7 @@ fn third_party_node_declaring_accepts_pcm_asset_parses_receives_and_plays_embedd
     let mut stolen: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     stolen["assets"][0]["nodeId"] = 5.into();
     assert_eq!(
-        NativeProject::parse_with_registry(&serde_json::to_vec(&stolen).unwrap(), &registry)
-            .err(),
+        NativeProject::parse_with_registry(&serde_json::to_vec(&stolen).unwrap(), &registry).err(),
         Some(ProjectError::Invalid("asset node"))
     );
 
@@ -188,8 +193,19 @@ fn third_party_node_declaring_accepts_pcm_asset_parses_receives_and_plays_embedd
     let gain = right[0] / pcm[1];
     assert!(gain > 0.0);
     for frame in 0..frames {
-        assert!((left[frame] - gain * pcm[frame * 2]).abs() < 1e-5, "left frame {frame}");
-        assert!((right[frame] - gain * pcm[frame * 2 + 1]).abs() < 1e-5, "right frame {frame}");
+        assert!(
+            (left[frame] - gain * pcm[frame * 2]).abs() < 1e-5,
+            "left frame {frame}"
+        );
+        assert!(
+            (right[frame] - gain * pcm[frame * 2 + 1]).abs() < 1e-5,
+            "right frame {frame}"
+        );
     }
-    assert!(left[frames..].iter().chain(&right[frames..]).all(|s| *s == 0.0));
+    assert!(
+        left[frames..]
+            .iter()
+            .chain(&right[frames..])
+            .all(|s| *s == 0.0)
+    );
 }

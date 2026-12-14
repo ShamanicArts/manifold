@@ -358,11 +358,14 @@ impl ProjectJsRuntime {
 
     /// Read the project's authored presentation on its control thread.
     pub fn presentation(&self) -> Result<Value, ScriptError> {
-        self.deadline.set(Some(Instant::now() + Duration::from_secs(2)));
+        self.deadline
+            .set(Some(Instant::now() + Duration::from_secs(2)));
         let result = self.context.with(|ctx| {
-            let source: String = ctx.eval("__manifoldJSON(__manifoldProject.presentation())")
+            let source: String = ctx
+                .eval("__manifoldJSON(__manifoldProject.presentation())")
                 .map_err(|error| js_error(&ctx, error))?;
-            serde_json::from_str(&source).map_err(|error| ScriptError::JavaScript(error.to_string()))
+            serde_json::from_str(&source)
+                .map_err(|error| ScriptError::JavaScript(error.to_string()))
         });
         self.deadline.set(None);
         result
@@ -412,19 +415,34 @@ impl ProjectJsRuntime {
         // Project compilation/restore gets the same bounded control-thread
         // budget as initial loading. Interactive parameter/note calls retain
         // the shorter budget. Audio continues on its own prepared plan.
-        let authoring = method == "request" && arguments.first().is_some_and(|command| {
-            let operation = command["operation"].as_str().unwrap_or("");
-            operation.starts_with("graph.") || operation.starts_with("presentation.") || operation.starts_with("component.")
-                || matches!(operation, "source.apply" | "project.restore" | "project.undo" | "project.redo" | "parameter.expose" | "file.write" | "file.remove")
-        });
-        let call_budget = if authoring { Duration::from_secs(2) } else { Duration::from_millis(250) };
+        let authoring = method == "request"
+            && arguments.first().is_some_and(|command| {
+                let operation = command["operation"].as_str().unwrap_or("");
+                operation.starts_with("graph.")
+                    || operation.starts_with("presentation.")
+                    || operation.starts_with("component.")
+                    || matches!(
+                        operation,
+                        "source.apply"
+                            | "project.restore"
+                            | "project.undo"
+                            | "project.redo"
+                            | "parameter.expose"
+                            | "file.write"
+                            | "file.remove"
+                    )
+            });
+        let call_budget = if authoring {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(250)
+        };
         let method = serde_json::to_string(method)
             .map_err(|error| ScriptError::JavaScript(error.to_string()))?;
         let arguments = serde_json::to_string(arguments)
             .map_err(|error| ScriptError::JavaScript(error.to_string()))?;
         self.pending.set(true);
-        self.deadline
-            .set(Some(Instant::now() + call_budget));
+        self.deadline.set(Some(Instant::now() + call_budget));
         let submitted = self.context.with(|ctx| {
             ctx.eval::<(), _>(format!(r#"
                 globalThis.__manifoldReply = null;

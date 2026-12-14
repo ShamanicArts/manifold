@@ -65,12 +65,17 @@ impl RingModulator {
     }
 
     pub fn transfer_processing_state_from(&mut self, old: &Self) -> bool {
-        if self.sample_rate != old.sample_rate { return false; }
-        self.current=old.current;self.phase=old.phase;
+        if self.sample_rate != old.sample_rate {
+            return false;
+        }
+        self.current = old.current;
+        self.phase = old.phase;
         true
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{self.target.get(id as usize).copied()}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        self.target.get(id as usize).copied()
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         set_value(&mut self.target, id, value)

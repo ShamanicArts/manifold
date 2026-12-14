@@ -167,8 +167,9 @@ impl PreparedRecipe {
             }
             7 => {
                 self.layer_count = partials.min(5);
-                for index in 0..self.layer_count {
-                    let (cents, gain, offset) = SUPER_SAW[index];
+                for (index, &(cents, gain, offset)) in
+                    SUPER_SAW.iter().enumerate().take(self.layer_count)
+                {
                     self.layers[index] = Layer {
                         start: index * MAX_HARMONICS,
                         length: partials,
@@ -251,6 +252,12 @@ impl PreparedRecipe {
     }
 }
 
+impl Default for PreparedRecipe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 struct Accumulator {
     sum: f32,
     weight: f32,
@@ -310,6 +317,7 @@ fn saw(phase: f32, limit: usize, partials: usize, tilt: f32, drift: f32, wavefor
 }
 
 /// Render the old wave recipe without a dynamic table or audio-thread allocation.
+#[allow(clippy::too_many_arguments)] // per-sample DSP kernel: every argument is a live voice parameter
 pub fn sample(
     waveform: u32,
     phase: f32,

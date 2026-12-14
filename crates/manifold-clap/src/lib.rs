@@ -1,5 +1,7 @@
 #[allow(dead_code)]
-mod product { include!(concat!(env!("OUT_DIR"), "/plugin-export.rs")); }
+mod product {
+    include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
+}
 // Loadable CLAP adapter for an authored Manifold graph product.
 
 mod graph;
@@ -15,7 +17,9 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
-use clap_sys::plugin_features::{CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_STEREO};
+use clap_sys::plugin_features::{
+    CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_STEREO,
+};
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
 
 /// Path of the loaded `.clap` module, recorded by `clap_entry.init` so the
@@ -28,7 +32,11 @@ const GRAPH_ID: &CStr = product::CLAP_ID;
 static GRAPH_FEATURES: Features = Features([
     // Graph accepts audio inputs as well as notes. REAPER routes track audio
     // around a class advertised solely as an instrument, producing a dry mix.
-    if product::INSTRUMENT { CLAP_PLUGIN_FEATURE_INSTRUMENT.as_ptr() } else { CLAP_PLUGIN_FEATURE_AUDIO_EFFECT.as_ptr() },
+    if product::INSTRUMENT {
+        CLAP_PLUGIN_FEATURE_INSTRUMENT.as_ptr()
+    } else {
+        CLAP_PLUGIN_FEATURE_AUDIO_EFFECT.as_ptr()
+    },
     CLAP_PLUGIN_FEATURE_STEREO.as_ptr(),
     null(),
 ]);
@@ -52,7 +60,11 @@ unsafe extern "C" fn factory_descriptor(
     _factory: *const clap_plugin_factory,
     index: u32,
 ) -> *const clap_plugin_descriptor {
-    if index == 0 { &GRAPH_DESCRIPTOR } else { null() }
+    if index == 0 {
+        &GRAPH_DESCRIPTOR
+    } else {
+        null()
+    }
 }
 unsafe extern "C" fn factory_create(
     _factory: *const clap_plugin_factory,

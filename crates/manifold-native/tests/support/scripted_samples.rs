@@ -33,8 +33,8 @@ fn native(audio: &mut NativeScriptAudio) -> [[f32; 128]; 2] {
     out
 }
 fn append(tape: &mut Vec<f32>, out: &[[f32; 128]; 2]) {
-    for i in 0..128 {
-        tape.extend([out[0][i], out[1][i]]);
+    for (&left, &right) in out[0].iter().zip(&out[1]) {
+        tape.extend([left, right]);
     }
 }
 fn action<H: SampleHost>(

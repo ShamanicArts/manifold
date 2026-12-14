@@ -9,7 +9,11 @@ pub struct AudioSwitch {
 
 impl AudioSwitch {
     pub fn new(sample_rate: f32, select: u32) -> Self {
-        let rate = if sample_rate > 1.0 { sample_rate } else { 44_100.0 };
+        let rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
         let select = select.min(1);
         Self {
             select,
@@ -39,7 +43,11 @@ impl AudioSwitch {
     }
 
     pub fn process_sample(&mut self, a: [f32; 2], b: [f32; 2], select: f32) -> [f32; 2] {
-        let chosen = if select.is_finite() && select + self.select as f32 >= 0.5 { 1.0 } else { 0.0 };
+        let chosen = if select.is_finite() && select + self.select as f32 >= 0.5 {
+            1.0
+        } else {
+            0.0
+        };
         self.mix += (chosen - self.mix) * self.smooth;
         if (chosen - self.mix).abs() < 1e-4 {
             self.mix = chosen;
@@ -75,14 +83,23 @@ mod tests {
     #[test]
     fn switch_crossfades_between_inputs() {
         let mut switch = AudioSwitch::new(1000.0, 0);
-        assert_eq!(switch.process_sample([1.0, 1.0], [-1.0, -1.0], 0.0), [1.0, 1.0]);
+        assert_eq!(
+            switch.process_sample([1.0, 1.0], [-1.0, -1.0], 0.0),
+            [1.0, 1.0]
+        );
         let first = switch.process_sample([1.0, 1.0], [-1.0, -1.0], 1.0);
         assert!(first[0] < 1.0 && first[0] > -1.0, "fade starts: {first:?}");
         for _ in 0..200 {
             switch.process_sample([1.0, 1.0], [-1.0, -1.0], 1.0);
         }
-        assert_eq!(switch.process_sample([1.0, 1.0], [-1.0, -1.0], 1.0), [-1.0, -1.0]);
+        assert_eq!(
+            switch.process_sample([1.0, 1.0], [-1.0, -1.0], 1.0),
+            [-1.0, -1.0]
+        );
         assert!(switch.set_parameter(0, 1.0));
-        assert_eq!(switch.process_sample([1.0, 1.0], [-1.0, -1.0], 0.0), [-1.0, -1.0]);
+        assert_eq!(
+            switch.process_sample([1.0, 1.0], [-1.0, -1.0], 0.0),
+            [-1.0, -1.0]
+        );
     }
 }

@@ -265,6 +265,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         });
         let (status, pcm) = render(&host, &input, false);
         assert_eq!(status, kResultOk);
+        #[allow(clippy::needless_range_loop)] // interleaves five planar channels per frame
         for i in 0..FRAMES {
             pairs[0].extend_from_slice(&[pcm[0][i], pcm[1][i]]);
             pairs[1].extend_from_slice(&[pcm[2][i], pcm[3][i]]);

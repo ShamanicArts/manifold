@@ -16,5 +16,9 @@ pub(crate) fn normalized_values(slots: &HostSlots) -> BTreeMap<usize, f64> {
 
 pub(crate) fn host_ids_fit(project: &NativeProject) -> bool {
     // VST3 reserves the upper half of ParamID for the host.
-    manifold_native::parameters::host_ids_fit(project, HostSurface::for_product(crate::product::EXPORTED), 0x7fff_ffff)
+    manifold_native::parameters::host_ids_fit(
+        project,
+        HostSurface::for_product(crate::product::EXPORTED),
+        0x7fff_ffff,
+    )
 }

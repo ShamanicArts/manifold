@@ -23,7 +23,13 @@ impl AttenuverterBias {
         }
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{match id{0=>Some(self.amount),1=>Some(self.bias),_=>None}}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0 => Some(self.amount),
+            1 => Some(self.bias),
+            _ => None,
+        }
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {
@@ -66,7 +72,13 @@ impl SampleHold {
         }
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{if id==0{Some(self.mode as f32)}else{None}}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 0 {
+            Some(self.mode as f32)
+        } else {
+            None
+        }
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if id != 0 || !value.is_finite() {
@@ -133,7 +145,13 @@ impl CvMix {
         }
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{match id{0..=3=>Some(self.levels[id as usize]),4=>Some(self.offset),_=>None}}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0..=3 => Some(self.levels[id as usize]),
+            4 => Some(self.offset),
+            _ => None,
+        }
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {

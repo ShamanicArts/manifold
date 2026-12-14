@@ -28,8 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid stereo input size".into());
     }
     let input: Vec<f32> = raw
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect();
     let graph = GraphDescription {
         nodes: vec![
@@ -88,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut plan = graph.compile(sample_rate, block)?;
     let mut audio = Vec::with_capacity(raw.len());
-    let mut meters = Vec::with_capacity((frames + block - 1) / block * 4);
+    let mut meters = Vec::with_capacity(frames.div_ceil(block) * 4);
     for offset in (0..frames).step_by(block) {
         if offset == step {
             for (id, value) in after[..5].iter().enumerate() {

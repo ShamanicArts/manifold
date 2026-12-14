@@ -3,8 +3,8 @@
 mod packs;
 
 use manifold_core::events::{EventKind, TimedEvent};
-use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use manifold_core::graph::ExecutionPlan;
+use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use manifold_pack_main::voice_bank::MainTemporalRecipe;
 use manifold_pack_spectral::sine_bank::{Partial, PartialSet};
 use manifold_pack_spectral::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
@@ -467,8 +467,10 @@ fn render(
                 .join("sample-source.f32"),
         )?;
         let stereo = source
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
         if !plan.load_sample_stereo(5, stereo, 48_000.0) {
             return Err("graph sample source rejected".into());
@@ -477,12 +479,11 @@ fn render(
             return Err("sample region crossfade rejected".into());
         }
     }
-    if main_bank {
-        if !load_partials(&mut plan, 5, 0, main_target(&[1.0, 0.42, 0.2, 0.1]))
-            || !load_partials(&mut plan, 5, 1, main_target(&[1.0, 0.38, 0.13]))
-        {
-            return Err("Main bank partial target rejected".into());
-        }
+    if main_bank
+        && (!load_partials(&mut plan, 5, 0, main_target(&[1.0, 0.42, 0.2, 0.1]))
+            || !load_partials(&mut plan, 5, 1, main_target(&[1.0, 0.38, 0.13])))
+    {
+        return Err("Main bank partial target rejected".into());
     }
     if main_follow != 0 {
         let bytes = std::fs::read(
@@ -492,15 +493,17 @@ fn render(
                 .join("temporal-frames.f32"),
         )?;
         let values: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|part| f32::from_le_bytes(part.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|part| f32::from_le_bytes(*part))
             .collect();
         let count = values[0] as usize;
-        if count < 2 || count > 128 || values.len() != 1 + count * 131 {
+        if !(2..=128).contains(&count) || values.len() != 1 + count * 131 {
             return Err("invalid graph temporal frame fixture".into());
         }
         let mut frames = Vec::with_capacity(count);
-        for packed in values[1..].chunks_exact(131) {
+        for packed in values[1..].as_chunks::<131>().0.iter() {
             let active = packed[2] as usize;
             if active > 32 {
                 return Err("invalid graph temporal partial count".into());
@@ -510,7 +513,12 @@ fn render(
                 count: active,
                 ..PartialSet::default()
             };
-            for (index, fields) in packed[3..3 + active * 4].chunks_exact(4).enumerate() {
+            for (index, fields) in packed[3..3 + active * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+            {
                 partials.partials[index] = Partial {
                     frequency: fields[0],
                     amplitude: fields[1],
@@ -553,8 +561,13 @@ fn render(
             },
         };
         let (meta, data) = manifold_pack_main::encode_temporal_frames_resource(&frames, &recipe);
-        if !plan.load_node_resource(5, 0, manifold_node::resource::TEMPORAL_RAW_FRAMES, &meta, &data)
-            || !plan.apply_node_command(5, manifold_pack_main::CMD_SET_TEMPORAL_SPEED, &[1.0])
+        if !plan.load_node_resource(
+            5,
+            0,
+            manifold_node::resource::TEMPORAL_RAW_FRAMES,
+            &meta,
+            &data,
+        ) || !plan.apply_node_command(5, manifold_pack_main::CMD_SET_TEMPORAL_SPEED, &[1.0])
         {
             return Err("graph temporal frame upload rejected".into());
         }

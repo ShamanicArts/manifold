@@ -28,12 +28,23 @@ impl NoiseGenerator {
 
     /// Preserve the sequence and smoothing at a prepared graph publication.
     pub fn transfer_processing_state_from(&mut self, old: &Self) -> bool {
-        if self.sample_rate != old.sample_rate { return false; }
-        self.level=old.level;self.color=old.color;self.rng=old.rng;self.lowpass=old.lowpass;
+        if self.sample_rate != old.sample_rate {
+            return false;
+        }
+        self.level = old.level;
+        self.color = old.color;
+        self.rng = old.rng;
+        self.lowpass = old.lowpass;
         true
     }
 
-    pub fn target_parameter(&self,id:u32)->Option<f32>{match id{0=>Some(self.target_level),1=>Some(self.target_color),_=>None}}
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        match id {
+            0 => Some(self.target_level),
+            1 => Some(self.target_color),
+            _ => None,
+        }
+    }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {

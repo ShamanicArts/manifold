@@ -14,7 +14,9 @@ pub const LIVE_STATE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
 
 /// Downcast a sibling instance for [`CustomNode::transfer_state_from`].
 fn sibling<T: 'static>(previous: &mut dyn CustomNode) -> Option<&mut T> {
-    previous.as_any_mut().and_then(|any| any.downcast_mut::<T>())
+    previous
+        .as_any_mut()
+        .and_then(|any| any.downcast_mut::<T>())
 }
 
 fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) -> CustomParamSpec {
@@ -27,22 +29,43 @@ struct AllpassNode(crate::allpass::Allpass);
 impl CustomNode for AllpassNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct AllpassFactory(CustomNodeSpec);
 impl CustomNodeFactory for AllpassFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(AllpassNode(crate::allpass::Allpass::new(sr, config.get_f32("maxDelayMs").unwrap_or(2000.0), crate::allpass::DEFAULTS))))
+        Ok(Box::new(AllpassNode(crate::allpass::Allpass::new(
+            sr,
+            config.get_f32("maxDelayMs").unwrap_or(2000.0),
+            crate::allpass::DEFAULTS,
+        ))))
     }
 }
 
@@ -64,23 +87,42 @@ struct BitCrusherNode(crate::bitcrusher::BitCrusher);
 impl CustomNode for BitCrusherNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
         let bus_b = ctx.input_audio(1);
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, bus_b, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct BitCrusherFactory(CustomNodeSpec);
 impl CustomNodeFactory for BitCrusherFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(BitCrusherNode(crate::bitcrusher::BitCrusher::new(sr, crate::bitcrusher::DEFAULTS))))
+        Ok(Box::new(BitCrusherNode(
+            crate::bitcrusher::BitCrusher::new(sr, crate::bitcrusher::DEFAULTS),
+        )))
     }
 }
 
@@ -89,7 +131,10 @@ pub fn bit_crusher_factory() -> BitCrusherFactory {
         type_id: "manifold/bit-crusher".into(),
         display_name: "Bit Crusher".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::audio("audio"), CustomPortSpec::audio("sidechain")],
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::audio("sidechain"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "bits", 2.0_f32, 16.0_f32, 8.0_f32, false),
@@ -105,22 +150,43 @@ struct ChorusNode(crate::chorus::Chorus);
 impl CustomNode for ChorusNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct ChorusFactory(CustomNodeSpec);
 impl CustomNodeFactory for ChorusFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ChorusNode(crate::chorus::Chorus::new(sr, max_frames, crate::chorus::defaults()))))
+        Ok(Box::new(ChorusNode(crate::chorus::Chorus::new(
+            sr,
+            max_frames,
+            crate::chorus::defaults(),
+        ))))
     }
 }
 
@@ -147,22 +213,43 @@ struct CombNode(crate::comb::Comb);
 impl CustomNode for CombNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct CombFactory(CustomNodeSpec);
 impl CustomNodeFactory for CombFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(CombNode(crate::comb::Comb::new(sr, config.get_f32("maxDelayMs").unwrap_or(2000.0), crate::comb::DEFAULTS))))
+        Ok(Box::new(CombNode(crate::comb::Comb::new(
+            sr,
+            config.get_f32("maxDelayMs").unwrap_or(2000.0),
+            crate::comb::DEFAULTS,
+        ))))
     }
 }
 
@@ -186,23 +273,44 @@ struct CompressorNode(crate::compressor::Compressor);
 impl CustomNode for CompressorNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
-    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.gain_reduction_db()) }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then(|| self.0.gain_reduction_db())
+    }
 }
 
 pub struct CompressorFactory(CustomNodeSpec);
 impl CustomNodeFactory for CompressorFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(CompressorNode(crate::compressor::Compressor::new(sr, crate::compressor::defaults()))))
+        Ok(Box::new(CompressorNode(
+            crate::compressor::Compressor::new(sr, crate::compressor::defaults()),
+        )))
     }
 }
 
@@ -226,32 +334,57 @@ struct DistortionNode(crate::distortion::Distortion);
 impl CustomNode for DistortionNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some([in_l, in_r]) = ctx.input_audio(0) else { return; };
-        let Some([out_l, out_r]) = ctx.output_audio(0) else { return; };
+        let Some([in_l, in_r]) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some([out_l, out_r]) = ctx.output_audio(0) else {
+            return;
+        };
         for i in 0..frames {
             let [l, r] = self.0.process_sample([in_l[i], in_r[i]]);
             out_l[i] = l;
             out_r[i] = r;
         }
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        let Some(prev) = sibling::<Self>(previous) else { return false; };
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
         self.0.transfer_processing_state_from(&prev.0);
         true
     }
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
 }
 
 pub struct DistortionFactory(CustomNodeSpec);
 impl CustomNodeFactory for DistortionFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(DistortionNode(crate::distortion::Distortion::new(sr, 4.0, 0.7, 0.8))))
+        Ok(Box::new(DistortionNode(
+            crate::distortion::Distortion::new(sr, 4.0, 0.7, 0.8),
+        )))
     }
 }
 
@@ -274,22 +407,41 @@ struct FormantFilterNode(crate::formant_filter::FormantFilter);
 impl CustomNode for FormantFilterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct FormantFilterFactory(CustomNodeSpec);
 impl CustomNodeFactory for FormantFilterFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(FormantFilterNode(crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS))))
+        Ok(Box::new(FormantFilterNode(
+            crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
+        )))
     }
 }
 
@@ -314,22 +466,41 @@ struct FrequencyShiftNode(crate::frequency_shift::FrequencyShift);
 impl CustomNode for FrequencyShiftNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct FrequencyShiftFactory(CustomNodeSpec);
 impl CustomNodeFactory for FrequencyShiftFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(FrequencyShiftNode(crate::frequency_shift::FrequencyShift::new(sr, crate::frequency_shift::DEFAULTS))))
+        Ok(Box::new(FrequencyShiftNode(
+            crate::frequency_shift::FrequencyShift::new(sr, crate::frequency_shift::DEFAULTS),
+        )))
     }
 }
 
@@ -351,23 +522,45 @@ struct LimiterNode(crate::limiter::Limiter);
 impl CustomNode for LimiterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
-    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.gain_reduction_db()) }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then(|| self.0.gain_reduction_db())
+    }
 }
 
 pub struct LimiterFactory(CustomNodeSpec);
 impl CustomNodeFactory for LimiterFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(LimiterNode(crate::limiter::Limiter::new(sr, crate::limiter::defaults()))))
+        Ok(Box::new(LimiterNode(crate::limiter::Limiter::new(
+            sr,
+            crate::limiter::defaults(),
+        ))))
     }
 }
 
@@ -392,25 +585,48 @@ struct MidSideNode(crate::mid_side::MidSide);
 impl CustomNode for MidSideNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct MidSideFactory(CustomNodeSpec);
 impl CustomNodeFactory for MidSideFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         // Catalog constructor args `mode` (a) and `width` (b) arrive as named config.
-        let mode = config.get_f32("mode").unwrap_or(0.0).round().clamp(0.0, 1.0) as u32;
+        let mode = config
+            .get_f32("mode")
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 1.0) as u32;
         let width = config.get_f32("width").unwrap_or(1.0);
-        Ok(Box::new(MidSideNode(crate::mid_side::MidSide::new(sr, mode, width))))
+        Ok(Box::new(MidSideNode(crate::mid_side::MidSide::new(
+            sr, mode, width,
+        ))))
     }
 }
 
@@ -432,22 +648,45 @@ struct MultitapDelayNode(crate::multitap_delay::MultitapDelay);
 impl CustomNode for MultitapDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct MultitapDelayFactory(CustomNodeSpec);
 impl CustomNodeFactory for MultitapDelayFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(MultitapDelayNode(crate::multitap_delay::MultitapDelay::new(sr, max_frames, crate::multitap_delay::DEFAULTS))))
+        Ok(Box::new(MultitapDelayNode(
+            crate::multitap_delay::MultitapDelay::new(
+                sr,
+                max_frames,
+                crate::multitap_delay::DEFAULTS,
+            ),
+        )))
     }
 }
 
@@ -469,7 +708,7 @@ pub fn multitap_delay_factory() -> MultitapDelayFactory {
             param(7, "tap2Gain", 0.0_f32, 1.0_f32, 0.25_f32, false),
             param(8, "tap2Pan", -1.0_f32, 1.0_f32, 0.5_f32, false),
             param(9, "tap3TimeMs", 1.0_f32, 3000.0_f32, 360.0_f32, false),
-            param(10, "tap3Gain", 0.0_f32, 1.0_f32, 0.16666666666666666_f32, false),
+            param(10, "tap3Gain", 0.0_f32, 1.0_f32, 1.0_f32 / 6.0, false),
             param(11, "tap3Pan", -1.0_f32, 1.0_f32, -0.5_f32, false),
             param(12, "tap4TimeMs", 1.0_f32, 3000.0_f32, 480.0_f32, false),
             param(13, "tap4Gain", 0.0_f32, 1.0_f32, 0.125_f32, false),
@@ -478,10 +717,10 @@ pub fn multitap_delay_factory() -> MultitapDelayFactory {
             param(16, "tap5Gain", 0.0_f32, 1.0_f32, 0.1_f32, false),
             param(17, "tap5Pan", -1.0_f32, 1.0_f32, -0.5_f32, false),
             param(18, "tap6TimeMs", 1.0_f32, 3000.0_f32, 720.0_f32, false),
-            param(19, "tap6Gain", 0.0_f32, 1.0_f32, 0.08333333333333333_f32, false),
+            param(19, "tap6Gain", 0.0_f32, 1.0_f32, 1.0_f32 / 12.0, false),
             param(20, "tap6Pan", -1.0_f32, 1.0_f32, 0.5_f32, false),
             param(21, "tap7TimeMs", 1.0_f32, 3000.0_f32, 840.0_f32, false),
-            param(22, "tap7Gain", 0.0_f32, 1.0_f32, 0.07142857142857142_f32, false),
+            param(22, "tap7Gain", 0.0_f32, 1.0_f32, 1.0_f32 / 14.0, false),
             param(23, "tap7Pan", -1.0_f32, 1.0_f32, -0.5_f32, false),
             param(24, "tap8TimeMs", 1.0_f32, 3000.0_f32, 960.0_f32, false),
             param(25, "tap8Gain", 0.0_f32, 1.0_f32, 0.0625_f32, false),
@@ -494,22 +733,42 @@ struct PhaserNode(crate::phaser::Phaser);
 impl CustomNode for PhaserNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct PhaserFactory(CustomNodeSpec);
 impl CustomNodeFactory for PhaserFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(PhaserNode(crate::phaser::Phaser::new(sr, crate::phaser::defaults()))))
+        Ok(Box::new(PhaserNode(crate::phaser::Phaser::new(
+            sr,
+            crate::phaser::defaults(),
+        ))))
     }
 }
 
@@ -534,22 +793,41 @@ struct PitchShifterNode(crate::pitch_shifter::PitchShifter);
 impl CustomNode for PitchShifterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct PitchShifterFactory(CustomNodeSpec);
 impl CustomNodeFactory for PitchShifterFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(PitchShifterNode(crate::pitch_shifter::PitchShifter::new(sr, max_frames, crate::pitch_shifter::DEFAULTS))))
+        Ok(Box::new(PitchShifterNode(
+            crate::pitch_shifter::PitchShifter::new(sr, max_frames, crate::pitch_shifter::DEFAULTS),
+        )))
     }
 }
 
@@ -573,22 +851,42 @@ struct ResonatorNode(crate::resonator::Resonator);
 impl CustomNode for ResonatorNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct ResonatorFactory(CustomNodeSpec);
 impl CustomNodeFactory for ResonatorFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ResonatorNode(crate::resonator::Resonator::new(sr, crate::resonator::DEFAULTS))))
+        Ok(Box::new(ResonatorNode(crate::resonator::Resonator::new(
+            sr,
+            crate::resonator::DEFAULTS,
+        ))))
     }
 }
 
@@ -611,22 +909,42 @@ struct ReverbNode(crate::reverb::Reverb);
 impl CustomNode for ReverbNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct ReverbFactory(CustomNodeSpec);
 impl CustomNodeFactory for ReverbFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ReverbNode(crate::reverb::Reverb::new(sr, crate::reverb::DEFAULTS))))
+        Ok(Box::new(ReverbNode(crate::reverb::Reverb::new(
+            sr,
+            crate::reverb::DEFAULTS,
+        ))))
     }
 }
 
@@ -651,22 +969,41 @@ struct ReverseDelayNode(crate::reverse_delay::ReverseDelay);
 impl CustomNode for ReverseDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct ReverseDelayFactory(CustomNodeSpec);
 impl CustomNodeFactory for ReverseDelayFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ReverseDelayNode(crate::reverse_delay::ReverseDelay::new(sr, max_frames, crate::reverse_delay::DEFAULTS))))
+        Ok(Box::new(ReverseDelayNode(
+            crate::reverse_delay::ReverseDelay::new(sr, max_frames, crate::reverse_delay::DEFAULTS),
+        )))
     }
 }
 
@@ -690,22 +1027,43 @@ struct ShimmerNode(crate::shimmer::Shimmer);
 impl CustomNode for ShimmerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct ShimmerFactory(CustomNodeSpec);
 impl CustomNodeFactory for ShimmerFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ShimmerNode(crate::shimmer::Shimmer::new(sr, max_frames, crate::shimmer::DEFAULTS))))
+        Ok(Box::new(ShimmerNode(crate::shimmer::Shimmer::new(
+            sr,
+            max_frames,
+            crate::shimmer::DEFAULTS,
+        ))))
     }
 }
 
@@ -731,22 +1089,41 @@ struct StereoDelayNode(crate::stereo_delay::StereoDelay);
 impl CustomNode for StereoDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct StereoDelayFactory(CustomNodeSpec);
 impl CustomNodeFactory for StereoDelayFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(StereoDelayNode(crate::stereo_delay::StereoDelay::new(sr, crate::stereo_delay::defaults()))))
+        Ok(Box::new(StereoDelayNode(
+            crate::stereo_delay::StereoDelay::new(sr, crate::stereo_delay::defaults()),
+        )))
     }
 }
 
@@ -781,29 +1158,56 @@ struct StereoWidenerNode(crate::stereo_widener::StereoWidener);
 impl CustomNode for StereoWidenerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
-    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.correlation()) }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then(|| self.0.correlation())
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        let Some(prev) = sibling::<Self>(previous) else { return false; };
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
         self.0.transfer_processing_state_from(&prev.0)
     }
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
 }
 
 pub struct StereoWidenerFactory(CustomNodeSpec);
 impl CustomNodeFactory for StereoWidenerFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(StereoWidenerNode(crate::stereo_widener::StereoWidener::new(sr, crate::stereo_widener::DEFAULTS))))
+        Ok(Box::new(StereoWidenerNode(
+            crate::stereo_widener::StereoWidener::new(sr, crate::stereo_widener::DEFAULTS),
+        )))
     }
 }
 
@@ -826,22 +1230,43 @@ struct StutterNode(crate::stutter::Stutter);
 impl CustomNode for StutterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
 }
 
 pub struct StutterFactory(CustomNodeSpec);
 impl CustomNodeFactory for StutterFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(StutterNode(crate::stutter::Stutter::new(sr, max_frames, crate::stutter::DEFAULTS))))
+        Ok(Box::new(StutterNode(crate::stutter::Stutter::new(
+            sr,
+            max_frames,
+            crate::stutter::DEFAULTS,
+        ))))
     }
 }
 
@@ -869,23 +1294,44 @@ struct TransientShaperNode(crate::transient_shaper::TransientShaper);
 impl CustomNode for TransientShaperNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
-    fn meter(&self, band: usize) -> Option<f32> { (band == 0).then(|| self.0.meter()) }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then(|| self.0.meter())
+    }
 }
 
 pub struct TransientShaperFactory(CustomNodeSpec);
 impl CustomNodeFactory for TransientShaperFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(TransientShaperNode(crate::transient_shaper::TransientShaper::new(sr, crate::transient_shaper::DEFAULTS))))
+        Ok(Box::new(TransientShaperNode(
+            crate::transient_shaper::TransientShaper::new(sr, crate::transient_shaper::DEFAULTS),
+        )))
     }
 }
 
@@ -909,28 +1355,53 @@ struct WaveShaperNode(crate::waveshaper::WaveShaper);
 impl CustomNode for WaveShaperNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let Some(input) = ctx.input_audio(0) else { return; };
-        let Some(output) = ctx.output_audio(0) else { return; };
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
         let _ = frames;
         self.0.process_planar(input, output);
     }
-    fn set_parameter(&mut self, id: u32, value: f32) -> bool { self.0.set_parameter(id, value) }
-    fn parameter_target(&self, id: u32) -> Option<f32> { self.0.target_parameter(id) }
-    fn reset(&mut self) { self.0.reset(); }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        let Some(prev) = sibling::<Self>(previous) else { return false; };
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
         self.0.transfer_processing_state_from(&prev.0)
     }
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
 }
 
 pub struct WaveShaperFactory(CustomNodeSpec);
 impl CustomNodeFactory for WaveShaperFactory {
-    fn spec(&self) -> &CustomNodeSpec { &self.0 }
-    fn capabilities(&self) -> NodeCapabilities { LIVE_STATE_CAPABILITIES }
-    fn prepare(&self, config: &CustomNodeConfig, sr: f32, max_frames: usize) -> Result<Box<dyn CustomNode>, GraphError> {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(WaveShaperNode(crate::waveshaper::WaveShaper::new(sr, crate::waveshaper::DEFAULTS))))
+        Ok(Box::new(WaveShaperNode(
+            crate::waveshaper::WaveShaper::new(sr, crate::waveshaper::DEFAULTS),
+        )))
     }
 }
 

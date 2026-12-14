@@ -76,7 +76,11 @@ impl LinkService {
         let now = self.link.now();
         let state = self.link.capture_session_state();
         let quantum = Beats::from_f64(self.quantum);
-        let playing = if self.start_stop_sync { state.is_playing() } else { self.local_playing };
+        let playing = if self.start_stop_sync {
+            state.is_playing()
+        } else {
+            self.local_playing
+        };
         json!({
             "enabled": self.link.is_enabled(),
             "peers": self.link.num_peers(),

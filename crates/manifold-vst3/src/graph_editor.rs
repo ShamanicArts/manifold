@@ -2,7 +2,7 @@
 //! companion, with host edits delivered on VST3's UI run-loop timer.
 
 use std::ffi::{CStr, c_char, c_void};
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 use std::io::BufReader;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,20 +13,18 @@ use manifold_plugin_host::editor::{
     CaptureLength, CreatorEdits, CreatorOutcome, EditorBundle, EditorLink, EditorRequest,
     EditorSession, GestureKind, HEIGHT, WIDTH, creator_parameter_updates,
 };
-use vst3::{
-    Class, ComPtr, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*,
-};
+use vst3::{Class, ComPtr, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*};
 
-#[cfg(target_os="linux")]
-use vst3::Steinberg::Linux::*;
 use crate::graph_controller::GraphShared;
 use manifold_native::parameters::HOST_SLOT_BASE;
+#[cfg(target_os = "linux")]
+use vst3::Steinberg::Linux::*;
 
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 const PLATFORM_TYPE: FIDString = kPlatformTypeX11EmbedWindowID;
-#[cfg(target_os="macos")]
+#[cfg(target_os = "macos")]
 const PLATFORM_TYPE: FIDString = kPlatformTypeNSView;
-#[cfg(target_os="windows")]
+#[cfg(target_os = "windows")]
 const PLATFORM_TYPE: FIDString = kPlatformTypeHWND;
 
 const MAX_MESSAGES: usize = 256;
@@ -48,7 +46,7 @@ struct State {
     pending_route: Mutex<Option<u64>>,
     creator: CreatorEdits,
     creator_tick: AtomicU64,
-    #[cfg(any(target_os="macos",target_os="windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     inbox: Mutex<manifold_plugin_host::editor::EditorInbox>,
 }
 
@@ -63,7 +61,7 @@ impl State {
             pending_route: Mutex::new(None),
             creator: CreatorEdits::new(),
             creator_tick: AtomicU64::new(0),
-            #[cfg(any(target_os="macos",target_os="windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             inbox: Mutex::new(Default::default()),
         })
     }
@@ -103,9 +101,11 @@ impl State {
     }
 
     fn tick(&self) {
-        #[cfg(any(target_os="macos",target_os="windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            let Some(incoming) = self.link.poll() else { return; };
+            let Some(incoming) = self.link.poll() else {
+                return;
+            };
             if let Ok(mut inbox) = self.inbox.lock() {
                 for line in incoming {
                     if let Some(request) = inbox.decode(&line) {
@@ -220,7 +220,10 @@ impl State {
         let current = self.shared.version();
         if (self.last_sent.load(Ordering::Acquire) != current
             || (self.link.is_creator()
-                && self.creator_tick.fetch_add(1, Ordering::Relaxed) % 6 == 0))
+                && self
+                    .creator_tick
+                    .fetch_add(1, Ordering::Relaxed)
+                    .is_multiple_of(6)))
             && self.send_snapshot()
         {
             self.last_sent.store(current, Ordering::Release);
@@ -255,7 +258,8 @@ impl State {
                 }
             }
         }
-        self.link.creator_result(outcome.id, outcome.error, document.as_ref());
+        self.link
+            .creator_result(outcome.id, outcome.error, document.as_ref());
     }
 
     fn stop(&self) {
@@ -266,25 +270,25 @@ impl State {
     }
 }
 
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 struct Timer(Arc<State>);
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 impl Class for Timer {
     type Interfaces = (ITimerHandler,);
 }
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 impl ITimerHandlerTrait for Timer {
     unsafe fn onTimer(&self) {
         self.0.tick();
     }
 }
 
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 struct TimerRegistration {
     loop_ref: ComPtr<IRunLoop>,
     handler: ComPtr<ITimerHandler>,
 }
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 impl TimerRegistration {
     fn stop(self) {
         unsafe {
@@ -292,10 +296,12 @@ impl TimerRegistration {
         }
     }
 }
-#[cfg(any(target_os="macos",target_os="windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct TimerRegistration;
-#[cfg(any(target_os="macos",target_os="windows"))]
-impl TimerRegistration { fn stop(self) {} }
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl TimerRegistration {
+    fn stop(self) {}
+}
 
 struct View {
     state: Arc<State>,
@@ -309,10 +315,10 @@ impl View {
         }
     }
     fn stop_timer(&self) {
-        if let Ok(mut timer) = self.timer.lock() {
-            if let Some(timer) = timer.take() {
-                timer.stop();
-            }
+        if let Ok(mut timer) = self.timer.lock()
+            && let Some(timer) = timer.take()
+        {
+            timer.stop();
         }
     }
 }
@@ -331,9 +337,7 @@ impl IPlugViewTrait for View {
         if kind.is_null() {
             return kResultFalse;
         }
-        if unsafe { CStr::from_ptr(kind) }
-            == unsafe { CStr::from_ptr(PLATFORM_TYPE) }
-        {
+        if unsafe { CStr::from_ptr(kind) } == unsafe { CStr::from_ptr(PLATFORM_TYPE) } {
             kResultTrue
         } else {
             kResultFalse
@@ -350,27 +354,42 @@ impl IPlugViewTrait for View {
         let Some(bundle) = bundle() else {
             return kResultFalse;
         };
-        #[cfg(any(target_os="macos",target_os="windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let (session, creator) = {
-            if !self.state.shared.has_creator() {return kResultFalse;}
-            let state=Arc::downgrade(&self.state);
-            let Some(session)=(unsafe {EditorSession::embed(parent as usize,bundle.assets,move || {if let Some(state)=state.upgrade(){state.tick();}})}) else{return kResultFalse;};
+            if !self.state.shared.has_creator() {
+                return kResultFalse;
+            }
+            let state = Arc::downgrade(&self.state);
+            let Some(session) = (unsafe {
+                EditorSession::embed(parent as usize, bundle.assets, move || {
+                    if let Some(state) = state.upgrade() {
+                        state.tick();
+                    }
+                })
+            }) else {
+                return kResultFalse;
+            };
             (session, true)
         };
-        #[cfg(target_os="linux")]
+        #[cfg(target_os = "linux")]
         let (session, creator) = {
             let creator = self.state.shared.has_creator();
             let state = self.state.clone();
-            let Some(session) = EditorSession::spawn(&bundle, parent as usize, creator, move |stdout, running| {
-                let live = || running.load(Ordering::Acquire);
-                manifold_plugin_host::editor::read_requests(BufReader::new(stdout), |request| {
-                    if !live() {
-                        return false;
-                    }
-                    state.accept(request, &live);
-                    true
-                });
-            }) else {
+            let Some(session) =
+                EditorSession::spawn(&bundle, parent as usize, creator, move |stdout, running| {
+                    let live = || running.load(Ordering::Acquire);
+                    manifold_plugin_host::editor::read_requests(
+                        BufReader::new(stdout),
+                        |request| {
+                            if !live() {
+                                return false;
+                            }
+                            state.accept(request, &live);
+                            true
+                        },
+                    );
+                })
+            else {
                 return kResultFalse;
             };
             (session, creator)
@@ -424,32 +443,36 @@ impl IPlugViewTrait for View {
         kResultOk
     }
     unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
-        #[cfg(any(target_os="macos",target_os="windows"))]
-        { let _=frame; return kResultOk; }
-        #[cfg(target_os="linux")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-        self.stop_timer();
-        let Some(frame) = (unsafe { ComRef::from_raw(frame) }) else {
+            let _ = frame;
             return kResultOk;
-        };
-        let Some(loop_ref) = frame.cast::<IRunLoop>() else {
-            return kResultFalse;
-        };
-        let handler = ComWrapper::new(Timer(self.state.clone()))
-            .to_com_ptr::<ITimerHandler>()
-            .unwrap();
-        if unsafe { loop_ref.registerTimer(handler.as_ptr(), 16) } != kResultOk {
-            return kResultFalse;
         }
-        if let Ok(mut timer) = self.timer.lock() {
-            *timer = Some(TimerRegistration { loop_ref, handler });
-            kResultOk
-        } else {
-            unsafe {
-                loop_ref.unregisterTimer(handler.as_ptr());
+        #[cfg(target_os = "linux")]
+        {
+            self.stop_timer();
+            let Some(frame) = (unsafe { ComRef::from_raw(frame) }) else {
+                return kResultOk;
+            };
+            let Some(loop_ref) = frame.cast::<IRunLoop>() else {
+                return kResultFalse;
+            };
+            let handler = ComWrapper::new(Timer(self.state.clone()))
+                .to_com_ptr::<ITimerHandler>()
+                .unwrap();
+            if unsafe { loop_ref.registerTimer(handler.as_ptr(), 16) } != kResultOk {
+                return kResultFalse;
             }
-            kResultFalse
-        }        }
+            if let Ok(mut timer) = self.timer.lock() {
+                *timer = Some(TimerRegistration { loop_ref, handler });
+                kResultOk
+            } else {
+                unsafe {
+                    loop_ref.unregisterTimer(handler.as_ptr());
+                }
+                kResultFalse
+            }
+        }
     }
     unsafe fn canResize(&self) -> tresult {
         kResultFalse
@@ -477,8 +500,8 @@ pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut
 fn bundle() -> Option<EditorBundle> {
     let module = manifold_plugin_host::editor::loaded_module_path()?;
     let assets = module.parent()?.parent()?.join("Resources/assets");
-    #[cfg(target_os="linux")]
+    #[cfg(target_os = "linux")]
     return manifold_plugin_host::editor::child_editor_bundle(module.parent()?, assets);
-    #[cfg(any(target_os="macos",target_os="windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     return manifold_plugin_host::editor::native_editor_bundle(module, assets);
 }

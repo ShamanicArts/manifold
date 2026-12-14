@@ -16,7 +16,11 @@ fn main() {
                 EventKind::NoteOff { channel, note } => println!("off,{channel},{note}"),
                 EventKind::PitchBend { channel, value } => println!("bend,{channel},{value}"),
                 EventKind::AllNotesOff => {}
-                EventKind::ControlChange { channel, controller, value } => {
+                EventKind::ControlChange {
+                    channel,
+                    controller,
+                    value,
+                } => {
                     println!("cc,{channel},{controller},{value}")
                 }
                 EventKind::Control { index, value } => println!("control,{index},{value}"),

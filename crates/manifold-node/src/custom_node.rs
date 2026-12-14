@@ -166,10 +166,7 @@ impl CustomParamSpec {
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| "custom parameter spec missing string `name`".to_string())?;
-        let label = obj
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or(name);
+        let label = obj.get("label").and_then(Value::as_str).unwrap_or(name);
         let unit = obj.get("unit").and_then(Value::as_str).unwrap_or("");
         let min = obj
             .get("min")
@@ -234,17 +231,13 @@ impl CustomNodeSpec {
         }
         let mut input_names = HashSet::with_capacity(self.inputs.len());
         for port in &self.inputs {
-            if !is_valid_identifier(&port.name)
-                || !input_names.insert(port.name.as_str())
-            {
+            if !is_valid_identifier(&port.name) || !input_names.insert(port.name.as_str()) {
                 return false;
             }
         }
         let mut output_names = HashSet::with_capacity(self.outputs.len());
         for port in &self.outputs {
-            if !is_valid_identifier(&port.name)
-                || !output_names.insert(port.name.as_str())
-            {
+            if !is_valid_identifier(&port.name) || !output_names.insert(port.name.as_str()) {
                 return false;
             }
         }
@@ -447,7 +440,9 @@ impl NodeCapabilities {
             Some(value) => value
                 .as_u64()
                 .and_then(|slots| u8::try_from(slots).ok())
-                .ok_or_else(|| "node capability `partialTargetSlots` must be 0..=255".to_string())?,
+                .ok_or_else(|| {
+                    "node capability `partialTargetSlots` must be 0..=255".to_string()
+                })?,
         };
         Ok(Self {
             accepts_pcm_asset: flag("acceptsPcmAsset")?,
@@ -808,7 +803,10 @@ impl NodeRegistry {
     }
 
     /// Register `factory`, or succeed idempotently if an identical spec is already registered.
-    pub fn register_or_match<F: CustomNodeFactory>(&mut self, factory: F) -> Result<(), GraphError> {
+    pub fn register_or_match<F: CustomNodeFactory>(
+        &mut self,
+        factory: F,
+    ) -> Result<(), GraphError> {
         let spec = factory.spec();
         if !spec.valid() {
             return Err(GraphError::InvalidPreparation);
@@ -819,7 +817,8 @@ impl NodeRegistry {
             }
             return Err(GraphError::DuplicateCustomNode(spec.type_id.clone()));
         }
-        self.factories.insert(spec.type_id.clone(), Arc::new(factory));
+        self.factories
+            .insert(spec.type_id.clone(), Arc::new(factory));
         Ok(())
     }
 
@@ -891,8 +890,6 @@ fn is_valid_type_id(s: &str) -> bool {
         && !s.starts_with('/')
         && !s.ends_with('/')
         && !s.contains("//")
-        && s.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'/'
-        })
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'/')
 }
-

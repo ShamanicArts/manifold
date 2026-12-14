@@ -120,14 +120,15 @@ impl MidiNoteRouter {
                         .0
                 });
                 let mut count = 0;
-                if existing.is_none() && free.is_none() {
-                    if let Some(output) = self.held[index].output {
-                        out[count] = EventKind::NoteOff {
-                            channel: self.held[index].channel,
-                            note: output,
-                        };
-                        count += 1;
-                    }
+                if existing.is_none()
+                    && free.is_none()
+                    && let Some(output) = self.held[index].output
+                {
+                    out[count] = EventKind::NoteOff {
+                        channel: self.held[index].channel,
+                        note: output,
+                    };
+                    count += 1;
                 }
                 self.stamp = self.stamp.wrapping_add(1);
                 let mapped = map(note, velocity).filter(|(_, velocity)| *velocity > 0);
@@ -181,7 +182,9 @@ impl MidiNoteRouter {
                 }
                 count
             }
-            EventKind::PitchBend { .. } | EventKind::ControlChange { .. } | EventKind::Control { .. } => {
+            EventKind::PitchBend { .. }
+            | EventKind::ControlChange { .. }
+            | EventKind::Control { .. } => {
                 out[0] = event;
                 1
             }

@@ -111,6 +111,7 @@ impl Stutter {
         (raw as f32 / 4_294_967_296.0_f32).min(1.0 - f32::EPSILON)
     }
 
+    #[allow(clippy::needless_range_loop)] // `channel` addresses parallel per-channel DSP state
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;

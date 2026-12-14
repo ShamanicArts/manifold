@@ -12,8 +12,16 @@ pub struct MidSide {
 
 impl MidSide {
     pub fn new(sample_rate: f32, mode: u32, width: f32) -> Self {
-        let rate = if sample_rate > 1.0 { sample_rate } else { 44_100.0 };
-        let width = if width.is_finite() { width.clamp(0.0, 2.0) } else { 1.0 };
+        let rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
+        let width = if width.is_finite() {
+            width.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
         Self {
             mode: mode.min(1),
             width_target: width,

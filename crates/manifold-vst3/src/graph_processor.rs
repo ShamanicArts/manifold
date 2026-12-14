@@ -93,9 +93,10 @@ impl GraphProcessor {
         ports: &io_ports::Ports,
     ) -> Option<Box<Runtime>> {
         let io_channels = Arc::clone(&ports.channels);
-        self.core.prepare_runtime(bytes, rate, frames, values, io_channels, |project| {
-            crate::graph_contract::host_ids_fit(project)
-        })
+        self.core
+            .prepare_runtime(bytes, rate, frames, values, io_channels, |project| {
+                crate::graph_contract::host_ids_fit(project)
+            })
     }
 
     fn finish_capture(&self, instrument: u32, label: &str) -> Option<bool> {
@@ -294,7 +295,10 @@ impl GraphProcessor {
             let Some((rate, frames)) = self.configuration.lock().ok().and_then(|c| *c) else {
                 return kResultFalse;
             };
-            if self.prepared(&bytes, rate, frames, Arc::clone(&bank), &next_ports).is_none() {
+            if self
+                .prepared(&bytes, rate, frames, Arc::clone(&bank), &next_ports)
+                .is_none()
+            {
                 return kResultFalse;
             }
         }
@@ -309,14 +313,13 @@ impl GraphProcessor {
             else {
                 return kResultFalse;
             };
-            if let Some(baseline) = parameter_baseline {
-                if runtime
+            if let Some(baseline) = parameter_baseline
+                && runtime
                     .prepared
                     .plan_parameter_inheritance(baseline)
                     .is_err()
-                {
-                    return kResultFalse;
-                }
+            {
+                return kResultFalse;
             }
             runtime.preserve_capture_history = preserve_capture_history;
             let Ok(capture) = attach_capture_worker(&mut runtime, &bytes) else {
@@ -348,7 +351,9 @@ impl GraphProcessor {
             bytes: Arc::clone(&state_bytes),
             descriptors: descriptors.clone(),
             values: Arc::clone(&bank),
-            capture_mailbox: replacement.as_ref().and_then(|(_, capture)| capture.clone()),
+            capture_mailbox: replacement
+                .as_ref()
+                .and_then(|(_, capture)| capture.clone()),
             loop_cache: replacement.as_ref().and_then(|(runtime, _)| {
                 runtime.loop_mailbox.as_ref().map(|mailbox| mailbox.cache())
             }),
@@ -441,10 +446,10 @@ impl IComponentTrait for GraphProcessor {
             "getBusCount media={media_type} dir={direction}"
         ));
         if media_type == MediaTypes_::kAudio as MediaType {
-            if let Ok(ports) = self.ports.lock() {
-                if ports.layout.is_some() {
-                    return ports.count(direction).unwrap_or(0) as i32;
-                }
+            if let Ok(ports) = self.ports.lock()
+                && ports.layout.is_some()
+            {
+                return ports.count(direction).unwrap_or(0) as i32;
             }
             if direction == BusDirections_::kInput as BusDirection {
                 2
@@ -474,10 +479,10 @@ impl IComponentTrait for GraphProcessor {
         ));
         let bus = unsafe { &mut *bus };
         if media_type == MediaTypes_::kAudio as MediaType {
-            if let Ok(ports) = self.ports.lock() {
-                if ports.layout.is_some() {
-                    return ports.info(direction, index, bus);
-                }
+            if let Ok(ports) = self.ports.lock()
+                && ports.layout.is_some()
+            {
+                return ports.info(direction, index, bus);
             }
             if direction == BusDirections_::kInput as BusDirection && (0..=1).contains(&index) {
                 bus.mediaType = media_type;
@@ -499,7 +504,7 @@ impl IComponentTrait for GraphProcessor {
                     BusTypes_::kAux
                 } as BusType;
                 bus.flags = if index == 0 {
-                    BusInfo_::BusFlags_::kDefaultActive as u32
+                    BusInfo_::BusFlags_::kDefaultActive
                 } else {
                     0
                 };
@@ -511,7 +516,7 @@ impl IComponentTrait for GraphProcessor {
                 bus.channelCount = 2;
                 copy_wstring("Main Out", &mut bus.name);
                 bus.busType = BusTypes_::kMain as BusType;
-                bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
+                bus.flags = BusInfo_::BusFlags_::kDefaultActive;
                 return kResultOk;
             }
         } else if media_type == MediaTypes_::kEvent as MediaType
@@ -523,7 +528,7 @@ impl IComponentTrait for GraphProcessor {
             bus.channelCount = 16;
             copy_wstring("MIDI In", &mut bus.name);
             bus.busType = BusTypes_::kMain as BusType;
-            bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
+            bus.flags = BusInfo_::BusFlags_::kDefaultActive;
             return kResultOk;
         }
         kInvalidArgument
@@ -600,10 +605,18 @@ impl IComponentTrait for GraphProcessor {
         let Some(bank) = self.values.lock().ok().map(|bank| Arc::clone(&bank)) else {
             return kResultFalse;
         };
-        let runtime = self.ports.lock().ok().and_then(|ports| self.prepared(&state, rate, frames, bank, &ports));
-        let Some(mut runtime) = runtime else { return kResultFalse; };
+        let runtime = self
+            .ports
+            .lock()
+            .ok()
+            .and_then(|ports| self.prepared(&state, rate, frames, bank, &ports));
+        let Some(mut runtime) = runtime else {
+            return kResultFalse;
+        };
         runtime.generation = self.published_generation.load(Ordering::Acquire);
-        let Ok(capture) = attach_capture_worker(&mut runtime, &state) else { return kResultFalse; };
+        let Ok(capture) = attach_capture_worker(&mut runtime, &state) else {
+            return kResultFalse;
+        };
         if let Ok(mut publication) = self.publication.lock() {
             publication.acknowledge(runtime.generation);
             publication.committed.capture_mailbox = capture;
@@ -766,9 +779,19 @@ impl IConnectionPointTrait for GraphProcessor {
             };
         }
         if kind == b"manifold.graph.creator.presentation.v1" {
-            let Some(view) = self.creator_presentation() else { return kResultFalse; };
-            let Ok(bytes) = serde_json::to_vec(&view) else { return kResultFalse; };
-            return unsafe { attributes.setBinary(c"presentation".as_ptr(), bytes.as_ptr().cast(), bytes.len() as u32) };
+            let Some(view) = self.creator_presentation() else {
+                return kResultFalse;
+            };
+            let Ok(bytes) = serde_json::to_vec(&view) else {
+                return kResultFalse;
+            };
+            return unsafe {
+                attributes.setBinary(
+                    c"presentation".as_ptr(),
+                    bytes.as_ptr().cast(),
+                    bytes.len() as u32,
+                )
+            };
         }
         if kind == b"manifold.graph.script.call.v1" {
             let mut data: *const std::ffi::c_void = std::ptr::null();
@@ -843,7 +866,7 @@ impl IConnectionPointTrait for GraphProcessor {
             let mut size = 0;
             if unsafe { attributes.getBinary(c"route".as_ptr(), &mut data, &mut size) } != kResultOk
                 || data.is_null()
-                || size <= 0
+                || size == 0
                 || size > 512
             {
                 return kResultFalse;
@@ -1101,7 +1124,13 @@ impl IAudioProcessorTrait for GraphProcessor {
             let Some(channels) = (unsafe { io_ports::Channels::read(data, &current.extra) }) else {
                 return kResultFalse;
             };
-            if current.io_buffers.as_ref().unwrap().validate_buffers(&channels, &channels, frames).is_err() {
+            if current
+                .io_buffers
+                .as_ref()
+                .unwrap()
+                .validate_buffers(&channels, &channels, frames)
+                .is_err()
+            {
                 return kResultFalse;
             }
         }
@@ -1113,26 +1142,24 @@ impl IAudioProcessorTrait for GraphProcessor {
         let runtime = unsafe { &mut *pointer };
         if let Some((generation, accepted)) =
             self.live_routes.apply(&mut runtime.prepared.processor)
+            && accepted
         {
-            if accepted {
-                self.published_generation
-                    .store(generation, Ordering::Release);
-            }
+            self.published_generation
+                .store(generation, Ordering::Release);
         }
         if let Some((generation, accepted)) =
             self.live_parameters.apply(&mut runtime.prepared.processor)
+            && accepted
         {
-            if accepted {
-                self.publish_snapshot(runtime);
-                self.published_generation
-                    .store(generation, Ordering::Release);
-            }
+            self.publish_snapshot(runtime);
+            self.published_generation
+                .store(generation, Ordering::Release);
         }
         if !data.processContext.is_null() {
             let context = unsafe { &*data.processContext };
             let required = ProcessContext_::StatesAndFlags_::kTempoValid
                 | ProcessContext_::StatesAndFlags_::kTimeSigValid;
-            if context.state & required as u32 == required as u32 {
+            if context.state & required == required {
                 self.bar_clock.publish(
                     runtime.sample_rate,
                     context.tempo,
@@ -1180,8 +1207,12 @@ impl IAudioProcessorTrait for GraphProcessor {
             };
             unsafe {
                 runtime.io_buffers.as_mut().unwrap().render_buffers(
-                    &mut runtime.prepared.processor, &channels, &channels,
-                    frames, &runtime.events, &runtime.automation,
+                    &mut runtime.prepared.processor,
+                    &channels,
+                    &channels,
+                    frames,
+                    &runtime.events,
+                    &runtime.automation,
                 )
             }
         } else {
@@ -1220,9 +1251,15 @@ impl IAudioProcessorTrait for GraphProcessor {
         if rendered.is_err() {
             return kResultFalse;
         }
-        let rms = runtime.io_buffers.as_ref().map_or_else(|| runtime.buffers.output_rms(frames), |buffers| buffers.output_rms(frames));
+        let rms = runtime.io_buffers.as_ref().map_or_else(
+            || runtime.buffers.output_rms(frames),
+            |buffers| buffers.output_rms(frames),
+        );
         self.output_rms.store(rms.to_bits(), Ordering::Relaxed);
-        let channels = runtime.io_buffers.as_ref().map_or_else(|| runtime.buffers.output_stereo(frames), |buffers| buffers.output_stereo(frames));
+        let channels = runtime.io_buffers.as_ref().map_or_else(
+            || runtime.buffers.output_stereo(frames),
+            |buffers| buffers.output_stereo(frames),
+        );
         runtime.spectrum.process(channels, &self.output_spectrum);
         if let Some(worker) = runtime.capture_worker.as_mut() {
             worker.service(&mut runtime.prepared.processor);
@@ -1247,8 +1284,8 @@ impl IAudioProcessorTrait for GraphProcessor {
 
 impl IProcessContextRequirementsTrait for GraphProcessor {
     unsafe fn getProcessContextRequirements(&self) -> u32 {
-        (IProcessContextRequirements_::Flags_::kNeedTempo
-            | IProcessContextRequirements_::Flags_::kNeedTimeSignature) as u32
+        IProcessContextRequirements_::Flags_::kNeedTempo
+            | IProcessContextRequirements_::Flags_::kNeedTimeSignature
     }
 }
 
@@ -1260,7 +1297,7 @@ unsafe fn audio_bus(
     index: i32,
     mono_allowed: bool,
 ) -> Option<[*mut f32; 2]> {
-    if count < 0 || count > 2 || (count > 0 && buses.is_null()) {
+    if !(0..=2).contains(&count) || (count > 0 && buses.is_null()) {
         return None;
     }
     if index >= count {
@@ -1282,7 +1319,6 @@ unsafe fn audio_bus(
     };
     Some([left, right])
 }
-
 
 unsafe fn collect_automation(
     changes: *mut IParameterChanges,
@@ -1402,7 +1438,6 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
     stable_offset_sort(&mut runtime.events, |event| event.offset);
     true
 }
-
 
 #[cfg(test)]
 #[path = "graph_processor_tests.rs"]

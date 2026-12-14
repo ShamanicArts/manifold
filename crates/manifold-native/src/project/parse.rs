@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use manifold_core::custom_node::{CustomNodeConfig, CustomNodeSpec, NodeCapabilities, NodeRegistry};
+use manifold_core::custom_node::{
+    CustomNodeConfig, CustomNodeSpec, NodeCapabilities, NodeRegistry,
+};
 
 use crate::capabilities::node_capabilities;
 use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
@@ -67,12 +69,12 @@ fn parameter_range(kind: &str, id: u32) -> Option<(f32, f32, bool)> {
 /// the shared parameter catalog as their contract; only registry-typed custom
 /// nodes take ranges from their own spec.
 fn configured_parameter_range(kind: &str, node: &NodeKind, id: u32) -> Option<(f32, f32, bool)> {
-    if let NodeKind::Custom { spec, .. } = node {
-        if workspace_type(kind).is_none() {
-            return spec
-                .parameter_by_id(id)
-                .map(|param| (param.min, param.max, param.discrete));
-        }
+    if let NodeKind::Custom { spec, .. } = node
+        && workspace_type(kind).is_none()
+    {
+        return spec
+            .parameter_by_id(id)
+            .map(|param| (param.min, param.max, param.discrete));
     }
     if kind == "mixer" {
         let NodeKind::Mixer { inputs, .. } = node else {
@@ -96,7 +98,10 @@ fn endpoint_parameter(
     node: u32,
     id: u32,
 ) -> Option<ParameterBounds> {
-    let constructed = graph.nodes.iter().find(|entry| entry.id == u64::from(node))?;
+    let constructed = graph
+        .nodes
+        .iter()
+        .find(|entry| entry.id == u64::from(node))?;
     if let NodeKind::Custom { spec, .. } = &constructed.kind
         && workspace_type(kind).is_none()
     {
@@ -181,40 +186,66 @@ impl NativeProject {
             let authoring = object(
                 metadata,
                 &["format", "version", "source", "view"],
-                &["eventState", "eventStateSchema", "network", "files", "composition"],
+                &[
+                    "eventState",
+                    "eventStateSchema",
+                    "network",
+                    "files",
+                    "composition",
+                ],
             )?;
             // Opaque authoring metadata to the DSP host. The shared authoring
             // runtime validates definitions, module closure and typed links;
             // native audio validates the versioned container without authoring quotas.
             if let Some(composition) = authoring.get("composition") {
-                let fields=object(composition,&["version","definitions","nodes","connections"],&["groups"])?;
-                if let Some(groups) = fields.get("groups") {
-                    if !groups.is_array() {
-                        return Err(ProjectError::Invalid("composition groups"));
-                    }
+                let fields = object(
+                    composition,
+                    &["version", "definitions", "nodes", "connections"],
+                    &["groups"],
+                )?;
+                if let Some(groups) = fields.get("groups")
+                    && !groups.is_array()
+                {
+                    return Err(ProjectError::Invalid("composition groups"));
                 }
-                if !matches!(required(fields,"version").as_u64(), Some(1 | 2 | 3 | 4)) {
+                if !matches!(required(fields, "version").as_u64(), Some(1..=4)) {
                     return Err(ProjectError::Invalid("composition version"));
                 }
                 for key in ["definitions", "nodes", "connections"] {
-                    if !required(fields,key).is_array() {
+                    if !required(fields, key).is_array() {
                         return Err(ProjectError::Invalid("composition arrays"));
                     }
                 }
             }
             if let Some(files) = authoring.get("files") {
-                let entries = files.as_array()
+                let entries = files
+                    .as_array()
                     .ok_or(ProjectError::Invalid("project files"))?;
                 let mut paths = std::collections::HashSet::new();
                 for file in entries {
                     let file = object(file, &["path", "mediaType", "encoding", "content"], &[])?;
-                    let path = required(file, "path").as_str().ok_or(ProjectError::Invalid("project file path"))?;
-                    let segments: Vec<_> = path.strip_prefix('/').unwrap_or("").split('/').collect();
-                    if matches!(path, "/project.mjs" | "/presentation.mjs" | "/composition.json")
-                        || !paths.insert(path) || segments.iter().any(|segment| segment.is_empty()
-                            || segment == &"." || segment == &".." || segment.starts_with('.') || segment.ends_with('.')
-                            || !segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
-                    { return Err(ProjectError::Invalid("project file path")); }
+                    let path = required(file, "path")
+                        .as_str()
+                        .ok_or(ProjectError::Invalid("project file path"))?;
+                    let segments: Vec<_> =
+                        path.strip_prefix('/').unwrap_or("").split('/').collect();
+                    if matches!(
+                        path,
+                        "/project.mjs" | "/presentation.mjs" | "/composition.json"
+                    ) || !paths.insert(path)
+                        || segments.iter().any(|segment| {
+                            segment.is_empty()
+                                || segment == &"."
+                                || segment == &".."
+                                || segment.starts_with('.')
+                                || segment.ends_with('.')
+                                || !segment.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                                })
+                        })
+                    {
+                        return Err(ProjectError::Invalid("project file path"));
+                    }
                     let extension = path.rsplit('.').next().unwrap_or("");
                     let (mime, binary) = match extension {
                         "mjs" | "js" => ("text/javascript", false),
@@ -231,10 +262,16 @@ impl NativeProject {
                     };
                     if required(file, "mediaType") != mime
                         || required(file, "encoding") != if binary { "base64" } else { "utf8" }
-                    { return Err(ProjectError::Invalid("project file encoding")); }
-                    let content = required(file, "content").as_str().ok_or(ProjectError::Invalid("project file content"))?;
+                    {
+                        return Err(ProjectError::Invalid("project file encoding"));
+                    }
+                    let content = required(file, "content")
+                        .as_str()
+                        .ok_or(ProjectError::Invalid("project file content"))?;
                     if binary {
-                        STANDARD.decode(content).map_err(|_| ProjectError::Invalid("project file encoding"))?;
+                        STANDARD
+                            .decode(content)
+                            .map_err(|_| ProjectError::Invalid("project file encoding"))?;
                     }
                 }
             }
@@ -278,18 +315,14 @@ impl NativeProject {
             }
             if required(authoring, "format") != "manifold.live-project"
                 || required(authoring, "version") != 1
-                || required(authoring, "source")
-                    .as_str()
-                    .is_none()
-                || required(authoring, "view")
-                    .as_array()
-                    .is_none()
+                || required(authoring, "source").as_str().is_none()
+                || required(authoring, "view").as_array().is_none()
             {
                 return Err(ProjectError::Invalid("live authoring metadata"));
             }
-            if authoring.get("eventStateSchema").is_some_and(|v| {
-                !v.is_null() && v.as_str().is_none_or(|s| s.is_empty())
-            })
+            if authoring
+                .get("eventStateSchema")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| s.is_empty()))
             {
                 return Err(ProjectError::Invalid("live event metadata"));
             }
@@ -339,10 +372,10 @@ impl NativeProject {
         {
             return Err(ProjectError::Invalid("source recipe"));
         }
-        if let Some(seconds) = signal.get("captureWindowSeconds") {
-            if !seconds.as_f64().is_some_and(|v| v.is_finite() && v > 0.0) {
-                return Err(ProjectError::Invalid("capture window seconds"));
-            }
+        if let Some(seconds) = signal.get("captureWindowSeconds")
+            && !seconds.as_f64().is_some_and(|v| v.is_finite() && v > 0.0)
+        {
+            return Err(ProjectError::Invalid("capture window seconds"));
         }
         if signal
             .get("captureWindowMode")
@@ -350,10 +383,10 @@ impl NativeProject {
         {
             return Err(ProjectError::Invalid("capture window mode"));
         }
-        if let Some(bars) = signal.get("captureWindowBars") {
-            if !bars.as_f64().is_some_and(|v| v.is_finite() && v > 0.0) {
-                return Err(ProjectError::Invalid("capture window bars"));
-            }
+        if let Some(bars) = signal.get("captureWindowBars")
+            && !bars.as_f64().is_some_and(|v| v.is_finite() && v > 0.0)
+        {
+            return Err(ProjectError::Invalid("capture window bars"));
         }
         if let Some(tempo) = signal.get("captureTempoBpm") {
             float(tempo, 20.0, 300.0)?;
@@ -461,9 +494,9 @@ impl NativeProject {
         }
         // What each node type opts into, declared by its factory or pack.
         let capabilities = |node: &u32| {
-            kinds
-                .get(node)
-                .map_or(NodeCapabilities::NONE, |kind| node_capabilities(kind, registry))
+            kinds.get(node).map_or(NodeCapabilities::NONE, |kind| {
+                node_capabilities(kind, registry)
+            })
         };
         if let Some(selected) = signal.get("selectedCaptureNodeId") {
             let id = uint(selected, u64::from(u32::MAX))?;
@@ -601,7 +634,10 @@ impl NativeProject {
             };
             let node = graph_node.id as u32;
             // Catalog-typed pack nodes author every catalog parameter (checked below).
-            if kinds.get(&node).is_some_and(|kind| workspace_type(kind).is_some()) {
+            if kinds
+                .get(&node)
+                .is_some_and(|kind| workspace_type(kind).is_some())
+            {
                 continue;
             }
             for param in &spec.parameters {
@@ -832,32 +868,48 @@ impl NativeProject {
         }
         // Initial gain is authored into the graph so its first sample does not ramp from 0.7.
         for parameter in &parsed_parameters {
-            if kinds.get(&parameter.node).map(String::as_str) == Some("gain") {
-                if let Some(NodeSpec {
+            if kinds.get(&parameter.node).map(String::as_str) == Some("gain")
+                && let Some(NodeSpec {
                     kind: NodeKind::Gain { gain },
                     ..
                 }) = graph
                     .nodes
                     .iter_mut()
                     .find(|n| n.id == u64::from(parameter.node))
-                {
-                    *gain = parameter.value;
-                }
+            {
+                *gain = parameter.value;
             }
         }
         if let Some(assignments) = doc.get("hostAssignments") {
-            let assignments = assignments.as_array().ok_or(ProjectError::Invalid("host assignments"))?;
+            let assignments = assignments
+                .as_array()
+                .ok_or(ProjectError::Invalid("host assignments"))?;
             let mut slots = BTreeSet::new();
             let mut paths = BTreeSet::new();
             for assignment in assignments {
                 let entry = object(assignment, &["slot"], &["path"])?;
-                let slot = uint(required(entry, "slot"), u64::from(u32::MAX - HOST_SLOT_BASE))?;
-                if !slots.insert(slot) { return Err(ProjectError::Invalid("host assignment slot")); }
-                let Some(path) = entry.get("path") else { continue; };
-                let path = path.as_str().ok_or(ProjectError::Invalid("host assignment path"))?;
-                if !path.starts_with('/') || path[1..].split('/').any(|p| p.is_empty()
-                    || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-                    || !paths.insert(path) {
+                let slot = uint(
+                    required(entry, "slot"),
+                    u64::from(u32::MAX - HOST_SLOT_BASE),
+                )?;
+                if !slots.insert(slot) {
+                    return Err(ProjectError::Invalid("host assignment slot"));
+                }
+                let Some(path) = entry.get("path") else {
+                    continue;
+                };
+                let path = path
+                    .as_str()
+                    .ok_or(ProjectError::Invalid("host assignment path"))?;
+                if !path.starts_with('/')
+                    || path[1..].split('/').any(|p| {
+                        p.is_empty()
+                            || !p
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    })
+                    || !paths.insert(path)
+                {
                     return Err(ProjectError::Invalid("host assignment identity"));
                 }
             }
@@ -871,7 +923,10 @@ impl NativeProject {
             let mut targets = BTreeSet::new();
             for entry in entries {
                 let entry = object(entry, &["slot", "nodeId", "id"], &[])?;
-                let slot = uint(required(entry, "slot"), u64::from(u32::MAX - HOST_SLOT_BASE))?;
+                let slot = uint(
+                    required(entry, "slot"),
+                    u64::from(u32::MAX - HOST_SLOT_BASE),
+                )?;
                 let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
                 let id = uint(required(entry, "id"), u64::from(u32::MAX))?;
                 let graph_parameter = crate::parameters::graph_parameter_id(node, id);
@@ -891,11 +946,16 @@ impl NativeProject {
         }
         if let Some(assignments) = doc.get("hostAssignments").and_then(Value::as_array) {
             for assignment in assignments {
-                if assignment.get("path").is_none() { continue; }
+                if assignment.get("path").is_none() {
+                    continue;
+                }
                 let slot = assignment["slot"].as_u64().unwrap() as u32;
                 if let Some(binding) = host_bindings.iter().find(|b| b.slot == slot) {
                     let endpoint = endpoints.iter().find(|e| assignment["path"] == e.path);
-                    if !endpoint.is_some_and(|e| crate::parameters::graph_parameter_id(e.node, e.id) == binding.graph_parameter) {
+                    if !endpoint.is_some_and(|e| {
+                        crate::parameters::graph_parameter_id(e.node, e.id)
+                            == binding.graph_parameter
+                    }) {
                         return Err(ProjectError::Invalid("reserved host slot"));
                     }
                 }
@@ -906,7 +966,10 @@ impl NativeProject {
             .map(|parameter| parameter.id)
             .collect();
         ordered.sort_unstable();
-        for graph_parameter in ordered.into_iter().filter(|_| !doc.contains_key("hostBindings") && !doc.contains_key("hostAssignments")) {
+        for graph_parameter in ordered
+            .into_iter()
+            .filter(|_| !doc.contains_key("hostBindings") && !doc.contains_key("hostAssignments"))
+        {
             if host_bindings
                 .iter()
                 .any(|binding| binding.graph_parameter == graph_parameter)
@@ -957,7 +1020,7 @@ impl NativeProject {
                 count: values.len() / 4,
                 ..PartialSet::default()
             };
-            for (part, chunk) in values.chunks_exact(4).enumerate() {
+            for (part, chunk) in values.as_chunks::<4>().0.iter().enumerate() {
                 partials.partials[part] = Partial {
                     frequency: float(&chunk[0], 0., 24_000.)?,
                     amplitude: float(&chunk[1], 0., f32::MAX)?,
@@ -995,8 +1058,7 @@ impl NativeProject {
                 &[],
             )?;
             let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
-            if !capabilities(&node).accepts_pcm_asset || !asset_nodes.insert(node)
-            {
+            if !capabilities(&node).accepts_pcm_asset || !asset_nodes.insert(node) {
                 return Err(ProjectError::Invalid("asset node"));
             }
             let rate = uint(required(entry, "sourceRate"), 384_000)?;
@@ -1011,9 +1073,12 @@ impl NativeProject {
             let pcm = required(entry, "pcmF32Base64")
                 .as_str()
                 .ok_or(ProjectError::Invalid("PCM encoding"))?;
-            let byte_count = frames.checked_mul(8)
+            let byte_count = frames
+                .checked_mul(8)
                 .ok_or(ProjectError::Invalid("PCM size"))?;
-            let encoded_count = byte_count.div_ceil(3).checked_mul(4)
+            let encoded_count = byte_count
+                .div_ceil(3)
+                .checked_mul(4)
                 .ok_or(ProjectError::Invalid("PCM size"))?;
             if pcm.len() != encoded_count {
                 return Err(ProjectError::Invalid("PCM size"));
@@ -1025,10 +1090,11 @@ impl NativeProject {
                 return Err(ProjectError::Invalid("PCM size"));
             }
             let mut stereo = Vec::new();
-            stereo.try_reserve_exact(frames * 2)
+            stereo
+                .try_reserve_exact(frames * 2)
                 .map_err(|_| ProjectError::Invalid("PCM allocation"))?;
-            for chunk in bytes.chunks_exact(4) {
-                let sample = f32::from_le_bytes(chunk.try_into().expect("four bytes"));
+            for chunk in bytes.as_chunks::<4>().0.iter() {
+                let sample = f32::from_le_bytes(*chunk);
                 if !sample.is_finite() {
                     return Err(ProjectError::Invalid("PCM sample"));
                 }
@@ -1128,13 +1194,13 @@ impl NativeProject {
                 IoLayout::from_json(value, &graph).map_err(|_| ProjectError::Invalid("I/O layout"))
             })
             .transpose()?;
-        if let Some(layout) = &io {
-            if required(signal, "inputs") != layout.inputs.iter().map(|b| b.channels).sum::<usize>()
+        if let Some(layout) = &io
+            && (required(signal, "inputs")
+                != layout.inputs.iter().map(|b| b.channels).sum::<usize>()
                 || required(signal, "outputs")
-                    != layout.outputs.iter().map(|b| b.channels).sum::<usize>()
-            {
-                return Err(ProjectError::Invalid("I/O channel totals"));
-            }
+                    != layout.outputs.iter().map(|b| b.channels).sum::<usize>())
+        {
+            return Err(ProjectError::Invalid("I/O channel totals"));
         }
         if !defaulted_parameters.is_empty() {
             root["signal"]["initialParameters"]

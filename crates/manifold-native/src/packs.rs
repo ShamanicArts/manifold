@@ -42,9 +42,10 @@ pub fn resolve<'a>(
     registry: &'a NodeRegistry,
 ) -> Result<Cow<'a, NodeRegistry>, GraphError> {
     let missing = |type_id: &str| type_id.starts_with("manifold/") && !registry.contains(type_id);
-    let needs_packs = graph.nodes.iter().any(|node| {
-        matches!(&node.kind, NodeKind::Custom { spec, .. } if missing(&spec.type_id))
-    });
+    let needs_packs = graph
+        .nodes
+        .iter()
+        .any(|node| matches!(&node.kind, NodeKind::Custom { spec, .. } if missing(&spec.type_id)));
     if !needs_packs {
         return Ok(Cow::Borrowed(registry));
     }

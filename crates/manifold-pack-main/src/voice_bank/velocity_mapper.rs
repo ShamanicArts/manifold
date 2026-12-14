@@ -85,12 +85,13 @@ impl MainVelocityMapper {
         self.preview
             .get(index)
             .and_then(|entry| *entry)
-            .map_or(
-                -1.0,
-                |(input, output)| {
-                    if (id - 1) % 2 == 0 { input } else { output }
-                },
-            )
+            .map_or(-1.0, |(input, output)| {
+                if (id - 1).is_multiple_of(2) {
+                    input
+                } else {
+                    output
+                }
+            })
     }
 }
 

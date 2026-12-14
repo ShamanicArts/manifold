@@ -140,7 +140,8 @@ impl Granulator {
     pub fn transfer_owned_history(&mut self, previous: &mut Self) -> bool {
         if self.sample_rate != previous.sample_rate
             || self.ring[0].len() != previous.ring[0].len()
-            || self.source.is_some() || previous.source.is_some()
+            || self.source.is_some()
+            || previous.source.is_some()
         {
             return false;
         }
@@ -158,7 +159,7 @@ impl Granulator {
     /// Install decoded interleaved stereo outside the process callback.
     pub fn load_stereo(&mut self, stereo: Vec<f32>, source_rate: f32) -> bool {
         if stereo.len() < 4
-            || stereo.len() % 2 != 0
+            || !stereo.len().is_multiple_of(2)
             || !source_rate.is_finite()
             || source_rate <= 1.0
         {
@@ -432,8 +433,11 @@ mod tests {
 
     #[test]
     fn frozen_capture_keeps_sounding_after_input_stops() {
-        let mut node = Granulator::new(48_000.0, 128,
-            [85.0, 32.0, 0.04, 0.0, 0.28, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0]);
+        let mut node = Granulator::new(
+            48_000.0,
+            128,
+            [85.0, 32.0, 0.04, 0.0, 0.28, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        );
         let input = [0.3; 128];
         let silence = [0.0; 128];
         let mut left = [0.0; 128];
@@ -449,6 +453,9 @@ mod tests {
                 last_peak = last_peak.max(left.iter().copied().fold(0.0_f32, f32::max));
             }
         }
-        assert!(last_peak > 0.01, "frozen ring fell silent: peak {last_peak}");
+        assert!(
+            last_peak > 0.01,
+            "frozen ring fell silent: peak {last_peak}"
+        );
     }
 }

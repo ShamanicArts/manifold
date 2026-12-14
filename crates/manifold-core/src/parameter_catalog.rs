@@ -60,7 +60,7 @@ pub fn mixer_input_for_parameter(id: u32) -> Option<(usize, bool)> {
     match id {
         1..=32 => Some((id as usize - 1, false)),
         33..=64 => Some((id as usize - 33, true)),
-        67.. => Some(((id as usize - 67) / 2 + 32, id % 2 == 0)),
+        67.. => Some(((id as usize - 67) / 2 + 32, id.is_multiple_of(2))),
         _ => None,
     }
 }
@@ -280,8 +280,12 @@ const CLOCK: [ParameterSpec; 4] = [
     p(2, 0.0, 1.0, 1.0, true),
     p(3, 0.05, 0.95, 0.5, false),
 ];
-const RAMP: [ParameterSpec; 2] = [p(0, 1.0, 600_000.0, 1000.0, false), p(1, 0.0, 2.0, 0.0, true)];
-const EDGE_DETECTOR: [ParameterSpec; 2] = [p(0, -1.0, 1.0, 0.5, false), p(1, 0.0, 1000.0, 0.0, false)];
+const RAMP: [ParameterSpec; 2] = [
+    p(0, 1.0, 600_000.0, 1000.0, false),
+    p(1, 0.0, 2.0, 0.0, true),
+];
+const EDGE_DETECTOR: [ParameterSpec; 2] =
+    [p(0, -1.0, 1.0, 0.5, false), p(1, 0.0, 1000.0, 0.0, false)];
 const SIGNAL_ANALYSIS: [ParameterSpec; 4] = [
     p(0, 1.0, 2000.0, 50.0, false),
     p(1, 1.0, 5000.0, 300.0, false),
@@ -294,7 +298,10 @@ const COMB: [ParameterSpec; 4] = [
     p(2, -4.0, 4.0, 0.0, false),
     p(3, -0.999, 0.999, 0.0, false),
 ];
-const ALLPASS: [ParameterSpec; 2] = [p(0, 0.0, 2000.0, 2.0, false), p(1, -0.999, 0.999, 0.5, false)];
+const ALLPASS: [ParameterSpec; 2] = [
+    p(0, 0.0, 2000.0, 2.0, false),
+    p(1, -0.999, 0.999, 0.5, false),
+];
 const SINE_BANK: [ParameterSpec; 11] = [
     p(0, 1.0, 20_000.0, 440.0, false),
     p(1, 0.0, 1.0, 0.8, false),
@@ -308,7 +315,10 @@ const SINE_BANK: [ParameterSpec; 11] = [
     p(9, 0.0, 1.0, 1.0, false),
     p(10, 0.0, 1.0, 0.0, true),
 ];
-const FREQUENCY_SHIFT: [ParameterSpec; 2] = [p(0, -5000.0, 5000.0, 0.0, false), p(1, 0.0, 1.0, 1.0, false)];
+const FREQUENCY_SHIFT: [ParameterSpec; 2] = [
+    p(0, -5000.0, 5000.0, 0.0, false),
+    p(1, 0.0, 1.0, 1.0, false),
+];
 const VOICE_ALLOCATOR: [ParameterSpec; 1] = [p(0, 0.0, 48.0, 2.0, false)];
 const PARTIAL_SHAPE: [ParameterSpec; 3] = [
     p(0, 0.0, 1.0, 0.0, false),

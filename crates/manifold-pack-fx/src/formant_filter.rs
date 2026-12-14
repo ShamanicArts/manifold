@@ -146,10 +146,10 @@ impl FormantFilter {
         let high = (low + 1).min(4);
         let fraction = (self.current[0] - low as f32).clamp(0.0, 1.0);
         let shift = 2.0_f32.powf(self.current[1] / 12.0);
-        for band in 0..3 {
-            let base =
-                FORMANTS[low][band] + fraction * (FORMANTS[high][band] - FORMANTS[low][band]);
-            self.coeffs[band] = Coeffs::bandpass(self.sample_rate, base * shift, self.current[2]);
+        let bands = FORMANTS[low].iter().zip(&FORMANTS[high]);
+        for (coeffs, (&low_hz, &high_hz)) in self.coeffs.iter_mut().zip(bands) {
+            let base = low_hz + fraction * (high_hz - low_hz);
+            *coeffs = Coeffs::bandpass(self.sample_rate, base * shift, self.current[2]);
         }
         self.last_coeff = current;
     }

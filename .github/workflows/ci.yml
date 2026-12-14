@@ -35,6 +35,18 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      # Every workspace crate except the GUI clients. manifold-editor (wry/WebKitGTK)
+      # and manifold-ui (eframe) need GTK/WebKit dev headers that ubuntu-latest does
+      # not ship; the plug-in crates only link manifold-editor on macOS/Windows.
+      RUST_PACKAGES: >-
+        -p manifold-node -p manifold-core
+        -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
+        -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral
+        -p manifold-pack-tape
+        -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services
+        -p manifold-plugin-host -p manifold-clap -p manifold-vst3
     steps:
       - uses: actions/checkout@v4
 
@@ -42,6 +54,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -71,10 +84,17 @@ jobs:
             exit 1
           fi
 
-      - name: Rust core and project-js tests
-        run: |
-          cargo test -p manifold-core -p manifold-services
-          cargo test -p manifold-project-js --test custom_nodes --test interrupted_array_search
+      - name: Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy $RUST_PACKAGES --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test $RUST_PACKAGES
+
+      - name: Lean core builds with zero packs linked
+        run: cargo check -p manifold-core --no-default-features
 
       - name: Build WebAssembly runtime
         run: ./scripts/build-wasm.sh
@@ -84,6 +104,9 @@ jobs:
           npm --prefix packages/manifold ci --no-audit --no-fund
           npm --prefix packages/manifold-ui-web ci --no-audit --no-fund
           npm --prefix web install --no-audit --no-fund
+
+      - name: Prettier formatting
+        run: npm --prefix web run format:check
 
       - name: Typecheck & JS tests
         run: |

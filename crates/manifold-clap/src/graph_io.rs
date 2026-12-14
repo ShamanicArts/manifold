@@ -222,17 +222,17 @@ impl Instance {
         };
         let ports = unsafe { get(self.host, CLAP_EXT_AUDIO_PORTS.as_ptr()) }
             as *const clap_host_audio_ports;
-        if !ports.is_null() {
-            if let Some(rescan) = unsafe { (*ports).rescan } {
-                unsafe { rescan(self.host, flags) };
-            }
+        if !ports.is_null()
+            && let Some(rescan) = unsafe { (*ports).rescan }
+        {
+            unsafe { rescan(self.host, flags) };
         }
         let configs = unsafe { get(self.host, CLAP_EXT_AUDIO_PORTS_CONFIG.as_ptr()) }
             as *const clap_host_audio_ports_config;
-        if !configs.is_null() {
-            if let Some(rescan) = unsafe { (*configs).rescan } {
-                unsafe { rescan(self.host) };
-            }
+        if !configs.is_null()
+            && let Some(rescan) = unsafe { (*configs).rescan }
+        {
+            unsafe { rescan(self.host) };
         }
     }
 }
@@ -423,7 +423,10 @@ mod tests {
 
     // The flat graph contract for asymmetric buses.
     fn fixture() -> Value {
-        serde_json::from_slice(include_bytes!("../../../projects/graph-workspace/arbitrary-io-project.json")).unwrap()
+        serde_json::from_slice(include_bytes!(
+            "../../../projects/graph-workspace/arbitrary-io-project.json"
+        ))
+        .unwrap()
     }
     fn port_info(instance: &Instance, index: u32, input: bool) -> clap_audio_port_info {
         let mut value = info(0, "", 0, 0, u32::MAX);

@@ -125,18 +125,18 @@ fn serve(
         while active.load(Ordering::Relaxed) {
             match ws.read() {
                 Ok(Message::Text(text)) => {
-                    if let Ok(command) = serde_json::from_str::<Value>(&text) {
-                        if let Some(path) = command["DATA"].as_str() {
-                            match command["COMMAND"].as_str() {
-                                Some("LISTEN") if listens.len() < 128 => {
-                                    listens.insert(path.into());
-                                    previous.clear();
-                                }
-                                Some("IGNORE") => {
-                                    listens.remove(path);
-                                }
-                                _ => {}
+                    if let Ok(command) = serde_json::from_str::<Value>(&text)
+                        && let Some(path) = command["DATA"].as_str()
+                    {
+                        match command["COMMAND"].as_str() {
+                            Some("LISTEN") if listens.len() < 128 => {
+                                listens.insert(path.into());
+                                previous.clear();
                             }
+                            Some("IGNORE") => {
+                                listens.remove(path);
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -154,12 +154,11 @@ fn serve(
                     .any(|p| p == path || p == "/" || path.starts_with(&format!("{p}/")))
                 {
                     next.insert(path.to_owned(), entry.clone());
-                    if previous.get(path) != Some(entry) {
-                        if let Ok(packet) = crate::encode_osc(path, &json!([entry["value"]])) {
-                            if ws.send(Message::Binary(packet.into())).is_err() {
-                                return;
-                            }
-                        }
+                    if previous.get(path) != Some(entry)
+                        && let Ok(packet) = crate::encode_osc(path, &json!([entry["value"]]))
+                        && ws.send(Message::Binary(packet.into())).is_err()
+                    {
+                        return;
                     }
                 }
             }

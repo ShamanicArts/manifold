@@ -238,14 +238,14 @@ impl Oscillator {
 
     pub fn process_sample(&mut self, sync: Option<f32>) -> f32 {
         self.has_processed = true;
-        if self.sync_enabled {
-            if let Some(sample) = sync {
-                if self.previous_sync_sample <= 0.0 && sample > 0.0 {
-                    self.phase = 0.0;
-                    self.unison_phases.fill(0.0);
-                }
-                self.previous_sync_sample = sample;
+        if self.sync_enabled
+            && let Some(sample) = sync
+        {
+            if self.previous_sync_sample <= 0.0 && sample > 0.0 {
+                self.phase = 0.0;
+                self.unison_phases.fill(0.0);
             }
+            self.previous_sync_sample = sample;
         }
         self.frequency += (self.target_frequency - self.frequency) * self.frequency_smoothing;
         self.amplitude += (self.target_amplitude - self.amplitude) * self.amplitude_smoothing;

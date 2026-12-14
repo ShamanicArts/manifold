@@ -6,8 +6,7 @@
 use manifold_core::custom_node::NodeRegistry;
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::graph::{
-    Connection, ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind, NodeSpec,
-    SignalKind,
+    Connection, ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind, NodeSpec, SignalKind,
 };
 use manifold_core::node_catalog::{WORKSPACE_TYPES, workspace_type};
 use manifold_native::{PackPort, packs};
@@ -18,7 +17,10 @@ fn pack_with(id: &str, a: f32, b: f32) -> NodeKind {
     let kind = workspace_type(id)
         .and_then(|entry| entry.node_kind(a, b, packs::official_registry()))
         .unwrap_or_else(|| panic!("unknown pack node {id}"));
-    assert!(matches!(kind, NodeKind::Custom { .. }), "{id} is a pack node");
+    assert!(
+        matches!(kind, NodeKind::Custom { .. }),
+        "{id} is a pack node"
+    );
     kind
 }
 
@@ -28,15 +30,29 @@ fn pack(id: &str) -> NodeKind {
     pack_with(id, entry.a as f32, entry.b as f32)
 }
 
-fn compile(graph: &GraphDescription, sample_rate: f32, frames: usize) -> Result<ExecutionPlan, GraphError> {
-    packs::compile(graph, sample_rate, frames, false, None, &NodeRegistry::new())
+fn compile(
+    graph: &GraphDescription,
+    sample_rate: f32,
+    frames: usize,
+) -> Result<ExecutionPlan, GraphError> {
+    packs::compile(
+        graph,
+        sample_rate,
+        frames,
+        false,
+        None,
+        &NodeRegistry::new(),
+    )
 }
 
 /// Initial targets are the audible state at sample zero (what the built-in
 /// kinds took as constructor arguments): apply them, then settle smoothing.
 fn settle(plan: &mut ExecutionPlan, node: NodeId, parameters: &[(u32, f32)]) {
     for &(id, value) in parameters {
-        assert!(plan.set_parameter(node, id, value), "node {node} parameter {id}");
+        assert!(
+            plan.set_parameter(node, id, value),
+            "node {node} parameter {id}"
+        );
     }
     plan.reset_processing();
 }
@@ -187,7 +203,10 @@ fn live_identity_transfer_continues_oscillator_lfo_mixer_and_distortion() {
             );
         }
         let mut wrong_rate = prepared(10, waveform, 44_100.0);
-        assert_eq!(wrong_rate.transfer_live_state_by_ids(&mut old, &identity), 0);
+        assert_eq!(
+            wrong_rate.transfer_live_state_by_ids(&mut old, &identity),
+            0
+        );
     }
 }
 
@@ -200,7 +219,11 @@ fn renamed_widener_and_eq8_continue_their_filter_history() {
             node(eq_id, pack("eq8")),
             node(width_id, pack("stereo-widener")),
         ],
-        connections: vec![edge(1, eq_id, 0), edge(eq_id, width_id, 0), edge(width_id, 3, 0)],
+        connections: vec![
+            edge(1, eq_id, 0),
+            edge(eq_id, width_id, 0),
+            edge(width_id, 3, 0),
+        ],
     };
     // A low band boost and a wide image: both keep filter memories.
     let voice = |plan: &mut ExecutionPlan, eq: NodeId, width: NodeId| {
@@ -222,10 +245,17 @@ fn renamed_widener_and_eq8_continue_their_filter_history() {
     voice(&mut next, 15, 16);
     let mut fresh = compile(&description(15, 16), 48_000.0, 128).unwrap();
     voice(&mut fresh, 15, 16);
-    assert_eq!(next.transfer_live_state_by_ids(&mut old, &[(15, 5), (16, 6)]), 2);
+    assert_eq!(
+        next.transfer_live_state_by_ids(&mut old, &[(15, 5), (16, 6)]),
+        2
+    );
     let continued = process(&mut old, &left, &right);
     assert_eq!(process(&mut next, &left, &right), continued);
-    assert_ne!(process(&mut fresh, &left, &right), continued, "history matters");
+    assert_ne!(
+        process(&mut fresh, &left, &right),
+        continued,
+        "history matters"
+    );
 }
 
 #[test]
@@ -416,16 +446,26 @@ fn quantized_looper_composes_from_record_state_quantizer_and_loop_layer() {
     assert!(plan.set_parameter(4, 0, 1.0));
     let [left, _] = process(&mut plan, &silence, &silence);
     assert_eq!(plan.node_meter(5, 0), Some(0.0), "take finished");
-    assert_eq!(plan.node_meter(6, 0), Some(1_125.0), "quantized to the 1/16 grid");
+    assert_eq!(
+        plan.node_meter(6, 0),
+        Some(1_125.0),
+        "quantized to the 1/16 grid"
+    );
     // The loop layer commits on the same block and begins playback next block.
-    assert!(left.iter().all(|sample| *sample == 0.0), "nothing audible yet");
+    assert!(
+        left.iter().all(|sample| *sample == 0.0),
+        "nothing audible yet"
+    );
     let [left, _] = process(&mut plan, &silence, &silence);
     assert_eq!(plan.node_meter(2, 3), Some(1_125.0));
     assert_eq!(plan.node_meter(2, 1), Some(0.5625));
     assert_eq!(plan.node_meter(2, 2), Some(1.0), "commit starts playback");
     // The take ran 1,121 frames and quantized to 1,125, so the loop holds a
     // few frames of pre-roll before the recorded signal.
-    let recorded = left.iter().filter(|sample| (**sample - 0.5).abs() < 1e-6).count();
+    let recorded = left
+        .iter()
+        .filter(|sample| (**sample - 0.5).abs() < 1e-6)
+        .count();
     assert!(recorded >= 15 && recorded + 5 >= left.len(), "{left:?}");
     assert!(plan.node_meter(2, 0).unwrap() > 0.0);
 }
@@ -442,7 +482,11 @@ fn looper_control_kinds_declare_control_ports_and_reject_audio_sources() {
     ] {
         let kind = pack(id);
         for port in 0..kind.input_port_count() {
-            assert_eq!(kind.input_port_signal(port), Some(SignalKind::Control), "{id} in {port}");
+            assert_eq!(
+                kind.input_port_signal(port),
+                Some(SignalKind::Control),
+                "{id} in {port}"
+            );
             assert!(kind.input_port_name(port).is_some());
         }
         for port in 0..kind.output_port_count() {
@@ -497,10 +541,15 @@ fn every_pack_catalog_parameter_reads_back_its_target() {
         let kind = spec
             .node_kind(spec.a as f32, spec.b as f32, packs::official_registry())
             .unwrap_or_else(|| panic!("{} has no pack factory", spec.id));
-        let audio_in = signal_inputs(&kind) > 0 && kind.input_port_signal(0) == Some(SignalKind::Audio);
+        let audio_in =
+            signal_inputs(&kind) > 0 && kind.input_port_signal(0) == Some(SignalKind::Audio);
         let audio_out = kind.output_port_signal(0) == Some(SignalKind::Audio);
         let graph = GraphDescription {
-            nodes: vec![node(1, NodeKind::InputRaw), node(2, kind), node(3, NodeKind::Output)],
+            nodes: vec![
+                node(1, NodeKind::InputRaw),
+                node(2, kind),
+                node(3, NodeKind::Output),
+            ],
             connections: if audio_in && audio_out {
                 vec![edge(1, 2, 0), edge(2, 3, 0)]
             } else if audio_out {
@@ -518,7 +567,8 @@ fn every_pack_catalog_parameter_reads_back_its_target() {
         }
         for parameter in manifold_core::parameter_catalog::workspace_parameters(spec.id) {
             assert!(
-                plan.parameter_target(2, parameter.id).is_some_and(f32::is_finite),
+                plan.parameter_target(2, parameter.id)
+                    .is_some_and(f32::is_finite),
                 "{} parameter {} has no target readback",
                 spec.id,
                 parameter.id
@@ -530,8 +580,17 @@ fn every_pack_catalog_parameter_reads_back_its_target() {
 #[test]
 fn partial_sets_flow_through_a_morph_and_a_temporal_table_into_sine_banks() {
     let single = |frequency: f32| {
-        let mut set = PartialSet { fundamental: 220.0, count: 1, ..PartialSet::default() };
-        set.partials[0] = Partial { frequency, amplitude: 1.0, phase: 0.0, decay_rate: 0.0 };
+        let mut set = PartialSet {
+            fundamental: 220.0,
+            count: 1,
+            ..PartialSet::default()
+        };
+        set.partials[0] = Partial {
+            frequency,
+            amplitude: 1.0,
+            phase: 0.0,
+            decay_rate: 0.0,
+        };
         set
     };
     // Play the sets at their reference fundamental; the bank's default amplitude is silent.
@@ -539,13 +598,19 @@ fn partial_sets_flow_through_a_morph_and_a_temporal_table_into_sine_banks() {
     let bank = pack("sine-bank");
     assert_eq!(bank.input_port_name(1).as_deref(), Some("partials"));
     assert_eq!(bank.input_port_signal(1), Some(SignalKind::Partials));
-    assert_eq!(pack("partial-morph").output_port_signal(0), Some(SignalKind::Partials));
+    assert_eq!(
+        pack("partial-morph").output_port_signal(0),
+        Some(SignalKind::Partials)
+    );
     // A partials output cannot feed an audio input.
     let bad = GraphDescription {
         nodes: vec![node(3, NodeKind::Output), node(10, pack("partial-set"))],
         connections: vec![edge(10, 3, 0)],
     };
-    assert!(matches!(compile(&bad, 8_000.0, 200), Err(GraphError::SignalTypeMismatch(10, 3, 0))));
+    assert!(matches!(
+        compile(&bad, 8_000.0, 200),
+        Err(GraphError::SignalTypeMismatch(10, 3, 0))
+    ));
     // set A -> morph.a, set B -> morph.b, morph -> bank.partials -> output.
     let graph = GraphDescription {
         nodes: vec![
@@ -555,32 +620,61 @@ fn partial_sets_flow_through_a_morph_and_a_temporal_table_into_sine_banks() {
             node(12, pack("partial-morph")),
             node(13, bank.clone()),
         ],
-        connections: vec![port(10, 0, 12, 0), port(11, 0, 12, 1), port(12, 0, 13, 1), edge(13, 3, 0)],
+        connections: vec![
+            port(10, 0, 12, 0),
+            port(11, 0, 12, 1),
+            port(12, 0, 13, 1),
+            edge(13, 3, 0),
+        ],
     };
     let mut plan = compile(&graph, 8_000.0, 200).unwrap();
     settle(&mut plan, 13, &bank_voice);
     assert!(plan.load_partials_target(10, 0, single(220.0)));
     assert!(plan.load_partials_target(11, 0, single(660.0)));
-    assert!(!plan.load_partials_target(10, 1, single(220.0)), "a set source has one target");
+    assert!(
+        !plan.load_partials_target(10, 1, single(220.0)),
+        "a set source has one target"
+    );
     let silence = [0.0; 200];
-    let crossings = |buffer: &[f32]| buffer.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+    let crossings = |buffer: &[f32]| {
+        buffer
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count()
+    };
     let mut out = [vec![0.0; 200], vec![0.0; 200]];
     for _ in 0..8 {
         let [l, r] = &mut out;
-        plan.process_with_events([&silence, &silence], [l, r], &[]).unwrap();
+        plan.process_with_events([&silence, &silence], [l, r], &[])
+            .unwrap();
     }
-    assert!((5..=6).contains(&crossings(&out[0])), "morph at A plays 220 Hz: {}", crossings(&out[0]));
+    assert!(
+        (5..=6).contains(&crossings(&out[0])),
+        "morph at A plays 220 Hz: {}",
+        crossings(&out[0])
+    );
     assert!(plan.set_parameter(12, 0, 1.0), "morph position to B");
     for _ in 0..12 {
         let [l, r] = &mut out;
-        plan.process_with_events([&silence, &silence], [l, r], &[]).unwrap();
+        plan.process_with_events([&silence, &silence], [l, r], &[])
+            .unwrap();
     }
-    assert!((16..=17).contains(&crossings(&out[0])), "morph at B plays 660 Hz: {}", crossings(&out[0]));
+    assert!(
+        (16..=17).contains(&crossings(&out[0])),
+        "morph at B plays 660 Hz: {}",
+        crossings(&out[0])
+    );
     // A temporal table swept by a constant position through cv-math.
     let temporal = GraphDescription {
         nodes: vec![
             node(3, NodeKind::Output),
-            node(20, NodeKind::CvMath { operation: 0, constant: 0.0 }),
+            node(
+                20,
+                NodeKind::CvMath {
+                    operation: 0,
+                    constant: 0.0,
+                },
+            ),
             node(21, pack("temporal-resynth")),
             node(22, bank),
         ],
@@ -594,15 +688,28 @@ fn partial_sets_flow_through_a_morph_and_a_temporal_table_into_sine_banks() {
     assert!(plan.set_parameter(21, 0, 0.0), "no smoothing: frames step");
     for _ in 0..8 {
         let [l, r] = &mut out;
-        plan.process_with_events([&silence, &silence], [l, r], &[]).unwrap();
+        plan.process_with_events([&silence, &silence], [l, r], &[])
+            .unwrap();
     }
-    assert!((5..=6).contains(&crossings(&out[0])), "position 0 plays frame 0: {}", crossings(&out[0]));
-    assert!(plan.set_parameter(20, 1, 0.5), "cv-math constant moves the position to the middle frame");
+    assert!(
+        (5..=6).contains(&crossings(&out[0])),
+        "position 0 plays frame 0: {}",
+        crossings(&out[0])
+    );
+    assert!(
+        plan.set_parameter(20, 1, 0.5),
+        "cv-math constant moves the position to the middle frame"
+    );
     for _ in 0..12 {
         let [l, r] = &mut out;
-        plan.process_with_events([&silence, &silence], [l, r], &[]).unwrap();
+        plan.process_with_events([&silence, &silence], [l, r], &[])
+            .unwrap();
     }
-    assert!((10..=12).contains(&crossings(&out[0])), "position 0.5 plays frame 1: {}", crossings(&out[0]));
+    assert!(
+        (10..=12).contains(&crossings(&out[0])),
+        "position 0.5 plays frame 1: {}",
+        crossings(&out[0])
+    );
 }
 
 #[test]
@@ -611,10 +718,17 @@ fn keytrack_ratio_and_motion_retrigger_drive_a_sample_region_through_ports() {
     // midi -> allocator(1) -> keytrack(sample mode, root 69) -> ratio -> region speed port;
     // midi -> region; region -> output. A 400-frame 8 kHz ramp sample.
     let region = pack("sample-region");
-    let speed_port = signal_inputs(&region) + region.parameter_port_ids().iter().position(|id| *id == 0).unwrap();
+    let speed_port = signal_inputs(&region)
+        + region
+            .parameter_port_ids()
+            .iter()
+            .position(|id| *id == 0)
+            .unwrap();
     assert_eq!(region.input_port_name(1).as_deref(), Some("trigger"));
     assert_eq!(region.input_port_signal(1), Some(SignalKind::Control));
-    let keytrack = NodeKind::Keytrack { params: [69.0, 0.0, 1.0] };
+    let keytrack = NodeKind::Keytrack {
+        params: [69.0, 0.0, 1.0],
+    };
     assert_eq!(keytrack.output_port_name(1), Some("ratio"));
     let graph = GraphDescription {
         nodes: vec![
@@ -634,16 +748,34 @@ fn keytrack_ratio_and_motion_retrigger_drive_a_sample_region_through_ports() {
     };
     let mut plan = compile(&graph, 8_000.0, 100).unwrap();
     // One cycle of a 20 Hz sine over 400 frames: at speed 1 it lasts four blocks.
-    let sample: Vec<f32> = (0..400).flat_map(|n| { let v = (n as f32 / 400.0 * std::f32::consts::TAU).sin(); [v, v] }).collect();
+    let sample: Vec<f32> = (0..400)
+        .flat_map(|n| {
+            let v = (n as f32 / 400.0 * std::f32::consts::TAU).sin();
+            [v, v]
+        })
+        .collect();
     assert!(plan.load_sample_stereo(6, sample.clone(), 8_000.0));
     assert!(plan.set_parameter(6, 2, 1.0), "one-shot");
     let silence = [0.0; 100];
-    let on = |note| TimedEvent { node: 2, offset: 0, kind: EventKind::NoteOn { channel: 0, note, velocity: 100 } };
-    let off = |note| TimedEvent { node: 2, offset: 0, kind: EventKind::NoteOff { channel: 0, note } };
+    let on = |note| TimedEvent {
+        node: 2,
+        offset: 0,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note,
+            velocity: 100,
+        },
+    };
+    let off = |note| TimedEvent {
+        node: 2,
+        offset: 0,
+        kind: EventKind::NoteOff { channel: 0, note },
+    };
     let play = |plan: &mut ExecutionPlan, events: &[TimedEvent]| {
         let mut out = [vec![0.0; 100], vec![0.0; 100]];
         let [l, r] = &mut out;
-        plan.process_with_events([&silence, &silence], [l, r], events).unwrap();
+        plan.process_with_events([&silence, &silence], [l, r], events)
+            .unwrap();
         out[0].iter().map(|v| v * v).sum::<f32>()
     };
     // A4 is the root: speed 1, the sample is still sounding in its fourth block.
@@ -661,7 +793,12 @@ fn keytrack_ratio_and_motion_retrigger_drive_a_sample_region_through_ports() {
         nodes: vec![
             node(3, NodeKind::Output),
             node(7, NodeKind::ControlValue { value: 80.0 }),
-            node(8, NodeKind::PitchMotion { params: MOTION_DEFAULTS }),
+            node(
+                8,
+                NodeKind::PitchMotion {
+                    params: MOTION_DEFAULTS,
+                },
+            ),
             node(9, region),
         ],
         connections: vec![port(7, 0, 8, 0), port(8, 3, 9, 1), edge(9, 3, 0)],
@@ -680,15 +817,27 @@ fn keytrack_ratio_and_motion_retrigger_drive_a_sample_region_through_ports() {
     for _ in 0..6 {
         play(&mut plan, &[]);
     }
-    assert!(play(&mut plan, &[]) < 1e-9, "without retriggers the one-shot ends");
+    assert!(
+        play(&mut plan, &[]) < 1e-9,
+        "without retriggers the one-shot ends"
+    );
 }
 
 #[test]
 fn sample_region_playhead_outputs_drive_level_and_gate_downstream() {
     // midi -> region (one-shot); region.position -> osc level port;
     // region.playing -> modulated-gain cv; osc -> gain -> output.
-    let osc = NodeKind::Oscillator { frequency: 400.0, amplitude: 1.0, waveform: 0 };
-    let level_port = signal_inputs(&osc) + osc.parameter_port_ids().iter().position(|id| *id == 2).unwrap();
+    let osc = NodeKind::Oscillator {
+        frequency: 400.0,
+        amplitude: 1.0,
+        waveform: 0,
+    };
+    let level_port = signal_inputs(&osc)
+        + osc
+            .parameter_port_ids()
+            .iter()
+            .position(|id| *id == 2)
+            .unwrap();
     let region = pack("sample-region");
     assert_eq!(region.output_port_label(1).as_deref(), Some("position"));
     assert_eq!(region.output_port_label(2).as_deref(), Some("playing"));
@@ -700,7 +849,13 @@ fn sample_region_playhead_outputs_drive_level_and_gate_downstream() {
             node(3, NodeKind::Output),
             node(5, region),
             node(10, osc),
-            node(20, NodeKind::ModulatedGain { base: 0.0, depth: 1.0 }),
+            node(
+                20,
+                NodeKind::ModulatedGain {
+                    base: 0.0,
+                    depth: 1.0,
+                },
+            ),
         ],
         connections: vec![
             edge(2, 5, 0),
@@ -718,23 +873,37 @@ fn sample_region_playhead_outputs_drive_level_and_gate_downstream() {
     let energy = |buffer: &[f32]| buffer.iter().map(|v| v * v).sum::<f32>() / buffer.len() as f32;
     let [before, _] = process(&mut plan, &silence, &silence);
     assert!(energy(&before) < 1e-9, "gate closed before a trigger");
-    let on = TimedEvent { node: 2, offset: 0, kind: EventKind::NoteOn { channel: 0, note: 60, velocity: 100 } };
+    let on = TimedEvent {
+        node: 2,
+        offset: 0,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        },
+    };
     let mut out = [vec![0.0; 100], vec![0.0; 100]];
     let [l, r] = &mut out;
-    plan.process_with_events([&silence, &silence], [l, r], &[on]).unwrap();
+    plan.process_with_events([&silence, &silence], [l, r], &[on])
+        .unwrap();
     let mut levels = vec![energy(&out[0])];
     for _ in 0..3 {
         let [l, r] = &mut out;
-        plan.process_with_events([&silence, &silence], [l, r], &[]).unwrap();
+        plan.process_with_events([&silence, &silence], [l, r], &[])
+            .unwrap();
         levels.push(energy(&out[0]));
     }
     // Level follows the playhead from 0 towards 1 across the four blocks.
-    assert!(levels.windows(2).all(|w| w[1] > w[0] * 1.2), "rising: {levels:?}");
+    assert!(
+        levels.windows(2).all(|w| w[1] > w[0] * 1.2),
+        "rising: {levels:?}"
+    );
     assert!(levels[3] > 0.05, "near full level at the end: {levels:?}");
     // The one-shot ends: playing drops and the gate closes again.
     for _ in 0..2 {
         let [l, r] = &mut out;
-        plan.process_with_events([&silence, &silence], [l, r], &[]).unwrap();
+        plan.process_with_events([&silence, &silence], [l, r], &[])
+            .unwrap();
     }
     assert!(energy(&out[0]) < 1e-9, "gate closed after the one-shot");
 }
@@ -751,13 +920,20 @@ fn loop_layer_take_survives_save_and_reload() {
             node(4, NodeKind::ControlValue { value: 0.0 }),
             node(5, NodeKind::ControlValue { value: 0.0 }),
         ],
-        connections: vec![edge(1, 2, 0), edge(2, 3, 0), port(4, 0, 2, 1), port(5, 0, 2, 2)],
+        connections: vec![
+            edge(1, 2, 0),
+            edge(2, 3, 0),
+            port(4, 0, 2, 1),
+            port(5, 0, 2, 2),
+        ],
     };
     let mut plan = compile(&graph, 1_000.0, 100).unwrap();
     // Ten blocks of a ramp, then commit one bar (2,000 frames at 120 bpm
     // is more than captured; commit 0.5 bar = 1,000 frames).
     for block in 0..10 {
-        let signal: Vec<f32> = (0..100).map(|n| ((block * 100 + n) % 250) as f32 / 250.0).collect();
+        let signal: Vec<f32> = (0..100)
+            .map(|n| ((block * 100 + n) % 250) as f32 / 250.0)
+            .collect();
         process(&mut plan, &signal, &signal);
     }
     assert!(plan.set_parameter(4, 0, 0.5));
@@ -765,18 +941,27 @@ fn loop_layer_take_survives_save_and_reload() {
     process(&mut plan, &silence, &silence);
     assert!(plan.set_parameter(4, 0, 0.0));
     process(&mut plan, &silence, &silence);
-    let frames = plan.stable_capture_length(2).expect("committed loop is stable");
+    let frames = plan
+        .stable_capture_length(2)
+        .expect("committed loop is stable");
     assert_eq!(frames, 1_000);
     let revision = plan.capture_revision(2).unwrap();
     let mut saved = vec![0.0; frames * 2];
     assert_eq!(plan.copy_capture_interleaved(2, 0, &mut saved), frames);
     assert_eq!(plan.capture_revision(2), Some(revision));
-    assert!(saved.iter().any(|v: &f32| v.abs() > 0.1), "saved take carries audio");
+    assert!(
+        saved.iter().any(|v: &f32| v.abs() > 0.1),
+        "saved take carries audio"
+    );
 
     let mut reopened = compile(&graph, 1_000.0, 100).unwrap();
     assert!(reopened.load_sample_stereo(2, saved.clone(), 1_000.0));
     assert_eq!(reopened.stable_capture_length(2), Some(frames));
-    assert_eq!(reopened.node_meter(2, 2), Some(0.0), "reopened transport is stopped");
+    assert_eq!(
+        reopened.node_meter(2, 2),
+        Some(0.0),
+        "reopened transport is stopped"
+    );
     assert!(reopened.set_parameter(5, 0, 1.0)); // play gate
     let [left, _] = process(&mut reopened, &silence, &silence);
     let expected: Vec<f32> = saved.iter().step_by(2).take(100).copied().collect();
@@ -798,11 +983,35 @@ fn clock_edge_and_ramp_compose_into_a_tempo_synced_sweep() {
         nodes: vec![
             node(1, NodeKind::InputRaw),
             node(3, NodeKind::Output),
-            node(4, NodeKind::Clock { tempo: 120.0, division: 2 }),
-            node(5, NodeKind::EdgeDetector { threshold: 0.5, hold_ms: 0.0 }),
-            node(6, NodeKind::Ramp { duration_ms: 200.0, mode: 0 }),
+            node(
+                4,
+                NodeKind::Clock {
+                    tempo: 120.0,
+                    division: 2,
+                },
+            ),
+            node(
+                5,
+                NodeKind::EdgeDetector {
+                    threshold: 0.5,
+                    hold_ms: 0.0,
+                },
+            ),
+            node(
+                6,
+                NodeKind::Ramp {
+                    duration_ms: 200.0,
+                    mode: 0,
+                },
+            ),
             node(7, pack_with("mid-side", 0.0, 1.0)),
-            node(8, NodeKind::ModulatedGain { base: 0.0, depth: 1.0 }),
+            node(
+                8,
+                NodeKind::ModulatedGain {
+                    base: 0.0,
+                    depth: 1.0,
+                },
+            ),
         ],
         connections: vec![
             port(4, 1, 5, 0),
@@ -830,6 +1039,10 @@ fn clock_edge_and_ramp_compose_into_a_tempo_synced_sweep() {
     // path: with the ramp held at 1, equal channels give a mid of 0.5·√2
     // and no side.
     let [left, right] = process(&mut plan, &signal, &signal);
-    assert!((left[50] - 0.5 * std::f32::consts::SQRT_2).abs() < 1e-3, "{}", left[50]);
+    assert!(
+        (left[50] - 0.5 * std::f32::consts::SQRT_2).abs() < 1e-3,
+        "{}",
+        left[50]
+    );
     assert!(right[50].abs() < 1e-5);
 }

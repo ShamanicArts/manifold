@@ -70,9 +70,9 @@ pub fn render(runtime: &mut PreparedNativeProject, frame: usize) -> [[f32; 128];
     output
 }
 pub fn append(tape: &mut Vec<f32>, block: &[[f32; 128]; 2]) {
-    for index in 0..128 {
-        tape.push(block[0][index]);
-        tape.push(block[1][index]);
+    for (&left, &right) in block[0].iter().zip(&block[1]) {
+        tape.push(left);
+        tape.push(right);
     }
 }
 pub fn assert_take(actual: &[u8], reference: &[u8]) {

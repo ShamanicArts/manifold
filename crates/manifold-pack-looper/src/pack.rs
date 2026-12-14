@@ -27,8 +27,8 @@
 //! - `slot 1`: staged snapshot buffer (`meta_out[0] = frames_copied`, `data_out = interleaved stereo`)
 
 use manifold_node::{
-    resource, CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry,
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry, resource,
 };
 
 /// `loop-capture`: records a take into its capture ring; the take is saved
@@ -80,7 +80,10 @@ pub fn ring_storage(type_id: &str, config: &CustomNodeConfig) -> Option<(f32, us
         "manifold/loop-layer" => (30.0, 3),
         _ => return None,
     };
-    Some((config.get_f32("capacitySeconds").unwrap_or(default_seconds), rings))
+    Some((
+        config.get_f32("capacitySeconds").unwrap_or(default_seconds),
+        rings,
+    ))
 }
 
 pub const CMD_RESERVE_STAGING: u32 = 1;
@@ -128,7 +131,10 @@ impl CustomNode for LoopCapturePackNode {
             11 => self.node.stable_capture_length().map(|v| v as f32),
             12 => Some(self.node.revision() as f32),
             13 => Some(self.node.capacity() as f32),
-            14 => self.node.retrospective_cursor().map(|(offset, _)| offset as f32),
+            14 => self
+                .node
+                .retrospective_cursor()
+                .map(|(offset, _)| offset as f32),
             15 => Some(match self.node.staged_status() {
                 None => 0.0,
                 Some(false) => 1.0,
@@ -147,7 +153,8 @@ impl CustomNode for LoopCapturePackNode {
         if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
         }
-        self.node.load_stereo(data.to_vec(), meta[0], self.sample_rate)
+        self.node
+            .load_stereo(data.to_vec(), meta[0], self.sample_rate)
     }
 
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
@@ -186,7 +193,8 @@ impl CustomNode for LoopCapturePackNode {
                 if args.len() != 1 || !args[0].is_finite() || args[0] < 0.0 {
                     return false;
                 }
-                self.node.begin_staged_snapshot_recent(args[0].round() as usize)
+                self.node
+                    .begin_staged_snapshot_recent(args[0].round() as usize)
             }
             _ => false,
         }
@@ -239,9 +247,11 @@ impl CustomNode for LoopCapturePackNode {
             let params = [
                 meta[0], meta[1], meta[2], meta[3], meta[4], meta[5], meta[6],
             ];
-            self.node.transfer_owned_history_from(&mut prev.node, params)
+            self.node
+                .transfer_owned_history_from(&mut prev.node, params)
         } else if meta.is_empty() {
-            self.node.transfer_retrospective_history_from(&mut prev.node)
+            self.node
+                .transfer_retrospective_history_from(&mut prev.node)
         } else {
             false
         }
@@ -413,7 +423,8 @@ impl CustomNode for LoopLayerPackNode {
         if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
         }
-        self.node.load_stereo(data.to_vec(), meta[0], self.sample_rate)
+        self.node
+            .load_stereo(data.to_vec(), meta[0], self.sample_rate)
     }
 
     fn export_resource(
@@ -581,7 +592,10 @@ pub fn playback_gate_factory() -> PlaybackGateFactory {
         type_id: "manifold/playback-gate".into(),
         display_name: "Playback Gate".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::audio("audio"), CustomPortSpec::control("playing")],
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("playing"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![param(0, "muted", 0.0, 1.0, 0.0, true)],
     })
@@ -789,7 +803,10 @@ pub fn record_state_factory() -> RecordStateFactory {
         type_id: "manifold/record-state".into(),
         display_name: "Record State".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::control("record"), CustomPortSpec::control("stop")],
+        inputs: vec![
+            CustomPortSpec::control("record"),
+            CustomPortSpec::control("stop"),
+        ],
         outputs: vec![
             CustomPortSpec::control("recording"),
             CustomPortSpec::control("recorded"),
@@ -932,8 +949,14 @@ pub fn musical_quantizer_factory() -> MusicalQuantizerFactory {
         type_id: "manifold/musical-quantizer".into(),
         display_name: "Musical Quantizer".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::control("frames"), CustomPortSpec::control("tempo")],
-        outputs: vec![CustomPortSpec::control("frames"), CustomPortSpec::control("bars")],
+        inputs: vec![
+            CustomPortSpec::control("frames"),
+            CustomPortSpec::control("tempo"),
+        ],
+        outputs: vec![
+            CustomPortSpec::control("frames"),
+            CustomPortSpec::control("bars"),
+        ],
         parameters: vec![
             param(0, "divisions", 1.0, 127.0, 31.0, true),
             param(1, "tempo", 20.0, 300.0, 120.0, false),
@@ -1026,7 +1049,10 @@ pub fn tempo_inference_factory() -> TempoInferenceFactory {
         display_name: "Tempo Inference".into(),
         version: "0.1.0".into(),
         inputs: vec![CustomPortSpec::control("take")],
-        outputs: vec![CustomPortSpec::control("tempo"), CustomPortSpec::control("bars")],
+        outputs: vec![
+            CustomPortSpec::control("tempo"),
+            CustomPortSpec::control("bars"),
+        ],
         parameters: vec![param(0, "targetBpm", 20.0, 300.0, 120.0, false)],
     })
 }

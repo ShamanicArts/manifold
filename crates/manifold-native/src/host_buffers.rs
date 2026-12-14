@@ -279,7 +279,7 @@ impl HostBuffers {
     /// Primary output only; mono is duplicated for the stereo analysis tap.
     pub fn output_stereo(&self, frames: usize) -> [&[f32]; 2] {
         let frames = frames.min(self.max_frames);
-        let left = self.output.get(0).map_or(&[][..], |pcm| &pcm[..frames]);
+        let left = self.output.first().map_or(&[][..], |pcm| &pcm[..frames]);
         let right = self.output.get(1).map_or(left, |pcm| &pcm[..frames]);
         [left, right]
     }

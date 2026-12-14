@@ -89,8 +89,7 @@ impl EnvelopeFollower {
         let release_coefficient =
             (-1.0 / ((self.current[1] * 0.001).max(0.0001) * self.sample_rate)).exp();
         let mut sum = 0.0;
-        for channel in 0..2 {
-            let sample = input[channel];
+        for (channel, &sample) in input.iter().enumerate().take(2) {
             let hp = hp_coefficient * (self.hp_state[channel] + sample - self.hp_input[channel]);
             self.hp_input[channel] = sample;
             self.hp_state[channel] = hp;

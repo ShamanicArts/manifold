@@ -32,7 +32,11 @@ impl MidiCv {
     pub fn new(sample_rate: f32, source: MidiCvSource, params: &[f32]) -> Self {
         let mut node = Self {
             source,
-            sample_rate: if sample_rate > 1.0 { sample_rate } else { 48_000.0 },
+            sample_rate: if sample_rate > 1.0 {
+                sample_rate
+            } else {
+                48_000.0
+            },
             controller: 1,
             channel: ANY_CHANNEL,
             smooth_ms: 5.0,
@@ -136,34 +140,64 @@ mod tests {
     #[test]
     fn cc_follows_its_controller_and_channel_only() {
         let mut node = MidiCv::new(8_000.0, MidiCvSource::ControlChange, &[74.0, 2.0, 0.0]);
-        node.event(EventKind::ControlChange { channel: 2, controller: 1, value: 127 });
-        node.event(EventKind::ControlChange { channel: 0, controller: 74, value: 127 });
+        node.event(EventKind::ControlChange {
+            channel: 2,
+            controller: 1,
+            value: 127,
+        });
+        node.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 74,
+            value: 127,
+        });
         let mut out = [0.0; 4];
         node.process(&mut out);
         assert_eq!(out, [0.0; 4], "other controller and other channel ignored");
-        node.event(EventKind::ControlChange { channel: 2, controller: 74, value: 127 });
+        node.event(EventKind::ControlChange {
+            channel: 2,
+            controller: 74,
+            value: 127,
+        });
         node.process(&mut out);
         assert_eq!(out, [1.0; 4], "no smoothing: immediate");
         assert_eq!(node.target_parameter(0), Some(74.0));
         assert!(node.set_parameter(1, f32::from(ANY_CHANNEL)));
-        node.event(EventKind::ControlChange { channel: 9, controller: 74, value: 0 });
+        node.event(EventKind::ControlChange {
+            channel: 9,
+            controller: 74,
+            value: 0,
+        });
         node.process(&mut out);
         assert_eq!(out, [0.0; 4], "any channel");
     }
 
     #[test]
     fn bend_is_bipolar_and_smoothing_ramps() {
-        let mut node = MidiCv::new(8_000.0, MidiCvSource::PitchBend, &[ANY_CHANNEL as f32, 10.0]);
+        let mut node = MidiCv::new(
+            8_000.0,
+            MidiCvSource::PitchBend,
+            &[ANY_CHANNEL as f32, 10.0],
+        );
         assert_eq!(node.target_parameter(1), Some(10.0));
-        assert_eq!(node.target_parameter(2), None, "bend has no controller parameter");
+        assert_eq!(
+            node.target_parameter(2),
+            None,
+            "bend has no controller parameter"
+        );
         let mut out = [0.0; 80];
         node.process(&mut out);
         assert!(out.iter().all(|v| *v == 0.0), "at rest");
-        node.event(EventKind::PitchBend { channel: 0, value: 16383 });
+        node.event(EventKind::PitchBend {
+            channel: 0,
+            value: 16383,
+        });
         node.process(&mut out);
         assert!(out[0] > 0.0 && out[0] < 0.1, "ramps from rest: {}", out[0]);
         assert!(out[79] > out[0], "still rising within 10 ms");
-        node.event(EventKind::PitchBend { channel: 0, value: 0 });
+        node.event(EventKind::PitchBend {
+            channel: 0,
+            value: 0,
+        });
         for _ in 0..20 {
             node.process(&mut out);
         }

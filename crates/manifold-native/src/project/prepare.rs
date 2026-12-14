@@ -152,9 +152,15 @@ impl NativeProject {
         let mut capture_capacity = 0;
         for node in &self.graph.nodes {
             // Disconnected non-patchable loops can be absent from the plan.
-            let Some(caps) = processor.plan.node_capabilities(node.id) else { continue; };
-            if !caps.capture_ring { continue; }
-            let Some(frames) = processor.capture_capacity(node.id) else { continue; };
+            let Some(caps) = processor.plan.node_capabilities(node.id) else {
+                continue;
+            };
+            if !caps.capture_ring {
+                continue;
+            }
+            let Some(frames) = processor.capture_capacity(node.id) else {
+                continue;
+            };
             if !processor.reserve_capture_staging(node.id, frames) {
                 return Err(ProjectError::Invalid("capture staging allocation"));
             }
@@ -241,7 +247,9 @@ impl NativeProject {
         }
         processor.refresh_parameter_values_from_plan();
         for binding in self.host_bindings {
-            processor.slot_bindings.insert(binding.slot, binding.graph_parameter);
+            processor
+                .slot_bindings
+                .insert(binding.slot, binding.graph_parameter);
         }
         let node_identities = document["signal"]["nodes"]
             .as_array()

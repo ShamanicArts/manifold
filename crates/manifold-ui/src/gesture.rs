@@ -29,7 +29,11 @@ impl ParameterGesture {
         }
         // Mapped controls publish one at a time; parameters go together.
         let operation = &self.latest.values().next()?.2;
-        let limit = if operation == "control.set" { 1 } else { usize::MAX };
+        let limit = if operation == "control.set" {
+            1
+        } else {
+            usize::MAX
+        };
         let edits: Vec<_> = self
             .latest
             .iter()
