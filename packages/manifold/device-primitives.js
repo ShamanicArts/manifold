@@ -55,7 +55,6 @@ export {
   midiTranspose,
   midiVelocityMapper,
   mixer,
-  mixer9,
   modulatedGain,
   modulatedSvf,
   multitapDelay,

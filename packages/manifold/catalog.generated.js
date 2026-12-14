@@ -5102,162 +5102,6 @@ export const PORT_CATALOG = {
       }
     ]
   },
-  "mixer9": {
-    "args": {
-      "a": 9.0,
-      "b": 1.0
-    },
-    "code": 9,
-    "configuration": {},
-    "inputs": [
-      {
-        "name": "in-1",
-        "signal": "audio"
-      },
-      {
-        "name": "in-2",
-        "signal": "audio"
-      },
-      {
-        "name": "in-3",
-        "signal": "audio"
-      },
-      {
-        "name": "in-4",
-        "signal": "audio"
-      },
-      {
-        "name": "in-5",
-        "signal": "audio"
-      },
-      {
-        "name": "in-6",
-        "signal": "audio"
-      },
-      {
-        "name": "in-7",
-        "signal": "audio"
-      },
-      {
-        "name": "in-8",
-        "signal": "audio"
-      },
-      {
-        "name": "in-9",
-        "signal": "audio"
-      },
-      {
-        "name": "parameter:0",
-        "parameter": 0,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:1",
-        "parameter": 1,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:2",
-        "parameter": 2,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:3",
-        "parameter": 3,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:4",
-        "parameter": 4,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:5",
-        "parameter": 5,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:6",
-        "parameter": 6,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:7",
-        "parameter": 7,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:8",
-        "parameter": 8,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:9",
-        "parameter": 9,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:33",
-        "parameter": 33,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:34",
-        "parameter": 34,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:35",
-        "parameter": 35,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:36",
-        "parameter": 36,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:37",
-        "parameter": 37,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:38",
-        "parameter": 38,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:39",
-        "parameter": 39,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:40",
-        "parameter": 40,
-        "signal": "control"
-      },
-      {
-        "name": "parameter:41",
-        "parameter": 41,
-        "signal": "control"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "out",
-        "signal": "audio"
-      }
-    ],
-    "parameters": [
-      {
-        "default": 1.0,
-        "discrete": false,
-        "id": 0,
-        "max": 2.0,
-        "min": 0.0
-      }
-    ]
-  },
   "modulated-gain": {
     "args": {
       "a": 0.5,
@@ -8301,7 +8145,7 @@ export const PORT_CATALOG = {
         "default": 0.75,
         "discrete": false,
         "id": 2,
-        "max": 2.0,
+        "max": 1.0,
         "min": 0.1
       },
       {
@@ -8960,11 +8804,6 @@ export const PORT_CATALOG = {
         "name": "parameter:6",
         "parameter": 6,
         "signal": "control"
-      },
-      {
-        "name": "parameter:7",
-        "parameter": 7,
-        "signal": "control"
       }
     ],
     "outputs": [
@@ -9022,13 +8861,6 @@ export const PORT_CATALOG = {
         "id": 6,
         "max": 1.0,
         "min": 0.0
-      },
-      {
-        "default": 2.0,
-        "discrete": true,
-        "id": 7,
-        "max": 4.0,
-        "min": 1.0
       }
     ]
   }
