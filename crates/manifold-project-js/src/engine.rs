@@ -18,6 +18,13 @@ pub trait ScriptEngine {
     -> Result<Option<Vec<u8>>, ScriptError>;
     fn take_command(&self) -> Option<HostCommand>;
     fn acknowledge(&self, id: u64, accepted: bool) -> Result<Option<Vec<u8>>, ScriptError>;
+
+    /// The live controller (its closures, counters, PRNG state) as bytes that
+    /// restore into a fresh instance between calls. `None` when the engine
+    /// cannot save a running controller (QuickJS).
+    fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
+        Ok(None)
+    }
 }
 
 /// Shared call-budget classification for interactive vs authoring requests.
