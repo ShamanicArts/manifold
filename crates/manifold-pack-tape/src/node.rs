@@ -28,7 +28,7 @@ use manifold_node::{
     CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry, resource,
 };
 
-use crate::tape_deck::{CaptureSource, MATRIX_STEPS, TapeDeck};
+use crate::tape_deck::{CAPTURE_STRIP_BARS, CaptureSource, MATRIX_STEPS, TapeDeck};
 
 /// `export_resource` slot for the 9-strip compressing retrospective capture plane.
 pub const CAPTURE_STRIPS_SLOT: u32 = 0xFFFF;
@@ -142,11 +142,14 @@ impl CustomNode for TapeDeckNode {
         match kind {
             resource::PEAKS => {
                 if slot == CAPTURE_STRIPS_SLOT {
-                    if meta_out.is_empty() && data_out.is_empty() {
+                    let strip_count = CAPTURE_STRIP_BARS.len();
+                    let bins = data_out.len() / strip_count;
+                    if bins == 0 {
                         return Some((0, 0));
                     }
-                    self.deck.fill_capture_strips(data_out.len(), data_out);
-                    return Some((0, data_out.len()));
+                    let count = bins * strip_count;
+                    self.deck.fill_capture_strips(bins, &mut data_out[..count]);
+                    return Some((0, count));
                 }
                 let track = self.deck.track(slot as usize)?;
                 let meta_written = if let Some(first) = meta_out.first_mut() {
@@ -410,5 +413,23 @@ mod tests {
         let peak_ptr = host.export_ptr();
         let peaks = unsafe { std::slice::from_raw_parts(peak_ptr.add(1), 16) };
         assert!(peaks.iter().all(|&p| p > 0.3 && p <= 0.6));
+
+        // Feed audio into the external capture ring, then export the 9-strip capture plane.
+        let in_l = unsafe { std::slice::from_raw_parts_mut(host.input_ptr(handle, 0, 0), 256) };
+        let in_r = unsafe { std::slice::from_raw_parts_mut(host.input_ptr(handle, 0, 1), 256) };
+        in_l.fill(0.5);
+        in_r.fill(0.5);
+        assert_eq!(host.process(handle, 256), 1);
+
+        assert_eq!(
+            host.export_resource(handle, CAPTURE_STRIPS_SLOT, resource::PEAKS, 0, 0, 9 * 16),
+            1
+        );
+        assert_eq!(host.export_data_len(), 9 * 16);
+        let strips = unsafe { std::slice::from_raw_parts(host.export_ptr(), 9 * 16) };
+        assert!(
+            strips.iter().any(|&v| v > 0.4),
+            "capture strips should record audible input peaks"
+        );
     }
 }
