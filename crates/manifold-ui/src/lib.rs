@@ -1159,7 +1159,7 @@ mod interaction_tests {
             value: 0.5,
             ..Default::default()
         });
-        let mut frame = |view: &mut ProjectView, events| {
+        let frame = |view: &mut ProjectView, events| {
             view.control_geometry.clear();
             let mut output = context.run_ui(
                 egui::RawInput {
