@@ -60,7 +60,7 @@ export interface PackageController {
 }
 
 export function createDevicePackage(
-  deviceOrProject: Device | GraphWorkspaceProject,
+  deviceOrProject: Device | GraphWorkspaceProject | Pick<Device, 'toProjectJson'>,
   options?: CreateDevicePackageOptions,
 ): Promise<ProjectPackage>;
 export function createPluginExportManifest(

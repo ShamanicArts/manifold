@@ -202,7 +202,7 @@ clipDevice.connect(clipDevice.inputs.audio, clip.inputs.drive);
 // @ts-expect-error Only declared output names exist.
 clip.outputs.other;
 
-import { startInstrument, startEffect } from '@shamanicarts/manifold/browser';
+import { startInstrument, startEffect, loadSample } from '@shamanicarts/manifold/browser';
 import { createInstrument } from '@shamanicarts/manifold';
 async function playInBrowser(context: AudioContext, input: AudioNode) {
   const keys = createInstrument({ id: 'keys', name: 'Keys' });
@@ -213,6 +213,16 @@ async function playInBrowser(context: AudioContext, input: AudioNode) {
   const routed = await startInstrument(keys, { output, preparedWasmUrl: '/wire.wasm' });
   await routed.noteOn(64, 80);
   const fx = await startEffect(clipDevice, { input, output });
+  const desk = createDevice({ id: 'desk', name: 'Desk' });
+  desk.input('riff', audio.stereo);
+  desk.input('bass', audio.stereo);
+  desk.output('audio', audio.stereo);
+  const mix = await startEffect(desk, { inputs: { riff: input, bass: input }, output });
+  const saved: string = mix.toProjectJson();
+  await mix.close();
+  // @ts-expect-error Choose a single source or a map of named buses.
+  await startEffect(clipDevice, { input, inputs: { audio: input } });
+  keys.add(manifold.sampleInstrument).sample(await loadSample('key.wav'));
   const accepted: number = await fx.setControl(clipDrive, 2.8);
   await fx.setControl('drive', 2.8);
   await fx.setControl('/drive', 3);

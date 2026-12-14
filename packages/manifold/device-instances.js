@@ -147,7 +147,9 @@ export function addInstance(device, state, key, definition, options = {}) {
       return instance;
     },
     // Stereo-interleaved PCM owned by this sample or loop processor.
-    sample(pcm, { rate, label = '' } = {}) {
+    sample(source, options) {
+      const pcm = source instanceof Float32Array ? source : source?.pcm;
+      const { rate, label = '' } = options ?? source ?? {};
       if (!(pcm instanceof Float32Array) || !Number.isFinite(rate) || typeof label !== 'string')
         fail('sample expects interleaved stereo Float32Array PCM and { rate, label }');
       node.sample = { pcm: new Float32Array(pcm), rate, label };
