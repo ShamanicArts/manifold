@@ -76,6 +76,17 @@ Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold-ui-web` (
 
 ---
 
+### Score a movement offline
+
+Export the Device above as the default export of `synth.js`, leaving browser playback in the page. Play a note for two seconds and open the filter partway through it.
+
+```sh
+echo '{"notes":[{"note":60,"duration":2,"velocity":95}],"automation":[{"time":0.573,"control":"cutoff","value":4100}]}' > cues.json
+npx manifold render synth.js --score cues.json --seconds 3 --out phrase.wav
+```
+
+The same arrays work with `renderDevice(synth, { seconds: 3, notes, automation })` from `@shamanicarts/manifold/headless`. Supplying automation without notes suppresses the default demo chord in both JS and the CLI. Times are seconds rounded to the nearest sample. Changes apply in file order at a shared sample, after initial settings and before MIDI. Each node keeps its smoothing and its ringing tail. Set the render duration to include the decay.
+
 ## Install & Ship Targets
 
 You don't need to clone or run Manifold's local dev server to use it as a library. Pick whichever ecosystem you actually work in:
