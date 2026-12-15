@@ -60,6 +60,9 @@ npx manifold inspect generated.ts --confined --json
 #    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves controls change the sound:
 npx manifold render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
 npx manifold render instrument.js --note 60,64,67 --preset "Glass Arp" --analyze pitches --out take.wav
+#    Move a control while a note rings. Times are seconds, velocity is MIDI 0–127.
+echo '{"notes":[{"note":60,"duration":2}],"automation":[{"time":0.573,"control":"cutoff","value":4100}]}' > cues.json
+npx manifold render instrument.js --score cues.json --seconds 3 --out phrase.wav
 npx manifold render custom-fx.js --module ./my_node.wasm --input sine --compare fold=1:7
 npx manifold render generated.ts --confined --input chord --json
 

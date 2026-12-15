@@ -165,8 +165,15 @@ Verify DSP without a browser:
   manifold inspect synth.js
   manifold render synth.js --note 60,64,67 --preset "Glass Arp" --analyze pitches
   manifold render effect.js --input chord --compare cutoff=300:8000
-  manifold render effect.js --input chord --compare drive=1:18 --out /tmp/out.wav
+  manifold render effect.js --input chord --compare drive=1:18 --out out.wav
+  manifold render synth.js --score cues.json --seconds 3 --out phrase.wav
   manifold preview . --port 0
+
+cues.json example for a Device exposing cutoff
+  {"notes":[{"note":60,"start":0,"duration":2,"velocity":95}],
+   "automation":[{"time":0.573,"control":"cutoff","value":4100}]}
+Score times are seconds. Omit notes for a control-only score.
+Automation follows presets and --set, before same-sample MIDI. Values hold until changed.
 
 Checks every render reports: RMS/peak dBFS, DC offset, NaN/Inf count, clipping count,
 stereo correlation, diff RMS & audibleDifference for --compare, and pitch sequence.
