@@ -11,7 +11,16 @@ export interface HeadlessNoteEvent {
   readonly duration?: number;
 }
 
+/** A step in seconds, applied before MIDI at the nearest sample. Nodes retain their own smoothing. */
+export interface HeadlessControlEvent {
+  readonly time: number;
+  readonly control: string;
+  readonly value: number | string | boolean;
+}
+
 export interface HeadlessRenderOptions {
+  /** Supplying an automation lane suppresses the demo chord when notes are omitted. */
+  readonly automation?: readonly HeadlessControlEvent[];
   readonly sampleRate?: number;
   readonly seconds?: number;
   readonly input?: TestInputKind | readonly Float32Array[];
@@ -65,6 +74,7 @@ export interface HeadlessRenderResult {
   readonly channels: number;
   readonly frames: number;
   readonly outputs: Float32Array[];
+  /** Last requested value per path, including automation inside the rendered interval. */
   readonly appliedControls: Readonly<Record<string, number>>;
   readonly stats: AudioStats;
 }

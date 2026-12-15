@@ -15,7 +15,7 @@ Usage:
   manifold packs    [core | <pack-id>] [--json]
   manifold inspect  <device.js|.ts> [--confined] [--json]
   manifold render   <device.js|.ts> [--confined] [--input chord|saw|sine|noise|impulse|silence|<in.wav>]
-                    [--seconds 1.5] [--rate 48000] [--note 60,64,67] [--preset <name>]
+                    [--seconds 1.5] [--rate 48000] [--note 60,64,67 | --score cues.json] [--preset <name>]
                     [--set key=val,...] [--compare key=a:b] [--analyze pitches]
                     [--module <node.wasm>] [--out out.wav] [--json]
   manifold preview  <device.js | dir> [--port 0] [--isolated]

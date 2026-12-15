@@ -181,6 +181,7 @@ export async function cmdRender(positionals, flags) {
         '  --seconds <n>         Duration in seconds (default: 1.5)\n' +
         '  --rate <hz>           Sample rate (default: 48000)\n' +
         '  --note <n[,n...]>     MIDI note(s) for instruments (e.g. 60,64,67)\n' +
+        '  --score <file.json>   Timed notes and control automation in seconds (see guide headless)\n' +
         '  --preset <name>       Apply a declared Device preset before --set overrides\n' +
         '  --set <k=v,...>       Apply live control values before rendering\n' +
         '  --compare <k=a:b>     Compare two values of control k (repeatable or comma-separated)\n' +
@@ -202,16 +203,50 @@ export async function cmdRender(positionals, flags) {
     input = decoded.channels;
   }
   const controls = parseControlAssignments(flags.set);
-  const notes = flags.note
-    ? String(flags.note)
-        .split(',')
-        .map((s) => ({
-          note: Number(s.trim()),
-          velocity: 100,
-          start: 0.02,
-          duration: Math.min(0.8, seconds * 0.55),
-        }))
-    : null;
+  if (flags.score !== undefined && flags.note !== undefined)
+    throw new Error('Choose either --note or --score');
+  let notes = null;
+  let automation;
+  if (flags.score !== undefined) {
+    if (typeof flags.score !== 'string') throw new Error('Expected --score <file.json>');
+    const score = JSON.parse(await readFile(resolve(flags.score), 'utf8'));
+    if (!score || (score.notes === undefined && score.automation === undefined)) {
+      throw new Error('A score needs a notes or automation array');
+    }
+    ({ notes = [], automation } = score);
+    if (!Array.isArray(notes)) throw new TypeError('Expected a notes array');
+    for (const [i, event] of notes.entries()) {
+      const { note, velocity = 100, channel = 0, start = 0, duration = 0.5 } = event ?? {};
+      if (
+        !Number.isInteger(note) ||
+        note < 0 ||
+        note > 127 ||
+        !Number.isInteger(velocity) ||
+        velocity < 0 ||
+        velocity > 127 ||
+        !Number.isInteger(channel) ||
+        channel < 0 ||
+        channel > 15 ||
+        !Number.isFinite(start) ||
+        start < 0 ||
+        !Number.isFinite(duration) ||
+        duration <= 0
+      ) {
+        throw new RangeError(
+          `Invalid score notes[${i}]. Use MIDI note and velocity 0–127, channel 0–15, nonnegative start and positive duration in seconds.`,
+        );
+      }
+    }
+  } else if (flags.note) {
+    notes = String(flags.note)
+      .split(',')
+      .map((s) => ({
+        note: Number(s.trim()),
+        velocity: 100,
+        start: 0.02,
+        duration: Math.min(0.8, seconds * 0.55),
+      }));
+  }
 
   const modules = []
     .concat(flags.module ?? [])
@@ -220,36 +255,19 @@ export async function cmdRender(positionals, flags) {
 
   const preset = flags.preset ? String(flags.preset) : null;
   const t0 = performance.now();
-  const base = await renderDevice(target, {
-    sampleRate,
-    seconds,
-    input,
-    preset,
-    controls,
-    notes,
-    modules,
-  });
+  const options = { sampleRate, seconds, input, preset, controls, notes, automation, modules };
+  const base = await renderDevice(target, options);
   const elapsedMs = +(performance.now() - t0).toFixed(1);
 
   const comparisons = [];
   for (const cmp of parseCompares(flags.compare)) {
     const takeA = await renderDevice(target, {
-      sampleRate,
-      seconds,
-      input,
-      preset,
+      ...options,
       controls: { ...controls, [cmp.key]: cmp.a },
-      notes,
-      modules,
     });
     const takeB = await renderDevice(target, {
-      sampleRate,
-      seconds,
-      input,
-      preset,
+      ...options,
       controls: { ...controls, [cmp.key]: cmp.b },
-      notes,
-      modules,
     });
     comparisons.push({
       control: cmp.key,

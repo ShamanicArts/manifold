@@ -130,7 +130,7 @@ export function encodeWav(channels, sampleRate = 48000) {
   return buf;
 }
 
-/** Decode a 16-bit PCM or 32-bit float WAV Buffer into planar Float32Array channels. */
+/** Decode a 16/24-bit PCM or 32-bit float WAV Buffer into planar Float32Array channels. */
 export function decodeWav(buffer) {
   const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   const tag = (o) =>
@@ -154,7 +154,22 @@ export function decodeWav(buffer) {
     const id = tag(pos);
     const size = view.getUint32(pos + 4, true);
     if (id === 'fmt ') {
+      if (size < 16 || pos + 8 + size > buffer.byteLength)
+        throw new Error('Malformed WAV fmt chunk');
       audioFormat = view.getUint16(pos + 8, true);
+      // WAVE_FORMAT_EXTENSIBLE carries the actual PCM / float tag in the subtype GUID.
+      if (audioFormat === 0xfffe) {
+        const guid = pos + 32;
+        const suffix = [0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+        if (
+          size < 40 ||
+          view.getUint16(pos + 24, true) < 22 ||
+          !suffix.every((byte, i) => view.getUint8(guid + 4 + i) === byte)
+        ) {
+          throw new Error('Unsupported WAV extensible subtype');
+        }
+        audioFormat = view.getUint32(guid, true);
+      }
       numChannels = view.getUint16(pos + 10, true);
       sampleRate = view.getUint32(pos + 12, true);
       bitsPerSample = view.getUint16(pos + 22, true);
@@ -167,6 +182,10 @@ export function decodeWav(buffer) {
   }
   if (dataOffset < 0 || numChannels < 1)
     throw new Error('Malformed WAV file: missing fmt/data chunks');
+  const pcm = audioFormat === 1 && (bitsPerSample === 16 || bitsPerSample === 24);
+  if (!pcm && !(audioFormat === 3 && bitsPerSample === 32)) {
+    throw new Error(`Unsupported WAV format=${audioFormat} bits=${bitsPerSample}`);
+  }
   const bytesPerSample = bitsPerSample / 8;
   const frames = Math.floor(dataSize / (numChannels * bytesPerSample));
   const channels = Array.from({ length: numChannels }, () => new Float32Array(frames));
@@ -179,10 +198,8 @@ export function decodeWav(buffer) {
         const raw =
           view.getUint8(ptr) | (view.getUint8(ptr + 1) << 8) | (view.getInt8(ptr + 2) << 16);
         channels[c][f] = raw / 8388608;
-      } else if (audioFormat === 3 && bitsPerSample === 32) {
-        channels[c][f] = view.getFloat32(ptr, true);
       } else {
-        throw new Error(`Unsupported WAV format=${audioFormat} bits=${bitsPerSample}`);
+        channels[c][f] = view.getFloat32(ptr, true);
       }
       ptr += bytesPerSample;
     }
@@ -467,7 +484,8 @@ export async function renderDevice(
     input = 'chord',
     preset = null,
     controls = {},
-    notes = null,
+    automation,
+    notes = automation === undefined ? null : [],
     wasmUrl = DEFAULT_WASM_URL,
     modules = [],
   } = {},
@@ -618,7 +636,8 @@ export async function renderDevice(
     mergedControls = { ...found.values, ...mergedControls };
   }
   const appliedControls = {};
-  for (const [key, rawValue] of Object.entries(mergedControls)) {
+  function resolveControl(key, rawValue) {
+    if (typeof key !== 'string' || !key) throw new TypeError('Expected a control name');
     const path = key.startsWith('/') ? key : `/${key}`;
     const endpoint = (project.endpoints ?? []).find((e) => e.path === path);
     if (!endpoint) {
@@ -644,13 +663,31 @@ export async function renderDevice(
         `Control "${key}" value ${value} is outside [${endpoint.min}, ${endpoint.max}]`,
       );
     }
+    return { endpoint, path, value };
+  }
+  function applyControl({ endpoint, path, value }) {
     if (engine.manifold_set_node_parameter(endpoint.nodeId, endpoint.id, value) !== 1) {
-      throw new Error(`Rust engine rejected control "${key}" = ${value}`);
+      throw new Error(`Rust engine rejected control "${path}" = ${value}`);
     }
     appliedControls[path] = value;
   }
 
+  for (const [key, value] of Object.entries(mergedControls)) {
+    applyControl(resolveControl(key, value));
+  }
+
   const totalFrames = Math.max(BLOCK_FRAMES, Math.round(seconds * sampleRate));
+  if (automation !== undefined && !Array.isArray(automation))
+    throw new TypeError('Expected an automation array');
+  const changes = (automation ?? [])
+    .map((event, i) => {
+      const { time, control, value } = event ?? {};
+      if (!Number.isFinite(time) || time < 0) {
+        throw new RangeError(`automation[${i}].time must be finite, non-negative seconds`);
+      }
+      return { frame: Math.round(time * sampleRate), ...resolveControl(control, value) };
+    })
+    .sort((a, b) => a.frame - b.frame);
   const inputChannels = io ? io.inputs.reduce((sum, b) => sum + b.channels, 0) : 4;
   const outputChannels = io
     ? Math.max(
@@ -680,10 +717,8 @@ export async function renderDevice(
     ];
     for (const item of schedule) {
       const onFrame = Math.max(0, Math.round((item.start ?? 0) * sampleRate));
-      const offFrame = Math.min(
-        totalFrames - 1,
-        Math.round(((item.start ?? 0) + (item.duration ?? 0.5)) * sampleRate),
-      );
+      if (onFrame >= totalFrames) continue;
+      const offFrame = Math.round(((item.start ?? 0) + (item.duration ?? 0.5)) * sampleRate);
       events.push({
         frame: onFrame,
         nodeId: midiNode.id,
@@ -720,8 +755,15 @@ export async function renderDevice(
   );
 
   let eventCursor = 0;
-  for (let frame = 0; frame < totalFrames; frame += BLOCK_FRAMES) {
-    const count = Math.min(BLOCK_FRAMES, totalFrames - frame);
+  let changeCursor = 0;
+  for (let frame = 0; frame < totalFrames; ) {
+    // End the previous slice exactly at the control change. Keep the same running
+    // plan and let each DSP node own its smoothing. Same-frame MIDI follows.
+    while (changes[changeCursor]?.frame === frame) {
+      applyControl(changes[changeCursor++]);
+    }
+    const boundary = changes[changeCursor]?.frame ?? totalFrames;
+    const count = Math.min(BLOCK_FRAMES, totalFrames - frame, boundary - frame);
     if (inputChannels > 0) {
       for (let ch = 0; ch < inputChannels; ch++) {
         const src = sourceChannels[ch] ?? sourceChannels[ch % Math.max(1, sourceChannels.length)];
@@ -733,7 +775,7 @@ export async function renderDevice(
     }
     while (eventCursor < events.length && events[eventCursor].frame < frame + count) {
       const ev = events[eventCursor++];
-      engine.manifold_event_push(
+      const accepted = engine.manifold_event_push(
         ev.nodeId,
         ev.frame - frame,
         ev.kind,
@@ -742,6 +784,8 @@ export async function renderDevice(
         ev.velocity,
         0,
       );
+      if (accepted !== 1)
+        throw new Error(`Rust engine rejected MIDI note ${ev.note} at frame ${ev.frame}`);
     }
     if (engine.manifold_process(count) !== 1) {
       throw new Error(`Wasm audio processing failed at frame ${frame}`);
@@ -750,6 +794,7 @@ export async function renderDevice(
       const base = ch * CAPACITY;
       outputs[ch].set(outputView.subarray(base, base + count), frame);
     }
+    frame += count;
   }
 
   const activeOutputs = declaredOutCount > 0 ? outputs.slice(0, declaredOutCount) : [];
