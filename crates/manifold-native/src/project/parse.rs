@@ -505,11 +505,6 @@ impl NativeProject {
         }
         if kinds.get(&1).map(String::as_str) != Some("input.raw")
             || kinds.get(&3).map(String::as_str) != Some("output")
-            || kinds
-                .values()
-                .filter(|v| v.as_str() == "midi-input")
-                .count()
-                > 1
         {
             return Err(ProjectError::Invalid("required nodes"));
         }

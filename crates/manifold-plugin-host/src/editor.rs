@@ -1,16 +1,24 @@
 //! Shared editor companion plumbing for the CLAP and VST3 graph editors.
 //!
-//! Both formats show the same `graph-module.html` widgets: on Linux in an
-//! isolated `manifold-editor` child speaking newline-delimited JSON over
-//! stdin/stdout, on macOS/Windows in an embedded `manifold_editor::NativeView`
-//! speaking the same messages. Everything protocol-shaped lives here: request
+//! Both formats show the same editor protocol through one of two backends
+//! (see [`EditorBackend`]):
+//! - **Native** (Linux): exported products with the standard Manifold face
+//!   draw `manifold_ui::ProjectView` straight into the host window through
+//!   `manifold-native-gui`, in-process, with no WebView or companion binary.
+//! - **WebView**: authored `webView` faces, creator mode and the Studio graph
+//!   editor. On Linux an isolated `manifold-editor` child speaks
+//!   newline-delimited JSON over stdin/stdout; on macOS/Windows an embedded
+//!   `manifold_editor::NativeView` speaks the same messages.
+//!
+//! Both backends' outbound lines go through the same [`EditorInbox`]
+//! validation, so the format crates cannot tell them apart. Everything protocol-shaped lives here: request
 //! decoding and validation, chunked project import assembly, the outbound
 //! command vocabulary, the editor session, creator-edit tracking and bundle
 //! path checks. Format crates keep only their ABI glue (CLAP `clap_plugin_gui`
 //! and host callbacks, VST3 `IPlugView`/`ITimerHandler`) and decide on which
 //! thread each decoded request is applied.
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -301,6 +309,61 @@ pub fn native_editor_bundle(module: PathBuf, assets: PathBuf) -> Option<EditorBu
     })
 }
 
+/// Which editor implementation draws a plug-in's window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorBackend {
+    /// `manifold_ui::ProjectView` drawn natively into the host window.
+    Native,
+    /// The packaged web editor in a WebView.
+    WebView,
+}
+
+/// The export manifest's `editor` choice, compiled in as `product::EDITOR_BACKEND`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorPreference {
+    /// Native for the standard face, WebView for an authored `webView` face.
+    Auto,
+    Native,
+    WebView,
+}
+
+impl EditorPreference {
+    pub const fn parse(value: &str) -> Self {
+        match value.as_bytes() {
+            b"native" => Self::Native,
+            b"webview" => Self::WebView,
+            _ => Self::Auto,
+        }
+    }
+}
+
+impl EditorBackend {
+    /// Choose the backend for a compiled editor definition (`product::EDITOR`).
+    ///
+    /// Only an exported device's standard face can be drawn natively: an
+    /// authored `webView` face is HTML/JS by definition, and creator mode and
+    /// the Studio graph editor (empty `editor`) are web applications. Those
+    /// always use the WebView. Native drawing needs a native presenter
+    /// (Linux X11 today); elsewhere the WebView remains the fallback.
+    pub fn select(editor: &[u8], creator: bool, preference: EditorPreference) -> Self {
+        if creator || preference == EditorPreference::WebView || !NATIVE_PRESENTER {
+            return Self::WebView;
+        }
+        let Ok(device) = serde_json::from_slice::<Value>(editor) else {
+            return Self::WebView;
+        };
+        let authored_web_face = !device["presentation"]["webView"].is_null();
+        if authored_web_face && preference == EditorPreference::Auto {
+            Self::WebView
+        } else {
+            Self::Native
+        }
+    }
+}
+
+/// Whether this build has a native presenter for the host's window API.
+pub const NATIVE_PRESENTER: bool = cfg!(target_os = "linux");
+
 /// Path of the shared library this code is linked into (the plug-in binary),
 /// for formats whose entry point does not hand the path over.
 #[cfg(unix)]
@@ -343,17 +406,110 @@ pub fn loaded_module_path() -> Option<PathBuf> {
     ))
 }
 
-/// One live editor: a Linux child process with its stdout reader thread, or
-/// an embedded native view on macOS/Windows.
+/// Editor-to-host lines from either backend, readable like the child's stdout.
+pub type EditorOutput = Box<dyn Read + Send>;
+
+/// Lines from an in-process editor, presented as a byte stream so the same
+/// `read_requests` loop (and the same `EditorInbox` validation) serves both
+/// backends.
+#[cfg(target_os = "linux")]
+struct LineStream {
+    lines: std::sync::mpsc::Receiver<String>,
+    pending: std::collections::VecDeque<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl Read for LineStream {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.pending.is_empty() {
+            let Ok(line) = self.lines.recv() else {
+                return Ok(0);
+            };
+            self.pending.extend(line.into_bytes());
+            self.pending.push_back(b'\n');
+        }
+        let count = buffer.len().min(self.pending.len());
+        for (slot, byte) in buffer.iter_mut().zip(self.pending.drain(..count)) {
+            *slot = byte;
+        }
+        Ok(count)
+    }
+}
+
+/// One live Linux editor: the native egui view on its UI thread, or a
+/// `manifold-editor` child process. Either way a reader thread turns its
+/// outbound lines into requests.
 #[cfg(target_os = "linux")]
 pub struct EditorSession {
-    child: std::process::Child,
+    backend: LinuxEditor,
     reader: Option<std::thread::JoinHandle<()>>,
     running: std::sync::Arc<AtomicBool>,
 }
 
 #[cfg(target_os = "linux")]
+enum LinuxEditor {
+    Native(manifold_native_gui::x11::X11Editor),
+    Child(std::process::Child),
+}
+
+#[cfg(target_os = "linux")]
 impl EditorSession {
+    /// Open `backend` in X11 window `parent`. The WebView backend needs the
+    /// installed companion `bundle`; the native backend needs nothing.
+    pub fn open(
+        backend: EditorBackend,
+        bundle: Option<&EditorBundle>,
+        parent: usize,
+        creator: bool,
+        read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Self> {
+        match backend {
+            EditorBackend::Native => Self::native(parent, read),
+            EditorBackend::WebView => Self::spawn(bundle?, parent, creator, read),
+        }
+    }
+
+    /// Draw the standard face natively into X11 window `parent`.
+    pub fn native(
+        parent: usize,
+        read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Self> {
+        let parent = u32::try_from(parent).ok().filter(|id| *id != 0)?;
+        let (outbound, lines) = std::sync::mpsc::channel();
+        let editor = manifold_native_gui::x11::X11Editor::open(
+            parent,
+            WIDTH as u16,
+            HEIGHT as u16,
+            outbound,
+        )
+        .map_err(|error| eprintln!("Manifold native editor: {error}"))
+        .ok()?;
+        let stream = LineStream {
+            lines,
+            pending: Default::default(),
+        };
+        Some(Self::with_reader(
+            LinuxEditor::Native(editor),
+            Box::new(stream),
+            read,
+        ))
+    }
+
+    fn with_reader(
+        backend: LinuxEditor,
+        output: EditorOutput,
+        read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
+    ) -> Self {
+        let running = std::sync::Arc::new(AtomicBool::new(true));
+        let flag = std::sync::Arc::clone(&running);
+        let reader = std::thread::spawn(move || read(output, flag));
+        Self {
+            backend,
+            reader: Some(reader),
+            running,
+        }
+    }
+
     /// Spawn the companion reparented into X11 window `parent`. `read` runs on
     /// a new thread with the child's stdout and a flag that turns false when
     /// the session stops (so blocking pushes can give up).
@@ -361,7 +517,7 @@ impl EditorSession {
         bundle: &EditorBundle,
         parent: usize,
         creator: bool,
-        read: impl FnOnce(std::process::ChildStdout, std::sync::Arc<AtomicBool>) + Send + 'static,
+        read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
@@ -381,34 +537,42 @@ impl EditorSession {
             let _ = child.wait();
             return None;
         };
-        let running = std::sync::Arc::new(AtomicBool::new(true));
-        let flag = std::sync::Arc::clone(&running);
-        let reader = std::thread::spawn(move || read(stdout, flag));
-        Some(Self {
-            child,
-            reader: Some(reader),
-            running,
-        })
+        Some(Self::with_reader(
+            LinuxEditor::Child(child),
+            Box::new(stdout),
+            read,
+        ))
     }
 
     pub fn send(&mut self, value: &str) -> bool {
         use std::io::Write;
-        self.child
-            .stdin
-            .as_mut()
-            .is_some_and(|stdin| writeln!(stdin, "{value}").is_ok() && stdin.flush().is_ok())
+        match &mut self.backend {
+            LinuxEditor::Native(editor) => editor.send(value),
+            LinuxEditor::Child(child) => child
+                .stdin
+                .as_mut()
+                .is_some_and(|stdin| writeln!(stdin, "{value}").is_ok() && stdin.flush().is_ok()),
+        }
     }
 
     pub fn stop(mut self) {
         self.running.store(false, Ordering::Release);
         let _ = self.send(QUIT_COMMAND);
-        // WebKit subprocesses can inherit stdout. Retire the owned process
-        // group so the reader reaches EOF before the UI thread joins it.
-        unsafe {
-            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        match self.backend {
+            // Joining the UI thread drops its line sender, so the reader
+            // reaches end-of-stream before we join it.
+            LinuxEditor::Native(editor) => editor.stop(),
+            LinuxEditor::Child(mut child) => {
+                // WebKit subprocesses can inherit stdout. Retire the owned
+                // process group so the reader reaches EOF before the UI
+                // thread joins it.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -427,9 +591,12 @@ impl EditorSession {
     pub unsafe fn embed(
         parent: usize,
         assets: PathBuf,
+        creator: bool,
         on_tick: impl Fn() + 'static,
     ) -> Option<Self> {
-        match unsafe { manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, on_tick) } {
+        match unsafe {
+            manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, creator, on_tick)
+        } {
             Ok(view) => Some(Self { view }),
             Err(error) => {
                 eprintln!("Manifold native editor: {error}");
@@ -456,6 +623,7 @@ impl EditorSession {
 pub struct EditorLink {
     session: Mutex<Option<EditorSession>>,
     ready: AtomicBool,
+    needs_face: AtomicBool,
     creator: AtomicBool,
 }
 
@@ -470,6 +638,7 @@ impl EditorLink {
         Self {
             session: Mutex::new(None),
             ready: AtomicBool::new(false),
+            needs_face: AtomicBool::new(true),
             creator: AtomicBool::new(false),
         }
     }
@@ -500,6 +669,7 @@ impl EditorLink {
     }
 
     pub fn mark_ready(&self) {
+        self.needs_face.store(true, Ordering::Release);
         self.ready.store(true, Ordering::Release);
     }
 
@@ -527,8 +697,20 @@ impl EditorLink {
         self.command(&json!({"kind": "capture-result", "ok": ok, "message": message}).to_string());
     }
 
-    pub fn send_state(&self, document: &Value) -> bool {
-        self.command(&json!({"kind": "state", "document": document}).to_string())
+    /// Send the immutable, compiled-in editor definition once per attach.
+    pub fn send_state(&self, mut document: Value, editor: &[u8]) -> bool {
+        let initial = !editor.is_empty()
+            && !self.is_creator()
+            && self.needs_face.swap(false, Ordering::AcqRel);
+        if initial {
+            document["device"] =
+                serde_json::from_slice(editor).expect("compiled editor definition");
+        }
+        let sent = self.command(&json!({"kind": "state", "document": document}).to_string());
+        if initial && !sent {
+            self.needs_face.store(true, Ordering::Release);
+        }
+        sent
     }
 
     pub fn creator_result(&self, id: u64, error: Option<&str>, document: Option<&Value>) {

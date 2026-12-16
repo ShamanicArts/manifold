@@ -417,6 +417,41 @@ impl Class for GraphProcessor {
     );
 }
 
+impl GraphProcessor {
+    fn event_bus_count(&self, direction: BusDirection) -> i32 {
+        let is_input = direction == BusDirections_::kInput as BusDirection;
+        let current = self.current.load(Ordering::Acquire);
+        if !current.is_null() {
+            return if is_input {
+                unsafe { (*current).midi_nodes.len().max(1) as i32 }
+            } else {
+                unsafe { (*current).midi_out_nodes.len() as i32 }
+            };
+        }
+        let node_type = if is_input {
+            "midi-input"
+        } else {
+            "midi-output"
+        };
+        let fallback = i32::from(is_input);
+        self.state
+            .lock()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|doc| {
+                doc["signal"]["nodes"].as_array().map(|nodes| {
+                    let count = nodes.iter().filter(|n| n["type"] == node_type).count();
+                    if is_input {
+                        count.max(1) as i32
+                    } else {
+                        count as i32
+                    }
+                })
+            })
+            .unwrap_or(fallback)
+    }
+}
+
 impl IPluginBaseTrait for GraphProcessor {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
         kResultOk
@@ -456,10 +491,8 @@ impl IComponentTrait for GraphProcessor {
             } else {
                 1
             }
-        } else if media_type == MediaTypes_::kEvent as MediaType
-            && direction == BusDirections_::kInput as BusDirection
-        {
-            1
+        } else if media_type == MediaTypes_::kEvent as MediaType {
+            self.event_bus_count(direction)
         } else {
             0
         }
@@ -519,17 +552,31 @@ impl IComponentTrait for GraphProcessor {
                 bus.flags = BusInfo_::BusFlags_::kDefaultActive;
                 return kResultOk;
             }
-        } else if media_type == MediaTypes_::kEvent as MediaType
-            && direction == BusDirections_::kInput as BusDirection
-            && index == 0
-        {
-            bus.mediaType = media_type;
-            bus.direction = direction;
-            bus.channelCount = 16;
-            copy_wstring("MIDI In", &mut bus.name);
-            bus.busType = BusTypes_::kMain as BusType;
-            bus.flags = BusInfo_::BusFlags_::kDefaultActive;
-            return kResultOk;
+        } else if media_type == MediaTypes_::kEvent as MediaType {
+            let count = self.event_bus_count(direction);
+            if index >= 0 && index < count {
+                bus.mediaType = media_type;
+                bus.direction = direction;
+                bus.channelCount = 16;
+                let prefix = if direction == BusDirections_::kInput as BusDirection {
+                    "MIDI In"
+                } else {
+                    "MIDI Out"
+                };
+                let label = if index == 0 {
+                    prefix.to_owned()
+                } else {
+                    format!("{prefix} {}", index + 1)
+                };
+                copy_wstring(&label, &mut bus.name);
+                bus.busType = if index == 0 {
+                    BusTypes_::kMain
+                } else {
+                    BusTypes_::kAux
+                } as BusType;
+                bus.flags = BusInfo_::BusFlags_::kDefaultActive;
+                return kResultOk;
+            }
         }
         kInvalidArgument
     }
@@ -573,8 +620,8 @@ impl IComponentTrait for GraphProcessor {
             && ((direction == BusDirections_::kInput as BusDirection && index == 0)
                 || (direction == BusDirections_::kOutput as BusDirection && index == 0)))
             || (media_type == MediaTypes_::kEvent as MediaType
-                && direction == BusDirections_::kInput as BusDirection
-                && index == 0)
+                && index >= 0
+                && index < self.event_bus_count(direction))
         {
             kResultOk
         } else {
@@ -625,6 +672,8 @@ impl IComponentTrait for GraphProcessor {
         } else {
             return kResultFalse;
         }
+        self.record_published_latency(runtime.prepared.processor.latency_samples());
+        self.latency_changed.store(false, Ordering::Release);
         self.publish_snapshot(&runtime);
         self.current
             .store(Box::into_raw(runtime), Ordering::Release);
@@ -1071,7 +1120,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        0
+        self.published_latency.load(Ordering::Acquire)
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         if setup.is_null() || self.active.load(Ordering::Acquire) {
@@ -1157,9 +1206,18 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         if !data.processContext.is_null() {
             let context = unsafe { &*data.processContext };
-            let required = ProcessContext_::StatesAndFlags_::kTempoValid
-                | ProcessContext_::StatesAndFlags_::kTimeSigValid;
-            if context.state & required == required {
+            let has_tempo = context.state & ProcessContext_::StatesAndFlags_::kTempoValid != 0
+                && context.tempo.is_finite()
+                && context.tempo > 0.0;
+            let has_tsig = context.state & ProcessContext_::StatesAndFlags_::kTimeSigValid != 0
+                && context.timeSigNumerator > 0
+                && context.timeSigDenominator > 0;
+            let has_ppq = context.state & ProcessContext_::StatesAndFlags_::kProjectTimeMusicValid
+                != 0
+                && context.projectTimeMusic.is_finite();
+            let has_bar = context.state & ProcessContext_::StatesAndFlags_::kBarPositionValid != 0
+                && context.barPositionMusic.is_finite();
+            if has_tempo && has_tsig {
                 self.bar_clock.publish(
                     runtime.sample_rate,
                     context.tempo,
@@ -1169,8 +1227,40 @@ impl IAudioProcessorTrait for GraphProcessor {
             } else {
                 self.bar_clock.clear();
             }
+            runtime
+                .prepared
+                .processor
+                .set_transport(manifold_core::TransportState {
+                    playing: context.state & ProcessContext_::StatesAndFlags_::kPlaying != 0,
+                    tempo_bpm: if has_tempo { context.tempo } else { 120.0 },
+                    ppq_position: if has_ppq {
+                        context.projectTimeMusic
+                    } else {
+                        0.0
+                    },
+                    bar_start_ppq: if has_bar {
+                        context.barPositionMusic
+                    } else {
+                        0.0
+                    },
+                    time_sig_num: if has_tsig {
+                        context.timeSigNumerator as u16
+                    } else {
+                        4
+                    },
+                    time_sig_den: if has_tsig {
+                        context.timeSigDenominator as u16
+                    } else {
+                        4
+                    },
+                    valid: has_tempo || has_ppq,
+                });
         } else {
             self.bar_clock.clear();
+            runtime
+                .prepared
+                .processor
+                .set_transport(manifold_core::TransportState::inactive());
         }
 
         if let Some(worker) = runtime.capture_worker.as_mut() {
@@ -1250,6 +1340,9 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         if rendered.is_err() {
             return kResultFalse;
+        }
+        if !data.outputEvents.is_null() && !runtime.midi_out_nodes.is_empty() {
+            unsafe { emit_vst3_midi_output_events(data.outputEvents, runtime) };
         }
         let rms = runtime.io_buffers.as_ref().map_or_else(
             || runtime.buffers.output_rms(frames),
@@ -1373,9 +1466,9 @@ unsafe fn collect_automation(
 
 unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut Runtime) -> bool {
     runtime.events.clear();
-    let Some(node) = runtime.midi_node else {
+    if runtime.midi_nodes.is_empty() {
         return true;
-    };
+    }
     let Some(events) = (unsafe { ComRef::from_raw(events) }) else {
         return true;
     };
@@ -1391,9 +1484,12 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
         {
             return false;
         }
-        if event.busIndex != 0 {
+        if event.busIndex < 0 {
             continue;
         }
+        let Some(&node) = runtime.midi_nodes.get(event.busIndex as usize) else {
+            continue;
+        };
         let kind = match event.r#type as i32 {
             x if x == Event_::EventTypes_::kNoteOnEvent as i32 => {
                 let note = unsafe { event.__field0.noteOn };
@@ -1427,6 +1523,59 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                     note: note.pitch as u8,
                 }
             }
+            x if x == Event_::EventTypes_::kPolyPressureEvent as i32 => {
+                let poly = unsafe { event.__field0.polyPressure };
+                if !(0..=15).contains(&poly.channel)
+                    || !(0..=127).contains(&poly.pitch)
+                    || !poly.pressure.is_finite()
+                {
+                    return false;
+                }
+                EventKind::PolyPressure {
+                    channel: poly.channel as u8,
+                    note: poly.pitch as u8,
+                    pressure: (poly.pressure.clamp(0.0, 1.0) * 127.0).round() as u8,
+                }
+            }
+            x if x == Event_::EventTypes_::kNoteExpressionValueEvent as i32 => {
+                let expr = unsafe { event.__field0.noteExpressionValue };
+                if !expr.value.is_finite() {
+                    return false;
+                }
+                // Map VST3 standard NoteExpressionTypeIDs (0=Volume, 1=Pan, 2=Tuning,
+                // 3=Vibrato, 4=Expression, 5=Brightness) directly to Manifold/CLAP IDs.
+                let (expression_id, mapped_value) = match expr.typeId {
+                    0 => (
+                        manifold_core::events::note_expression::VOLUME,
+                        expr.value * 4.0,
+                    ),
+                    1 => (manifold_core::events::note_expression::PAN, expr.value),
+                    2 => (
+                        manifold_core::events::note_expression::TUNING,
+                        (expr.value - 0.5) * 240.0,
+                    ),
+                    3 => (manifold_core::events::note_expression::VIBRATO, expr.value),
+                    4 => (
+                        manifold_core::events::note_expression::EXPRESSION,
+                        expr.value,
+                    ),
+                    5 => (
+                        manifold_core::events::note_expression::BRIGHTNESS,
+                        expr.value,
+                    ),
+                    _ => continue,
+                };
+                EventKind::NoteExpression {
+                    channel: 255,
+                    note: if (0..=127).contains(&expr.noteId) {
+                        expr.noteId as u8
+                    } else {
+                        255
+                    },
+                    expression_id,
+                    value: mapped_value,
+                }
+            }
             _ => continue,
         };
         runtime.events.push(TimedEvent {
@@ -1437,6 +1586,54 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
     }
     stable_offset_sort(&mut runtime.events, |event| event.offset);
     true
+}
+
+unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) {
+    let Some(out) = (unsafe { ComRef::from_raw(out) }) else {
+        return;
+    };
+    for event in runtime.prepared.processor.midi_output_events() {
+        let Some(bus_index) = runtime
+            .midi_out_nodes
+            .iter()
+            .position(|&id| id == event.node)
+        else {
+            continue;
+        };
+        let mut vst_event: Event = unsafe { std::mem::zeroed() };
+        vst_event.busIndex = bus_index as i32;
+        vst_event.sampleOffset = event.offset as i32;
+        match event.kind {
+            EventKind::NoteOn {
+                channel,
+                note,
+                velocity,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+                vst_event.__field0.noteOn = NoteOnEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    tuning: 0.0,
+                    velocity: f32::from(velocity & 0x7F) / 127.0,
+                    length: 0,
+                    noteId: -1,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::NoteOff { channel, note } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+                vst_event.__field0.noteOff = NoteOffEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    velocity: 0.0,
+                    noteId: -1,
+                    tuning: 0.0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

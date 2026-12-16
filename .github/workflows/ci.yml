@@ -40,6 +40,7 @@ jobs:
       # Every workspace crate except the GUI clients. manifold-editor (wry/WebKitGTK)
       # and manifold-ui (eframe) need GTK/WebKit dev headers that ubuntu-latest does
       # not ship; the plug-in crates only link manifold-editor on macOS/Windows.
+      # manifold-native-gui (egui without eframe + pure-Rust x11rb) needs none.
       RUST_PACKAGES: >-
         -p manifold-node -p manifold-core
         -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
@@ -47,6 +48,7 @@ jobs:
         -p manifold-pack-tape
         -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services
         -p manifold-plugin-host -p manifold-clap -p manifold-vst3
+        -p manifold-native-gui
     steps:
       - uses: actions/checkout@v4
 
@@ -59,7 +61,9 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # psychoscript 0.20.0 requires Node >= 24. Its typed-array globals
+          # read globalThis.Float16Array.BYTES_PER_ELEMENT, which is absent on 22.
+          node-version: 24
 
       - name: Verify public hygiene and SKILL.md parity
         run: |

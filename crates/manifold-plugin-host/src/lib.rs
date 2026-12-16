@@ -79,6 +79,8 @@ pub struct GraphRuntime<E> {
     pub events: Vec<TimedEvent>,
     pub slot_indices: BTreeMap<usize, Option<usize>>,
     pub midi_node: Option<u64>,
+    pub midi_nodes: Vec<u64>,
+    pub midi_out_nodes: Vec<u64>,
 }
 
 pub struct StateSnapshot {
@@ -156,6 +158,8 @@ pub struct GraphHost<E> {
     pub bar_clock: HostBarClock,
     pub output_spectrum: SpectrumMailbox,
     pub output_rms: AtomicU32,
+    pub published_latency: AtomicU32,
+    pub latency_changed: AtomicBool,
     pub control: Mutex<()>,
     pub script: Mutex<Option<InstalledScript>>,
     pub configuration: Mutex<Option<(f32, usize)>>,
@@ -225,6 +229,8 @@ impl<E> GraphHost<E> {
             bar_clock: HostBarClock::new(),
             output_spectrum: SpectrumMailbox::new(),
             output_rms: AtomicU32::new(0),
+            published_latency: AtomicU32::new(0),
+            latency_changed: AtomicBool::new(false),
             control: Mutex::new(()),
             script: Mutex::new(None),
             configuration: Mutex::new(None),
@@ -240,6 +246,19 @@ impl<E> GraphHost<E> {
 
     pub fn registry(&self) -> &Arc<NodeRegistry> {
         &self.registry
+    }
+
+    /// Record the active runtime's latency in samples; flags `latency_changed`
+    /// when a live swap alters it so hosts can notify PDC on the main thread.
+    pub fn record_published_latency(&self, latency: usize) -> bool {
+        let clamped = latency.min(u32::MAX as usize) as u32;
+        let previous = self.published_latency.swap(clamped, Ordering::AcqRel);
+        if previous != clamped {
+            self.latency_changed.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
     }
 
     /// Parse a project with this host's custom node registry.
@@ -377,14 +396,25 @@ pub fn prepare_runtime_with_registry<E>(
         .transpose()
         .ok()?;
     let document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let midi_node = document["signal"]["nodes"]
+    let midi_nodes: Vec<u64> = document["signal"]["nodes"]
         .as_array()?
         .iter()
-        .find_map(|node| {
+        .filter_map(|node| {
             (node["type"] == "midi-input")
                 .then(|| node["id"].as_u64())
                 .flatten()
-        });
+        })
+        .collect();
+    let midi_out_nodes: Vec<u64> = document["signal"]["nodes"]
+        .as_array()?
+        .iter()
+        .filter_map(|node| {
+            (node["type"] == "midi-output")
+                .then(|| node["id"].as_u64())
+                .flatten()
+        })
+        .collect();
+    let midi_node = midi_nodes.first().copied();
     let bindings = project.host_bindings().to_vec();
     let prepared = if project.supports_live_routes() {
         project.prepare_patchable_with_state(rate, max_frames)
@@ -438,6 +468,8 @@ pub fn prepare_runtime_with_registry<E>(
         events: Vec::with_capacity(MAX_NOTES),
         slot_indices,
         midi_node,
+        midi_nodes,
+        midi_out_nodes,
     }))
 }
 

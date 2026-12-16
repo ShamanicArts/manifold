@@ -10,11 +10,15 @@ fn main() {
     let mut vendor = "Shamanic Arts".to_owned();
     let mut version = "0.1.0".to_owned();
     let mut category = "Fx".to_owned();
+    // `auto`: native egui for the standard face, WebView for an authored
+    // `webView` face. `native` / `webview` force one (see EditorBackend).
+    let mut editor_backend = "auto".to_owned();
     let mut processor = [0x70477A2Du32, 0x9F294ED9, 0xA03E6858, 0x5A947923];
     let mut controller = [0xC5C5353Du32, 0x6BDF4E42, 0xAE535D85, 0x81C0832F];
     let exported = env::var_os("MANIFOLD_EXPORT_CONFIG").is_some();
     let default_graph;
     let default_package;
+    let mut editor = Vec::new();
     if let Some(path) = env::var_os("MANIFOLD_EXPORT_CONFIG") {
         let path = PathBuf::from(path)
             .canonicalize()
@@ -38,6 +42,13 @@ fn main() {
         version = label("pluginVersion");
         category = label("category");
         assert!(matches!(category.as_str(), "Fx" | "Instrument"));
+        if let Some(choice) = manifest.get("editor") {
+            editor_backend = choice.as_str().expect("export editor").to_owned();
+            assert!(
+                matches!(editor_backend.as_str(), "auto" | "native" | "webview"),
+                "export editor must be auto, native or webview"
+            );
+        }
         assert!(
             id.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
@@ -54,6 +65,15 @@ fn main() {
         assert_eq!(package["format"], "manifold.package");
         assert_eq!(package["schemaVersion"], 1);
         default_graph = serde_json::to_vec(&package["state"]).unwrap();
+        // Extract once at build time. Opening an editor must not parse a
+        // potentially sample-heavy product or execute a preset's UI source.
+        editor = serde_json::to_vec(&serde_json::json!({
+            "name": name,
+            "presentation": package["presentation"],
+            "endpoints": package["state"]["endpoints"],
+            "initialParameters": package["state"]["signal"]["initialParameters"],
+        }))
+        .unwrap();
         default_package = bytes;
         // Stable IDs depend only on the explicit product ID, never build time or source.
         for (kind, words) in [
@@ -74,6 +94,7 @@ fn main() {
     }
     fs::write(output.join("default-graph.json"), default_graph).unwrap();
     fs::write(output.join("default-package.json"), default_package).unwrap();
+    fs::write(output.join("editor.json"), editor).unwrap();
     let cstr = |value: &str| {
         format!(
             "match std::ffi::CStr::from_bytes_with_nul(&{:?}) {{ Ok(v) => v, Err(_) => panic!(\"invalid export label\") }}",
@@ -94,6 +115,8 @@ fn main() {
         pub const INSTRUMENT: bool = {instrument};
         pub const PROCESSOR: [u32; 4] = {processor:?};
         pub const CONTROLLER: [u32; 4] = {controller:?};
+        pub const EDITOR_BACKEND: &str = {editor_backend:?};
+        pub const EDITOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/editor.json"));
         pub const DEFAULT_GRAPH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/default-graph.json"));
         pub const DEFAULT_PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/default-package.json"));
     "#,

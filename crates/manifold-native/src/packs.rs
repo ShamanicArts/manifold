@@ -23,14 +23,23 @@ pub fn official_registry() -> &'static NodeRegistry {
     })
 }
 
-/// Register all official packs (idempotent: matching factories are kept).
+/// Register every official pack this build includes (idempotent: matching
+/// factories are kept). See the `pack-*` features: a graph naming a pack that
+/// was left out fails to compile with an unknown-node error, never silently.
 pub fn register_official_packs(registry: &mut NodeRegistry) -> Result<(), GraphError> {
+    #[cfg(feature = "pack-fx")]
     manifold_pack_fx::pack::register_all(registry)?;
+    #[cfg(feature = "pack-spectral")]
     manifold_pack_spectral::pack::register_all(registry)?;
+    #[cfg(feature = "pack-sampler")]
     manifold_pack_sampler::pack::register_all(registry)?;
+    #[cfg(feature = "pack-looper")]
     manifold_pack_looper::pack::register_all(registry)?;
+    #[cfg(feature = "pack-main")]
     manifold_pack_main::register_all(registry)?;
+    #[cfg(feature = "pack-tape")]
     manifold_pack_tape::register_all(registry)?;
+    let _ = &registry;
     Ok(())
 }
 

@@ -1,5 +1,6 @@
-//! Linux graph view: the original browser widget renderers in an isolated
-//! companion, with host edits delivered on VST3's UI run-loop timer.
+//! VST3 editor view: the standard face drawn natively (Linux) or the web
+//! editor (authored web faces, creator mode, Studio graph editor), with host
+//! edits delivered on VST3's UI run-loop timer.
 
 use std::ffi::{CStr, c_char, c_void};
 #[cfg(target_os = "linux")]
@@ -10,10 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use crossbeam_queue::ArrayQueue;
 use manifold_plugin_host::editor::{
-    CaptureLength, CreatorEdits, CreatorOutcome, EditorBundle, EditorLink, EditorRequest,
-    EditorSession, GestureKind, HEIGHT, WIDTH, creator_parameter_updates,
+    CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
+    EditorPreference, EditorRequest, EditorSession, GestureKind, HEIGHT, WIDTH,
+    creator_parameter_updates,
 };
-use vst3::{Class, ComPtr, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*};
+use vst3::{Class, ComWrapper, Steinberg::Vst::*, Steinberg::*};
+#[cfg(target_os = "linux")]
+use vst3::{ComPtr, ComRef};
 
 use crate::graph_controller::GraphShared;
 use manifold_native::parameters::HOST_SLOT_BASE;
@@ -71,7 +75,10 @@ impl State {
     /// request dropped (UI thread).
     fn accept(&self, request: EditorRequest, retry: &dyn Fn() -> bool) {
         match request {
-            EditorRequest::Ready => self.link.mark_ready(),
+            EditorRequest::Ready => {
+                self.last_sent.store(u64::MAX, Ordering::Release);
+                self.link.mark_ready();
+            }
             EditorRequest::CaptureStart { length: None, .. } => {}
             EditorRequest::Gesture { kind, id, value } => {
                 let message = Message { kind, id, value };
@@ -97,7 +104,7 @@ impl State {
         } else {
             self.shared.snapshot()
         };
-        document.is_some_and(|document| self.link.send_state(&document))
+        document.is_some_and(|document| self.link.send_state(document, crate::product::EDITOR))
     }
 
     fn tick(&self) {
@@ -351,17 +358,15 @@ impl IPlugViewTrait for View {
         if self.state.link.is_open() {
             return kResultFalse;
         }
-        let Some(bundle) = bundle() else {
-            return kResultFalse;
-        };
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let (session, creator) = {
-            if !self.state.shared.has_creator() {
+            let Some(bundle) = bundle() else {
                 return kResultFalse;
-            }
+            };
+            let creator = self.state.shared.has_creator();
             let state = Arc::downgrade(&self.state);
             let Some(session) = (unsafe {
-                EditorSession::embed(parent as usize, bundle.assets, move || {
+                EditorSession::embed(parent as usize, bundle.assets, creator, move || {
                     if let Some(state) = state.upgrade() {
                         state.tick();
                     }
@@ -369,17 +374,21 @@ impl IPlugViewTrait for View {
             }) else {
                 return kResultFalse;
             };
-            (session, true)
+            (session, creator)
         };
         #[cfg(target_os = "linux")]
         let (session, creator) = {
             let creator = self.state.shared.has_creator();
             let state = self.state.clone();
-            let Some(session) =
-                EditorSession::spawn(&bundle, parent as usize, creator, move |stdout, running| {
+            let Some(session) = EditorSession::open(
+                backend(creator),
+                bundle().as_ref(),
+                parent as usize,
+                creator,
+                move |output, running| {
                     let live = || running.load(Ordering::Acquire);
                     manifold_plugin_host::editor::read_requests(
-                        BufReader::new(stdout),
+                        BufReader::new(output),
                         |request| {
                             if !live() {
                                 return false;
@@ -388,8 +397,8 @@ impl IPlugViewTrait for View {
                             true
                         },
                     );
-                })
-            else {
+                },
+            ) else {
                 return kResultFalse;
             };
             (session, creator)
@@ -485,7 +494,7 @@ impl IPlugViewTrait for View {
 pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut IPlugView {
     if name.is_null()
         || unsafe { CStr::from_ptr(name) }.to_bytes() != b"editor"
-        || bundle().is_none()
+        || !(backend(false) == EditorBackend::Native || bundle().is_some())
     {
         return null_mut();
     }
@@ -493,6 +502,16 @@ pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut
         .to_com_ptr::<IPlugView>()
         .unwrap()
         .into_raw()
+}
+
+/// Native egui for the standard face, WebView for authored web faces,
+/// creator mode and the Studio graph editor.
+fn backend(creator: bool) -> EditorBackend {
+    EditorBackend::select(
+        crate::product::EDITOR,
+        creator,
+        EditorPreference::parse(crate::product::EDITOR_BACKEND),
+    )
 }
 
 /// VST3 bundle: `Contents/<arch>/Plugin.so|.dylib|.vst3` beside

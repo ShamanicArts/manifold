@@ -8,19 +8,32 @@ build = "../../build/plugin-export.rs"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Official packs resolvable by the plug-in; see manifold-native. `manifold
+# export` builds with `--no-default-features` plus the packs a device uses.
+default = ["all-packs"]
+all-packs = ["manifold-native/all-packs"]
+pack-fx = ["manifold-native/pack-fx"]
+pack-spectral = ["manifold-native/pack-spectral"]
+pack-main = ["manifold-native/pack-main"]
+pack-sampler = ["manifold-native/pack-sampler"]
+pack-looper = ["manifold-native/pack-looper"]
+pack-tape = ["manifold-native/pack-tape"]
+
 [dependencies]
 libc = "0.2"
 base64 = "0.22.1"
 clap-sys = "0.5.0"
 crossbeam-queue = "0.3.14"
 manifold-core = { path = "../manifold-core" }
-manifold-native = { path = "../manifold-native" }
-manifold-plugin-host = { path = "../manifold-plugin-host" }
-manifold-project-js = { path = "../manifold-project-js" }
+manifold-native = { path = "../manifold-native", default-features = false }
+manifold-plugin-host = { path = "../manifold-plugin-host", default-features = false }
+manifold-project-js = { path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 
 [dev-dependencies]
 libc = "0.2"
+manifold-native-gui = { path = "../manifold-native-gui" }
 sha2 = "0.10"
 
 [build-dependencies]
