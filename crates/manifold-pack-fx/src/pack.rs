@@ -637,11 +637,13 @@ impl CustomNodeFactory for LimiterFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = max_frames;
         let lookahead_ms = config.get_f32("lookaheadMs").unwrap_or(0.0);
+        let true_peak = config.get_f32("truePeak").unwrap_or(0.0) >= 0.5;
         Ok(Box::new(LimiterNode(
-            crate::limiter::Limiter::with_lookahead_ms(
+            crate::limiter::Limiter::with_options(
                 sr,
                 crate::limiter::defaults(),
                 lookahead_ms,
+                true_peak,
             ),
         )))
     }

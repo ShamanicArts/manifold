@@ -1581,14 +1581,21 @@ export const PORT_CATALOG = {
   },
   "distortion": {
     "args": {
-      "a": 4.0,
+      "a": 1.0,
       "b": 0.7
     },
     "capabilities": {
       "transfersLiveState": true
     },
     "code": 17,
-    "configuration": {},
+    "configuration": {
+      "oversample": {
+        "argument": "a",
+        "default": 1.0,
+        "max": 4.0,
+        "min": 1.0
+      }
+    },
     "inputs": [
       {
         "name": "audio",
@@ -3344,14 +3351,21 @@ export const PORT_CATALOG = {
   },
   "limiter": {
     "args": {
-      "a": 0.0
+      "a": 0.0,
+      "b": 0.0
     },
     "code": 25,
     "configuration": {
       "lookaheadMs": {
         "argument": "a",
         "default": 0.0,
-        "max": 20.0,
+        "max": 10.0,
+        "min": 0.0
+      },
+      "truePeak": {
+        "argument": "b",
+        "default": 0.0,
+        "max": 1.0,
         "min": 0.0
       }
     },
