@@ -370,6 +370,17 @@ impl FdnTank {
         }
         self.lfo_phase = 0.0;
         self.duck_env = 0.0;
+        self.size = self.target[2];
+        self.warp = self.target[13];
+        self.tank_diffuse = self.target[14];
+        self.pre_delay_ms = self.target[9];
+        self.mod_depth = self.target[8];
+        self.drift = self.target[15];
+        self.width = self.target[16];
+        self.ducking = self.target[17];
+        self.insert_mix = self.target[10];
+        self.freeze_amt = self.target[11];
+        self.mix = self.target[12];
     }
 
     pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
