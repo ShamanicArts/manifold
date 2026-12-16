@@ -519,4 +519,29 @@ export const NODE_METADATA = {
     description:
       '8-channel Jot FDN reverb tank with Hadamard/Householder/Plate topologies, 3-band RT60 damping, 8-phase mod, freeze, and open stereo insert loop.',
   },
+  'analog-filter': {
+    category: 'Filters & EQ',
+    description:
+      'Multi-topology zero-delay-feedback nonlinear analog filter (Ladder24, Diode303, SallenKey, SemMorph) with bass compensation, audio-rate FM, and optional 2x/4x oversampling.',
+  },
+  wavefolder: {
+    category: 'Shape & FX',
+    description:
+      'West-Coast multi-stage wavefolder (Buchla, Serge, Chebyshev, Asymmetric) with symmetry even/odd harmonic tilt, DC blocker, damping, and optional 2x/4x oversampling.',
+  },
+  'modal-bank': {
+    category: 'Time & Space',
+    description:
+      '16-mode physical-modeling resonator bank (String, Bar, Bell, Membrane, Plate, Tube, or custom modeTable) with nodal strike position and continuous inharmonicity morph.',
+  },
+  'wavetable-osc': {
+    category: 'Sources',
+    description:
+      'Bandlimited octave-mipmapped 2D wavetable oscillator with 8 built-in banks + custom wavetable upload, 7 phase warp modes, 8-voice stereo unison, and audio-rate PM.',
+  },
+  'fm-operator': {
+    category: 'Sources',
+    description:
+      'Composable thru-zero linear PM / Yamaha TX81Z FM operator with 8 waveforms, ratio/fixed tuning, DX7 2-sample averaged self-PM feedback, and hard sync.',
+  },
 };

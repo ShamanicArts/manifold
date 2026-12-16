@@ -124,3 +124,125 @@ export declare function createReverbEngine(
 export declare function createDelayEngine(
   options?: DelayEngineOptions,
 ): Device<{ audio: DevicePort<'audio', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+
+export type WavetableSynthPresetName = 'pad' | 'acid' | 'westcoast' | 'bass' | 'glass';
+export type FmSynthPresetName = 'epiano' | 'bell' | 'bass' | 'brass';
+export type ModalSynthPresetName = 'string' | 'marimba' | 'bell' | 'drum';
+
+export interface WavetableSynthOptions {
+  readonly id?: string;
+  readonly name?: string;
+  readonly preset?: WavetableSynthPresetName;
+  readonly voices?: number;
+  readonly oversample?: 1 | 2 | 4;
+  readonly includePresets?: boolean;
+  readonly wavetable?:
+    | readonly ArrayLike<number>[]
+    | { readonly frames: readonly ArrayLike<number>[] };
+  readonly table?: string | number;
+  readonly tablePos?: number;
+  readonly warpMode?: string | number;
+  readonly warp?: number;
+  readonly unison?: number;
+  readonly detuneCents?: number;
+  readonly spread?: number;
+  readonly phaseRand?: number;
+  readonly lfoRateHz?: number;
+  readonly lfoDepth?: number;
+  readonly foldTopology?: string | number;
+  readonly folds?: number;
+  readonly foldSymmetry?: number;
+  readonly foldDampHz?: number;
+  readonly foldMix?: number;
+  readonly filterTopology?: string | number;
+  readonly cutoffHz?: number;
+  readonly envAmountHz?: number;
+  readonly resonance?: number;
+  readonly driveDb?: number;
+  readonly bassComp?: number;
+  readonly filterMorph?: number;
+  readonly filtAttack?: number;
+  readonly filtDecay?: number;
+  readonly attack?: number;
+  readonly decay?: number;
+  readonly sustain?: number;
+  readonly release?: number;
+  readonly reverbMix?: number;
+}
+
+export interface FmSynthOptions {
+  readonly id?: string;
+  readonly name?: string;
+  readonly preset?: FmSynthPresetName;
+  readonly voices?: number;
+  readonly includePresets?: boolean;
+  readonly car1Waveform?: string | number;
+  readonly car1Ratio?: number;
+  readonly mod1Waveform?: string | number;
+  readonly mod1Ratio?: number;
+  readonly mod1Index?: number;
+  readonly mod1Decay?: number;
+  readonly mod1Feedback?: number;
+  readonly car2Waveform?: string | number;
+  readonly car2Ratio?: number;
+  readonly mod2Waveform?: string | number;
+  readonly mod2Ratio?: number;
+  readonly mod2Index?: number;
+  readonly mod2Decay?: number;
+  readonly mod2Feedback?: number;
+  readonly branch2Level?: number;
+  readonly attack?: number;
+  readonly decay?: number;
+  readonly sustain?: number;
+  readonly release?: number;
+  readonly reverbMix?: number;
+}
+
+export interface ModalSynthOptions {
+  readonly id?: string;
+  readonly name?: string;
+  readonly preset?: ModalSynthPresetName;
+  readonly voices?: number;
+  readonly includePresets?: boolean;
+  readonly modeTable?: readonly (
+    | {
+        readonly ratio: number;
+        readonly decay?: number;
+        readonly decayMult?: number;
+        readonly amp?: number;
+        readonly amplitude?: number;
+      }
+    | readonly [number, number, number]
+  )[];
+  readonly geometry?: string | number;
+  readonly structure?: number;
+  readonly brightness?: number;
+  readonly dampingSec?: number;
+  readonly position?: number;
+  readonly stereoSpread?: number;
+  readonly exciterDecay?: number;
+  readonly malletToneHz?: number;
+  readonly reverbMix?: number;
+}
+
+export declare const WAVETABLE_SYNTH_PRESETS: Readonly<
+  Record<WavetableSynthPresetName, Readonly<Record<string, unknown>>>
+>;
+export declare const FM_SYNTH_PRESETS: Readonly<
+  Record<FmSynthPresetName, Readonly<Record<string, unknown>>>
+>;
+export declare const MODAL_SYNTH_PRESETS: Readonly<
+  Record<ModalSynthPresetName, Readonly<Record<string, unknown>>>
+>;
+
+export declare function createWavetableSynth(
+  options?: WavetableSynthOptions,
+): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+
+export declare function createFmSynth(
+  options?: FmSynthOptions,
+): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+
+export declare function createModalSynth(
+  options?: ModalSynthOptions,
+): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;

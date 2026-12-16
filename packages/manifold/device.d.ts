@@ -87,6 +87,23 @@ export interface DeviceProcessor<T extends PrimitiveType> {
       | readonly [number, number, number]
     )[],
   ): this;
+  /** Custom 2D wavetable frames for wavetableOsc (1..32 equal-length single-cycle frames, table: 'Custom'). */
+  wavetable(
+    frames: readonly ArrayLike<number>[] | { readonly frames: readonly ArrayLike<number>[] },
+  ): this;
+  /** Custom physical mode table for modalBank (1..16 modes, geometry: 'Custom'). */
+  modeTable(
+    modes: readonly (
+      | {
+          readonly ratio: number;
+          readonly decay?: number;
+          readonly decayMult?: number;
+          readonly amp?: number;
+          readonly amplitude?: number;
+        }
+      | readonly [number, number, number]
+    )[],
+  ): this;
 }
 /** A partial set: up to 32 (frequency, amplitude, phase, decay) rows around a fundamental. */
 export interface PartialSetData {

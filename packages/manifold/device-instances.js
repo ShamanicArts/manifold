@@ -199,6 +199,53 @@ export function addInstance(device, state, key, definition, options = {}) {
       }
       return instance.resource({ slot: 0, kind: 6, meta: [], data: packed });
     },
+    // Convenience helper for wavetableOsc custom 2D wavetables (NODE_RESOURCE.WAVETABLE = 7).
+    wavetable(frames) {
+      const list = Array.isArray(frames) ? frames : frames?.frames;
+      if (!Array.isArray(list) || list.length === 0 || list.length > 32) {
+        fail('wavetable expects 1..32 single-cycle frames (number[] or Float32Array[])');
+      }
+      const firstLen = list[0]?.length ?? 0;
+      if (!Number.isInteger(firstLen) || firstLen < 8) {
+        fail('Each wavetable frame must contain at least 8 samples');
+      }
+      const packed = [];
+      for (const frame of list) {
+        if ((!Array.isArray(frame) && !ArrayBuffer.isView(frame)) || frame.length !== firstLen) {
+          fail(`Every wavetable frame must have identical length (${firstLen})`);
+        }
+        for (let i = 0; i < firstLen; i++) {
+          const v = Number(frame[i]);
+          if (!Number.isFinite(v)) fail('wavetable samples must be finite numbers');
+          packed.push(v);
+        }
+      }
+      return instance.resource({
+        slot: 0,
+        kind: 7,
+        meta: [list.length, firstLen],
+        data: packed,
+      });
+    },
+    // Convenience helper for modalBank custom mode tables (NODE_RESOURCE.MODAL_TABLE = 8).
+    modeTable(modes) {
+      if (!Array.isArray(modes) || modes.length === 0 || modes.length > 16) {
+        fail(
+          'modeTable expects an array of 1..16 modes ({ ratio, decay?, amp? } or [ratio, decay, amp])',
+        );
+      }
+      const packed = [];
+      for (const mode of modes) {
+        const [ratio, decay, amp] = Array.isArray(mode)
+          ? [mode[0], mode[1] ?? 1, mode[2] ?? 1]
+          : [mode?.ratio, mode?.decay ?? mode?.decayMult ?? 1, mode?.amp ?? mode?.amplitude ?? 1];
+        if (![ratio, decay, amp].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          fail('Each modeTable entry must have finite ratio, decay, and amp numbers');
+        }
+        packed.push(ratio, decay, amp);
+      }
+      return instance.resource({ slot: 0, kind: 8, meta: [], data: packed });
+    },
   });
   if (Object.keys(initial).length) instance.configure(initial);
   node.instance = instance;

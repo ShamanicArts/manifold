@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 121] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 126] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -864,6 +864,41 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 121] = [
         b: 0.0,
         arg_count: 0,
     },
+    WorkspaceType {
+        id: "analog-filter",
+        code: 126,
+        a: 1.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "wavefolder",
+        code: 127,
+        a: 1.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "modal-bank",
+        code: 128,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "wavetable-osc",
+        code: 129,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "fm-operator",
+        code: 130,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -876,7 +911,7 @@ pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
 pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
         "allpass" | "comb" | "mod-delay" => &["maxDelayMs"],
-        "distortion" => &["oversample"],
+        "analog-filter" | "distortion" | "wave-shaper" | "wavefolder" => &["oversample"],
         "limiter" => &["lookaheadMs", "truePeak"],
         "loop-capture" => &["capacitySeconds", "mix"],
         "loop-layer" | "retrospective-capture" => &["capacitySeconds"],
@@ -884,7 +919,6 @@ pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
         "mid-side" => &["mode", "width"],
         "spectrum-analyzer" => &["sensitivity", "smoothing"],
         "fft-spectrum" => &["smoothing", "floorDb"],
-        "wave-shaper" => &["oversample"],
         _ => &[],
     }
 }
@@ -1038,7 +1072,7 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
                 max: Some(5000.0),
             },
         ],
-        "distortion" => &[ConstructorField {
+        "analog-filter" | "distortion" | "wave-shaper" | "wavefolder" => &[ConstructorField {
             name: "oversample",
             argument: 0,
             min: 1.0,
@@ -1058,12 +1092,6 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
                 max: Some(1.0),
             },
         ],
-        "wave-shaper" => &[ConstructorField {
-            name: "oversample",
-            argument: 0,
-            min: 1.0,
-            max: Some(4.0),
-        }],
         "cv-convert" => &[ConstructorField {
             name: "mode",
             argument: 0,
