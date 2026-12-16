@@ -177,8 +177,15 @@ impl NativeProject {
                 "instances",
                 "presets",
                 "liveAuthoring",
+                "stateVersion",
             ],
         )?;
+        if let Some(sv) = doc.get("stateVersion") {
+            let version = sv.as_u64().ok_or(ProjectError::Invalid("stateVersion"))?;
+            if version == 0 || version > 1 {
+                return Err(ProjectError::Invalid("unsupported newer stateVersion"));
+            }
+        }
         let mut parsed_presets = Vec::new();
         if let Some(raw_presets) = doc.get("presets") {
             let presets = raw_presets

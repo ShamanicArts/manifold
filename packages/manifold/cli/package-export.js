@@ -1,7 +1,8 @@
 // `manifold package` and `manifold export`: device packages and native CLAP/VST3 builds.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { lowerDevice } from '../device.js';
 import {
@@ -227,6 +228,7 @@ export async function cmdExport(positionals, flags) {
         '  --packs <auto|all|fx,spectral,...> Official DSP packs to link (default auto: the ones the graph uses)\n' +
         '  --scripting <auto|on|off> Link PsychoScript JS runtime (default auto: omitted for static Devices)\n' +
         '  --check                   Validate manifest, packs, scripting and editor, print cargo command, exit without building\n' +
+        '  --install                 Copy exported CLAP/VST3 bundles into user plug-in folders (~/.clap, ~/.vst3)\n' +
         '  --id / --name / --vendor / --plugin-version / --category  Override metadata when exporting a .js Device\n' +
         '  --json                    Machine-readable JSON output',
     );
@@ -289,21 +291,48 @@ export async function cmdExport(positionals, flags) {
   const features = packFeatures(flags.packs, pkg.state?.signal);
   const includeScripting = needsScripting(flags.scripting, pkg);
   const webEditor = needsWebEditor(manifest, pkg, isLinux);
+  const includeNativeGui = !webEditor && !flags['no-editor'] && isLinux;
   const includeEditor =
     webEditor &&
     !flags['no-editor'] &&
     existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml'));
   const webDist = join(repoRoot, 'web', 'dist', 'editor');
 
+  // Fail early before spawning a long Cargo build.
+  if (target !== hostTriple) {
+    try {
+      const installed = execFileSync('rustup', ['target', 'list', '--installed'], {
+        encoding: 'utf8',
+      })
+        .split('\n')
+        .map((s) => s.trim());
+      if (!installed.includes(target)) {
+        throw new Error(
+          `Rust target "${target}" is not installed. Run: rustup target add ${target}`,
+        );
+      }
+    } catch (err) {
+      if (String(err?.message).includes('not installed')) throw err;
+    }
+  }
+  if (includeEditor && !flags['no-web-build']) {
+    try {
+      execFileSync('npm', ['--version'], { stdio: 'pipe' });
+    } catch {
+      throw new Error('WebView editor build requires npm on PATH (or pass --no-web-build).');
+    }
+  }
+
   const cargoArgs = ['build', '--release', '--manifest-path', join(repoRoot, 'Cargo.toml')];
   if (wantClap) cargoArgs.push('-p', 'manifold-clap');
   if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
   if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
   if (target !== hostTriple) cargoArgs.push('--target', target);
-  if (features !== null || !includeScripting) {
+  if (features !== null || !includeScripting || !includeNativeGui) {
     const plugins = [wantClap && 'manifold-clap', wantVst3 && 'manifold-vst3'].filter(Boolean);
     const pluginFeatures = [...(features ?? ['all-packs'])];
     if (includeScripting) pluginFeatures.push('scripting');
+    if (includeNativeGui) pluginFeatures.push('native-gui');
     cargoArgs.push('--no-default-features');
     const qualified = plugins.flatMap((crate) => pluginFeatures.map((f) => `${crate}/${f}`));
     if (qualified.length) cargoArgs.push('--features', qualified.join(','));
@@ -318,8 +347,9 @@ export async function cmdExport(positionals, flags) {
       category: manifest.category,
       target,
       manifest: manifestPath,
-      editor: webEditor ? 'webview' : 'native',
+      editor: flags['no-editor'] ? 'none' : webEditor ? 'webview' : 'native',
       editorBundled: includeEditor,
+      nativeGuiLinked: includeNativeGui,
       packs: features ?? 'all',
       scripting: includeScripting,
       cargoCommand: ['cargo', ...cargoArgs].join(' '),
@@ -333,7 +363,15 @@ export async function cmdExport(positionals, flags) {
     );
     console.log(`  Target:    ${checkSummary.target}`);
     console.log(
-      `  Editor:    ${checkSummary.editor === 'native' ? 'native egui (no WebView)' : checkSummary.editorBundled ? 'WebView (bundled)' : 'omitted'}`,
+      `  Editor:    ${
+        checkSummary.editor === 'none'
+          ? 'none (headless DSP)'
+          : checkSummary.editor === 'native'
+            ? 'native egui (no WebView)'
+            : checkSummary.editorBundled
+              ? 'WebView (bundled)'
+              : 'omitted'
+      }`,
     );
     console.log(
       `  Packs:     ${Array.isArray(checkSummary.packs) ? checkSummary.packs.join(', ') || 'none (core only)' : 'all'}`,
@@ -467,6 +505,29 @@ export async function cmdExport(positionals, flags) {
     ).size;
   }
 
+  const installed = {};
+  if (flags.install) {
+    const home = homedir();
+    const clapDir = isApple
+      ? join(home, 'Library', 'Audio', 'Plug-Ins', 'CLAP')
+      : join(home, '.clap');
+    const vst3Dir = isApple
+      ? join(home, 'Library', 'Audio', 'Plug-Ins', 'VST3')
+      : join(home, '.vst3');
+    if (artifacts.clap) {
+      await mkdir(clapDir, { recursive: true });
+      const dst = join(clapDir, basename(artifacts.clap));
+      await cp(artifacts.clap, dst, { recursive: true, force: true });
+      installed.clap = dst;
+    }
+    if (artifacts.vst3) {
+      await mkdir(vst3Dir, { recursive: true });
+      const dst = join(vst3Dir, basename(artifacts.vst3));
+      await cp(artifacts.vst3, dst, { recursive: true, force: true });
+      installed.vst3 = dst;
+    }
+  }
+
   const summary = {
     ok: true,
     name: manifest.name,
@@ -475,12 +536,14 @@ export async function cmdExport(positionals, flags) {
     target,
     buildMs,
     manifest: manifestPath,
-    editor: webEditor ? 'webview' : 'native',
+    editor: flags['no-editor'] ? 'none' : webEditor ? 'webview' : 'native',
     editorBundled: includeEditor,
+    nativeGuiLinked: includeNativeGui,
     packs: features ?? 'all',
     scripting: includeScripting,
     artifacts,
     ...(Object.keys(artifactSizes).length ? { artifactSizes } : {}),
+    ...(Object.keys(installed).length ? { installed } : {}),
   };
   if (flags.json) {
     console.log(JSON.stringify(summary, null, 2));
