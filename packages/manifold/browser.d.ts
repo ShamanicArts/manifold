@@ -3,6 +3,7 @@ import type { BrowserDeviceHost, BrowserDeviceOptions } from './device-browser.j
 export type { ControlChange, ControlSelector, DeviceControlInfo } from './device-browser.js';
 
 export * from './graph-host.js';
+export * from './sab-ring.js';
 export { BrowserDeviceHost } from './device-browser.js';
 export type { BrowserDeviceOptions } from './device-browser.js';
 
