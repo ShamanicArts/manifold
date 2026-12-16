@@ -2623,6 +2623,106 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "feedback-zone": {
+    "args": {
+      "a": 2048.0
+    },
+    "code": 119,
+    "configuration": {
+      "maxDelaySamples": {
+        "argument": "a",
+        "default": 2048.0,
+        "max": 4096.0,
+        "min": 1.0
+      }
+    },
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 4096.0,
+        "min": 1.0
+      },
+      {
+        "default": 0.5,
+        "discrete": false,
+        "id": 1,
+        "max": 0.9995,
+        "min": -0.9995
+      },
+      {
+        "default": 24000.0,
+        "discrete": false,
+        "id": 2,
+        "max": 24000.0,
+        "min": 40.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "fft-spectrum": {
     "args": {
       "a": 0.45,
@@ -4186,11 +4286,85 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "midi-channel-split": {
+    "args": {
+      "a": 0.0
+    },
+    "code": 117,
+    "configuration": {
+      "channel": {
+        "argument": "a",
+        "default": 0.0,
+        "max": 15.0,
+        "min": 0.0
+      }
+    },
+    "inputs": [
+      {
+        "name": "midi",
+        "signal": "midi"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "match",
+        "signal": "midi"
+      },
+      {
+        "name": "other",
+        "signal": "midi"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 15.0,
+        "min": 0.0
+      }
+    ]
+  },
   "midi-input": {
     "args": {},
     "code": 54,
     "configuration": {},
     "inputs": [],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "midi"
+      }
+    ],
+    "parameters": []
+  },
+  "midi-merge": {
+    "args": {},
+    "code": 116,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "in-1",
+        "signal": "midi"
+      },
+      {
+        "name": "in-2",
+        "signal": "midi"
+      },
+      {
+        "name": "in-3",
+        "signal": "midi"
+      },
+      {
+        "name": "in-4",
+        "signal": "midi"
+      }
+    ],
     "outputs": [
       {
         "name": "out",
@@ -4256,6 +4430,63 @@ export const PORT_CATALOG = {
         "min": 0.0
       }
     ]
+  },
+  "midi-note-split": {
+    "args": {
+      "a": 60.0
+    },
+    "code": 118,
+    "configuration": {
+      "splitNote": {
+        "argument": "a",
+        "default": 60.0,
+        "max": 127.0,
+        "min": 0.0
+      }
+    },
+    "inputs": [
+      {
+        "name": "midi",
+        "signal": "midi"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "low",
+        "signal": "midi"
+      },
+      {
+        "name": "high",
+        "signal": "midi"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 60.0,
+        "discrete": true,
+        "id": 0,
+        "max": 127.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "midi-output": {
+    "args": {},
+    "code": 115,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "midi",
+        "signal": "midi"
+      }
+    ],
+    "outputs": [],
+    "parameters": []
   },
   "midi-scale-quantizer": {
     "args": {

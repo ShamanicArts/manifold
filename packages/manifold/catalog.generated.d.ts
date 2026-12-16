@@ -258,6 +258,14 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "feedback-zone": {
+    readonly code: 119;
+    readonly args: { readonly a: 2048; };
+    readonly configuration: { readonly "maxDelaySamples": { readonly argument: "a"; readonly min: 1; readonly max: 4096; readonly default: 2048 }; };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "fft-spectrum": {
     readonly code: 28;
     readonly args: { readonly a: 0.45; readonly b: -72; };
@@ -431,11 +439,27 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "midi-channel-split": {
+    readonly code: 117;
+    readonly args: { readonly a: 0; };
+    readonly configuration: { readonly "channel": { readonly argument: "a"; readonly min: 0; readonly max: 15; readonly default: 0 }; };
+    readonly inputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }];
+    readonly outputs: readonly [{ readonly name: "match"; readonly signal: "midi" }, { readonly name: "other"; readonly signal: "midi" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "midi-input": {
     readonly code: 54;
     readonly args: {  };
     readonly configuration: {  };
     readonly inputs: readonly [];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "midi" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "midi-merge": {
+    readonly code: 116;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "in-1"; readonly signal: "midi" }, { readonly name: "in-2"; readonly signal: "midi" }, { readonly name: "in-3"; readonly signal: "midi" }, { readonly name: "in-4"; readonly signal: "midi" }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "midi" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
@@ -445,6 +469,22 @@ export declare const PORT_CATALOG: {
     readonly configuration: {  };
     readonly inputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "midi" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "midi-note-split": {
+    readonly code: 118;
+    readonly args: { readonly a: 60; };
+    readonly configuration: { readonly "splitNote": { readonly argument: "a"; readonly min: 0; readonly max: 127; readonly default: 60 }; };
+    readonly inputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }];
+    readonly outputs: readonly [{ readonly name: "low"; readonly signal: "midi" }, { readonly name: "high"; readonly signal: "midi" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "midi-output": {
+    readonly code: 115;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }];
+    readonly outputs: readonly [];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
   readonly "midi-scale-quantizer": {

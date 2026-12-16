@@ -46,6 +46,7 @@ export function lowerDevice(device, { previous } = {}) {
       children: new Map(),
       handles: new Map(),
       inputs: new Map(),
+      outputs: new Map(),
     };
     contexts.push(context);
     if (parent) {
@@ -70,7 +71,7 @@ export function lowerDevice(device, { previous } = {}) {
           config: node.definition.customSpec ? { ...node.config, ...node.values } : node.config,
         });
     }
-    if (!parent)
+    if (!parent) {
       for (const [key, ref] of ordered(state.inputs))
         if (references.get(ref).signal !== 'audio' || references.get(ref).channels === 2)
           declarations.push({
@@ -79,6 +80,16 @@ export function lowerDevice(device, { previous } = {}) {
             path: `${path}/inputs/${key}`,
             type: ref.signal === 'audio' ? 'input.raw' : 'midi-input',
           });
+      for (const [key, ref] of ordered(state.outputs))
+        if (references.get(ref).signal === 'midi')
+          declarations.push({
+            context,
+            ref,
+            output: true,
+            path: `${path}/outputs/${key}`,
+            type: 'midi-output',
+          });
+    }
     return context;
   }
   const root = expand(device, `/device/${state.id}`);
@@ -139,6 +150,7 @@ export function lowerDevice(device, { previous } = {}) {
         graph.setSampleAsset(handle, pcm, rate, label);
       }
     } else if (declaration.selection) selected.get(declaration.selection).handle = handle;
+    else if (declaration.output) declaration.context.outputs.set(declaration.ref, handle);
     else declaration.context.inputs.set(declaration.ref, handle);
   }
   const incoming = (context, ref) =>
@@ -199,6 +211,11 @@ export function lowerDevice(device, { previous } = {}) {
         }
         continue;
       }
+      if (to.boundary === 'outputs' && to.signal === 'midi' && !context.parent) {
+        const from = source(context, edge.from);
+        if (from) graph.connect(from, context.outputs.get(edge.to).input('midi'));
+        continue;
+      }
       if (to.boundary || to.lanes || to.node.device) continue;
       const from = source(context, edge.from);
       if (from) {
@@ -212,7 +229,7 @@ export function lowerDevice(device, { previous } = {}) {
   }
   // Host buses come in the order the author declared them.
   const audioInputs = [...state.inputs].filter(([, ref]) => ref.signal === 'audio');
-  const outputs = [...state.outputs];
+  const outputs = [...state.outputs].filter(([, ref]) => ref.signal === 'audio');
   const busIndex = (ref) => audioInputs.findIndex(([, input]) => input === ref);
   const declared = (ref) => references.get(ref);
   // Every output channel names the processor channel it plays, or silence.

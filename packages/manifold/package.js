@@ -1,3 +1,4 @@
+import { validateWebView } from './web-view.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { isDevice, lowerDevice } from './device.js';
 
@@ -60,16 +61,19 @@ async function sha256Hex(text) {
 /** Package any Manifold Device (or validated project JSON) into a portable manifold.package v1 document. */
 export async function createDevicePackage(
   deviceOrProject,
-  { packageId, packageVersion = '0.1.0', bundle = PORTABLE_CONTROLLER_BUNDLE } = {},
+  { packageId, packageVersion = '0.1.0', bundle = PORTABLE_CONTROLLER_BUNDLE, previous } = {},
 ) {
-  let state;
+  let state, presentation;
   let inferredId = 'device';
   if (isDevice(deviceOrProject)) {
-    const lowered = lowerDevice(deviceOrProject);
+    const lowered = lowerDevice(deviceOrProject, previous ? { previous } : undefined);
     state = lowered.project;
+    presentation = { view: lowered.view, ...(lowered.webView ? { webView: lowered.webView } : {}) };
     inferredId = lowered.identity?.id ?? deviceOrProject.id ?? inferredId;
   } else if (deviceOrProject && typeof deviceOrProject.toProjectJson === 'function') {
     state = JSON.parse(deviceOrProject.toProjectJson());
+    // Includes live players and Devices from a separate npm installation.
+    presentation = deviceOrProject.toPresentation?.();
     inferredId = deviceOrProject.id ?? inferredId;
   } else if (deviceOrProject && typeof deviceOrProject === 'object') {
     state = structuredClone(deviceOrProject);
@@ -93,6 +97,7 @@ export async function createDevicePackage(
       bundle: String(bundle),
       sha256: await sha256Hex(String(bundle)),
     },
+    ...(presentation ? { presentation } : {}),
     state,
   };
   return await readProjectPackage(doc);
@@ -106,6 +111,7 @@ export function createPluginExportManifest({
   pluginVersion = '0.1.0',
   category = 'Fx',
   package: packageFile = 'project.package.json',
+  editor = 'auto',
 }) {
   const checkLabel = (key, value) => {
     const str = String(value ?? '').trim();
@@ -130,6 +136,11 @@ export function createPluginExportManifest({
     );
   }
   const cleanPackage = checkLabel('package', packageFile);
+  if (!['auto', 'native', 'webview'].includes(editor)) {
+    throw new TypeError(
+      `Invalid plugin export editor "${editor}": expected auto, native or webview`,
+    );
+  }
   return {
     format: 'manifold.plugin-export',
     version: 1,
@@ -139,6 +150,8 @@ export function createPluginExportManifest({
     pluginVersion: cleanVersion,
     category: cleanCategory,
     package: cleanPackage,
+    // auto: native egui face unless the device authors a webView face.
+    ...(editor === 'auto' ? {} : { editor }),
   };
 }
 
@@ -151,13 +164,28 @@ export async function readProjectPackage(input) {
     fail('JSON');
   }
   if (
-    !exactKeys(value, PACKAGE_KEYS) ||
+    !exactKeys(
+      value,
+      value && Object.hasOwn(value, 'presentation')
+        ? [...PACKAGE_KEYS, 'presentation']
+        : PACKAGE_KEYS,
+    ) ||
     value.format !== 'manifold.package' ||
     value.schemaVersion !== 1 ||
     !label(value.packageId) ||
     !label(value.packageVersion)
   )
     fail('manifest');
+  if (Object.hasOwn(value, 'presentation')) {
+    const face = value.presentation;
+    if (!Array.isArray(face?.view)) fail('presentation');
+    const custom = Object.hasOwn(face, 'webView');
+    if (
+      !exactKeys(face, custom ? ['view', 'webView'] : ['view']) ||
+      (custom && !validateWebView(face.webView))
+    )
+      fail('presentation');
+  }
   const control = value.control;
   if (
     !exactKeys(control, CONTROL_KEYS) ||

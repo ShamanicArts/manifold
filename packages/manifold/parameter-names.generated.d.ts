@@ -78,6 +78,14 @@ export interface NamedParameters {
   'audio-switch': 'select';
   /** select [int 0..1, def 0] */
   'midi-switch': 'select';
+  'midi-output': never;
+  'midi-merge': never;
+  /** channel [int 0..15, def 0] */
+  'midi-channel-split': 'channel';
+  /** splitNote [int 0..127, def 60] */
+  'midi-note-split': 'splitNote';
+  /** delaySamples [1..4096, def 1], feedback [-0.9995..0.9995, def 0.5], dampingHz [40..24000, def 24000], drive [0..1, def 0], mix [0..1, def 1], invert [int 0..1, def 0] */
+  'feedback-zone': 'delaySamples' | 'feedback' | 'dampingHz' | 'drive' | 'mix' | 'invert';
   /** mode [int 0..9, def 0] */
   'cv-convert': 'mode';
   /** tempo [20..300, def 120], division [int 0..9, def 2], run [int 0..1, def 1], pulseWidth [0.05..0.95, def 0.5] */

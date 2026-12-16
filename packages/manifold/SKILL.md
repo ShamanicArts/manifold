@@ -143,21 +143,22 @@ fx.present((ui, live) => {
 export default fx;
 ```
 
-## 5. Available Primitives (106 Rust/WASM Nodes: 58 Core + 48 Across On-Demand Packs)
+## 5. Available Primitives (111 Rust/WASM Nodes: 63 Core + 48 Across On-Demand Packs)
 
-Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices. Manifold ships both **atomic building blocks** (oscillators, filters, short CV delay, DC blocker, panner, AD envelope, combs, allpasses, pitch shifters, voice allocators, CV math, switches — compose your own custom polyphonic voices, shimmers, and FX networks freely!) and **high-level convenience macros** (like `voiceSynth` or `shimmer` when you want a ready-made stage).
+Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices. Manifold ships both **atomic building blocks** (oscillators, filters, short CV delay, DC blocker, panner, AD envelope, combs, allpasses, single-sample `feedbackZone`, pitch shifters, voice allocators, CV math, switches, multi-MIDI merge/split — compose your own custom polyphonic voices, shimmers, and FX networks freely!) and **high-level convenience macros** (like `voiceSynth` or `shimmer` when you want a ready-made stage).
 
 - **Atomic Oscillators & Sources:** `sineOscillator`, `sawOscillator`, `pulseOscillator`, `oscillator`, `extendedOscillator`, `noise`, `sineBank`, `sampleRegion`
 - **All-in-One Voice Macros:** `voiceSynth`, `mainVoiceBank`, `sampleInstrument`, `granulator`, `temporalResynth`
-- **Filters, Resonators & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `dcBlocker`, `formantFilter`, `resonator`, `comb`, `allpass`, `threeBandEq`, `eq8`
+- **Filters, Resonators & EQ:** `lowPassFilter` (`svf`), `svf`, `modulatedSvf`, `dcBlocker`, `formantFilter`, `resonator`, `comb`, `allpass`, `feedbackZone` (true 1-sample `z^-1` feedback/waveguide loop), `threeBandEq`, `eq8`
 - **Time, Space & Pitch:** `delay`, `stereoDelay`, `multitapDelay`, `reverseDelay`, `pitchShifter`, `phaseVocoder`, `frequencyShift`, `chorus`, `phaser`, `stutter`, `loopCapture`, `loopLayer`, `retrospectiveCapture`, plus space macros `reverb`, `shimmer`
-- **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion`, `waveShaper`, `bitCrusher`, `compressor` (with sidechain), `noiseGate` (with sidechain), `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
-- **Modulation, Clocks & Control:** `lfo` (free or tempo-synced + phase reset), `adsr`, `adEnvelope`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock`, `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`
-- **MIDI & Harmony:** `midiSwitch`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer`
+- **Dynamics & Saturation:** `gain`, `fixedGain`, `modulatedGain`, `phraseGain`, `distortion` (optional `{ config: { oversample: 2 | 4 } }`), `waveShaper` (optional `{ config: { oversample: 2 | 4 } }`), `bitCrusher`, `compressor` (with sidechain), `noiseGate` (with sidechain), `limiter`, `transientShaper`, `stereoWidener`, `midSide`, `ringModulator`, `audioFm`
+- **Modulation, Clocks & Control:** `lfo` (free or DAW-transport tempo-synced + phase reset), `adsr`, `adEnvelope`, `envelopeControl`, `envelopeFollower`, `clock`, `linkClock` (follows DAW host transport automatically when Link is inactive), `ramp`, `sampleHold`, `slewAudio`, `slewControl`, `attenuverterBias`, `cvMath`, `cvMix`, `cvCurve`, `cvRange`, `cvCompare`, `cvSelect`, `edgeDetector`, `keytrack`
+- **MIDI & Harmony (Multi-MIDI In/Out + MPE / Per-Note Expression):** `midiMerge`, `midiChannelSplit`, `midiNoteSplit`, `midiSwitch`, `midiArpeggiator`, `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator`, `musicalQuantizer` (declare multiple `midi.events` inputs and outputs on `createDevice`)
 - **Routing & Analysis:** `mixer`, `sum2`, `crossfader`, `linearBlend`, `panner`, `audioSwitch`, `fftSpectrum`, `spectrumAnalyzer`, `signalAnalysis`, `tempoInference`
 
 ## 6. Further Docs
 
 - Architecture & real-time boundaries: `docs/architecture.md`
+- Native plug-in export (zero-WebView `egui`, pack gating, AUv2): `docs/plugin-export.md` & `scripts/build-auv2.sh`
 - Custom Rust DSP nodes: `references/custom-rust-nodes.md` & `docs/custom-nodes.md`
 - Contributor guide (working inside the Manifold repo): `AGENTS.md`

@@ -130,6 +130,27 @@ export const NODE_METADATA = {
     category: 'MIDI',
     description: 'Selects one of two MIDI inputs and releases held notes cleanly on switch.',
   },
+  'midi-output': {
+    category: 'MIDI',
+    description: 'Routes processed MIDI events back to the host MIDI output port.',
+  },
+  'midi-merge': {
+    category: 'MIDI',
+    description: 'Merges up to four MIDI inputs with reference-counted note tracking.',
+  },
+  'midi-channel-split': {
+    category: 'MIDI',
+    description: 'Splits one MIDI stream into a matching channel output and an other output.',
+  },
+  'midi-note-split': {
+    category: 'MIDI',
+    description: 'Splits a MIDI keyboard around a split note into low and high outputs.',
+  },
+  'feedback-zone': {
+    category: 'Filters & EQ',
+    description:
+      'Sample-stepped single-sample feedback loop (1-sample z^-1 to 4096-sample waveguide) with TPT damping and soft saturation.',
+  },
   comb: {
     category: 'Filters & EQ',
     description: 'Comb filter with feedforward and feedback delay paths.',
