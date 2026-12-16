@@ -39,6 +39,17 @@ unsafe extern "C" {
     fn ext_send_event(handle: u32, kind: u32, a: u32, b: u32, c: u32, value: f32);
     fn ext_reset(handle: u32);
     fn ext_meter(handle: u32, band: u32) -> f32;
+    fn ext_latency(handle: u32) -> u32;
+    fn ext_set_transport(
+        handle: u32,
+        playing: u32,
+        tempo_bpm: f64,
+        ppq_position: f64,
+        bar_start_ppq: f64,
+        time_sig_num: u32,
+        time_sig_den: u32,
+        valid: u32,
+    );
     fn ext_receive_resource(
         handle: u32,
         slot: u32,
@@ -189,6 +200,34 @@ mod native_bridge {
         NATIVE_HOST.with_borrow(|h| h.meter(handle, band as usize))
     }
 
+    pub(super) unsafe fn ext_latency(handle: u32) -> u32 {
+        NATIVE_HOST.with_borrow(|h| h.latency(handle))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn ext_set_transport(
+        _handle: u32,
+        playing: u32,
+        tempo_bpm: f64,
+        ppq_position: f64,
+        bar_start_ppq: f64,
+        time_sig_num: u32,
+        time_sig_den: u32,
+        valid: u32,
+    ) {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            h.set_transport(
+                playing,
+                tempo_bpm,
+                ppq_position,
+                bar_start_ppq,
+                time_sig_num,
+                time_sig_den,
+                valid,
+            );
+        });
+    }
+
     pub(super) unsafe fn ext_receive_resource(
         handle: u32,
         slot: u32,
@@ -284,9 +323,9 @@ mod native_bridge {
 
 #[cfg(not(target_arch = "wasm32"))]
 use native_bridge::{
-    ext_apply_command, ext_create, ext_destroy, ext_export_resource, ext_meter,
+    ext_apply_command, ext_create, ext_destroy, ext_export_resource, ext_latency, ext_meter,
     ext_parameter_target, ext_process, ext_receive_resource, ext_reset, ext_send_event,
-    ext_set_parameter, ext_transfer_state,
+    ext_set_parameter, ext_set_transport, ext_transfer_state,
 };
 
 struct DynamicWasmNode {
@@ -362,7 +401,20 @@ impl CustomNode for DynamicWasmNode {
             }
         }
 
+        let tr = ctx.transport();
         unsafe {
+            if tr.valid {
+                ext_set_transport(
+                    self.handle,
+                    u32::from(tr.playing),
+                    tr.tempo_bpm,
+                    tr.ppq_position,
+                    tr.bar_start_ppq,
+                    u32::from(tr.time_sig_num),
+                    u32::from(tr.time_sig_den),
+                    1,
+                );
+            }
             ext_process(
                 self.handle,
                 frames,
@@ -395,6 +447,10 @@ impl CustomNode for DynamicWasmNode {
 
     fn reset(&mut self) {
         unsafe { ext_reset(self.handle) };
+    }
+
+    fn latency_samples(&self) -> usize {
+        unsafe { ext_latency(self.handle) as usize }
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {

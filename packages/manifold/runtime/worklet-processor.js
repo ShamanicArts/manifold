@@ -19,6 +19,32 @@ function _decodeUtf8(bytes) {
   return s;
 }
 
+let _multiMemModule = undefined;
+function makeMultiMemCopier(coreMem, modMem) {
+  if (_multiMemModule === undefined) {
+    try {
+      _multiMemModule = new WebAssembly.Module(
+        new Uint8Array([
+          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f, 0x7f,
+          0x7f, 0x00, 0x02, 0x15, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02, 0x00, 0x01,
+          0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x00,
+          0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00, 0x00, 0x03, 0x63, 0x31, 0x30, 0x00, 0x01,
+          0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x01, 0x00,
+          0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x00, 0x01, 0x0b,
+        ]),
+      );
+    } catch {
+      _multiMemModule = null;
+    }
+  }
+  if (!_multiMemModule || !coreMem || !modMem) return null;
+  try {
+    return new WebAssembly.Instance(_multiMemModule, { env: { m0: coreMem, m1: modMem } }).exports;
+  } catch {
+    return null;
+  }
+}
+
 function createExternalNodeBridge() {
   let core = null,
     coreBuf = null,
@@ -93,6 +119,7 @@ function createExternalNodeBridge() {
         const slot = {
           mod,
           modHandle,
+          copier: makeMultiMemCopier(core?.memory, mod.memory),
           modBuf: mod.memory.buffer,
           modF32: new Float32Array(mod.memory.buffer),
           inIdx,
@@ -121,9 +148,39 @@ function createExternalNodeBridge() {
         const slot = slots[handle];
         if (!slot || !core) return;
         syncCore();
-        const modF32 = syncModF32(slot);
         const inBase = inPtrsAddr >>> 2;
         const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
+        const outBase = outPtrsAddr >>> 2;
+        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
+        const copier = slot.copier;
+        if (copier) {
+          for (let p = 0; p < inCount; p++) {
+            const bytes0 = (slot.inPartials[p] ? 131 : frames) << 2;
+            const k0 = p * 2,
+              src0 = coreU32[inBase + k0],
+              dst0 = slot.inIdx[k0];
+            if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
+            const k1 = k0 + 1,
+              src1 = coreU32[inBase + k1],
+              dst1 = slot.inIdx[k1];
+            if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+          }
+          slot.mod.manifold_node_process(slot.modHandle, frames);
+          syncCore();
+          for (let p = 0; p < outCount; p++) {
+            const bytes0 = (slot.outPartials[p] ? 131 : frames) << 2;
+            const k0 = p * 2,
+              dst0 = coreU32[outBase + k0],
+              src0 = slot.outIdx[k0];
+            if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
+            const k1 = k0 + 1,
+              dst1 = coreU32[outBase + k1],
+              src1 = slot.outIdx[k1];
+            if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+          }
+          return;
+        }
+        const modF32 = syncModF32(slot);
         for (let p = 0; p < inCount; p++) {
           const len = slot.inPartials[p] ? 131 : frames;
           const k0 = p * 2,
@@ -138,8 +195,6 @@ function createExternalNodeBridge() {
         slot.mod.manifold_node_process(slot.modHandle, frames);
         const modOutF32 = syncModF32(slot);
         syncCore();
-        const outBase = outPtrsAddr >>> 2;
-        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
         for (let p = 0; p < outCount; p++) {
           const len = slot.outPartials[p] ? 131 : frames;
           const k0 = p * 2,
@@ -171,6 +226,26 @@ function createExternalNodeBridge() {
       ext_meter(handle, band) {
         const s = slots[handle];
         return s ? s.mod.manifold_node_meter(s.modHandle, band) : Number.NaN;
+      },
+      ext_latency(handle) {
+        const s = slots[handle];
+        return s && typeof s.mod.manifold_node_latency === 'function'
+          ? s.mod.manifold_node_latency(s.modHandle) >>> 0
+          : 0;
+      },
+      ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
+        const s = slots[handle];
+        if (s && typeof s.mod.manifold_node_set_transport === 'function') {
+          s.mod.manifold_node_set_transport(
+            playing,
+            tempoBpm,
+            ppq,
+            barStart,
+            tsigNum,
+            tsigDen,
+            valid,
+          );
+        }
       },
       // Typed resource/command port: only reached between process blocks (sample uploads, commands).
       ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {

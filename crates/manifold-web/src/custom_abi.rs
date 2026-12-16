@@ -5,8 +5,26 @@ use manifold_core::custom_node::{CustomNodeConfig, CustomNodeFactory, NodeRegist
 use manifold_core::graph::{GraphError, NodeKind};
 use std::cell::RefCell;
 
+fn initial_registry() -> NodeRegistry {
+    #[allow(unused_mut)]
+    let mut registry = NodeRegistry::new();
+    #[cfg(feature = "pack-fx")]
+    let _ = manifold_pack_fx::pack::register_all(&mut registry);
+    #[cfg(feature = "pack-spectral")]
+    let _ = manifold_pack_spectral::pack::register_all(&mut registry);
+    #[cfg(feature = "pack-main")]
+    let _ = manifold_pack_main::register_all(&mut registry);
+    #[cfg(feature = "pack-sampler")]
+    let _ = manifold_pack_sampler::pack::register_all(&mut registry);
+    #[cfg(feature = "pack-looper")]
+    let _ = manifold_pack_looper::pack::register_all(&mut registry);
+    #[cfg(feature = "pack-tape")]
+    let _ = manifold_pack_tape::register_all(&mut registry);
+    registry
+}
+
 thread_local! {
-    static REGISTRY: RefCell<NodeRegistry> = RefCell::new(NodeRegistry::new());
+    static REGISTRY: RefCell<NodeRegistry> = RefCell::new(initial_registry());
     static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 

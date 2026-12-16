@@ -116,6 +116,26 @@ const extImports = {
     const entry = extRecords.get(handle);
     return entry ? entry.mod.manifold_node_meter(entry.local, band) : Number.NaN;
   },
+  ext_latency(handle) {
+    const entry = extRecords.get(handle);
+    return entry && typeof entry.mod.manifold_node_latency === 'function'
+      ? entry.mod.manifold_node_latency(entry.local) >>> 0
+      : 0;
+  },
+  ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
+    const entry = extRecords.get(handle);
+    if (entry && typeof entry.mod.manifold_node_set_transport === 'function') {
+      entry.mod.manifold_node_set_transport(
+        playing,
+        tempoBpm,
+        ppq,
+        barStart,
+        tsigNum,
+        tsigDen,
+        valid,
+      );
+    }
+  },
   ext_receive_resource(handle, slot, kind, metaPtr, metaLen, dataPtr, dataLen) {
     const entry = extRecords.get(handle);
     if (!entry || typeof entry.mod.manifold_node_receive_resource !== 'function') return 0;
