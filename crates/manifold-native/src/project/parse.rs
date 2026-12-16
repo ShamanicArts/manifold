@@ -179,6 +179,7 @@ impl NativeProject {
                 "liveAuthoring",
             ],
         )?;
+        let mut parsed_presets = Vec::new();
         if let Some(raw_presets) = doc.get("presets") {
             let presets = raw_presets
                 .as_array()
@@ -196,11 +197,20 @@ impl NativeProject {
                 let values = required(entry, "values")
                     .as_object()
                     .ok_or(ProjectError::Invalid("preset values"))?;
+                let mut map = BTreeMap::new();
                 for (path, value) in values {
-                    if !path.starts_with('/') || !value.as_f64().is_some_and(f64::is_finite) {
+                    let Some(num) = value.as_f64().filter(|v| v.is_finite()) else {
+                        return Err(ProjectError::Invalid("preset value"));
+                    };
+                    if !path.starts_with('/') {
                         return Err(ProjectError::Invalid("preset value"));
                     }
+                    map.insert(path.clone(), num);
                 }
+                parsed_presets.push(super::ProjectPreset {
+                    name: name.to_owned(),
+                    values: map,
+                });
             }
         }
         if let Some(metadata) = doc.get("liveAuthoring") {
@@ -1235,6 +1245,7 @@ impl NativeProject {
             endpoints,
             controls,
             instances,
+            presets: parsed_presets,
             host_parameters,
             host_bindings,
             assets,

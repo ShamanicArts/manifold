@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use manifold_native::parameters::{HOST_SLOT_BASE, HostParameterDisplay, host_parameter_displays};
-use manifold_native::project::NativeProject;
+use manifold_native::project::{NativeProject, ProjectPreset};
 use manifold_project_js::package::ProjectPackage;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
@@ -26,6 +26,7 @@ pub(crate) struct GraphController {
 
 pub(crate) struct GraphShared {
     parameters: Mutex<ControllerParameters>,
+    presets: Mutex<Vec<ProjectPreset>>,
     project: Mutex<Vec<u8>>,
     pub handler: Mutex<Option<ComPtr<IComponentHandler>>>,
     host: Mutex<Option<ComPtr<IHostApplication>>>,
@@ -62,6 +63,9 @@ impl GraphShared {
             defaults: values.clone(),
             normalized: values,
         };
+        if let Ok(mut presets) = self.presets.lock() {
+            *presets = project.presets().to_vec();
+        }
         changed
     }
 
@@ -685,6 +689,7 @@ impl GraphController {
                     normalized: defaults.clone(),
                     defaults,
                 }),
+                presets: Mutex::new(project.presets().to_vec()),
                 project: Mutex::new(DEFAULT_PROJECT.to_vec()),
                 handler: Mutex::new(None),
                 host: Mutex::new(None),
@@ -704,7 +709,138 @@ impl GraphController {
 }
 
 impl Class for GraphController {
-    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping);
+    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping, IUnitInfo);
+}
+
+impl IUnitInfoTrait for GraphController {
+    unsafe fn getUnitCount(&self) -> int32 {
+        1
+    }
+
+    unsafe fn getUnitInfo(&self, unit_index: int32, info: *mut UnitInfo) -> tresult {
+        if unit_index != 0 || info.is_null() {
+            return kInvalidArgument;
+        }
+        let has_presets = self
+            .shared
+            .presets
+            .lock()
+            .is_ok_and(|presets| !presets.is_empty());
+        let info = unsafe { &mut *info };
+        info.id = kRootUnitId;
+        info.parentUnitId = kNoParentUnitId;
+        copy_wstring(crate::product::NAME, &mut info.name);
+        info.programListId = if has_presets { 0 } else { kNoProgramListId };
+        kResultOk
+    }
+
+    unsafe fn getProgramListCount(&self) -> int32 {
+        self.shared
+            .presets
+            .lock()
+            .map(|presets| i32::from(!presets.is_empty()))
+            .unwrap_or(0)
+    }
+
+    unsafe fn getProgramListInfo(&self, list_index: int32, info: *mut ProgramListInfo) -> tresult {
+        if list_index != 0 || info.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(presets) = self.shared.presets.lock() else {
+            return kResultFalse;
+        };
+        if presets.is_empty() {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        info.id = 0;
+        copy_wstring("Factory Presets", &mut info.name);
+        info.programCount = presets.len() as i32;
+        kResultOk
+    }
+
+    unsafe fn getProgramName(
+        &self,
+        list_id: ProgramListID,
+        program_index: int32,
+        name: *mut String128,
+    ) -> tresult {
+        if list_id != 0 || program_index < 0 || name.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(presets) = self.shared.presets.lock() else {
+            return kResultFalse;
+        };
+        let Some(preset) = presets.get(program_index as usize) else {
+            return kInvalidArgument;
+        };
+        copy_wstring(&preset.name, unsafe { &mut *name });
+        kResultOk
+    }
+
+    unsafe fn getProgramInfo(
+        &self,
+        _list_id: ProgramListID,
+        _program_index: int32,
+        _attribute_id: vst3::Steinberg::Vst::CString,
+        _attribute_value: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn hasProgramPitchNames(
+        &self,
+        _list_id: ProgramListID,
+        _program_index: int32,
+    ) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getProgramPitchName(
+        &self,
+        _list_id: ProgramListID,
+        _program_index: int32,
+        _midi_pitch: int16,
+        _name: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getSelectedUnit(&self) -> UnitID {
+        kRootUnitId
+    }
+
+    unsafe fn selectUnit(&self, unit_id: UnitID) -> tresult {
+        if unit_id == kRootUnitId {
+            kResultOk
+        } else {
+            kInvalidArgument
+        }
+    }
+
+    unsafe fn getUnitByBus(
+        &self,
+        _kind: MediaType,
+        _dir: BusDirection,
+        _bus_index: int32,
+        _channel: int32,
+        unit_id: *mut UnitID,
+    ) -> tresult {
+        if unit_id.is_null() {
+            return kInvalidArgument;
+        }
+        unsafe { *unit_id = kRootUnitId };
+        kResultOk
+    }
+
+    unsafe fn setUnitProgramData(
+        &self,
+        _list_or_unit_id: int32,
+        _program_index: int32,
+        _data: *mut IBStream,
+    ) -> tresult {
+        kNotImplemented
+    }
 }
 
 impl IMidiMappingTrait for GraphController {

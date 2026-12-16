@@ -39,13 +39,22 @@ impl HostGesture {
     }
 }
 
+/// One authored factory preset (`Device.preset(name, values)`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FacePreset {
+    pub name: String,
+    pub values: BTreeMap<String, f64>,
+}
+
 /// The compiled-in device definition (`product::EDITOR`): name, authored
-/// presentation, endpoints and their initial values.
+/// presentation, endpoints, initial values and factory presets.
 pub struct PluginFace {
     name: String,
     view: Vec<Value>,
     endpoints: Vec<Value>,
     initial: BTreeMap<(u64, u64), f64>,
+    presets: Vec<FacePreset>,
+    selected_preset: Option<usize>,
     by_path: BTreeMap<String, HostControl>,
     /// Host slots inside an open begin/end gesture.
     active: BTreeSet<u32>,
@@ -88,11 +97,30 @@ impl PluginFace {
                     .collect()
             })
             .unwrap_or_default();
+        let presets = device["presets"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item["name"].as_str()?.to_owned();
+                        let values = item["values"]
+                            .as_object()?
+                            .iter()
+                            .filter_map(|(k, v)| Some((k.clone(), v.as_f64()?)))
+                            .collect();
+                        Some(FacePreset { name, values })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Self {
             name: device["name"].as_str().unwrap_or("Manifold").to_owned(),
             view,
             endpoints,
             initial,
+            presets,
+            selected_preset: None,
             by_path: BTreeMap::new(),
             active: BTreeSet::new(),
             revision: 0,
@@ -101,6 +129,56 @@ impl PluginFace {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn presets(&self) -> &[FacePreset] {
+        &self.presets
+    }
+
+    pub fn selected_preset(&self) -> Option<usize> {
+        self.selected_preset
+    }
+
+    /// Suggested compact default logical height in points based on authored
+    /// view items (avoids empty void below short control strips).
+    pub fn preferred_height(&self) -> u32 {
+        let header = if self.presets.is_empty() { 24 } else { 58 };
+        let rows: u32 = self
+            .view
+            .iter()
+            .map(|item| match item["type"].as_str().unwrap_or("") {
+                "filterResponse" | "waveform" | "spectrum" | "meter" => 150,
+                "section" | "group" => 36,
+                _ => 42,
+            })
+            .sum();
+        (header + rows + 24).clamp(180, 680)
+    }
+
+    /// Emit host gestures applying factory preset `index`.
+    pub fn apply_preset(&mut self, index: usize) -> Vec<HostGesture> {
+        let Some(preset) = self.presets.get(index).cloned() else {
+            return Vec::new();
+        };
+        self.selected_preset = Some(index);
+        let mut gestures = Vec::with_capacity(preset.values.len() * 3);
+        for (path, physical) in preset.values {
+            let Some(control) = self.by_path.get(&path) else {
+                continue;
+            };
+            if !physical.is_finite() || control.max <= control.min {
+                continue;
+            }
+            let normalized =
+                ((physical - control.min) / (control.max - control.min)).clamp(0.0, 1.0);
+            gestures.push(HostGesture::Begin { id: control.id });
+            gestures.push(HostGesture::Value {
+                id: control.id,
+                normalized,
+            });
+            gestures.push(HostGesture::End { id: control.id });
+        }
+        gestures
     }
 
     /// Project one host `state` document onto a `ViewSnapshot` (JSON) for

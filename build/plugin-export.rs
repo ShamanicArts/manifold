@@ -72,6 +72,7 @@ fn main() {
             "presentation": package["presentation"],
             "endpoints": package["state"]["endpoints"],
             "initialParameters": package["state"]["signal"]["initialParameters"],
+            "presets": package["state"]["presets"],
         }))
         .unwrap();
         default_package = bytes;
