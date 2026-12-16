@@ -82,6 +82,9 @@ export async function createDevicePackage(
     fail('expected a Device or project object');
   }
 
+  if (state && typeof state === 'object' && !('stateVersion' in state)) {
+    state = { stateVersion: 1, ...state };
+  }
   const sanitizedId =
     String(packageId ?? `arts.shamanic.manifold.${inferredId}`)
       .replace(/[^A-Za-z0-9._-]+/g, '-')

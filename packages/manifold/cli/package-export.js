@@ -497,27 +497,43 @@ export async function cmdExport(positionals, flags) {
       await copyFile(loader, join(artifacts.vst3, 'Contents', 'x86_64-win', 'WebView2Loader.dll'));
   }
 
+  const linuxArchDir = target.startsWith('aarch64') ? 'aarch64-linux' : 'x86_64-linux';
   const artifactSizes = {};
   if (artifacts.clap && isLinux) artifactSizes.clap = (await stat(artifacts.clap)).size;
   if (artifacts.vst3 && isLinux) {
     artifactSizes.vst3 = (
-      await stat(join(artifacts.vst3, 'Contents', 'x86_64-linux', `${safeName}.so`))
+      await stat(join(artifacts.vst3, 'Contents', linuxArchDir, `${safeName}.so`))
     ).size;
   }
 
   const installed = {};
   if (flags.install) {
     const home = homedir();
+    const winCommon = process.env.CommonProgramFiles || 'C:\\Program Files\\Common Files';
     const clapDir = isApple
       ? join(home, 'Library', 'Audio', 'Plug-Ins', 'CLAP')
-      : join(home, '.clap');
+      : isWindows
+        ? join(winCommon, 'CLAP')
+        : join(home, '.clap');
     const vst3Dir = isApple
       ? join(home, 'Library', 'Audio', 'Plug-Ins', 'VST3')
-      : join(home, '.vst3');
+      : isWindows
+        ? join(winCommon, 'VST3')
+        : join(home, '.vst3');
     if (artifacts.clap) {
       await mkdir(clapDir, { recursive: true });
       const dst = join(clapDir, basename(artifacts.clap));
       await cp(artifacts.clap, dst, { recursive: true, force: true });
+      if (isLinux && includeEditor) {
+        const siblingEditor = join(outDir, 'manifold-editor');
+        const siblingAssets = join(outDir, 'editor');
+        if (existsSync(siblingEditor)) {
+          await cp(siblingEditor, join(clapDir, 'manifold-editor'), { force: true });
+        }
+        if (existsSync(siblingAssets)) {
+          await cp(siblingAssets, join(clapDir, 'editor'), { recursive: true, force: true });
+        }
+      }
       installed.clap = dst;
     }
     if (artifacts.vst3) {

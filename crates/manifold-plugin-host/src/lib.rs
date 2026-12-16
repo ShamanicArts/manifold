@@ -305,6 +305,10 @@ impl<E> GraphHost<E> {
     ) -> Option<Vec<u8>> {
         let values = bank.read_all();
         let mut document: serde_json::Value = serde_json::from_slice(state).ok()?;
+        if let Some(obj) = document.as_object_mut() {
+            obj.entry("stateVersion")
+                .or_insert_with(|| serde_json::Value::from(1));
+        }
         let entries = document["signal"]["initialParameters"].as_array_mut()?;
         for (slot, descriptor) in descriptors.iter() {
             let Some(descriptor) = descriptor else {

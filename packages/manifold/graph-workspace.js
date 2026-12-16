@@ -211,6 +211,7 @@ export class GraphWorkspace {
             'targets',
             'presets',
             'liveAuthoring',
+            'stateVersion',
           ].includes(key),
       ) ||
       ['format', 'schemaVersion', 'projectId', 'signal'].some(
@@ -218,7 +219,11 @@ export class GraphWorkspace {
       ) ||
       project.format !== 'manifold.project' ||
       project.schemaVersion !== 1 ||
-      project.projectId !== 'manifold.graph-workspace'
+      project.projectId !== 'manifold.graph-workspace' ||
+      (project.stateVersion !== undefined &&
+        (!Number.isInteger(project.stateVersion) ||
+          project.stateVersion < 1 ||
+          project.stateVersion > 1))
     ) {
       fail('unsupported-project', 'Expected a plain graph-workspace project version 1');
     }
