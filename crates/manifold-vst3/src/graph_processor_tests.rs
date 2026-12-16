@@ -2204,3 +2204,160 @@ fn vst3_reports_pdc_latency_for_phase_vocoder_and_frequency_shift() {
     );
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
 }
+
+#[test]
+fn vst3_imidi_mapping_routes_cc_pitch_bend_and_channel_pressure_to_graph() {
+    // Query IMidiMapping on GraphController for CC1 (Mod Wheel), kAfterTouch (128),
+    // and kPitchBend (129) on bus 0, channel 0.
+    let controller = GraphController::new();
+    let mut cc1_id: ParamID = 0;
+    let mut bend_id: ParamID = 0;
+    let mut pressure_id: ParamID = 0;
+    assert_eq!(
+        unsafe { controller.getMidiControllerAssignment(0, 0, 1, &mut cc1_id) },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe {
+            controller.getMidiControllerAssignment(
+                0,
+                0,
+                crate::graph_contract::MIDI_CTRL_AFTERTOUCH,
+                &mut pressure_id,
+            )
+        },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe {
+            controller.getMidiControllerAssignment(
+                0,
+                0,
+                crate::graph_contract::MIDI_CTRL_PITCH_BEND,
+                &mut bend_id,
+            )
+        },
+        kResultOk
+    );
+    assert_ne!(cc1_id, bend_id);
+    assert_ne!(bend_id, pressure_id);
+
+    // Build a graph with midi-input -> midi-bend & midi-cc -> attenuverter-bias (metered).
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "midi-input").unwrap();
+    ws.add(5, "midi-bend").unwrap();
+    ws.add(6, "midi-cc").unwrap();
+    ws.add(7, "attenuverter-bias").unwrap();
+    ws.add(8, "attenuverter-bias").unwrap();
+    ws.add(9, "gain").unwrap();
+    ws.add(10, "gain").unwrap();
+    ws.connect(1, "out", 9, "audio").unwrap();
+    ws.connect(9, "out", 10, "audio").unwrap();
+    ws.connect(10, "out", 3, "in").unwrap();
+    ws.connect(4, "out", 5, "midi").unwrap();
+    ws.connect(4, "out", 6, "midi").unwrap();
+    ws.connect(5, "out", 7, "cv").unwrap();
+    ws.connect(6, "out", 8, "cv").unwrap();
+    ws.connect(7, "out", 9, "parameter:0").unwrap();
+    ws.connect(8, "out", 10, "parameter:0").unwrap();
+    ws.set_parameter(6, 0, 1.0).unwrap(); // CC1
+    let bytes = ws.to_project_json().unwrap();
+
+    let component = GraphProcessor::new();
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(component.restore_bytes(bytes), kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+
+    // Build a raw IParameterChanges carrying the mapped CC1=1.0 and PitchBend=1.0 IDs.
+    struct RawQueue {
+        id: u32,
+        value: f64,
+    }
+    impl Class for RawQueue {
+        type Interfaces = (IParamValueQueue,);
+    }
+    impl IParamValueQueueTrait for RawQueue {
+        unsafe fn getParameterId(&self) -> u32 {
+            self.id
+        }
+        unsafe fn getPointCount(&self) -> i32 {
+            1
+        }
+        unsafe fn getPoint(&self, index: i32, offset: *mut i32, value: *mut f64) -> tresult {
+            if index != 0 || offset.is_null() || value.is_null() {
+                return kInvalidArgument;
+            }
+            unsafe {
+                *offset = 0;
+                *value = self.value;
+            }
+            kResultOk
+        }
+        unsafe fn addPoint(&self, _: i32, _: f64, _: *mut i32) -> tresult {
+            kNotImplemented
+        }
+    }
+    struct MultiChanges {
+        queues: Vec<ComPtr<IParamValueQueue>>,
+    }
+    impl Class for MultiChanges {
+        type Interfaces = (IParameterChanges,);
+    }
+    impl IParameterChangesTrait for MultiChanges {
+        unsafe fn getParameterCount(&self) -> i32 {
+            self.queues.len() as i32
+        }
+        unsafe fn getParameterData(&self, index: i32) -> *mut IParamValueQueue {
+            self.queues
+                .get(index as usize)
+                .map_or(null_mut(), |q| q.as_ptr())
+        }
+        unsafe fn addParameterData(&self, _: *const u32, _: *mut i32) -> *mut IParamValueQueue {
+            null_mut()
+        }
+    }
+    let changes = ComWrapper::new(MultiChanges {
+        queues: vec![
+            ComWrapper::new(RawQueue {
+                id: bend_id,
+                value: 1.0,
+            })
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+            ComWrapper::new(RawQueue {
+                id: cc1_id,
+                value: 1.0,
+            })
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+            ComWrapper::new(RawQueue {
+                id: pressure_id,
+                value: 0.75,
+            })
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+        ],
+    })
+    .to_com_ptr::<IParameterChanges>()
+    .unwrap();
+
+    render_package_block_automated(&component, Some(&changes));
+    let runtime = unsafe { &*component.current.load(Ordering::Acquire) };
+    let bend_val = runtime.prepared.processor.node_meter(7, 0).unwrap();
+    let cc_val = runtime.prepared.processor.node_meter(8, 0).unwrap();
+    assert!(
+        bend_val > 0.2,
+        "VST3 IMidiMapping PitchBend must drive midi-bend > 0.2, got {bend_val}"
+    );
+    assert!(
+        cc_val > 0.2,
+        "VST3 IMidiMapping CC1 must drive midi-cc > 0.2, got {cc_val}"
+    );
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}

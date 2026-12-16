@@ -685,7 +685,28 @@ impl GraphController {
 }
 
 impl Class for GraphController {
-    type Interfaces = (IEditController, IConnectionPoint);
+    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping);
+}
+
+impl IMidiMappingTrait for GraphController {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        bus_index: i32,
+        channel: i16,
+        midi_controller_number: CtrlNumber,
+        id: *mut ParamID,
+    ) -> tresult {
+        if id.is_null() {
+            return kInvalidArgument;
+        }
+        let Some(param_id) =
+            crate::graph_contract::encode_midi_param(bus_index, channel, midi_controller_number)
+        else {
+            return kResultFalse;
+        };
+        unsafe { *id = param_id };
+        kResultOk
+    }
 }
 
 impl IPluginBaseTrait for GraphController {
