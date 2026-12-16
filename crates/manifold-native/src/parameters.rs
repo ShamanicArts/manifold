@@ -202,7 +202,9 @@ impl HostParameter {
         if !normalized.is_finite() || !(0.0..=1.0).contains(&normalized) {
             return None;
         }
-        let value = self.min + normalized * (self.max - self.min);
+        let min = f64::from(self.min);
+        let max = f64::from(self.max);
+        let value = (min + f64::from(normalized) * (max - min)) as f32;
         Some(if self.discrete { value.round() } else { value })
     }
 
@@ -210,7 +212,9 @@ impl HostParameter {
         if !physical.is_finite() || physical < self.min || physical > self.max {
             return None;
         }
-        Some((physical - self.min) / (self.max - self.min))
+        let min = f64::from(self.min);
+        let max = f64::from(self.max);
+        Some(((f64::from(physical) - min) / (max - min)).clamp(0.0, 1.0) as f32)
     }
 }
 
