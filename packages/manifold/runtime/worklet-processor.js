@@ -155,56 +155,68 @@ function createExternalNodeBridge() {
         const copier = slot.copier;
         if (copier) {
           for (let p = 0; p < inCount; p++) {
-            const bytes0 = (slot.inPartials[p] ? 131 : frames) << 2;
+            const isPartials = slot.inPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
             const k0 = p * 2,
               src0 = coreU32[inBase + k0],
               dst0 = slot.inIdx[k0];
             if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
-            const k1 = k0 + 1,
-              src1 = coreU32[inBase + k1],
-              dst1 = slot.inIdx[k1];
-            if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+            if (!isPartials) {
+              const k1 = k0 + 1,
+                src1 = coreU32[inBase + k1],
+                dst1 = slot.inIdx[k1];
+              if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+            }
           }
           slot.mod.manifold_node_process(slot.modHandle, frames);
           syncCore();
           for (let p = 0; p < outCount; p++) {
-            const bytes0 = (slot.outPartials[p] ? 131 : frames) << 2;
+            const isPartials = slot.outPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
             const k0 = p * 2,
               dst0 = coreU32[outBase + k0],
               src0 = slot.outIdx[k0];
             if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
-            const k1 = k0 + 1,
-              dst1 = coreU32[outBase + k1],
-              src1 = slot.outIdx[k1];
-            if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+            if (!isPartials) {
+              const k1 = k0 + 1,
+                dst1 = coreU32[outBase + k1],
+                src1 = slot.outIdx[k1];
+              if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+            }
           }
           return;
         }
         const modF32 = syncModF32(slot);
         for (let p = 0; p < inCount; p++) {
-          const len = slot.inPartials[p] ? 131 : frames;
+          const isPartials = slot.inPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2,
             src0 = coreU32[inBase + k0] >>> 2,
             dst0 = slot.inIdx[k0];
           if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
-          const k1 = k0 + 1,
-            src1 = coreU32[inBase + k1] >>> 2,
-            dst1 = slot.inIdx[k1];
-          if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1,
+              src1 = coreU32[inBase + k1] >>> 2,
+              dst1 = slot.inIdx[k1];
+            if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+          }
         }
         slot.mod.manifold_node_process(slot.modHandle, frames);
         const modOutF32 = syncModF32(slot);
         syncCore();
         for (let p = 0; p < outCount; p++) {
-          const len = slot.outPartials[p] ? 131 : frames;
+          const isPartials = slot.outPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2,
             dst0 = coreU32[outBase + k0] >>> 2,
             src0 = slot.outIdx[k0];
           if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
-          const k1 = k0 + 1,
-            dst1 = coreU32[outBase + k1] >>> 2,
-            src1 = slot.outIdx[k1];
-          if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1,
+              dst1 = coreU32[outBase + k1] >>> 2,
+              src1 = slot.outIdx[k1];
+            if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+          }
         }
       },
       ext_set_parameter(handle, id, value) {
@@ -1589,23 +1601,26 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     if (!words || !this.engine) return;
     let r = Atomics.load(words, 1);
     const w = Atomics.load(words, 0);
-    if (r >= w) return;
+    if (r === w) return;
     const mask = this.sabMask;
     let count = 0;
-    while (r < w) {
+    while (r !== w) {
       const base = 16 + (r & mask) * 4;
       const cmd = words[base];
-      const nodeId = words[base + 1];
+      const nodeId = words[base + 1] >>> 0;
       const arg1 = words[base + 2];
       const arg2 = words[base + 3];
       if (cmd === 1) {
         this.sabI32[0] = arg2;
         const val = this.sabF32[0];
-        if (Number.isFinite(val)) {
-          this.engine.manifold_set_node_parameter(nodeId, arg1, val);
+        if (
+          Number.isFinite(val) &&
+          this.engine.manifold_set_node_parameter(nodeId, arg1 >>> 0, val) === 1
+        ) {
+          this.parameterValues.get(nodeId)?.set(arg1 >>> 0, val);
         }
       } else if (cmd === 2) {
-        this.engine.manifold_schedule_event(
+        this.engine.manifold_event_push(
           nodeId,
           0,
           0,
@@ -1615,9 +1630,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           0,
         );
       } else if (cmd === 3) {
-        this.engine.manifold_schedule_event(nodeId, 0, 1, (arg1 >> 8) & 0x0f, arg1 & 0x7f, 0, 0);
+        this.engine.manifold_event_push(nodeId, 0, 1, (arg1 >> 8) & 0x0f, arg1 & 0x7f, 0, 0);
       } else if (cmd === 4) {
-        this.engine.manifold_schedule_event(
+        this.engine.manifold_event_push(
           nodeId,
           0,
           4,
@@ -1627,7 +1642,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           0,
         );
       } else if (cmd === 5) {
-        this.engine.manifold_schedule_event(
+        this.engine.manifold_event_push(
           nodeId,
           0,
           3,
@@ -1637,9 +1652,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           0,
         );
       } else if (cmd === 6) {
-        this.engine.manifold_schedule_event(nodeId, 0, 2, 0, 0, 0, 0);
+        this.engine.manifold_event_push(nodeId, 0, 2, 0, 0, 0, 0);
       }
-      r++;
+      r = (r + 1) | 0;
       count++;
     }
     Atomics.store(words, 1, r);
@@ -1714,6 +1729,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       Atomics.store(this.sabWords, 5, this.sabI32[0]);
       this.sabF32[0] = peak;
       Atomics.store(this.sabWords, 6, this.sabI32[0]);
+      const latency =
+        typeof this.engine.manifold_latency === 'function' ? this.engine.manifold_latency() : 0;
+      Atomics.store(this.sabWords, 7, latency | 0);
     }
     if (this.io) {
       let offset = 0;

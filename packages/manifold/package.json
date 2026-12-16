@@ -110,6 +110,8 @@
     "live-project.d.ts",
     "browser.js",
     "browser.d.ts",
+    "sab-ring.js",
+    "sab-ring.d.ts",
     "package.js",
     "package.d.ts",
     "analysis.js",

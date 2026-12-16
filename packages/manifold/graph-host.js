@@ -3,6 +3,7 @@ import { GraphWorkspace } from './graph-workspace.js';
 import { PreparedGraphRuntime } from './prepared-runtime.js';
 import { decodeSampleAsset, encodePcmBase64 } from './sample-assets.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
+import { createSharedControlRing } from './sab-ring.js';
 
 /** The signal graph as the worklet builds it: each built-in node carries its
  *  Rust kind code from the generated catalog; custom and pack nodes need none. */
@@ -33,6 +34,7 @@ export class BrowserGraphHost {
   #armedCaptureId = null;
   #currentProject = null;
   #preparedRuntime = null;
+  #sharedControlRing = null;
 
   constructor(
     context,
@@ -179,6 +181,13 @@ export class BrowserGraphHost {
         node.port.onmessage = ({ data }) => {
           if (data.type === 'ready') {
             this.#ready = true;
+            if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
+              const ring = createSharedControlRing(512);
+              if (ring) {
+                this.#sharedControlRing = ring;
+                node.port.postMessage({ type: 'attach-sab', buffer: ring.buffer });
+              }
+            }
             settle(resolve);
           } else if (data.type === 'error') {
             if (!this.#ready) settle(reject, new Error(data.message));
@@ -639,6 +648,10 @@ export class BrowserGraphHost {
     );
   }
 
+  get sharedControlRing() {
+    return this.#sharedControlRing;
+  }
+
   sendEvent({ nodeId, kind, channel = 0, note = 0, velocity = 0, offset = 0, value = 0 }) {
     if (this.#preparedRuntime)
       return this.#preparedRuntime.sendEventBatch([
@@ -662,6 +675,17 @@ export class BrowserGraphHost {
       offset > 4096
     ) {
       throw new RangeError('Invalid graph event');
+    }
+    const ring = this.#sharedControlRing;
+    if (ring && offset === 0) {
+      let pushed = false;
+      if (kind === 0) pushed = ring.noteOn(nodeId, channel, note, velocity);
+      else if (kind === 1) pushed = ring.noteOff(nodeId, channel, note);
+      else if (kind === 2) pushed = ring.allNotesOff(nodeId);
+      else if (kind === 3)
+        pushed = ring.pitchBend(nodeId, channel, ((velocity & 0x7f) << 7) | (note & 0x7f));
+      else if (kind === 4) pushed = ring.controlChange(nodeId, channel, note, velocity);
+      if (pushed) return;
     }
     this.#node.port.postMessage({
       type: 'event',
