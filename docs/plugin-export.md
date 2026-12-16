@@ -95,17 +95,16 @@ Done here:
 - [x] `manifold export --check`: validates manifest, package, packs, scripting
       and editor choice and prints the exact cargo command without building.
 - [x] Prints exported `.clap` / `.vst3` binary sizes so gating wins are visible.
+- [x] `stateVersion: 1` stamped on save and validated on load (rejecting newer-than-known state).
+- [x] Fail early before cargo build: missing Rust target (`rustup target add`),
+      missing `npm` when a WebView editor is needed, unmapped pack types.
+- [x] `--install` copies into `~/.clap` / `~/.vst3`, `~/Library/Audio/Plug-Ins/{CLAP,VST3}`,
+      or `%CommonProgramFiles%\{CLAP,VST3}` (including sibling WebView assets on Linux).
 - [x] `scripts/build-auv2.sh` (below).
 
 Next:
-- [ ] **State versioning.** Write `stateVersion` into saved plug-in state and
-      give the package a `migrate(fromVersion, state)` hook the host runs off
-      the audio thread before preparation. Refuse newer-than-known state.
-- [ ] Fail early, before the long cargo build: missing Rust target
-      (`rustup target add`), missing `npm` when a WebView editor is needed,
-      unmapped pack types, AU codes for AUv2.
-- [ ] `--install` to copy into `~/.clap`, `~/.vst3` or
-      `~/Library/Audio/Plug-Ins/{CLAP,VST3,Components}`.
+- [ ] Package `migrate(fromVersion, state)` hook run off the audio thread before preparation.
+- [ ] Static `--custom-node <crate-path>` linking in `manifold export` and integrated `--format auv2`.
 
 ## AUv2 through clap-wrapper
 
