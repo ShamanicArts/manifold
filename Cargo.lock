@@ -2041,6 +2041,7 @@ dependencies = [
  "manifold-core",
  "manifold-editor",
  "manifold-native",
+ "manifold-native-gui",
  "manifold-plugin-host",
  "manifold-project-js",
  "serde_json",
@@ -2087,6 +2088,16 @@ dependencies = [
  "manifold-pack-spectral",
  "manifold-pack-tape",
  "serde_json",
+]
+
+[[package]]
+name = "manifold-native-gui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "manifold-ui",
+ "serde_json",
+ "x11rb",
 ]
 
 [[package]]
@@ -2161,6 +2172,7 @@ dependencies = [
  "manifold-core",
  "manifold-editor",
  "manifold-native",
+ "manifold-native-gui",
  "manifold-project-js",
  "serde_json",
  "windows-sys 0.61.2",
@@ -2194,6 +2206,7 @@ name = "manifold-ui"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "egui",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -2224,6 +2237,12 @@ name = "manifold-web"
 version = "0.1.0"
 dependencies = [
  "manifold-core",
+ "manifold-pack-fx",
+ "manifold-pack-looper",
+ "manifold-pack-main",
+ "manifold-pack-sampler",
+ "manifold-pack-spectral",
+ "manifold-pack-tape",
  "serde_json",
 ]
 

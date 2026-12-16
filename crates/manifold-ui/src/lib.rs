@@ -1,7 +1,8 @@
 //! Presentation-only egui client of the public live-project model. The Studio
 //! workspace that edits projects lives in the Studio application crate.
 //! Input snapshots and output commands never access or own a DSP kernel.
-use eframe::egui::{self, Color32, Pos2, Sense, Stroke, Vec2};
+pub use egui;
+use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde::Deserialize;
 pub mod gesture;
 
@@ -793,12 +794,11 @@ impl ProjectView {
     }
 }
 
-impl eframe::App for ProjectView {
-    #[cfg(target_arch = "wasm32")]
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl ProjectView {
+    /// One whole frame of the standard Manifold face: theme, background and
+    /// scrolling body. Every host (eframe window, Wasm canvas, native plug-in
+    /// view) calls this, so they all look the same.
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
         self.control_geometry.clear();
         self.repaint = Some(ui.ctx().clone());
         ui.ctx().set_theme(egui::Theme::Dark);
@@ -810,7 +810,18 @@ impl eframe::App for ProjectView {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "app")]
+impl eframe::App for ProjectView {
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "app"))]
 mod web {
     use super::*;
     use wasm_bindgen::prelude::*;
