@@ -301,20 +301,24 @@ export function createReverbEngine(options = {}) {
 
   const fx = createEffect({ id, name });
   const er = fx.add('er', earlyReflections, {
-    room: options.room ?? preset.room,
+    room: options.erTaps ? 'Custom' : (options.room ?? preset.room),
     size: options.size ?? preset.size,
     preDelayMs: options.preDelayMs ?? preset.preDelayMs,
     dampHz: options.erDampHz ?? preset.erDampHz,
     lowCutHz: options.lowCutHz ?? 90,
     width: options.erWidth ?? preset.erWidth,
+    shape: options.erShape ?? preset.erShape ?? 0.0,
     mix: 1.0,
   });
+  if (options.erTaps) er.tapTable(options.erTaps);
   const diff = fx.add('diffuser', diffuser, {
     size: Math.min(2.5, (options.size ?? preset.size) * 0.85),
     diffusion: options.diffusion ?? preset.diffusion,
     stages: options.stages ?? preset.stages,
     modRateHz: options.modRateHz ?? preset.modRateHz,
     modDepth: options.modDepth ?? preset.modDepth,
+    warp: options.warp ?? preset.warp ?? 0.0,
+    drift: options.drift ?? preset.drift ?? 0.15,
     width: 1.0,
     mix: 1.0,
   });
@@ -332,6 +336,11 @@ export function createReverbEngine(options = {}) {
     insertMix: options.insertMix ?? (insertBuilder ? Math.max(0.35, preset.insertMix) : 0.0),
     freeze: 0,
     mix: 1.0,
+    warp: options.warp ?? preset.warp ?? 0.0,
+    tankDiffuse: options.tankDiffuse ?? preset.tankDiffuse ?? 0.0,
+    drift: options.drift ?? preset.drift ?? 0.2,
+    width: options.width ?? preset.width ?? 1.0,
+    ducking: options.ducking ?? preset.ducking ?? 0.0,
   });
 
   const erTank = fx.add('er_tank', linearBlend, {
@@ -378,8 +387,11 @@ export function createReverbEngine(options = {}) {
     topology: [tank.parameters.topology, { label: 'Topology' }],
     decaySec: [tank.parameters.decaySec, { label: 'Decay', unit: 's', scale: 'log' }],
     size: [tank.parameters.size, { label: 'Size' }],
+    warp: [tank.parameters.warp, { label: 'Warp' }],
     preDelayMs: [tank.parameters.preDelayMs, { label: 'Pre-Delay', unit: 'ms' }],
     erTankBalance: [erTank.parameters.mix, { label: 'ER / Tank' }],
+    width: [tank.parameters.width, { label: 'Width' }],
+    ducking: [tank.parameters.ducking, { label: 'Ducking' }],
     mix: [wetDry.parameters.mix, { label: 'Mix' }],
     freeze: [tank.parameters.freeze, { label: 'Freeze' }],
   });
@@ -388,11 +400,14 @@ export function createReverbEngine(options = {}) {
     highMult: [tank.parameters.highMult, { label: 'High Mult' }],
     lowCrossHz: [tank.parameters.lowCrossHz, { label: 'Low Cross', unit: 'Hz', scale: 'log' }],
     bassMult: [tank.parameters.bassMult, { label: 'Bass Mult' }],
-    diffusion: [diff.parameters.diffusion, { label: 'Diffusion' }],
+    diffusion: [diff.parameters.diffusion, { label: 'Pre-Diffuse' }],
+    tankDiffuse: [tank.parameters.tankDiffuse, { label: 'Tank Diffuse' }],
     stages: [diff.parameters.stages, { label: 'Diff Stages' }],
     modRateHz: [tank.parameters.modRateHz, { label: 'Mod Rate', unit: 'Hz' }],
     modDepth: [tank.parameters.modDepth, { label: 'Mod Depth' }],
+    drift: [tank.parameters.drift, { label: 'Mod Drift' }],
     erRoom: [er.parameters.room, { label: 'ER Room' }],
+    erShape: [er.parameters.shape, { label: 'ER Shape' }],
     erDampHz: [er.parameters.dampHz, { label: 'ER Damp', unit: 'Hz', scale: 'log' }],
     erWidth: [er.parameters.width, { label: 'ER Width' }],
     ...(insertBuilder ? { insertMix: [tank.parameters.insertMix, { label: 'Insert Mix' }] } : {}),
@@ -442,7 +457,7 @@ export function createDelayEngine(options = {}) {
   }
   const id = options.id ?? `manifold-delay-${presetKey}`;
   const name = options.name ?? `Manifold ${preset.label}`;
-  const useLoop = Boolean(options.insert) || presetKey === 'dub';
+  const useLoop = presetKey === 'dub';
 
   if (useLoop) {
     const fx = createEffect({ id, name });
@@ -475,6 +490,8 @@ export function createDelayEngine(options = {}) {
       fx.inputs.audio,
       {
         delayMs: options.delayMs ?? preset.delayMs ?? 320,
+        delayRightMs: options.delayRightMs ?? 0,
+        cross: options.cross ?? 0.25,
         maxDelayMs: options.maxDelayMs ?? 4000,
         feedback: options.feedback ?? preset.feedback ?? 0.6,
         drive: options.drive ?? preset.drive ?? 0.25,
@@ -485,7 +502,9 @@ export function createDelayEngine(options = {}) {
     fx.connect(loop.output, fx.outputs.audio);
 
     fx.expose('Delay Loop', {
-      delayMs: [loop.parameters.delayMs, { label: 'Delay', unit: 'ms' }],
+      delayMs: [loop.parameters.delayMs, { label: 'Delay L', unit: 'ms' }],
+      delayRightMs: [loop.parameters.delayRightMs, { label: 'Delay R', unit: 'ms' }],
+      cross: [loop.parameters.cross, { label: 'Ping-Pong' }],
       feedback: [loop.parameters.feedback, { label: 'Feedback', max: 1.1 }],
       drive: [loop.parameters.drive, { label: 'Tape Drive' }],
       freeze: [loop.parameters.freeze, { label: 'Freeze' }],
@@ -502,6 +521,7 @@ export function createDelayEngine(options = {}) {
 
   const withDiffuse = Boolean(options.diffuse ?? preset.diffuse);
   const includePresets = options.includePresets ?? true;
+  const delayInsert = options.insert ?? null;
 
   const fx = createEffect({ id, name });
   const delay = fx.add('delay', modDelay, {
@@ -521,7 +541,29 @@ export function createDelayEngine(options = {}) {
     divRight: options.divRight ?? preset.divRight,
     freeze: 0,
     mix: withDiffuse ? 1.0 : (options.mix ?? preset.mix),
+    insertMix: delayInsert ? (options.insertMix ?? 0.65) : 0.0,
+    drift: options.drift ?? preset.drift ?? 0.2,
   });
+
+  if (delayInsert) {
+    const insertOut = delayInsert(delay.outputs.send, fx);
+    if (!insertOut) {
+      throw new TypeError('createDelayEngine insert(delaySend, fx) must return an audio stage');
+    }
+    const sendBus = fx.add('delay_insert_send', feedbackSend, {
+      config: { busId: 0, maxDelayMs: 250 },
+      gain: 1.0,
+      drive: options.insertDrive ?? 0.0,
+      freeze: 0,
+    });
+    const retBus = fx.add('delay_insert_ret', feedbackReturn, {
+      config: { busId: 0, maxDelayMs: 250 },
+      delayMs: options.insertDelayMs ?? 2.0,
+      gain: 1.0,
+    });
+    fx.connect(insertOut, sendBus);
+    fx.connect(retBus.outputs.out, delay.inputs.insert);
+  }
 
   let wetDry = null;
   let diffNode = null;
@@ -535,11 +577,13 @@ export function createDelayEngine(options = {}) {
       mix: 0.65,
     });
     wetDry = fx.add('wet_dry', linearBlend, { mix: options.mix ?? preset.mix });
-    fx.chain(fx.inputs.audio, delay, diffNode, wetDry.inputs.b);
+    fx.connect(fx.inputs.audio, delay.inputs.audio);
+    fx.chain(delay.outputs.out, diffNode, wetDry.inputs.b);
     fx.connect(fx.inputs.audio, wetDry.inputs.a);
     fx.connect(wetDry.outputs.out, fx.outputs.audio);
   } else {
-    fx.chain(fx.inputs.audio, delay, fx.outputs.audio);
+    fx.connect(fx.inputs.audio, delay.inputs.audio);
+    fx.connect(delay.outputs.out, fx.outputs.audio);
   }
 
   fx.expose('Delay', {
@@ -557,9 +601,11 @@ export function createDelayEngine(options = {}) {
   fx.expose('Character', {
     modRateHz: [delay.parameters.modRateHz, { label: 'Mod Rate', unit: 'Hz' }],
     modDepthMs: [delay.parameters.modDepthMs, { label: 'Mod Depth', unit: 'ms' }],
+    drift: [delay.parameters.drift, { label: 'Tape Drift' }],
     lowCutHz: [delay.parameters.lowCutHz, { label: 'Low Cut', unit: 'Hz', scale: 'log' }],
     highCutHz: [delay.parameters.highCutHz, { label: 'High Cut', unit: 'Hz', scale: 'log' }],
     saturation: [delay.parameters.saturation, { label: 'Saturation' }],
+    ...(delayInsert ? { insertMix: [delay.parameters.insertMix, { label: 'Insert Mix' }] } : {}),
     ...(diffNode
       ? {
           diffusion: [diffNode.parameters.diffusion, { label: 'Diffusion' }],

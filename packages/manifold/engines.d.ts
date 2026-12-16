@@ -20,6 +20,11 @@ export interface ReverbEngineOptions {
   readonly topology?: string | number;
   readonly decaySec?: number;
   readonly size?: number;
+  readonly warp?: number;
+  readonly tankDiffuse?: number;
+  readonly drift?: number;
+  readonly width?: number;
+  readonly ducking?: number;
   readonly preDelayMs?: number;
   readonly highDampHz?: number;
   readonly highMult?: number;
@@ -32,6 +37,16 @@ export interface ReverbEngineOptions {
   readonly erDampHz?: number;
   readonly lowCutHz?: number;
   readonly erWidth?: number;
+  readonly erShape?: number;
+  readonly erTaps?: readonly (
+    | {
+        readonly leftMs?: number;
+        readonly rightMs?: number;
+        readonly ms?: number;
+        readonly gain?: number;
+      }
+    | readonly [number, number, number]
+  )[];
   readonly erTankBalance?: number;
   readonly insertMix?: number;
   readonly insertDelayMs?: number;
@@ -61,10 +76,13 @@ export interface DelayEngineOptions {
   readonly timeLeftMs?: number;
   readonly timeRightMs?: number;
   readonly delayMs?: number;
+  readonly delayRightMs?: number;
+  readonly cross?: number;
   readonly feedback?: number;
   readonly pingPong?: number;
   readonly modRateHz?: number;
   readonly modDepthMs?: number;
+  readonly drift?: number;
   readonly lowCutHz?: number;
   readonly highCutHz?: number;
   readonly saturation?: number;
@@ -75,12 +93,16 @@ export interface DelayEngineOptions {
   readonly divLeft?: string | number;
   readonly divRight?: string | number;
   readonly diffuse?: boolean;
+  readonly insertMix?: number;
+  readonly insertDelayMs?: number;
+  readonly insertDrive?: number;
   readonly mix?: number;
   /**
-   * Optional custom feedback-loop insert built with `device.feedbackLoop(...)`.
+   * Optional custom feedback-loop insert: wired into `modDelay.outputs.send -> insert -> modDelay.inputs.insert`
+   * on tape/bbd/digital/pingpong/diffused presets, or into `device.feedbackLoop` on `dub`.
    */
   readonly insert?: (
-    loopIn: DeviceProcessor<'sum2'>,
+    signal: DevicePort<'audio', 'outputs'> | DeviceProcessor<'sum2'>,
     device: Device<
       { audio: DevicePort<'audio', 'outputs'> },
       { audio: DevicePort<'audio', 'inputs'> }
