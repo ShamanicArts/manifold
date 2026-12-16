@@ -229,6 +229,20 @@ impl NativeProject {
                 return Err(ProjectError::Invalid("unavailable partial target"));
             }
         }
+        for res in self.node_resources {
+            if !processor.has_prepared_node(res.node.into()) {
+                continue;
+            }
+            if !processor.receive_resource(
+                res.node.into(),
+                res.slot,
+                res.kind,
+                &res.meta,
+                &res.data,
+            ) {
+                return Err(ProjectError::Invalid("unavailable node resource"));
+            }
+        }
         for (node, speed, frames, recipe) in prepared_temporal {
             if !processor.has_prepared_node(node.into()) {
                 continue;

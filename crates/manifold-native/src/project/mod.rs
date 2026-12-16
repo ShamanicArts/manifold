@@ -98,6 +98,15 @@ struct TemporalRecipe {
     recipe: [f32; 11],
 }
 
+#[derive(Clone, Debug)]
+struct GenericNodeResource {
+    node: u32,
+    slot: u32,
+    kind: u32,
+    meta: Vec<f32>,
+    data: Vec<f32>,
+}
+
 /// A parsed v1 graph project; unsupported nodes fail explicitly.
 pub struct NativeProject {
     document: Value,
@@ -115,6 +124,7 @@ pub struct NativeProject {
     sample_bindings: Vec<(u32, u32)>,
     targets: Vec<Target>,
     temporal: Vec<TemporalRecipe>,
+    node_resources: Vec<GenericNodeResource>,
 }
 
 /// Keep the portable project beside its prepared processor for host state saves.

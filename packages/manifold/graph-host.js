@@ -274,6 +274,7 @@ export class BrowserGraphHost {
             samples,
             sampleBindings: project.sampleBindings ?? [],
             partials: project.targets ?? [],
+            nodeResources: project.nodeResources ?? [],
           },
           [
             wasmBytes,

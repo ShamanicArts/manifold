@@ -541,6 +541,17 @@ impl NativeProcessor {
         self.plan.load_partials_target(node, target, partials)
     }
 
+    pub fn receive_resource(
+        &mut self,
+        node: NodeId,
+        slot: u32,
+        kind: u32,
+        meta: &[f32],
+        data: &[f32],
+    ) -> bool {
+        self.plan.load_node_resource(node, slot, kind, meta, data)
+    }
+
     pub fn load_main_temporal_frames(
         &mut self,
         node: NodeId,

@@ -68,6 +68,25 @@ export interface DeviceProcessor<T extends PrimitiveType> {
   partials(set: PartialSetData): this;
   /** Interleaved stereo PCM owned by a sample or loop processor. */
   sample(pcm: Float32Array, options: SampleOptions): this;
+  /** Generic typed float resource delivered to CustomNode::receive_resource. */
+  resource(spec: {
+    readonly slot?: number;
+    readonly kind: number;
+    readonly meta?: ArrayLike<number>;
+    readonly data: ArrayLike<number>;
+  }): this;
+  /** Custom stereo tap table for earlyReflections (up to 16 taps, room: 'Custom'). */
+  tapTable(
+    taps: readonly (
+      | {
+          readonly leftMs?: number;
+          readonly rightMs?: number;
+          readonly ms?: number;
+          readonly gain?: number;
+        }
+      | readonly [number, number, number]
+    )[],
+  ): this;
 }
 /** A partial set: up to 32 (frequency, amplitude, phase, decay) rows around a fundamental. */
 export interface PartialSetData {
@@ -109,6 +128,13 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
   partials(set: PartialSetData): this;
   /** Interleaved stereo PCM delivered to the node's receive_resource port. */
   sample(pcm: Float32Array, options: SampleOptions): this;
+  /** Generic typed float resource delivered to CustomNode::receive_resource. */
+  resource(spec: {
+    readonly slot?: number;
+    readonly kind: number;
+    readonly meta?: ArrayLike<number>;
+    readonly data: ArrayLike<number>;
+  }): this;
 }
 
 export type ControlScale = 'linear' | 'log' | 'exp';

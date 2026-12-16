@@ -602,6 +602,15 @@ export async function renderDevice(
     });
     if (!ok) throw new Error(`Partial set loading failed for node ${target.nodeId}`);
   }
+  for (const res of project.nodeResources ?? []) {
+    const ok = uploadNodeResource(engine, res.nodeId, {
+      slot: res.slot ?? 0,
+      kind: res.kind,
+      meta: res.meta ?? [],
+      data: res.data,
+    });
+    if (!ok) throw new Error(`Node resource loading failed for node ${res.nodeId}`);
+  }
 
   // Apply optional preset first, then requested control overrides by name ('cutoff')
   // or path ('/cutoff'), accepting numbers, booleans, and discrete choice names.
