@@ -5,9 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# Official packs resolvable by the plug-in; see manifold-native. `manifold
-# export` builds with `--no-default-features` plus the packs a device uses.
-default = ["all-packs"]
+# Official packs + PsychoScript JS runtime; `manifold export` builds pure-DSP
+# devices with `--no-default-features` plus only the packs (and optional
+# `scripting`) that the device actually uses.
+default = ["all-packs", "scripting"]
 all-packs = ["manifold-native/all-packs"]
 pack-fx = ["manifold-native/pack-fx"]
 pack-spectral = ["manifold-native/pack-spectral"]
@@ -15,11 +16,12 @@ pack-main = ["manifold-native/pack-main"]
 pack-sampler = ["manifold-native/pack-sampler"]
 pack-looper = ["manifold-native/pack-looper"]
 pack-tape = ["manifold-native/pack-tape"]
+scripting = ["dep:psychoscript"]
 
 [dependencies]
 base64 = "0.23"
 manifold-core = { path = "../manifold-core" }
 manifold-native = { path = "../manifold-native", default-features = false }
-psychoscript = { version = "0.9.0", default-features = false, features = ["compiler"] }
+psychoscript = { version = "0.9.0", default-features = false, features = ["compiler"], optional = true }
 serde_json = "1"
 sha2 = "0.10"

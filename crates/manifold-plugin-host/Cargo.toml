@@ -9,9 +9,10 @@ keywords = ["audio", "dsp", "plugin", "clap", "vst3"]
 categories = ["multimedia::audio"]
 
 [features]
-# Official packs resolvable by the plug-in; see manifold-native. `manifold
-# export` builds with `--no-default-features` plus the packs a device uses.
-default = ["all-packs"]
+# Official packs + optional PsychoScript JS runtime; see manifold-native.
+# `manifold export` builds pure-DSP devices with `--no-default-features` plus
+# only the packs (and optional `scripting`) the device uses.
+default = ["all-packs", "scripting"]
 all-packs = ["manifold-native/all-packs"]
 pack-fx = ["manifold-native/pack-fx"]
 pack-spectral = ["manifold-native/pack-spectral"]
@@ -19,6 +20,7 @@ pack-main = ["manifold-native/pack-main"]
 pack-sampler = ["manifold-native/pack-sampler"]
 pack-looper = ["manifold-native/pack-looper"]
 pack-tape = ["manifold-native/pack-tape"]
+scripting = ["manifold-project-js/scripting"]
 
 [dependencies]
 base64 = "0.22.1"

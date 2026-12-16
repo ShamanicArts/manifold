@@ -74,14 +74,12 @@ manifold-clap/pack-…`. A node type it cannot map falls back to all packs;
 - A graph naming a pack the build left out fails to prepare with an
   unknown-node error. It is never silently bypassed.
 
-Scripting (`psychoscript`) is not gated yet. `manifold-project-js` couples
-package parsing (needed by every export) with the script worker. The clean
-cut is a `scripting` feature on `manifold-project-js` that compiles
-`ProjectScriptWorker` out and makes `ProjectPackage::parse` reject packages
-with a bundle ("rebuild with scripting"), with `manifold export` enabling it
-only for packages that carry `bundle` or live authoring. The scripted paths in
-`manifold-clap/src/graph.rs` and `manifold-plugin-host/src/script.rs` then need
-`cfg` seams of their own.
+Scripting (`psychoscript` + `oxc`) is gated behind the optional `scripting`
+feature (enabled by default in Studio/dev builds). `manifold export` defaults
+to `--scripting auto`, omitting `scripting` whenever a Device package uses the
+default static `PORTABLE_CONTROLLER_BUNDLE` and has no live-authoring project,
+so pure-DSP exports link zero JS parser/compiler code. Pass
+`--scripting on|off` to override.
 
 ## `manifold export` DX checklist
 
@@ -90,28 +88,22 @@ Done here:
       which editor shipped. Linux exports with the native face no longer build
       `web/dist/editor` or copy `manifold-editor` and assets.
 - [x] `--packs auto|all|<list>`; the summary lists the linked packs.
+- [x] `--scripting auto|on|off`; omits PsychoScript + oxc for static pure-DSP
+      Devices.
+- [x] Stable parameter slot preservation across re-exports via `--previous`
+      (auto-detected from existing `<out>/project.package.json`).
+- [x] `manifold export --check`: validates manifest, package, packs, scripting
+      and editor choice and prints the exact cargo command without building.
+- [x] Prints exported `.clap` / `.vst3` binary sizes so gating wins are visible.
 - [x] `scripts/build-auv2.sh` (below).
 
 Next:
-- [ ] **Stable parameter identity across re-exports.** `lowerDevice`
-      already keeps host slots by endpoint path when it is given the
-      `previous` project (`device-lowering.js`), but `manifold package` and
-      `manifold export` lower without one, so every export allocates slots
-      afresh in key order and a new control can shift existing automation in
-      saved DAW sessions. Feed the previously exported
-      `project.package.json` (or a `parameters: {path: slot}` table kept in
-      the manifest) back in as `previous`, never reuse a retired slot, and fail
-      the export when a shipped path would move.
 - [ ] **State versioning.** Write `stateVersion` into saved plug-in state and
       give the package a `migrate(fromVersion, state)` hook the host runs off
       the audio thread before preparation. Refuse newer-than-known state.
 - [ ] Fail early, before the long cargo build: missing Rust target
       (`rustup target add`), missing `npm` when a WebView editor is needed,
       unmapped pack types, AU codes for AUv2.
-- [ ] `manifold export --check`: validate the manifest, package, packs and
-      editor choice and print the cargo command without building.
-- [ ] Reuse one `CARGO_TARGET_DIR` per checkout and print artifact sizes so
-      gating wins are visible.
 - [ ] `--install` to copy into `~/.clap`, `~/.vst3` or
       `~/Library/Audio/Plug-Ins/{CLAP,VST3,Components}`.
 

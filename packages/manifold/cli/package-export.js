@@ -1,10 +1,15 @@
 // `manifold package` and `manifold export`: device packages and native CLAP/VST3 builds.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { lowerDevice } from '../device.js';
-import { createDevicePackage, createPluginExportManifest, readProjectPackage } from '../package.js';
+import {
+  PORTABLE_CONTROLLER_BUNDLE,
+  createDevicePackage,
+  createPluginExportManifest,
+  readProjectPackage,
+} from '../package.js';
 import { resolveRequiredPackIds } from '../pack-manifest.js';
 import { PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
@@ -139,6 +144,26 @@ function packFeatures(choice, graph) {
   return names.map((name) => 'pack-' + name);
 }
 
+function needsScripting(choice, pkg) {
+  const value = String(choice ?? 'auto')
+    .trim()
+    .toLowerCase();
+  if (value === 'on' || value === 'true') return true;
+  if (value === 'off' || value === 'false') return false;
+  if (value !== 'auto') {
+    throw new Error(`Invalid --scripting "${choice}". Expected auto, on or off.`);
+  }
+  if (pkg.state?.liveAuthoring?.format === 'manifold.live-project') return true;
+  const bundle = typeof pkg.control?.bundle === 'string' ? pkg.control.bundle.trim() : '';
+  return Boolean(bundle) && bundle !== PORTABLE_CONTROLLER_BUNDLE.trim();
+}
+
+function formatBytes(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
 /**
  * The installed plug-in needs the WebView editor (manifold-editor + web
  * assets) only when it cannot draw the standard face natively: an authored
@@ -200,6 +225,8 @@ export async function cmdExport(positionals, flags) {
         '  --no-editor               Skip building/bundling the WebView editor\n' +
         '  --editor <auto|native|webview> Plug-in editor when exporting a .js Device (default auto)\n' +
         '  --packs <auto|all|fx,spectral,...> Official DSP packs to link (default auto: the ones the graph uses)\n' +
+        '  --scripting <auto|on|off> Link PsychoScript JS runtime (default auto: omitted for static Devices)\n' +
+        '  --check                   Validate manifest, packs, scripting and editor, print cargo command, exit without building\n' +
         '  --id / --name / --vendor / --plugin-version / --category  Override metadata when exporting a .js Device\n' +
         '  --json                    Machine-readable JSON output',
     );
@@ -260,12 +287,64 @@ export async function cmdExport(positionals, flags) {
   }
 
   const features = packFeatures(flags.packs, pkg.state?.signal);
+  const includeScripting = needsScripting(flags.scripting, pkg);
   const webEditor = needsWebEditor(manifest, pkg, isLinux);
   const includeEditor =
     webEditor &&
     !flags['no-editor'] &&
     existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml'));
   const webDist = join(repoRoot, 'web', 'dist', 'editor');
+
+  const cargoArgs = ['build', '--release', '--manifest-path', join(repoRoot, 'Cargo.toml')];
+  if (wantClap) cargoArgs.push('-p', 'manifold-clap');
+  if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
+  if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
+  if (target !== hostTriple) cargoArgs.push('--target', target);
+  if (features !== null || !includeScripting) {
+    const plugins = [wantClap && 'manifold-clap', wantVst3 && 'manifold-vst3'].filter(Boolean);
+    const pluginFeatures = [...(features ?? ['all-packs'])];
+    if (includeScripting) pluginFeatures.push('scripting');
+    cargoArgs.push('--no-default-features');
+    const qualified = plugins.flatMap((crate) => pluginFeatures.map((f) => `${crate}/${f}`));
+    if (qualified.length) cargoArgs.push('--features', qualified.join(','));
+  }
+
+  if (flags.check) {
+    const checkSummary = {
+      ok: true,
+      dryRun: true,
+      name: manifest.name,
+      id: manifest.id,
+      category: manifest.category,
+      target,
+      manifest: manifestPath,
+      editor: webEditor ? 'webview' : 'native',
+      editorBundled: includeEditor,
+      packs: features ?? 'all',
+      scripting: includeScripting,
+      cargoCommand: ['cargo', ...cargoArgs].join(' '),
+    };
+    if (flags.json) {
+      console.log(JSON.stringify(checkSummary, null, 2));
+      return 0;
+    }
+    console.log(
+      `Check passed for ${checkSummary.name} (${checkSummary.id}) [${checkSummary.category}]`,
+    );
+    console.log(`  Target:    ${checkSummary.target}`);
+    console.log(
+      `  Editor:    ${checkSummary.editor === 'native' ? 'native egui (no WebView)' : checkSummary.editorBundled ? 'WebView (bundled)' : 'omitted'}`,
+    );
+    console.log(
+      `  Packs:     ${Array.isArray(checkSummary.packs) ? checkSummary.packs.join(', ') || 'none (core only)' : 'all'}`,
+    );
+    console.log(
+      `  Scripting: ${checkSummary.scripting ? 'enabled (PsychoScript)' : 'disabled (pure DSP)'}`,
+    );
+    console.log(`  Cargo:     ${checkSummary.cargoCommand}`);
+    return 0;
+  }
+
   if (includeEditor && !flags['no-web-build']) {
     execFileSync('npm', ['--prefix', join(repoRoot, 'web'), 'run', 'build:editor'], {
       stdio: flags.json ? 'pipe' : 'inherit',
@@ -281,18 +360,6 @@ export async function cmdExport(positionals, flags) {
       if (versions[name] !== version)
         throw new Error('Unavailable native view dependency: ' + name + '@' + version);
     }
-  }
-
-  const cargoArgs = ['build', '--release', '--manifest-path', join(repoRoot, 'Cargo.toml')];
-  if (wantClap) cargoArgs.push('-p', 'manifold-clap');
-  if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
-  if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
-  if (target !== hostTriple) cargoArgs.push('--target', target);
-  if (features) {
-    const plugins = [wantClap && 'manifold-clap', wantVst3 && 'manifold-vst3'].filter(Boolean);
-    cargoArgs.push('--no-default-features');
-    const qualified = plugins.flatMap((crate) => features.map((f) => `${crate}/${f}`));
-    if (qualified.length) cargoArgs.push('--features', qualified.join(','));
   }
 
   const t0 = performance.now();
@@ -392,6 +459,14 @@ export async function cmdExport(positionals, flags) {
       await copyFile(loader, join(artifacts.vst3, 'Contents', 'x86_64-win', 'WebView2Loader.dll'));
   }
 
+  const artifactSizes = {};
+  if (artifacts.clap && isLinux) artifactSizes.clap = (await stat(artifacts.clap)).size;
+  if (artifacts.vst3 && isLinux) {
+    artifactSizes.vst3 = (
+      await stat(join(artifacts.vst3, 'Contents', 'x86_64-linux', `${safeName}.so`))
+    ).size;
+  }
+
   const summary = {
     ok: true,
     name: manifest.name,
@@ -403,7 +478,9 @@ export async function cmdExport(positionals, flags) {
     editor: webEditor ? 'webview' : 'native',
     editorBundled: includeEditor,
     packs: features ?? 'all',
+    scripting: includeScripting,
     artifacts,
+    ...(Object.keys(artifactSizes).length ? { artifactSizes } : {}),
   };
   if (flags.json) {
     console.log(JSON.stringify(summary, null, 2));
@@ -412,10 +489,16 @@ export async function cmdExport(positionals, flags) {
   console.log(
     `Exported ${summary.name} (${summary.id}) [${summary.category}] for ${target} in ${(buildMs / 1000).toFixed(1)}s`,
   );
-  if (artifacts.clap) console.log(`  CLAP:   ${artifacts.clap}`);
-  if (artifacts.vst3) console.log(`  VST3:   ${artifacts.vst3}`);
+  if (artifacts.clap) {
+    const sz = artifactSizes.clap ? ` (${formatBytes(artifactSizes.clap)})` : '';
+    console.log(`  CLAP:      ${artifacts.clap}${sz}`);
+  }
+  if (artifacts.vst3) {
+    const sz = artifactSizes.vst3 ? ` (${formatBytes(artifactSizes.vst3)})` : '';
+    console.log(`  VST3:      ${artifacts.vst3}${sz}`);
+  }
   console.log(
-    `  Editor: ${
+    `  Editor:    ${
       summary.editor === 'native'
         ? 'native egui (no WebView)'
         : summary.editorBundled
@@ -424,7 +507,10 @@ export async function cmdExport(positionals, flags) {
     }`,
   );
   console.log(
-    `  Packs:  ${Array.isArray(summary.packs) ? summary.packs.join(', ') || 'none (core only)' : 'all'}`,
+    `  Packs:     ${Array.isArray(summary.packs) ? summary.packs.join(', ') || 'none (core only)' : 'all'}`,
+  );
+  console.log(
+    `  Scripting: ${summary.scripting ? 'enabled (PsychoScript)' : 'disabled (pure DSP)'}`,
   );
   return 0;
 }

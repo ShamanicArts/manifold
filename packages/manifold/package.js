@@ -19,7 +19,7 @@ const fail = (message) => {
   throw new TypeError(`Invalid Manifold package: ${message}`);
 };
 
-const PORTABLE_CONTROLLER_BUNDLE = `var ManifoldProject = (() => {
+export const PORTABLE_CONTROLLER_BUNDLE = `var ManifoldProject = (() => {
   function makeController(host, initial) {
     let doc = structuredClone(initial);
     return {
