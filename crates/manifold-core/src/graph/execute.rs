@@ -687,13 +687,18 @@ impl ExecutionPlan {
                             state.gain += (target_g - state.gain) * state.smooth;
                             let mut xl = from_left[i];
                             let mut xr = from_right[i];
-                            // 5 Hz 1-pole DC blocker prevents runaway offset in arbitrary nonlinear loops.
+                            // Optional 5 Hz 1-pole DC blocker prevents runaway offset in nonlinear loops.
                             let dl = xl - state.dc_x[0] + state.dc_r * state.dc_y[0];
                             let dr = xr - state.dc_x[1] + state.dc_r * state.dc_y[1];
                             state.dc_x = [xl, xr];
                             state.dc_y = [dl, dr];
-                            xl = dl * state.gain;
-                            xr = dr * state.gain;
+                            if state.dc_block {
+                                xl = dl * state.gain;
+                                xr = dr * state.gain;
+                            } else {
+                                xl *= state.gain;
+                                xr *= state.gain;
+                            }
                             if state.drive > 1e-5 {
                                 xl = (xl * drive_scale).tanh() * inv_drive;
                                 xr = (xr * drive_scale).tanh() * inv_drive;
@@ -723,16 +728,28 @@ impl ExecutionPlan {
                         let max_delay =
                             (bus.left.len().saturating_sub(CONTROL_SUB_BLOCK + 4)) as f64;
                         let read_origin = bus.write as f64;
+                        let target_r_ms = if state.target_delay_right_ms > 0.0 {
+                            state.target_delay_right_ms
+                        } else {
+                            state.target_delay_ms
+                        };
                         for i in 0..frames {
                             state.delay_ms +=
                                 (state.target_delay_ms - state.delay_ms) * state.smooth;
+                            state.delay_right_ms +=
+                                (target_r_ms - state.delay_right_ms) * state.smooth;
                             state.gain += (state.target_gain - state.gain) * state.smooth;
-                            let delay_samples = (f64::from(state.delay_ms) * 0.001 * sr)
+                            state.cross += (state.target_cross - state.cross) * state.smooth;
+                            let delay_l = (f64::from(state.delay_ms) * 0.001 * sr)
                                 .clamp(min_delay, max_delay);
-                            let pos = read_origin - delay_samples + i as f64;
-                            let (rl, rr) = bus.read_cubic(pos);
-                            left[i] = rl * state.gain;
-                            right[i] = rr * state.gain;
+                            let delay_r = (f64::from(state.delay_right_ms) * 0.001 * sr)
+                                .clamp(min_delay, max_delay);
+                            let (rl, _) = bus.read_cubic(read_origin - delay_l + i as f64);
+                            let (_, rr) = bus.read_cubic(read_origin - delay_r + i as f64);
+                            let c = state.cross;
+                            let keep = 1.0 - c;
+                            left[i] = (rl * keep + rr * c) * state.gain;
+                            right[i] = (rr * keep + rl * c) * state.gain;
                         }
                     } else {
                         left.fill(0.0);

@@ -112,6 +112,7 @@ pub(super) struct FeedbackSendState {
     pub(super) target_gain: f32,
     pub(super) drive: f32,
     pub(super) freeze: bool,
+    pub(super) dc_block: bool,
     pub(super) smooth: f32,
     pub(super) dc_x: [f32; 2],
     pub(super) dc_y: [f32; 2],
@@ -124,8 +125,12 @@ pub(super) struct FeedbackReturnState {
     pub(super) max_delay_ms: f32,
     pub(super) delay_ms: f32,
     pub(super) target_delay_ms: f32,
+    pub(super) delay_right_ms: f32,
+    pub(super) target_delay_right_ms: f32,
     pub(super) gain: f32,
     pub(super) target_gain: f32,
+    pub(super) cross: f32,
+    pub(super) target_cross: f32,
     pub(super) smooth: f32,
 }
 
@@ -186,7 +191,13 @@ impl Kernel {
             }
             Self::FeedbackReturn(state) => {
                 state.delay_ms = state.target_delay_ms;
+                state.delay_right_ms = if state.target_delay_right_ms > 0.0 {
+                    state.target_delay_right_ms
+                } else {
+                    state.target_delay_ms
+                };
                 state.gain = state.target_gain;
+                state.cross = state.target_cross;
             }
             Self::MidiTranspose(node) => node.reset(),
             Self::MidiNoteFilter(node) => node.reset(),
@@ -310,6 +321,7 @@ impl Kernel {
                     target_gain: 0.5,
                     drive: 0.0,
                     freeze: false,
+                    dc_block: true,
                     smooth,
                     dc_x: [0.0; 2],
                     dc_y: [0.0; 2],
@@ -330,8 +342,12 @@ impl Kernel {
                     max_delay_ms: *max_delay_ms,
                     delay_ms: init_ms,
                     target_delay_ms: init_ms,
+                    delay_right_ms: init_ms,
+                    target_delay_right_ms: 0.0,
                     gain: 1.0,
                     target_gain: 1.0,
+                    cross: 0.0,
+                    target_cross: 0.0,
                     smooth,
                 })
             }
@@ -688,10 +704,19 @@ impl Kernel {
             (Self::FeedbackSend(state), 0) => state.target_gain = value.clamp(0.0, 1.25),
             (Self::FeedbackSend(state), 1) => state.drive = value.clamp(0.0, 1.0),
             (Self::FeedbackSend(state), 2) => state.freeze = value >= 0.5,
+            (Self::FeedbackSend(state), 3) => state.dc_block = value >= 0.5,
             (Self::FeedbackReturn(state), 0) => {
                 state.target_delay_ms = value.clamp(0.75, state.max_delay_ms);
             }
             (Self::FeedbackReturn(state), 1) => state.target_gain = value.clamp(0.0, 2.0),
+            (Self::FeedbackReturn(state), 2) => {
+                state.target_delay_right_ms = if value <= 0.0 {
+                    0.0
+                } else {
+                    value.clamp(0.75, state.max_delay_ms)
+                };
+            }
+            (Self::FeedbackReturn(state), 3) => state.target_cross = value.clamp(0.0, 1.0),
             (Self::Custom { node, .. }, id) => return node.set_parameter(id, value),
             _ => return false,
         }
@@ -792,8 +817,11 @@ impl Kernel {
             (Kernel::FeedbackSend(state), 0) => Some(state.target_gain),
             (Kernel::FeedbackSend(state), 1) => Some(state.drive),
             (Kernel::FeedbackSend(state), 2) => Some(f32::from(u8::from(state.freeze))),
+            (Kernel::FeedbackSend(state), 3) => Some(f32::from(u8::from(state.dc_block))),
             (Kernel::FeedbackReturn(state), 0) => Some(state.target_delay_ms),
             (Kernel::FeedbackReturn(state), 1) => Some(state.target_gain),
+            (Kernel::FeedbackReturn(state), 2) => Some(state.target_delay_right_ms),
+            (Kernel::FeedbackReturn(state), 3) => Some(state.target_cross),
             (Kernel::CvConvert(node), id) => node.target_parameter(id),
             (Kernel::Clock(node), id) => node.target_parameter(id),
             (Kernel::Ramp(node), id) => node.target_parameter(id),
