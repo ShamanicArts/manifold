@@ -4,6 +4,10 @@ use manifold_native::parameters::{HostSlots, HostSurface, host_slots, normalized
 use manifold_native::project::NativeProject;
 use std::collections::BTreeMap;
 
+/// Dedicated VST3 factory preset selection parameter ID (`kIsProgramChange | kIsList`),
+/// placed right below `BYPASS_PARAM_ID` and above every host parameter slot.
+pub(crate) const PROGRAM_CHANGE_PARAM_ID: u32 = BYPASS_PARAM_ID - 1;
+
 /// Dedicated VST3 bypass parameter ID (`ParameterInfo::kIsBypass`), cleanly
 /// below `MIDI_PARAM_BASE` and above every host parameter slot.
 pub(crate) const BYPASS_PARAM_ID: u32 = MIDI_PARAM_BASE - 1;
@@ -66,10 +70,10 @@ pub(crate) fn normalized_values(slots: &HostSlots) -> BTreeMap<usize, f64> {
 
 pub(crate) fn host_ids_fit(project: &NativeProject) -> bool {
     // VST3 reserves the upper half of ParamID for the host; Manifold reserves
-    // BYPASS_PARAM_ID and MIDI_PARAM_BASE..0x5000_0000 for bypass + IMidiMapping.
+    // PROGRAM_CHANGE_PARAM_ID, BYPASS_PARAM_ID and MIDI_PARAM_BASE..0x5000_0000.
     manifold_native::parameters::host_ids_fit(
         project,
         HostSurface::for_product(crate::product::EXPORTED),
-        BYPASS_PARAM_ID - 1,
+        PROGRAM_CHANGE_PARAM_ID - 1,
     )
 }
