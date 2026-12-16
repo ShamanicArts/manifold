@@ -2481,7 +2481,17 @@ fn vst3_bypass_parameter_passes_dry_audio_and_stateless_graph_has_zero_tail() {
         outputEvents: std::ptr::null_mut(),
         processContext: std::ptr::null_mut(),
     };
+    // First 64-sample block ramps smoothly (5 ms clickless crossfade, zero hard click).
     assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
+    assert!(out_l[0] < 0.01 && out_l[63] > out_l[0]);
+    for w in out_l.windows(2) {
+        assert!((w[1] - w[0]).abs() < 0.01, "bypass ramp must be clickless");
+    }
+    // After 5 ms (240 samples at 48 kHz = 4 more 64-sample blocks), output is exact dry passthrough.
+    data.inputParameterChanges = std::ptr::null_mut();
+    for _ in 0..4 {
+        assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
+    }
     assert_eq!(out_l, in_l);
     assert_eq!(out_r, in_r);
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);

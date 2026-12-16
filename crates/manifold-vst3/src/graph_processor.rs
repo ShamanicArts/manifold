@@ -25,7 +25,7 @@ use manifold_project_js::worker::ProjectScriptWorker;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
 use crate::graph_contract::{
-    BYPASS_PARAM_ID, DEFAULT_PROJECT, normalized_values, slot_descriptors,
+    BYPASS_PARAM_ID, DEFAULT_PROJECT, PROGRAM_CHANGE_PARAM_ID, normalized_values, slot_descriptors,
 };
 use crate::graph_controller::GraphController;
 use crate::util::{copy_wstring, read_project_stream, write_stream};
@@ -34,10 +34,118 @@ use crate::util::{copy_wstring, read_project_stream, write_stream};
 mod io_ports;
 
 const MAX_MESSAGES: usize = 1024;
-type Runtime = GraphRuntime<Arc<io_ports::ChannelLayout>>;
+const NOTE_ID_SLOTS: usize = 64;
+
+pub(crate) struct Vst3RuntimeExtra {
+    pub layout: Arc<io_ports::ChannelLayout>,
+    /// Fixed-capacity zero-alloc VST3 `noteId -> (channel, pitch)` lookup table.
+    note_id_map: [(i32, u8, u8); NOTE_ID_SLOTS],
+    note_id_cursor: usize,
+    /// Pre-prepared factory preset slot lists `(param_id, normalized)` for RT `PROGRAM_CHANGE_PARAM_ID`.
+    presets: Vec<Vec<(u64, f32)>>,
+    /// Pre-allocated PDC-matched stereo dry delay ring for clickless `kIsBypass`.
+    bypass_delay_l: Vec<f32>,
+    bypass_delay_r: Vec<f32>,
+    bypass_write: usize,
+    bypass_latency: usize,
+    bypass_mix: f32,
+    bypass_step: f32,
+}
+
+impl Vst3RuntimeExtra {
+    fn new(layout: Arc<io_ports::ChannelLayout>, rate: f32) -> Self {
+        let ramp_samples = (rate.max(1.0) * 0.005).round().max(1.0);
+        Self {
+            layout,
+            note_id_map: [(-1, 0, 0); NOTE_ID_SLOTS],
+            note_id_cursor: 0,
+            presets: Vec::new(),
+            bypass_delay_l: Vec::new(),
+            bypass_delay_r: Vec::new(),
+            bypass_write: 0,
+            bypass_latency: 0,
+            bypass_mix: 0.0,
+            bypass_step: 1.0 / ramp_samples,
+        }
+    }
+
+    fn init_after_prepare(
+        &mut self,
+        project: &manifold_native::project::NativeProject,
+        latency: usize,
+        initial_bypassed: bool,
+    ) {
+        let surface =
+            manifold_native::parameters::HostSurface::for_product(crate::product::EXPORTED);
+        self.presets = (0..project.presets().len())
+            .map(|i| {
+                project
+                    .preset_host_values(i, surface)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(slot, norm)| {
+                        (
+                            u64::from(HOST_SLOT_BASE + slot as u32),
+                            norm.clamp(0.0, 1.0) as f32,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        self.bypass_latency = latency;
+        let cap = latency.saturating_add(1).max(2);
+        self.bypass_delay_l = vec![0.0; cap];
+        self.bypass_delay_r = vec![0.0; cap];
+        self.bypass_write = 0;
+        self.bypass_mix = if initial_bypassed { 1.0 } else { 0.0 };
+    }
+
+    fn remember_note(&mut self, note_id: i32, channel: u8, pitch: u8) {
+        if note_id < 0 {
+            return;
+        }
+        for slot in &mut self.note_id_map {
+            if slot.0 == note_id {
+                *slot = (note_id, channel, pitch);
+                return;
+            }
+        }
+        for slot in &mut self.note_id_map {
+            if slot.0 < 0 {
+                *slot = (note_id, channel, pitch);
+                return;
+            }
+        }
+        self.note_id_map[self.note_id_cursor] = (note_id, channel, pitch);
+        self.note_id_cursor = (self.note_id_cursor + 1) % NOTE_ID_SLOTS;
+    }
+
+    fn forget_note(&mut self, note_id: i32) {
+        if note_id < 0 {
+            return;
+        }
+        for slot in &mut self.note_id_map {
+            if slot.0 == note_id {
+                slot.0 = -1;
+            }
+        }
+    }
+
+    fn lookup_note(&self, note_id: i32) -> Option<(u8, u8)> {
+        if note_id < 0 {
+            return None;
+        }
+        self.note_id_map
+            .iter()
+            .find(|slot| slot.0 == note_id)
+            .map(|&(_, ch, pitch)| (ch, pitch))
+    }
+}
+
+type Runtime = GraphRuntime<Vst3RuntimeExtra>;
 
 pub(crate) struct GraphProcessor {
-    core: GraphHost<Arc<io_ports::ChannelLayout>>,
+    core: GraphHost<Vst3RuntimeExtra>,
     awaiting_io_restart: AtomicBool,
     ports: Mutex<io_ports::Ports>,
     sidechain_active: AtomicBool,
@@ -47,7 +155,7 @@ pub(crate) struct GraphProcessor {
 }
 
 impl Deref for GraphProcessor {
-    type Target = GraphHost<Arc<io_ports::ChannelLayout>>;
+    type Target = GraphHost<Vst3RuntimeExtra>;
     fn deref(&self) -> &Self::Target {
         &self.core
     }
@@ -99,11 +207,18 @@ impl GraphProcessor {
         values: Arc<ValueBank>,
         ports: &io_ports::Ports,
     ) -> Option<Box<Runtime>> {
-        let io_channels = Arc::clone(&ports.channels);
-        self.core
-            .prepare_runtime(bytes, rate, frames, values, io_channels, |project| {
-                crate::graph_contract::host_ids_fit(project)
-            })
+        let project = self.core.parse_project(bytes).ok()?;
+        let extra = Vst3RuntimeExtra::new(Arc::clone(&ports.channels), rate);
+        let mut runtime =
+            self.core
+                .prepare_runtime(bytes, rate, frames, values, extra, |project| {
+                    crate::graph_contract::host_ids_fit(project)
+                })?;
+        let latency = runtime.prepared.processor.latency_samples();
+        runtime
+            .extra
+            .init_after_prepare(&project, latency, self.bypassed.load(Ordering::Acquire));
+        Some(runtime)
     }
 
     fn finish_capture(&self, instrument: u32, label: &str) -> Option<bool> {
@@ -164,9 +279,21 @@ impl GraphProcessor {
     }
 
     fn host_state_bytes(&self) -> Option<Vec<u8>> {
-        self.core.host_state_bytes(true, true, &|doc, base| {
+        let bytes = self.core.host_state_bytes(true, true, &|doc, base| {
             self.replace_graph_from_script(doc, base)
-        })
+        })?;
+        if !self.bypassed.load(Ordering::Acquire) {
+            return Some(bytes);
+        }
+        let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return Some(bytes);
+        };
+        if doc["format"] == "manifold.package" {
+            doc["state"]["vst3Bypass"] = serde_json::Value::Bool(true);
+        } else {
+            doc["vst3Bypass"] = serde_json::Value::Bool(true);
+        }
+        serde_json::to_vec(&doc).ok().or(Some(bytes))
     }
 
     fn deactivate(&self) {
@@ -710,7 +837,20 @@ impl IComponentTrait for GraphProcessor {
             bytes.len(),
             bytes.get(..8)
         ));
+        let restored_bypass = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|doc| {
+                if doc["format"] == "manifold.package" {
+                    doc["state"]["vst3Bypass"].as_bool()
+                } else {
+                    doc["vst3Bypass"].as_bool()
+                }
+            })
+            .unwrap_or(false);
         let result = self.restore_bytes_admission(bytes, true);
+        if result == kResultOk {
+            self.bypassed.store(restored_bypass, Ordering::Release);
+        }
         io_ports::trace(format_args!("setState result={result}"));
         result
     }
@@ -1186,7 +1326,8 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         let has_io = frames > 0 && current.prepared.processor.io_layout().is_some();
         if has_io {
-            let Some(channels) = (unsafe { io_ports::Channels::read(data, &current.extra) }) else {
+            let Some(channels) = (unsafe { io_ports::Channels::read(data, &current.extra.layout) })
+            else {
                 return kResultFalse;
             };
             if current
@@ -1304,7 +1445,8 @@ impl IAudioProcessorTrait for GraphProcessor {
             }
             return kResultOk;
         }
-        if self.bypassed.load(Ordering::Acquire) {
+        let bypassed_now = self.bypassed.load(Ordering::Acquire);
+        if bypassed_now && runtime.extra.bypass_mix >= 1.0 && runtime.extra.bypass_latency == 0 {
             if !runtime.automation.is_empty()
                 && runtime
                     .prepared
@@ -1323,7 +1465,8 @@ impl IAudioProcessorTrait for GraphProcessor {
         let rendered = if has_io {
             // Publication retains the bus shape. Borrow only the adopted
             // runtime's mapping; never retain a view into a retired runtime.
-            let Some(channels) = (unsafe { io_ports::Channels::read(data, &runtime.extra) }) else {
+            let Some(channels) = (unsafe { io_ports::Channels::read(data, &runtime.extra.layout) })
+            else {
                 return kResultFalse;
             };
             unsafe {
@@ -1371,6 +1514,69 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         if rendered.is_err() {
             return kResultFalse;
+        }
+        // Maintain PDC-aligned dry delay ring and clickless 5 ms bypass crossfade.
+        if !has_io
+            && (bypassed_now || runtime.extra.bypass_mix > 0.0 || runtime.extra.bypass_latency > 0)
+            && let (Some(main_in), Some(main_out)) = (
+                unsafe { audio_bus(data.inputs, data.numInputs, 0, false) },
+                unsafe { audio_bus(data.outputs, data.numOutputs, 0, false) },
+            )
+        {
+            let extra = &mut runtime.extra;
+            let cap = extra.bypass_delay_l.len();
+            let lat = extra.bypass_latency;
+            let target_mix = if bypassed_now { 1.0f32 } else { 0.0f32 };
+            let step = extra.bypass_step;
+            let mut mix = extra.bypass_mix;
+            let mut write = extra.bypass_write;
+            for frame in 0..frames {
+                let in_l = if main_in[0].is_null() {
+                    0.0
+                } else {
+                    unsafe { *main_in[0].add(frame) }
+                };
+                let in_r = if main_in[1].is_null() {
+                    in_l
+                } else {
+                    unsafe { *main_in[1].add(frame) }
+                };
+                let (dry_l, dry_r) = if lat > 0 && cap > 1 {
+                    let read = if write >= lat {
+                        write - lat
+                    } else {
+                        write + cap - lat
+                    };
+                    let dl = extra.bypass_delay_l[read];
+                    let dr = extra.bypass_delay_r[read];
+                    extra.bypass_delay_l[write] = in_l;
+                    extra.bypass_delay_r[write] = in_r;
+                    write += 1;
+                    if write == cap {
+                        write = 0;
+                    }
+                    (dl, dr)
+                } else {
+                    (in_l, in_r)
+                };
+                if mix < target_mix {
+                    mix = (mix + step).min(target_mix);
+                } else if mix > target_mix {
+                    mix = (mix - step).max(target_mix);
+                }
+                if mix > 0.0 {
+                    if !main_out[0].is_null() {
+                        let wet_l = unsafe { *main_out[0].add(frame) };
+                        unsafe { *main_out[0].add(frame) = wet_l * (1.0 - mix) + dry_l * mix };
+                    }
+                    if !main_out[1].is_null() {
+                        let wet_r = unsafe { *main_out[1].add(frame) };
+                        unsafe { *main_out[1].add(frame) = wet_r * (1.0 - mix) + dry_r * mix };
+                    }
+                }
+            }
+            extra.bypass_mix = mix;
+            extra.bypass_write = write;
         }
         if !data.outputEvents.is_null() && !runtime.midi_out_nodes.is_empty() {
             unsafe { emit_vst3_midi_output_events(data.outputEvents, runtime) };
@@ -1527,6 +1733,40 @@ unsafe fn collect_automation(
             }
             continue;
         }
+        if id == PROGRAM_CHANGE_PARAM_ID {
+            let count = unsafe { queue.getPointCount() };
+            if count > 0 && !runtime.extra.presets.is_empty() {
+                let mut offset = 0_i32;
+                let mut normalized = 0_f64;
+                if unsafe { queue.getPoint(count - 1, &mut offset, &mut normalized) } == kResultOk
+                    && normalized.is_finite()
+                {
+                    let len = runtime.extra.presets.len();
+                    let preset_idx = if len <= 1 {
+                        0
+                    } else {
+                        (normalized.clamp(0.0, 1.0) * (len - 1) as f64)
+                            .round()
+                            .clamp(0.0, (len - 1) as f64) as usize
+                    };
+                    let clamp_offset = if frames > 0 {
+                        (offset.max(0) as usize).min(frames - 1)
+                    } else {
+                        0
+                    };
+                    for &(param_id, norm) in &runtime.extra.presets[preset_idx] {
+                        if runtime.automation.len() < MAX_MESSAGES {
+                            runtime.automation.push(TimedAutomation {
+                                offset: clamp_offset,
+                                id: param_id,
+                                normalized: norm,
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         if let Some((bus, _)) = crate::graph_contract::decode_midi_param(id, 0.0) {
             let Some(&node) = runtime.midi_nodes.get(bus) else {
                 continue;
@@ -1626,11 +1866,15 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                     return false;
                 }
                 if note.velocity == 0.0 {
+                    runtime.extra.forget_note(note.noteId);
                     EventKind::NoteOff {
                         channel: note.channel as u8,
                         note: note.pitch as u8,
                     }
                 } else {
+                    runtime
+                        .extra
+                        .remember_note(note.noteId, note.channel as u8, note.pitch as u8);
                     EventKind::NoteOn {
                         channel: note.channel as u8,
                         note: note.pitch as u8,
@@ -1643,6 +1887,7 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                 if !(0..=15).contains(&note.channel) || !(0..=127).contains(&note.pitch) {
                     return false;
                 }
+                runtime.extra.forget_note(note.noteId);
                 EventKind::NoteOff {
                     channel: note.channel as u8,
                     note: note.pitch as u8,
@@ -1690,13 +1935,16 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                     ),
                     _ => continue,
                 };
+                let (channel, note) = if expr.noteId == -1 {
+                    (255, 255)
+                } else if let Some((ch, pitch)) = runtime.extra.lookup_note(expr.noteId) {
+                    (ch, pitch)
+                } else {
+                    continue;
+                };
                 EventKind::NoteExpression {
-                    channel: 255,
-                    note: if (0..=127).contains(&expr.noteId) {
-                        expr.noteId as u8
-                    } else {
-                        255
-                    },
+                    channel,
+                    note,
                     expression_id,
                     value: mapped_value,
                 }
@@ -1753,6 +2001,86 @@ unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) 
                     velocity: 0.0,
                     noteId: -1,
                     tuning: 0.0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::PolyPressure {
+                channel,
+                note,
+                pressure,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kPolyPressureEvent as u16;
+                vst_event.__field0.polyPressure = PolyPressureEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    pressure: f32::from(pressure & 0x7F) / 127.0,
+                    noteId: -1,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::ControlChange {
+                channel,
+                controller,
+                value,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: controller & 0x7F,
+                    channel: (channel & 0x0F) as i8,
+                    value: (value & 0x7F) as i8,
+                    value2: 0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::ChannelPressure { channel, pressure } => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 128, // kAfterTouch
+                    channel: (channel & 0x0F) as i8,
+                    value: (pressure & 0x7F) as i8,
+                    value2: 0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::PitchBend { channel, value } => {
+                let v = value & 0x3FFF;
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 129, // kPitchBend
+                    channel: (channel & 0x0F) as i8,
+                    value: (v & 0x7F) as i8,
+                    value2: ((v >> 7) & 0x7F) as i8,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::NoteExpression {
+                note,
+                expression_id,
+                value,
+                ..
+            } => {
+                let (type_id, norm) = match expression_id {
+                    manifold_core::events::note_expression::VOLUME => {
+                        (0, (value / 4.0).clamp(0.0, 1.0))
+                    }
+                    manifold_core::events::note_expression::PAN => (1, value.clamp(0.0, 1.0)),
+                    manifold_core::events::note_expression::TUNING => {
+                        (2, (value / 240.0 + 0.5).clamp(0.0, 1.0))
+                    }
+                    manifold_core::events::note_expression::VIBRATO => (3, value.clamp(0.0, 1.0)),
+                    manifold_core::events::note_expression::EXPRESSION => {
+                        (4, value.clamp(0.0, 1.0))
+                    }
+                    manifold_core::events::note_expression::BRIGHTNESS => {
+                        (5, value.clamp(0.0, 1.0))
+                    }
+                    _ => continue,
+                };
+                vst_event.r#type = Event_::EventTypes_::kNoteExpressionValueEvent as u16;
+                vst_event.__field0.noteExpressionValue = NoteExpressionValueEvent {
+                    typeId: type_id,
+                    noteId: if note <= 127 { i32::from(note) } else { -1 },
+                    value: norm,
                 };
                 unsafe { out.addEvent(&mut vst_event) };
             }
