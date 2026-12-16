@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 # Official packs + optional PsychoScript JS runtime; see manifold-native.
 # `manifold export` builds pure-DSP devices with `--no-default-features` plus
 # only the packs (and optional `scripting`) the device uses.
-default = ["all-packs", "scripting"]
+default = ["all-packs", "scripting", "native-gui"]
 all-packs = ["manifold-native/all-packs"]
 pack-fx = ["manifold-native/pack-fx"]
 pack-spectral = ["manifold-native/pack-spectral"]
@@ -21,6 +21,7 @@ pack-sampler = ["manifold-native/pack-sampler"]
 pack-looper = ["manifold-native/pack-looper"]
 pack-tape = ["manifold-native/pack-tape"]
 scripting = ["manifold-plugin-host/scripting", "manifold-project-js/scripting"]
+native-gui = ["manifold-plugin-host/native-gui"]
 
 [dependencies]
 libc = "0.2"

@@ -448,13 +448,13 @@ pub type EditorOutput = Box<dyn Read + Send>;
 /// Lines from an in-process editor, presented as a byte stream so the same
 /// `read_requests` loop (and the same `EditorInbox` validation) serves both
 /// backends.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "native-gui"))]
 struct LineStream {
     lines: std::sync::mpsc::Receiver<String>,
     pending: std::collections::VecDeque<u8>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "native-gui"))]
 impl Read for LineStream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if self.pending.is_empty() {
@@ -484,6 +484,7 @@ pub struct EditorSession {
 
 #[cfg(target_os = "linux")]
 enum LinuxEditor {
+    #[cfg(feature = "native-gui")]
     Native(manifold_native_gui::x11::X11Editor),
     Child(std::process::Child),
 }
@@ -510,25 +511,33 @@ impl EditorSession {
         parent: usize,
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
-        let parent = u32::try_from(parent).ok().filter(|id| *id != 0)?;
-        let (outbound, lines) = std::sync::mpsc::channel();
-        let editor = manifold_native_gui::x11::X11Editor::open(
-            parent,
-            WIDTH as u16,
-            HEIGHT as u16,
-            outbound,
-        )
-        .map_err(|error| eprintln!("Manifold native editor: {error}"))
-        .ok()?;
-        let stream = LineStream {
-            lines,
-            pending: Default::default(),
-        };
-        Some(Self::with_reader(
-            LinuxEditor::Native(editor),
-            Box::new(stream),
-            read,
-        ))
+        #[cfg(feature = "native-gui")]
+        {
+            let parent = u32::try_from(parent).ok().filter(|id| *id != 0)?;
+            let (outbound, lines) = std::sync::mpsc::channel();
+            let editor = manifold_native_gui::x11::X11Editor::open(
+                parent,
+                WIDTH as u16,
+                HEIGHT as u16,
+                outbound,
+            )
+            .map_err(|error| eprintln!("Manifold native editor: {error}"))
+            .ok()?;
+            let stream = LineStream {
+                lines,
+                pending: Default::default(),
+            };
+            Some(Self::with_reader(
+                LinuxEditor::Native(editor),
+                Box::new(stream),
+                read,
+            ))
+        }
+        #[cfg(not(feature = "native-gui"))]
+        {
+            let _ = (parent, read);
+            None
+        }
     }
 
     fn with_reader(
@@ -583,6 +592,7 @@ impl EditorSession {
     pub fn send(&mut self, value: &str) -> bool {
         use std::io::Write;
         match &mut self.backend {
+            #[cfg(feature = "native-gui")]
             LinuxEditor::Native(editor) => editor.send(value),
             LinuxEditor::Child(child) => child
                 .stdin
@@ -597,6 +607,7 @@ impl EditorSession {
         match self.backend {
             // Joining the UI thread drops its line sender, so the reader
             // reaches end-of-stream before we join it.
+            #[cfg(feature = "native-gui")]
             LinuxEditor::Native(editor) => editor.stop(),
             LinuxEditor::Child(mut child) => {
                 // WebKit subprocesses can inherit stdout. Retire the owned
