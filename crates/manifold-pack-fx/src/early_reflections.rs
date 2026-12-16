@@ -324,6 +324,11 @@ impl EarlyReflections {
         self.lp_r = 0.0;
         self.hp_l = 0.0;
         self.hp_r = 0.0;
+        self.size = self.target[1];
+        self.pre_delay_ms = self.target[2];
+        self.width = self.target[5];
+        self.mix = self.target[6];
+        self.shape = self.target[7];
         let desired_room = (self.target[0].round() as usize).min(NUM_ROOMS - 1);
         self.active_room = desired_room;
         self.prev_room = desired_room;
