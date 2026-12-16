@@ -175,3 +175,27 @@ export function resolveRequiredPackUrls(graph) {
   }
   return urls;
 }
+
+/**
+ * Official pack ids (`manifold-fx`, …) a graph needs, or `null` when a node
+ * names a `manifold/*` type no catalog entry maps (link every pack then).
+ * Native exports turn these into `pack-*` Cargo features.
+ */
+export function resolveRequiredPackIds(graph) {
+  const ids = new Set();
+  for (const node of graph?.nodes ?? []) {
+    const entry = TYPE_TO_PACK.get(node.type);
+    if (entry) {
+      ids.add(entry.pack.id);
+      continue;
+    }
+    const external = [node.type, node.typeId].find(
+      (value) => typeof value === 'string' && value.startsWith('manifold/'),
+    );
+    if (!external) continue;
+    const owner = [...TYPE_TO_PACK.values()].find((e) => e.externalTypeId === external);
+    if (!owner) return null;
+    ids.add(owner.pack.id);
+  }
+  return [...ids].sort();
+}

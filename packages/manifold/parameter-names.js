@@ -309,6 +309,22 @@ export const PARAMETER_NAMES = {
   'midi-switch': {
     0: 'select',
   },
+  'midi-output': {},
+  'midi-merge': {},
+  'midi-channel-split': {
+    0: 'channel',
+  },
+  'midi-note-split': {
+    0: 'splitNote',
+  },
+  'feedback-zone': {
+    0: 'delaySamples',
+    1: 'feedback',
+    2: 'dampingHz',
+    3: 'drive',
+    4: 'mix',
+    5: 'invert',
+  },
   'cv-convert': {
     0: 'mode',
   },

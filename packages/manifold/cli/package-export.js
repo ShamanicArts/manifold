@@ -1,17 +1,30 @@
 // `manifold package` and `manifold export`: device packages and native CLAP/VST3 builds.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { lowerDevice } from '../device.js';
 import { createDevicePackage, createPluginExportManifest, readProjectPackage } from '../package.js';
+import { resolveRequiredPackIds } from '../pack-manifest.js';
 import { PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
 
 async function writePackageFiles(devicePath, outDir, flags) {
   const { abs, device, foreignDevice, project: rawProject } = await loadDeviceModule(devicePath);
   const loaded = device ?? foreignDevice ?? rawProject;
-  const lowered = device ? lowerDevice(device) : null;
+  let previous;
+  const previousPath = flags.previous
+    ? resolve(String(flags.previous))
+    : join(outDir, 'project.package.json');
+  if (existsSync(previousPath)) {
+    try {
+      const prior = await readProjectPackage(JSON.parse(await readFile(previousPath, 'utf8')));
+      previous = prior.state;
+    } catch {
+      if (flags.previous) throw new Error(`Invalid --previous package: ${previousPath}`);
+    }
+  }
+  const lowered = device ? lowerDevice(device, previous ? { previous } : undefined) : null;
   const project = lowered ? lowered.project : rawProject;
   const identity =
     lowered?.identity ??
@@ -30,7 +43,11 @@ async function writePackageFiles(devicePath, outDir, flags) {
   const pluginVersion = String(flags['plugin-version'] ?? flags.version ?? '0.1.0').trim();
   const category = String(flags.category ?? (hasMidi ? 'Instrument' : 'Fx')).trim();
 
-  const pkg = await createDevicePackage(loaded, { packageId: id, packageVersion: pluginVersion });
+  const pkg = await createDevicePackage(loaded, {
+    packageId: id,
+    packageVersion: pluginVersion,
+    previous,
+  });
   const packageFile = 'project.package.json';
   const manifest = createPluginExportManifest({
     name,
@@ -39,6 +56,7 @@ async function writePackageFiles(devicePath, outDir, flags) {
     pluginVersion,
     category,
     package: packageFile,
+    editor: String(flags.editor ?? 'auto'),
   });
 
   await mkdir(outDir, { recursive: true });
@@ -100,6 +118,41 @@ function plistXml(manifest, ext) {
 `;
 }
 
+const PACK_FEATURES = ['fx', 'spectral', 'main', 'sampler', 'looper', 'tape'];
+
+/** `pack-*` Cargo features to link, or null for the default (every pack). */
+function packFeatures(choice, graph) {
+  const value = String(choice ?? 'auto').trim();
+  if (value === 'all') return null;
+  if (value === 'auto') {
+    const ids = resolveRequiredPackIds(graph);
+    return ids && ids.map((id) => 'pack-' + id.replace(/^manifold-/, ''));
+  }
+  const names = value
+    .split(',')
+    .map((name) => name.trim().replace(/^(manifold-|pack-)/, ''))
+    .filter(Boolean);
+  for (const name of names) {
+    if (!PACK_FEATURES.includes(name))
+      throw new Error(`Unknown pack "${name}". Expected all, auto or ${PACK_FEATURES.join(', ')}`);
+  }
+  return names.map((name) => 'pack-' + name);
+}
+
+/**
+ * The installed plug-in needs the WebView editor (manifold-editor + web
+ * assets) only when it cannot draw the standard face natively: an authored
+ * webView face, a live-authoring (creator) package, an explicit choice, or a
+ * platform without a native presenter yet (macOS, Windows).
+ */
+function needsWebEditor(manifest, pkg, isLinux) {
+  if (manifest.editor === 'webview') return true;
+  if (pkg.state?.liveAuthoring?.format === 'manifold.live-project') return true;
+  if (!isLinux) return true;
+  if (manifest.editor === 'native') return false;
+  return Boolean(pkg.presentation?.webView);
+}
+
 export async function cmdPackage(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
@@ -111,6 +164,7 @@ export async function cmdPackage(positionals, flags) {
         '  --vendor <vendor>         Vendor name (default: Shamanic Arts)\n' +
         '  --plugin-version <ver>    Plug-in version (default: 0.1.0)\n' +
         '  --category <Fx|Instrument> Override auto-detected category\n' +
+        '  --editor <auto|native|webview> Plug-in editor (default auto: native egui unless the device has a webView face)\n' +
         '  --json                    Machine-readable JSON output',
     );
     return positionals[0] ? 0 : 2;
@@ -143,7 +197,9 @@ export async function cmdExport(positionals, flags) {
         '  --repo <dir>              Path to Manifold Rust source checkout (or set MANIFOLD_REPO)\n' +
         '  --target <triple>         Rust target triple (default: current host)\n' +
         '  --no-web-build            Skip rebuilding web/dist editor assets\n' +
-        '  --no-editor               Skip building/bundling the native WebView editor\n' +
+        '  --no-editor               Skip building/bundling the WebView editor\n' +
+        '  --editor <auto|native|webview> Plug-in editor when exporting a .js Device (default auto)\n' +
+        '  --packs <auto|all|fx,spectral,...> Official DSP packs to link (default auto: the ones the graph uses)\n' +
         '  --id / --name / --vendor / --plugin-version / --category  Override metadata when exporting a .js Device\n' +
         '  --json                    Machine-readable JSON output',
     );
@@ -163,14 +219,14 @@ export async function cmdExport(positionals, flags) {
     if (manifest.format !== 'manifold.plugin-export' || manifest.version !== 1) {
       throw new Error(`Expected a manifold.plugin-export v1 JSON manifest at ${manifestPath}`);
     }
-    const pkgPath = resolve(dirname(manifestPath), manifest.package);
-    await readProjectPackage(await readFile(pkgPath, 'utf8'));
   } else {
     const packaged = await writePackageFiles(inputPath, outDir, flags);
     manifestPath = packaged.manifestPath;
     manifest = packaged.manifest;
   }
 
+  const packagePath = resolve(dirname(manifestPath), manifest.package);
+  const pkg = await readProjectPackage(await readFile(packagePath, 'utf8'));
   const repoRoot = findManifoldRepo(flags.repo);
   if (!repoRoot) {
     throw new Error(
@@ -203,13 +259,28 @@ export async function cmdExport(positionals, flags) {
     throw new Error(`Unsupported Rust target "${target}" for plug-in bundle layout`);
   }
 
+  const features = packFeatures(flags.packs, pkg.state?.signal);
+  const webEditor = needsWebEditor(manifest, pkg, isLinux);
   const includeEditor =
-    !flags['no-editor'] && existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml'));
-  const webDist = join(repoRoot, 'web', 'dist');
+    webEditor &&
+    !flags['no-editor'] &&
+    existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml'));
+  const webDist = join(repoRoot, 'web', 'dist', 'editor');
   if (includeEditor && !flags['no-web-build']) {
-    execFileSync('npm', ['--prefix', join(repoRoot, 'web'), 'run', 'build'], {
+    execFileSync('npm', ['--prefix', join(repoRoot, 'web'), 'run', 'build:editor'], {
       stdio: flags.json ? 'pipe' : 'inherit',
     });
+  }
+
+  const editorFiles = ['index.html', 'editor.js', 'editor.css', 'modules.json'];
+  if (includeEditor) {
+    if (!editorFiles.every((file) => existsSync(join(webDist, file))))
+      throw new Error('Missing plug-in editor. Run npm --prefix web run build:editor first.');
+    const versions = JSON.parse(await readFile(join(webDist, 'modules.json'), 'utf8'));
+    for (const [name, version] of Object.entries(pkg.presentation?.webView?.dependencies ?? {})) {
+      if (versions[name] !== version)
+        throw new Error('Unavailable native view dependency: ' + name + '@' + version);
+    }
   }
 
   const cargoArgs = ['build', '--release', '--manifest-path', join(repoRoot, 'Cargo.toml')];
@@ -217,6 +288,12 @@ export async function cmdExport(positionals, flags) {
   if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
   if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
   if (target !== hostTriple) cargoArgs.push('--target', target);
+  if (features) {
+    const plugins = [wantClap && 'manifold-clap', wantVst3 && 'manifold-vst3'].filter(Boolean);
+    cargoArgs.push('--no-default-features');
+    const qualified = plugins.flatMap((crate) => features.map((f) => `${crate}/${f}`));
+    if (qualified.length) cargoArgs.push('--features', qualified.join(','));
+  }
 
   const t0 = performance.now();
   execFileSync('cargo', cargoArgs, {
@@ -289,19 +366,30 @@ export async function cmdExport(positionals, flags) {
     artifacts.vst3 = vstBundle;
   }
 
-  // Copy clean web editor assets (index.html + assets/ + fonts/)
-  if (includeEditor && existsSync(join(webDist, 'index.html'))) {
-    const uniqueAssetDirs = [...new Set(assetDestinations)];
-    for (const dst of uniqueAssetDirs) {
-      await rm(dst, { recursive: true, force: true });
-      await mkdir(dst, { recursive: true });
-      await copyFile(join(webDist, 'index.html'), join(dst, 'index.html'));
-      for (const sub of ['assets', 'fonts']) {
-        if (existsSync(join(webDist, sub))) {
-          await cp(join(webDist, sub), join(dst, sub), { recursive: true });
-        }
-      }
-    }
+  // CLAP products may share a directory. Only write the common renderer.
+  // The installed binary supplies its own face on editor-ready.
+  for (const dst of new Set(assetDestinations)) {
+    await mkdir(dst, { recursive: true });
+    for (const file of editorFiles) await copyFile(join(webDist, file), join(dst, file));
+  }
+  if (includeEditor && isWindows && target.endsWith('-gnu')) {
+    const metadata = JSON.parse(
+      execFileSync(
+        'cargo',
+        ['metadata', '--format-version', '1', '--filter-platform', target, '--offline'],
+        { cwd: repoRoot, maxBuffer: Infinity },
+      ),
+    );
+    const sdk = metadata.packages.find((p) => p.name === 'webview2-com-sys');
+    if (!sdk) throw new Error('Missing WebView2 SDK for native editor');
+    const loader = join(
+      dirname(sdk.manifest_path),
+      target.startsWith('x86_64') ? 'x64' : 'x86',
+      'WebView2Loader.dll',
+    );
+    if (wantClap) await copyFile(loader, join(outDir, 'WebView2Loader.dll'));
+    if (wantVst3)
+      await copyFile(loader, join(artifacts.vst3, 'Contents', 'x86_64-win', 'WebView2Loader.dll'));
   }
 
   const summary = {
@@ -312,7 +400,9 @@ export async function cmdExport(positionals, flags) {
     target,
     buildMs,
     manifest: manifestPath,
-    editorBundled: includeEditor && existsSync(join(webDist, 'index.html')),
+    editor: webEditor ? 'webview' : 'native',
+    editorBundled: includeEditor,
+    packs: features ?? 'all',
     artifacts,
   };
   if (flags.json) {
@@ -324,6 +414,17 @@ export async function cmdExport(positionals, flags) {
   );
   if (artifacts.clap) console.log(`  CLAP:   ${artifacts.clap}`);
   if (artifacts.vst3) console.log(`  VST3:   ${artifacts.vst3}`);
-  console.log(`  Editor: ${summary.editorBundled ? 'bundled (index.html + assets)' : 'omitted'}`);
+  console.log(
+    `  Editor: ${
+      summary.editor === 'native'
+        ? 'native egui (no WebView)'
+        : summary.editorBundled
+          ? 'WebView (index.html + assets bundled)'
+          : 'omitted'
+    }`,
+  );
+  console.log(
+    `  Packs:  ${Array.isArray(summary.packs) ? summary.packs.join(', ') || 'none (core only)' : 'all'}`,
+  );
   return 0;
 }

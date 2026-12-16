@@ -13,6 +13,10 @@ export interface ProjectPackage {
     bundle: string;
     sha256: string;
   }>;
+  readonly presentation?: Readonly<{
+    readonly view: readonly Record<string, unknown>[];
+    readonly webView?: Record<string, unknown>;
+  }>;
   readonly state: GraphWorkspaceProject;
 }
 
@@ -25,12 +29,16 @@ export interface PluginExportManifest {
   readonly pluginVersion: string;
   readonly category: 'Fx' | 'Instrument';
   readonly package: string;
+  /** Plug-in editor backend; absent means `auto` (native egui unless the device authors a webView face). */
+  readonly editor?: 'native' | 'webview';
 }
 
 export interface CreateDevicePackageOptions {
   readonly packageId?: string;
   readonly packageVersion?: string;
   readonly bundle?: string;
+  /** Previous project state to preserve stable node IDs and host parameter slot indices across re-exports. */
+  readonly previous?: GraphWorkspaceProject;
 }
 
 export interface CreatePluginExportManifestOptions {
@@ -40,6 +48,7 @@ export interface CreatePluginExportManifestOptions {
   readonly pluginVersion?: string;
   readonly category?: 'Fx' | 'Instrument';
   readonly package?: string;
+  readonly editor?: 'auto' | 'native' | 'webview';
 }
 
 export interface PackageHost {
@@ -60,7 +69,7 @@ export interface PackageController {
 }
 
 export function createDevicePackage(
-  deviceOrProject: Device | GraphWorkspaceProject,
+  deviceOrProject: Device | GraphWorkspaceProject | Pick<Device, 'toProjectJson'>,
   options?: CreateDevicePackageOptions,
 ): Promise<ProjectPackage>;
 export function createPluginExportManifest(

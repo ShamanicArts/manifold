@@ -476,7 +476,13 @@ export function validateDevice(device) {
   }
   const instanceById = new Map((project.instances ?? []).map((i) => [i.nodeId, i.path]));
   for (const node of project.signal.nodes) {
-    if (node.type === 'input.raw' || node.type === 'midi-input' || node.type === 'output') continue;
+    if (
+      node.type === 'input.raw' ||
+      node.type === 'midi-input' ||
+      node.type === 'midi-output' ||
+      node.type === 'output'
+    )
+      continue;
     if (!connectedIds.has(node.id)) {
       warnings.push({
         code: 'disconnected-node',

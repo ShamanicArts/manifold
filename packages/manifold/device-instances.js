@@ -60,7 +60,11 @@ export function addInstance(device, state, key, definition, options = {}) {
   const canonical = getPrimitive(definition.type);
   if (canonical.customSpec ? definition !== canonical : definition.code !== canonical.code)
     fail('Expected a known rich processor definition');
-  if (['input.raw', 'input.sidechain', 'midi-input', 'output'].includes(definition.type))
+  if (
+    ['input.raw', 'input.sidechain', 'midi-input', 'midi-output', 'output'].includes(
+      definition.type,
+    )
+  )
     fail('Declare device boundaries with input/output');
   const config = constructorConfig ?? {};
   const described = new GraphWorkspace();
