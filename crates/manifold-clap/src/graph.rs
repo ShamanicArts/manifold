@@ -1087,10 +1087,12 @@ fn normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32>
     }
     if crate::product::EXPORTED {
         let p = parameter?;
-        if p.discrete && value.fract() != 0. {
-            return None;
-        }
-        p.to_normalized(value as f32)
+        let physical = if p.discrete {
+            (value as f32).round()
+        } else {
+            value as f32
+        };
+        p.to_normalized(physical.clamp(p.min, p.max))
     } else {
         (0. ..=1.).contains(&value).then_some(value as f32)
     }
@@ -1290,9 +1292,6 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
         return false;
     };
     let count = unsafe { size(list) };
-    if count as usize > MAX_AUTOMATION * 4 {
-        return false;
-    }
     for index in 0..count {
         let header = unsafe { get(list, index) };
         if header.is_null() {
@@ -1335,17 +1334,22 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 let Some(normalized) = normalized_value(Some(parameter), event.value) else {
                     return false;
                 };
-                if runtime.automation.len() == MAX_AUTOMATION {
-                    return false;
-                }
                 runtime.param_base[index] = normalized;
                 runtime.automation_has_value = true;
                 let effective = (normalized + runtime.param_mod[index]).clamp(0.0, 1.0);
-                runtime.automation.push(TimedAutomation {
-                    offset,
-                    id: u64::from(event.param_id),
-                    normalized: effective,
-                });
+                if runtime.automation.len() < MAX_AUTOMATION {
+                    runtime.automation.push(TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    });
+                } else if let Some(last) = runtime.automation.last_mut() {
+                    *last = TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    };
+                }
             }
             CLAP_EVENT_PARAM_MOD => {
                 if header.size < std::mem::size_of::<clap_event_param_mod>() as u32 {
@@ -1374,9 +1378,6 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
                     continue;
                 };
-                if runtime.automation.len() == MAX_AUTOMATION {
-                    return false;
-                }
                 let parameter = runtime.prepared.processor.host_parameters()[index];
                 let delta_norm = if crate::product::EXPORTED {
                     let span = f64::from(parameter.max - parameter.min);
@@ -1387,11 +1388,19 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 runtime.param_mod[index] = delta_norm as f32;
                 let effective =
                     (runtime.param_base[index] + runtime.param_mod[index]).clamp(0.0, 1.0);
-                runtime.automation.push(TimedAutomation {
-                    offset,
-                    id: u64::from(event.param_id),
-                    normalized: effective,
-                });
+                if runtime.automation.len() < MAX_AUTOMATION {
+                    runtime.automation.push(TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    });
+                } else if let Some(last) = runtime.automation.last_mut() {
+                    *last = TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    };
+                }
             }
             CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE
                 if !runtime.midi_nodes.is_empty() =>
