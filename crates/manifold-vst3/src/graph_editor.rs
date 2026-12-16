@@ -6,14 +6,14 @@ use std::ffi::{CStr, c_char, c_void};
 #[cfg(target_os = "linux")]
 use std::io::BufReader;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_queue::ArrayQueue;
 use manifold_plugin_host::editor::{
     CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
-    EditorPreference, EditorRequest, EditorSession, GestureKind, HEIGHT, WIDTH,
-    creator_parameter_updates,
+    EditorPreference, EditorRequest, EditorSession, GestureKind, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT,
+    MIN_WIDTH, creator_parameter_updates, preferred_size,
 };
 use vst3::{Class, ComWrapper, Steinberg::Vst::*, Steinberg::*};
 #[cfg(target_os = "linux")]
@@ -313,12 +313,18 @@ impl TimerRegistration {
 struct View {
     state: Arc<State>,
     timer: Mutex<Option<TimerRegistration>>,
+    width: AtomicU32,
+    height: AtomicU32,
 }
 impl View {
     fn new(shared: Arc<GraphShared>) -> Self {
+        let native = backend(shared.has_creator()) == EditorBackend::Native;
+        let (w, h) = preferred_size(crate::product::EDITOR, native);
         Self {
             state: State::new(shared),
             timer: Mutex::new(None),
+            width: AtomicU32::new(w),
+            height: AtomicU32::new(h),
         }
     }
     fn stop_timer(&self) {
@@ -431,8 +437,8 @@ impl IPlugViewTrait for View {
             *size = ViewRect {
                 left: 0,
                 top: 0,
-                right: WIDTH as i32,
-                bottom: HEIGHT as i32,
+                right: self.width.load(Ordering::Acquire) as i32,
+                bottom: self.height.load(Ordering::Acquire) as i32,
             };
         }
         kResultOk
@@ -442,11 +448,25 @@ impl IPlugViewTrait for View {
             return kInvalidArgument;
         }
         let size = unsafe { &*size };
-        if size.right - size.left == WIDTH as i32 && size.bottom - size.top == HEIGHT as i32 {
-            kResultOk
-        } else {
-            kResultFalse
+        let w = (size.right - size.left).max(0) as u32;
+        let h = (size.bottom - size.top).max(0) as u32;
+        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
+            return if w == self.width.load(Ordering::Acquire)
+                && h == self.height.load(Ordering::Acquire)
+            {
+                kResultOk
+            } else {
+                kResultFalse
+            };
         }
+        let clamped_w = w.clamp(MIN_WIDTH, MAX_WIDTH);
+        let clamped_h = h.clamp(MIN_HEIGHT, MAX_HEIGHT);
+        self.width.store(clamped_w, Ordering::Release);
+        self.height.store(clamped_h, Ordering::Release);
+        if self.state.link.is_open() {
+            self.state.link.resize(clamped_w, clamped_h);
+        }
+        kResultOk
     }
     unsafe fn onFocus(&self, _state: TBool) -> tresult {
         kResultOk
@@ -484,10 +504,25 @@ impl IPlugViewTrait for View {
         }
     }
     unsafe fn canResize(&self) -> tresult {
-        kResultFalse
+        if backend(self.state.shared.has_creator()) == EditorBackend::Native {
+            kResultTrue
+        } else {
+            kResultFalse
+        }
     }
     unsafe fn checkSizeConstraint(&self, size: *mut ViewRect) -> tresult {
-        unsafe { self.getSize(size) }
+        if size.is_null() {
+            return kInvalidArgument;
+        }
+        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
+            return unsafe { self.getSize(size) };
+        }
+        let rect = unsafe { &mut *size };
+        let w = (rect.right - rect.left).clamp(MIN_WIDTH as i32, MAX_WIDTH as i32);
+        let h = (rect.bottom - rect.top).clamp(MIN_HEIGHT as i32, MAX_HEIGHT as i32);
+        rect.right = rect.left + w;
+        rect.bottom = rect.top + h;
+        kResultOk
     }
 }
 

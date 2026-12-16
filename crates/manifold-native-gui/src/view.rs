@@ -12,11 +12,13 @@ use crate::face::PluginFace;
 use crate::raster::Raster;
 
 /// What an inbound protocol line asked of the presenter.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Inbound {
     Redraw,
     Show,
     Hide,
+    Resize { width: usize, height: usize },
+    Scale(f32),
     Quit,
     Ignored,
 }
@@ -88,6 +90,32 @@ impl PluginView {
                 Inbound::Show
             }
             Some("hide") => Inbound::Hide,
+            Some("resize") => {
+                let width = message["width"]
+                    .as_u64()
+                    .map(|v| (v as usize).clamp(320, 4096));
+                let height = message["height"]
+                    .as_u64()
+                    .map(|v| (v as usize).clamp(160, 2560));
+                if let (Some(width), Some(height)) = (width, height) {
+                    self.resize(width, height);
+                    Inbound::Resize { width, height }
+                } else {
+                    Inbound::Ignored
+                }
+            }
+            Some("scale") => {
+                if let Some(scale) = message["pixelsPerPoint"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    let clamped = (scale as f32).clamp(0.5, 4.0);
+                    self.set_scale(clamped);
+                    Inbound::Scale(clamped)
+                } else {
+                    Inbound::Ignored
+                }
+            }
             Some("quit") => Inbound::Quit,
             _ => Inbound::Ignored,
         }
@@ -107,11 +135,39 @@ impl PluginView {
         self.face.as_ref().map(PluginFace::name)
     }
 
+    pub fn scale(&self) -> f32 {
+        self.pixels_per_point
+    }
+
+    pub fn set_scale(&mut self, pixels_per_point: f32) {
+        let clamped = pixels_per_point.clamp(0.5, 4.0);
+        if (self.pixels_per_point - clamped).abs() > 1e-4 {
+            self.pixels_per_point = clamped;
+            self.context.set_pixels_per_point(clamped);
+            self.dirty = true;
+        }
+    }
+
+    pub fn resize(&mut self, width: usize, height: usize) {
+        let width = width.clamp(320, 4096);
+        let height = height.clamp(160, 2560);
+        if self.raster.size() != (width, height) {
+            self.raster.resize(width, height);
+            self.dirty = true;
+        }
+    }
+
+    /// Suggested logical `(width, height)` fitted to the device's authored face.
+    pub fn preferred_size(&self) -> Option<(u32, u32)> {
+        self.face.as_ref().map(|f| (560, f.preferred_height()))
+    }
+
     /// Run egui once at `time` seconds, paint, and turn its commands into
     /// outbound protocol lines.
     pub fn frame(&mut self, time: f64) -> Frame {
         self.dirty = false;
         let (width, height) = self.raster.size();
+        self.context.set_pixels_per_point(self.pixels_per_point);
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,

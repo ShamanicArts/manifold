@@ -12,8 +12,8 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xproto::{
-    ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder,
-    InputFocus, KeyButMask, Keysym, Window, WindowClass,
+    ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat,
+    ImageOrder, InputFocus, KeyButMask, Keysym, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -266,16 +266,20 @@ fn key(keysym: Keysym) -> Option<Key> {
 }
 
 fn translate(surface: &Surface, event: XEvent, view: &mut PluginView) -> bool {
+    let inv_scale = 1.0 / view.scale().max(0.5);
     match event {
         XEvent::Expose(_) => view.push_event(Event::WindowFocused(true)),
         XEvent::MotionNotify(motion) => view.push_event(Event::PointerMoved(Pos2::new(
-            motion.event_x as f32,
-            motion.event_y as f32,
+            motion.event_x as f32 * inv_scale,
+            motion.event_y as f32 * inv_scale,
         ))),
         XEvent::LeaveNotify(_) => view.push_event(Event::PointerGone),
         XEvent::ButtonPress(press) | XEvent::ButtonRelease(press) => {
             let pressed = press.response_type & 0x7f == x11rb::protocol::xproto::BUTTON_PRESS_EVENT;
-            let pos = Pos2::new(press.event_x as f32, press.event_y as f32);
+            let pos = Pos2::new(
+                press.event_x as f32 * inv_scale,
+                press.event_y as f32 * inv_scale,
+            );
             let button = match press.detail {
                 1 => Some(PointerButton::Primary),
                 2 => Some(PointerButton::Middle),
@@ -391,7 +395,16 @@ fn run(
                     visible = false;
                     let _ = surface.connection.unmap_window(surface.window);
                 }
-                Inbound::Redraw | Inbound::Ignored => {}
+                Inbound::Resize { width, height } => {
+                    let _ = surface.connection.configure_window(
+                        surface.window,
+                        &ConfigureWindowAux::new()
+                            .width(width as u32)
+                            .height(height as u32),
+                    );
+                    let _ = surface.connection.flush();
+                }
+                Inbound::Scale(_) | Inbound::Redraw | Inbound::Ignored => {}
             }
         }
         let due = next_frame.is_some_and(|at| Instant::now() >= at);
