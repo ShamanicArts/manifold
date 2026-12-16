@@ -315,6 +315,7 @@ struct View {
     timer: Mutex<Option<TimerRegistration>>,
     width: AtomicU32,
     height: AtomicU32,
+    scale_milli: AtomicU32,
 }
 impl View {
     fn new(shared: Arc<GraphShared>) -> Self {
@@ -325,6 +326,7 @@ impl View {
             timer: Mutex::new(None),
             width: AtomicU32::new(w),
             height: AtomicU32::new(h),
+            scale_milli: AtomicU32::new(1000),
         }
     }
     fn stop_timer(&self) {
@@ -342,7 +344,27 @@ impl Drop for View {
     }
 }
 impl Class for View {
-    type Interfaces = (IPlugView,);
+    type Interfaces = (IPlugView, IPlugViewContentScaleSupport);
+}
+
+impl IPlugViewContentScaleSupportTrait for View {
+    unsafe fn setContentScaleFactor(
+        &self,
+        factor: IPlugViewContentScaleSupport_::ScaleFactor,
+    ) -> tresult {
+        if !factor.is_finite() || !(0.5..=4.0).contains(&factor) {
+            return kInvalidArgument;
+        }
+        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
+            return kResultFalse;
+        }
+        self.scale_milli
+            .store((factor * 1000.0).round() as u32, Ordering::Release);
+        if self.state.link.is_open() {
+            self.state.link.set_scale(factor);
+        }
+        kResultOk
+    }
 }
 
 impl IPlugViewTrait for View {
@@ -386,10 +408,15 @@ impl IPlugViewTrait for View {
         let (session, creator) = {
             let creator = self.state.shared.has_creator();
             let state = self.state.clone();
+            let initial_size = (
+                self.width.load(Ordering::Acquire),
+                self.height.load(Ordering::Acquire),
+            );
             let Some(session) = EditorSession::open(
                 backend(creator),
                 bundle().as_ref(),
                 parent as usize,
+                initial_size,
                 creator,
                 move |output, running| {
                     let live = || running.load(Ordering::Acquire);
@@ -410,6 +437,10 @@ impl IPlugViewTrait for View {
             (session, creator)
         };
         if self.state.link.install(session, creator) {
+            let scale = self.scale_milli.load(Ordering::Acquire) as f32 / 1000.0;
+            if (scale - 1.0).abs() > 1e-3 {
+                self.state.link.set_scale(scale);
+            }
             kResultOk
         } else {
             kResultFalse
