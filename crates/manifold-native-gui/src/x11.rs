@@ -88,6 +88,7 @@ struct Surface {
     keysyms: Vec<Keysym>,
     keysyms_per_code: usize,
     min_keycode: u8,
+    pixel_scratch: Vec<u8>,
 }
 
 fn open_surface(parent: u32, width: u16, height: u16) -> Result<Surface, String> {
@@ -157,20 +158,27 @@ fn open_surface(parent: u32, width: u16, height: u16) -> Result<Surface, String>
         keysyms_per_code: mapping.keysyms_per_keycode.max(1) as usize,
         keysyms: mapping.keysyms,
         min_keycode,
+        pixel_scratch: Vec::with_capacity(width as usize * height as usize * 4),
     })
 }
 
 impl Surface {
-    fn present(&self, view: &PluginView) -> Result<(), String> {
+    fn present(&mut self, view: &PluginView) -> Result<(), String> {
         let (width, height) = view.size();
-        let mut bytes = Vec::with_capacity(width * height * 4);
+        let needed = width * height * 4;
+        self.pixel_scratch.clear();
+        if self.pixel_scratch.capacity() < needed {
+            self.pixel_scratch
+                .reserve(needed - self.pixel_scratch.capacity());
+        }
         for [r, g, b, _] in view.rgba() {
             if self.bgr {
-                bytes.extend_from_slice(&[b, g, r, 0xff]);
+                self.pixel_scratch.extend_from_slice(&[b, g, r, 0xff]);
             } else {
-                bytes.extend_from_slice(&[0xff, r, g, b]);
+                self.pixel_scratch.extend_from_slice(&[0xff, r, g, b]);
             }
         }
+        let bytes = &self.pixel_scratch;
         // Stay under the server's request limit: send whole-row strips.
         let budget = self.connection.maximum_request_bytes().saturating_sub(64);
         let rows = (budget / (width * 4)).clamp(1, height.max(1));
@@ -332,6 +340,11 @@ fn translate(surface: &Surface, event: XEvent, view: &mut PluginView) -> bool {
                 view.push_event(Event::Text(text.to_string()));
             }
         }
+        XEvent::ConfigureNotify(ev) => {
+            if ev.width > 0 && ev.height > 0 {
+                view.resize(ev.width as usize, ev.height as usize);
+            }
+        }
         XEvent::DestroyNotify(_) => return false,
         _ => {}
     }
@@ -347,7 +360,7 @@ fn run(
     running: Arc<AtomicBool>,
     opened: SyncSender<Result<(), String>>,
 ) {
-    let surface = match open_surface(parent, width, height) {
+    let mut surface = match open_surface(parent, width, height) {
         Ok(surface) => surface,
         Err(error) => {
             let _ = opened.send(Err(error));

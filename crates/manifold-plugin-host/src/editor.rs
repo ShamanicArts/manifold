@@ -398,7 +398,7 @@ impl EditorBackend {
 }
 
 /// Whether this build has a native presenter for the host's window API.
-pub const NATIVE_PRESENTER: bool = cfg!(target_os = "linux");
+pub const NATIVE_PRESENTER: bool = cfg!(all(target_os = "linux", feature = "native-gui"));
 
 /// Path of the shared library this code is linked into (the plug-in binary),
 /// for formats whose entry point does not hand the path over.
@@ -491,17 +491,19 @@ enum LinuxEditor {
 
 #[cfg(target_os = "linux")]
 impl EditorSession {
-    /// Open `backend` in X11 window `parent`. The WebView backend needs the
-    /// installed companion `bundle`; the native backend needs nothing.
+    /// Open `backend` in X11 window `parent` at initial pixel `size`.
+    /// The WebView backend needs the installed companion `bundle`; the native
+    /// backend needs nothing.
     pub fn open(
         backend: EditorBackend,
         bundle: Option<&EditorBundle>,
         parent: usize,
+        size: (u32, u32),
         creator: bool,
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
         match backend {
-            EditorBackend::Native => Self::native(parent, read),
+            EditorBackend::Native => Self::native(parent, size, read),
             EditorBackend::WebView => Self::spawn(bundle?, parent, creator, read),
         }
     }
@@ -509,20 +511,18 @@ impl EditorSession {
     /// Draw the standard face natively into X11 window `parent`.
     pub fn native(
         parent: usize,
+        size: (u32, u32),
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
         #[cfg(feature = "native-gui")]
         {
             let parent = u32::try_from(parent).ok().filter(|id| *id != 0)?;
             let (outbound, lines) = std::sync::mpsc::channel();
-            let editor = manifold_native_gui::x11::X11Editor::open(
-                parent,
-                WIDTH as u16,
-                HEIGHT as u16,
-                outbound,
-            )
-            .map_err(|error| eprintln!("Manifold native editor: {error}"))
-            .ok()?;
+            let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH) as u16;
+            let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT) as u16;
+            let editor = manifold_native_gui::x11::X11Editor::open(parent, width, height, outbound)
+                .map_err(|error| eprintln!("Manifold native editor: {error}"))
+                .ok()?;
             let stream = LineStream {
                 lines,
                 pending: Default::default(),
@@ -535,7 +535,7 @@ impl EditorSession {
         }
         #[cfg(not(feature = "native-gui"))]
         {
-            let _ = (parent, read);
+            let _ = (parent, size, read);
             None
         }
     }

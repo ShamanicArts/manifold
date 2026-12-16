@@ -489,6 +489,17 @@ unsafe extern "C" fn scale(plugin: *const clap_plugin, value: f64) -> bool {
         .store((value * 1000.0).round() as u32, Ordering::Release);
     if instance.gui.link.is_open() {
         instance.gui.link.set_scale(value as f32);
+        #[cfg(target_os = "linux")]
+        {
+            let phys_w = (f64::from(instance.gui.width.load(Ordering::Acquire)) * value)
+                .round()
+                .clamp(f64::from(MIN_WIDTH), f64::from(MAX_WIDTH)) as u32;
+            let phys_h = (f64::from(instance.gui.height.load(Ordering::Acquire)) * value)
+                .round()
+                .clamp(f64::from(MIN_HEIGHT), f64::from(MAX_HEIGHT))
+                as u32;
+            instance.gui.link.resize(phys_w, phys_h);
+        }
     }
     true
 }
@@ -499,9 +510,26 @@ unsafe extern "C" fn size(plugin: *const clap_plugin, width: *mut u32, height: *
     if width.is_null() || height.is_null() {
         return false;
     }
+    let logical_w = instance.gui.width.load(Ordering::Acquire);
+    let logical_h = instance.gui.height.load(Ordering::Acquire);
+    // Per CLAP gui spec, X11 sizes are physical pixels; Cocoa/Win32 use logical points.
+    #[cfg(target_os = "linux")]
+    let (out_w, out_h) = {
+        let factor = f64::from(instance.gui.scale_milli.load(Ordering::Acquire).max(500)) / 1000.0;
+        (
+            (f64::from(logical_w) * factor)
+                .round()
+                .clamp(f64::from(MIN_WIDTH), f64::from(MAX_WIDTH)) as u32,
+            (f64::from(logical_h) * factor)
+                .round()
+                .clamp(f64::from(MIN_HEIGHT), f64::from(MAX_HEIGHT)) as u32,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (out_w, out_h) = (logical_w, logical_h);
     unsafe {
-        *width = instance.gui.width.load(Ordering::Acquire);
-        *height = instance.gui.height.load(Ordering::Acquire);
+        *width = out_w;
+        *height = out_h;
     }
     true
 }
@@ -530,13 +558,26 @@ unsafe extern "C" fn set_size(plugin: *const clap_plugin, width: u32, height: u3
         return false;
     };
     if backend(instance.has_creator()) != EditorBackend::Native {
-        return width == instance.gui.width.load(Ordering::Acquire)
-            && height == instance.gui.height.load(Ordering::Acquire);
+        let mut expected_w = 0;
+        let mut expected_h = 0;
+        return unsafe { size(plugin, &mut expected_w, &mut expected_h) }
+            && width == expected_w
+            && height == expected_h;
     }
     let w = width.clamp(MIN_WIDTH, MAX_WIDTH);
     let h = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
-    instance.gui.width.store(w, Ordering::Release);
-    instance.gui.height.store(h, Ordering::Release);
+    #[cfg(target_os = "linux")]
+    let (logical_w, logical_h) = {
+        let factor = f64::from(instance.gui.scale_milli.load(Ordering::Acquire).max(500)) / 1000.0;
+        (
+            (f64::from(w) / factor).round().max(1.0) as u32,
+            (f64::from(h) / factor).round().max(1.0) as u32,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (logical_w, logical_h) = (w, h);
+    instance.gui.width.store(logical_w, Ordering::Release);
+    instance.gui.height.store(logical_h, Ordering::Release);
     if instance.gui.link.is_open() {
         instance.gui.link.resize(w, h);
     }
@@ -586,11 +627,15 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
             return false;
         }
         let creator = instance.has_creator();
+        let mut phys_w = 0;
+        let mut phys_h = 0;
+        let _ = unsafe { size(plugin, &mut phys_w, &mut phys_h) };
         let address = instance as *const Instance as usize;
         let Some(session) = EditorSession::open(
             backend(creator),
             bundle().as_ref(),
             xid as usize,
+            (phys_w, phys_h),
             creator,
             move |output, _running| {
                 let instance = unsafe { &*(address as *const Instance) };
@@ -604,7 +649,14 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
         };
         (session, creator)
     };
-    instance.gui.link.install(session, creator)
+    if !instance.gui.link.install(session, creator) {
+        return false;
+    }
+    let scale_val = instance.gui.scale_milli.load(Ordering::Acquire) as f32 / 1000.0;
+    if (scale_val - 1.0).abs() > 1e-3 {
+        instance.gui.link.set_scale(scale_val);
+    }
+    true
 }
 unsafe extern "C" fn show(plugin: *const clap_plugin) -> bool {
     unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(SHOW_COMMAND))
