@@ -637,3 +637,12 @@ export function createDelayEngine(options = {}) {
   }
   return fx;
 }
+
+export {
+  WAVETABLE_SYNTH_PRESETS,
+  FM_SYNTH_PRESETS,
+  MODAL_SYNTH_PRESETS,
+  createWavetableSynth,
+  createFmSynth,
+  createModalSynth,
+} from './synth-engines.js';

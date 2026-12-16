@@ -103,4 +103,15 @@ export {
   registerCustomManifest,
 } from './custom-nodes.js';
 
-export { createReverbEngine, createDelayEngine, REVERB_PRESETS, DELAY_PRESETS } from './engines.js';
+export {
+  createReverbEngine,
+  createDelayEngine,
+  createWavetableSynth,
+  createFmSynth,
+  createModalSynth,
+  REVERB_PRESETS,
+  DELAY_PRESETS,
+  WAVETABLE_SYNTH_PRESETS,
+  FM_SYNTH_PRESETS,
+  MODAL_SYNTH_PRESETS,
+} from './engines.js';

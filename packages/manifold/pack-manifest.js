@@ -5,6 +5,7 @@
 
 const FX_TYPES = Object.freeze([
   'allpass',
+  'analog-filter',
   'bit-crusher',
   'chorus',
   'comb',
@@ -18,6 +19,7 @@ const FX_TYPES = Object.freeze([
   'limiter',
   'mid-side',
   'mod-delay',
+  'modal-bank',
   'multitap-delay',
   'noise-gate',
   'phaser',
@@ -31,7 +33,11 @@ const FX_TYPES = Object.freeze([
   'stutter',
   'transient-shaper',
   'wave-shaper',
+  'wavefolder',
 ]);
+
+// Modern synthesis generators served by `packs/manifold-synth.wasm` over `manifold-node-v1`.
+const SYNTH_TYPES = Object.freeze(['fm-operator', 'wavetable-osc']);
 
 // Spectral, phase-vocoder, granular, and additive/partial nodes served by
 // `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).
@@ -79,12 +85,14 @@ const LOOPER_TYPES = Object.freeze([
  */
 export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   allpass: Object.freeze(['maxDelayMs']),
+  'analog-filter': Object.freeze(['oversample']),
   comb: Object.freeze(['maxDelayMs']),
   distortion: Object.freeze(['oversample']),
   limiter: Object.freeze(['lookaheadMs', 'truePeak']),
   'loop-capture': Object.freeze(['capacitySeconds', 'mix']),
   'loop-layer': Object.freeze(['capacitySeconds']),
   'wave-shaper': Object.freeze(['oversample']),
+  wavefolder: Object.freeze(['oversample']),
   'main-voice-bank': Object.freeze(['fftOrder']),
   'retrospective-capture': Object.freeze(['capacitySeconds']),
   'mid-side': Object.freeze(['mode', 'width']),
@@ -101,6 +109,11 @@ export const PACK_MANIFEST = Object.freeze({
     id: 'manifold-fx',
     url: new URL('./runtime/packs/manifold-fx.wasm', import.meta.url),
     types: packTypes(FX_TYPES),
+  }),
+  'manifold-synth': Object.freeze({
+    id: 'manifold-synth',
+    url: new URL('./runtime/packs/manifold-synth.wasm', import.meta.url),
+    types: packTypes(SYNTH_TYPES),
   }),
   'manifold-spectral': Object.freeze({
     id: 'manifold-spectral',
