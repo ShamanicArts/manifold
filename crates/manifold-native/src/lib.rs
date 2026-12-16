@@ -175,6 +175,26 @@ impl NativeProcessor {
         self.plan.io_layout()
     }
 
+    /// Critical-path processing latency in samples for Plugin Delay Compensation (PDC).
+    pub fn latency_samples(&self) -> usize {
+        self.plan.latency_samples()
+    }
+
+    /// Update host transport state before rendering the next audio block.
+    pub fn set_transport(&mut self, transport: manifold_core::TransportState) {
+        self.plan.set_transport(transport);
+    }
+
+    /// MIDI events emitted by `midi-output` nodes during the latest processed block.
+    pub fn midi_output_events(&self) -> &[manifold_core::events::TimedEvent] {
+        self.plan.midi_output_events()
+    }
+
+    /// Read a node's authored/current DSP parameter target.
+    pub fn node_parameter_target(&self, node: NodeId, parameter: u32) -> Option<f32> {
+        self.plan.parameter_target(node, parameter)
+    }
+
     /// Live meter of a prepared node (custom nodes report through
     /// `CustomNode::meter`). Read on the control thread between blocks.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {

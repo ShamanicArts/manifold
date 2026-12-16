@@ -14,8 +14,9 @@ use clap_sys::plugin::clap_plugin;
 use crossbeam_queue::ArrayQueue;
 use manifold_native::parameters::HOST_SLOT_BASE;
 use manifold_plugin_host::editor::{
-    CaptureLength, CreatorEdits, CreatorOutcome, EditorBundle, EditorLink, EditorRequest,
-    EditorSession, HEIGHT, HIDE_COMMAND, SHOW_COMMAND, WIDTH, creator_parameter_updates,
+    CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
+    EditorPreference, EditorRequest, EditorSession, HEIGHT, HIDE_COMMAND, SHOW_COMMAND, WIDTH,
+    creator_parameter_updates,
 };
 
 use crate::PLUGIN_PATH;
@@ -102,7 +103,7 @@ impl GuiState {
             instance.presentation()
         };
         if let Some(document) = document {
-            self.link.send_state(&document);
+            self.link.send_state(document, crate::product::EDITOR);
         }
     }
     pub fn main_thread(&self, instance: &Instance) {
@@ -283,6 +284,21 @@ fn bundle() -> Option<EditorBundle> {
     manifold_plugin_host::editor::native_editor_bundle(module, assets)
 }
 
+/// Native egui for the standard face, WebView for authored web faces,
+/// creator mode and the Studio graph editor.
+fn backend(creator: bool) -> EditorBackend {
+    EditorBackend::select(
+        crate::product::EDITOR,
+        creator,
+        EditorPreference::parse(crate::product::EDITOR_BACKEND),
+    )
+}
+
+/// An editor can open: natively, or from the installed WebView bundle.
+fn editor_available() -> bool {
+    backend(false) == EditorBackend::Native || bundle().is_some()
+}
+
 fn reassigned(instance: &Instance, source: u32, destination: u32) -> Option<Vec<u8>> {
     let source = source.checked_sub(HOST_SLOT_BASE)?;
     if source > u32::MAX - HOST_SLOT_BASE
@@ -320,7 +336,7 @@ fn reassigned(instance: &Instance, source: u32, destination: u32) -> Option<Vec<
 /// Apply one editor request off the host main thread: capture and gesture
 /// requests go straight to their lock-free mailboxes; everything that
 /// rebuilds the graph waits for the host's main-thread callback.
-fn handle(instance: &Instance, request: EditorRequest) {
+pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
     let gui = &instance.gui;
     match request {
         EditorRequest::Ready => {
@@ -435,7 +451,7 @@ unsafe extern "C" fn create(
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
-    if !unsafe { supported(plugin, api, floating) } || bundle().is_none() {
+    if !unsafe { supported(plugin, api, floating) } || !editor_available() {
         return false;
     }
     instance
@@ -485,14 +501,12 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
     if instance.gui.link.is_open() {
         return false;
     }
-    let Some(bundle) = bundle() else {
-        return false;
-    };
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let (session, creator) = {
-        if !instance.has_creator() {
+        let Some(bundle) = bundle() else {
             return false;
-        }
+        };
+        let creator = instance.has_creator();
         #[cfg(target_os = "macos")]
         let parent = unsafe { window.specific.cocoa } as usize;
         #[cfg(target_os = "windows")]
@@ -502,13 +516,13 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
         }
         let host = instance.host as usize;
         let Some(session) = (unsafe {
-            EditorSession::embed(parent, bundle.assets, move || {
+            EditorSession::embed(parent, bundle.assets, creator, move || {
                 request_callback(host as *const clap_host)
             })
         }) else {
             return false;
         };
-        (session, true)
+        (session, creator)
     };
     #[cfg(target_os = "linux")]
     let (session, creator) = {
@@ -518,15 +532,19 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
         }
         let creator = instance.has_creator();
         let address = instance as *const Instance as usize;
-        let Some(session) =
-            EditorSession::spawn(&bundle, xid as usize, creator, move |stdout, _running| {
+        let Some(session) = EditorSession::open(
+            backend(creator),
+            bundle().as_ref(),
+            xid as usize,
+            creator,
+            move |output, _running| {
                 let instance = unsafe { &*(address as *const Instance) };
-                manifold_plugin_host::editor::read_requests(BufReader::new(stdout), |request| {
+                manifold_plugin_host::editor::read_requests(BufReader::new(output), |request| {
                     handle(instance, request);
                     true
                 });
-            })
-        else {
+            },
+        ) else {
             return false;
         };
         (session, creator)

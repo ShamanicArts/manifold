@@ -8,17 +8,39 @@ repository = "https://github.com/ShamanicArts/manifold"
 keywords = ["audio", "dsp", "synthesizer", "plugin", "realtime"]
 categories = ["multimedia::audio"]
 
+# Which official packs native hosts can resolve. Exported plug-ins enable
+# only the packs their device uses (`manifold export` derives the list from
+# the package graph); everything else defaults to all packs.
+#
+# fx, sampler and tape are linked only when enabled. spectral, main and
+# looper types (partials, temporal recipes, capture timing) are still part of
+# the native project model, so those crates stay linked and the features gate
+# only their node registration, which lets the linker drop their DSP.
+[features]
+default = ["all-packs"]
+all-packs = ["pack-fx", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]
+pack-fx = ["dep:manifold-pack-fx"]
+pack-spectral = []
+pack-main = []
+pack-sampler = ["dep:manifold-pack-sampler"]
+pack-looper = []
+pack-tape = ["dep:manifold-pack-tape"]
+
 [dependencies]
 manifold-core = { version = "0.1.0", path = "../manifold-core" }
 manifold-node = { version = "0.1.0", path = "../manifold-node" }
 # Official packs execute through the same manifold-node-v1 CustomNode port as
 # third-party nodes; they are linked statically and registered on demand.
-manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", default-features = false }
+manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", default-features = false, optional = true }
 manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false }
 manifold-pack-main = { version = "0.1.0", path = "../manifold-pack-main", default-features = false }
-manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler", default-features = false }
+manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler", default-features = false, optional = true }
 manifold-pack-looper = { version = "0.1.0", path = "../manifold-pack-looper", default-features = false }
-manifold-pack-tape = { version = "0.1.0", path = "../manifold-pack-tape", default-features = false }
+manifold-pack-tape = { version = "0.1.0", path = "../manifold-pack-tape", default-features = false, optional = true }
 serde_json = "1"
 base64 = "0.23"
 crossbeam-queue = "0.3.14"
+
+[[test]]
+name = "sample_storage"
+required-features = ["pack-sampler"]

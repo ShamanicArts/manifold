@@ -4,10 +4,22 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Official packs resolvable by the plug-in; see manifold-native. `manifold
+# export` builds with `--no-default-features` plus the packs a device uses.
+default = ["all-packs"]
+all-packs = ["manifold-native/all-packs"]
+pack-fx = ["manifold-native/pack-fx"]
+pack-spectral = ["manifold-native/pack-spectral"]
+pack-main = ["manifold-native/pack-main"]
+pack-sampler = ["manifold-native/pack-sampler"]
+pack-looper = ["manifold-native/pack-looper"]
+pack-tape = ["manifold-native/pack-tape"]
+
 [dependencies]
 base64 = "0.23"
 manifold-core = { path = "../manifold-core" }
-manifold-native = { path = "../manifold-native" }
+manifold-native = { path = "../manifold-native", default-features = false }
 psychoscript = { version = "0.9.0", default-features = false, features = ["compiler"] }
 serde_json = "1"
 sha2 = "0.10"

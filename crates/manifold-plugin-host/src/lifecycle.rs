@@ -74,6 +74,7 @@ impl<E> GraphHost<E> {
             }
         }
         let next_ref = unsafe { &*next };
+        self.record_published_latency(next_ref.prepared.processor.latency_samples());
         self.publish_snapshot(next_ref);
         on_snapshot(next_ref);
         self.published_generation

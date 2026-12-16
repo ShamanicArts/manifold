@@ -2167,3 +2167,40 @@ fn vst3_audio_callback_captures_sidechain_and_publishes_portable_sample() {
     );
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
 }
+
+#[test]
+fn vst3_reports_pdc_latency_for_phase_vocoder_and_frequency_shift() {
+    let make = |node_type: &str| {
+        let mut ws = manifold_native::author::GraphWorkspace::new();
+        ws.add(2, node_type).unwrap();
+        ws.connect(1, "out", 2, "audio").unwrap();
+        ws.connect(2, "out", 3, "in").unwrap();
+        ws.to_project_json().unwrap()
+    };
+    let component = GraphProcessor::new();
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 256,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+
+    assert_eq!(component.restore_bytes(make("phase-vocoder")), kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+    assert_eq!(
+        unsafe { component.getLatencySamples() },
+        2048,
+        "VST3 getLatencySamples must report 2048 for phase-vocoder"
+    );
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+
+    assert_eq!(component.restore_bytes(make("frequency-shift")), kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+    assert_eq!(
+        unsafe { component.getLatencySamples() },
+        32,
+        "VST3 getLatencySamples must report 32 for frequency-shift"
+    );
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
