@@ -10,7 +10,7 @@
 
 use std::f64::consts::TAU;
 
-pub const PARAM_COUNT: usize = 15;
+pub const PARAM_COUNT: usize = 17;
 pub const MAX_DELAY_MS: f32 = 5000.0;
 
 /// Musical note divisions in beats (quarter notes).
@@ -45,6 +45,8 @@ pub const DEFAULTS: [f32; PARAM_COUNT] = [
     6.0,    // 12: divRight (1/8D)
     0.0,    // 13: freeze
     0.4,    // 14: mix
+    0.0,    // 15: insertMix (0..1: external feedback insert port blend)
+    0.2,    // 16: drift (0..1: organic tape wow+flutter wander)
 ];
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
@@ -58,7 +60,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     params[idx] = match id {
         0 | 1 => value.clamp(1.0, MAX_DELAY_MS),
         2 => value.clamp(0.0, 1.15),
-        3 | 9 | 14 => value.clamp(0.0, 1.0),
+        3 | 9 | 14 | 15 | 16 => value.clamp(0.0, 1.0),
         4 | 10 | 13 => f32::from(value >= 0.5),
         5 => value.clamp(0.05, 8.0),
         6 => value.clamp(0.0, 12.0),
@@ -101,6 +103,8 @@ pub struct ModDelay {
     saturation: f32,
     mix: f32,
     freeze_mix: f32,
+    insert_mix: f32,
+    drift: f32,
     param_smooth: f32,
     tape_smooth: f32,
     // Tape-mode slewed delay times in samples
@@ -115,8 +119,13 @@ pub struct ModDelay {
     ring_r: Vec<f32>,
     mask: usize,
     write: usize,
-    // Quadrature LFO phase
+    // Quadrature LFO + organic tape wow/flutter drift
     lfo_phase: f64,
+    flutter_phase: f64,
+    rng: [u32; 2],
+    wander1: [f32; 2],
+    wander2: [f32; 2],
+    wander_k: f32,
     // TPT 1-pole low-cut & high-cut states inside feedback loop
     hp_state: [f32; 2],
     lp_state: [f32; 2],
@@ -163,6 +172,8 @@ impl ModDelay {
             saturation: target[9],
             mix: target[14],
             freeze_mix: target[13],
+            insert_mix: target[15],
+            drift: target[16],
             param_smooth: (1.0 - (-1.0 / (0.015 * f64::from(sr))).exp() as f32).clamp(1e-5, 1.0),
             tape_smooth: (1.0 - (-1.0 / (0.045 * f64::from(sr))).exp() as f32).clamp(1e-5, 1.0),
             tape_delay_samples: [init_l, init_r],
@@ -175,6 +186,11 @@ impl ModDelay {
             mask: cap - 1,
             write: 0,
             lfo_phase: 0.0,
+            flutter_phase: 0.0,
+            rng: [0x1357_2468, 0x9BDF_ACE1],
+            wander1: [0.0; 2],
+            wander2: [0.0; 2],
+            wander_k: (TAU * 0.55 / f64::from(sr)).min(0.05) as f32,
             hp_state: [0.0; 2],
             lp_state: [0.0; 2],
             dc_x: [0.0; 2],
@@ -221,6 +237,9 @@ impl ModDelay {
         self.ring_r.fill(0.0);
         self.write = 0;
         self.lfo_phase = 0.0;
+        self.flutter_phase = 0.0;
+        self.wander1 = [0.0; 2];
+        self.wander2 = [0.0; 2];
         self.hp_state = [0.0; 2];
         self.lp_state = [0.0; 2];
         self.dc_x = [0.0; 2];
@@ -236,6 +255,8 @@ impl ModDelay {
         self.saturation = self.target[9];
         self.mix = self.target[14];
         self.freeze_mix = self.target[13];
+        self.insert_mix = self.target[15];
+        self.drift = self.target[16];
     }
 
     pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
@@ -246,6 +267,10 @@ impl ModDelay {
         self.ring_r.copy_from_slice(&previous.ring_r);
         self.write = previous.write;
         self.lfo_phase = previous.lfo_phase;
+        self.flutter_phase = previous.flutter_phase;
+        self.rng = previous.rng;
+        self.wander1 = previous.wander1;
+        self.wander2 = previous.wander2;
         self.tape_delay_samples = previous.tape_delay_samples;
         self.xfade_from = previous.xfade_from;
         self.xfade_to = previous.xfade_to;
@@ -260,6 +285,8 @@ impl ModDelay {
         self.saturation = previous.saturation;
         self.mix = previous.mix;
         self.freeze_mix = previous.freeze_mix;
+        self.insert_mix = previous.insert_mix;
+        self.drift = previous.drift;
         true
     }
 
@@ -282,7 +309,13 @@ impl ModDelay {
         ]
     }
 
-    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        insert: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        mut send: Option<[&mut [f32]; 2]>,
+    ) {
         let frames = input[0]
             .len()
             .min(input[1].len())
@@ -304,9 +337,20 @@ impl ModDelay {
         let tape_mode = self.target[4] >= 0.5;
         let desired = self.desired_delay_samples();
         let lfo_inc = TAU * f64::from(self.target[5]) / f64::from(self.sample_rate);
+        let flutter_inc = TAU * 5.7 / f64::from(self.sample_rate);
         let sr_ms = f64::from(self.sample_rate) * 0.001;
         let max_s = (self.ring_l.len() - 8) as f64;
         let mask = self.mask;
+        let wk = self.wander_k;
+
+        let next_noise = |s: &mut u32| -> f32 {
+            let mut x = *s;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *s = x;
+            (x as f32) * (2.0 / u32::MAX as f32) - 1.0
+        };
 
         for i in 0..frames {
             self.feedback += (self.target[2] - self.feedback) * self.param_smooth;
@@ -315,12 +359,34 @@ impl ModDelay {
             self.saturation += (self.target[9] - self.saturation) * self.param_smooth;
             self.mix += (self.target[14] - self.mix) * self.param_smooth;
             self.freeze_mix += (self.target[13] - self.freeze_mix) * self.param_smooth;
+            self.insert_mix += (self.target[15] - self.insert_mix) * self.param_smooth;
+            self.drift += (self.target[16] - self.drift) * self.param_smooth;
 
-            let mod_l = self.lfo_phase.sin() * f64::from(self.mod_depth_ms) * sr_ms;
-            let mod_r = self.lfo_phase.cos() * f64::from(self.mod_depth_ms) * sr_ms;
+            let drift_f = f64::from(self.drift);
+            let mut lfo_l = self.lfo_phase.sin();
+            let mut lfo_r = self.lfo_phase.cos();
+            if drift_f > 1e-4 {
+                for ch in 0..2 {
+                    let n = next_noise(&mut self.rng[ch]);
+                    self.wander1[ch] += (n - self.wander1[ch]) * wk;
+                    self.wander2[ch] += (self.wander1[ch] - self.wander2[ch]) * wk;
+                }
+                let wl = f64::from((self.wander2[0] * 18.0).clamp(-1.0, 1.0));
+                let wr = f64::from((self.wander2[1] * 18.0).clamp(-1.0, 1.0));
+                let flut_l = self.flutter_phase.sin() * 0.18;
+                let flut_r = self.flutter_phase.cos() * 0.18;
+                lfo_l = (lfo_l * (1.0 - 0.45 * drift_f) + (wl + flut_l) * drift_f).clamp(-1.2, 1.2);
+                lfo_r = (lfo_r * (1.0 - 0.45 * drift_f) + (wr + flut_r) * drift_f).clamp(-1.2, 1.2);
+            }
+            let mod_l = lfo_l * f64::from(self.mod_depth_ms) * sr_ms;
+            let mod_r = lfo_r * f64::from(self.mod_depth_ms) * sr_ms;
             self.lfo_phase += lfo_inc;
             if self.lfo_phase >= TAU {
                 self.lfo_phase -= TAU;
+            }
+            self.flutter_phase += flutter_inc;
+            if self.flutter_phase >= TAU {
+                self.flutter_phase -= TAU;
             }
 
             let w = self.write as f64;
@@ -390,13 +456,35 @@ impl ModDelay {
                 (read_l, read_r)
             };
 
+            // Export 100%-wet delay tap to optional `send` port (for external feedback FX insert!)
+            if let Some(ref mut send_bus) = send {
+                if i < send_bus[0].len() {
+                    send_bus[0][i] = wet_l;
+                }
+                if i < send_bus[1].len() {
+                    send_bus[1][i] = wet_r;
+                }
+            }
+
+            // Optional blend with external stereo feedback `insert` port BEFORE tone/sat/ping-pong
+            let (tap_l, tap_r) = if self.insert_mix > 1e-5
+                && let Some([ins_l, ins_r]) = insert
+            {
+                let il = ins_l.get(i).copied().unwrap_or(0.0);
+                let ir = ins_r.get(i).copied().unwrap_or(0.0);
+                let im = self.insert_mix;
+                (wet_l * (1.0 - im) + il * im, wet_r * (1.0 - im) + ir * im)
+            } else {
+                (wet_l, wet_r)
+            };
+
             // TPT 1-pole low-cut + high-cut tone shaping inside feedback path.
-            let hp_v_l = (wet_l - self.hp_state[0]) * hp_g;
-            let hp_l = wet_l - (hp_v_l + self.hp_state[0]);
+            let hp_v_l = (tap_l - self.hp_state[0]) * hp_g;
+            let hp_l = tap_l - (hp_v_l + self.hp_state[0]);
             self.hp_state[0] = hp_v_l + (hp_v_l + self.hp_state[0]);
 
-            let hp_v_r = (wet_r - self.hp_state[1]) * hp_g;
-            let hp_r = wet_r - (hp_v_r + self.hp_state[1]);
+            let hp_v_r = (tap_r - self.hp_state[1]) * hp_g;
+            let hp_r = tap_r - (hp_v_r + self.hp_state[1]);
             self.hp_state[1] = hp_v_r + (hp_v_r + self.hp_state[1]);
 
             let lp_v_l = (hp_l - self.lp_state[0]) * lp_g;
@@ -466,7 +554,7 @@ mod tests {
         in_l[0] = 1.0;
         let mut out_l = vec![0.0f32; 1024];
         let mut out_r = vec![0.0f32; 1024];
-        d.process_planar([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        d.process_planar([&in_l, &in_r], None, [&mut out_l, &mut out_r], None);
 
         assert!(
             out_l[480] > 0.9,
@@ -479,5 +567,36 @@ mod tests {
         assert!(d.set_parameter(10, 1.0));
         assert!(d.set_parameter(11, 5.0));
         assert!((d.desired_delay_samples()[0] - 12_000.0).abs() < 1.0);
+
+        // Verify external send/insert port loop injects processed return into repeats
+        let mut di = ModDelay::new(48_000.0, 1000.0, DEFAULTS);
+        assert!(di.set_parameter(0, 5.0)); // 240 samples
+        assert!(di.set_parameter(1, 5.0));
+        assert!(di.set_parameter(2, 0.7));
+        assert!(di.set_parameter(6, 0.0));
+        assert!(di.set_parameter(9, 0.0));
+        assert!(di.set_parameter(14, 1.0));
+        assert!(di.set_parameter(15, 1.0)); // 100% external insert in feedback path
+        di.reset();
+        let mut send_l = vec![0.0f32; 1024];
+        let mut send_r = vec![0.0f32; 1024];
+        let mut ins_l = vec![0.0f32; 1024];
+        let ins_r = vec![0.0f32; 1024];
+        ins_l[100] = -0.8; // distinctive negative pulse injected on insert port
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+        di.process_planar(
+            [&in_l, &in_r],
+            Some([&ins_l, &ins_r]),
+            [&mut out_l, &mut out_r],
+            Some([&mut send_l, &mut send_r]),
+        );
+        // The injected negative pulse at sample 100 passes through feedback LP + gain (0.7) and arrives at sample 340!
+        assert!(
+            out_l[340] < -0.15 && send_l[240] > 0.9,
+            "send/insert ports must route wet tap out and external insert back into delay: send[240]={}, out[340]={}",
+            send_l[240],
+            out_l[340]
+        );
     }
 }
