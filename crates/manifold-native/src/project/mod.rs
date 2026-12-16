@@ -5,6 +5,7 @@
 //! live edits, loop-state, asset embedding, state handoff, replacement and
 //! save each live in their own submodule.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use manifold_core::custom_node::NodeRegistry;
@@ -70,6 +71,12 @@ pub struct NamedInstance {
     pub node: u32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectPreset {
+    pub name: String,
+    pub values: BTreeMap<String, f64>,
+}
+
 #[derive(Debug)]
 struct Asset {
     node: u32,
@@ -101,6 +108,7 @@ pub struct NativeProject {
     endpoints: Vec<ParameterEndpoint>,
     controls: Vec<ProjectControl>,
     instances: Vec<NamedInstance>,
+    presets: Vec<ProjectPreset>,
     host_parameters: Vec<HostParameter>,
     host_bindings: Vec<HostBinding>,
     assets: Vec<Asset>,
@@ -263,6 +271,38 @@ impl NativeProject {
 
     pub fn instances(&self) -> &[NamedInstance] {
         &self.instances
+    }
+
+    pub fn presets(&self) -> &[ProjectPreset] {
+        &self.presets
+    }
+
+    /// Resolve a factory preset's endpoint path values to `(host_slot, normalized)`
+    /// pairs for CLAP/VST3 preset loading.
+    pub fn preset_host_values(
+        &self,
+        index: usize,
+        surface: crate::parameters::HostSurface,
+    ) -> Option<Vec<(usize, f64)>> {
+        let preset = self.presets.get(index)?;
+        let slots = crate::parameters::host_slots(self, surface);
+        let mut edits = Vec::with_capacity(preset.values.len());
+        for (path, &physical) in &preset.values {
+            let Some(ep) = self.endpoints.iter().find(|e| e.path == *path) else {
+                continue;
+            };
+            for (&slot, maybe_desc) in &slots {
+                if let Some(desc) = maybe_desc
+                    && desc.node == u64::from(ep.node)
+                    && desc.local_id == ep.id
+                    && let Some(norm) = desc.to_normalized(physical as f32)
+                {
+                    edits.push((slot, f64::from(norm)));
+                    break;
+                }
+            }
+        }
+        Some(edits)
     }
 
     pub fn instance(&self, path: &str) -> Option<&NamedInstance> {

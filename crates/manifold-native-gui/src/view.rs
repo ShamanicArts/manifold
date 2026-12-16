@@ -123,7 +123,42 @@ impl PluginView {
             ..Default::default()
         };
         let view = &mut self.view;
-        let mut output = self.context.run_ui(input, |ui| view.frame(ui));
+        let face = &mut self.face;
+        let mut chosen_preset: Option<usize> = None;
+        let mut output = self.context.run_ui(input, |ui| {
+            if let Some(face) = face.as_ref()
+                && !face.presets().is_empty()
+            {
+                egui::Panel::top("manifold_preset_bar").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(face.name());
+                        ui.separator();
+                        let current = face
+                            .selected_preset()
+                            .and_then(|idx| face.presets().get(idx))
+                            .map(|p| p.name.as_str())
+                            .unwrap_or("Presets");
+                        egui::ComboBox::from_id_salt("manifold_factory_presets")
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                for (idx, preset) in face.presets().iter().enumerate() {
+                                    let selected = face.selected_preset() == Some(idx);
+                                    if ui.selectable_label(selected, &preset.name).clicked() {
+                                        chosen_preset = Some(idx);
+                                    }
+                                }
+                            });
+                    });
+                });
+            }
+            view.frame(ui);
+        });
+        if let Some(index) = chosen_preset
+            && let Some(face) = self.face.as_mut()
+        {
+            let gestures = face.apply_preset(index);
+            self.outbound.extend(gestures.iter().map(|g| g.line()));
+        }
         let pointer_down = self.context.input(|input| input.pointer.any_down());
         self.raster.update_textures(&output.textures_delta);
         output.textures_delta.clear();

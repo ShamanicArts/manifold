@@ -35,6 +35,9 @@ use clap_sys::ext::params::{
     CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
     CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params,
 };
+use clap_sys::ext::preset_load::{
+    CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT, clap_plugin_preset_load,
+};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
@@ -902,10 +905,71 @@ unsafe extern "C" fn extension(_plugin: *const clap_plugin, id: *const c_char) -
         &TAIL as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LATENCY as *const _ as *const c_void
+    } else if id == CLAP_EXT_PRESET_LOAD || id == CLAP_EXT_PRESET_LOAD_COMPAT {
+        &PRESET_LOAD as *const _ as *const c_void
     } else {
         null()
     }
 }
+
+unsafe extern "C" fn preset_from_location(
+    plugin: *const clap_plugin,
+    _location_kind: u32,
+    _location: *const c_char,
+    load_key: *const c_char,
+) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if load_key.is_null() {
+        return false;
+    }
+    let Ok(key) = unsafe { CStr::from_ptr(load_key) }.to_str() else {
+        return false;
+    };
+    let Ok(state) = instance.state.lock().map(|s| s.clone()) else {
+        return false;
+    };
+    let Ok(project) = NativeProject::parse_with_registry(&state, instance.core.registry()) else {
+        return false;
+    };
+    let index = key
+        .parse::<usize>()
+        .ok()
+        .filter(|&i| i < project.presets().len())
+        .or_else(|| project.presets().iter().position(|p| p.name == key));
+    let Some(index) = index else {
+        return false;
+    };
+    let Some(edits) =
+        project.preset_host_values(index, HostSurface::for_product(crate::product::EXPORTED))
+    else {
+        return false;
+    };
+    if let Ok(bank) = instance.values.lock() {
+        for &(slot, norm) in &edits {
+            bank.write_slot(slot, norm as f32);
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        for (slot, norm) in edits {
+            let id = HOST_SLOT_BASE + slot as u32;
+            let _ = instance.gui.events.push(GuiMessage {
+                kind: GuiMessageKind::Value,
+                id,
+                value: norm as f32,
+            });
+        }
+        instance.gui.request_refresh(instance.host);
+    }
+    instance.request_parameter_rescan(CLAP_PARAM_RESCAN_VALUES);
+    true
+}
+
+static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load {
+    from_location: Some(preset_from_location),
+};
 
 unsafe extern "C" fn latency_get(plugin: *const clap_plugin) -> u32 {
     unsafe { get(plugin) }.map_or(0, |instance| {

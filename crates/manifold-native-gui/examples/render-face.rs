@@ -20,9 +20,11 @@ fn main() {
     let source: Value =
         serde_json::from_slice(&std::fs::read(input).expect("read input")).expect("input is JSON");
     let device = if source["format"] == "manifold.package" {
-        json!({"name": source["name"], "presentation": source["presentation"],
+        json!({"name": source["state"]["name"].as_str().or(source["packageId"].as_str()).unwrap_or("Manifold"),
+            "presentation": source["presentation"],
             "endpoints": source["state"]["endpoints"],
-            "initialParameters": source["state"]["signal"]["initialParameters"]})
+            "initialParameters": source["state"]["signal"]["initialParameters"],
+            "presets": source["state"]["presets"]})
     } else {
         source
     };
