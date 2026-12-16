@@ -626,4 +626,42 @@ fn pass3_feedback_bus_exact_delay_and_block_size_invariance() {
             "FeedbackSend/Return must be bit-identical at block size {block}, max_err={max_err}"
         );
     }
+
+    // Independent L/R delay times + full ping-pong cross=1.0 + dcBlock=0:
+    // Left impulse at t=0 -> send (dcBlock=0, gain=0.8) -> return (L=1.0ms=48, R=2.0ms=96, cross=1.0):
+    // First bounce from L channel crosses into R output at sample 48!
+    let mut plan = build(128);
+    assert!(plan.set_parameter(2, 0, 1.0)); // delayMs (L) = 48 samples
+    assert!(plan.set_parameter(2, 2, 2.0)); // delayRightMs (R) = 96 samples
+    assert!(plan.set_parameter(2, 3, 1.0)); // full ping-pong cross
+    assert!(plan.set_parameter(4, 0, 0.8)); // send gain
+    assert!(plan.set_parameter(4, 3, 0.0)); // dcBlock off
+    plan.reset_processing();
+
+    let total = 512;
+    let mut in_l = vec![0.0f32; total];
+    let in_r = vec![0.0f32; total];
+    in_l[0] = 1.0;
+    let mut out_l = vec![0.0f32; total];
+    let mut out_r = vec![0.0f32; total];
+    for pos in (0..total).step_by(128) {
+        plan.process(
+            [&in_l[pos..pos + 128], &in_r[pos..pos + 128]],
+            [&mut out_l[pos..pos + 128], &mut out_r[pos..pos + 128]],
+        );
+    }
+    // Sample 48: L->R cross hits RIGHT output (~0.8), LEFT output stays silent (~0.0)
+    assert!(
+        (out_r[48] - 0.8).abs() < 1e-4 && out_l[48].abs() < 1e-4,
+        "ping-pong bounce 1 should land on R at sample 48: L={}, R={}",
+        out_l[48],
+        out_r[48]
+    );
+    // Sample 48 + 96 = 144: R->L cross hits LEFT output (~0.64), RIGHT output stays silent (~0.0)
+    assert!(
+        (out_l[144] - 0.64).abs() < 1e-3 && out_r[144].abs() < 1e-4,
+        "ping-pong bounce 2 should land on L at sample 144 (48+96): L={}, R={}",
+        out_l[144],
+        out_r[144]
+    );
 }

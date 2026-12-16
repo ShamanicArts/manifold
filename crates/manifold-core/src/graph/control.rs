@@ -387,7 +387,9 @@ impl ExecutionPlan {
                 }
                 (Kernel::FeedbackReturn(next), Some(Kernel::FeedbackReturn(old))) => {
                     next.delay_ms = old.delay_ms;
+                    next.delay_right_ms = old.delay_right_ms;
                     next.gain = old.gain;
+                    next.cross = old.cross;
                     transferred += 1;
                 }
                 _ => {}
