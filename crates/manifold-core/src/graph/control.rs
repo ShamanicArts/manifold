@@ -103,9 +103,6 @@ impl ExecutionPlan {
         let frames = range.end - range.start;
         self.validate_events(events, frames)
             .map_err(IoError::Event)?;
-        for bus in &mut self.feedback_buses {
-            bus.reset();
-        }
         self.midi_output_events.clear();
         let mut position = 0;
         let mut event_index = 0;
@@ -707,6 +704,9 @@ impl ExecutionPlan {
                 aligner.reset();
             }
         }
+        for bus in &mut self.feedback_buses {
+            bus.reset();
+        }
         self.midi_stack.clear();
         self.midi_trace.fill(None);
         self.midi_trace_write = 0;
@@ -804,19 +804,43 @@ impl ExecutionPlan {
                 node.active = true;
             }
         }
-        for index in (0..self.nodes.len()).rev() {
-            if self.nodes[index].active {
+        // Propagate liveness backwards along edges and across FeedbackReturn -> FeedbackSend pairs.
+        loop {
+            let mut changed = false;
+            for index in (0..self.nodes.len()).rev() {
+                if !self.nodes[index].active {
+                    continue;
+                }
                 for port in 0..self.nodes[index].sources.len() {
-                    if let Some((source, _)) = self.nodes[index].sources[port] {
+                    if let Some((source, _)) = self.nodes[index].sources[port]
+                        && !self.nodes[source].active
+                    {
                         self.nodes[source].active = true;
+                        changed = true;
                     }
                 }
+                if let Kernel::FeedbackReturn(ret) = &self.nodes[index].kernel {
+                    let bus_id = ret.bus_id;
+                    for candidate in &mut self.nodes {
+                        if let Kernel::FeedbackSend(send) = &candidate.kernel
+                            && send.bus_id == bus_id
+                            && !candidate.active
+                        {
+                            candidate.active = true;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
             }
         }
         self.has_modulated_nodes = self
             .nodes
             .iter()
-            .any(|node| node.active && !node.modulated.is_empty());
+            .any(|node| node.active && !node.modulated.is_empty())
+            || !self.feedback_buses.is_empty();
         self.recompute_latency();
         Ok(())
     }
