@@ -1267,6 +1267,7 @@ impl IAudioProcessorTrait for GraphProcessor {
             worker.service(&mut runtime.prepared.processor);
         }
         let frames = data.numSamples as usize;
+        runtime.events.clear();
         if !unsafe { collect_automation(data.inputParameterChanges, frames, runtime) }
             || !unsafe { collect_events(data.inputEvents, frames, runtime) }
         {
@@ -1379,6 +1380,9 @@ impl IProcessContextRequirementsTrait for GraphProcessor {
     unsafe fn getProcessContextRequirements(&self) -> u32 {
         IProcessContextRequirements_::Flags_::kNeedTempo
             | IProcessContextRequirements_::Flags_::kNeedTimeSignature
+            | IProcessContextRequirements_::Flags_::kNeedTransportState
+            | IProcessContextRequirements_::Flags_::kNeedProjectTimeMusic
+            | IProcessContextRequirements_::Flags_::kNeedBarPositionMusic
     }
 }
 
@@ -1431,6 +1435,35 @@ unsafe fn collect_automation(
             return false;
         };
         let id = unsafe { queue.getParameterId() };
+        if let Some((bus, _)) = crate::graph_contract::decode_midi_param(id, 0.0) {
+            let Some(&node) = runtime.midi_nodes.get(bus) else {
+                continue;
+            };
+            let count = unsafe { queue.getPointCount() };
+            if count < 0 || count as usize > MAX_MESSAGES.saturating_sub(runtime.events.len()) {
+                return false;
+            }
+            for point in 0..count {
+                let mut offset = 0_i32;
+                let mut normalized = 0_f64;
+                if unsafe { queue.getPoint(point, &mut offset, &mut normalized) } != kResultOk
+                    || offset < 0
+                    || (frames > 0 && offset as usize >= frames)
+                    || (frames == 0 && offset != 0)
+                    || !normalized.is_finite()
+                {
+                    return false;
+                }
+                if let Some((_, kind)) = crate::graph_contract::decode_midi_param(id, normalized) {
+                    runtime.events.push(TimedEvent {
+                        offset: offset as usize,
+                        node,
+                        kind,
+                    });
+                }
+            }
+            continue;
+        }
         let Some(slot) = id.checked_sub(HOST_SLOT_BASE).map(|slot| slot as usize) else {
             continue;
         };
@@ -1465,15 +1498,15 @@ unsafe fn collect_automation(
 }
 
 unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut Runtime) -> bool {
-    runtime.events.clear();
     if runtime.midi_nodes.is_empty() {
         return true;
     }
     let Some(events) = (unsafe { ComRef::from_raw(events) }) else {
+        stable_offset_sort(&mut runtime.events, |event| event.offset);
         return true;
     };
     let count = unsafe { events.getEventCount() };
-    if count < 0 || count as usize > MAX_MESSAGES {
+    if count < 0 || count as usize > MAX_MESSAGES.saturating_sub(runtime.events.len()) {
         return false;
     }
     for index in 0..count {
