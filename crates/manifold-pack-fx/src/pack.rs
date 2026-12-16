@@ -1670,17 +1670,343 @@ pub fn noise_gate_factory() -> NoiseGateFactory {
     })
 }
 
+struct ModDelayNode(crate::mod_delay::ModDelay, u32);
+impl CustomNode for ModDelayNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tr = ctx.transport();
+        if tr.valid {
+            self.0.set_host_bpm(tr.tempo_bpm);
+        }
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_processing_state_from(&prev.0))
+    }
+}
+
+pub struct ModDelayFactory(CustomNodeSpec);
+impl CustomNodeFactory for ModDelayFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = max_frames;
+        let max_delay_ms = config
+            .get_f32("maxDelayMs")
+            .unwrap_or(crate::mod_delay::MAX_DELAY_MS);
+        Ok(Box::new(ModDelayNode(
+            crate::mod_delay::ModDelay::new(sr, max_delay_ms, crate::mod_delay::DEFAULTS),
+            tail_for_seconds(sr, 6.0),
+        )))
+    }
+}
+
+pub fn mod_delay_factory() -> ModDelayFactory {
+    ModDelayFactory(CustomNodeSpec {
+        type_id: "manifold/mod-delay".into(),
+        display_name: "Mod Delay".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "timeLeftMs", 1.0_f32, 5000.0_f32, 250.0_f32, false),
+            param(1, "timeRightMs", 1.0_f32, 5000.0_f32, 375.0_f32, false),
+            param(2, "feedback", 0.0_f32, 1.15_f32, 0.45_f32, false),
+            param(3, "pingPong", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(4, "mode", 0.0_f32, 1.0_f32, 1.0_f32, true),
+            param(5, "modRateHz", 0.05_f32, 8.0_f32, 0.6_f32, false),
+            param(6, "modDepthMs", 0.0_f32, 12.0_f32, 0.8_f32, false),
+            param(7, "lowCutHz", 20.0_f32, 2000.0_f32, 80.0_f32, false),
+            param(8, "highCutHz", 800.0_f32, 20000.0_f32, 8000.0_f32, false),
+            param(9, "saturation", 0.0_f32, 1.0_f32, 0.15_f32, false),
+            param(10, "sync", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(11, "divLeft", 0.0_f32, 11.0_f32, 5.0_f32, true),
+            param(12, "divRight", 0.0_f32, 11.0_f32, 6.0_f32, true),
+            param(13, "freeze", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(14, "mix", 0.0_f32, 1.0_f32, 0.4_f32, false),
+        ],
+    })
+}
+
+struct DiffuserNode(crate::diffuser::Diffuser, u32);
+impl CustomNode for DiffuserNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_processing_state_from(&prev.0))
+    }
+}
+
+pub struct DiffuserFactory(CustomNodeSpec);
+impl CustomNodeFactory for DiffuserFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(DiffuserNode(
+            crate::diffuser::Diffuser::new(sr, crate::diffuser::DEFAULTS),
+            tail_for_seconds(sr, 2.0),
+        )))
+    }
+}
+
+pub fn diffuser_factory() -> DiffuserFactory {
+    DiffuserFactory(CustomNodeSpec {
+        type_id: "manifold/diffuser".into(),
+        display_name: "Diffuser".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "size", 0.1_f32, 2.5_f32, 1.0_f32, false),
+            param(1, "diffusion", 0.0_f32, 1.0_f32, 0.85_f32, false),
+            param(2, "stages", 2.0_f32, 8.0_f32, 4.0_f32, true),
+            param(3, "modRateHz", 0.05_f32, 5.0_f32, 0.45_f32, false),
+            param(4, "modDepth", 0.0_f32, 1.0_f32, 0.35_f32, false),
+            param(5, "width", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(6, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct EarlyReflectionsNode(crate::early_reflections::EarlyReflections, u32);
+impl CustomNode for EarlyReflectionsNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+    }
+}
+
+pub struct EarlyReflectionsFactory(CustomNodeSpec);
+impl CustomNodeFactory for EarlyReflectionsFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(EarlyReflectionsNode(
+            crate::early_reflections::EarlyReflections::new(sr, crate::early_reflections::DEFAULTS),
+            tail_for_seconds(sr, 1.0),
+        )))
+    }
+}
+
+pub fn early_reflections_factory() -> EarlyReflectionsFactory {
+    EarlyReflectionsFactory(CustomNodeSpec {
+        type_id: "manifold/early-reflections".into(),
+        display_name: "Early Reflections".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "room", 0.0_f32, 5.0_f32, 3.0_f32, true),
+            param(1, "size", 0.25_f32, 2.5_f32, 1.0_f32, false),
+            param(2, "preDelayMs", 0.0_f32, 250.0_f32, 10.0_f32, false),
+            param(3, "dampHz", 800.0_f32, 18000.0_f32, 6500.0_f32, false),
+            param(4, "lowCutHz", 20.0_f32, 1000.0_f32, 90.0_f32, false),
+            param(5, "width", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(6, "mix", 0.0_f32, 1.0_f32, 0.35_f32, false),
+        ],
+    })
+}
+
+struct FdnTankNode {
+    tank: crate::fdn_tank::FdnTank,
+    tail: u32,
+    send_l: Vec<f32>,
+    send_r: Vec<f32>,
+}
+
+impl CustomNode for FdnTankNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let insert = ctx.input_audio(1);
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        let n = frames.min(self.send_l.len()).min(self.send_r.len());
+        self.tank.process_planar(
+            input,
+            insert,
+            output,
+            Some([&mut self.send_l[..n], &mut self.send_r[..n]]),
+        );
+        if let Some([send_out_l, send_out_r]) = ctx.output_audio(1) {
+            let m = n.min(send_out_l.len()).min(send_out_r.len());
+            send_out_l[..m].copy_from_slice(&self.send_l[..m]);
+            send_out_r[..m].copy_from_slice(&self.send_r[..m]);
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.tank.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.tank.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.tank.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.tail)
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.tank.transfer_state_from(&prev.tank))
+    }
+}
+
+pub struct FdnTankFactory(CustomNodeSpec);
+impl CustomNodeFactory for FdnTankFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = config;
+        let cap = max_frames.max(256);
+        Ok(Box::new(FdnTankNode {
+            tank: crate::fdn_tank::FdnTank::new(sr, crate::fdn_tank::DEFAULTS),
+            tail: tail_for_seconds(sr, 12.0),
+            send_l: vec![0.0; cap],
+            send_r: vec![0.0; cap],
+        }))
+    }
+}
+
+pub fn fdn_tank_factory() -> FdnTankFactory {
+    FdnTankFactory(CustomNodeSpec {
+        type_id: "manifold/fdn-tank".into(),
+        display_name: "FDN Tank".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::audio("insert"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out"), CustomPortSpec::audio("send")],
+        parameters: vec![
+            param(0, "topology", 0.0_f32, 2.0_f32, 0.0_f32, true),
+            param(1, "decaySec", 0.15_f32, 60.0_f32, 2.8_f32, false),
+            param(2, "size", 0.25_f32, 3.0_f32, 1.0_f32, false),
+            param(3, "highDampHz", 500.0_f32, 18000.0_f32, 5500.0_f32, false),
+            param(4, "highMult", 0.1_f32, 1.0_f32, 0.45_f32, false),
+            param(5, "lowCrossHz", 60.0_f32, 600.0_f32, 200.0_f32, false),
+            param(6, "bassMult", 0.5_f32, 2.0_f32, 1.15_f32, false),
+            param(7, "modRateHz", 0.05_f32, 4.0_f32, 0.45_f32, false),
+            param(8, "modDepth", 0.0_f32, 1.0_f32, 0.35_f32, false),
+            param(9, "preDelayMs", 0.0_f32, 250.0_f32, 0.0_f32, false),
+            param(10, "insertMix", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(11, "freeze", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(12, "mix", 0.0_f32, 1.0_f32, 0.4_f32, false),
+        ],
+    })
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(allpass_factory())?;
     registry.register_or_match(bit_crusher_factory())?;
     registry.register_or_match(chorus_factory())?;
     registry.register_or_match(comb_factory())?;
     registry.register_or_match(compressor_factory())?;
+    registry.register_or_match(diffuser_factory())?;
     registry.register_or_match(distortion_factory())?;
+    registry.register_or_match(early_reflections_factory())?;
+    registry.register_or_match(fdn_tank_factory())?;
     registry.register_or_match(formant_filter_factory())?;
     registry.register_or_match(frequency_shift_factory())?;
     registry.register_or_match(limiter_factory())?;
     registry.register_or_match(mid_side_factory())?;
+    registry.register_or_match(mod_delay_factory())?;
     registry.register_or_match(multitap_delay_factory())?;
     registry.register_or_match(noise_gate_factory())?;
     registry.register_or_match(phaser_factory())?;
@@ -1704,11 +2030,15 @@ manifold_node::export_node_module!(
     chorus_factory,
     comb_factory,
     compressor_factory,
+    diffuser_factory,
     distortion_factory,
+    early_reflections_factory,
+    fdn_tank_factory,
     formant_filter_factory,
     frequency_shift_factory,
     limiter_factory,
     mid_side_factory,
+    mod_delay_factory,
     multitap_delay_factory,
     noise_gate_factory,
     phaser_factory,
