@@ -7,8 +7,16 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The standalone/Wasm eframe application shell. Plug-in hosts depend on the
+# presentation model alone (`default-features = false`) so they never link
+# winit, glutin or a windowing event loop of their own.
+default = ["app"]
+app = ["dep:eframe"]
+
 [dependencies]
-eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
+eframe = { version = "0.36.2", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
