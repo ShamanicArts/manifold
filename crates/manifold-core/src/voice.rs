@@ -21,6 +21,10 @@ struct Voice {
     velocity: f32,
     phase: f64,
     frequency: f64,
+    note_tuning_semitones: f64,
+    note_gain: f32,
+    note_pressure: f32,
+    note_brightness: f32,
     level: f32,
     release_level: f32,
     stage_time: f32,
@@ -36,6 +40,10 @@ impl Default for Voice {
             velocity: 0.0,
             phase: 0.0,
             frequency: 0.0,
+            note_tuning_semitones: 0.0,
+            note_gain: 1.0,
+            note_pressure: 0.0,
+            note_brightness: 0.0,
             level: 0.0,
             release_level: 0.0,
             stage_time: 0.0,
@@ -188,7 +196,56 @@ impl VoiceSynth {
                         2.0f64.powf((value as f64 - 8192.0) / 8192.0);
                 }
             }
-            EventKind::ControlChange { .. } | EventKind::Control { .. } => {}
+            EventKind::PolyPressure {
+                channel,
+                note,
+                pressure,
+            } => {
+                let p = f32::from(pressure.min(127)) / 127.0;
+                for voice in &mut self.voices {
+                    if voice.stage != Stage::Off && voice.channel == channel && voice.note == note {
+                        voice.note_pressure = p;
+                    }
+                }
+            }
+            EventKind::NoteExpression {
+                channel,
+                note,
+                expression_id,
+                value,
+            } => {
+                if !value.is_finite() {
+                    return;
+                }
+                for voice in &mut self.voices {
+                    if voice.stage == Stage::Off {
+                        continue;
+                    }
+                    if (channel != 255 && voice.channel != channel)
+                        || (note != 255 && voice.note != note)
+                    {
+                        continue;
+                    }
+                    match expression_id {
+                        manifold_node::events::note_expression::VOLUME => {
+                            voice.note_gain = (value as f32).clamp(0.0, 4.0);
+                        }
+                        manifold_node::events::note_expression::TUNING => {
+                            voice.note_tuning_semitones = value.clamp(-120.0, 120.0);
+                        }
+                        manifold_node::events::note_expression::BRIGHTNESS => {
+                            voice.note_brightness = (value as f32).clamp(0.0, 1.0);
+                        }
+                        manifold_node::events::note_expression::PRESSURE => {
+                            voice.note_pressure = (value as f32).clamp(0.0, 1.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            EventKind::ControlChange { .. }
+            | EventKind::ChannelPressure { .. }
+            | EventKind::Control { .. } => {}
         }
     }
 
@@ -252,10 +309,16 @@ impl VoiceSynth {
                 3 => (4.0 * (phase - 0.5).abs() - 1.0) as f32,
                 _ => voice.phase.sin() as f32,
             };
-            sum += wave * voice.velocity * voice.level;
+            sum += wave * voice.velocity * voice.level * voice.note_gain;
             count += 1;
+            let tuning_ratio = if voice.note_tuning_semitones != 0.0 {
+                2.0f64.powf(voice.note_tuning_semitones / 12.0)
+            } else {
+                1.0
+            };
             voice.phase += TAU
                 * voice.frequency
+                * tuning_ratio
                 * self
                     .bend_ratio
                     .get(voice.channel as usize)
@@ -271,6 +334,186 @@ impl VoiceSynth {
             sum * self.level / (count as f32).sqrt()
         } else {
             0.0
+        }
+    }
+
+    /// Batched 4-wide SOA block renderer with zero-cost idle-voice skipping.
+    /// Produces stereo output scaled by `FRAC_1_SQRT_2` (matching the graph
+    /// stereo bus convention) while keeping all 8 voice slots in L1-hot arrays.
+    pub fn process_block(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let frames = left.len().min(right.len());
+        if frames == 0 {
+            return;
+        }
+        let mut active_indices = [0usize; MAX_VOICES];
+        let mut active_len = 0usize;
+        for (i, voice) in self.voices.iter().enumerate() {
+            if voice.stage != Stage::Off {
+                active_indices[active_len] = i;
+                active_len += 1;
+            }
+        }
+        if active_len == 0 {
+            left[..frames].fill(0.0);
+            right[..frames].fill(0.0);
+            return;
+        }
+
+        // Fast batched path when all active voices stay in Sustain for the whole block
+        // or step envelope+oscillator in 4-wide SOA chunks.
+        let dt = 1.0 / self.sample_rate;
+        let inv_sr = 1.0 / self.sample_rate as f64;
+        let inv_tau = 1.0 / TAU;
+        let waveform = self.waveform;
+        let attack = self.attack;
+        let decay = self.decay;
+        let sustain = self.sustain;
+        let release = self.release;
+        let master = self.level * std::f32::consts::FRAC_1_SQRT_2;
+
+        // Precompute per-voice phase increments once per block (bend is block-constant
+        // between sample-accurate event splits in ExecutionPlan).
+        let mut inc = [0.0f64; MAX_VOICES];
+        for &idx in &active_indices[..active_len] {
+            let v = &self.voices[idx];
+            let bend = self
+                .bend_ratio
+                .get(v.channel as usize)
+                .copied()
+                .unwrap_or(1.0);
+            let tuning_ratio = if v.note_tuning_semitones != 0.0 {
+                2.0f64.powf(v.note_tuning_semitones / 12.0)
+            } else {
+                1.0
+            };
+            inc[idx] = TAU * v.frequency * tuning_ratio * bend * inv_sr;
+        }
+
+        // Fast SIMD-friendly 4-wide lane pass when every active voice is steady in Sustain.
+        let all_sustain = active_indices[..active_len]
+            .iter()
+            .all(|&idx| self.voices[idx].stage == Stage::Sustain);
+        if all_sustain {
+            let norm = master / (active_len as f32).sqrt();
+            left[..frames].fill(0.0);
+            let mut cursor = 0usize;
+            while cursor < active_len {
+                let chunk_len = (active_len - cursor).min(4);
+                let mut phase = [0.0f64; 4];
+                let mut step = [0.0f64; 4];
+                let mut gain = [0.0f32; 4];
+                for lane in 0..chunk_len {
+                    let idx = active_indices[cursor + lane];
+                    let v = &self.voices[idx];
+                    phase[lane] = v.phase;
+                    step[lane] = inc[idx];
+                    gain[lane] = v.velocity * sustain * v.note_gain * norm;
+                }
+                for sample in &mut left[..frames] {
+                    let mut lane_sum = 0.0f32;
+                    for lane in 0..4 {
+                        let p = phase[lane] * inv_tau;
+                        let wave = match waveform {
+                            1 => (p * 2.0 - 1.0) as f32,
+                            2 => {
+                                if p < 0.5 {
+                                    1.0
+                                } else {
+                                    -1.0
+                                }
+                            }
+                            3 => (4.0 * (p - 0.5).abs() - 1.0) as f32,
+                            _ => phase[lane].sin() as f32,
+                        };
+                        lane_sum += wave * gain[lane];
+                        let mut next = phase[lane] + step[lane];
+                        if next >= TAU {
+                            next -= TAU;
+                        }
+                        phase[lane] = next;
+                    }
+                    *sample += lane_sum;
+                }
+                for lane in 0..chunk_len {
+                    let idx = active_indices[cursor + lane];
+                    self.voices[idx].phase = phase[lane];
+                    self.voices[idx].level = sustain;
+                    self.voices[idx].stage_time += dt * frames as f32;
+                }
+                cursor += chunk_len;
+            }
+            right[..frames].copy_from_slice(&left[..frames]);
+            return;
+        }
+
+        // General path: only iterate over active voice indices (skipping all idle voices).
+        for frame in 0..frames {
+            let mut sum = 0.0f32;
+            let mut count = 0usize;
+            for &idx in &active_indices[..active_len] {
+                let voice = &mut self.voices[idx];
+                if voice.stage == Stage::Off {
+                    continue;
+                }
+                match voice.stage {
+                    Stage::Off => {}
+                    Stage::Attack => {
+                        voice.level = (voice.stage_time / attack).min(1.0);
+                        if voice.stage_time >= attack {
+                            voice.level = 1.0;
+                            voice.stage = Stage::Decay;
+                            voice.stage_time = 0.0;
+                        }
+                    }
+                    Stage::Decay => {
+                        voice.level = 1.0 - (1.0 - sustain) * (voice.stage_time / decay).min(1.0);
+                        if voice.stage_time >= decay {
+                            voice.level = sustain;
+                            voice.stage = Stage::Sustain;
+                            voice.stage_time = 0.0;
+                        }
+                    }
+                    Stage::Sustain => voice.level = sustain,
+                    Stage::Release => {
+                        voice.level =
+                            voice.release_level * (1.0 - voice.stage_time / release).max(0.0);
+                        if voice.stage_time >= release {
+                            voice.level = 0.0;
+                            voice.stage = Stage::Off;
+                        }
+                    }
+                }
+                if voice.stage == Stage::Off {
+                    continue;
+                }
+                let p = voice.phase * inv_tau;
+                let wave = match waveform {
+                    1 => (p * 2.0 - 1.0) as f32,
+                    2 => {
+                        if p < 0.5 {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    }
+                    3 => (4.0 * (p - 0.5).abs() - 1.0) as f32,
+                    _ => voice.phase.sin() as f32,
+                };
+                sum += wave * voice.velocity * voice.level * voice.note_gain;
+                count += 1;
+                voice.phase += inc[idx];
+                if voice.phase >= TAU {
+                    voice.phase -= TAU;
+                }
+                voice.stage_time += dt;
+            }
+            let out = if count > 0 {
+                sum * master / (count as f32).sqrt()
+            } else {
+                0.0
+            };
+            left[frame] = out;
+            right[frame] = out;
         }
     }
 }

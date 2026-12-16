@@ -98,10 +98,12 @@ impl ExecutionPlan {
         if range.start > range.end || range.end > block_frames {
             return Err(IoError::BlockTooLarge);
         }
+        let _denormals = crate::denormals::NoDenormals::enter();
         self.validate_io_buffers(inputs, outputs, block_frames, &[])?;
         let frames = range.end - range.start;
         self.validate_events(events, frames)
             .map_err(IoError::Event)?;
+        self.midi_output_events.clear();
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
@@ -112,7 +114,12 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let at = external.min(internal).min(frames);
+            let max_step = if self.has_modulated_nodes {
+                position + CONTROL_SUB_BLOCK
+            } else {
+                frames
+            };
+            let at = external.min(internal).min(max_step).min(frames);
             if at > position {
                 self.render_audio_span(
                     [&[]; 2],
@@ -122,6 +129,7 @@ impl ExecutionPlan {
                     range.start + position,
                     at - position,
                 );
+                self.advance_transport(at - position);
                 let io = self.io.as_ref().unwrap();
                 let mut route_index = 0;
                 for (bus, declared) in io.layout.outputs.iter().enumerate() {
@@ -130,7 +138,7 @@ impl ExecutionPlan {
                             [range.start + position..range.start + at];
                         if let Some((node, port, lane)) = io.outputs[route_index] {
                             let source = if port == 0 {
-                                &self.nodes[node].scratch
+                                &self.scratch_pool[self.nodes[node].scratch_slot]
                             } else {
                                 &self.nodes[node].additional_outputs[port - 1]
                             };
@@ -646,6 +654,9 @@ impl ExecutionPlan {
     pub fn reset_processing(&mut self) {
         for node in &mut self.nodes {
             node.kernel.reset_processing();
+            for aligner in node.input_aligners.iter_mut().flatten() {
+                aligner.reset();
+            }
         }
         self.midi_stack.clear();
         self.midi_trace.fill(None);
@@ -673,16 +684,12 @@ impl ExecutionPlan {
     }
 
     pub fn accepts_events(&self, node: NodeId) -> bool {
-        self.nodes
-            .iter()
-            .any(|entry| entry.id == node && entry.kernel.accepts_events())
+        self.find_node(node)
+            .is_some_and(|idx| self.nodes[idx].kernel.accepts_events())
     }
 
     pub fn node_active(&self, node: NodeId) -> Option<bool> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .map(|entry| entry.active)
+        self.find_node(node).map(|idx| self.nodes[idx].active)
     }
 
     /// Change one prepared route between blocks without allocation. Recomputes
@@ -707,9 +714,7 @@ impl ExecutionPlan {
             return Err(GraphError::RouteChangeUnavailable);
         }
         let target_index = self
-            .nodes
-            .iter()
-            .position(|node| node.id == target)
+            .find_node(target)
             .ok_or(GraphError::MissingNode(target))?;
         let expected = *self.nodes[target_index]
             .input_signals
@@ -717,9 +722,7 @@ impl ExecutionPlan {
             .ok_or(GraphError::InvalidPort(target, port))?;
         let source_index = if let Some((source, output_port)) = source {
             let index = self
-                .nodes
-                .iter()
-                .position(|node| node.id == source)
+                .find_node(source)
                 .ok_or(GraphError::MissingNode(source))?;
             let actual = *self.nodes[index]
                 .output_signals
@@ -761,6 +764,11 @@ impl ExecutionPlan {
                 }
             }
         }
+        self.has_modulated_nodes = self
+            .nodes
+            .iter()
+            .any(|node| node.active && !node.modulated.is_empty());
+        self.recompute_latency();
         Ok(())
     }
 
@@ -852,6 +860,9 @@ impl ExecutionPlan {
         for (index, _, _) in &mut self.midi_stack {
             *index = scratch.old_to_new[*index];
         }
+        for (_, idx) in &mut self.id_to_index {
+            *idx = scratch.old_to_new[*idx];
+        }
         Ok(())
     }
 
@@ -859,56 +870,52 @@ impl ExecutionPlan {
     /// `None` for core kernels and absent nodes. Hosts scope meter bands,
     /// resource slots and commands by these before addressing a node.
     pub fn node_capabilities(&self, node: NodeId) -> Option<NodeCapabilities> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::Custom { caps, .. } => Some(*caps),
-                _ => None,
-            })
+        let entry = &self.nodes[self.find_node(node)?];
+        match &entry.kernel {
+            Kernel::Custom { caps, .. } => Some(*caps),
+            _ => None,
+        }
     }
 
     /// Snapshot one analyzer band after a completed block. No audio-thread allocation.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::AttenuverterBias(control) if band == 0 => Some(control.meter()),
-                Kernel::SampleHold(control) if band == 0 => Some(control.meter()),
-                Kernel::CvMix(control) if band == 0 => Some(control.meter()),
-                Kernel::CvCompare(control) if band == 0 => Some(control.gate()),
-                Kernel::CvCompare(control) if band == 1 => Some(control.trigger()),
-                Kernel::CvRange(control) if band == 0 => Some(control.output()),
-                Kernel::ControlValue { value } if band == 0 => Some(*value),
-                Kernel::CvMath(node) if band == 0 => Some(node.meter()),
-                Kernel::CvCurve(node) if band == 0 => Some(node.meter()),
-                Kernel::CvSelect(node) if band == 0 => Some(node.meter()),
-                Kernel::CvSelect(node) if band == 1 => Some(node.selected() as f32),
-                Kernel::AudioSwitch(node) if band == 0 => Some(node.mix()),
-                Kernel::CvConvert(node) if band == 0 => Some(node.meter()),
-                Kernel::Clock(node) if band == 0 => Some(node.last().phase),
-                Kernel::Clock(node) if band == 1 => Some(node.last().gate),
-                Kernel::Ramp(node) if band == 0 => Some(node.last().value),
-                Kernel::EdgeDetector(node) if band == 0 => Some(node.last().state),
-                Kernel::SignalAnalysis(node) if band == 0 => Some(node.last().rms),
-                Kernel::SignalAnalysis(node) if band == 1 => Some(node.last().peak),
-                Kernel::SignalAnalysis(node) if band == 2 => Some(node.last().pitch),
-                Kernel::SignalAnalysis(node) if band == 3 => Some(node.last().clarity),
-                Kernel::ModulatedGain { last_effective, .. } if band == 0 => Some(*last_effective),
-                Kernel::PhraseGain(gain) if band == 0 => Some(gain.last_gain()),
-                Kernel::EnvelopeFollower(follower) if band == 0 => Some(follower.meter()),
-                Kernel::EnvelopeControl(follower) if band == 0 => Some(follower.meter()),
-                Kernel::Oscillator(oscillator) => oscillator.meter(band),
-                Kernel::Custom { node, .. } => node.meter(band),
-                _ => None,
-            })
+        let entry = &self.nodes[self.find_node(node)?];
+        match &entry.kernel {
+            Kernel::AttenuverterBias(control) if band == 0 => Some(control.meter()),
+            Kernel::SampleHold(control) if band == 0 => Some(control.meter()),
+            Kernel::CvMix(control) if band == 0 => Some(control.meter()),
+            Kernel::CvCompare(control) if band == 0 => Some(control.gate()),
+            Kernel::CvCompare(control) if band == 1 => Some(control.trigger()),
+            Kernel::CvRange(control) if band == 0 => Some(control.output()),
+            Kernel::ControlValue { value } if band == 0 => Some(*value),
+            Kernel::CvMath(node) if band == 0 => Some(node.meter()),
+            Kernel::CvCurve(node) if band == 0 => Some(node.meter()),
+            Kernel::CvSelect(node) if band == 0 => Some(node.meter()),
+            Kernel::CvSelect(node) if band == 1 => Some(node.selected() as f32),
+            Kernel::AudioSwitch(node) if band == 0 => Some(node.mix()),
+            Kernel::CvConvert(node) if band == 0 => Some(node.meter()),
+            Kernel::Clock(node) if band == 0 => Some(node.last().phase),
+            Kernel::Clock(node) if band == 1 => Some(node.last().gate),
+            Kernel::Ramp(node) if band == 0 => Some(node.last().value),
+            Kernel::EdgeDetector(node) if band == 0 => Some(node.last().state),
+            Kernel::SignalAnalysis(node) if band == 0 => Some(node.last().rms),
+            Kernel::SignalAnalysis(node) if band == 1 => Some(node.last().peak),
+            Kernel::SignalAnalysis(node) if band == 2 => Some(node.last().pitch),
+            Kernel::SignalAnalysis(node) if band == 3 => Some(node.last().clarity),
+            Kernel::ModulatedGain { last_effective, .. } if band == 0 => Some(*last_effective),
+            Kernel::PhraseGain(gain) if band == 0 => Some(gain.last_gain()),
+            Kernel::EnvelopeFollower(follower) if band == 0 => Some(follower.meter()),
+            Kernel::EnvelopeControl(follower) if band == 0 => Some(follower.meter()),
+            Kernel::Oscillator(oscillator) => oscillator.meter(band),
+            Kernel::Custom { node, .. } => node.meter(band),
+            _ => None,
+        }
     }
 
     /// Read an actual DSP target, rather than reconstructing an accepted value
     /// in a host. Unsupported target introspection is explicit.
     pub fn parameter_target(&self, node: NodeId, parameter: u32) -> Option<f32> {
-        let entry = self.nodes.iter().find(|entry| entry.id == node)?;
+        let entry = &self.nodes[self.find_node(node)?];
         if let Some(slot) = entry.parameter_port_slot(parameter)
             && entry.sources[entry.signal_inputs + slot].is_some()
         {

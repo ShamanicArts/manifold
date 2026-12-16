@@ -511,6 +511,9 @@ impl CustomNode for PhaseVocoderNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn latency_samples(&self) -> usize {
+        self.0.latency_samples()
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
             return false;

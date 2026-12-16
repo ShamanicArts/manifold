@@ -397,6 +397,9 @@ impl SampleInstrument {
                     }
                 }
             }
+            EventKind::ChannelPressure { .. }
+            | EventKind::PolyPressure { .. }
+            | EventKind::NoteExpression { .. } => {}
         }
     }
 

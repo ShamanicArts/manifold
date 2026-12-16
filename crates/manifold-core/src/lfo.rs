@@ -77,6 +77,16 @@ impl Lfo {
         true
     }
 
+    pub fn sync_enabled(&self) -> bool {
+        self.sync
+    }
+
+    pub fn apply_host_tempo(&mut self, tempo_bpm: f64) {
+        if self.sync && tempo_bpm.is_finite() && tempo_bpm > 0.0 {
+            self.tempo = tempo_bpm.clamp(20.0, 300.0);
+        }
+    }
+
     #[inline]
     fn effective_rate(&self) -> f64 {
         if self.sync {

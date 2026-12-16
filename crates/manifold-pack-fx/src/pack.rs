@@ -2,8 +2,49 @@
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry, Oversampler2x,
+    Oversampler4x,
 };
+
+enum OversampleStage {
+    Off,
+    X2(Box<Oversampler2x>),
+    X4(Box<Oversampler4x>),
+}
+
+impl OversampleStage {
+    fn from_config(config: &CustomNodeConfig) -> Self {
+        match config.get_f32("oversample").map(|v| v.round() as i32) {
+            Some(4) => Self::X4(Box::new(Oversampler4x::new())),
+            Some(2) => Self::X2(Box::new(Oversampler2x::new())),
+            _ => Self::Off,
+        }
+    }
+
+    fn rate_multiplier(&self) -> f32 {
+        match self {
+            Self::Off => 1.0,
+            Self::X2(_) => 2.0,
+            Self::X4(_) => 4.0,
+        }
+    }
+
+    fn latency_samples(&self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::X2(os) => os.latency_samples(),
+            Self::X4(os) => os.latency_samples(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Off => {}
+            Self::X2(os) => os.reset(),
+            Self::X4(os) => os.reset(),
+        }
+    }
+}
 
 /// Processing history (filter/shaper memories) survives identity-matched live
 /// edits: `distortion`, `stereo-widener`, `wave-shaper`.
@@ -336,7 +377,10 @@ pub fn compressor_factory() -> CompressorFactory {
     })
 }
 
-struct DistortionNode(crate::distortion::Distortion);
+struct DistortionNode {
+    inner: crate::distortion::Distortion,
+    oversample: OversampleStage,
+}
 impl CustomNode for DistortionNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -346,26 +390,46 @@ impl CustomNode for DistortionNode {
         let Some([out_l, out_r]) = ctx.output_audio(0) else {
             return;
         };
-        for i in 0..frames {
-            let [l, r] = self.0.process_sample([in_l[i], in_r[i]]);
-            out_l[i] = l;
-            out_r[i] = r;
+        match &mut self.oversample {
+            OversampleStage::Off => {
+                for i in 0..frames {
+                    let [l, r] = self.inner.process_sample([in_l[i], in_r[i]]);
+                    out_l[i] = l;
+                    out_r[i] = r;
+                }
+            }
+            OversampleStage::X2(os) => {
+                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
+            OversampleStage::X4(os) => {
+                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.inner.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
+    }
+    fn latency_samples(&self) -> usize {
+        self.oversample.latency_samples()
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.oversample.reset();
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = sibling::<Self>(previous) else {
             return false;
         };
-        self.0.transfer_processing_state_from(&prev.0);
+        self.inner.transfer_processing_state_from(&prev.inner);
         true
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -387,10 +451,13 @@ impl CustomNodeFactory for DistortionFactory {
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(DistortionNode(
-            crate::distortion::Distortion::new(sr, 4.0, 0.7, 0.8),
-        )))
+        let _ = max_frames;
+        let oversample = OversampleStage::from_config(config);
+        let eff_sr = sr * oversample.rate_multiplier();
+        Ok(Box::new(DistortionNode {
+            inner: crate::distortion::Distortion::new(eff_sr, 4.0, 0.7, 0.8),
+            oversample,
+        }))
     }
 }
 
@@ -489,6 +556,9 @@ impl CustomNode for FrequencyShiftNode {
     }
     fn reset(&mut self) {
         self.0.reset();
+    }
+    fn latency_samples(&self) -> usize {
+        self.0.latency_samples()
     }
 }
 
@@ -1095,6 +1165,10 @@ struct StereoDelayNode(crate::stereo_delay::StereoDelay);
 impl CustomNode for StereoDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
+        let tr = ctx.transport();
+        if tr.valid && self.0.target_parameter(12).is_some_and(|v| v >= 0.5) {
+            self.0.set_parameter(15, tr.tempo_bpm as f32);
+        }
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
@@ -1357,33 +1431,52 @@ pub fn transient_shaper_factory() -> TransientShaperFactory {
     })
 }
 
-struct WaveShaperNode(crate::waveshaper::WaveShaper);
+struct WaveShaperNode {
+    inner: crate::waveshaper::WaveShaper,
+    oversample: OversampleStage,
+}
 impl CustomNode for WaveShaperNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        let _ = frames;
-        self.0.process_planar(input, output);
+        match &mut self.oversample {
+            OversampleStage::Off => self.inner.process_planar(input, output),
+            OversampleStage::X2(os) => {
+                os.process_block(input, output, |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
+            OversampleStage::X4(os) => {
+                os.process_block(input, output, |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.inner.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
+    }
+    fn latency_samples(&self) -> usize {
+        self.oversample.latency_samples()
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.oversample.reset();
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = sibling::<Self>(previous) else {
             return false;
         };
-        self.0.transfer_processing_state_from(&prev.0)
+        self.inner.transfer_processing_state_from(&prev.inner)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
@@ -1404,10 +1497,13 @@ impl CustomNodeFactory for WaveShaperFactory {
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(WaveShaperNode(
-            crate::waveshaper::WaveShaper::new(sr, crate::waveshaper::DEFAULTS),
-        )))
+        let _ = max_frames;
+        let oversample = OversampleStage::from_config(config);
+        let eff_sr = sr * oversample.rate_multiplier();
+        Ok(Box::new(WaveShaperNode {
+            inner: crate::waveshaper::WaveShaper::new(eff_sr, crate::waveshaper::DEFAULTS),
+            oversample,
+        }))
     }
 }
 
@@ -1549,3 +1645,115 @@ manifold_node::export_node_module!(
     transient_shaper_factory,
     wave_shaper_factory,
 );
+
+#[cfg(test)]
+mod oversample_fx_tests {
+    use super::*;
+    use manifold_node::{MAX_CUSTOM_PORTS, SignalKind};
+
+    fn render_tone_alias_db(mut node: Box<dyn CustomNode>, sr: f32) -> f32 {
+        // 5 kHz sine at -12 dBFS into high-drive tanh; measure 3rd-harmonic alias vs non-harmonic bins.
+        let n = 4096usize;
+        let f0 = 5000.0f32;
+        let input: Vec<f32> = (0..n)
+            .map(|i| 0.25 * (2.0 * std::f32::consts::PI * f0 * i as f32 / sr).sin())
+            .collect();
+        let mut out_l = vec![0.0f32; n];
+        let mut out_r = vec![0.0f32; n];
+        let mut in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        in_sigs[0] = SignalKind::Audio;
+        let mut out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        out_sigs[0] = SignalKind::Audio;
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            n,
+            sr,
+            n,
+            1,
+            in_sigs,
+            [&input; MAX_CUSTOM_PORTS],
+            [&input; MAX_CUSTOM_PORTS],
+            1,
+            out_sigs,
+            &mut out_l,
+            &mut out_r,
+            &mut extra,
+        );
+        node.process(&mut ctx);
+        // Analyze second half with Hann window for DFT at 5 kHz (fundamental) and 2 kHz (aliased 10th/9th fold = 48k - 9*5k = 3k, 5*5k=25k->23k, 7*5k=35k->13k).
+        let slice = &out_l[n / 2..];
+        let m = slice.len();
+        let dft_mag = |freq: f32| -> f32 {
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for (k, &s) in slice.iter().enumerate() {
+                let w = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * k as f64 / m as f64).cos());
+                let ang = 2.0 * std::f64::consts::PI * f64::from(freq) * k as f64 / f64::from(sr);
+                re += f64::from(s) * w * ang.cos();
+                im -= f64::from(s) * w * ang.sin();
+            }
+            (re * re + im * im).sqrt() as f32
+        };
+        let fund = dft_mag(5000.0).max(1e-12);
+        // 7th harmonic of 5 kHz = 35 kHz folds to 48 - 35 = 13 kHz (in-band alias!).
+        let alias_13k = dft_mag(13000.0).max(1e-12);
+        20.0 * (alias_13k / fund).log10()
+    }
+
+    #[test]
+    fn waveshaper_and_distortion_oversampling_reports_exact_pdc_and_suppresses_aliasing() {
+        let ws_f = wave_shaper_factory();
+        let mut ws1 = ws_f
+            .prepare(&CustomNodeConfig::new(), 48_000.0, 4096)
+            .unwrap();
+        let mut ws2 = ws_f
+            .prepare(
+                &CustomNodeConfig::new().with("oversample", 2.0),
+                48_000.0,
+                4096,
+            )
+            .unwrap();
+        let mut ws4 = ws_f
+            .prepare(
+                &CustomNodeConfig::new().with("oversample", 4.0),
+                48_000.0,
+                4096,
+            )
+            .unwrap();
+        assert_eq!(ws1.latency_samples(), 0);
+        assert_eq!(ws2.latency_samples(), 29);
+        assert_eq!(ws4.latency_samples(), 36);
+        for n in [&mut ws1, &mut ws2, &mut ws4] {
+            n.set_parameter(1, 24.0); // 24 dB drive
+        }
+        let db1 = render_tone_alias_db(ws1, 48_000.0);
+        let db2 = render_tone_alias_db(ws2, 48_000.0);
+        let db4 = render_tone_alias_db(ws4, 48_000.0);
+        assert!(
+            db2 < db1 - 25.0,
+            "2x oversampled WaveShaper must cut 13 kHz alias by >25 dB: 1x={db1:.1} dB, 2x={db2:.1} dB"
+        );
+        assert!(
+            db4 < db1 - 45.0,
+            "4x oversampled WaveShaper must cut 13 kHz alias by >45 dB: 1x={db1:.1} dB, 4x={db4:.1} dB"
+        );
+
+        let dist_f = distortion_factory();
+        let d2 = dist_f
+            .prepare(
+                &CustomNodeConfig::new().with("oversample", 2.0),
+                48_000.0,
+                4096,
+            )
+            .unwrap();
+        let d4 = dist_f
+            .prepare(
+                &CustomNodeConfig::new().with("oversample", 4.0),
+                48_000.0,
+                4096,
+            )
+            .unwrap();
+        assert_eq!(d2.latency_samples(), 29);
+        assert_eq!(d4.latency_samples(), 36);
+    }
+}

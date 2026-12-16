@@ -313,7 +313,7 @@ fn apply_drive_transfer(sample: f32, drive: f32, shape: u32) -> f32 {
         2 => (sample * (1.0 + drive * 1.2)).clamp(-1.0, 1.0),
         3 => {
             let mut x = (sample * (1.0 + drive * 1.1)).clamp(-32.0, 32.0);
-            while x > 1.0 || x < -1.0 {
+            while !(-1.0..=1.0).contains(&x) {
                 x = if x > 1.0 { 2.0 - x } else { -2.0 - x };
             }
             x

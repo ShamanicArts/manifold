@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 110] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 115] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -787,6 +787,41 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 110] = [
         b: 0.0,
         arg_count: 0,
     },
+    WorkspaceType {
+        id: "midi-output",
+        code: 115,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-merge",
+        code: 116,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-channel-split",
+        code: 117,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "midi-note-split",
+        code: 118,
+        a: 60.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "feedback-zone",
+        code: 119,
+        a: 2048.0,
+        b: 0.0,
+        arg_count: 1,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -925,6 +960,24 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             argument: 0,
             min: 0.0,
             max: Some(1.0),
+        }],
+        "midi-channel-split" => &[ConstructorField {
+            name: "channel",
+            argument: 0,
+            min: 0.0,
+            max: Some(15.0),
+        }],
+        "midi-note-split" => &[ConstructorField {
+            name: "splitNote",
+            argument: 0,
+            min: 0.0,
+            max: Some(127.0),
+        }],
+        "feedback-zone" => &[ConstructorField {
+            name: "maxDelaySamples",
+            argument: 0,
+            min: 1.0,
+            max: Some(crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES as f64),
         }],
         "cv-convert" => &[ConstructorField {
             name: "mode",
@@ -1107,6 +1160,11 @@ impl NodeKind {
             Self::ControlInput { .. } => "control-input",
             Self::LinkClock { .. } => "link-clock",
             Self::MidiSwitch { .. } => "midi-switch",
+            Self::MidiOutput => "midi-output",
+            Self::MidiMerge => "midi-merge",
+            Self::MidiChannelSplit { .. } => "midi-channel-split",
+            Self::MidiNoteSplit { .. } => "midi-note-split",
+            Self::FeedbackZone { .. } => "feedback-zone",
             Self::Oscillator { .. } => "oscillator",
             Self::ExtendedOscillator { .. } => "extended-oscillator",
             Self::PulseOscillator { .. } => "pulse-oscillator",
@@ -1257,6 +1315,20 @@ impl NodeKind {
             },
             112 => Self::Delay { max_delay_ms: a },
             113 => Self::AdEnvelope,
+            115 => Self::MidiOutput,
+            116 => Self::MidiMerge,
+            117 => Self::MidiChannelSplit {
+                channel: a.round().clamp(0.0, 15.0) as u8,
+            },
+            118 => Self::MidiNoteSplit {
+                split_note: a.round().clamp(0.0, 127.0) as u8,
+            },
+            119 => Self::FeedbackZone {
+                max_delay_samples: a
+                    .round()
+                    .clamp(1.0, crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES as f32)
+                    as usize,
+            },
             67 => Self::FixedGain { gain: a },
             22 => Self::EnvelopeFollower {
                 attack_ms: a,

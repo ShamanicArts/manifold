@@ -172,6 +172,9 @@ impl MidiArpeggiator {
             }
             EventKind::PitchBend { .. }
             | EventKind::ControlChange { .. }
+            | EventKind::ChannelPressure { .. }
+            | EventKind::PolyPressure { .. }
+            | EventKind::NoteExpression { .. }
             | EventKind::Control { .. } => {
                 out[0] = event;
                 1

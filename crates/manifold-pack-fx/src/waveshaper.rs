@@ -134,6 +134,36 @@ impl WaveShaper {
             _ => x.tanh(),
         }
     }
+    pub fn process_sample(&mut self, input: [f32; 2]) -> [f32; 2] {
+        for id in [1, 2, 5, 6] {
+            self.current[id] += (self.target[id] - self.current[id]) * self.smoothing;
+        }
+        for id in [3, 4] {
+            self.current[id] += (self.target[id] - self.current[id]) * self.filter_smoothing;
+        }
+        self.current[0] = self.target[0];
+        if (self.current[3] - self.target[3]).abs() > 0.1
+            || (self.current[4] - self.target[4]).abs() > 0.1
+        {
+            self.update_filter_coefficients();
+        }
+        let drive_gain = 10.0f32.powf(self.current[1] * 0.05);
+        let out_gain = 10.0f32.powf(self.current[2] * 0.05);
+        let bias = self.current[5];
+        let wet_mix = self.current[6];
+        let curve = self.current[0] as i32;
+        [0, 1].map(|channel| {
+            let dry = input[channel];
+            let mut wet = Self::filter(dry, &mut self.pre_state[channel], self.pre_coef);
+            wet += bias;
+            wet *= drive_gain;
+            wet = Self::shape(wet, curve);
+            wet *= out_gain;
+            wet = Self::filter(wet, &mut self.post_state[channel], self.post_coef);
+            dry * (1.0 - wet_mix) + wet * wet_mix
+        })
+    }
+
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
