@@ -3,12 +3,12 @@
 use crate::events::EventKind;
 use std::f64::consts::TAU;
 
-const MAX_VOICES: usize = 8;
+const MAX_VOICES: usize = 16;
 
 /// Second-order polynomial band-limited step (PolyBLEP) residual for
-/// anti-aliased sawtooth and square transitions.
+/// anti-aliased sawtooth, square, and pulse transitions.
 #[inline]
-fn poly_blep(t: f64, dt: f64) -> f64 {
+pub(crate) fn poly_blep(t: f64, dt: f64) -> f64 {
     if dt <= 0.0 || dt >= 0.5 {
         return 0.0;
     }
@@ -62,6 +62,7 @@ struct Voice {
     stage_time: f32,
     stage: Stage,
     serial: u64,
+    last_raw: f32,
 }
 
 impl Default for Voice {
@@ -81,6 +82,7 @@ impl Default for Voice {
             stage_time: 0.0,
             stage: Stage::Off,
             serial: 0,
+            last_raw: 0.0,
         }
     }
 }
@@ -96,12 +98,19 @@ pub struct VoiceSynth {
     sustain: f32,
     release: f32,
     level: f32,
+    declick_level: f32,
+    declick_coeff: f32,
 }
 
 impl VoiceSynth {
     pub fn new(sample_rate: f32) -> Self {
+        let sr = if sample_rate.is_finite() && sample_rate > 1.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
         Self {
-            sample_rate,
+            sample_rate: sr,
             voices: [Voice::default(); MAX_VOICES],
             bend_ratio: [1.0; 16],
             serial: 0,
@@ -111,6 +120,8 @@ impl VoiceSynth {
             sustain: 0.65,
             release: 0.180,
             level: 0.25,
+            declick_level: 0.0,
+            declick_coeff: (-1.0_f64 / (0.005 * f64::from(sr))).exp() as f32,
         }
     }
 
@@ -120,6 +131,7 @@ impl VoiceSynth {
         self.voices.fill(Voice::default());
         self.bend_ratio.fill(1.0);
         self.serial = 0;
+        self.declick_level = 0.0;
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -159,6 +171,7 @@ impl VoiceSynth {
         self.voices = previous.voices;
         self.bend_ratio = previous.bend_ratio;
         self.serial = previous.serial;
+        self.declick_level = previous.declick_level;
         true
     }
 
@@ -173,6 +186,7 @@ impl VoiceSynth {
                     self.event(EventKind::NoteOff { channel, note });
                     return;
                 }
+                let active_before = self.active_voices();
                 let slot = self
                     .voices
                     .iter()
@@ -184,6 +198,15 @@ impl VoiceSynth {
                             .iter()
                             .position(|voice| voice.stage == Stage::Off)
                     })
+                    .or_else(|| {
+                        // Prefer stealing the oldest releasing voice before cutting a held note.
+                        self.voices
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, voice)| voice.stage == Stage::Release)
+                            .min_by_key(|(_, voice)| voice.serial)
+                            .map(|(idx, _)| idx)
+                    })
                     .unwrap_or_else(|| {
                         self.voices
                             .iter()
@@ -192,6 +215,11 @@ impl VoiceSynth {
                             .unwrap()
                             .0
                     });
+                let prev = self.voices[slot];
+                if prev.stage != Stage::Off && active_before > 0 {
+                    let prev_contrib = prev.last_raw * self.level / (active_before as f32).sqrt();
+                    self.declick_level = (self.declick_level + prev_contrib).clamp(-2.0, 2.0);
+                }
                 self.serial = self.serial.wrapping_add(1);
                 self.voices[slot] = Voice {
                     channel,
@@ -343,7 +371,9 @@ impl VoiceSynth {
                     .unwrap_or(1.0)
                 / self.sample_rate as f64;
             let wave = render_wave(self.waveform, voice.phase, phase, phase_inc_norm);
-            sum += wave * voice.velocity * voice.level * voice.note_gain;
+            let raw = wave * voice.velocity * voice.level * voice.note_gain;
+            voice.last_raw = raw;
+            sum += raw;
             count += 1;
             voice.phase += TAU * phase_inc_norm;
             if voice.phase >= TAU {
@@ -351,16 +381,22 @@ impl VoiceSynth {
             }
             voice.stage_time += dt;
         }
-        if count > 0 {
-            sum * self.level / (count as f32).sqrt()
+        let declick = self.declick_level;
+        if declick.abs() > 1e-6 {
+            self.declick_level *= self.declick_coeff;
         } else {
-            0.0
+            self.declick_level = 0.0;
+        }
+        if count > 0 {
+            sum * self.level / (count as f32).sqrt() + declick
+        } else {
+            declick
         }
     }
 
     /// Batched 4-wide SOA block renderer with zero-cost idle-voice skipping.
     /// Produces stereo output scaled by `FRAC_1_SQRT_2` (matching the graph
-    /// stereo bus convention) while keeping all 8 voice slots in L1-hot arrays.
+    /// stereo bus convention) while keeping all 16 voice slots in L1-hot arrays.
     pub fn process_block(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         if frames == 0 {
@@ -375,8 +411,21 @@ impl VoiceSynth {
             }
         }
         if active_len == 0 {
-            left[..frames].fill(0.0);
-            right[..frames].fill(0.0);
+            if self.declick_level.abs() <= 1e-6 {
+                self.declick_level = 0.0;
+                left[..frames].fill(0.0);
+                right[..frames].fill(0.0);
+                return;
+            }
+            let coeff = self.declick_coeff;
+            let mut dc = self.declick_level;
+            for frame in 0..frames {
+                let s = dc * std::f32::consts::FRAC_1_SQRT_2;
+                left[frame] = s;
+                right[frame] = s;
+                dc *= coeff;
+            }
+            self.declick_level = if dc.abs() > 1e-6 { dc } else { 0.0 };
             return;
         }
 
@@ -430,11 +479,13 @@ impl VoiceSynth {
                     step[lane] = inc[idx];
                     gain[lane] = v.velocity * sustain * v.note_gain * norm;
                 }
+                let mut last_wave = [0.0f32; 4];
                 for sample in &mut left[..frames] {
                     let mut lane_sum = 0.0f32;
                     for lane in 0..4 {
                         let p = phase[lane] * inv_tau;
                         let wave = render_wave(waveform, phase[lane], p, step[lane] * inv_tau);
+                        last_wave[lane] = wave;
                         lane_sum += wave * gain[lane];
                         let mut next = phase[lane] + step[lane];
                         if next >= TAU {
@@ -446,11 +497,24 @@ impl VoiceSynth {
                 }
                 for lane in 0..chunk_len {
                     let idx = active_indices[cursor + lane];
-                    self.voices[idx].phase = phase[lane];
-                    self.voices[idx].level = sustain;
-                    self.voices[idx].stage_time += dt * frames as f32;
+                    let v = &mut self.voices[idx];
+                    v.phase = phase[lane];
+                    v.level = sustain;
+                    v.stage_time += dt * frames as f32;
+                    v.last_raw = last_wave[lane] * v.velocity * sustain * v.note_gain;
                 }
                 cursor += chunk_len;
+            }
+            if self.declick_level.abs() > 1e-6 {
+                let coeff = self.declick_coeff;
+                let mut dc = self.declick_level;
+                for sample in &mut left[..frames] {
+                    *sample += dc * std::f32::consts::FRAC_1_SQRT_2;
+                    dc *= coeff;
+                }
+                self.declick_level = if dc.abs() > 1e-6 { dc } else { 0.0 };
+            } else {
+                self.declick_level = 0.0;
             }
             right[..frames].copy_from_slice(&left[..frames]);
             return;
@@ -498,7 +562,9 @@ impl VoiceSynth {
                 }
                 let p = voice.phase * inv_tau;
                 let wave = render_wave(waveform, voice.phase, p, inc[idx] * inv_tau);
-                sum += wave * voice.velocity * voice.level * voice.note_gain;
+                let raw = wave * voice.velocity * voice.level * voice.note_gain;
+                voice.last_raw = raw;
+                sum += raw;
                 count += 1;
                 voice.phase += inc[idx];
                 if voice.phase >= TAU {
@@ -506,10 +572,16 @@ impl VoiceSynth {
                 }
                 voice.stage_time += dt;
             }
-            let out = if count > 0 {
-                sum * master / (count as f32).sqrt()
+            let dc = self.declick_level;
+            if dc.abs() > 1e-6 {
+                self.declick_level *= self.declick_coeff;
             } else {
-                0.0
+                self.declick_level = 0.0;
+            }
+            let out = if count > 0 {
+                sum * master / (count as f32).sqrt() + dc * std::f32::consts::FRAC_1_SQRT_2
+            } else {
+                dc * std::f32::consts::FRAC_1_SQRT_2
             };
             left[frame] = out;
             right[frame] = out;
@@ -583,18 +655,40 @@ mod tests {
     }
 
     #[test]
-    fn ninth_note_steals_oldest_voice() {
+    fn seventeenth_note_steals_oldest_voice_without_click() {
         let mut synth = VoiceSynth::new(48_000.0);
-        for note in 60..69 {
+        synth.set_parameter(0, 0.0); // sine
+        synth.set_parameter(1, 0.001);
+        synth.set_parameter(3, 1.0);
+        synth.set_parameter(5, 0.8);
+        for note in 48..64 {
             synth.event(EventKind::NoteOn {
                 channel: 0,
                 note,
-                velocity: 100,
+                velocity: 127,
             });
         }
-        assert_eq!(synth.active_voices(), 8);
-        assert!(!synth.voices.iter().any(|voice| voice.note == 60));
-        assert!(synth.voices.iter().any(|voice| voice.note == 68));
+        assert_eq!(synth.active_voices(), MAX_VOICES);
+        // Advance into full sustain where voices have large non-zero instantaneous amplitude.
+        let mut last = 0.0f32;
+        for _ in 0..317 {
+            last = synth.process_sample();
+        }
+        // Trigger 17th note, stealing oldest active voice (note 48).
+        synth.event(EventKind::NoteOn {
+            channel: 0,
+            note: 72,
+            velocity: 127,
+        });
+        assert_eq!(synth.active_voices(), MAX_VOICES);
+        assert!(!synth.voices.iter().any(|voice| voice.note == 48));
+        assert!(synth.voices.iter().any(|voice| voice.note == 72));
+        let first_after = synth.process_sample();
+        let jump = (first_after - last).abs();
+        assert!(
+            jump < 0.08,
+            "voice stealing must de-click smoothly (jump={jump:.4}, before={last:.4}, after={first_after:.4})"
+        );
     }
 
     #[test]

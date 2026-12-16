@@ -1,6 +1,7 @@
 //! Scalar standard-waveform port of the legacy OscillatorNode.
 
 use crate::extended_additive::PreparedRecipe;
+use crate::voice::poly_blep;
 use std::f64::consts::TAU;
 
 pub struct Oscillator {
@@ -337,9 +338,10 @@ impl Oscillator {
     }
 
     fn render_waveform(&mut self, phase: f64, frequency: f32) -> f32 {
+        let dt_norm = (f64::from(frequency) / self.sample_rate).clamp(0.0, 0.499);
         let mix = self.current_render_mix.clamp(0.0, 1.0);
         if mix <= 0.0001 {
-            return self.waveform_at(phase);
+            return self.waveform_at(phase, dt_norm);
         }
         let additive =
             self.additive_recipe
@@ -347,25 +349,24 @@ impl Oscillator {
         if mix >= 0.9999 {
             return additive;
         }
-        let standard = self.waveform_at(phase);
+        let standard = self.waveform_at(phase, dt_norm);
         standard + (additive - standard) * mix
     }
 
-    fn waveform_at(&mut self, phase: f64) -> f32 {
-        let phase_norm = (phase / TAU) as f32;
+    fn waveform_at(&mut self, phase: f64, dt_norm: f64) -> f32 {
+        let p = (phase / TAU).rem_euclid(1.0);
+        let phase_norm = p as f32;
         let sine = phase.sin() as f32;
-        let saw = 2.0 * phase_norm - 1.0;
-        let square = if phase < std::f64::consts::PI {
-            1.0
-        } else {
-            -1.0
-        };
-        let triangle = 1.0 - 4.0 * (phase_norm - 0.5).abs();
+        let saw_blep = ((2.0 * p - 1.0) - poly_blep(p, dt_norm)) as f32;
         match self.waveform {
-            1 => saw,
-            2 => square,
-            3 => triangle,
-            4 => 0.45 * sine + 0.55 * saw,
+            1 => saw_blep,
+            2 => {
+                let base = if p < 0.5 { 1.0 } else { -1.0 };
+                let half = if p + 0.5 >= 1.0 { p - 0.5 } else { p + 0.5 };
+                (base + poly_blep(p, dt_norm) - poly_blep(half, dt_norm)) as f32
+            }
+            3 => 1.0 - 4.0 * (phase_norm - 0.5).abs(),
+            4 => 0.45 * sine + 0.55 * saw_blep,
             5 => {
                 // The C++ standard branch uses std::rand, whose sequence varies by runtime.
                 // Fixed state makes authored projects reproducible in native and Wasm.
@@ -377,16 +378,22 @@ impl Oscillator {
                 (state as f64 / u32::MAX as f64 * 2.0 - 1.0) as f32
             }
             6 => {
-                if phase_norm < self.pulse_width {
-                    1.0
+                let pw = f64::from(self.pulse_width).clamp(0.05, 0.95);
+                let base = if p < pw { 1.0 } else { -1.0 };
+                // Apply PolyBLEP whenever both high and low segments span at least one sample.
+                if pw > dt_norm && (1.0 - pw) > dt_norm {
+                    let fall = (p - pw).rem_euclid(1.0);
+                    (base + poly_blep(p, dt_norm) - poly_blep(fall, dt_norm)) as f32
                 } else {
-                    -1.0
+                    base as f32
                 }
             }
             7 => {
-                let s2 = 2.0 * (phase_norm * 1.01).fract() - 1.0;
-                let s3 = 2.0 * (phase_norm * 0.99).fract() - 1.0;
-                (saw + 0.5 * s2 + 0.5 * s3) * 0.5
+                let p2 = (p * 1.01).rem_euclid(1.0);
+                let p3 = (p * 0.99).rem_euclid(1.0);
+                let s2 = ((2.0 * p2 - 1.0) - poly_blep(p2, (dt_norm * 1.01).min(0.499))) as f32;
+                let s3 = ((2.0 * p3 - 1.0) - poly_blep(p3, (dt_norm * 0.99).min(0.499))) as f32;
+                (saw_blep + 0.5 * s2 + 0.5 * s3) * 0.5
             }
             _ => sine,
         }
@@ -632,5 +639,45 @@ mod tests {
             difference += (unchanged.process_sample(None) - additive.process_sample(None)).abs();
         }
         assert!(difference > 0.1);
+    }
+
+    #[test]
+    fn polyblep_suppresses_aliasing_on_saw_square_and_pwm() {
+        let sr = 48_000.0_f64;
+        let f0 = 3520.0_f64;
+        let alias_hz = 2240.0_f64; // 13 * 3520 = 45760 -> folds to 2240 Hz
+        let n = 4096usize;
+        let dft_mag = |samples: &[f32], freq: f64| -> f64 {
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            for (k, &s) in samples.iter().enumerate() {
+                let w = 0.5 * (1.0 - (super::TAU * k as f64 / samples.len() as f64).cos());
+                let ang = super::TAU * freq * k as f64 / sr;
+                re += f64::from(s) * w * ang.cos();
+                im -= f64::from(s) * w * ang.sin();
+            }
+            (re * re + im * im).sqrt().max(1e-12)
+        };
+        // Naive saw baseline
+        let mut ph = 0.0_f64;
+        let naive_saw: Vec<f32> = (0..n)
+            .map(|_| {
+                let v = (2.0 * ph - 1.0) as f32;
+                ph = (ph + f0 / sr).fract();
+                v
+            })
+            .collect();
+        let naive_ratio = 20.0 * (dft_mag(&naive_saw, alias_hz) / dft_mag(&naive_saw, f0)).log10();
+
+        for &(wf, pw, label) in &[(1u32, 0.5f32, "saw"), (2, 0.5, "square"), (6, 0.3, "pwm")] {
+            let mut osc = Oscillator::new(sr as f32, f0 as f32, 1.0, wf);
+            osc.set_parameter(4, pw);
+            let buf: Vec<f32> = (0..n).map(|_| osc.process_sample(None)).collect();
+            let ratio = 20.0 * (dft_mag(&buf, alias_hz) / dft_mag(&buf, f0)).log10();
+            assert!(
+                ratio < naive_ratio - 18.0,
+                "{label} PolyBLEP must cut 2240 Hz fold-back alias by >18 dB: naive={naive_ratio:.1} dB, blep={ratio:.1} dB"
+            );
+        }
     }
 }
