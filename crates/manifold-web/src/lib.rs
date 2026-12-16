@@ -506,6 +506,18 @@ fn midi_trace_field(entry: manifold_core::graph::MidiTraceEntry, field: u32) -> 
             value,
         } => (4, channel as u32, controller as u32, value as u32),
         EventKind::Control { index, value } => (5, 0, index as u32, value.to_bits()),
+        EventKind::ChannelPressure { channel, pressure } => (6, channel as u32, pressure as u32, 0),
+        EventKind::PolyPressure {
+            channel,
+            note,
+            pressure,
+        } => (7, channel as u32, note as u32, pressure as u32),
+        EventKind::NoteExpression {
+            channel,
+            note,
+            expression_id,
+            ..
+        } => (8, channel as u32, note as u32, expression_id),
     };
     match field {
         0 => entry.sequence,
@@ -553,6 +565,54 @@ pub extern "C" fn manifold_node_active(node_id: u32) -> u32 {
             .and_then(|engine| engine.plan.node_active(node_id.into()))
             .map_or(2, u32::from)
     })
+}
+
+/// Total critical-path processing latency of the compiled graph in samples (PDC).
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_latency() -> u32 {
+    ENGINE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or(0, |engine| engine.plan.latency_samples() as u32)
+    })
+}
+
+/// Update host transport state before the next process block. Zero allocation.
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_set_transport(
+    playing: u32,
+    tempo_bpm: f64,
+    ppq_position: f64,
+    bar_start_ppq: f64,
+    time_sig_num: u32,
+    time_sig_den: u32,
+    valid: u32,
+) {
+    ENGINE.with(|slot| {
+        if let Some(engine) = slot.borrow_mut().as_mut() {
+            engine.plan.set_transport(manifold_core::TransportState {
+                playing: playing != 0,
+                tempo_bpm: if tempo_bpm.is_finite() && tempo_bpm > 0.0 {
+                    tempo_bpm
+                } else {
+                    120.0
+                },
+                ppq_position: if ppq_position.is_finite() {
+                    ppq_position
+                } else {
+                    0.0
+                },
+                bar_start_ppq: if bar_start_ppq.is_finite() {
+                    bar_start_ppq
+                } else {
+                    0.0
+                },
+                time_sig_num: time_sig_num.clamp(1, u16::MAX as u32) as u16,
+                time_sig_den: time_sig_den.clamp(1, u16::MAX as u32) as u16,
+                valid: valid != 0,
+            });
+        }
+    });
 }
 
 /// Read one bounded meter value after a process block; NaN means no such meter.
@@ -621,6 +681,26 @@ fn decode_graph_event(
             index: note as u8,
             value: f32::from_bits(value_bits),
         },
+        6 if channel <= 15 && note <= 127 => EventKind::ChannelPressure {
+            channel: channel as u8,
+            pressure: note as u8,
+        },
+        7 if channel <= 15 && note <= 127 && velocity <= 127 => EventKind::PolyPressure {
+            channel: channel as u8,
+            note: note as u8,
+            pressure: velocity as u8,
+        },
+        8 if (channel <= 15 || channel == 255)
+            && (note <= 127 || note == 255)
+            && f32::from_bits(value_bits).is_finite() =>
+        {
+            EventKind::NoteExpression {
+                channel: channel as u8,
+                note: note as u8,
+                expression_id: velocity,
+                value: f64::from(f32::from_bits(value_bits)),
+            }
+        }
         _ => return None,
     })
 }

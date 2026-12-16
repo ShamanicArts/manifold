@@ -3,6 +3,32 @@
 // allocation happen only in port.onmessage, never inside process().
 const CAPACITY = 2048;
 
+let multiMemModule = undefined;
+function makeMultiMemCopier(coreMem, modMem) {
+  if (multiMemModule === undefined) {
+    try {
+      multiMemModule = new WebAssembly.Module(
+        new Uint8Array([
+          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f, 0x7f,
+          0x7f, 0x00, 0x02, 0x15, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02, 0x00, 0x01,
+          0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x00,
+          0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00, 0x00, 0x03, 0x63, 0x31, 0x30, 0x00, 0x01,
+          0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x01, 0x00,
+          0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x00, 0x01, 0x0b,
+        ]),
+      );
+    } catch {
+      multiMemModule = null;
+    }
+  }
+  if (!multiMemModule || !coreMem || !modMem) return null;
+  try {
+    return new WebAssembly.Instance(multiMemModule, { env: { m0: coreMem, m1: modMem } }).exports;
+  } catch {
+    return null;
+  }
+}
+
 // Audio-owner side of dynamic `manifold-node-v1` modules. Module instances and
 // node instances are created only in port.onmessage (load-modules / publish),
 // from records the compiler Worker prepared. ext_process copies planar blocks
@@ -107,6 +133,7 @@ class PreparedNodeModules {
       entry,
       mod,
       local,
+      copier: makeMultiMemCopier(this.memory, mod.memory),
       inputs: record.inputs.length,
       outputs: record.outputs.length,
       inIdx: ports(record.inputs, mod.manifold_node_input_ptr),
@@ -129,12 +156,33 @@ class PreparedNodeModules {
         const slot = this.slots.get(handle);
         if (!slot) return;
         this.syncCore();
-        const entry = this.views(slot.entry);
-        const core = this.coreF32;
         const addresses = this.coreU32;
-        const local = entry.f32;
         const inCount = inPorts < slot.inputs ? inPorts : slot.inputs;
         const inBase = inPtrs >>> 2;
+        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
+        const outBase = outPtrs >>> 2;
+        const copier = slot.copier;
+        if (copier) {
+          for (let index = 0; index < inCount * 2; index++) {
+            const source = addresses[inBase + index];
+            const target = slot.inIdx[index];
+            const len = (index & 1) === 0 && slot.inPartials[index >> 1] ? 131 : frames;
+            if (source && target >= 0) copier.c01(target << 2, source, len << 2);
+          }
+          slot.mod.manifold_node_process(slot.local, frames);
+          this.syncCore();
+          const outAddresses = this.coreU32;
+          for (let index = 0; index < outCount * 2; index++) {
+            const target = outAddresses[outBase + index];
+            const source = slot.outIdx[index];
+            const len = (index & 1) === 0 && slot.outPartials[index >> 1] ? 131 : frames;
+            if (target && source >= 0) copier.c10(target, source << 2, len << 2);
+          }
+          return;
+        }
+        const entry = this.views(slot.entry);
+        const core = this.coreF32;
+        const local = entry.f32;
         for (let index = 0; index < inCount * 2; index++) {
           const source = addresses[inBase + index] >>> 2;
           const target = slot.inIdx[index];
@@ -144,8 +192,6 @@ class PreparedNodeModules {
         }
         slot.mod.manifold_node_process(slot.local, frames);
         const after = this.views(slot.entry).f32;
-        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
-        const outBase = outPtrs >>> 2;
         for (let index = 0; index < outCount * 2; index++) {
           const target = addresses[outBase + index] >>> 2;
           const source = slot.outIdx[index];
@@ -173,6 +219,26 @@ class PreparedNodeModules {
       ext_meter: (handle, band) => {
         const slot = this.slots.get(handle);
         return slot ? slot.mod.manifold_node_meter(slot.local, band) : Number.NaN;
+      },
+      ext_latency: (handle) => {
+        const slot = this.slots.get(handle);
+        return slot && typeof slot.mod.manifold_node_latency === 'function'
+          ? slot.mod.manifold_node_latency(slot.local) >>> 0
+          : 0;
+      },
+      ext_set_transport: (handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) => {
+        const slot = this.slots.get(handle);
+        if (slot && typeof slot.mod.manifold_node_set_transport === 'function') {
+          slot.mod.manifold_node_set_transport(
+            playing,
+            tempoBpm,
+            ppq,
+            barStart,
+            tsigNum,
+            tsigDen,
+            valid,
+          );
+        }
       },
       ext_receive_resource: (handle, slotId, kind, metaPtr, metaLen, dataPtr, dataLen) => {
         const slot = this.slots.get(handle);
