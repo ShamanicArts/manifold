@@ -13,11 +13,14 @@ use manifold_native::host_values::ValueBank;
 use manifold_native::parameters::{HOST_SLOT_BASE, TimedAutomation};
 #[cfg(test)]
 use manifold_native::project::NativeProject;
+#[cfg(feature = "scripting")]
+use manifold_plugin_host::InstalledScript;
 use manifold_plugin_host::{
-    GraphHost, GraphRuntime, InstalledScript, PackageUpdate, ProductMeta, StateSnapshot,
-    attach_capture_worker, stable_offset_sort,
+    GraphHost, GraphRuntime, PackageUpdate, ProductMeta, StateSnapshot, attach_capture_worker,
+    stable_offset_sort,
 };
 use manifold_project_js::package::ProjectPackage;
+#[cfg(feature = "scripting")]
 use manifold_project_js::worker::ProjectScriptWorker;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
@@ -187,12 +190,14 @@ impl GraphProcessor {
             else {
                 return kResultFalse;
             };
-            let Ok(worker) = ProjectScriptWorker::start_with_registry(
+            #[cfg(feature = "scripting")]
+            let worker = match ProjectScriptWorker::start_with_registry(
                 package.bundle.clone(),
                 package.state().to_vec(),
                 Arc::clone(self.core.registry()),
-            ) else {
-                return kResultFalse;
+            ) {
+                Ok(worker) => worker,
+                Err(_) => return kResultFalse,
             };
             let Ok(mut script) = self.script.lock() else {
                 return kResultFalse;
@@ -207,16 +212,23 @@ impl GraphProcessor {
                 allow_bus_restart,
             );
             if result == kResultOk {
-                let generation = self.next_generation.load(Ordering::Acquire) - 1;
-                *script = Some(InstalledScript {
-                    package: Some(package_arc),
-                    worker,
-                    parameter_baseline: Vec::new(),
-                    ready_generation: generation,
-                    in_flight: None,
-                    last_completed: None,
-                    call_generation: None,
-                });
+                #[cfg(feature = "scripting")]
+                {
+                    let generation = self.next_generation.load(Ordering::Acquire) - 1;
+                    *script = Some(InstalledScript {
+                        package: Some(package_arc),
+                        worker,
+                        parameter_baseline: Vec::new(),
+                        ready_generation: generation,
+                        in_flight: None,
+                        last_completed: None,
+                        call_generation: None,
+                    });
+                }
+                #[cfg(not(feature = "scripting"))]
+                {
+                    *script = None;
+                }
             }
             result
         } else {
