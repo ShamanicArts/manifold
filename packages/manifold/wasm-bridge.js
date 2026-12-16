@@ -166,45 +166,54 @@ export function createExternalNodeBridge() {
         const copier = slot.copier;
         if (copier) {
           for (let p = 0; p < inCount; p++) {
-            const bytes0 = (slot.inPartials[p] ? 131 : frames) << 2;
+            const isPartials = slot.inPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
             const k0 = p * 2;
             const src0 = coreU32[inBase + k0];
             const dst0 = slot.inIdx[k0];
             if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
-            const k1 = k0 + 1;
-            const src1 = coreU32[inBase + k1];
-            const dst1 = slot.inIdx[k1];
-            if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+            if (!isPartials) {
+              const k1 = k0 + 1;
+              const src1 = coreU32[inBase + k1];
+              const dst1 = slot.inIdx[k1];
+              if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+            }
           }
           slot.mod.manifold_node_process(slot.modHandle, frames);
           syncCoreViews();
           for (let p = 0; p < outCount; p++) {
-            const bytes0 = (slot.outPartials[p] ? 131 : frames) << 2;
+            const isPartials = slot.outPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
             const k0 = p * 2;
             const dst0 = coreU32[outBase + k0];
             const src0 = slot.outIdx[k0];
             if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
-            const k1 = k0 + 1;
-            const dst1 = coreU32[outBase + k1];
-            const src1 = slot.outIdx[k1];
-            if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+            if (!isPartials) {
+              const k1 = k0 + 1;
+              const dst1 = coreU32[outBase + k1];
+              const src1 = slot.outIdx[k1];
+              if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+            }
           }
           return;
         }
         const modF32 = syncModF32(slot);
         for (let p = 0; p < inCount; p++) {
-          const len = slot.inPartials[p] ? 131 : frames;
+          const isPartials = slot.inPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2;
           const src0 = coreU32[inBase + k0] >>> 2;
           const dst0 = slot.inIdx[k0];
           if (src0 && dst0 >= 0) {
             modF32.set(coreF32.subarray(src0, src0 + len), dst0);
           }
-          const k1 = k0 + 1;
-          const src1 = coreU32[inBase + k1] >>> 2;
-          const dst1 = slot.inIdx[k1];
-          if (src1 && dst1 >= 0) {
-            modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1;
+            const src1 = coreU32[inBase + k1] >>> 2;
+            const dst1 = slot.inIdx[k1];
+            if (src1 && dst1 >= 0) {
+              modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+            }
           }
         }
 
@@ -213,18 +222,21 @@ export function createExternalNodeBridge() {
         const modOutF32 = syncModF32(slot);
         syncCoreViews();
         for (let p = 0; p < outCount; p++) {
-          const len = slot.outPartials[p] ? 131 : frames;
+          const isPartials = slot.outPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2;
           const dst0 = coreU32[outBase + k0] >>> 2;
           const src0 = slot.outIdx[k0];
           if (dst0 && src0 >= 0) {
             coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
           }
-          const k1 = k0 + 1;
-          const dst1 = coreU32[outBase + k1] >>> 2;
-          const src1 = slot.outIdx[k1];
-          if (dst1 && src1 >= 0) {
-            coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1;
+            const dst1 = coreU32[outBase + k1] >>> 2;
+            const src1 = slot.outIdx[k1];
+            if (dst1 && src1 >= 0) {
+              coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+            }
           }
         }
       },

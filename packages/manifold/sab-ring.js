@@ -57,7 +57,7 @@ export function createSharedControlRing(capacity = 512) {
   function pushRaw(cmd, nodeId, arg1, arg2) {
     const w = Atomics.load(words, 0);
     const r = Atomics.load(words, 1);
-    if (w - r >= slots) {
+    if (((w - r) | 0) >= slots) {
       Atomics.add(words, 3, 1);
       return false;
     }
@@ -66,7 +66,7 @@ export function createSharedControlRing(capacity = 512) {
     words[base + 1] = nodeId | 0;
     words[base + 2] = arg1 | 0;
     words[base + 3] = arg2 | 0;
-    Atomics.store(words, 0, w + 1);
+    Atomics.store(words, 0, (w + 1) | 0);
     return true;
   }
 
@@ -132,14 +132,14 @@ export function attachSharedControlRing(buffer) {
       let r = Atomics.load(words, 1);
       const w = Atomics.load(words, 0);
       let count = 0;
-      while (r < w) {
+      while (r !== w) {
         const base = HEADER_WORDS + (r & mask) * SLOT_WORDS;
         const cmd = words[base];
         const nodeId = words[base + 1];
         const arg1 = words[base + 2];
         const arg2 = words[base + 3];
         onCommand(cmd, nodeId, arg1, cmd === SAB_CMD.SET_PARAM ? bitsToF32(arg2) : arg2);
-        r++;
+        r = (r + 1) | 0;
         count++;
       }
       if (count > 0) {
