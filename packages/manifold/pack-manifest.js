@@ -76,8 +76,10 @@ const LOOPER_TYPES = Object.freeze([
 export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   allpass: Object.freeze(['maxDelayMs']),
   comb: Object.freeze(['maxDelayMs']),
+  limiter: Object.freeze(['lookaheadMs']),
   'loop-capture': Object.freeze(['capacitySeconds', 'mix']),
   'loop-layer': Object.freeze(['capacitySeconds']),
+  'wave-shaper': Object.freeze(['oversample']),
   'main-voice-bank': Object.freeze(['fftOrder']),
   'retrospective-capture': Object.freeze(['capacitySeconds']),
   'mid-side': Object.freeze(['mode', 'width']),

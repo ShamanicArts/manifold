@@ -358,8 +358,8 @@ export declare const PORT_CATALOG: {
   };
   readonly "limiter": {
     readonly code: 25;
-    readonly args: { readonly a: -1; readonly b: 60; };
-    readonly configuration: {  };
+    readonly args: { readonly a: 0; };
+    readonly configuration: { readonly "lookaheadMs": { readonly argument: "a"; readonly min: 0; readonly max: 20; readonly default: 0 }; };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
@@ -932,8 +932,8 @@ export declare const PORT_CATALOG: {
   };
   readonly "wave-shaper": {
     readonly code: 37;
-    readonly args: {  };
-    readonly configuration: {  };
+    readonly args: { readonly a: 1; };
+    readonly configuration: { readonly "oversample": { readonly argument: "a"; readonly min: 1; readonly max: 4; readonly default: 1 }; };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
