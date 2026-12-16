@@ -130,6 +130,13 @@ impl Kernel {
         }
     }
 
+    pub(super) fn custom_tail_samples(&self) -> Option<u32> {
+        match self {
+            Self::Custom { node, .. } => node.tail_samples(),
+            _ => Some(0),
+        }
+    }
+
     pub(super) fn reset_processing(&mut self) {
         match self {
             Self::MidiInput

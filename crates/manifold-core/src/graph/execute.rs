@@ -209,8 +209,10 @@ impl ExecutionPlan {
                 for (input_port, (signal, input)) in
                     child.input_signals.iter().zip(&child.sources).enumerate()
                 {
-                    if *signal == SignalKind::Midi && *input == Some((source, output_port)) {
-                        debug_assert!(self.midi_stack.len() < self.midi_stack.capacity());
+                    if *signal == SignalKind::Midi
+                        && *input == Some((source, output_port))
+                        && self.midi_stack.len() < self.midi_stack.capacity()
+                    {
                         self.midi_stack.push((index, input_port, *event));
                     }
                 }
@@ -579,21 +581,24 @@ impl ExecutionPlan {
             }
             // Control-rate parameter modulation (sub-blocked to <= CONTROL_SUB_BLOCK frames):
             // the first frame of each plugged control source sets the parameter for this span.
-            for slot in 0..current.modulated.len() {
-                let port_index = current.modulated[slot];
-                let Some((source, output_port)) =
-                    current.sources[current.signal_inputs + port_index]
-                else {
-                    continue;
-                };
-                let buffer = if output_port == 0 {
-                    &scratch_pool[previous[source].scratch_slot]
-                } else {
-                    &previous[source].additional_outputs[output_port - 1]
-                };
-                let value = buffer[0];
-                let id = current.parameter_ports[port_index].0;
-                current.kernel.set_parameter(id, value);
+            // FeedbackZone consumes its own audio-rate CV inputs directly without mutating base params.
+            if !matches!(current.kernel, Kernel::FeedbackZone(_)) {
+                for slot in 0..current.modulated.len() {
+                    let port_index = current.modulated[slot];
+                    let Some((source, output_port)) =
+                        current.sources[current.signal_inputs + port_index]
+                    else {
+                        continue;
+                    };
+                    let buffer = if output_port == 0 {
+                        &scratch_pool[previous[source].scratch_slot]
+                    } else {
+                        &previous[source].additional_outputs[output_port - 1]
+                    };
+                    let value = buffer[0];
+                    let id = current.parameter_ports[port_index].0;
+                    current.kernel.set_parameter(id, value);
+                }
             }
             let host_input = if let Some(buses) = io_input {
                 current.host_input.unwrap_or([None; 2]).map(|route| {

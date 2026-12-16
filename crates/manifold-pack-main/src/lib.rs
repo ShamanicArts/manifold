@@ -71,6 +71,10 @@ impl CustomNode for MainVoiceBankNode {
         self.0.reset_processing();
     }
 
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         match kind {
             resource::STEREO_PCM => {

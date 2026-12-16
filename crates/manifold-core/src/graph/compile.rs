@@ -477,7 +477,7 @@ impl GraphDescription {
 
 /// Derive a safe upper bound on tail samples after audio input ceases.
 /// Returns `None` (infinite tail) whenever the graph holds a free-running
-/// generator, synth, sampler, looper, or feedback loop.
+/// audio generator, synth, feedback loop, or custom node that reports `None`.
 fn compute_graph_tail_samples(
     specs: &[NodeSpec],
     old_to_new: &[usize],
@@ -487,6 +487,17 @@ fn compute_graph_tail_samples(
 ) -> Option<u32> {
     let sr = sample_rate.max(1.0) as f64;
     let mut max_tail: u64 = latency_samples as u64;
+    // Check whether a free-running generator actually feeds an active audio
+    // consumer (as opposed to purely modulating a CV/control parameter port).
+    let feeds_audio = |src_idx: usize| -> bool {
+        compiled.iter().any(|consumer| {
+            consumer.active
+                && consumer.sources.iter().enumerate().any(|(port, source)| {
+                    source.is_some_and(|(s, _)| s == src_idx)
+                        && consumer.input_signals.get(port) == Some(&SignalKind::Audio)
+                })
+        })
+    };
     for (spec_idx, spec) in specs.iter().enumerate() {
         let new_idx = old_to_new[spec_idx];
         if new_idx == usize::MAX || !compiled[new_idx].active {
@@ -496,40 +507,22 @@ fn compute_graph_tail_samples(
             NodeKind::Oscillator { .. }
             | NodeKind::ExtendedOscillator { .. }
             | NodeKind::PulseOscillator { .. }
-            | NodeKind::NoiseGenerator { .. }
-            | NodeKind::Constant { .. }
-            | NodeKind::VoiceSynth
-            | NodeKind::FeedbackZone { .. }
-            | NodeKind::CvFeedback => None,
+            | NodeKind::NoiseGenerator { .. } => {
+                if feeds_audio(new_idx) {
+                    None
+                } else {
+                    Some(0)
+                }
+            }
+            NodeKind::VoiceSynth | NodeKind::FeedbackZone { .. } | NodeKind::CvFeedback => None,
             NodeKind::Delay { max_delay_ms } => {
                 Some(((f64::from(*max_delay_ms) * 0.001 * sr) * 4.0).ceil() as u64)
             }
             NodeKind::AdsrEnvelope | NodeKind::AdEnvelope => Some((sr * 2.0).ceil() as u64),
-            NodeKind::Custom { spec, .. } => match spec.type_id.as_str() {
-                "manifold/main-voice-bank"
-                | "manifold/sample-instrument"
-                | "manifold/sample-region"
-                | "manifold/loop-capture"
-                | "manifold/loop-layer"
-                | "manifold/retrospective-capture"
-                | "manifold/tape-deck"
-                | "manifold/granulator"
-                | "manifold/sine-bank"
-                | "manifold/temporal-resynth" => None,
-                "manifold/reverb" | "manifold/shimmer" | "manifold/resonator" => {
-                    Some((sr * 8.0).ceil() as u64)
-                }
-                "manifold/stereo-delay"
-                | "manifold/multitap-delay"
-                | "manifold/reverse-delay"
-                | "manifold/stutter"
-                | "manifold/comb"
-                | "manifold/allpass" => Some((sr * 4.0).ceil() as u64),
-                "manifold/chorus" | "manifold/phaser" | "manifold/pitch-shifter" => {
-                    Some((sr * 0.5).ceil() as u64)
-                }
-                _ => Some(0),
-            },
+            NodeKind::Custom { .. } => compiled[new_idx]
+                .kernel
+                .custom_tail_samples()
+                .map(u64::from),
             _ => Some(0),
         };
         let t = node_tail?;

@@ -370,8 +370,14 @@ impl VoiceSynth {
                     .copied()
                     .unwrap_or(1.0)
                 / self.sample_rate as f64;
-            let wave = render_wave(self.waveform, voice.phase, phase, phase_inc_norm);
-            let raw = wave * voice.velocity * voice.level * voice.note_gain;
+            let mut wave = render_wave(self.waveform, voice.phase, phase, phase_inc_norm);
+            if voice.note_brightness > 0.0 {
+                let b = voice.note_brightness;
+                let shaped = (wave * (1.0 + 2.5 * b)).tanh();
+                wave = wave + (shaped - wave) * b;
+            }
+            let pressure_gain = 1.0 + 0.35 * voice.note_pressure;
+            let raw = wave * voice.velocity * voice.level * voice.note_gain * pressure_gain;
             voice.last_raw = raw;
             sum += raw;
             count += 1;
@@ -459,10 +465,11 @@ impl VoiceSynth {
             inc[idx] = TAU * v.frequency * tuning_ratio * bend * inv_sr;
         }
 
-        // Fast SIMD-friendly 4-wide lane pass when every active voice is steady in Sustain.
-        let all_sustain = active_indices[..active_len]
-            .iter()
-            .all(|&idx| self.voices[idx].stage == Stage::Sustain);
+        // Fast SIMD-friendly 4-wide lane pass when every active voice is steady in Sustain
+        // and no voice has brightness wave-shaping active.
+        let all_sustain = active_indices[..active_len].iter().all(|&idx| {
+            self.voices[idx].stage == Stage::Sustain && self.voices[idx].note_brightness == 0.0
+        });
         if all_sustain {
             let norm = master / (active_len as f32).sqrt();
             left[..frames].fill(0.0);
@@ -477,7 +484,8 @@ impl VoiceSynth {
                     let v = &self.voices[idx];
                     phase[lane] = v.phase;
                     step[lane] = inc[idx];
-                    gain[lane] = v.velocity * sustain * v.note_gain * norm;
+                    let pressure_gain = 1.0 + 0.35 * v.note_pressure;
+                    gain[lane] = v.velocity * sustain * v.note_gain * pressure_gain * norm;
                 }
                 let mut last_wave = [0.0f32; 4];
                 for sample in &mut left[..frames] {
@@ -501,7 +509,9 @@ impl VoiceSynth {
                     v.phase = phase[lane];
                     v.level = sustain;
                     v.stage_time += dt * frames as f32;
-                    v.last_raw = last_wave[lane] * v.velocity * sustain * v.note_gain;
+                    let pressure_gain = 1.0 + 0.35 * v.note_pressure;
+                    v.last_raw =
+                        last_wave[lane] * v.velocity * sustain * v.note_gain * pressure_gain;
                 }
                 cursor += chunk_len;
             }
@@ -561,8 +571,14 @@ impl VoiceSynth {
                     continue;
                 }
                 let p = voice.phase * inv_tau;
-                let wave = render_wave(waveform, voice.phase, p, inc[idx] * inv_tau);
-                let raw = wave * voice.velocity * voice.level * voice.note_gain;
+                let mut wave = render_wave(waveform, voice.phase, p, inc[idx] * inv_tau);
+                if voice.note_brightness > 0.0 {
+                    let b = voice.note_brightness;
+                    let shaped = (wave * (1.0 + 2.5 * b)).tanh();
+                    wave = wave + (shaped - wave) * b;
+                }
+                let pressure_gain = 1.0 + 0.35 * voice.note_pressure;
+                let raw = wave * voice.velocity * voice.level * voice.note_gain * pressure_gain;
                 voice.last_raw = raw;
                 sum += raw;
                 count += 1;

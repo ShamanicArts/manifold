@@ -927,6 +927,12 @@ impl DelayAligner {
         self.write = 0;
     }
 
+    /// Update delay within pre-allocated ring capacity (zero allocations, audio-thread safe).
+    pub(super) fn set_delay(&mut self, delay: usize) {
+        let max_delay = self.buf_l.len().saturating_sub(1);
+        self.delay = delay.min(max_delay);
+    }
+
     pub(super) fn process(&mut self, in_l: &[f32], in_r: &[f32], frames: usize) {
         let cap = self.buf_l.len();
         let delay = self.delay;
@@ -1103,7 +1109,16 @@ impl ExecutionPlan {
                     arrival = arrival.max(self.node_latencies[src]);
                 }
             }
-            self.node_latencies[index] = arrival + self.nodes[index].kernel.latency_samples();
+            let node = &mut self.nodes[index];
+            for port in 0..node.input_aligners.len() {
+                if node.input_signals[port] == SignalKind::Audio
+                    && let Some(aligner) = node.input_aligners[port].as_mut()
+                {
+                    let src_lat = node.sources[port].map_or(0, |(src, _)| self.node_latencies[src]);
+                    aligner.set_delay(arrival.saturating_sub(src_lat));
+                }
+            }
+            self.node_latencies[index] = arrival + node.kernel.latency_samples();
         }
         self.latency_samples = if let Some(io) = &self.io {
             io.outputs

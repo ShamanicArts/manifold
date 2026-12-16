@@ -355,18 +355,19 @@ impl Oscillator {
 
     fn waveform_at(&mut self, phase: f64, dt_norm: f64) -> f32 {
         let p = (phase / TAU).rem_euclid(1.0);
-        let phase_norm = p as f32;
-        let sine = phase.sin() as f32;
-        let saw_blep = ((2.0 * p - 1.0) - poly_blep(p, dt_norm)) as f32;
         match self.waveform {
-            1 => saw_blep,
+            1 => ((2.0 * p - 1.0) - poly_blep(p, dt_norm)) as f32,
             2 => {
                 let base = if p < 0.5 { 1.0 } else { -1.0 };
                 let half = if p + 0.5 >= 1.0 { p - 0.5 } else { p + 0.5 };
                 (base + poly_blep(p, dt_norm) - poly_blep(half, dt_norm)) as f32
             }
-            3 => 1.0 - 4.0 * (phase_norm - 0.5).abs(),
-            4 => 0.45 * sine + 0.55 * saw_blep,
+            3 => 1.0 - 4.0 * (p as f32 - 0.5).abs(),
+            4 => {
+                let sine = phase.sin() as f32;
+                let saw_blep = ((2.0 * p - 1.0) - poly_blep(p, dt_norm)) as f32;
+                0.45 * sine + 0.55 * saw_blep
+            }
             5 => {
                 // The C++ standard branch uses std::rand, whose sequence varies by runtime.
                 // Fixed state makes authored projects reproducible in native and Wasm.
@@ -389,13 +390,14 @@ impl Oscillator {
                 }
             }
             7 => {
+                let saw_blep = ((2.0 * p - 1.0) - poly_blep(p, dt_norm)) as f32;
                 let p2 = (p * 1.01).rem_euclid(1.0);
                 let p3 = (p * 0.99).rem_euclid(1.0);
                 let s2 = ((2.0 * p2 - 1.0) - poly_blep(p2, (dt_norm * 1.01).min(0.499))) as f32;
                 let s3 = ((2.0 * p3 - 1.0) - poly_blep(p3, (dt_norm * 0.99).min(0.499))) as f32;
                 (saw_blep + 0.5 * s2 + 0.5 * s3) * 0.5
             }
-            _ => sine,
+            _ => phase.sin() as f32,
         }
     }
 
