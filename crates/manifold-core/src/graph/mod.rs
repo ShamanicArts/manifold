@@ -16,11 +16,16 @@ use crate::dc_blocker::DcBlocker;
 use crate::envelope::AdsrEnvelope;
 use crate::envelope_follower::EnvelopeFollower;
 use crate::events::{EventError, EventKind, TimedEvent};
+use crate::feedback_zone::FeedbackZone;
 use crate::io::{
     CompiledIo, InputBuffers, InputBus, InputChannel, IoError, IoLayout, OutputBuffers, OutputBus,
 };
 use crate::lfo::Lfo;
+use crate::midi_channel_split::MidiChannelSplit;
 use crate::midi_cv::{MidiCv, MidiCvSource};
+use crate::midi_merge::{MERGE_INPUTS, MidiMerge};
+use crate::midi_note_split::MidiNoteSplit;
+use crate::midi_split::SplitEvents;
 use crate::panner::Panner;
 use crate::pitch_nodes::{Keytrack, PitchMotion};
 use crate::remote_control::{ControlInput, LinkClock};
@@ -49,8 +54,12 @@ use crate::voice::VoiceSynth;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-pub use manifold_node::{GraphError, NodeId, SignalKind};
+pub use manifold_node::{GraphError, NodeId, SignalKind, TransportState};
 pub const MIDI_TRACE_CAPACITY: usize = 32;
+pub const MIDI_OUTPUT_CAPACITY: usize = 1024;
+/// Maximum audio span when any active node has control-modulated parameters,
+/// eliminating coarse 512–2048-sample DAW buffer stepping (~0.67 ms at 48 kHz).
+pub const CONTROL_SUB_BLOCK: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MidiTraceEntry {
@@ -64,6 +73,17 @@ pub struct MidiTraceEntry {
 #[derive(Clone, Debug)]
 pub enum NodeKind {
     MidiInput,
+    MidiOutput,
+    MidiMerge,
+    MidiChannelSplit {
+        channel: u8,
+    },
+    MidiNoteSplit {
+        split_note: u8,
+    },
+    FeedbackZone {
+        max_delay_samples: usize,
+    },
     MidiArpeggiator {
         rate: f32,
         mode: f32,
@@ -347,6 +367,9 @@ impl NodeKind {
             }
             Self::AudioSwitch { .. } => ["in-1", "in-2", "select"][port],
             Self::MidiSwitch { .. } => ["in-1", "in-2"][port],
+            Self::MidiMerge => return Some(format!("in-{}", port + 1)),
+            Self::MidiOutput | Self::MidiChannelSplit { .. } | Self::MidiNoteSplit { .. } => "midi",
+            Self::FeedbackZone { .. } => "audio",
             Self::Clock { .. } => ["reset", "tempo"][port],
             Self::Ramp { .. } => "trigger",
             Self::CvCurve { .. }
@@ -410,6 +433,8 @@ impl NodeKind {
             Self::Ramp { .. } => Some(["out", "done"][port]),
             Self::EdgeDetector { .. } => Some(["rise", "fall", "state"][port]),
             Self::SignalAnalysis { .. } => Some(["rms", "peak", "pitch", "clarity"][port]),
+            Self::MidiChannelSplit { .. } => Some(["match", "other"][port]),
+            Self::MidiNoteSplit { .. } => Some(["low", "high"][port]),
             _ => Some("out"),
         }
     }
@@ -499,6 +524,11 @@ impl NodeKind {
             Self::CvSelect { .. } => SELECT_INPUTS + 1,
             Self::AudioSwitch { .. } => 3,
             Self::MidiSwitch { .. } => 2,
+            Self::MidiMerge => MERGE_INPUTS,
+            Self::MidiOutput
+            | Self::MidiChannelSplit { .. }
+            | Self::MidiNoteSplit { .. }
+            | Self::FeedbackZone { .. } => 1,
             Self::CvMath { .. } | Self::Clock { .. } => 2,
             Self::CvCurve { .. }
             | Self::CvConvert { .. }
@@ -541,7 +571,8 @@ impl NodeKind {
 
     pub fn output_port_count(&self) -> usize {
         match self {
-            Self::Output => 0,
+            Self::Output | Self::MidiOutput => 0,
+            Self::MidiChannelSplit { .. } | Self::MidiNoteSplit { .. } => 2,
             Self::Lfo { .. } => 3,                      // OUT, INV, UNI
             Self::AdsrEnvelope | Self::AdEnvelope => 2, // audio out, envelope level
             Self::VoiceAllocator { voices } => 4 * *voices,
@@ -574,6 +605,9 @@ impl NodeKind {
                 | Self::MidiScaleQuantizer { .. }
                 | Self::MidiVelocityMapper { .. }
                 | Self::MidiSwitch { .. }
+                | Self::MidiMerge
+                | Self::MidiChannelSplit { .. }
+                | Self::MidiNoteSplit { .. }
         ) {
             return Some(SignalKind::Midi);
         }
@@ -621,6 +655,9 @@ impl NodeKind {
         if matches!(self, Self::MidiSwitch { .. }) && port < 2 {
             return SignalKind::Midi;
         }
+        if matches!(self, Self::MidiMerge) && port < MERGE_INPUTS {
+            return SignalKind::Midi;
+        }
         if matches!(
             self,
             Self::MidiTranspose { .. }
@@ -629,6 +666,9 @@ impl NodeKind {
                 | Self::MidiScaleQuantizer { .. }
                 | Self::MidiVelocityMapper { .. }
                 | Self::MidiSwitch { .. }
+                | Self::MidiOutput
+                | Self::MidiChannelSplit { .. }
+                | Self::MidiNoteSplit { .. }
                 | Self::MidiCc { .. }
                 | Self::MidiBend { .. }
                 | Self::VoiceSynth
@@ -772,6 +812,12 @@ impl NodeKind {
             Self::CvSelect { index } => (*index as usize) < SELECT_INPUTS,
             Self::AudioSwitch { select } => *select <= 1,
             Self::MidiSwitch { select } => *select <= 1,
+            Self::MidiOutput | Self::MidiMerge => true,
+            Self::MidiChannelSplit { channel } => *channel <= 15,
+            Self::MidiNoteSplit { split_note } => *split_note <= 127,
+            Self::FeedbackZone { max_delay_samples } => {
+                (1..=crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES).contains(max_delay_samples)
+            }
             Self::CvConvert { mode } => *mode < crate::control_math::CONVERT_MODES,
             Self::Clock { tempo, division } => {
                 tempo.is_finite()
@@ -849,10 +895,75 @@ mod kernel;
 
 use kernel::Kernel;
 
+/// Pre-allocated zero-alloc stereo delay ring used to align faster parallel
+/// audio branches with a slower (latency-introducing) sibling branch (PDC).
+pub(super) struct DelayAligner {
+    buf_l: Vec<f32>,
+    buf_r: Vec<f32>,
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+    write: usize,
+    delay: usize,
+}
+
+impl DelayAligner {
+    pub(super) fn new(delay: usize, max_frames: usize) -> Self {
+        let cap = delay.saturating_add(1).max(2);
+        Self {
+            buf_l: vec![0.0; cap],
+            buf_r: vec![0.0; cap],
+            out_l: vec![0.0; max_frames],
+            out_r: vec![0.0; max_frames],
+            write: 0,
+            delay,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.buf_l.fill(0.0);
+        self.buf_r.fill(0.0);
+        self.out_l.fill(0.0);
+        self.out_r.fill(0.0);
+        self.write = 0;
+    }
+
+    pub(super) fn process(&mut self, in_l: &[f32], in_r: &[f32], frames: usize) {
+        let cap = self.buf_l.len();
+        let delay = self.delay;
+        let mut write = self.write;
+        for i in 0..frames {
+            let read = if write >= delay {
+                write - delay
+            } else {
+                write + cap - delay
+            };
+            self.out_l[i] = self.buf_l[read];
+            self.out_r[i] = self.buf_r[read];
+            self.buf_l[write] = in_l[i];
+            self.buf_r[write] = in_r[i];
+            write += 1;
+            if write == cap {
+                write = 0;
+            }
+        }
+        self.write = write;
+    }
+
+    #[inline]
+    pub(super) fn output(&self, channel: usize, frames: usize) -> &[f32] {
+        if channel == 0 {
+            &self.out_l[..frames]
+        } else {
+            &self.out_r[..frames]
+        }
+    }
+}
+
 struct CompiledNode {
     id: NodeId,
     kernel: Kernel,
     sources: Vec<Option<(usize, usize)>>,
+    input_aligners: Vec<Option<DelayAligner>>,
     /// Ports below this index carry signals; the rest modulate parameters.
     signal_inputs: usize,
     /// (parameter id, authored value) per parameter port. The authored value
@@ -867,7 +978,7 @@ struct CompiledNode {
     always_active: bool,
     processing_root: bool,
     host_input: Option<[Option<InputChannel>; 2]>,
-    scratch: Vec<f32>,
+    scratch_slot: usize,
     additional_outputs: Vec<Vec<f32>>,
     /// The packed partial set this node published for the current block
     /// (`[revision, count, fundamental, 32 * 4 partials]`), if its output is a
@@ -899,19 +1010,107 @@ impl CompiledNode {
 pub struct ExecutionPlan {
     resource_match_scratch: Vec<bool>,
     nodes: Vec<CompiledNode>,
+    /// Sorted `(NodeId, node_index)` map for zero-alloc O(log N) lookups.
+    id_to_index: Vec<(NodeId, usize)>,
     route_scratch: Option<RouteScratch>,
     sample_rate: f32,
     output_index: Option<usize>,
     io: Option<CompiledIo>,
     max_frames: usize,
+    scratch_pool: Vec<Vec<f32>>,
     silence: Vec<f32>,
     patchable: bool,
+    has_modulated_nodes: bool,
+    latency_samples: usize,
+    node_latencies: Vec<usize>,
+    transport: TransportState,
     midi_stack: Vec<(usize, usize, EventKind)>,
+    midi_output_events: Vec<TimedEvent>,
     midi_trace: [Option<MidiTraceEntry>; MIDI_TRACE_CAPACITY],
     midi_trace_write: usize,
     midi_trace_count: usize,
     midi_trace_sequence: u32,
     frame_clock: u64,
+}
+
+impl ExecutionPlan {
+    #[inline]
+    pub(super) fn find_node(&self, id: NodeId) -> Option<usize> {
+        self.id_to_index
+            .binary_search_by_key(&id, |&(node_id, _)| node_id)
+            .ok()
+            .map(|pos| self.id_to_index[pos].1)
+    }
+
+    /// Total critical-path processing latency in samples for Plugin Delay
+    /// Compensation (PDC).
+    pub fn latency_samples(&self) -> usize {
+        self.latency_samples
+    }
+
+    /// Number of L1-reused stereo scratch buffers allocated for this compiled plan.
+    pub fn scratch_pool_size(&self) -> usize {
+        self.scratch_pool.len()
+    }
+
+    /// Update host transport state before processing the next audio block.
+    /// Zero allocation, real-time safe.
+    pub fn set_transport(&mut self, transport: TransportState) {
+        self.transport = transport;
+    }
+
+    pub fn transport(&self) -> TransportState {
+        self.transport
+    }
+
+    /// MIDI events emitted by [`NodeKind::MidiOutput`] nodes during the most
+    /// recent `process*` block, in timestamp order. Cleared at the start of
+    /// each block. Zero heap allocation.
+    pub fn midi_output_events(&self) -> &[TimedEvent] {
+        &self.midi_output_events
+    }
+
+    #[inline]
+    pub(super) fn advance_transport(&mut self, frames: usize) {
+        if self.transport.valid
+            && self.transport.playing
+            && self.transport.tempo_bpm.is_finite()
+            && self.transport.tempo_bpm > 0.0
+        {
+            let seconds = frames as f64 / f64::from(self.sample_rate);
+            self.transport.ppq_position += seconds * (self.transport.tempo_bpm / 60.0);
+        }
+    }
+
+    pub(super) fn recompute_latency(&mut self) {
+        self.node_latencies.fill(0);
+        for index in 0..self.nodes.len() {
+            if !self.nodes[index].active {
+                continue;
+            }
+            let mut arrival = 0usize;
+            for (port, signal) in self.nodes[index].input_signals.iter().enumerate() {
+                if *signal == SignalKind::Audio
+                    && let Some((src, _)) = self.nodes[index].sources[port]
+                {
+                    arrival = arrival.max(self.node_latencies[src]);
+                }
+            }
+            self.node_latencies[index] = arrival + self.nodes[index].kernel.latency_samples();
+        }
+        self.latency_samples = if let Some(io) = &self.io {
+            io.outputs
+                .iter()
+                .flatten()
+                .map(|&(node, _, _)| self.node_latencies[node])
+                .max()
+                .unwrap_or(0)
+        } else if let Some(output) = self.output_index {
+            self.node_latencies[output]
+        } else {
+            0
+        };
+    }
 }
 
 /// Bounded scalar processing history for a node in a prepared graph. Hosts

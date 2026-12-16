@@ -3,7 +3,8 @@
 pub mod node_catalog;
 pub mod parameter_catalog;
 pub use manifold_node::{
-    PARTIALS_BLOCK_FLOATS, custom_node, events, export_node_module, node_abi, resource,
+    PARTIALS_BLOCK_FLOATS, TransportState, custom_node, events, export_node_module, node_abi,
+    resource,
 };
 
 #[cfg(test)]
@@ -22,22 +23,29 @@ pub mod cv_compare;
 pub mod cv_range;
 pub mod cv_utilities;
 pub mod dc_blocker;
+pub mod denormals;
 pub mod envelope;
 pub mod envelope_follower;
 pub mod extended_additive;
+pub mod feedback_zone;
 pub mod graph;
 pub mod io;
 pub mod lfo;
 pub mod midi_arpeggiator;
+pub mod midi_channel_split;
 pub mod midi_cv;
+pub mod midi_merge;
 pub mod midi_note_filter;
 pub mod midi_note_router;
+pub mod midi_note_split;
 pub mod midi_scale_quantizer;
+pub mod midi_split;
 pub mod midi_switch;
 pub mod midi_transpose;
 pub mod midi_velocity_mapper;
 pub mod noise;
 pub mod oscillator;
+pub use manifold_node::oversample;
 pub mod panner;
 pub mod phrase_gain;
 pub mod pitch_motion;

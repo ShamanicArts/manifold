@@ -134,7 +134,7 @@ impl PhaseVocoder {
         self.synthesis_freq.fill(0.0);
         self.input_write = 0;
         self.output_read = 0;
-        self.hop_write = 0;
+        self.hop_write = self.hop;
         self.stretch_write = 0;
         self.stretch_read = 0.0;
         self.until_hop = self.hop;
@@ -186,7 +186,7 @@ impl PhaseVocoder {
             synthesis_freq: vec![0.0; bins],
             input_write: 0,
             output_read: 0,
-            hop_write: 0,
+            hop_write: hop,
             stretch_write: 0,
             stretch_read: 0.0,
             until_hop: hop,
@@ -449,5 +449,40 @@ mod tests {
             let pitch = 48_000.0 / best_lag as f32;
             assert!((pitch - 329.6).abs() < 15.0, "mode {mode}, pitch {pitch}");
         }
+    }
+
+    #[test]
+    fn mode0_impulse_arrives_at_exact_reported_latency_without_ghost_leak() {
+        let mut params = DEFAULTS;
+        params[0] = 0.0; // pitch mode
+        params[1] = 0.0; // 0 semitones (unity)
+        params[3] = 1.0; // 100% wet
+        params[4] = 9.0; // N = 512
+        let mut vocoder = PhaseVocoder::new(48_000.0, params);
+        let lat = vocoder.latency_samples();
+        assert_eq!(lat, 512);
+        let total = lat * 4;
+        let mut input = vec![0.0f32; total];
+        input[0] = 1.0;
+        let mut left = vec![0.0f32; total];
+        let mut right = vec![0.0f32; total];
+        vocoder.process_planar([&input, &input], [&mut left, &mut right]);
+        let (peak_idx, peak_val) = left
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .unwrap();
+        let ghost_energy: f32 = left[lat * 2..].iter().map(|v| v * v).sum();
+        eprintln!(
+            "phase_vocoder N={lat}: peak_idx={peak_idx} val={peak_val:.4} ghost_energy_2n={ghost_energy:.6}"
+        );
+        assert!(
+            peak_idx.abs_diff(lat) <= 1,
+            "impulse peak must arrive at reported latency {lat} (±1), got {peak_idx} (val={peak_val})"
+        );
+        assert!(
+            ghost_energy < 1e-6,
+            "unexpected 2*N wrap-around ghost energy: {ghost_energy}"
+        );
     }
 }

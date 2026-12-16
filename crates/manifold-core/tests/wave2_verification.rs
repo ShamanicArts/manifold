@@ -1,0 +1,361 @@
+use std::sync::Arc;
+
+use manifold_core::events::EventKind;
+use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
+use manifold_core::voice::VoiceSynth;
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+};
+
+#[test]
+fn green_proof_wave2_liveness_scratch_pool_shrinks_40_node_chain_to_2_buffers() {
+    let mut chain = GraphDescription::default();
+    chain.nodes.push(NodeSpec {
+        id: 1,
+        kind: NodeKind::InputRaw,
+    });
+    for id in 2..=39 {
+        chain.nodes.push(NodeSpec {
+            id,
+            kind: NodeKind::FixedGain { gain: 1.0 },
+        });
+        chain.connections.push(Connection {
+            from: id - 1,
+            output_port: 0,
+            to: id,
+            input_port: 0,
+        });
+    }
+    chain.nodes.push(NodeSpec {
+        id: 40,
+        kind: NodeKind::Output,
+    });
+    chain.connections.push(Connection {
+        from: 39,
+        output_port: 0,
+        to: 40,
+        input_port: 0,
+    });
+
+    let mut pooled = chain.compile(48_000.0, 256).unwrap();
+    let mut dedicated = chain.compile_patchable(48_000.0, 256).unwrap();
+
+    eprintln!(
+        "[GREEN PROOF] 40-node chain scratch pool: pooled={} buffers vs dedicated={} buffers",
+        pooled.scratch_pool_size(),
+        dedicated.scratch_pool_size()
+    );
+    assert_eq!(
+        pooled.scratch_pool_size(),
+        2,
+        "40-node serial chain must reuse only 2 L1-hot scratch buffers"
+    );
+    assert_eq!(dedicated.scratch_pool_size(), 40);
+
+    let input: Vec<f32> = (0..256).map(|i| (i as f32 * 0.03).sin()).collect();
+    let mut pl = vec![0.0f32; 256];
+    let mut pr = vec![0.0f32; 256];
+    let mut dl = vec![0.0f32; 256];
+    let mut dr = vec![0.0f32; 256];
+    pooled.process([&input, &input], [&mut pl, &mut pr]);
+    dedicated.process([&input, &input], [&mut dl, &mut dr]);
+    assert_eq!(
+        pl, dl,
+        "pooled output must be bit-identical to dedicated buffers"
+    );
+    assert_eq!(pr, dr);
+}
+
+#[test]
+fn green_proof_wave2_liveness_diamond_and_cv_feedback_are_bit_identical() {
+    // Diamond + parallel branches + CvFeedback: ensures liveness never aliases
+    // live fan-out sources or CvFeedback previous-block buffers.
+    let mut g = GraphDescription::default();
+    g.nodes.push(NodeSpec {
+        id: 1,
+        kind: NodeKind::InputRaw,
+    });
+    g.nodes.push(NodeSpec {
+        id: 2,
+        kind: NodeKind::FixedGain { gain: 0.5 },
+    });
+    g.nodes.push(NodeSpec {
+        id: 3,
+        kind: NodeKind::FixedGain { gain: 0.25 },
+    });
+    g.nodes.push(NodeSpec {
+        id: 4,
+        kind: NodeKind::Sum2 {
+            gain_a: 1.0,
+            gain_b: 1.0,
+        },
+    });
+    g.nodes.push(NodeSpec {
+        id: 5,
+        kind: NodeKind::Lfo {
+            waveform: 0,
+            rate: 7.0,
+        },
+    });
+    g.nodes.push(NodeSpec {
+        id: 6,
+        kind: NodeKind::CvFeedback,
+    });
+    g.nodes.push(NodeSpec {
+        id: 7,
+        kind: NodeKind::ModulatedGain {
+            base: 0.5,
+            depth: 0.5,
+        },
+    });
+    g.nodes.push(NodeSpec {
+        id: 8,
+        kind: NodeKind::Output,
+    });
+    g.connections.push(Connection {
+        from: 1,
+        output_port: 0,
+        to: 2,
+        input_port: 0,
+    });
+    g.connections.push(Connection {
+        from: 1,
+        output_port: 0,
+        to: 3,
+        input_port: 0,
+    });
+    g.connections.push(Connection {
+        from: 2,
+        output_port: 0,
+        to: 4,
+        input_port: 0,
+    });
+    g.connections.push(Connection {
+        from: 3,
+        output_port: 0,
+        to: 4,
+        input_port: 1,
+    });
+    g.connections.push(Connection {
+        from: 5,
+        output_port: 0,
+        to: 6,
+        input_port: 0,
+    });
+    g.connections.push(Connection {
+        from: 4,
+        output_port: 0,
+        to: 7,
+        input_port: 0,
+    });
+    g.connections.push(Connection {
+        from: 6,
+        output_port: 0,
+        to: 7,
+        input_port: 1,
+    });
+    g.connections.push(Connection {
+        from: 7,
+        output_port: 0,
+        to: 8,
+        input_port: 0,
+    });
+
+    let mut pooled = g.compile(48_000.0, 128).unwrap();
+    let mut dedicated = g.compile_patchable(48_000.0, 128).unwrap();
+    assert!(
+        pooled.scratch_pool_size() < dedicated.scratch_pool_size(),
+        "diamond graph should still reduce scratch pool ({} vs {})",
+        pooled.scratch_pool_size(),
+        dedicated.scratch_pool_size()
+    );
+
+    let input: Vec<f32> = (0..128).map(|i| (i as f32 * 0.11).sin()).collect();
+    let mut pl = vec![0.0f32; 128];
+    let mut pr = vec![0.0f32; 128];
+    let mut dl = vec![0.0f32; 128];
+    let mut dr = vec![0.0f32; 128];
+    for _ in 0..4 {
+        pooled.process([&input, &input], [&mut pl, &mut pr]);
+        dedicated.process([&input, &input], [&mut dl, &mut dr]);
+        assert_eq!(pl, dl);
+        assert_eq!(pr, dr);
+    }
+}
+
+struct AudioRateGainNode {
+    gain: f32,
+}
+impl CustomNode for AudioRateGainNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let gain_audio = ctx.input_param_audio(0).map(|s| s.to_vec());
+        let Some([in_l, in_r]) = ctx.input_audio(0) else {
+            return;
+        };
+        let mut tmp_l = [0.0f32; 64];
+        let mut tmp_r = [0.0f32; 64];
+        for i in 0..frames {
+            let g = gain_audio.as_ref().map_or(self.gain, |buf| buf[i]);
+            tmp_l[i] = in_l[i] * g;
+            tmp_r[i] = in_r[i] * g;
+        }
+        if let Some([out_l, out_r]) = ctx.output_audio(0) {
+            out_l[..frames].copy_from_slice(&tmp_l[..frames]);
+            out_r[..frames].copy_from_slice(&tmp_r[..frames]);
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if id == 0 {
+            self.gain = value;
+            true
+        } else {
+            false
+        }
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        (id == 0).then_some(self.gain)
+    }
+}
+
+struct AudioRateGainFactory(CustomNodeSpec);
+impl CustomNodeFactory for AudioRateGainFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        _sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(AudioRateGainNode { gain: 1.0 }))
+    }
+}
+
+#[test]
+fn green_proof_wave2_audio_rate_parameter_modulation_delivers_every_sample() {
+    let spec = CustomNodeSpec {
+        type_id: "test/audio-rate-gain".into(),
+        display_name: "Audio Rate Gain".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![CustomParamSpec::float(
+            0, "gain", "Gain", -2.0, 2.0, 1.0, "",
+        )],
+    };
+    let mut reg = NodeRegistry::new();
+    reg.register(AudioRateGainFactory(spec.clone())).unwrap();
+
+    // LFO (rate 200 Hz) modulating param 0 of AudioRateGain on a constant 1.0 input.
+    let mut g = GraphDescription::default();
+    g.nodes.push(NodeSpec {
+        id: 1,
+        kind: NodeKind::Constant { value: 1.0 },
+    });
+    g.nodes.push(NodeSpec {
+        id: 2,
+        kind: NodeKind::Lfo {
+            waveform: 0,
+            rate: 200.0,
+        },
+    });
+    g.nodes.push(NodeSpec {
+        id: 3,
+        kind: NodeKind::Custom {
+            spec: Arc::new(spec),
+            config: CustomNodeConfig::new(),
+        },
+    });
+    g.nodes.push(NodeSpec {
+        id: 4,
+        kind: NodeKind::Output,
+    });
+    g.connections.push(Connection {
+        from: 1,
+        output_port: 0,
+        to: 3,
+        input_port: 0,
+    });
+    g.connections.push(Connection {
+        from: 2,
+        output_port: 0,
+        to: 3,
+        input_port: 1,
+    });
+    g.connections.push(Connection {
+        from: 3,
+        output_port: 0,
+        to: 4,
+        input_port: 0,
+    });
+    let mut plan = g
+        .compile_with_registry(48_000.0, 32, false, None, &reg)
+        .unwrap();
+    let silence = [0.0f32; 32];
+    let mut out_l = [0.0f32; 32];
+    let mut out_r = [0.0f32; 32];
+    plan.process([&silence, &silence], [&mut out_l, &mut out_r]);
+    // Every adjacent sample inside the 32-frame span must advance smoothly (not step once per 32 frames!).
+    let changing = out_l
+        .windows(2)
+        .filter(|w| (w[1] - w[0]).abs() > 1e-4)
+        .count();
+    eprintln!(
+        "[GREEN PROOF] Audio-rate param mod inside 32-frame span: {changing}/31 distinct samples"
+    );
+    assert!(
+        changing >= 28,
+        "expected per-sample audio-rate modulation inside 32-frame span, got {changing}/31"
+    );
+}
+
+#[test]
+fn green_proof_wave2_batched_soa_voice_synth_matches_scalar_across_all_8_voices() {
+    let mut scalar = VoiceSynth::new(48_000.0);
+    let mut batched = VoiceSynth::new(48_000.0);
+
+    // Idle voice early-out produces exact zero.
+    let mut idle_l = [1.0f32; 64];
+    let mut idle_r = [1.0f32; 64];
+    batched.process_block(&mut idle_l, &mut idle_r);
+    assert!(idle_l.iter().all(|&x| x == 0.0));
+    assert!(idle_r.iter().all(|&x| x == 0.0));
+
+    // Trigger 8-voice chord across attack, decay, sustain (4-wide SOA path), and release!
+    let notes = [48, 52, 55, 60, 64, 67, 71, 74];
+    for &note in &notes {
+        let ev = EventKind::NoteOn {
+            channel: 0,
+            note,
+            velocity: 100,
+        };
+        scalar.event(ev);
+        batched.event(ev);
+    }
+
+    let mut max_err = 0.0f32;
+    let mut bl = [0.0f32; 256];
+    let mut br = [0.0f32; 256];
+    // Run 40 blocks (~213 ms) covering Attack (10ms) -> Decay (120ms) -> Sustain (4-wide SIMD!)
+    for block in 0..40 {
+        if block == 30 {
+            let off = EventKind::AllNotesOff;
+            scalar.event(off);
+            batched.event(off);
+        }
+        batched.process_block(&mut bl, &mut br);
+        for i in 0..256 {
+            let expected = scalar.process_sample() * std::f32::consts::FRAC_1_SQRT_2;
+            max_err = max_err.max((bl[i] - expected).abs());
+            assert_eq!(bl[i], br[i]);
+        }
+    }
+    eprintln!("[GREEN PROOF] 8-voice batched SOA VoiceSynth max_err vs scalar: {max_err:.2e}");
+    assert!(
+        max_err < 1e-5,
+        "batched VoiceSynth must match scalar within 1e-5, got {max_err}"
+    );
+}

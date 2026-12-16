@@ -2,6 +2,11 @@ use super::*;
 
 pub(super) enum Kernel {
     MidiInput,
+    MidiOutput,
+    MidiMerge(Box<MidiMerge>),
+    MidiChannelSplit(Box<MidiChannelSplit>),
+    MidiNoteSplit(Box<MidiNoteSplit>),
+    FeedbackZone(FeedbackZone),
     // Kernels with large fixed tables (MIDI note maps, the voice synth) are boxed so
     // they do not set the size of every compiled node. Kernels are built off the
     // audio thread, so the box costs nothing there.
@@ -118,9 +123,17 @@ pub(super) struct MixerState {
 }
 
 impl Kernel {
+    pub(super) fn latency_samples(&self) -> usize {
+        match self {
+            Self::Custom { node, .. } => node.latency_samples(),
+            _ => 0,
+        }
+    }
+
     pub(super) fn reset_processing(&mut self) {
         match self {
             Self::MidiInput
+            | Self::MidiOutput
             | Self::InputRaw
             | Self::InputSidechain
             | Self::InputMonitor { .. }
@@ -129,6 +142,10 @@ impl Kernel {
             | Self::LinearBlend { .. }
             | Self::Output => {}
             Self::MidiArpeggiator(node) => node.reset(),
+            Self::MidiMerge(node) => node.reset(),
+            Self::MidiChannelSplit(node) => node.reset(),
+            Self::MidiNoteSplit(node) => node.reset(),
+            Self::FeedbackZone(node) => node.reset(),
             Self::MidiTranspose(node) => node.reset(),
             Self::MidiNoteFilter(node) => node.reset(),
             Self::MidiScaleQuantizer(node) => node.reset(),
@@ -229,6 +246,17 @@ impl Kernel {
     ) -> Result<Self, GraphError> {
         Ok(match kind {
             NodeKind::MidiInput => Self::MidiInput,
+            NodeKind::MidiOutput => Self::MidiOutput,
+            NodeKind::MidiMerge => Self::MidiMerge(Box::default()),
+            NodeKind::MidiChannelSplit { channel } => {
+                Self::MidiChannelSplit(Box::new(MidiChannelSplit::new(*channel)))
+            }
+            NodeKind::MidiNoteSplit { split_note } => {
+                Self::MidiNoteSplit(Box::new(MidiNoteSplit::new(*split_note)))
+            }
+            NodeKind::FeedbackZone { max_delay_samples } => {
+                Self::FeedbackZone(FeedbackZone::new(sample_rate, *max_delay_samples))
+            }
             NodeKind::MidiArpeggiator { rate, mode } => {
                 Self::MidiArpeggiator(Box::new(MidiArpeggiator::new(sample_rate, *rate, *mode)))
             }
@@ -578,6 +606,7 @@ impl Kernel {
             (Self::Panner(node), id) => return node.set_parameter(id, value),
             (Self::Delay(node), id) => return node.set_parameter(id, value),
             (Self::AdEnvelope(node), id) => return node.set_parameter(id, value),
+            (Self::FeedbackZone(node), id) => return node.set_parameter(id, value),
             (Self::Custom { node, .. }, id) => return node.set_parameter(id, value),
             _ => return false,
         }
@@ -617,6 +646,10 @@ impl Kernel {
     pub(super) fn accepts_events(&self) -> bool {
         match self {
             Self::MidiInput
+            | Self::MidiOutput
+            | Self::MidiMerge(_)
+            | Self::MidiChannelSplit(_)
+            | Self::MidiNoteSplit(_)
             | Self::MidiArpeggiator(_)
             | Self::MidiTranspose(_)
             | Self::MidiNoteFilter(_)
@@ -668,6 +701,9 @@ impl Kernel {
             (Kernel::CvSelect(node), id) => node.target_parameter(id),
             (Kernel::AudioSwitch(node), id) => node.target_parameter(id),
             (Kernel::MidiSwitch(node), id) => node.target_parameter(id),
+            (Kernel::MidiChannelSplit(node), id) => node.target_parameter(id),
+            (Kernel::MidiNoteSplit(node), id) => node.target_parameter(id),
+            (Kernel::FeedbackZone(node), id) => node.target_parameter(id),
             (Kernel::CvConvert(node), id) => node.target_parameter(id),
             (Kernel::Clock(node), id) => node.target_parameter(id),
             (Kernel::Ramp(node), id) => node.target_parameter(id),

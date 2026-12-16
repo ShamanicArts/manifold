@@ -24,6 +24,20 @@ fn main() {
                 } => {
                     println!("cc,{channel},{controller},{value}")
                 }
+                EventKind::ChannelPressure { channel, pressure } => {
+                    println!("pressure,{channel},{pressure}")
+                }
+                EventKind::PolyPressure {
+                    channel,
+                    note,
+                    pressure,
+                } => println!("poly-pressure,{channel},{note},{pressure}"),
+                EventKind::NoteExpression {
+                    channel,
+                    note,
+                    expression_id,
+                    value,
+                } => println!("expr,{channel},{note},{expression_id},{value}"),
                 EventKind::Control { index, value } => println!("control,{index},{value}"),
             }
         }

@@ -572,6 +572,9 @@ impl MainVoiceBank {
                 EventKind::AllNotesOff => self.panic(),
                 EventKind::PitchBend { .. }
                 | EventKind::ControlChange { .. }
+                | EventKind::ChannelPressure { .. }
+                | EventKind::PolyPressure { .. }
+                | EventKind::NoteExpression { .. }
                 | EventKind::Control { .. } => {}
             }
             return;
@@ -589,6 +592,9 @@ impl MainVoiceBank {
             EventKind::AllNotesOff => self.panic(),
             EventKind::PitchBend { .. }
             | EventKind::ControlChange { .. }
+            | EventKind::ChannelPressure { .. }
+            | EventKind::PolyPressure { .. }
+            | EventKind::NoteExpression { .. }
             | EventKind::Control { .. } => {}
         }
     }
