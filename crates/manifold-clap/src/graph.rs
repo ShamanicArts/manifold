@@ -15,10 +15,11 @@ use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::events::{
     CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_NOTE_EXPRESSION,
     CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_GESTURE_BEGIN,
-    CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_VALUE, CLAP_TRANSPORT_HAS_BEATS_TIMELINE,
-    CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_PLAYING,
-    clap_event_header, clap_event_midi, clap_event_note, clap_event_note_expression,
-    clap_event_param_gesture, clap_event_param_value, clap_input_events, clap_output_events,
+    CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_MOD, CLAP_EVENT_PARAM_VALUE,
+    CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE,
+    CLAP_TRANSPORT_IS_PLAYING, clap_event_header, clap_event_midi, clap_event_note,
+    clap_event_note_expression, clap_event_param_gesture, clap_event_param_mod,
+    clap_event_param_value, clap_input_events, clap_output_events,
 };
 use clap_sys::ext::audio_ports::{
     CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO, clap_audio_port_info,
@@ -30,8 +31,8 @@ use clap_sys::ext::note_ports::{
     CLAP_NOTE_DIALECT_MIDI_MPE, clap_note_port_info, clap_plugin_note_ports,
 };
 use clap_sys::ext::params::{
-    CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED,
-    CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
+    CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_MODULATABLE,
+    CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
     CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
@@ -1043,6 +1044,7 @@ unsafe extern "C" fn param_info(
     let info = unsafe { &mut *info };
     info.id = HOST_SLOT_BASE + slot as u32;
     info.flags = CLAP_PARAM_IS_AUTOMATABLE
+        | CLAP_PARAM_IS_MODULATABLE
         | if crate::product::EXPORTED && descriptor.is_some_and(|descriptor| descriptor.discrete) {
             CLAP_PARAM_IS_STEPPED
         } else {
@@ -1194,6 +1196,7 @@ static PARAMS: clap_plugin_params = clap_plugin_params {
 
 unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut Runtime) -> bool {
     runtime.automation.clear();
+    runtime.automation_has_value = false;
     runtime.events.clear();
     if list.is_null() {
         return true;
@@ -1250,10 +1253,52 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 if runtime.automation.len() == MAX_AUTOMATION {
                     return false;
                 }
+                runtime.param_base[index] = normalized;
+                runtime.automation_has_value = true;
+                let effective = (normalized + runtime.param_mod[index]).clamp(0.0, 1.0);
                 runtime.automation.push(TimedAutomation {
                     offset,
                     id: u64::from(event.param_id),
-                    normalized,
+                    normalized: effective,
+                });
+            }
+            CLAP_EVENT_PARAM_MOD => {
+                if header.size < std::mem::size_of::<clap_event_param_mod>() as u32 {
+                    return false;
+                }
+                let event = unsafe {
+                    &*(header as *const clap_event_header as *const clap_event_param_mod)
+                };
+                if !event.amount.is_finite() {
+                    return false;
+                }
+                let Some(slot) = event
+                    .param_id
+                    .checked_sub(HOST_SLOT_BASE)
+                    .map(|value| value as usize)
+                else {
+                    continue;
+                };
+                let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
+                    continue;
+                };
+                if runtime.automation.len() == MAX_AUTOMATION {
+                    return false;
+                }
+                let parameter = runtime.prepared.processor.host_parameters()[index];
+                let delta_norm = if crate::product::EXPORTED {
+                    let span = f64::from(parameter.max - parameter.min);
+                    if span > 0.0 { event.amount / span } else { 0.0 }
+                } else {
+                    event.amount
+                };
+                runtime.param_mod[index] = delta_norm as f32;
+                let effective =
+                    (runtime.param_base[index] + runtime.param_mod[index]).clamp(0.0, 1.0);
+                runtime.automation.push(TimedAutomation {
+                    offset,
+                    id: u64::from(event.param_id),
+                    normalized: effective,
                 });
             }
             CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE
@@ -1900,7 +1945,7 @@ unsafe extern "C" fn process(
     if let Some(worker) = runtime.loop_worker.as_mut() {
         worker.service(&runtime.prepared.processor);
     }
-    if scripted_parameter_changed || !runtime.automation.is_empty() || {
+    if scripted_parameter_changed || runtime.automation_has_value || {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             gui_changed

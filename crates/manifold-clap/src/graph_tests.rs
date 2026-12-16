@@ -2778,3 +2778,143 @@ fn clap_per_note_expression_and_mpe_dialect() {
         deactivate(plugin);
     }
 }
+
+#[test]
+fn clap_param_mod_modulates_dsp_nondestructively_without_altering_host_value() {
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.5).unwrap(); // base gain = 0.5 (normalized = 0.25 of 0..2)
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000., 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let id = HOST_SLOT_BASE;
+    let mut info: clap_param_info = unsafe { std::mem::zeroed() };
+    assert!(unsafe { PARAMS.get_info.unwrap()(plugin, 0, &mut info) });
+    assert_ne!(
+        info.flags & CLAP_PARAM_IS_MODULATABLE,
+        0,
+        "CLAP parameter must advertise CLAP_PARAM_IS_MODULATABLE"
+    );
+
+    let mut before_val = -1.0;
+    assert!(unsafe { PARAMS.get_value.unwrap()(plugin, id, &mut before_val) });
+
+    // Send non-destructive +0.25 normalized modulation -> gain moves 0.5 -> 1.0 in DSP,
+    // while PARAMS.get_value() stays untouched at `before_val`!
+    let mod_ev = clap_event_param_mod {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_param_mod>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_PARAM_MOD,
+            flags: 0,
+        },
+        param_id: id,
+        cookie: null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        amount: 0.25,
+    };
+    let ptrs = vec![&mod_ev.header as *const clap_event_header];
+    let in_events = clap_input_events {
+        ctx: &ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    let in_l = [1.0f32; 128];
+    let in_r = [1.0f32; 128];
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 128,
+        transport: null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: null(),
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block) },
+        CLAP_PROCESS_CONTINUE
+    );
+
+    let runtime = unsafe { &*instance.current.load(Ordering::Acquire) };
+    // Gain param range is 0..=8.0: base 0.5 (norm 0.0625) + 0.25 mod = norm 0.3125 => 2.5!
+    let dsp_target = runtime
+        .prepared
+        .processor
+        .node_parameter_target(4, 0)
+        .unwrap();
+    assert!(
+        (dsp_target - 2.5).abs() < 1e-4,
+        "CLAP_EVENT_PARAM_MOD must shift live DSP gain from 0.5 to 2.5, got {dsp_target}"
+    );
+    let mut after_val = -1.0;
+    assert!(unsafe { PARAMS.get_value.unwrap()(plugin, id, &mut after_val) });
+    assert!(
+        (after_val - before_val).abs() < 1e-6,
+        "CLAP_EVENT_PARAM_MOD must be non-destructive to host value: before={before_val}, after={after_val}"
+    );
+
+    // Clearing modulation (amount = 0.0) restores live DSP cleanly to base 0.5!
+    let clear_mod = clap_event_param_mod {
+        amount: 0.0,
+        ..mod_ev
+    };
+    let clear_ptrs = vec![&clear_mod.header as *const clap_event_header];
+    let clear_events = clap_input_events {
+        ctx: &clear_ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    let clear_block = clap_process {
+        in_events: &clear_events,
+        ..block
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &clear_block) },
+        CLAP_PROCESS_CONTINUE
+    );
+    let restored = runtime
+        .prepared
+        .processor
+        .node_parameter_target(4, 0)
+        .unwrap();
+    assert!(
+        (restored - 0.5).abs() < 1e-4,
+        "clearing CLAP_EVENT_PARAM_MOD must restore base gain 0.5, got {restored}"
+    );
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
