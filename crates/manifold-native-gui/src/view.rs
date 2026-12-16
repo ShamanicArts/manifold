@@ -182,32 +182,45 @@ impl PluginView {
         let face = &mut self.face;
         let mut chosen_preset: Option<usize> = None;
         let mut output = self.context.run_ui(input, |ui| {
+            ui.ctx().set_theme(egui::Theme::Dark);
+            ui.visuals_mut().clone_from(&egui::Visuals::dark());
+            ui.visuals_mut().override_text_color = Some(Color32::from_rgb(218, 225, 240));
             if let Some(face) = face.as_ref()
                 && !face.presets().is_empty()
             {
-                egui::Panel::top("manifold_preset_bar").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(face.name());
-                        ui.separator();
-                        let current = face
-                            .selected_preset()
-                            .and_then(|idx| face.presets().get(idx))
-                            .map(|p| p.name.as_str())
-                            .unwrap_or("Presets");
-                        egui::ComboBox::from_id_salt("manifold_factory_presets")
-                            .selected_text(current)
-                            .show_ui(ui, |ui| {
-                                for (idx, preset) in face.presets().iter().enumerate() {
-                                    let selected = face.selected_preset() == Some(idx);
-                                    if ui.selectable_label(selected, &preset.name).clicked() {
-                                        chosen_preset = Some(idx);
+                let bar_frame = egui::Frame::new()
+                    .fill(Color32::from_rgb(15, 23, 36))
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .stroke(egui::Stroke::new(1.0, Color32::from_rgb(32, 46, 70)));
+                egui::Panel::top("manifold_preset_bar")
+                    .frame(bar_frame)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(face.name());
+                            ui.separator();
+                            let current = face
+                                .selected_preset()
+                                .and_then(|idx| face.presets().get(idx))
+                                .map(|p| p.name.as_str())
+                                .unwrap_or("Presets");
+                            egui::ComboBox::from_id_salt("manifold_factory_presets")
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for (idx, preset) in face.presets().iter().enumerate() {
+                                        let selected = face.selected_preset() == Some(idx);
+                                        if ui.selectable_label(selected, &preset.name).clicked() {
+                                            chosen_preset = Some(idx);
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        });
                     });
-                });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| view.frame(ui));
+            } else {
+                view.frame(ui);
             }
-            view.frame(ui);
         });
         if let Some(index) = chosen_preset
             && let Some(face) = self.face.as_mut()
