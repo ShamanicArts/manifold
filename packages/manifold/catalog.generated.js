@@ -3344,11 +3344,17 @@ export const PORT_CATALOG = {
   },
   "limiter": {
     "args": {
-      "a": -1.0,
-      "b": 60.0
+      "a": 0.0
     },
     "code": 25,
-    "configuration": {},
+    "configuration": {
+      "lookaheadMs": {
+        "argument": "a",
+        "default": 0.0,
+        "max": 20.0,
+        "min": 0.0
+      }
+    },
     "inputs": [
       {
         "name": "audio",
@@ -9468,12 +9474,21 @@ export const PORT_CATALOG = {
     ]
   },
   "wave-shaper": {
-    "args": {},
+    "args": {
+      "a": 1.0
+    },
     "capabilities": {
       "transfersLiveState": true
     },
     "code": 37,
-    "configuration": {},
+    "configuration": {
+      "oversample": {
+        "argument": "a",
+        "default": 1.0,
+        "max": 4.0,
+        "min": 1.0
+      }
+    },
     "inputs": [
       {
         "name": "audio",
