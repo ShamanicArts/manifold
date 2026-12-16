@@ -102,3 +102,5 @@ export {
   listCustomNodes,
   registerCustomManifest,
 } from './custom-nodes.js';
+
+export { createReverbEngine, createDelayEngine, REVERB_PRESETS, DELAY_PRESETS } from './engines.js';

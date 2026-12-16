@@ -193,7 +193,7 @@ export function addFeedbackLoop(
     delayMs,
     gain: 1,
   });
-  const fbGain = device.add(`${key}_fb`, gain, { gain: feedback });
+  const fbGain = device.add(`${key}_fb`, gain, { level: feedback });
   const sum = device.add(`${key}_sum`, sum2);
   const send = device.add(`${key}_send`, feedbackSend, {
     config: { busId, maxDelayMs },
@@ -226,7 +226,7 @@ export function addFeedbackLoop(
     blend,
     parameters: Object.freeze({
       delayMs: ret.parameters.delayMs,
-      feedback: fbGain.parameters.gain,
+      feedback: fbGain.parameters.level,
       drive: send.parameters.drive,
       freeze: send.parameters.freeze,
       mix: blend.parameters.mix,

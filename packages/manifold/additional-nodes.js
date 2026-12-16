@@ -491,7 +491,7 @@ export const ADDITIONAL_NODES = {
     parameters: [
       { id: 0, label: 'Size' },
       { id: 1, label: 'Diffusion' },
-      { id: 2, label: 'Stages' },
+      { id: 2, label: 'Stages', discrete: true },
       { id: 3, label: 'Mod rate', unit: 'Hz' },
       { id: 4, label: 'Mod depth' },
       { id: 5, label: 'Width' },
