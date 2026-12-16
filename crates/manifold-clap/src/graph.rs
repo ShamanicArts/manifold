@@ -917,10 +917,20 @@ static LATENCY: clap_plugin_latency = clap_plugin_latency {
     get: Some(latency_get),
 };
 
-/// An authored graph can contain a free-running generator or a playing loop,
-/// and its topology can change while active. The host must keep processing it
-/// after its input becomes quiet. CLAP defines >= INT32_MAX as infinite tail.
-unsafe extern "C" fn tail(_plugin: *const clap_plugin) -> u32 {
+/// Studio graphs can add a free-running generator or looper live, so they
+/// report infinite tail (`>= INT32_MAX`). Exported plug-ins report their real
+/// graph-derived tail (0 / PDC samples for stateless FX, finite decay for
+/// delays/reverbs, infinite only when generators/loopers/feedback exist).
+unsafe extern "C" fn tail(plugin: *const clap_plugin) -> u32 {
+    if crate::product::EXPORTED
+        && let Some(instance) = (unsafe { get(plugin) })
+    {
+        let current = instance.current.load(Ordering::Acquire);
+        if !current.is_null() {
+            return unsafe { (*current).prepared.processor.tail_samples() }
+                .unwrap_or(i32::MAX as u32);
+        }
+    }
     i32::MAX as u32
 }
 

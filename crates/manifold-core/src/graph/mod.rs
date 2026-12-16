@@ -1022,6 +1022,7 @@ pub struct ExecutionPlan {
     patchable: bool,
     has_modulated_nodes: bool,
     latency_samples: usize,
+    tail_samples: Option<u32>,
     node_latencies: Vec<usize>,
     transport: TransportState,
     midi_stack: Vec<(usize, usize, EventKind)>,
@@ -1046,6 +1047,12 @@ impl ExecutionPlan {
     /// Compensation (PDC).
     pub fn latency_samples(&self) -> usize {
         self.latency_samples
+    }
+
+    /// Tail length in samples after audio input goes silent, or `None` for
+    /// infinite tails (generators, synths, loopers, samplers, or feedback loops).
+    pub fn tail_samples(&self) -> Option<u32> {
+        self.tail_samples
     }
 
     /// Number of L1-reused stereo scratch buffers allocated for this compiled plan.

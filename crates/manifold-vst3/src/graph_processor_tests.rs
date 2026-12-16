@@ -2361,3 +2361,128 @@ fn vst3_imidi_mapping_routes_cc_pitch_bend_and_channel_pressure_to_graph() {
     );
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
 }
+
+#[test]
+fn vst3_bypass_parameter_passes_dry_audio_and_stateless_graph_has_zero_tail() {
+    use vst3::ComWrapper;
+    use vst3::Steinberg::Vst::{
+        IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
+        ParameterInfo, ParameterInfo_,
+    };
+
+    // Simple stateless gain=0.0 graph: normal processing outputs silence,
+    // bypass=1.0 must pass dry input through bit-identically, and tail == 0.
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.0).unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    let controller = GraphController::new();
+    let count = unsafe { controller.getParameterCount() };
+    let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { controller.getParameterInfo(count - 1, &mut info) },
+        kResultOk
+    );
+    assert_eq!(info.id, crate::graph_contract::BYPASS_PARAM_ID);
+    assert_ne!(info.flags & ParameterInfo_::ParameterFlags_::kIsBypass, 0);
+
+    let component = GraphProcessor::new();
+    assert_eq!(component.restore_bytes(bytes), kResultOk);
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 64,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+
+    // Stateless gain graph reports exact 0-sample tail.
+    let rt = unsafe { &*component.current.load(Ordering::Acquire) };
+    assert_eq!(rt.prepared.processor.tail_samples(), Some(0));
+
+    struct BypassQueue(f64);
+    impl vst3::Class for BypassQueue {
+        type Interfaces = (IParamValueQueue,);
+    }
+    impl IParamValueQueueTrait for BypassQueue {
+        unsafe fn getParameterId(&self) -> u32 {
+            crate::graph_contract::BYPASS_PARAM_ID
+        }
+        unsafe fn getPointCount(&self) -> i32 {
+            1
+        }
+        unsafe fn getPoint(&self, _: i32, offset: *mut i32, value: *mut f64) -> tresult {
+            unsafe {
+                *offset = 0;
+                *value = self.0;
+            }
+            kResultOk
+        }
+        unsafe fn addPoint(&self, _: i32, _: f64, _: *mut i32) -> tresult {
+            kResultFalse
+        }
+    }
+    struct OneChange(ComPtr<IParamValueQueue>);
+    impl vst3::Class for OneChange {
+        type Interfaces = (IParameterChanges,);
+    }
+    impl IParameterChangesTrait for OneChange {
+        unsafe fn getParameterCount(&self) -> i32 {
+            1
+        }
+        unsafe fn getParameterData(&self, _: i32) -> *mut IParamValueQueue {
+            self.0.as_ptr()
+        }
+        unsafe fn addParameterData(&self, _: *const u32, _: *mut i32) -> *mut IParamValueQueue {
+            std::ptr::null_mut()
+        }
+    }
+
+    let bypass_on = ComWrapper::new(OneChange(
+        ComWrapper::new(BypassQueue(1.0))
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+    ))
+    .to_com_ptr::<IParameterChanges>()
+    .unwrap();
+
+    let (in_l, in_r) = ([0.42_f32; 64], [-0.25_f32; 64]);
+    let (mut out_l, mut out_r) = ([0.0_f32; 64], [0.0_f32; 64]);
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let mut in_bus = AudioBusBuffers {
+        numChannels: 2,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 {
+            channelBuffers32: in_ptrs.as_mut_ptr(),
+        },
+    };
+    let mut out_bus = AudioBusBuffers {
+        numChannels: 2,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 {
+            channelBuffers32: out_ptrs.as_mut_ptr(),
+        },
+    };
+    let mut data = ProcessData {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        numSamples: 64,
+        numInputs: 1,
+        numOutputs: 1,
+        inputs: &mut in_bus,
+        outputs: &mut out_bus,
+        inputParameterChanges: bypass_on.as_ptr(),
+        outputParameterChanges: std::ptr::null_mut(),
+        inputEvents: std::ptr::null_mut(),
+        outputEvents: std::ptr::null_mut(),
+        processContext: std::ptr::null_mut(),
+    };
+    assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
+    assert_eq!(out_l, in_l);
+    assert_eq!(out_r, in_r);
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
