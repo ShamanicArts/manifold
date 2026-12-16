@@ -18,8 +18,9 @@ categories = ["multimedia::audio"]
 # only their node registration, which lets the linker drop their DSP.
 [features]
 default = ["all-packs"]
-all-packs = ["pack-fx", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]
+all-packs = ["pack-fx", "pack-synth", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]
 pack-fx = ["dep:manifold-pack-fx"]
+pack-synth = ["dep:manifold-pack-synth"]
 pack-spectral = []
 pack-main = []
 pack-sampler = ["dep:manifold-pack-sampler"]
@@ -32,6 +33,7 @@ manifold-node = { version = "0.1.0", path = "../manifold-node" }
 # Official packs execute through the same manifold-node-v1 CustomNode port as
 # third-party nodes; they are linked statically and registered on demand.
 manifold-pack-fx = { version = "0.1.0", path = "../manifold-pack-fx", default-features = false, optional = true }
+manifold-pack-synth = { version = "0.1.0", path = "../manifold-pack-synth", default-features = false, optional = true }
 manifold-pack-spectral = { version = "0.1.0", path = "../manifold-pack-spectral", default-features = false }
 manifold-pack-main = { version = "0.1.0", path = "../manifold-pack-main", default-features = false }
 manifold-pack-sampler = { version = "0.1.0", path = "../manifold-pack-sampler", default-features = false, optional = true }
