@@ -259,7 +259,11 @@ impl ExecutionPlan {
         for index in 0..self.nodes.len() {
             let midi_compatible = matches!(
                 self.nodes[index].kernel,
-                Kernel::VoiceSynth(_) | Kernel::MidiTranspose(_)
+                Kernel::VoiceSynth(_)
+                    | Kernel::MidiTranspose(_)
+                    | Kernel::MidiMerge(_)
+                    | Kernel::MidiChannelSplit(_)
+                    | Kernel::MidiNoteSplit(_)
             ) && self.midi_history_matches(index, previous, &previous_id);
             let node = &mut self.nodes[index];
             let old =
@@ -355,6 +359,25 @@ impl ExecutionPlan {
                 {
                     next.transfer_processing_state_from(old);
                     transferred += 1;
+                }
+                (Kernel::MidiMerge(next), Some(Kernel::MidiMerge(old))) if midi_compatible => {
+                    next.transfer_state_from(old);
+                    transferred += 1;
+                }
+                (Kernel::MidiChannelSplit(next), Some(Kernel::MidiChannelSplit(old)))
+                    if midi_compatible =>
+                {
+                    next.transfer_state_from(old);
+                    transferred += 1;
+                }
+                (Kernel::MidiNoteSplit(next), Some(Kernel::MidiNoteSplit(old)))
+                    if midi_compatible =>
+                {
+                    next.transfer_state_from(old);
+                    transferred += 1;
+                }
+                (Kernel::FeedbackZone(next), Some(Kernel::FeedbackZone(old))) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
                 }
                 _ => {}
             }

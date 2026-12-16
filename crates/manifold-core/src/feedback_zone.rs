@@ -113,6 +113,20 @@ impl FeedbackZone {
         self.buf_l.len().saturating_sub(2)
     }
 
+    /// Zero-allocation transfer of delay ring & filter state on live graph swap.
+    pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
+        if self.sample_rate != previous.sample_rate || self.buf_l.len() != previous.buf_l.len() {
+            return false;
+        }
+        self.buf_l.copy_from_slice(&previous.buf_l);
+        self.buf_r.copy_from_slice(&previous.buf_r);
+        self.write = previous.write;
+        self.lp_state = previous.lp_state;
+        self.dc_x = previous.dc_x;
+        self.dc_y = previous.dc_y;
+        true
+    }
+
     pub fn reset(&mut self) {
         self.buf_l.fill(0.0);
         self.buf_r.fill(0.0);

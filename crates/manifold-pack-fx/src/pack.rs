@@ -44,6 +44,22 @@ impl OversampleStage {
             Self::X4(os) => os.reset(),
         }
     }
+
+    /// Zero-allocation FIR history transfer when the oversampling factor matches.
+    fn transfer_state_from(&mut self, previous: &Self) -> bool {
+        match (self, previous) {
+            (Self::Off, Self::Off) => true,
+            (Self::X2(dst), Self::X2(src)) => {
+                **dst = (**src).clone();
+                true
+            }
+            (Self::X4(dst), Self::X4(src)) => {
+                **dst = (**src).clone();
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Processing history (filter/shaper memories) survives identity-matched live
@@ -66,7 +82,11 @@ fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) 
     p
 }
 
-struct AllpassNode(crate::allpass::Allpass);
+fn tail_for_seconds(sample_rate: f32, seconds: f64) -> u32 {
+    (f64::from(sample_rate.max(1.0)) * seconds).ceil() as u32
+}
+
+struct AllpassNode(crate::allpass::Allpass, u32);
 impl CustomNode for AllpassNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -88,6 +108,9 @@ impl CustomNode for AllpassNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct AllpassFactory(CustomNodeSpec);
@@ -102,11 +125,14 @@ impl CustomNodeFactory for AllpassFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(AllpassNode(crate::allpass::Allpass::new(
-            sr,
-            config.get_f32("maxDelayMs").unwrap_or(2000.0),
-            crate::allpass::DEFAULTS,
-        ))))
+        Ok(Box::new(AllpassNode(
+            crate::allpass::Allpass::new(
+                sr,
+                config.get_f32("maxDelayMs").unwrap_or(2000.0),
+                crate::allpass::DEFAULTS,
+            ),
+            tail_for_seconds(sr, 4.0),
+        )))
     }
 }
 
@@ -187,7 +213,7 @@ pub fn bit_crusher_factory() -> BitCrusherFactory {
     })
 }
 
-struct ChorusNode(crate::chorus::Chorus);
+struct ChorusNode(crate::chorus::Chorus, u32);
 impl CustomNode for ChorusNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -209,6 +235,9 @@ impl CustomNode for ChorusNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct ChorusFactory(CustomNodeSpec);
@@ -223,11 +252,10 @@ impl CustomNodeFactory for ChorusFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ChorusNode(crate::chorus::Chorus::new(
-            sr,
-            max_frames,
-            crate::chorus::defaults(),
-        ))))
+        Ok(Box::new(ChorusNode(
+            crate::chorus::Chorus::new(sr, max_frames, crate::chorus::defaults()),
+            tail_for_seconds(sr, 0.5),
+        )))
     }
 }
 
@@ -250,7 +278,7 @@ pub fn chorus_factory() -> ChorusFactory {
     })
 }
 
-struct CombNode(crate::comb::Comb);
+struct CombNode(crate::comb::Comb, u32);
 impl CustomNode for CombNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -272,6 +300,9 @@ impl CustomNode for CombNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct CombFactory(CustomNodeSpec);
@@ -286,11 +317,14 @@ impl CustomNodeFactory for CombFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(CombNode(crate::comb::Comb::new(
-            sr,
-            config.get_f32("maxDelayMs").unwrap_or(2000.0),
-            crate::comb::DEFAULTS,
-        ))))
+        Ok(Box::new(CombNode(
+            crate::comb::Comb::new(
+                sr,
+                config.get_f32("maxDelayMs").unwrap_or(2000.0),
+                crate::comb::DEFAULTS,
+            ),
+            tail_for_seconds(sr, 4.0),
+        )))
     }
 }
 
@@ -429,6 +463,9 @@ impl CustomNode for DistortionNode {
         let Some(prev) = sibling::<Self>(previous) else {
             return false;
         };
+        if !self.oversample.transfer_state_from(&prev.oversample) {
+            return false;
+        }
         self.inner.transfer_processing_state_from(&prev.inner);
         true
     }
@@ -729,7 +766,7 @@ pub fn mid_side_factory() -> MidSideFactory {
     })
 }
 
-struct MultitapDelayNode(crate::multitap_delay::MultitapDelay);
+struct MultitapDelayNode(crate::multitap_delay::MultitapDelay, u32);
 impl CustomNode for MultitapDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -751,6 +788,9 @@ impl CustomNode for MultitapDelayNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct MultitapDelayFactory(CustomNodeSpec);
@@ -771,6 +811,7 @@ impl CustomNodeFactory for MultitapDelayFactory {
                 max_frames,
                 crate::multitap_delay::DEFAULTS,
             ),
+            tail_for_seconds(sr, 4.0),
         )))
     }
 }
@@ -814,7 +855,7 @@ pub fn multitap_delay_factory() -> MultitapDelayFactory {
     })
 }
 
-struct PhaserNode(crate::phaser::Phaser);
+struct PhaserNode(crate::phaser::Phaser, u32);
 impl CustomNode for PhaserNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -836,6 +877,9 @@ impl CustomNode for PhaserNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct PhaserFactory(CustomNodeSpec);
@@ -850,10 +894,10 @@ impl CustomNodeFactory for PhaserFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(PhaserNode(crate::phaser::Phaser::new(
-            sr,
-            crate::phaser::defaults(),
-        ))))
+        Ok(Box::new(PhaserNode(
+            crate::phaser::Phaser::new(sr, crate::phaser::defaults()),
+            tail_for_seconds(sr, 0.5),
+        )))
     }
 }
 
@@ -874,7 +918,7 @@ pub fn phaser_factory() -> PhaserFactory {
     })
 }
 
-struct PitchShifterNode(crate::pitch_shifter::PitchShifter);
+struct PitchShifterNode(crate::pitch_shifter::PitchShifter, u32);
 impl CustomNode for PitchShifterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -896,6 +940,9 @@ impl CustomNode for PitchShifterNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct PitchShifterFactory(CustomNodeSpec);
@@ -912,6 +959,7 @@ impl CustomNodeFactory for PitchShifterFactory {
         let _ = (config, max_frames);
         Ok(Box::new(PitchShifterNode(
             crate::pitch_shifter::PitchShifter::new(sr, max_frames, crate::pitch_shifter::DEFAULTS),
+            tail_for_seconds(sr, 0.5),
         )))
     }
 }
@@ -932,7 +980,7 @@ pub fn pitch_shifter_factory() -> PitchShifterFactory {
     })
 }
 
-struct ResonatorNode(crate::resonator::Resonator);
+struct ResonatorNode(crate::resonator::Resonator, u32);
 impl CustomNode for ResonatorNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -954,6 +1002,9 @@ impl CustomNode for ResonatorNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct ResonatorFactory(CustomNodeSpec);
@@ -968,10 +1019,10 @@ impl CustomNodeFactory for ResonatorFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ResonatorNode(crate::resonator::Resonator::new(
-            sr,
-            crate::resonator::DEFAULTS,
-        ))))
+        Ok(Box::new(ResonatorNode(
+            crate::resonator::Resonator::new(sr, crate::resonator::DEFAULTS),
+            tail_for_seconds(sr, 8.0),
+        )))
     }
 }
 
@@ -990,7 +1041,7 @@ pub fn resonator_factory() -> ResonatorFactory {
     })
 }
 
-struct ReverbNode(crate::reverb::Reverb);
+struct ReverbNode(crate::reverb::Reverb, u32);
 impl CustomNode for ReverbNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -1012,6 +1063,9 @@ impl CustomNode for ReverbNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct ReverbFactory(CustomNodeSpec);
@@ -1026,10 +1080,10 @@ impl CustomNodeFactory for ReverbFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ReverbNode(crate::reverb::Reverb::new(
-            sr,
-            crate::reverb::DEFAULTS,
-        ))))
+        Ok(Box::new(ReverbNode(
+            crate::reverb::Reverb::new(sr, crate::reverb::DEFAULTS),
+            tail_for_seconds(sr, 8.0),
+        )))
     }
 }
 
@@ -1050,7 +1104,7 @@ pub fn reverb_factory() -> ReverbFactory {
     })
 }
 
-struct ReverseDelayNode(crate::reverse_delay::ReverseDelay);
+struct ReverseDelayNode(crate::reverse_delay::ReverseDelay, u32);
 impl CustomNode for ReverseDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -1072,6 +1126,9 @@ impl CustomNode for ReverseDelayNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct ReverseDelayFactory(CustomNodeSpec);
@@ -1088,6 +1145,7 @@ impl CustomNodeFactory for ReverseDelayFactory {
         let _ = (config, max_frames);
         Ok(Box::new(ReverseDelayNode(
             crate::reverse_delay::ReverseDelay::new(sr, max_frames, crate::reverse_delay::DEFAULTS),
+            tail_for_seconds(sr, 4.0),
         )))
     }
 }
@@ -1108,7 +1166,7 @@ pub fn reverse_delay_factory() -> ReverseDelayFactory {
     })
 }
 
-struct ShimmerNode(crate::shimmer::Shimmer);
+struct ShimmerNode(crate::shimmer::Shimmer, u32);
 impl CustomNode for ShimmerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -1130,6 +1188,9 @@ impl CustomNode for ShimmerNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct ShimmerFactory(CustomNodeSpec);
@@ -1144,11 +1205,10 @@ impl CustomNodeFactory for ShimmerFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(ShimmerNode(crate::shimmer::Shimmer::new(
-            sr,
-            max_frames,
-            crate::shimmer::DEFAULTS,
-        ))))
+        Ok(Box::new(ShimmerNode(
+            crate::shimmer::Shimmer::new(sr, max_frames, crate::shimmer::DEFAULTS),
+            tail_for_seconds(sr, 8.0),
+        )))
     }
 }
 
@@ -1170,7 +1230,7 @@ pub fn shimmer_factory() -> ShimmerFactory {
     })
 }
 
-struct StereoDelayNode(crate::stereo_delay::StereoDelay);
+struct StereoDelayNode(crate::stereo_delay::StereoDelay, u32);
 impl CustomNode for StereoDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -1196,6 +1256,9 @@ impl CustomNode for StereoDelayNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct StereoDelayFactory(CustomNodeSpec);
@@ -1212,6 +1275,7 @@ impl CustomNodeFactory for StereoDelayFactory {
         let _ = (config, max_frames);
         Ok(Box::new(StereoDelayNode(
             crate::stereo_delay::StereoDelay::new(sr, crate::stereo_delay::defaults()),
+            tail_for_seconds(sr, 4.0),
         )))
     }
 }
@@ -1315,7 +1379,7 @@ pub fn stereo_widener_factory() -> StereoWidenerFactory {
     })
 }
 
-struct StutterNode(crate::stutter::Stutter);
+struct StutterNode(crate::stutter::Stutter, u32);
 impl CustomNode for StutterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
@@ -1337,6 +1401,9 @@ impl CustomNode for StutterNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
 }
 
 pub struct StutterFactory(CustomNodeSpec);
@@ -1351,11 +1418,10 @@ impl CustomNodeFactory for StutterFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(StutterNode(crate::stutter::Stutter::new(
-            sr,
-            max_frames,
-            crate::stutter::DEFAULTS,
-        ))))
+        Ok(Box::new(StutterNode(
+            crate::stutter::Stutter::new(sr, max_frames, crate::stutter::DEFAULTS),
+            tail_for_seconds(sr, 4.0),
+        )))
     }
 }
 
@@ -1485,6 +1551,9 @@ impl CustomNode for WaveShaperNode {
         let Some(prev) = sibling::<Self>(previous) else {
             return false;
         };
+        if !self.oversample.transfer_state_from(&prev.oversample) {
+            return false;
+        }
         self.inner.transfer_processing_state_from(&prev.inner)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

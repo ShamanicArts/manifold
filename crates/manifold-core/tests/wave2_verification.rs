@@ -359,3 +359,158 @@ fn green_proof_wave2_batched_soa_voice_synth_matches_scalar_across_all_8_voices(
         "batched VoiceSynth must match scalar within 1e-5, got {max_err}"
     );
 }
+
+#[test]
+fn review_fix_feedback_zone_cv_does_not_double_or_clobber_base_param() {
+    let mut g = GraphDescription::default();
+    g.nodes.push(NodeSpec {
+        id: 1,
+        kind: NodeKind::InputRaw,
+    });
+    g.nodes.push(NodeSpec {
+        id: 2,
+        kind: NodeKind::ControlValue { value: 0.25 },
+    });
+    g.nodes.push(NodeSpec {
+        id: 3,
+        kind: NodeKind::FeedbackZone {
+            max_delay_samples: 64,
+        },
+    });
+    g.nodes.push(NodeSpec {
+        id: 4,
+        kind: NodeKind::Output,
+    });
+    g.connections.push(Connection {
+        from: 1,
+        output_port: 0,
+        to: 3,
+        input_port: 0,
+    });
+    // port 2 on FeedbackZone is `feedback` CV (signal_inputs=1, param 0=delay, param 1=feedback)
+    g.connections.push(Connection {
+        from: 2,
+        output_port: 0,
+        to: 3,
+        input_port: 2,
+    });
+    g.connections.push(Connection {
+        from: 3,
+        output_port: 0,
+        to: 4,
+        input_port: 0,
+    });
+
+    let mut plan = g.compile(48_000.0, 64).unwrap();
+    assert!(plan.set_parameter(3, 0, 1.0)); // delay = 1 sample
+    assert!(plan.set_parameter(3, 1, 0.5)); // base feedback = 0.5 (+ 0.25 CV = 0.75)
+
+    let mut in_l = [0.0f32; 8];
+    let in_r = [0.0f32; 8];
+    in_l[0] = 1.0;
+    let mut out_l = [0.0f32; 8];
+    let mut out_r = [0.0f32; 8];
+    plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+
+    // y[0] = 1.0, y[1] = 0.75 * 1.0 = 0.75 (NOT 0.50 from clobbered 0.25+0.25!)
+    assert!(
+        (out_l[1] - 0.75).abs() < 0.02,
+        "expected feedback 0.5 + 0.25 CV = 0.75 at sample 1, got {}",
+        out_l[1]
+    );
+}
+
+#[test]
+fn review_fix_voice_synth_mpe_pressure_and_brightness_affect_audio() {
+    let mut base = VoiceSynth::new(48_000.0);
+    let mut expressed = VoiceSynth::new(48_000.0);
+    let on = EventKind::NoteOn {
+        channel: 1,
+        note: 60,
+        velocity: 100,
+    };
+    base.event(on);
+    expressed.event(on);
+    expressed.event(EventKind::PolyPressure {
+        channel: 1,
+        note: 60,
+        pressure: 127,
+    });
+    expressed.event(EventKind::NoteExpression {
+        channel: 1,
+        note: 60,
+        expression_id: manifold_node::events::note_expression::BRIGHTNESS,
+        value: 0.8,
+    });
+
+    let mut bl = [0.0f32; 512];
+    let mut br = [0.0f32; 512];
+    let mut el = [0.0f32; 512];
+    let mut er = [0.0f32; 512];
+    base.process_block(&mut bl, &mut br);
+    expressed.process_block(&mut el, &mut er);
+
+    let rms_base: f32 = (bl.iter().map(|x| x * x).sum::<f32>() / 512.0).sqrt();
+    let rms_expr: f32 = (el.iter().map(|x| x * x).sum::<f32>() / 512.0).sqrt();
+    assert!(
+        rms_expr > rms_base * 1.2,
+        "MPE pressure + brightness must audibly modulate VoiceSynth: base={rms_base}, expr={rms_expr}"
+    );
+}
+
+#[test]
+fn review_fix_midi_channel_split_broadcasts_wildcard_note_expression() {
+    let mut split = manifold_core::midi_channel_split::MidiChannelSplit::new(3);
+    let mut out = manifold_core::midi_split::SplitEvents::new();
+    let expr = EventKind::NoteExpression {
+        channel: 255,
+        note: 255,
+        expression_id: manifold_node::events::note_expression::TUNING,
+        value: 0.5,
+    };
+    split.handle(expr, &mut out);
+    assert_eq!(out.port(0), &[expr]);
+    assert_eq!(out.port(1), &[expr]);
+}
+
+#[test]
+fn review_fix_constant_cv_and_stateless_fx_report_zero_tail_not_infinite() {
+    let mut g = GraphDescription::default();
+    g.nodes.push(NodeSpec {
+        id: 1,
+        kind: NodeKind::InputRaw,
+    });
+    g.nodes.push(NodeSpec {
+        id: 2,
+        kind: NodeKind::ControlValue { value: 0.5 },
+    });
+    g.nodes.push(NodeSpec {
+        id: 3,
+        kind: NodeKind::Gain { gain: 1.0 },
+    });
+    g.nodes.push(NodeSpec {
+        id: 4,
+        kind: NodeKind::Output,
+    });
+    g.connections.push(Connection {
+        from: 1,
+        output_port: 0,
+        to: 3,
+        input_port: 0,
+    });
+    g.connections.push(Connection {
+        from: 2,
+        output_port: 0,
+        to: 3,
+        input_port: 1,
+    });
+    g.connections.push(Connection {
+        from: 3,
+        output_port: 0,
+        to: 4,
+        input_port: 0,
+    });
+
+    let plan = g.compile(48_000.0, 64).unwrap();
+    assert_eq!(plan.tail_samples(), Some(0));
+}

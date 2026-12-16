@@ -544,6 +544,13 @@ impl ModuleHost {
             .map_or(0, |slot| slot.node.latency_samples() as u32)
     }
 
+    /// Returns `u32::MAX` for infinite tail (`None`), otherwise finite tail samples.
+    pub fn tail(&self, handle: u32) -> u32 {
+        self.slot(handle)
+            .and_then(|slot| slot.node.tail_samples())
+            .unwrap_or(u32::MAX)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn set_transport(
         &mut self,
@@ -872,6 +879,11 @@ macro_rules! export_node_module {
             #[unsafe(no_mangle)]
             pub extern "C" fn manifold_node_latency(handle: u32) -> u32 {
                 with_host(&HOST, init, |host| host.latency(handle))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_tail(handle: u32) -> u32 {
+                with_host(&HOST, init, |host| host.tail(handle))
             }
 
             #[unsafe(no_mangle)]

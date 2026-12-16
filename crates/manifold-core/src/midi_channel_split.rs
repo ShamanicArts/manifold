@@ -80,7 +80,7 @@ impl MidiChannelSplit {
         self.tracker.handle(
             event,
             |channel, _| Self::port_for(selected, channel),
-            |channel| Some(Self::port_for(selected, channel)),
+            |channel| (channel < 16).then(|| Self::port_for(selected, channel)),
             out,
         );
     }

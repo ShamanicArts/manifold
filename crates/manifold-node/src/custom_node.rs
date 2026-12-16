@@ -747,6 +747,14 @@ pub trait CustomNode: Send + Sync + 'static {
         0
     }
 
+    /// Upper-bound tail length in samples after audio input ceases, reported to
+    /// hosts via CLAP `CLAP_EXT_TAIL` and VST3 `getTailSamples()`.
+    /// Return `None` for free-running generators, synths, loopers, samplers, or
+    /// infinite-tail processors; `Some(0)` for stateless/memoryless processors.
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.latency_samples().min(u32::MAX as usize - 1) as u32)
+    }
+
     /// Accept a typed resource (PCM, partial tables, wavetables, ...) between
     /// process blocks. Never called from `process`; implementations may
     /// allocate here and must publish the result before returning. `slot`
