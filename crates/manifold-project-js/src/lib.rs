@@ -4,6 +4,7 @@
 pub mod engine;
 pub mod native_host;
 pub mod package;
+#[cfg(feature = "scripting")]
 mod psychoscript_adapter;
 pub mod publication;
 pub mod worker;
@@ -11,12 +12,31 @@ pub mod worker;
 use std::sync::Arc;
 
 use manifold_core::custom_node::NodeRegistry;
-use manifold_core::events::{EventKind, TimedEvent};
+#[cfg(feature = "scripting")]
+use manifold_core::events::EventKind;
+use manifold_core::events::TimedEvent;
+#[cfg(feature = "scripting")]
 use manifold_native::project::NativeProject;
 use serde_json::{Value, json};
 
 use crate::engine::ScriptEngine;
+#[cfg(feature = "scripting")]
 pub use crate::psychoscript_adapter::CompiledBundle;
+
+#[cfg(not(feature = "scripting"))]
+#[derive(Clone, Debug)]
+pub struct CompiledBundle {
+    _private: (),
+}
+
+#[cfg(not(feature = "scripting"))]
+impl CompiledBundle {
+    pub fn compile(_bundle: &str) -> Result<Self, ScriptError> {
+        Err(ScriptError::Rejected(
+            "scripting feature is disabled in this build".into(),
+        ))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostCommandKind {
@@ -67,6 +87,7 @@ pub enum ScriptError {
     InvalidSession(String),
 }
 
+#[cfg(feature = "scripting")]
 pub(crate) fn parse_command(source: &str, registry: &Arc<NodeRegistry>) -> Option<HostCommand> {
     let value: Value = serde_json::from_str(source).ok()?;
     let id = value["id"].as_u64().filter(|id| *id > 0)?;
@@ -192,11 +213,21 @@ impl ProjectJsRuntime {
         saved: Option<&[u8]>,
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
-        Ok(Self {
-            engine: Box::new(psychoscript_adapter::PsychoscriptEngine::load(
-                bundle, saved, registry,
-            )?),
-        })
+        #[cfg(feature = "scripting")]
+        {
+            Ok(Self {
+                engine: Box::new(psychoscript_adapter::PsychoscriptEngine::load(
+                    bundle, saved, registry,
+                )?),
+            })
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            let _ = (bundle, saved, registry);
+            Err(ScriptError::Rejected(
+                "scripting feature is disabled in this build".into(),
+            ))
+        }
     }
 
     /// Parse and compile a bundle to PsychoScript bytecode once, for any number
@@ -211,11 +242,21 @@ impl ProjectJsRuntime {
         saved: Option<&[u8]>,
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
-        Ok(Self {
-            engine: Box::new(psychoscript_adapter::PsychoscriptEngine::load_compiled(
-                bundle, saved, registry,
-            )?),
-        })
+        #[cfg(feature = "scripting")]
+        {
+            Ok(Self {
+                engine: Box::new(psychoscript_adapter::PsychoscriptEngine::load_compiled(
+                    bundle, saved, registry,
+                )?),
+            })
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            let _ = (bundle, saved, registry);
+            Err(ScriptError::Rejected(
+                "scripting feature is disabled in this build".into(),
+            ))
+        }
     }
 
     /// Continue a live controller from [`Self::save_session_state`] bytes. The
@@ -226,13 +267,23 @@ impl ProjectJsRuntime {
         session_state: &[u8],
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
-        Ok(Self {
-            engine: Box::new(psychoscript_adapter::PsychoscriptEngine::restore_session(
-                bundle,
-                session_state,
-                registry,
-            )?),
-        })
+        #[cfg(feature = "scripting")]
+        {
+            Ok(Self {
+                engine: Box::new(psychoscript_adapter::PsychoscriptEngine::restore_session(
+                    bundle,
+                    session_state,
+                    registry,
+                )?),
+            })
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            let _ = (bundle, session_state, registry);
+            Err(ScriptError::Rejected(
+                "scripting feature is disabled in this build".into(),
+            ))
+        }
     }
 
     /// Save the live controller between calls (`None` on engines that cannot).
