@@ -257,10 +257,13 @@ export interface PolyVoiceScope {
 export interface FeedbackLoopOptions {
   readonly busId?: number;
   readonly delayMs?: number;
+  readonly delayRightMs?: number;
   readonly maxDelayMs?: number;
   readonly feedback?: number;
+  readonly cross?: number;
   readonly drive?: number;
   readonly freeze?: ParameterInput;
+  readonly dcBlock?: ParameterInput;
   readonly mix?: number;
 }
 export interface FeedbackLoopHandle {
@@ -274,9 +277,12 @@ export interface FeedbackLoopHandle {
   readonly blend: DeviceProcessor<'linear-blend'>;
   readonly parameters: {
     readonly delayMs: DeviceParameter;
+    readonly delayRightMs: DeviceParameter;
+    readonly cross: DeviceParameter;
     readonly feedback: DeviceParameter;
     readonly drive: DeviceParameter;
     readonly freeze: DeviceParameter;
+    readonly dcBlock: DeviceParameter;
     readonly mix: DeviceParameter;
   };
 }

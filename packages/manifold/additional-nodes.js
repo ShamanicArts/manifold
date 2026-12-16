@@ -423,6 +423,7 @@ export const ADDITIONAL_NODES = {
       { id: 0, label: 'Gain' },
       { id: 1, label: 'Drive' },
       { id: 2, label: 'Freeze', choices: ['Off', 'On'] },
+      { id: 3, label: 'DC block', choices: ['Off', 'On'] },
     ],
   },
   'feedback-return': {
@@ -430,6 +431,8 @@ export const ADDITIONAL_NODES = {
     parameters: [
       { id: 0, label: 'Delay', unit: 'ms' },
       { id: 1, label: 'Gain' },
+      { id: 2, label: 'Delay R', unit: 'ms' },
+      { id: 3, label: 'Cross' },
     ],
   },
   'mod-delay': {
@@ -484,6 +487,8 @@ export const ADDITIONAL_NODES = {
       },
       { id: 13, label: 'Freeze', choices: ['Off', 'On'] },
       { id: 14, label: 'Mix' },
+      { id: 15, label: 'Insert mix' },
+      { id: 16, label: 'Drift' },
     ],
   },
   diffuser: {
@@ -496,6 +501,8 @@ export const ADDITIONAL_NODES = {
       { id: 4, label: 'Mod depth' },
       { id: 5, label: 'Width' },
       { id: 6, label: 'Mix' },
+      { id: 7, label: 'Warp' },
+      { id: 8, label: 'Drift' },
     ],
   },
   'early-reflections': {
@@ -504,7 +511,7 @@ export const ADDITIONAL_NODES = {
       {
         id: 0,
         label: 'Room',
-        choices: ['Studio', 'Room', 'Chamber', 'Hall', 'Plate', 'Cathedral'],
+        choices: ['Studio', 'Room', 'Chamber', 'Hall', 'Plate', 'Cathedral', 'Custom'],
       },
       { id: 1, label: 'Size' },
       { id: 2, label: 'Pre-delay', unit: 'ms' },
@@ -512,6 +519,7 @@ export const ADDITIONAL_NODES = {
       { id: 4, label: 'Low cut', unit: 'Hz' },
       { id: 5, label: 'Width' },
       { id: 6, label: 'Mix' },
+      { id: 7, label: 'Shape' },
     ],
   },
   'fdn-tank': {
@@ -530,6 +538,11 @@ export const ADDITIONAL_NODES = {
       { id: 10, label: 'Insert mix' },
       { id: 11, label: 'Freeze', choices: ['Off', 'On'] },
       { id: 12, label: 'Mix' },
+      { id: 13, label: 'Warp' },
+      { id: 14, label: 'Tank diffuse' },
+      { id: 15, label: 'Drift' },
+      { id: 16, label: 'Width' },
+      { id: 17, label: 'Ducking' },
     ],
   },
 };

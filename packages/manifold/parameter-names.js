@@ -747,10 +747,13 @@ export const PARAMETER_NAMES = {
     0: 'gain',
     1: 'drive',
     2: 'freeze',
+    3: 'dcBlock',
   },
   'feedback-return': {
     0: 'delayMs',
     1: 'gain',
+    2: 'delayRightMs',
+    3: 'cross',
   },
   'mod-delay': {
     0: 'timeLeftMs',
@@ -768,6 +771,8 @@ export const PARAMETER_NAMES = {
     12: 'divRight',
     13: 'freeze',
     14: 'mix',
+    15: 'insertMix',
+    16: 'drift',
   },
   diffuser: {
     0: 'size',
@@ -777,6 +782,8 @@ export const PARAMETER_NAMES = {
     4: 'modDepth',
     5: 'width',
     6: 'mix',
+    7: 'warp',
+    8: 'drift',
   },
   'early-reflections': {
     0: 'room',
@@ -786,6 +793,7 @@ export const PARAMETER_NAMES = {
     4: 'lowCutHz',
     5: 'width',
     6: 'mix',
+    7: 'shape',
   },
   'fdn-tank': {
     0: 'topology',
@@ -801,5 +809,10 @@ export const PARAMETER_NAMES = {
     10: 'insertMix',
     11: 'freeze',
     12: 'mix',
+    13: 'warp',
+    14: 'tankDiffuse',
+    15: 'drift',
+    16: 'width',
+    17: 'ducking',
   },
 };

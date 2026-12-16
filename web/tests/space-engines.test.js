@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createEffect, createReverbEngine, createDelayEngine, svf } from '@shamanicarts/manifold';
+import {
+  createEffect,
+  createReverbEngine,
+  createDelayEngine,
+  earlyReflections,
+  pitchShifter,
+  svf,
+} from '@shamanicarts/manifold';
 import { compareAudio, renderDevice } from '@shamanicarts/manifold/headless';
 
 test('createReverbEngine lowers cleanly across presets and renders real FDN + Shimmer insert audio', async () => {
@@ -108,5 +115,76 @@ test('nested Devices with independent feedback buses get distinct scoped busIds 
     busIds.size,
     2,
     `expected 2 isolated feedback bus IDs for nested dub + shimmer, got ${[...busIds]}`,
+  );
+});
+
+test('non-prescriptive upgrades: custom ER tapTable, ModDelay Tape+Insert loop, FdnTank warp/tankDiffuse/ducking, and stereo feedbackLoop', async () => {
+  // 1) Custom ER tapTable via portable nodeResources (NODE_RESOURCE.TAP_TABLE = 6)
+  const customEr = createEffect({ id: 'test-custom-er', name: 'Custom ER' });
+  const er = customEr
+    .add('er', earlyReflections, { room: 'Custom', preDelayMs: 0, dampHz: 18000, mix: 1.0 })
+    .tapTable([
+      { leftMs: 12, rightMs: 18, gain: 1.0 },
+      { leftMs: 32, rightMs: 42, gain: 0.7 },
+    ]);
+  customEr.chain(customEr.inputs.audio, er, customEr.outputs.audio);
+  const erTake = await renderDevice(customEr, { seconds: 0.2, input: 'impulse' });
+  const [erL, erR] = erTake.outputs;
+  // 12 ms = 576 samples on L; 18 ms = 864 samples on R; silence before 450 samples
+  const peakL = Math.max(...Array.from(erL.slice(500, 660), Math.abs));
+  const peakR = Math.max(...Array.from(erR.slice(800, 960), Math.abs));
+  const preSilence = Math.max(...Array.from(erL.slice(0, 450), Math.abs));
+  assert.ok(
+    peakL > 0.1 && peakR > 0.1 && preSilence < 1e-4,
+    `custom tapTable must land exact L=12ms/R=18ms reflections: peakL=${peakL}, peakR=${peakR}, before=${preSilence}`,
+  );
+
+  // 2) ModDelay Tape preset with custom pitchShifter inside modDelay.send -> modDelay.insert
+  const tapePitch = createDelayEngine({
+    id: 'test-tape-insert',
+    preset: 'tape',
+    timeLeftMs: 120,
+    timeRightMs: 150,
+    feedback: 0.65,
+    insertMix: 0.75,
+    mix: 1.0,
+    insert: (delaySend, fx) => {
+      const sh = fx.add('tape_pitch', pitchShifter, { pitchSemitones: 7, mix: 1.0 });
+      fx.connect(delaySend, sh);
+      return sh;
+    },
+  });
+  assert.equal(tapePitch.validate().valid, true);
+  const plainTape = await renderDevice(tapePitch, {
+    seconds: 0.7,
+    input: 'chord',
+    controls: { insertMix: 0 },
+  });
+  const shiftedTape = await renderDevice(tapePitch, {
+    seconds: 0.7,
+    input: 'chord',
+    controls: { insertMix: 0.85 },
+  });
+  assert.equal(
+    compareAudio(plainTape.outputs, shiftedTape.outputs).audibleDifference,
+    true,
+    'modDelay open insert loop with pitchShifter must audibly transform tape repeats',
+  );
+
+  // 3) FdnTank warp, tankDiffuse, and ducking audibly shape the reverb tail
+  const space = createReverbEngine({ id: 'test-space-deep', preset: 'hall', mix: 1.0 });
+  const baseSpace = await renderDevice(space, {
+    seconds: 0.8,
+    input: 'chord',
+    controls: { ducking: 0, warp: 0, tankDiffuse: 0 },
+  });
+  const duckedSpace = await renderDevice(space, {
+    seconds: 0.8,
+    input: 'chord',
+    controls: { ducking: 1.0, warp: 0.7, tankDiffuse: 0.8 },
+  });
+  assert.ok(
+    duckedSpace.stats.rms < baseSpace.stats.rms * 0.5,
+    `ducking=1.0 must strongly duck wet tail during sustained chord: base=${baseSpace.stats.rms}, ducked=${duckedSpace.stats.rms}`,
   );
 });

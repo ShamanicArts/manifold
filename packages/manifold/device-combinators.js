@@ -181,16 +181,21 @@ export function addFeedbackLoop(
     fail('feedbackLoop inner builder must be a function (loopIn, device) => stage');
   }
   const busId = options.busId ?? (state.nextFeedbackBusId = (state.nextFeedbackBusId ?? 0) + 1) - 1;
-  const maxDelayMs = options.maxDelayMs ?? Math.max(2000, (options.delayMs ?? 250) + 50);
   const delayMs = options.delayMs ?? 250;
+  const delayRightMs = options.delayRightMs ?? 0;
+  const maxDelayMs = options.maxDelayMs ?? Math.max(2000, Math.max(delayMs, delayRightMs) + 50);
   const feedback = options.feedback ?? 0.5;
+  const cross = options.cross ?? 0.0;
   const drive = options.drive ?? 0.0;
   const freeze = options.freeze ?? 0;
+  const dcBlock = options.dcBlock ?? 1;
   const mix = options.mix ?? 0.5;
 
   const ret = device.add(`${key}_ret`, feedbackReturn, {
     config: { busId, maxDelayMs },
     delayMs,
+    delayRightMs,
+    cross,
     gain: 1,
   });
   const fbGain = device.add(`${key}_fb`, gain, { level: feedback });
@@ -200,6 +205,7 @@ export function addFeedbackLoop(
     gain: 1,
     drive,
     freeze,
+    dcBlock,
   });
   const blend = device.add(`${key}_mix`, linearBlend, { mix });
 
@@ -226,9 +232,12 @@ export function addFeedbackLoop(
     blend,
     parameters: Object.freeze({
       delayMs: ret.parameters.delayMs,
+      delayRightMs: ret.parameters.delayRightMs,
+      cross: ret.parameters.cross,
       feedback: fbGain.parameters.level,
       drive: send.parameters.drive,
       freeze: send.parameters.freeze,
+      dcBlock: send.parameters.dcBlock,
       mix: blend.parameters.mix,
     }),
   });
