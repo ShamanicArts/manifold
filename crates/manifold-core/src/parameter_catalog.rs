@@ -199,6 +199,13 @@ const FEEDBACK_ZONE: [ParameterSpec; 6] = [
     p(4, 0.0, 1.0, 1.0, false),
     p(5, 0.0, 1.0, 0.0, true),
 ];
+const FEEDBACK_SEND: [ParameterSpec; 3] = [
+    p(0, 0.0, 1.25, 0.5, false),
+    p(1, 0.0, 1.0, 0.0, false),
+    p(2, 0.0, 1.0, 0.0, true),
+];
+const FEEDBACK_RETURN: [ParameterSpec; 2] =
+    [p(0, 0.75, 5000.0, 250.0, false), p(1, 0.0, 2.0, 1.0, false)];
 const CV_CONVERT: [ParameterSpec; 1] = [p(0, 0.0, 9.0, 0.0, true)];
 const CLOCK: [ParameterSpec; 4] = [
     p(0, 20.0, 300.0, 120.0, false),
@@ -346,6 +353,8 @@ pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
         "midi-channel-split" => &MIDI_CHANNEL_SPLIT,
         "midi-note-split" => &MIDI_NOTE_SPLIT,
         "feedback-zone" => &FEEDBACK_ZONE,
+        "feedback-send" => &FEEDBACK_SEND,
+        "feedback-return" => &FEEDBACK_RETURN,
         "cv-convert" => &CV_CONVERT,
         "clock" => &CLOCK,
         "ramp" => &RAMP,

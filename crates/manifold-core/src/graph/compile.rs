@@ -197,6 +197,14 @@ impl GraphDescription {
             for (source, _) in sources[index].iter().flatten() {
                 stack.push(*source);
             }
+            if let NodeKind::FeedbackReturn { bus_id, .. } = self.nodes[index].kind {
+                for (send_idx, send_node) in self.nodes.iter().enumerate() {
+                    if matches!(send_node.kind, NodeKind::FeedbackSend { bus_id: b, .. } if b == bus_id)
+                    {
+                        stack.push(send_idx);
+                    }
+                }
+            }
         }
         let mut old_to_new = vec![usize::MAX; self.nodes.len()];
         let order: Vec<usize> = order
@@ -428,6 +436,59 @@ impl GraphDescription {
         };
         let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
 
+        // Allocate pre-sized stereo ring buffers for every unique DAG feedback bus
+        // and bind each FeedbackSend / FeedbackReturn kernel to its bus slot.
+        let mut bus_max_ms: std::collections::BTreeMap<u32, f32> =
+            std::collections::BTreeMap::new();
+        for node in &nodes {
+            match &node.kernel {
+                Kernel::FeedbackSend(s) => {
+                    bus_max_ms.entry(s.bus_id).or_insert(2000.0);
+                }
+                Kernel::FeedbackReturn(r) => {
+                    let entry = bus_max_ms.entry(r.bus_id).or_insert(r.max_delay_ms);
+                    *entry = entry.max(r.max_delay_ms);
+                }
+                _ => {}
+            }
+        }
+        for spec in &self.nodes {
+            if let NodeKind::FeedbackSend {
+                bus_id,
+                max_delay_ms,
+            }
+            | NodeKind::FeedbackReturn {
+                bus_id,
+                max_delay_ms,
+            } = spec.kind
+                && let Some(entry) = bus_max_ms.get_mut(&bus_id)
+            {
+                *entry = entry.max(max_delay_ms);
+            }
+        }
+        let mut feedback_buses = Vec::with_capacity(bus_max_ms.len());
+        let mut bus_slot_map = std::collections::BTreeMap::new();
+        for (bus_id, max_ms) in bus_max_ms {
+            let slot = feedback_buses.len();
+            bus_slot_map.insert(bus_id, slot);
+            feedback_buses.push(super::FeedbackBus::new(bus_id, max_ms, sample_rate));
+        }
+        for node in &mut nodes {
+            match &mut node.kernel {
+                Kernel::FeedbackSend(s) => {
+                    if let Some(&slot) = bus_slot_map.get(&s.bus_id) {
+                        s.bus_slot = slot;
+                    }
+                }
+                Kernel::FeedbackReturn(r) => {
+                    if let Some(&slot) = bus_slot_map.get(&r.bus_id) {
+                        r.bus_slot = slot;
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let tail_samples = compute_graph_tail_samples(
             &self.nodes,
             &old_to_new,
@@ -436,6 +497,7 @@ impl GraphDescription {
             latency_samples,
         );
 
+        let has_feedback_buses = !feedback_buses.is_empty();
         Ok(ExecutionPlan {
             resource_match_scratch: vec![false; nodes.len()],
             output_index,
@@ -449,12 +511,13 @@ impl GraphDescription {
             }),
             id_to_index,
             nodes,
+            feedback_buses,
             sample_rate,
             max_frames,
             scratch_pool,
             silence: vec![0.0; max_frames * 2],
             patchable,
-            has_modulated_nodes,
+            has_modulated_nodes: has_modulated_nodes || has_feedback_buses,
             latency_samples,
             tail_samples,
             node_latencies,
@@ -514,7 +577,11 @@ fn compute_graph_tail_samples(
                     Some(0)
                 }
             }
-            NodeKind::VoiceSynth | NodeKind::FeedbackZone { .. } | NodeKind::CvFeedback => None,
+            NodeKind::VoiceSynth
+            | NodeKind::FeedbackZone { .. }
+            | NodeKind::FeedbackSend { .. }
+            | NodeKind::FeedbackReturn { .. }
+            | NodeKind::CvFeedback => None,
             NodeKind::Delay { max_delay_ms } => {
                 Some(((f64::from(*max_delay_ms) * 0.001 * sr) * 4.0).ceil() as u64)
             }

@@ -103,6 +103,9 @@ impl ExecutionPlan {
         let frames = range.end - range.start;
         self.validate_events(events, frames)
             .map_err(IoError::Event)?;
+        for bus in &mut self.feedback_buses {
+            bus.reset();
+        }
         self.midi_output_events.clear();
         let mut position = 0;
         let mut event_index = 0;
@@ -379,7 +382,30 @@ impl ExecutionPlan {
                 (Kernel::FeedbackZone(next), Some(Kernel::FeedbackZone(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
+                (Kernel::FeedbackSend(next), Some(Kernel::FeedbackSend(old))) => {
+                    next.gain = old.gain;
+                    next.dc_x = old.dc_x;
+                    next.dc_y = old.dc_y;
+                    transferred += 1;
+                }
+                (Kernel::FeedbackReturn(next), Some(Kernel::FeedbackReturn(old))) => {
+                    next.delay_ms = old.delay_ms;
+                    next.gain = old.gain;
+                    transferred += 1;
+                }
                 _ => {}
+            }
+        }
+        // Transfer matching DAG feedback bus rings so live graph swaps preserve delay/reverb tails.
+        for bus in &mut self.feedback_buses {
+            if let Some(old_bus) = previous
+                .feedback_buses
+                .iter()
+                .find(|old| old.bus_id == bus.bus_id && old.left.len() == bus.left.len())
+            {
+                bus.left.copy_from_slice(&old_bus.left);
+                bus.right.copy_from_slice(&old_bus.right);
+                bus.write = old_bus.write;
             }
         }
         // Pack and third-party nodes that declare `transfers_live_state` carry

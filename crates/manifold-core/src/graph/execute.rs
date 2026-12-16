@@ -526,6 +526,9 @@ impl ExecutionPlan {
         frames: usize,
     ) {
         assert!(frames <= self.max_frames);
+        for bus in &mut self.feedback_buses {
+            bus.has_written = false;
+        }
         for index in 0..self.nodes.len() {
             if !self.nodes[index].active {
                 continue;
@@ -663,6 +666,78 @@ impl ExecutionPlan {
                         .get(current.signal_inputs + 1)
                         .and_then(|s| s.map(|_| source(current.signal_inputs + 1, 0)));
                     zone.process_stereo(from_left, from_right, delay_cv, fb_cv, left, right);
+                }
+                Kernel::FeedbackSend(state) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    left.copy_from_slice(from_left);
+                    right.copy_from_slice(from_right);
+                    if let Some(bus) = self.feedback_buses.get_mut(state.bus_slot) {
+                        let write_base = bus.write;
+                        let mask = bus.mask;
+                        let additive = bus.has_written;
+                        let drive_scale = 1.0 + state.drive * 4.0;
+                        let inv_drive = if state.drive > 1e-5 {
+                            1.0 / drive_scale.tanh()
+                        } else {
+                            1.0
+                        };
+                        for i in 0..frames {
+                            let target_g = if state.freeze { 1.0 } else { state.target_gain };
+                            state.gain += (target_g - state.gain) * state.smooth;
+                            let mut xl = from_left[i];
+                            let mut xr = from_right[i];
+                            // 5 Hz 1-pole DC blocker prevents runaway offset in arbitrary nonlinear loops.
+                            let dl = xl - state.dc_x[0] + state.dc_r * state.dc_y[0];
+                            let dr = xr - state.dc_x[1] + state.dc_r * state.dc_y[1];
+                            state.dc_x = [xl, xr];
+                            state.dc_y = [dl, dr];
+                            xl = dl * state.gain;
+                            xr = dr * state.gain;
+                            if state.drive > 1e-5 {
+                                xl = (xl * drive_scale).tanh() * inv_drive;
+                                xr = (xr * drive_scale).tanh() * inv_drive;
+                            }
+                            if !xl.is_finite() {
+                                xl = 0.0;
+                            }
+                            if !xr.is_finite() {
+                                xr = 0.0;
+                            }
+                            let idx = (write_base + i) & mask;
+                            if additive {
+                                bus.left[idx] += xl;
+                                bus.right[idx] += xr;
+                            } else {
+                                bus.left[idx] = xl;
+                                bus.right[idx] = xr;
+                            }
+                        }
+                        bus.has_written = true;
+                    }
+                }
+                Kernel::FeedbackReturn(state) => {
+                    if let Some(bus) = self.feedback_buses.get(state.bus_slot) {
+                        let sr = f64::from(self.sample_rate.max(1.0));
+                        let min_delay = (CONTROL_SUB_BLOCK as f64 + 2.0).max(34.0);
+                        let max_delay =
+                            (bus.left.len().saturating_sub(CONTROL_SUB_BLOCK + 4)) as f64;
+                        let read_origin = bus.write as f64;
+                        for i in 0..frames {
+                            state.delay_ms +=
+                                (state.target_delay_ms - state.delay_ms) * state.smooth;
+                            state.gain += (state.target_gain - state.gain) * state.smooth;
+                            let delay_samples = (f64::from(state.delay_ms) * 0.001 * sr)
+                                .clamp(min_delay, max_delay);
+                            let pos = read_origin - delay_samples + i as f64;
+                            let (rl, rr) = bus.read_cubic(pos);
+                            left[i] = rl * state.gain;
+                            right[i] = rr * state.gain;
+                        }
+                    } else {
+                        left.fill(0.0);
+                        right.fill(0.0);
+                    }
                 }
                 Kernel::InputRaw => {
                     left.copy_from_slice(host_input[0]);
@@ -1301,6 +1376,16 @@ impl ExecutionPlan {
                 }
             }
             self.scratch_pool[current_slot] = current_scratch;
+        }
+        for bus in &mut self.feedback_buses {
+            if !bus.has_written {
+                for i in 0..frames {
+                    let idx = (bus.write + i) & bus.mask;
+                    bus.left[idx] = 0.0;
+                    bus.right[idx] = 0.0;
+                }
+            }
+            bus.write = (bus.write + frames) & bus.mask;
         }
         if let Some(output) = output {
             let out_node = self.output_index.expect("legacy stereo output");

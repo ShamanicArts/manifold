@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 115] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 117] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -822,6 +822,20 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 115] = [
         b: 0.0,
         arg_count: 1,
     },
+    WorkspaceType {
+        id: "feedback-send",
+        code: 120,
+        a: 0.0,
+        b: 2000.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "feedback-return",
+        code: 121,
+        a: 0.0,
+        b: 2000.0,
+        arg_count: 2,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -982,6 +996,20 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             min: 1.0,
             max: Some(crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES as f64),
         }],
+        "feedback-send" | "feedback-return" => &[
+            ConstructorField {
+                name: "busId",
+                argument: 0,
+                min: 0.0,
+                max: Some(63.0),
+            },
+            ConstructorField {
+                name: "maxDelayMs",
+                argument: 1,
+                min: 10.0,
+                max: Some(5000.0),
+            },
+        ],
         "distortion" => &[ConstructorField {
             name: "oversample",
             argument: 0,
@@ -1194,6 +1222,8 @@ impl NodeKind {
             Self::MidiChannelSplit { .. } => "midi-channel-split",
             Self::MidiNoteSplit { .. } => "midi-note-split",
             Self::FeedbackZone { .. } => "feedback-zone",
+            Self::FeedbackSend { .. } => "feedback-send",
+            Self::FeedbackReturn { .. } => "feedback-return",
             Self::Oscillator { .. } => "oscillator",
             Self::ExtendedOscillator { .. } => "extended-oscillator",
             Self::PulseOscillator { .. } => "pulse-oscillator",
@@ -1357,6 +1387,14 @@ impl NodeKind {
                     .round()
                     .clamp(1.0, crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES as f32)
                     as usize,
+            },
+            120 => Self::FeedbackSend {
+                bus_id: a.round().clamp(0.0, 63.0) as u32,
+                max_delay_ms: b.clamp(10.0, 5000.0),
+            },
+            121 => Self::FeedbackReturn {
+                bus_id: a.round().clamp(0.0, 63.0) as u32,
+                max_delay_ms: b.clamp(10.0, 5000.0),
             },
             67 => Self::FixedGain { gain: a },
             22 => Self::EnvelopeFollower {
