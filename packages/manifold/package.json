@@ -84,6 +84,10 @@
       "types": "./confined-runner.d.ts",
       "default": "./confined-runner.js"
     },
+    "./engines": {
+      "types": "./engines.d.ts",
+      "default": "./engines.js"
+    },
     "./SKILL.md": "./SKILL.md"
   },
   "files": [
@@ -168,6 +172,8 @@
     "device-source.js",
     "device-presentation.js",
     "device.d.ts",
+    "engines.js",
+    "engines.d.ts",
     "audio-routing.js",
     "device-midi.js",
     "midi-event.js",

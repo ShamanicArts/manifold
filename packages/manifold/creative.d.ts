@@ -55,3 +55,11 @@ export type {
   CustomNodeManifest,
   CustomNodeConfig,
 } from './custom-nodes.js';
+
+export { createReverbEngine, createDelayEngine, REVERB_PRESETS, DELAY_PRESETS } from './engines.js';
+export type {
+  ReverbPresetName,
+  DelayPresetName,
+  ReverbEngineOptions,
+  DelayEngineOptions,
+} from './engines.js';
