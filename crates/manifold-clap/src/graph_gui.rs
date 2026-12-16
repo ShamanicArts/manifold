@@ -5,7 +5,7 @@ use std::ffi::{CStr, c_char};
 #[cfg(target_os = "linux")]
 use std::io::BufReader;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use clap_sys::ext::gui::{clap_plugin_gui, clap_window};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params};
@@ -15,8 +15,8 @@ use crossbeam_queue::ArrayQueue;
 use manifold_native::parameters::HOST_SLOT_BASE;
 use manifold_plugin_host::editor::{
     CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
-    EditorPreference, EditorRequest, EditorSession, HEIGHT, HIDE_COMMAND, SHOW_COMMAND, WIDTH,
-    creator_parameter_updates,
+    EditorPreference, EditorRequest, EditorSession, HIDE_COMMAND, MAX_HEIGHT, MAX_WIDTH,
+    MIN_HEIGHT, MIN_WIDTH, SHOW_COMMAND, creator_parameter_updates, preferred_size,
 };
 
 use crate::PLUGIN_PATH;
@@ -50,11 +50,16 @@ pub(super) struct GuiState {
     creator: CreatorEdits,
     actions: Mutex<Vec<EditorRequest>>,
     link: EditorLink,
+    width: AtomicU32,
+    height: AtomicU32,
+    scale_milli: AtomicU32,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     inbox: Mutex<manifold_plugin_host::editor::EditorInbox>,
 }
 impl GuiState {
     pub fn new() -> Self {
+        let native = backend(false) == EditorBackend::Native;
+        let (w, h) = preferred_size(crate::product::EDITOR, native);
         Self {
             created: AtomicBool::new(false),
             refresh: AtomicBool::new(false),
@@ -64,6 +69,9 @@ impl GuiState {
             creator: CreatorEdits::new(),
             actions: Mutex::new(Vec::with_capacity(MAX_ACTIONS)),
             link: EditorLink::new(),
+            width: AtomicU32::new(w),
+            height: AtomicU32::new(h),
+            scale_milli: AtomicU32::new(1000),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             inbox: Mutex::new(Default::default()),
         }
@@ -465,27 +473,74 @@ unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
         instance.gui.stop()
     }
 }
-unsafe extern "C" fn scale(_plugin: *const clap_plugin, _value: f64) -> bool {
-    false
-}
-unsafe extern "C" fn size(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
-    if unsafe { get(plugin) }.is_none() || width.is_null() || height.is_null() {
+unsafe extern "C" fn scale(plugin: *const clap_plugin, value: f64) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if !value.is_finite() || !(0.5..=4.0).contains(&value) {
         return false;
     }
-    unsafe {
-        *width = WIDTH;
-        *height = HEIGHT;
+    if backend(instance.has_creator()) != EditorBackend::Native {
+        return false;
+    }
+    instance
+        .gui
+        .scale_milli
+        .store((value * 1000.0).round() as u32, Ordering::Release);
+    if instance.gui.link.is_open() {
+        instance.gui.link.set_scale(value as f32);
     }
     true
 }
-unsafe extern "C" fn can_resize(_plugin: *const clap_plugin) -> bool {
-    false
+unsafe extern "C" fn size(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if width.is_null() || height.is_null() {
+        return false;
+    }
+    unsafe {
+        *width = instance.gui.width.load(Ordering::Acquire);
+        *height = instance.gui.height.load(Ordering::Acquire);
+    }
+    true
+}
+unsafe extern "C" fn can_resize(plugin: *const clap_plugin) -> bool {
+    unsafe { get(plugin) }
+        .is_some_and(|instance| backend(instance.has_creator()) == EditorBackend::Native)
 }
 unsafe extern "C" fn adjust(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
-    unsafe { size(plugin, width, height) }
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if width.is_null() || height.is_null() {
+        return false;
+    }
+    if backend(instance.has_creator()) != EditorBackend::Native {
+        return unsafe { size(plugin, width, height) };
+    }
+    unsafe {
+        *width = (*width).clamp(MIN_WIDTH, MAX_WIDTH);
+        *height = (*height).clamp(MIN_HEIGHT, MAX_HEIGHT);
+    }
+    true
 }
-unsafe extern "C" fn set_size(_plugin: *const clap_plugin, width: u32, height: u32) -> bool {
-    width == WIDTH && height == HEIGHT
+unsafe extern "C" fn set_size(plugin: *const clap_plugin, width: u32, height: u32) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if backend(instance.has_creator()) != EditorBackend::Native {
+        return width == instance.gui.width.load(Ordering::Acquire)
+            && height == instance.gui.height.load(Ordering::Acquire);
+    }
+    let w = width.clamp(MIN_WIDTH, MAX_WIDTH);
+    let h = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
+    instance.gui.width.store(w, Ordering::Release);
+    instance.gui.height.store(h, Ordering::Release);
+    if instance.gui.link.is_open() {
+        instance.gui.link.resize(w, h);
+    }
+    true
 }
 unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_window) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {

@@ -27,9 +27,45 @@ use base64::Engine;
 use manifold_native::parameters::HOST_SLOT_BASE;
 use serde_json::{Value, json};
 
-/// Fixed editor size shared by both formats; neither editor resizes.
+/// Default editor size for WebView/Studio; native egui faces auto-fit height
+/// via [`preferred_size`] and support dynamic resizing + HiDPI scaling.
 pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
+pub const MIN_WIDTH: u32 = 320;
+pub const MIN_HEIGHT: u32 = 160;
+pub const MAX_WIDTH: u32 = 2560;
+pub const MAX_HEIGHT: u32 = 1600;
+
+/// Compute a content-fitted initial logical `(width, height)` for an exported
+/// native egui face, or `(WIDTH, HEIGHT)` for Studio / WebView faces.
+pub fn preferred_size(editor_json: &[u8], native: bool) -> (u32, u32) {
+    if !native || editor_json.is_empty() {
+        return (WIDTH, HEIGHT);
+    }
+    let Ok(device) = serde_json::from_slice::<Value>(editor_json) else {
+        return (WIDTH, HEIGHT);
+    };
+    let has_presets = device["presets"]
+        .as_array()
+        .is_some_and(|list| !list.is_empty());
+    let header: u32 = if has_presets { 58 } else { 24 };
+    let rows: u32 = if let Some(view) = device["presentation"]["view"].as_array() {
+        view.iter()
+            .filter(|item| item["type"] != "keyboard")
+            .map(|item| match item["type"].as_str().unwrap_or("") {
+                "filterResponse" | "waveform" | "spectrum" | "meter" => 150,
+                "section" | "group" => 36,
+                _ => 42,
+            })
+            .sum()
+    } else {
+        device["endpoints"]
+            .as_array()
+            .map(|eps| eps.len() as u32 * 42)
+            .unwrap_or(240)
+    };
+    (560, (header + rows + 24).clamp(180, 680))
+}
 /// Linux companion executable, installed next to the plug-in module.
 pub const CHILD_EDITOR_BINARY: &str = "manifold-editor";
 
@@ -691,6 +727,14 @@ impl EditorLink {
 
     pub fn status(&self, message: &str) {
         self.command(&json!({"kind": "status", "message": message}).to_string());
+    }
+
+    pub fn resize(&self, width: u32, height: u32) -> bool {
+        self.command(&json!({"kind": "resize", "width": width, "height": height}).to_string())
+    }
+
+    pub fn set_scale(&self, pixels_per_point: f32) -> bool {
+        self.command(&json!({"kind": "scale", "pixelsPerPoint": pixels_per_point}).to_string())
     }
 
     pub fn capture_result(&self, ok: bool, message: &str) {

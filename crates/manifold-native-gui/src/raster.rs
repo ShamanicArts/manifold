@@ -61,6 +61,17 @@ impl Raster {
         (self.width, self.height)
     }
 
+    pub fn resize(&mut self, width: usize, height: usize) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if self.width == width && self.height == height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.pixels.resize(width * height, [0.0; 4]);
+    }
+
     /// The frame as 8-bit RGBA.
     pub fn rgba(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
         self.pixels

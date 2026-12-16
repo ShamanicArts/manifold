@@ -56,14 +56,32 @@ fn main() {
                 "discrete": endpoint["discrete"], "normalized": normalized})
         })
         .collect();
-    let mut view = PluginView::new(800, 600);
+    let mut view = PluginView::new(560, 320);
     view.receive_line(
         &json!({"kind": "state", "document": {"controls": controls, "device": device}}).to_string(),
     );
+    let (default_w, default_h) = view.preferred_size().unwrap_or((560, 320));
+    let scale: f32 = arguments.get(5).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let logical_w: u32 = arguments
+        .get(3)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default_w);
+    let logical_h: u32 = arguments
+        .get(4)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default_h);
+    let phys_w = ((logical_w as f32) * scale).round() as usize;
+    let phys_h = ((logical_h as f32) * scale).round() as usize;
+    view.set_scale(scale);
+    view.resize(phys_w, phys_h);
     let started = std::time::Instant::now();
     view.frame(0.0);
     view.frame(0.1);
-    eprintln!("rendered {:?} in {:?}", view.size(), started.elapsed() / 2);
+    eprintln!(
+        "rendered {:?} (scale {scale}x) in {:?}",
+        view.size(),
+        started.elapsed() / 2
+    );
     let (width, height) = view.size();
     let mut file = std::fs::File::create(output).expect("create output");
     write!(file, "P6\n{width} {height}\n255\n").unwrap();
