@@ -18,6 +18,7 @@ import {
 import { addInstance } from './device-instances.js';
 import { declareControl } from './device-controls.js';
 import {
+  addFeedbackLoop,
   addMix,
   addModulate,
   addPoly,
@@ -225,6 +226,9 @@ export function createDevice({ id, name } = {}) {
     },
     wetDry(keyOrSource, sourceOrWet, wetOrOpts, maybeOpts) {
       return addWetDry(device, state, keyOrSource, sourceOrWet, wetOrOpts, maybeOpts);
+    },
+    feedbackLoop(keyOrSource, sourceOrOpts, optsOrBuilder, maybeBuilder) {
+      return addFeedbackLoop(device, state, keyOrSource, sourceOrOpts, optsOrBuilder, maybeBuilder);
     },
     modulate(keyOrSource, sourceOrTarget, targetOrOpts, maybeOpts) {
       return addModulate(device, state, keyOrSource, sourceOrTarget, targetOrOpts, maybeOpts);

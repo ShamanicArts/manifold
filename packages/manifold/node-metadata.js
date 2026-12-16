@@ -489,4 +489,34 @@ export const NODE_METADATA = {
     description:
       'Stereo noise gate and expander with attack, hold, release, range floor, and sidechain key.',
   },
+  'feedback-send': {
+    category: 'Time & Space',
+    description:
+      'DAG-safe sample-accurate audio feedback bus writer with DC blocker, soft drive, and freeze.',
+  },
+  'feedback-return': {
+    category: 'Time & Space',
+    description:
+      'DAG-safe cubic-Hermite audio feedback bus reader (block-size invariant, >=0.75 ms delay).',
+  },
+  'mod-delay': {
+    category: 'Time & Space',
+    description:
+      'Cubic-Hermite stereo modulated delay with Crossfade/Tape varispeed modes, host tempo sync, ping-pong, damping, saturation, and freeze.',
+  },
+  diffuser: {
+    category: 'Time & Space',
+    description:
+      '2-8 stage modulated 4-channel Hadamard scattering diffuser for transient smearing and lush reverb clouds.',
+  },
+  'early-reflections': {
+    category: 'Time & Space',
+    description:
+      '16-tap stereo geometric early reflections generator with 6 room models, pre-delay, wall damping, and stereo width.',
+  },
+  'fdn-tank': {
+    category: 'Time & Space',
+    description:
+      '8-channel Jot FDN reverb tank with Hadamard/Householder/Plate topologies, 3-band RT60 damping, 8-phase mod, freeze, and open stereo insert loop.',
+  },
 };

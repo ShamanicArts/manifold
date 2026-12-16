@@ -208,4 +208,16 @@ export interface NamedParameters {
   'ad-envelope': 'attack' | 'decay' | 'curve' | 'loop';
   /** thresholdDb [-80..0, def -40], attackMs [0.1..100, def 1], holdMs [0..500, def 30], releaseMs [5..2000, def 120], rangeDb [-80..0, def -60], mix [0..1, def 1], sidechain [int 0..1, def 0] */
   'noise-gate': 'thresholdDb' | 'attackMs' | 'holdMs' | 'releaseMs' | 'rangeDb' | 'mix' | 'sidechain';
+  /** gain [0..1.25, def 0.5], drive [0..1, def 0], freeze [int 0..1, def 0] */
+  'feedback-send': 'gain' | 'drive' | 'freeze';
+  /** delayMs [0.75..5000, def 250], gain [0..2, def 1] */
+  'feedback-return': 'delayMs' | 'gain';
+  /** timeLeftMs [1..5000, def 250], timeRightMs [1..5000, def 375], feedback [0..1.15, def 0.45], pingPong [0..1, def 0], mode [int 0..1, def 1], modRateHz [0.05..8, def 0.6], modDepthMs [0..12, def 0.8], lowCutHz [20..2000, def 80], highCutHz [800..20000, def 8000], saturation [0..1, def 0.15], sync [int 0..1, def 0], divLeft [int 0..11, def 5], divRight [int 0..11, def 6], freeze [int 0..1, def 0], mix [0..1, def 0.4] */
+  'mod-delay': 'timeLeftMs' | 'timeRightMs' | 'feedback' | 'pingPong' | 'mode' | 'modRateHz' | 'modDepthMs' | 'lowCutHz' | 'highCutHz' | 'saturation' | 'sync' | 'divLeft' | 'divRight' | 'freeze' | 'mix';
+  /** size [0.1..2.5, def 1], diffusion [0..1, def 0.85], stages [int 2..8, def 4], modRateHz [0.05..5, def 0.45], modDepth [0..1, def 0.35], width [0..1, def 1], mix [0..1, def 1] */
+  'diffuser': 'size' | 'diffusion' | 'stages' | 'modRateHz' | 'modDepth' | 'width' | 'mix';
+  /** room [int 0..5, def 3], size [0.25..2.5, def 1], preDelayMs [0..250, def 10], dampHz [800..18000, def 6500], lowCutHz [20..1000, def 90], width [0..1, def 1], mix [0..1, def 0.35] */
+  'early-reflections': 'room' | 'size' | 'preDelayMs' | 'dampHz' | 'lowCutHz' | 'width' | 'mix';
+  /** topology [int 0..2, def 0], decaySec [0.15..60, def 2.8], size [0.25..3, def 1], highDampHz [500..18000, def 5500], highMult [0.1..1, def 0.45], lowCrossHz [60..600, def 200], bassMult [0.5..2, def 1.15], modRateHz [0.05..4, def 0.45], modDepth [0..1, def 0.35], preDelayMs [0..250, def 0], insertMix [0..1, def 0], freeze [int 0..1, def 0], mix [0..1, def 0.4] */
+  'fdn-tank': 'topology' | 'decaySec' | 'size' | 'highDampHz' | 'highMult' | 'lowCrossHz' | 'bassMult' | 'modRateHz' | 'modDepth' | 'preDelayMs' | 'insertMix' | 'freeze' | 'mix';
 }
