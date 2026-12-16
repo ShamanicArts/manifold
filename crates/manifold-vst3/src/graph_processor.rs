@@ -24,7 +24,9 @@ use manifold_project_js::package::ProjectPackage;
 use manifold_project_js::worker::ProjectScriptWorker;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
-use crate::graph_contract::{DEFAULT_PROJECT, normalized_values, slot_descriptors};
+use crate::graph_contract::{
+    BYPASS_PARAM_ID, DEFAULT_PROJECT, normalized_values, slot_descriptors,
+};
 use crate::graph_controller::GraphController;
 use crate::util::{copy_wstring, read_project_stream, write_stream};
 
@@ -40,6 +42,7 @@ pub(crate) struct GraphProcessor {
     ports: Mutex<io_ports::Ports>,
     sidechain_active: AtomicBool,
     sidechain_arrangement: AtomicU64,
+    bypassed: AtomicBool,
     peer: Mutex<Option<ComPtr<IConnectionPoint>>>,
 }
 
@@ -75,6 +78,7 @@ impl GraphProcessor {
             ports: Mutex::new(io_ports::Ports::new(None, None).unwrap()),
             sidechain_active: AtomicBool::new(false),
             sidechain_arrangement: AtomicU64::new(SpeakerArr::kStereo),
+            bypassed: AtomicBool::new(false),
             peer: Mutex::new(None),
         };
         if crate::product::EXPORTED {
@@ -1280,8 +1284,9 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         let frames = data.numSamples as usize;
         runtime.events.clear();
-        if !unsafe { collect_automation(data.inputParameterChanges, frames, runtime) }
-            || !unsafe { collect_events(data.inputEvents, frames, runtime) }
+        if !unsafe {
+            collect_automation(data.inputParameterChanges, frames, runtime, &self.bypassed)
+        } || !unsafe { collect_events(data.inputEvents, frames, runtime) }
         {
             return kResultFalse;
         }
@@ -1297,6 +1302,19 @@ impl IAudioProcessorTrait for GraphProcessor {
             if !runtime.automation.is_empty() {
                 self.publish_snapshot(runtime);
             }
+            return kResultOk;
+        }
+        if self.bypassed.load(Ordering::Acquire) {
+            if !runtime.automation.is_empty()
+                && runtime
+                    .prepared
+                    .processor
+                    .flush_host_automation(&runtime.automation)
+                    .is_ok()
+            {
+                self.publish_snapshot(runtime);
+            }
+            unsafe { passthrough_bypass_audio(data, frames) };
             return kResultOk;
         }
         let scripted_event =
@@ -1384,6 +1402,13 @@ impl IAudioProcessorTrait for GraphProcessor {
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {
+        if crate::product::EXPORTED {
+            let current = self.current.load(Ordering::Acquire);
+            if !current.is_null() {
+                return unsafe { (*current).prepared.processor.tail_samples() }
+                    .unwrap_or(kInfiniteTail);
+            }
+        }
         kInfiniteTail
     }
 }
@@ -1429,10 +1454,52 @@ unsafe fn audio_bus(
     Some([left, right])
 }
 
+unsafe fn passthrough_bypass_audio(data: &ProcessData, frames: usize) {
+    if data.outputs.is_null() || data.numOutputs <= 0 {
+        return;
+    }
+    for bus_idx in 0..data.numOutputs as usize {
+        let out_bus = unsafe { &mut *data.outputs.add(bus_idx) };
+        let out_ptrs = unsafe { out_bus.__field0.channelBuffers32 };
+        if out_ptrs.is_null() || out_bus.numChannels <= 0 {
+            continue;
+        }
+        let in_bus = if !data.inputs.is_null() && bus_idx < data.numInputs.max(0) as usize {
+            Some(unsafe { &*data.inputs.add(bus_idx) })
+        } else {
+            None
+        };
+        for ch in 0..out_bus.numChannels as usize {
+            let dst = unsafe { *out_ptrs.add(ch) };
+            if dst.is_null() {
+                continue;
+            }
+            let copied = in_bus.is_some_and(|ib| {
+                let in_ptrs = unsafe { ib.__field0.channelBuffers32 };
+                if !in_ptrs.is_null() && ch < ib.numChannels.max(0) as usize {
+                    let src = unsafe { *in_ptrs.add(ch) };
+                    if !src.is_null() {
+                        if src != dst {
+                            unsafe { std::ptr::copy_nonoverlapping(src, dst, frames) };
+                        }
+                        return true;
+                    }
+                }
+                false
+            });
+            if !copied {
+                unsafe { std::slice::from_raw_parts_mut(dst, frames).fill(0.0) };
+            }
+        }
+        out_bus.silenceFlags = 0;
+    }
+}
+
 unsafe fn collect_automation(
     changes: *mut IParameterChanges,
     frames: usize,
     runtime: &mut Runtime,
+    bypassed: &AtomicBool,
 ) -> bool {
     runtime.automation.clear();
     let Some(changes) = (unsafe { ComRef::from_raw(changes) }) else {
@@ -1447,6 +1514,19 @@ unsafe fn collect_automation(
             return false;
         };
         let id = unsafe { queue.getParameterId() };
+        if id == BYPASS_PARAM_ID {
+            let count = unsafe { queue.getPointCount() };
+            if count > 0 {
+                let mut offset = 0_i32;
+                let mut normalized = 0_f64;
+                if unsafe { queue.getPoint(count - 1, &mut offset, &mut normalized) } == kResultOk
+                    && normalized.is_finite()
+                {
+                    bypassed.store(normalized >= 0.5, Ordering::Release);
+                }
+            }
+            continue;
+        }
         if let Some((bus, _)) = crate::graph_contract::decode_midi_param(id, 0.0) {
             let Some(&node) = runtime.midi_nodes.get(bus) else {
                 continue;

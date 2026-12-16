@@ -4,6 +4,10 @@ use manifold_native::parameters::{HostSlots, HostSurface, host_slots, normalized
 use manifold_native::project::NativeProject;
 use std::collections::BTreeMap;
 
+/// Dedicated VST3 bypass parameter ID (`ParameterInfo::kIsBypass`), cleanly
+/// below `MIDI_PARAM_BASE` and above every host parameter slot.
+pub(crate) const BYPASS_PARAM_ID: u32 = MIDI_PARAM_BASE - 1;
+
 /// Dedicated non-colliding VST3 ParamID block for `IMidiMapping` (CC 0–127,
 /// Channel Aftertouch 128, Pitch Bend 129) across up to 16 event buses × 16 channels.
 pub(crate) const MIDI_PARAM_BASE: u32 = 0x4000_0000;
@@ -61,11 +65,11 @@ pub(crate) fn normalized_values(slots: &HostSlots) -> BTreeMap<usize, f64> {
 }
 
 pub(crate) fn host_ids_fit(project: &NativeProject) -> bool {
-    // VST3 reserves the upper half of ParamID for the host, and Manifold
-    // reserves MIDI_PARAM_BASE..0x5000_0000 for IMidiMapping controllers.
+    // VST3 reserves the upper half of ParamID for the host; Manifold reserves
+    // BYPASS_PARAM_ID and MIDI_PARAM_BASE..0x5000_0000 for bypass + IMidiMapping.
     manifold_native::parameters::host_ids_fit(
         project,
         HostSurface::for_product(crate::product::EXPORTED),
-        MIDI_PARAM_BASE - 1,
+        BYPASS_PARAM_ID - 1,
     )
 }

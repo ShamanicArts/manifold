@@ -180,6 +180,11 @@ impl NativeProcessor {
         self.plan.latency_samples()
     }
 
+    /// Tail length in samples after audio input goes silent (`None` = infinite).
+    pub fn tail_samples(&self) -> Option<u32> {
+        self.plan.tail_samples()
+    }
+
     /// Update host transport state before rendering the next audio block.
     pub fn set_transport(&mut self, transport: manifold_core::TransportState) {
         self.plan.set_transport(transport);

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use manifold_native::parameters::{HOST_SLOT_BASE, HostParameterDisplay, host_parameter_displays};
@@ -10,7 +10,9 @@ use manifold_native::project::NativeProject;
 use manifold_project_js::package::ProjectPackage;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
-use crate::graph_contract::{DEFAULT_PROJECT, normalized_values, slot_descriptors};
+use crate::graph_contract::{
+    BYPASS_PARAM_ID, DEFAULT_PROJECT, normalized_values, slot_descriptors,
+};
 use crate::util::{copy_wstring, read_project_stream, utf16_string};
 
 /// The controller shares the processor's process-wide custom node registry.
@@ -30,6 +32,7 @@ pub(crate) struct GraphShared {
     peer: Mutex<Option<ComPtr<IConnectionPoint>>>,
     presentation: Mutex<serde_json::Value>,
     version: AtomicU64,
+    bypassed: AtomicBool,
 }
 
 struct ControllerParameters {
@@ -63,6 +66,9 @@ impl GraphShared {
     }
 
     pub fn has_parameter(&self, id: u32) -> bool {
+        if id == BYPASS_PARAM_ID {
+            return true;
+        }
         GraphController::slot(id).is_some_and(|slot| {
             self.parameters
                 .lock()
@@ -515,18 +521,30 @@ impl GraphShared {
     }
 
     pub fn value(&self, id: u32) -> f64 {
+        if id == BYPASS_PARAM_ID {
+            return if self.bypassed.load(Ordering::Acquire) {
+                1.0
+            } else {
+                0.0
+            };
+        }
         GraphController::slot(id)
             .and_then(|slot| self.parameters.lock().ok()?.normalized.get(&slot).copied())
             .unwrap_or(0.0)
     }
 
     pub fn set_value(&self, id: u32, value: f64) -> bool {
-        let Some(slot) = GraphController::slot(id) else {
-            return false;
-        };
         if !value.is_finite() || !(0. ..=1.).contains(&value) {
             return false;
         }
+        if id == BYPASS_PARAM_ID {
+            self.bypassed.store(value >= 0.5, Ordering::Release);
+            self.version.fetch_add(1, Ordering::Release);
+            return true;
+        }
+        let Some(slot) = GraphController::slot(id) else {
+            return false;
+        };
         let Ok(mut parameters) = self.parameters.lock() else {
             return false;
         };
@@ -675,6 +693,7 @@ impl GraphController {
                     presentation(DEFAULT_PROJECT, &project).expect("authored graph presentation"),
                 ),
                 version: AtomicU64::new(0),
+                bypassed: AtomicBool::new(false),
             }),
         }
     }
@@ -817,8 +836,8 @@ impl IEditControllerTrait for GraphController {
         self.shared
             .parameters
             .lock()
-            .map(|p| p.normalized.len() as i32)
-            .unwrap_or(0)
+            .map(|p| p.normalized.len() as i32 + 1)
+            .unwrap_or(1)
     }
 
     unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
@@ -828,6 +847,19 @@ impl IEditControllerTrait for GraphController {
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
+        if index as usize == parameters.defaults.len() {
+            let info = unsafe { &mut *info };
+            info.id = BYPASS_PARAM_ID;
+            copy_wstring("Bypass", &mut info.title);
+            copy_wstring("Bypass", &mut info.shortTitle);
+            copy_wstring("", &mut info.units);
+            info.stepCount = 1;
+            info.defaultNormalizedValue = 0.0;
+            info.unitId = 0;
+            info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate
+                | ParameterInfo_::ParameterFlags_::kIsBypass;
+            return kResultOk;
+        }
         let Some((&slot, _)) = parameters.defaults.iter().nth(index as usize) else {
             return kInvalidArgument;
         };
@@ -874,6 +906,12 @@ impl IEditControllerTrait for GraphController {
         {
             return kInvalidArgument;
         }
+        if id == BYPASS_PARAM_ID {
+            copy_wstring(if value >= 0.5 { "On" } else { "Off" }, unsafe {
+                &mut *result
+            });
+            return kResultOk;
+        }
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
@@ -892,6 +930,18 @@ impl IEditControllerTrait for GraphController {
     ) -> tresult {
         if !self.shared.has_parameter(id) || result.is_null() {
             return kInvalidArgument;
+        }
+        if id == BYPASS_PARAM_ID {
+            let Some(text) = (unsafe { utf16_string(string, 128) }) else {
+                return kInvalidArgument;
+            };
+            let norm = match text.trim().to_ascii_lowercase().as_str() {
+                "on" | "1" | "true" | "bypass" | "bypassed" => 1.0,
+                "off" | "0" | "false" | "active" => 0.0,
+                _ => return kInvalidArgument,
+            };
+            unsafe { *result = norm };
+            return kResultOk;
         }
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
