@@ -54,12 +54,14 @@ use manifold_native::parameters::{
     host_parameter_displays, host_slots, normalized_host_values,
 };
 use manifold_native::project::NativeProject;
+#[cfg(feature = "scripting")]
+use manifold_plugin_host::InstalledScript;
 use manifold_plugin_host::{
-    GraphHost, GraphRuntime, InstalledScript, MAX_AUTOMATION, MAX_NOTES, PackageUpdate,
-    ProductMeta, StateSnapshot, attach_capture_worker,
-    build_presentation as shared_build_presentation,
+    GraphHost, GraphRuntime, MAX_AUTOMATION, MAX_NOTES, PackageUpdate, ProductMeta, StateSnapshot,
+    attach_capture_worker, build_presentation as shared_build_presentation,
 };
 use manifold_project_js::package::ProjectPackage;
+#[cfg(feature = "scripting")]
 use manifold_project_js::worker::ProjectScriptWorker;
 
 const DEFAULT: &[u8] = crate::product::DEFAULT_GRAPH;
@@ -231,12 +233,14 @@ impl Instance {
         let Ok(package) = ProjectPackage::parse_with_registry(bytes, self.core.registry()) else {
             return false;
         };
-        let Ok(worker) = ProjectScriptWorker::start_with_registry(
+        #[cfg(feature = "scripting")]
+        let worker = match ProjectScriptWorker::start_with_registry(
             package.bundle.clone(),
             package.state().to_vec(),
             Arc::clone(self.core.registry()),
-        ) else {
-            return false;
+        ) {
+            Ok(worker) => worker,
+            Err(_) => return false,
         };
         let Ok(mut script) = self.script.lock() else {
             return false;
@@ -254,15 +258,22 @@ impl Instance {
         ) {
             return false;
         }
-        *script = Some(InstalledScript {
-            package: Some(package_arc),
-            worker,
-            parameter_baseline: Vec::new(),
-            ready_generation: self.next_generation.load(Ordering::Acquire) - 1,
-            in_flight: None,
-            last_completed: None,
-            call_generation: None,
-        });
+        #[cfg(feature = "scripting")]
+        {
+            *script = Some(InstalledScript {
+                package: Some(package_arc),
+                worker,
+                parameter_baseline: Vec::new(),
+                ready_generation: self.next_generation.load(Ordering::Acquire) - 1,
+                in_flight: None,
+                last_completed: None,
+                call_generation: None,
+            });
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            *script = None;
+        }
         true
     }
 
