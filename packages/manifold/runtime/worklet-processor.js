@@ -703,6 +703,19 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               : [data.partials]) {
             if (!this.uploadPartials(partials)) throw new Error('Invalid initial partial set');
           }
+          for (const res of data.nodeResources ?? []) {
+            if (
+              !this.uploadResource(
+                res.nodeId,
+                res.slot ?? 0,
+                res.kind,
+                res.meta ?? [],
+                res.data ?? [],
+              )
+            ) {
+              throw new Error('Invalid initial node resource');
+            }
+          }
           for (const temporal of data.temporals ?? []) {
             if (
               !this.uploadTemporalFrames({

@@ -163,6 +163,7 @@ export function lowerDevice(device, { previous } = {}) {
       for (const [name, value] of Object.entries(declaration.node.values))
         handle.parameter(name).set(value);
       for (const set of declaration.node.partials) graph.partials(handle, set);
+      for (const res of declaration.node.resources ?? []) graph.resource(handle, res);
       if (declaration.node.sample) {
         const { pcm, rate, label } = declaration.node.sample;
         graph.setSampleAsset(handle, pcm, rate, label);

@@ -481,6 +481,8 @@ export const NODE_RESOURCE = Object.freeze({
   TEMPORAL_RAW_FRAMES: 4,
   /** Peak envelope bins (`0..1`) for waveforms or capture strips. */
   PEAKS: 5,
+  /** Custom stereo tap table (`[leftMs, rightMs, gain, ...]`, 3 floats per tap). */
+  TAP_TABLE: 6,
 });
 
 /**

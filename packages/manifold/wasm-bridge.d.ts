@@ -29,6 +29,7 @@ export const NODE_RESOURCE: Readonly<{
   TEMPORAL_FRAMES: 3;
   TEMPORAL_RAW_FRAMES: 4;
   PEAKS: 5;
+  TAP_TABLE: 6;
 }>;
 
 export interface NodeResource {

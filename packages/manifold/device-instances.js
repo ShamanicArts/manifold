@@ -81,6 +81,7 @@ export function addInstance(device, state, key, definition, options = {}) {
         )
       : { ...(definition.defaults ?? {}) },
     partials: [],
+    resources: [],
     sample: null,
   };
   const parameters = Object.fromEntries(
@@ -156,6 +157,47 @@ export function addInstance(device, state, key, definition, options = {}) {
         fail('sample expects interleaved stereo Float32Array PCM and { rate, label }');
       node.sample = { pcm: new Float32Array(pcm), rate, label };
       return instance;
+    },
+    // Generic typed float resource delivered to CustomNode::receive_resource.
+    resource({ slot = 0, kind, meta = [], data }) {
+      if (
+        !Number.isInteger(slot) ||
+        slot < 0 ||
+        !Number.isInteger(kind) ||
+        kind <= 0 ||
+        (!Array.isArray(data) && !ArrayBuffer.isView(data))
+      ) {
+        fail('resource expects { slot?, kind, meta?, data }');
+      }
+      const metaNums = Array.from(meta ?? [], Number);
+      const dataNums = Array.from(data, Number);
+      if (metaNums.some((v) => !Number.isFinite(v)) || dataNums.some((v) => !Number.isFinite(v))) {
+        fail('resource meta and data must contain finite numbers');
+      }
+      node.resources = [
+        ...node.resources.filter((r) => !(r.slot === slot && r.kind === kind)),
+        { slot, kind, meta: metaNums, data: dataNums },
+      ];
+      return instance;
+    },
+    // Convenience helper for earlyReflections custom stereo tap geometry (NODE_RESOURCE.TAP_TABLE = 6).
+    tapTable(taps) {
+      if (!Array.isArray(taps) || taps.length === 0 || taps.length > 16) {
+        fail(
+          'tapTable expects an array of 1..16 taps ({ leftMs, rightMs, gain } or [leftMs, rightMs, gain])',
+        );
+      }
+      const packed = [];
+      for (const tap of taps) {
+        const [l, r, g] = Array.isArray(tap)
+          ? tap
+          : [tap?.leftMs ?? tap?.ms, tap?.rightMs ?? tap?.leftMs ?? tap?.ms, tap?.gain ?? 1];
+        if (![l, r, g].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          fail('Each tapTable entry must have finite leftMs, rightMs, and gain numbers');
+        }
+        packed.push(l, r, g);
+      }
+      return instance.resource({ slot: 0, kind: 6, meta: [], data: packed });
     },
   });
   if (Object.keys(initial).length) instance.configure(initial);

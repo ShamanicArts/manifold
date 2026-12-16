@@ -440,6 +440,22 @@ self.onmessage = async ({ data }) => {
         view.set(target.values, 1);
         if (wasm.manifold_resource_commit() !== 1) throw new Error('Partial set loading failed');
       }
+      for (const res of data.project.nodeResources ?? []) {
+        const meta = res.meta ?? [];
+        const payload = res.data ?? [];
+        const ptr = wasm.manifold_resource_begin(
+          res.nodeId,
+          res.slot ?? 0,
+          res.kind,
+          meta.length,
+          payload.length,
+        );
+        if (!ptr) throw new Error('Node resource preparation failed');
+        const view = new Float32Array(wasm.memory.buffer, ptr, meta.length + payload.length);
+        if (meta.length) view.set(meta, 0);
+        if (payload.length) view.set(payload, meta.length);
+        if (wasm.manifold_resource_commit() !== 1) throw new Error('Node resource loading failed');
+      }
       for (const binding of data.project.sampleBindings ?? []) {
         if (
           wasm.manifold_resource_export(
