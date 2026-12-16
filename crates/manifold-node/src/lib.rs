@@ -29,6 +29,12 @@ pub mod resource {
     /// Custom stereo tap table for early-reflections / multi-tap geometry:
     /// `data` = packed `[left_ms, right_ms, gain, ...]` (3 floats per tap).
     pub const TAP_TABLE: u32 = 6;
+    /// Custom 2D wavetable bank: `meta` = `[frame_count, frame_size]`,
+    /// `data` = concatenated single-cycle waveforms (`frame_count * frame_size` floats).
+    pub const WAVETABLE: u32 = 7;
+    /// Custom physical modal resonator table:
+    /// `data` = packed `[freq_ratio, decay_mult, amp, ...]` (3 floats per mode, up to 16 modes).
+    pub const MODAL_TABLE: u32 = 8;
 }
 
 pub type NodeId = u64;

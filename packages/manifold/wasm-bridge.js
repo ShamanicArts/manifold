@@ -483,6 +483,10 @@ export const NODE_RESOURCE = Object.freeze({
   PEAKS: 5,
   /** Custom stereo tap table (`[leftMs, rightMs, gain, ...]`, 3 floats per tap). */
   TAP_TABLE: 6,
+  /** Custom 2D wavetable bank: meta `[frameCount, frameSize]`, data = concatenated frames. */
+  WAVETABLE: 7,
+  /** Custom modal resonator table (`[ratio, decayMult, amp, ...]`, 3 floats per mode). */
+  MODAL_TABLE: 8,
 });
 
 /**
