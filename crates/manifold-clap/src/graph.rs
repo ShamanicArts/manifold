@@ -1357,6 +1357,13 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 if !event.amount.is_finite() {
                     return false;
                 }
+                if event.note_id != -1
+                    || event.port_index != -1
+                    || event.channel != -1
+                    || event.key != -1
+                {
+                    continue;
+                }
                 let Some(slot) = event
                     .param_id
                     .checked_sub(HOST_SLOT_BASE)
@@ -1824,8 +1831,10 @@ fn drain_gui(
             let slot = (message.id - HOST_SLOT_BASE) as usize;
             if let Some(runtime) = runtime.as_deref_mut() {
                 if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() {
+                    runtime.param_base[index] = message.value;
+                    let effective = (message.value + runtime.param_mod[index]).clamp(0.0, 1.0);
                     let descriptor = runtime.prepared.processor.host_parameters()[index];
-                    if let Some(physical) = descriptor.from_normalized(message.value) {
+                    if let Some(physical) = descriptor.from_normalized(effective) {
                         let _ = runtime.prepared.processor.set_parameter(
                             (descriptor.node as u32).into(),
                             descriptor.local_id,
@@ -1833,10 +1842,8 @@ fn drain_gui(
                         );
                     }
                 }
-            } else {
-                if let Ok(bank) = instance.values.lock() {
-                    bank.write_slot(slot, message.value);
-                }
+            } else if let Ok(bank) = instance.values.lock() {
+                bank.write_slot(slot, message.value);
             }
             changed = true;
         }
@@ -1892,6 +1899,7 @@ unsafe extern "C" fn process(
         instance.live_routes.apply(&mut runtime.prepared.processor)
     {
         if accepted {
+            instance.record_published_latency(runtime.prepared.processor.latency_samples());
             instance.snapshot(runtime);
             instance
                 .published_generation
