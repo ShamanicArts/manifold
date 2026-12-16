@@ -32,6 +32,7 @@ pub struct ProjectPackage {
     pub version: String,
     pub bundle: String,
     pub bundle_sha256: String,
+    pub presentation: Option<Value>,
     state: Vec<u8>,
     registry: Arc<NodeRegistry>,
 }
@@ -61,21 +62,53 @@ impl ProjectPackage {
     ) -> Result<Self, PackageError> {
         let value: Value =
             serde_json::from_slice(bytes).map_err(|error| PackageError::Json(error.to_string()))?;
-        if !exact_keys(
-            &value,
-            &[
-                "format",
-                "schemaVersion",
-                "packageId",
-                "packageVersion",
-                "control",
-                "state",
-            ],
-        ) || value["format"] != "manifold.package"
-            || value["schemaVersion"] != 1
-        {
+        let has_presentation = value
+            .as_object()
+            .is_some_and(|object| object.contains_key("presentation"));
+        let keys_ok = if has_presentation {
+            exact_keys(
+                &value,
+                &[
+                    "format",
+                    "schemaVersion",
+                    "packageId",
+                    "packageVersion",
+                    "control",
+                    "presentation",
+                    "state",
+                ],
+            )
+        } else {
+            exact_keys(
+                &value,
+                &[
+                    "format",
+                    "schemaVersion",
+                    "packageId",
+                    "packageVersion",
+                    "control",
+                    "state",
+                ],
+            )
+        };
+        if !keys_ok || value["format"] != "manifold.package" || value["schemaVersion"] != 1 {
             return Err(PackageError::Invalid("package format"));
         }
+        let presentation = if has_presentation {
+            let face = &value["presentation"];
+            let valid_face = face.as_object().is_some_and(|obj| {
+                obj.get("view").is_some_and(Value::is_array)
+                    && obj
+                        .keys()
+                        .all(|k| k == "view" || (k == "webView" && obj[k].is_object()))
+            });
+            if !valid_face {
+                return Err(PackageError::Invalid("presentation"));
+            }
+            Some(face.clone())
+        } else {
+            None
+        };
         let id = value["packageId"]
             .as_str()
             .filter(|id| valid_label(id))
@@ -112,6 +145,7 @@ impl ProjectPackage {
             version: version.into(),
             bundle: bundle.into(),
             bundle_sha256: actual_hash,
+            presentation,
             state,
             registry: Arc::clone(registry),
         })
@@ -130,14 +164,18 @@ impl ProjectPackage {
             .map_err(|error| PackageError::Project(format!("{error:?}")))?;
         let state: Value =
             serde_json::from_slice(state).map_err(|error| PackageError::Json(error.to_string()))?;
-        let encoded = serde_json::to_vec(&json!({
+        let mut payload = json!({
             "format": "manifold.package", "schemaVersion": 1,
             "packageId": self.id, "packageVersion": self.version,
             "control": { "language": "javascript", "format": "iife",
                 "bundle": self.bundle, "sha256": self.bundle_sha256 },
             "state": state,
-        }))
-        .map_err(|error| PackageError::Json(error.to_string()))?;
+        });
+        if let Some(presentation) = &self.presentation {
+            payload["presentation"] = presentation.clone();
+        }
+        let encoded =
+            serde_json::to_vec(&payload).map_err(|error| PackageError::Json(error.to_string()))?;
         Ok(encoded)
     }
 
