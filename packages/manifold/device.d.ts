@@ -228,6 +228,32 @@ export interface PolyVoiceScope {
     map: M,
   ): Readonly<{ [K in keyof M]: DeviceParameter }>;
 }
+export interface FeedbackLoopOptions {
+  readonly busId?: number;
+  readonly delayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly feedback?: number;
+  readonly drive?: number;
+  readonly freeze?: ParameterInput;
+  readonly mix?: number;
+}
+export interface FeedbackLoopHandle {
+  readonly busId: number;
+  readonly output: DevicePort<'audio', 'outputs'>;
+  readonly wet: DevicePort<'audio', 'outputs'>;
+  readonly send: DeviceProcessor<'feedback-send'>;
+  readonly ret: DeviceProcessor<'feedback-return'>;
+  readonly fbGain: DeviceProcessor<'gain'>;
+  readonly sum: DeviceProcessor<'sum2'>;
+  readonly blend: DeviceProcessor<'linear-blend'>;
+  readonly parameters: {
+    readonly delayMs: DeviceParameter;
+    readonly feedback: DeviceParameter;
+    readonly drive: DeviceParameter;
+    readonly freeze: DeviceParameter;
+    readonly mix: DeviceParameter;
+  };
+}
 export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
   readonly inputs: Readonly<I>;
   readonly outputs: Readonly<O>;
@@ -333,6 +359,27 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     wetStages: DeviceStage | readonly DeviceStage[],
     options?: { readonly mix?: number },
   ): DeviceProcessor<'linear-blend'>;
+  /** DAG-safe sample-accurate audio feedback loop around an arbitrary inner FX subgraph. */
+  feedbackLoop(
+    name: string,
+    source: DeviceStage,
+    options?: FeedbackLoopOptions,
+    buildInner?: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
+  feedbackLoop(
+    name: string,
+    source: DeviceStage,
+    buildInner: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
+  feedbackLoop(
+    source: DeviceStage,
+    options?: FeedbackLoopOptions,
+    buildInner?: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
+  feedbackLoop(
+    source: DeviceStage,
+    buildInner: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
   /** Scale and bias a control signal into a modulation input via attenuverterBias. Name may be omitted. */
   modulate(
     name: string,

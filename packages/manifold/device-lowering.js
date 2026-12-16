@@ -132,12 +132,30 @@ export function lowerDevice(device, { previous } = {}) {
   }
   const inputNode = (pair) =>
     isDefaultPair(pair) ? root.inputs.get(pair[0].ref) : selected.get(inputNodeName(pair)).handle;
+  // Scope feedback-send / feedback-return bus IDs per nested Device context so
+  // multiple sub-devices (e.g. parallel reverb/delay engines or poly voices)
+  // never collide on bus 0 when flattened into one GraphWorkspace.
+  const scopedBusIds = new Map();
+  let nextScopedBusId = 0;
+  const resolveBusId = (context, localBusId) => {
+    const key = `${context.path}#${Math.round(Number(localBusId) || 0)}`;
+    if (!scopedBusIds.has(key)) {
+      if (nextScopedBusId > 63) fail('Device exceeded the 64 simultaneous feedback bus limit');
+      scopedBusIds.set(key, nextScopedBusId++);
+    }
+    return scopedBusIds.get(key);
+  };
   for (const declaration of declarations.sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   )) {
+    const rawConfig = declaration.config ?? {};
+    const config =
+      declaration.type === 'feedback-send' || declaration.type === 'feedback-return'
+        ? { ...rawConfig, busId: resolveBusId(declaration.context, rawConfig.busId) }
+        : rawConfig;
     const handle = graph.add(declaration.type, {
       id: allocate(declaration.path),
-      config: declaration.config ?? {},
+      config,
     });
     graph.registerInstance(declaration.path, handle);
     if (declaration.node) {

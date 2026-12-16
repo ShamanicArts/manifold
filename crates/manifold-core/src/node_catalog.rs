@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 117] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 121] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -836,6 +836,34 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 117] = [
         b: 2000.0,
         arg_count: 2,
     },
+    WorkspaceType {
+        id: "mod-delay",
+        code: 122,
+        a: 5000.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "diffuser",
+        code: 123,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "early-reflections",
+        code: 124,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "fdn-tank",
+        code: 125,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -847,7 +875,7 @@ pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
 /// `PACK_CONSTRUCTOR_ARGS` in `packages/manifold/pack-manifest.js`.
 pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
-        "allpass" | "comb" => &["maxDelayMs"],
+        "allpass" | "comb" | "mod-delay" => &["maxDelayMs"],
         "distortion" => &["oversample"],
         "limiter" => &["lookaheadMs", "truePeak"],
         "loop-capture" => &["capacitySeconds", "mix"],
@@ -1095,6 +1123,12 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             argument: 0,
             min: 0.1,
             max: Some(2000.0_f64),
+        }],
+        "mod-delay" => &[ConstructorField {
+            name: "maxDelayMs",
+            argument: 0,
+            min: 10.0,
+            max: Some(5000.0_f64),
         }],
         "delay" => &[ConstructorField {
             name: "maxDelayMs",
