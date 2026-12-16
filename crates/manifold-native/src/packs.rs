@@ -29,6 +29,8 @@ pub fn official_registry() -> &'static NodeRegistry {
 pub fn register_official_packs(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     #[cfg(feature = "pack-fx")]
     manifold_pack_fx::pack::register_all(registry)?;
+    #[cfg(feature = "pack-synth")]
+    manifold_pack_synth::pack::register_all(registry)?;
     #[cfg(feature = "pack-spectral")]
     manifold_pack_spectral::pack::register_all(registry)?;
     #[cfg(feature = "pack-sampler")]

@@ -2058,6 +2058,7 @@ dependencies = [
  "manifold-pack-main",
  "manifold-pack-sampler",
  "manifold-pack-spectral",
+ "manifold-pack-synth",
  "serde_json",
 ]
 
@@ -2086,6 +2087,7 @@ dependencies = [
  "manifold-pack-main",
  "manifold-pack-sampler",
  "manifold-pack-spectral",
+ "manifold-pack-synth",
  "manifold-pack-tape",
  "serde_json",
 ]
@@ -2152,6 +2154,13 @@ version = "0.1.0"
 dependencies = [
  "manifold-node",
  "manifold-pack-sampler",
+]
+
+[[package]]
+name = "manifold-pack-synth"
+version = "0.1.0"
+dependencies = [
+ "manifold-node",
 ]
 
 [[package]]
@@ -2242,6 +2251,7 @@ dependencies = [
  "manifold-pack-main",
  "manifold-pack-sampler",
  "manifold-pack-spectral",
+ "manifold-pack-synth",
  "manifold-pack-tape",
  "serde_json",
 ]
