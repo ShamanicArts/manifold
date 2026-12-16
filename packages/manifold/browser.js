@@ -2,6 +2,7 @@ import { BrowserDeviceHost } from './device-browser.js';
 import { isDevice } from './device.js';
 
 export * from './graph-host.js';
+export * from './sab-ring.js';
 export { BrowserDeviceHost };
 
 // An AudioNode already identifies its context. Only a standalone instrument

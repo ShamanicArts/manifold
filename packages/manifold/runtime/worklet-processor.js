@@ -485,6 +485,10 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     this.pendingValue = new Float32Array(this.eventCapacity);
     this.pendingValueBits = new Int32Array(this.pendingValue.buffer);
     this.eqResponse = new Float32Array(64);
+    this.sabWords = null;
+    this.sabMask = 0;
+    this.sabF32 = new Float32Array(1);
+    this.sabI32 = new Int32Array(this.sabF32.buffer);
     this.parameterValues = new Map();
     this.nodeTypes = new Map();
     this.batchOldValues = null;
@@ -701,6 +705,18 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             }
           }
           this.port.postMessage({ type: 'ready' });
+        } else if (data.type === 'attach-sab') {
+          if (
+            typeof SharedArrayBuffer !== 'undefined' &&
+            data.buffer instanceof SharedArrayBuffer
+          ) {
+            const words = new Int32Array(data.buffer);
+            const slots = words[2];
+            if (slots > 0 && (slots & (slots - 1)) === 0) {
+              this.sabWords = words;
+              this.sabMask = slots - 1;
+            }
+          }
         } else if (data.type === 'parameter-request' && this.engine) {
           const accepted =
             Number.isInteger(data.nodeId) &&
@@ -1568,6 +1584,68 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     );
   }
 
+  drainSharedControlRing() {
+    const words = this.sabWords;
+    if (!words || !this.engine) return;
+    let r = Atomics.load(words, 1);
+    const w = Atomics.load(words, 0);
+    if (r >= w) return;
+    const mask = this.sabMask;
+    let count = 0;
+    while (r < w) {
+      const base = 16 + (r & mask) * 4;
+      const cmd = words[base];
+      const nodeId = words[base + 1];
+      const arg1 = words[base + 2];
+      const arg2 = words[base + 3];
+      if (cmd === 1) {
+        this.sabI32[0] = arg2;
+        const val = this.sabF32[0];
+        if (Number.isFinite(val)) {
+          this.engine.manifold_set_node_parameter(nodeId, arg1, val);
+        }
+      } else if (cmd === 2) {
+        this.engine.manifold_schedule_event(
+          nodeId,
+          0,
+          0,
+          (arg1 >> 8) & 0x0f,
+          arg1 & 0x7f,
+          arg2 & 0x7f,
+          0,
+        );
+      } else if (cmd === 3) {
+        this.engine.manifold_schedule_event(nodeId, 0, 1, (arg1 >> 8) & 0x0f, arg1 & 0x7f, 0, 0);
+      } else if (cmd === 4) {
+        this.engine.manifold_schedule_event(
+          nodeId,
+          0,
+          4,
+          (arg1 >> 8) & 0x0f,
+          arg1 & 0x7f,
+          arg2 & 0x7f,
+          0,
+        );
+      } else if (cmd === 5) {
+        this.engine.manifold_schedule_event(
+          nodeId,
+          0,
+          3,
+          arg1 & 0x0f,
+          arg2 & 0x7f,
+          (arg2 >> 7) & 0x7f,
+          0,
+        );
+      } else if (cmd === 6) {
+        this.engine.manifold_schedule_event(nodeId, 0, 2, 0, 0, 0, 0);
+      }
+      r++;
+      count++;
+    }
+    Atomics.store(words, 1, r);
+    Atomics.add(words, 4, count);
+  }
+
   process(inputs, outputs) {
     const firstOut = outputs[0];
     const frames = firstOut?.[0]?.length ?? inputs[0]?.[0]?.length ?? 128;
@@ -1609,6 +1687,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
         buffer[this.capacity * 3 + frame] = sideRight ? sideRight[frame] : 0;
       }
     }
+    this.drainSharedControlRing();
     this.pushDueEvents(frames);
     if (invalidIo || this.engine.manifold_process(frames) !== 1) {
       for (let bus = 0; bus < outputs.length; bus++) {
@@ -1618,6 +1697,24 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       return true;
     }
     const result = this.outputView;
+    if (this.sabWords) {
+      let sumSq = 0;
+      let peak = 0;
+      for (let frame = 0; frame < frames; frame++) {
+        const l = result[frame];
+        const r = this.outputChannels > 1 ? result[this.capacity + frame] : l;
+        const al = l < 0 ? -l : l;
+        const ar = r < 0 ? -r : r;
+        if (al > peak) peak = al;
+        if (ar > peak) peak = ar;
+        sumSq += l * l + r * r;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, frames * 2));
+      this.sabF32[0] = rms;
+      Atomics.store(this.sabWords, 5, this.sabI32[0]);
+      this.sabF32[0] = peak;
+      Atomics.store(this.sabWords, 6, this.sabI32[0]);
+    }
     if (this.io) {
       let offset = 0;
       for (let bus = 0; bus < outputs.length; bus++) {
