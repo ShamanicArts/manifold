@@ -514,3 +514,116 @@ fn review_fix_constant_cv_and_stateless_fx_report_zero_tail_not_infinite() {
     let plan = g.compile(48_000.0, 64).unwrap();
     assert_eq!(plan.tail_samples(), Some(0));
 }
+
+#[test]
+fn pass3_feedback_bus_exact_delay_and_block_size_invariance() {
+    let build = |max_frames: usize| {
+        let mut g = GraphDescription::default();
+        g.nodes.push(NodeSpec {
+            id: 1,
+            kind: NodeKind::InputRaw,
+        });
+        g.nodes.push(NodeSpec {
+            id: 2,
+            kind: NodeKind::FeedbackReturn {
+                bus_id: 0,
+                max_delay_ms: 500.0,
+            },
+        });
+        g.nodes.push(NodeSpec {
+            id: 3,
+            kind: NodeKind::Sum2 {
+                gain_a: 1.0,
+                gain_b: 1.0,
+            },
+        });
+        g.nodes.push(NodeSpec {
+            id: 4,
+            kind: NodeKind::FeedbackSend {
+                bus_id: 0,
+                max_delay_ms: 500.0,
+            },
+        });
+        g.nodes.push(NodeSpec {
+            id: 5,
+            kind: NodeKind::Output,
+        });
+        g.connections.push(Connection {
+            from: 1,
+            output_port: 0,
+            to: 3,
+            input_port: 0,
+        });
+        g.connections.push(Connection {
+            from: 2,
+            output_port: 0,
+            to: 3,
+            input_port: 1,
+        });
+        g.connections.push(Connection {
+            from: 3,
+            output_port: 0,
+            to: 4,
+            input_port: 0,
+        });
+        g.connections.push(Connection {
+            from: 4,
+            output_port: 0,
+            to: 5,
+            input_port: 0,
+        });
+        let mut plan = g.compile(48_000.0, max_frames).unwrap();
+        // Exact 1.0 ms = 48.0 samples delay, feedback gain = 0.5
+        assert!(plan.set_parameter(2, 0, 1.0));
+        assert!(plan.set_parameter(4, 0, 0.5));
+        plan.reset_processing();
+        plan
+    };
+
+    let render = |block: usize| -> Vec<f32> {
+        let mut plan = build(block.max(64));
+        let total = 2048;
+        let mut input = vec![0.0f32; total];
+        input[0] = 1.0;
+        let silence = vec![0.0f32; total];
+        let mut out_l = vec![0.0f32; total];
+        let mut out_r = vec![0.0f32; total];
+        let mut pos = 0;
+        while pos < total {
+            let n = (total - pos).min(block);
+            plan.process(
+                [&input[pos..pos + n], &silence[pos..pos + n]],
+                [&mut out_l[pos..pos + n], &mut out_r[pos..pos + n]],
+            );
+            pos += n;
+        }
+        out_l
+    };
+
+    let ref_32 = render(32);
+    // Impulse at 0, first echo at EXACT sample 48 (~0.5), second echo at EXACT sample 96 (~0.25)!
+    assert!((ref_32[0] - 1.0).abs() < 1e-6);
+    assert!(
+        (ref_32[48] - 0.5).abs() < 1e-2,
+        "expected first echo at exact sample 48 = ~0.5, got {}",
+        ref_32[48]
+    );
+    assert!(
+        (ref_32[96] - 0.25).abs() < 2e-2,
+        "expected second echo at exact sample 96 = ~0.25, got {}",
+        ref_32[96]
+    );
+    // Must be bit-identical across DAW buffer sizes 32, 64, 128, 256, 512, 1024!
+    for &block in &[64usize, 128, 256, 512, 1024] {
+        let got = render(block);
+        let max_err = ref_32
+            .iter()
+            .zip(&got)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert_eq!(
+            max_err, 0.0,
+            "FeedbackSend/Return must be bit-identical at block size {block}, max_err={max_err}"
+        );
+    }
+}

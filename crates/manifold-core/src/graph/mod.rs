@@ -84,6 +84,14 @@ pub enum NodeKind {
     FeedbackZone {
         max_delay_samples: usize,
     },
+    FeedbackSend {
+        bus_id: u32,
+        max_delay_ms: f32,
+    },
+    FeedbackReturn {
+        bus_id: u32,
+        max_delay_ms: f32,
+    },
     MidiArpeggiator {
         rate: f32,
         mode: f32,
@@ -369,7 +377,7 @@ impl NodeKind {
             Self::MidiSwitch { .. } => ["in-1", "in-2"][port],
             Self::MidiMerge => return Some(format!("in-{}", port + 1)),
             Self::MidiOutput | Self::MidiChannelSplit { .. } | Self::MidiNoteSplit { .. } => "midi",
-            Self::FeedbackZone { .. } => "audio",
+            Self::FeedbackZone { .. } | Self::FeedbackSend { .. } => "audio",
             Self::Clock { .. } => ["reset", "tempo"][port],
             Self::Ramp { .. } => "trigger",
             Self::CvCurve { .. }
@@ -528,7 +536,9 @@ impl NodeKind {
             Self::MidiOutput
             | Self::MidiChannelSplit { .. }
             | Self::MidiNoteSplit { .. }
-            | Self::FeedbackZone { .. } => 1,
+            | Self::FeedbackZone { .. }
+            | Self::FeedbackSend { .. } => 1,
+            Self::FeedbackReturn { .. } => 0,
             Self::CvMath { .. } | Self::Clock { .. } => 2,
             Self::CvCurve { .. }
             | Self::CvConvert { .. }
@@ -818,6 +828,16 @@ impl NodeKind {
             Self::FeedbackZone { max_delay_samples } => {
                 (1..=crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES).contains(max_delay_samples)
             }
+            Self::FeedbackSend {
+                bus_id,
+                max_delay_ms,
+            }
+            | Self::FeedbackReturn {
+                bus_id,
+                max_delay_ms,
+            } => {
+                *bus_id <= 63 && max_delay_ms.is_finite() && (10.0..=5000.0).contains(max_delay_ms)
+            }
             Self::CvConvert { mode } => *mode < crate::control_math::CONVERT_MODES,
             Self::Clock { tempo, division } => {
                 tempo.is_finite()
@@ -1013,9 +1033,70 @@ impl CompiledNode {
     }
 }
 
+pub(super) struct FeedbackBus {
+    pub(super) bus_id: u32,
+    pub(super) left: Vec<f32>,
+    pub(super) right: Vec<f32>,
+    pub(super) write: usize,
+    pub(super) mask: usize,
+    pub(super) has_written: bool,
+}
+
+impl FeedbackBus {
+    pub(super) fn new(bus_id: u32, max_delay_ms: f32, sample_rate: f32) -> Self {
+        let min_cap = ((f64::from(max_delay_ms.clamp(10.0, 5000.0))
+            * 0.001
+            * f64::from(sample_rate.max(1.0)))
+        .ceil() as usize)
+            + CONTROL_SUB_BLOCK
+            + 8;
+        let cap = min_cap.next_power_of_two().max(64);
+        Self {
+            bus_id,
+            left: vec![0.0; cap],
+            right: vec![0.0; cap],
+            write: 0,
+            mask: cap - 1,
+            has_written: false,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.left.fill(0.0);
+        self.right.fill(0.0);
+        self.write = 0;
+        self.has_written = false;
+    }
+
+    /// 4-point cubic Hermite read at floating index `pos` (modulo ring size).
+    #[inline]
+    pub(super) fn read_cubic(&self, pos: f64) -> (f32, f32) {
+        let cap = self.left.len() as f64;
+        let wrapped = pos.rem_euclid(cap);
+        let i0 = wrapped.floor() as usize & self.mask;
+        let t = (wrapped - wrapped.floor()) as f32;
+        let im1 = i0.wrapping_sub(1) & self.mask;
+        let i1 = (i0 + 1) & self.mask;
+        let i2 = (i0 + 2) & self.mask;
+        let hermite = |buf: &[f32]| -> f32 {
+            let ym1 = buf[im1];
+            let y0 = buf[i0];
+            let y1 = buf[i1];
+            let y2 = buf[i2];
+            let c0 = y0;
+            let c1 = 0.5 * (y1 - ym1);
+            let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
+            let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
+            ((c3 * t + c2) * t + c1) * t + c0
+        };
+        (hermite(&self.left), hermite(&self.right))
+    }
+}
+
 pub struct ExecutionPlan {
     resource_match_scratch: Vec<bool>,
     nodes: Vec<CompiledNode>,
+    feedback_buses: Vec<FeedbackBus>,
     /// Sorted `(NodeId, node_index)` map for zero-alloc O(log N) lookups.
     id_to_index: Vec<(NodeId, usize)>,
     route_scratch: Option<RouteScratch>,
