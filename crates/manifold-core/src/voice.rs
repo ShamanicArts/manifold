@@ -5,6 +5,38 @@ use std::f64::consts::TAU;
 
 const MAX_VOICES: usize = 8;
 
+/// Second-order polynomial band-limited step (PolyBLEP) residual for
+/// anti-aliased sawtooth and square transitions.
+#[inline]
+fn poly_blep(t: f64, dt: f64) -> f64 {
+    if dt <= 0.0 || dt >= 0.5 {
+        return 0.0;
+    }
+    if t < dt {
+        let x = t / dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn render_wave(waveform: u32, phase_rad: f64, p: f64, dt_norm: f64) -> f32 {
+    match waveform {
+        1 => ((p * 2.0 - 1.0) - poly_blep(p, dt_norm)) as f32,
+        2 => {
+            let base = if p < 0.5 { 1.0 } else { -1.0 };
+            let half = if p + 0.5 >= 1.0 { p - 0.5 } else { p + 0.5 };
+            (base + poly_blep(p, dt_norm) - poly_blep(half, dt_norm)) as f32
+        }
+        3 => (4.0 * (p - 0.5).abs() - 1.0) as f32,
+        _ => phase_rad.sin() as f32,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Off,
@@ -297,27 +329,12 @@ impl VoiceSynth {
                 continue;
             }
             let phase = voice.phase / TAU;
-            let wave = match self.waveform {
-                1 => (phase * 2.0 - 1.0) as f32,
-                2 => {
-                    if phase < 0.5 {
-                        1.0
-                    } else {
-                        -1.0
-                    }
-                }
-                3 => (4.0 * (phase - 0.5).abs() - 1.0) as f32,
-                _ => voice.phase.sin() as f32,
-            };
-            sum += wave * voice.velocity * voice.level * voice.note_gain;
-            count += 1;
             let tuning_ratio = if voice.note_tuning_semitones != 0.0 {
                 2.0f64.powf(voice.note_tuning_semitones / 12.0)
             } else {
                 1.0
             };
-            voice.phase += TAU
-                * voice.frequency
+            let phase_inc_norm = voice.frequency
                 * tuning_ratio
                 * self
                     .bend_ratio
@@ -325,6 +342,10 @@ impl VoiceSynth {
                     .copied()
                     .unwrap_or(1.0)
                 / self.sample_rate as f64;
+            let wave = render_wave(self.waveform, voice.phase, phase, phase_inc_norm);
+            sum += wave * voice.velocity * voice.level * voice.note_gain;
+            count += 1;
+            voice.phase += TAU * phase_inc_norm;
             if voice.phase >= TAU {
                 voice.phase -= TAU;
             }
@@ -413,18 +434,7 @@ impl VoiceSynth {
                     let mut lane_sum = 0.0f32;
                     for lane in 0..4 {
                         let p = phase[lane] * inv_tau;
-                        let wave = match waveform {
-                            1 => (p * 2.0 - 1.0) as f32,
-                            2 => {
-                                if p < 0.5 {
-                                    1.0
-                                } else {
-                                    -1.0
-                                }
-                            }
-                            3 => (4.0 * (p - 0.5).abs() - 1.0) as f32,
-                            _ => phase[lane].sin() as f32,
-                        };
+                        let wave = render_wave(waveform, phase[lane], p, step[lane] * inv_tau);
                         lane_sum += wave * gain[lane];
                         let mut next = phase[lane] + step[lane];
                         if next >= TAU {
@@ -487,18 +497,7 @@ impl VoiceSynth {
                     continue;
                 }
                 let p = voice.phase * inv_tau;
-                let wave = match waveform {
-                    1 => (p * 2.0 - 1.0) as f32,
-                    2 => {
-                        if p < 0.5 {
-                            1.0
-                        } else {
-                            -1.0
-                        }
-                    }
-                    3 => (4.0 * (p - 0.5).abs() - 1.0) as f32,
-                    _ => voice.phase.sin() as f32,
-                };
+                let wave = render_wave(waveform, voice.phase, p, inc[idx] * inv_tau);
                 sum += wave * voice.velocity * voice.level * voice.note_gain;
                 count += 1;
                 voice.phase += inc[idx];
@@ -649,5 +648,52 @@ mod tests {
             value: 12288,
         });
         assert!(synth.process_sample().is_finite());
+    }
+
+    #[test]
+    fn polyblep_sawtooth_suppresses_upper_octave_aliasing() {
+        let sr = 48_000.0;
+        let mut synth = VoiceSynth::new(sr);
+        synth.set_parameter(0, 1.0); // Saw
+        synth.set_parameter(1, 0.001);
+        synth.set_parameter(3, 1.0);
+        synth.set_parameter(5, 1.0);
+        // Note 105 = A7 = 3520 Hz; 13th harmonic (45760 Hz) folds to 2240 Hz (deep in-band!).
+        synth.event(EventKind::NoteOn {
+            channel: 0,
+            note: 105,
+            velocity: 127,
+        });
+        let mut warm_l = [0.0f32; 512];
+        let mut warm_r = [0.0f32; 512];
+        synth.process_block(&mut warm_l, &mut warm_r);
+        let mut buf_l = [0.0f32; 4096];
+        let mut buf_r = [0.0f32; 4096];
+        synth.process_block(&mut buf_l, &mut buf_r);
+
+        let mut naive = [0.0f32; 4096];
+        let mut phase = 0.0f64;
+        let inc = 3520.0 / f64::from(sr);
+        for s in &mut naive {
+            *s = (phase * 2.0 - 1.0) as f32;
+            phase = (phase + inc) % 1.0;
+        }
+        let dft_db = |sig: &[f32], freq: f64| -> f64 {
+            let n = sig.len();
+            let (mut re, mut im) = (0.0, 0.0);
+            for (k, &s) in sig.iter().enumerate() {
+                let w = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * k as f64 / n as f64).cos());
+                let a = 2.0 * std::f64::consts::PI * freq * k as f64 / f64::from(sr);
+                re += f64::from(s) * w * a.cos();
+                im -= f64::from(s) * w * a.sin();
+            }
+            20.0 * (re * re + im * im).sqrt().max(1e-12).log10()
+        };
+        let poly_ratio = dft_db(&buf_l, 2240.0) - dft_db(&buf_l, 3520.0);
+        let naive_ratio = dft_db(&naive, 2240.0) - dft_db(&naive, 3520.0);
+        assert!(
+            poly_ratio < naive_ratio - 20.0,
+            "PolyBLEP must cut 2240 Hz fold-back alias by >20 dB: naive={naive_ratio:.1} dB, polyblep={poly_ratio:.1} dB"
+        );
     }
 }
