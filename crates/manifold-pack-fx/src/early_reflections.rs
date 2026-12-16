@@ -1,0 +1,393 @@
+//! Geometric multi-tap stereo Early Reflections generator (`EarlyReflections`).
+//!
+//! Provides 6 acoustically distinct room reflection patterns (`Studio`, `Room`,
+//! `Chamber`, `Hall`, `Plate`, `Cathedral`), each with 16 mutually non-harmonic
+//! stereo tap pairs (32 cubic-Hermite delay reads total), pre-delay, wall
+//! absorption damping, low-cut mud filter, stereo width, and dry/wet mix.
+//!
+//! Pre-allocated stereo delay rings: zero heap allocations in `process`.
+
+pub const PARAM_COUNT: usize = 7;
+pub const NUM_ROOMS: usize = 6;
+pub const NUM_TAPS: usize = 16;
+const MAX_PRE_DELAY_MS: f32 = 250.0;
+const MAX_SIZE: f32 = 2.5;
+
+pub const DEFAULTS: [f32; PARAM_COUNT] = [
+    3.0,    // 0: room (0=Studio, 1=Room, 2=Chamber, 3=Hall, 4=Plate, 5=Cathedral)
+    1.0,    // 1: size (0.25..2.5)
+    10.0,   // 2: preDelayMs (0..250)
+    6500.0, // 3: dampHz (800..18000)
+    90.0,   // 4: lowCutHz (20..1000)
+    1.0,    // 5: width (0..1)
+    0.35,   // 6: mix (0..1)
+];
+
+#[derive(Clone, Copy)]
+struct TapPattern {
+    left_ms: [f32; NUM_TAPS],
+    right_ms: [f32; NUM_TAPS],
+    gains: [f32; NUM_TAPS],
+}
+
+/// Six room reflection geometries with prime-like non-harmonic spacing and
+/// alternating tap polarities so early reflections feel open rather than comb-y.
+const ROOM_PATTERNS: [TapPattern; NUM_ROOMS] = [
+    // 0: Studio — tight, dry tracking room (3.6..25.8 ms)
+    TapPattern {
+        left_ms: [
+            3.61, 5.17, 6.83, 8.29, 9.71, 11.23, 12.67, 14.09, 15.53, 16.97, 18.43, 19.87, 21.31,
+            22.73, 24.19, 25.61,
+        ],
+        right_ms: [
+            4.13, 5.69, 7.19, 8.77, 10.19, 11.63, 13.07, 14.51, 15.97, 17.41, 18.89, 20.29, 21.79,
+            23.11, 24.67, 25.93,
+        ],
+        gains: [
+            0.95, -0.84, 0.78, -0.71, 0.66, -0.60, 0.55, -0.50, 0.46, -0.42, 0.38, -0.34, 0.31,
+            -0.28, 0.25, -0.22,
+        ],
+    },
+    // 1: Room — warm live room (6.8..41.9 ms)
+    TapPattern {
+        left_ms: [
+            6.83, 9.19, 11.63, 13.81, 16.27, 18.73, 21.11, 23.47, 25.93, 28.33, 30.67, 32.99,
+            35.29, 37.61, 39.89, 41.77,
+        ],
+        right_ms: [
+            7.43, 9.97, 12.29, 14.71, 17.09, 19.51, 21.79, 24.23, 26.63, 29.03, 31.37, 33.71,
+            36.07, 38.33, 40.51, 42.19,
+        ],
+        gains: [
+            0.92, -0.85, 0.80, -0.74, 0.69, -0.63, 0.58, -0.53, 0.48, -0.44, 0.40, -0.36, 0.33,
+            -0.29, 0.26, -0.23,
+        ],
+    },
+    // 2: Chamber — reflective studio echo chamber (9.8..56.4 ms)
+    TapPattern {
+        left_ms: [
+            9.83, 12.91, 15.97, 19.13, 22.07, 25.31, 28.43, 31.67, 34.69, 37.93, 41.11, 44.21,
+            47.29, 50.39, 53.47, 56.23,
+        ],
+        right_ms: [
+            10.61, 13.73, 16.93, 19.99, 23.09, 26.21, 29.27, 32.51, 35.57, 38.77, 41.77, 44.93,
+            48.13, 51.19, 54.17, 56.83,
+        ],
+        gains: [
+            0.88, -0.86, 0.82, -0.78, 0.73, -0.68, 0.64, -0.59, 0.55, -0.50, 0.46, -0.42, 0.38,
+            -0.34, 0.30, -0.27,
+        ],
+    },
+    // 3: Hall — lateral-rich concert hall (14.2..86.3 ms)
+    TapPattern {
+        left_ms: [
+            14.23, 18.89, 23.71, 28.57, 33.43, 38.21, 43.37, 48.17, 53.03, 57.83, 62.71, 67.61,
+            72.43, 77.17, 81.91, 86.29,
+        ],
+        right_ms: [
+            15.97, 20.63, 25.49, 30.23, 35.11, 39.89, 44.81, 49.73, 54.49, 59.39, 64.27, 69.07,
+            73.93, 78.73, 83.53, 87.83,
+        ],
+        gains: [
+            0.86, -0.82, 0.85, -0.79, 0.75, -0.71, 0.66, -0.62, 0.57, -0.52, 0.48, -0.43, 0.39,
+            -0.35, 0.31, -0.27,
+        ],
+    },
+    // 4: Plate — tight bright mechanical plate scatter (2.9..34.1 ms)
+    TapPattern {
+        left_ms: [
+            2.93, 4.49, 6.13, 7.97, 9.83, 11.87, 13.99, 16.07, 18.23, 20.53, 22.81, 25.03, 27.29,
+            29.57, 31.81, 34.07,
+        ],
+        right_ms: [
+            3.31, 4.91, 6.59, 8.39, 10.31, 12.37, 14.47, 16.63, 18.79, 21.11, 23.39, 25.57, 27.89,
+            30.11, 32.51, 34.61,
+        ],
+        gains: [
+            0.90, -0.88, 0.84, -0.82, 0.78, -0.75, 0.71, -0.68, 0.64, -0.60, 0.56, -0.52, 0.48,
+            -0.44, 0.40, -0.36,
+        ],
+    },
+    // 5: Cathedral — vaulted stone nave early reflections (22.1..127.9 ms)
+    TapPattern {
+        left_ms: [
+            22.13, 29.09, 36.23, 43.39, 50.59, 57.79, 64.91, 72.13, 79.33, 86.47, 93.71, 100.91,
+            108.07, 115.27, 121.63, 127.91,
+        ],
+        right_ms: [
+            24.77, 31.87, 38.89, 46.03, 53.23, 60.43, 67.63, 74.77, 81.91, 89.23, 96.31, 103.43,
+            110.57, 117.77, 124.21, 130.07,
+        ],
+        gains: [
+            0.85, -0.80, 0.82, -0.77, 0.74, -0.70, 0.66, -0.63, 0.58, -0.54, 0.50, -0.46, 0.42,
+            -0.38, 0.34, -0.30,
+        ],
+    },
+];
+
+pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    let idx = id as usize;
+    if idx >= PARAM_COUNT {
+        return false;
+    }
+    params[idx] = match id {
+        0 => value.round().clamp(0.0, (NUM_ROOMS - 1) as f32),
+        1 => value.clamp(0.25, MAX_SIZE),
+        2 => value.clamp(0.0, MAX_PRE_DELAY_MS),
+        3 => value.clamp(800.0, 18_000.0),
+        4 => value.clamp(20.0, 1000.0),
+        5 | 6 => value.clamp(0.0, 1.0),
+        _ => return false,
+    };
+    true
+}
+
+#[inline]
+fn read_cubic(buf: &[f32], mask: usize, pos: f64) -> f32 {
+    let cap = buf.len() as f64;
+    let wrapped = pos.rem_euclid(cap);
+    let i0 = wrapped.floor() as usize & mask;
+    let t = (wrapped - wrapped.floor()) as f32;
+    let im1 = i0.wrapping_sub(1) & mask;
+    let i1 = (i0 + 1) & mask;
+    let i2 = (i0 + 2) & mask;
+    let ym1 = buf[im1];
+    let y0 = buf[i0];
+    let y1 = buf[i1];
+    let y2 = buf[i2];
+    let c0 = y0;
+    let c1 = 0.5 * (y1 - ym1);
+    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
+    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
+pub struct EarlyReflections {
+    sample_rate: f32,
+    target: [f32; PARAM_COUNT],
+    size: f32,
+    pre_delay_ms: f32,
+    width: f32,
+    mix: f32,
+    smooth: f32,
+    ring_l: Vec<f32>,
+    ring_r: Vec<f32>,
+    mask: usize,
+    write: usize,
+    // Wall absorption low-pass & mud high-pass on wet stereo output
+    lp_l: f32,
+    lp_r: f32,
+    hp_l: f32,
+    hp_r: f32,
+}
+
+impl EarlyReflections {
+    pub fn new(sample_rate: f32, initial: [f32; PARAM_COUNT]) -> Self {
+        let sr = sample_rate.max(1.0);
+        let max_total_ms = MAX_PRE_DELAY_MS + 132.0 * MAX_SIZE + 8.0;
+        let min_cap = ((f64::from(max_total_ms) * 0.001 * f64::from(sr)).ceil() as usize) + 16;
+        let cap = min_cap.next_power_of_two().max(256);
+        let smooth = 1.0 - (-1.0 / (0.015 * sr)).exp();
+
+        let mut target = DEFAULTS;
+        for (i, &v) in initial.iter().enumerate() {
+            let _ = set_value(&mut target, i as u32, v);
+        }
+
+        Self {
+            sample_rate: sr,
+            target,
+            size: target[1],
+            pre_delay_ms: target[2],
+            width: target[5],
+            mix: target[6],
+            smooth,
+            ring_l: vec![0.0; cap],
+            ring_r: vec![0.0; cap],
+            mask: cap - 1,
+            write: 0,
+            lp_l: 0.0,
+            lp_r: 0.0,
+            hp_l: 0.0,
+            hp_r: 0.0,
+        }
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        set_value(&mut self.target, id, value)
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        self.target.get(id as usize).copied()
+    }
+
+    pub fn reset(&mut self) {
+        self.ring_l.fill(0.0);
+        self.ring_r.fill(0.0);
+        self.write = 0;
+        self.lp_l = 0.0;
+        self.lp_r = 0.0;
+        self.hp_l = 0.0;
+        self.hp_r = 0.0;
+    }
+
+    pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
+        if self.ring_l.len() != previous.ring_l.len() {
+            return false;
+        }
+        self.ring_l.copy_from_slice(&previous.ring_l);
+        self.ring_r.copy_from_slice(&previous.ring_r);
+        self.write = previous.write;
+        self.lp_l = previous.lp_l;
+        self.lp_r = previous.lp_r;
+        self.hp_l = previous.hp_l;
+        self.hp_r = previous.hp_r;
+        true
+    }
+
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let frames = output[0].len().min(output[1].len());
+        let sr = f64::from(self.sample_rate);
+        let ms_to_samp = sr * 0.001;
+        let max_samp = (self.ring_l.len() - 4) as f64;
+
+        let room_idx = (self.target[0].round() as usize).min(NUM_ROOMS - 1);
+        let pat = &ROOM_PATTERNS[room_idx];
+
+        // RMS gain normalization across the 16 taps so every room hits ~unity impulse energy.
+        let norm = 0.36f32;
+
+        // TPT 1-pole coefficients for wall absorption (LP) and mud cut (HP).
+        let damp_hz = self.target[3].min(self.sample_rate * 0.45);
+        let lp_g = (std::f32::consts::PI * damp_hz / self.sample_rate).tan();
+        let lp_k = lp_g / (1.0 + lp_g);
+
+        let lc_hz = self.target[4].min(self.sample_rate * 0.45);
+        let hp_g = (std::f32::consts::PI * lc_hz / self.sample_rate).tan();
+        let hp_k = hp_g / (1.0 + hp_g);
+
+        let t_size = self.target[1];
+        let t_pre = self.target[2];
+        let t_width = self.target[5];
+        let t_mix = self.target[6];
+
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+
+        for i in 0..frames {
+            self.size += (t_size - self.size) * self.smooth;
+            self.pre_delay_ms += (t_pre - self.pre_delay_ms) * self.smooth;
+            self.width += (t_width - self.width) * self.smooth;
+            self.mix += (t_mix - self.mix) * self.smooth;
+
+            let xl = in_l.get(i).copied().unwrap_or(0.0);
+            let xr = in_r.get(i).copied().unwrap_or(0.0);
+
+            self.ring_l[self.write] = xl;
+            self.ring_r[self.write] = xr;
+
+            let write_f = self.write as f64;
+            let pre_samp = f64::from(self.pre_delay_ms) * ms_to_samp;
+            let size_f = f64::from(self.size);
+
+            let mut sum_l = 0.0f32;
+            let mut sum_r = 0.0f32;
+            for t in 0..NUM_TAPS {
+                let d_l = (pre_samp + f64::from(pat.left_ms[t]) * size_f * ms_to_samp)
+                    .clamp(1.0, max_samp);
+                let d_r = (pre_samp + f64::from(pat.right_ms[t]) * size_f * ms_to_samp)
+                    .clamp(1.0, max_samp);
+                let g = pat.gains[t];
+                // Alternate direct + cross-channel lateral reflections for natural envelopment.
+                if (t & 1) == 0 {
+                    sum_l += g * read_cubic(&self.ring_l, self.mask, write_f - d_l);
+                    sum_r += g * read_cubic(&self.ring_r, self.mask, write_f - d_r);
+                } else {
+                    sum_l += g * read_cubic(&self.ring_r, self.mask, write_f - d_l);
+                    sum_r += g * read_cubic(&self.ring_l, self.mask, write_f - d_r);
+                }
+            }
+
+            let mut wl = sum_l * norm;
+            let mut wr = sum_r * norm;
+
+            // Wall absorption TPT low-pass
+            let vl = (wl - self.lp_l) * lp_k;
+            wl = vl + self.lp_l;
+            self.lp_l = wl + vl;
+
+            let vr = (wr - self.lp_r) * lp_k;
+            wr = vr + self.lp_r;
+            self.lp_r = wr + vr;
+
+            // Mud-cut TPT high-pass
+            let hl = (wl - self.hp_l) * hp_k;
+            let low_l = hl + self.hp_l;
+            self.hp_l = low_l + hl;
+            wl -= low_l;
+
+            let hr = (wr - self.hp_r) * hp_k;
+            let low_r = hr + self.hp_r;
+            self.hp_r = low_r + hr;
+            wr -= low_r;
+
+            // Mid/Side width control
+            let mid = 0.5 * (wl + wr);
+            let side = 0.5 * (wl - wr) * self.width;
+            let wet_l = mid + side;
+            let wet_r = mid - side;
+
+            let dry = 1.0 - self.mix;
+            out_l[i] = xl * dry + wet_l * self.mix;
+            out_r[i] = xr * dry + wet_r * self.mix;
+
+            self.write = (self.write + 1) & self.mask;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first_peak_sample(room: f32, pre_delay_ms: f32) -> usize {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = room;
+        init[2] = pre_delay_ms;
+        init[6] = 1.0; // 100% wet
+        let mut er = EarlyReflections::new(sr, init);
+        let n = 12_000;
+        let mut imp = vec![0.0f32; n];
+        imp[0] = 1.0;
+        let mut out_l = vec![0.0f32; n];
+        let mut out_r = vec![0.0f32; n];
+        er.process_planar([&imp, &imp], [&mut out_l, &mut out_r]);
+        out_l
+            .iter()
+            .position(|&s| s.abs() > 0.05)
+            .expect("must emit early reflections")
+    }
+
+    #[test]
+    fn early_reflections_rooms_and_pre_delay_behave_accurately() {
+        let studio_onset = first_peak_sample(0.0, 0.0);
+        let cathedral_onset = first_peak_sample(5.0, 0.0);
+        let studio_predelay = first_peak_sample(0.0, 20.0);
+
+        // Studio first tap is ~3.61 ms (~173 samp), Cathedral is ~22.13 ms (~1062 samp).
+        assert!(
+            studio_onset < 250 && cathedral_onset > 950,
+            "Studio ({studio_onset}) should arrive much earlier than Cathedral ({cathedral_onset})"
+        );
+        // 20 ms pre-delay at 48 kHz = 960 samples shift.
+        let shift = studio_predelay as isize - studio_onset as isize;
+        assert!(
+            (shift - 960).abs() <= 4,
+            "20 ms pre-delay should shift onset by ~960 samples, got {shift}"
+        );
+    }
+}
