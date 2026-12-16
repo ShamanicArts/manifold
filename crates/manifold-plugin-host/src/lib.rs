@@ -76,6 +76,9 @@ pub struct GraphRuntime<E> {
     pub extra: E,
     pub max_frames: usize,
     pub automation: Vec<TimedAutomation>,
+    pub param_base: Vec<f32>,
+    pub param_mod: Vec<f32>,
+    pub automation_has_value: bool,
     pub events: Vec<TimedEvent>,
     pub slot_indices: BTreeMap<usize, Option<usize>>,
     pub midi_node: Option<u64>,
@@ -450,6 +453,19 @@ pub fn prepare_runtime_with_registry<E>(
         )?;
         (Some(mailbox), Some(worker))
     };
+    let param_base: Vec<f32> = prepared
+        .processor
+        .host_parameters()
+        .iter()
+        .map(|parameter| {
+            let current = prepared
+                .processor
+                .node_parameter_target(parameter.node, parameter.local_id)
+                .unwrap_or(parameter.initial);
+            parameter.to_normalized(current).unwrap_or(0.0)
+        })
+        .collect();
+    let param_mod = vec![0.0; param_base.len()];
     Some(Box::new(GraphRuntime {
         generation: 0,
         sample_rate: rate as f64,
@@ -465,6 +481,9 @@ pub fn prepare_runtime_with_registry<E>(
         extra,
         max_frames,
         automation: Vec::with_capacity(MAX_AUTOMATION),
+        param_base,
+        param_mod,
+        automation_has_value: false,
         events: Vec::with_capacity(MAX_NOTES),
         slot_indices,
         midi_node,
