@@ -69,7 +69,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 115] = [
     WorkspaceType {
         id: "distortion",
         code: 17,
-        a: 4.0,
+        a: 1.0,
         b: 0.7,
         arg_count: 2,
     },
@@ -568,7 +568,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 115] = [
         code: 25,
         a: 0.0,
         b: 0.0,
-        arg_count: 1,
+        arg_count: 2,
     },
     WorkspaceType {
         id: "stereo-delay",
@@ -834,7 +834,8 @@ pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
 pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
         "allpass" | "comb" => &["maxDelayMs"],
-        "limiter" => &["lookaheadMs"],
+        "distortion" => &["oversample"],
+        "limiter" => &["lookaheadMs", "truePeak"],
         "loop-capture" => &["capacitySeconds", "mix"],
         "loop-layer" | "retrospective-capture" => &["capacitySeconds"],
         "main-voice-bank" => &["fftOrder"],
@@ -981,12 +982,26 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             min: 1.0,
             max: Some(crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES as f64),
         }],
-        "limiter" => &[ConstructorField {
-            name: "lookaheadMs",
+        "distortion" => &[ConstructorField {
+            name: "oversample",
             argument: 0,
-            min: 0.0,
-            max: Some(20.0),
+            min: 1.0,
+            max: Some(4.0),
         }],
+        "limiter" => &[
+            ConstructorField {
+                name: "lookaheadMs",
+                argument: 0,
+                min: 0.0,
+                max: Some(10.0),
+            },
+            ConstructorField {
+                name: "truePeak",
+                argument: 1,
+                min: 0.0,
+                max: Some(1.0),
+            },
+        ],
         "wave-shaper" => &[ConstructorField {
             name: "oversample",
             argument: 0,
