@@ -1,0 +1,658 @@
+// Vertical console mixing fader and 2D acoustic spatial/room panner widgets.
+// Zero dependencies, theme-reactive across all Manifold ThemeTokens & skins.
+import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+import { mixHex, onThemeChange, resolvePalettePair, resolveTheme, withAlpha } from './theme.js';
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function setupCanvas(element, className, paintFn) {
+  element.classList?.add?.('mf-widget', className);
+  const canvas = document.createElement('canvas');
+  canvas.style.display = 'block';
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  element.replaceChildren(canvas);
+
+  let resizeObserver = null;
+  const paint = () => paintFn(canvas);
+  if (typeof globalThis.ResizeObserver === 'function') {
+    resizeObserver = new globalThis.ResizeObserver(() => paint());
+    resizeObserver.observe(element);
+  }
+  const unsubTheme = onThemeChange(() => paint());
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    globalThis.requestAnimationFrame(() => paint());
+  }
+  return {
+    canvas,
+    paint,
+    cleanup() {
+      unsubTheme();
+      resizeObserver?.disconnect();
+      element.replaceChildren();
+    },
+  };
+}
+
+function getCtx(canvas, element, fallbackW, fallbackH) {
+  const w = element.clientWidth || fallbackW;
+  const h = element.clientHeight || fallbackH;
+  const rect = element.getBoundingClientRect?.();
+  const scale = rect && element.clientWidth ? rect.width / Math.max(1, element.clientWidth) : 1;
+  const ratio = Math.min((globalThis.devicePixelRatio || 1) * scale, 3);
+  const pw = Math.max(1, Math.round(w * ratio));
+  const ph = Math.max(1, Math.round(h * ratio));
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { ctx, w, h };
+}
+
+// ── 1. Vertical Console Channel-Strip Fader (-∞ .. +6 dB) ────────────────────
+// Piecewise console taper: +6 dB at 1.0, 0 dB at 0.78, -12 dB at 0.54, -24 dB at 0.34,
+// -48 dB at 0.12, -∞ (-60 dB floor) at 0.0.
+
+const FADER_TICKS = [
+  { db: 6, label: '+6' },
+  { db: 0, label: '0' },
+  { db: -6, label: '-6' },
+  { db: -12, label: '-12' },
+  { db: -24, label: '-24' },
+  { db: -48, label: '-48' },
+  { db: -60, label: '-∞' },
+];
+
+export function dbToFaderNorm(db, minDb = -60, maxDb = 6) {
+  if (db <= minDb) return 0;
+  if (db >= maxDb) return 1;
+  if (db >= 0) return 0.78 + (db / Math.max(0.1, maxDb)) * 0.22;
+  const t = clamp((db - minDb) / Math.max(1, -minDb), 0, 1);
+  return Math.pow(t, 1.45) * 0.78;
+}
+
+export function faderNormToDb(norm, minDb = -60, maxDb = 6) {
+  const u = clamp(norm, 0, 1);
+  if (u <= 0.0001) return minDb;
+  if (u >= 0.78) return ((u - 0.78) / 0.22) * maxDb;
+  return minDb + Math.pow(u / 0.78, 1 / 1.45) * -minDb;
+}
+
+export function mountFader(element, spec = {}) {
+  const minDb = spec.minDb ?? -60;
+  const maxDb = spec.maxDb ?? 6;
+  const defaultValue = clamp(Number(spec.value ?? 0), minDb, maxDb);
+  let value = defaultValue;
+  let label = spec.label ?? 'CH';
+  let levelL = clamp(Number(spec.levelL ?? 0), 0, 1);
+  let levelR = clamp(Number(spec.levelR ?? levelL), 0, 1);
+  let peakL = levelL;
+  let peakR = levelR;
+  const showMeter = spec.showMeter !== false;
+  const paletteKey = typeof spec.palette === 'string' ? spec.palette : 'blue';
+  let hovered = false;
+  let dragging = false;
+  let dragStartY = 0;
+  let dragStartNorm = 0;
+  let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+
+  if (spec.height) element.style.height = `${spec.height}px`;
+  else element.style.height = '240px';
+  element.style.touchAction = 'none';
+  element.tabIndex = 0;
+  element.setAttribute('role', 'slider');
+  element.setAttribute('aria-orientation', 'vertical');
+  element.setAttribute('aria-valuemin', String(minDb));
+  element.setAttribute('aria-valuemax', String(maxDb));
+  element.setAttribute('aria-valuenow', String(value));
+  element.setAttribute('aria-label', `${label} fader`);
+
+  const fmtDb = (db) => (db <= minDb + 0.05 ? '-∞' : `${db > 0 ? '+' : ''}${db.toFixed(1)}`);
+
+  const { paint, cleanup } = setupCanvas(element, 'mf-fader', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 68, 240);
+    const theme = resolveTheme(element);
+    const r = theme.radii.well;
+    const accent = resolvePalettePair(theme, paletteKey).colour;
+
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+
+    const topPad = 18;
+    const bottomPad = 24;
+    const trackH = Math.max(40, h - topPad - bottomPad);
+    const capH = 22;
+    const travelH = Math.max(16, trackH - capH);
+    const travelTop = topPad + capH / 2;
+
+    const tickX = 24;
+    const trackX = showMeter ? Math.round(w * 0.5) : Math.round(w * 0.58);
+    const meterX = Math.min(w - 13, trackX + 14);
+
+    // dB scale ticks
+    ctx.font = `500 7.5px ${theme.typography.mono}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (const tick of FADER_TICKS) {
+      if (tick.db < minDb || tick.db > maxDb) continue;
+      const ty = Math.round(travelTop + (1 - dbToFaderNorm(tick.db, minDb, maxDb)) * travelH) + 0.5;
+      const isZero = tick.db === 0;
+      ctx.strokeStyle = isZero ? accent : theme.surfaces.border;
+      ctx.lineWidth = isZero ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(tickX + 1, ty);
+      ctx.lineTo(trackX - 5, ty);
+      ctx.stroke();
+      ctx.fillStyle = isZero ? theme.ink.text : theme.ink.dim;
+      ctx.fillText(tick.label, tickX - 1, ty);
+    }
+
+    // Recessed fader slot
+    const slotW = 5;
+    fillRoundedRect(
+      ctx,
+      trackX - slotW / 2,
+      topPad + 2,
+      slotW,
+      trackH - 4,
+      theme.radii.control,
+      theme.mode === 'light' ? theme.surfaces.border : '#060709',
+    );
+
+    // Active throw fill below cap
+    const norm = dbToFaderNorm(value, minDb, maxDb);
+    const capY = travelTop + (1 - norm) * travelH;
+    const fillH = Math.max(0, topPad + trackH - 2 - capY);
+    if (fillH > 0) {
+      fillRoundedRect(ctx, trackX - 1.5, capY, 3, fillH, 1, accent);
+    }
+
+    // Flanking live stereo L/R meter
+    if (showMeter && w >= 58) {
+      const mW = 3.5;
+      const mH = trackH - 4;
+      const mTop = topPad + 2;
+      for (let ch = 0; ch < 2; ch++) {
+        const mx = meterX + ch * (mW + 1.5);
+        const lv = ch === 0 ? levelL : levelR;
+        const pk = ch === 0 ? peakL : peakR;
+        fillRoundedRect(ctx, mx, mTop, mW, mH, 1, theme.surfaces.control);
+        const fh = Math.round(mH * lv);
+        if (fh > 0) {
+          const g = ctx.createLinearGradient(0, mTop + mH, 0, mTop);
+          g.addColorStop(0, theme.status.live);
+          g.addColorStop(0.75, theme.status.live);
+          g.addColorStop(0.9, theme.status.warn);
+          g.addColorStop(1, theme.status.err);
+          ctx.fillStyle = g;
+          ctx.fillRect(mx, mTop + mH - fh, mW, fh);
+        }
+        if (pk > 0.02) {
+          const py = Math.round(mTop + mH - mH * pk);
+          ctx.fillStyle = pk > 0.9 ? theme.status.err : theme.status.warn;
+          ctx.fillRect(mx, py, mW, 1.5);
+        }
+      }
+    }
+
+    // Sculpted fader cap
+    const capW = Math.min(24, Math.max(16, w * 0.34));
+    const cx = trackX - capW / 2;
+    const cy = capY - capH / 2;
+    if (theme.id === 'eurorack') {
+      const cg = ctx.createLinearGradient(cx, cy, cx, cy + capH);
+      cg.addColorStop(0, dragging ? '#d8dfe8' : '#a7b0be');
+      cg.addColorStop(0.35, '#59616f');
+      cg.addColorStop(0.5, '#3b414b');
+      cg.addColorStop(0.65, '#59616f');
+      cg.addColorStop(1, '#262b33');
+      ctx.fillStyle = cg;
+    } else if (theme.mode === 'light') {
+      const cg = ctx.createLinearGradient(cx, cy, cx, cy + capH);
+      cg.addColorStop(0, dragging ? '#ffffff' : '#f8f6f1');
+      cg.addColorStop(1, '#d2cdc1');
+      ctx.fillStyle = cg;
+    } else {
+      const cg = ctx.createLinearGradient(cx, cy, cx, cy + capH);
+      cg.addColorStop(
+        0,
+        dragging
+          ? theme.surfaces.controlActive
+          : hovered
+            ? theme.surfaces.controlHover
+            : theme.surfaces.control,
+      );
+      cg.addColorStop(1, theme.surfaces.panel);
+      ctx.fillStyle = cg;
+    }
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, capW, capH, theme.radii.control);
+    ctx.fill();
+    ctx.strokeStyle = dragging
+      ? accent
+      : hovered
+        ? theme.surfaces.borderStrong
+        : theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Recessed center indicator notch on cap
+    ctx.fillStyle = accent;
+    ctx.fillRect(cx + 2, Math.round(capY) - 0.5, capW - 4, 2);
+
+    // Top dB readout + bottom channel label
+    ctx.font = `600 9px ${theme.typography.mono}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = dragging ? accent : theme.ink.text;
+    ctx.fillText(fmtDb(value), w / 2, 4);
+
+    ctx.font = `700 9.5px ${theme.typography.ui}`;
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = theme.ink.muted;
+    ctx.fillText(label, w / 2, h - 5);
+    ctx.textAlign = 'left';
+
+    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, dragging ? accent : theme.surfaces.border, 1);
+  });
+
+  function setValue(nextDb, emit = false) {
+    const clamped = clamp(Number(nextDb), minDb, maxDb);
+    if (!Number.isFinite(clamped) || Math.abs(clamped - value) < 1e-4) return;
+    value = clamped;
+    element.setAttribute('aria-valuenow', String(Number(value.toFixed(2))));
+    paint();
+    if (emit) onChange(value);
+  }
+
+  element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    element.focus({ preventScroll: true });
+    dragging = true;
+    dragStartY = e.clientY;
+    dragStartNorm = dbToFaderNorm(value, minDb, maxDb);
+    element.setPointerCapture?.(e.pointerId);
+    paint();
+  });
+  element.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const rect = element.getBoundingClientRect();
+    const travel = Math.max(40, rect.height - 64);
+    const mult = e.shiftKey ? 0.2 : 1;
+    const deltaNorm = ((dragStartY - e.clientY) / travel) * mult;
+    setValue(faderNormToDb(dragStartNorm + deltaNorm, minDb, maxDb), true);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, () => {
+      if (dragging) {
+        dragging = false;
+        paint();
+      }
+    });
+  }
+  element.addEventListener('pointerenter', () => {
+    hovered = true;
+    paint();
+  });
+  element.addEventListener('pointerleave', () => {
+    hovered = false;
+    paint();
+  });
+  element.addEventListener('dblclick', () => setValue(defaultValue, true));
+  element.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const step = e.shiftKey ? 0.2 : 1.0;
+    setValue(value + (e.deltaY < 0 ? step : -step), true);
+  });
+  element.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 0.25 : 1.0;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      setValue(value + step, true);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setValue(value - step, true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setValue(maxDb, true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setValue(minDb, true);
+    }
+  });
+
+  paint();
+  return {
+    element,
+    paint,
+    getValue: () => value,
+    setValue,
+    setLevel(l, r = l) {
+      levelL = clamp(Number(l) || 0, 0, 1);
+      levelR = clamp(Number(r) || 0, 0, 1);
+      peakL = Math.max(levelL, peakL * 0.95);
+      peakR = Math.max(levelR, peakR * 0.95);
+      paint();
+    },
+    onChange(cb) {
+      onChange = typeof cb === 'function' ? cb : () => {};
+    },
+    destroy() {
+      cleanup();
+    },
+  };
+}
+
+// ── 2. 2D Acoustic Spatial Panner & Early-Reflections Room View ──────────────
+
+const DEFAULT_SOURCES = [
+  { id: 'lead', label: 'Lead', x: -0.32, y: 0.48, spread: 0.28, palette: 'cyan' },
+  { id: 'pad', label: 'Pad', x: 0.44, y: 0.25, spread: 0.62, palette: 'violet' },
+  { id: 'perc', label: 'Perc', x: 0.14, y: -0.35, spread: 0.18, palette: 'amber' },
+];
+
+export function mountSpatialPanner(element, spec = {}) {
+  let sources = (spec.sources ?? DEFAULT_SOURCES).map((s, idx) => ({
+    id: s.id ?? `src-${idx + 1}`,
+    label: s.label ?? `S${idx + 1}`,
+    x: clamp(Number(s.x ?? 0), -1, 1),
+    y: clamp(Number(s.y ?? 0.4), -1, 1),
+    spread: clamp(Number(s.spread ?? 0.3), 0, 1),
+    palette: s.palette ?? ['cyan', 'violet', 'amber', 'pink', 'green'][idx % 5],
+  }));
+  let roomName = spec.roomName ?? 'Studio Hall';
+  let roomSize = clamp(Number(spec.roomSize ?? 0.68), 0.25, 1);
+  let damping = clamp(Number(spec.damping ?? 0.35), 0, 1);
+  let activeIdx = 0;
+  let dragging = false;
+  let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+
+  if (spec.height) element.style.height = `${spec.height}px`;
+  else element.style.height = '280px';
+  element.style.touchAction = 'none';
+  element.tabIndex = 0;
+  element.setAttribute('role', 'group');
+  element.setAttribute('aria-label', `${roomName} 2D spatial panner`);
+
+  function roomBounds(w, h) {
+    const padX = 20;
+    const padT = 24;
+    const padB = 22;
+    const maxW = Math.max(60, w - padX * 2);
+    const maxH = Math.max(60, h - padT - padB);
+    const scale = 0.68 + roomSize * 0.32;
+    const rw = maxW * scale;
+    const rh = maxH * scale;
+    const rx = (w - rw) / 2;
+    const ry = padT + (maxH - rh) / 2;
+    return { rx, ry, rw, rh, cx: rx + rw / 2, cy: ry + rh / 2 };
+  }
+
+  const srcToPx = (src, box) => ({
+    px: box.cx + src.x * (box.rw * 0.44),
+    py: box.cy - src.y * (box.rh * 0.44),
+  });
+
+  const { paint, cleanup } = setupCanvas(element, 'mf-spatial-panner', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 320, 280);
+    const theme = resolveTheme(element);
+    const r = theme.radii.well;
+
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+
+    const box = roomBounds(w, h);
+    const { rx, ry, rw, rh, cx, cy } = box;
+
+    // Acoustic room enclosure walls
+    fillRoundedRect(
+      ctx,
+      rx,
+      ry,
+      rw,
+      rh,
+      theme.radii.control,
+      mixHex(theme.surfaces.well, theme.surfaces.panel, 0.45),
+    );
+    strokeRoundedRect(ctx, rx, ry, rw, rh, theme.radii.control, theme.surfaces.borderStrong, 1.2);
+
+    // Distance rings + cardinal axes
+    ctx.strokeStyle = theme.surfaces.grid;
+    ctx.lineWidth = 1;
+    const maxRad = Math.min(rw, rh) * 0.44;
+    for (const k of [0.35, 0.68, 1]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, maxRad * k, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx, ry + 2);
+    ctx.lineTo(cx, ry + rh - 2);
+    ctx.moveTo(rx + 2, cy);
+    ctx.lineTo(rx + rw - 2, cy);
+    ctx.stroke();
+
+    // First-order geometric early reflection rays for active source (image-source bounces)
+    const active = sources[activeIdx];
+    if (active) {
+      const { px, py } = srcToPx(active, box);
+      const col = resolvePalettePair(theme, active.palette).colour;
+      const bounceAlpha = (1 - damping * 0.65) * (theme.mode === 'light' ? 0.42 : 0.36);
+      const bounces = [
+        // Left wall reflection point
+        { bx: rx, by: py + ((cy - py) * (px - rx)) / Math.max(1, px - rx + (cx - rx)) },
+        // Right wall reflection point
+        {
+          bx: rx + rw,
+          by: py + ((cy - py) * (rx + rw - px)) / Math.max(1, rx + rw - px + (rx + rw - cx)),
+        },
+        // Front (top) wall reflection point
+        { bx: px + ((cx - px) * (py - ry)) / Math.max(1, py - ry + (cy - ry)), by: ry },
+        // Rear (bottom) wall reflection point
+        {
+          bx: px + ((cx - px) * (ry + rh - py)) / Math.max(1, ry + rh - py + (ry + rh - cy)),
+          by: ry + rh,
+        },
+      ];
+      ctx.strokeStyle = withAlpha(col, bounceAlpha);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      for (const b of bounces) {
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(b.bx, b.by);
+        ctx.lineTo(cx, cy);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Direct line from source to listener
+      ctx.strokeStyle = withAlpha(col, 0.72);
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(cx, cy);
+      ctx.stroke();
+    }
+
+    // Listener head icon at center (facing top = front stage)
+    ctx.fillStyle = theme.surfaces.control;
+    ctx.strokeStyle = theme.ink.muted;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Nose pointer facing forward
+    ctx.fillStyle = theme.ink.text;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 11.5);
+    ctx.lineTo(cx - 3, cy - 7.5);
+    ctx.lineTo(cx + 3, cy - 7.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sound sources + stereo spread halos
+    sources.forEach((src, idx) => {
+      const { px, py } = srcToPx(src, box);
+      const col = resolvePalettePair(theme, src.palette).colour;
+      const isSel = idx === activeIdx;
+      const haloR = 10 + src.spread * 24;
+      ctx.fillStyle = withAlpha(col, isSel ? 0.2 : 0.12);
+      ctx.beginPath();
+      ctx.arc(px, py, haloR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(col, isSel ? 0.5 : 0.25);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = isSel ? col : theme.surfaces.panel;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = isSel ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.arc(px, py, isSel ? 7 : 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = `600 9px ${theme.typography.mono}`;
+      ctx.fillStyle = isSel ? theme.ink.text : theme.ink.muted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(src.label, px, py - 9);
+    });
+
+    // Top header + bottom active source telemetry (Azimuth, Distance, Spread)
+    ctx.font = `600 9.5px ${theme.typography.mono}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = theme.accent;
+    ctx.fillText(`SPACE · ${roomName.toUpperCase()}`, 7, 5);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = theme.ink.muted;
+    ctx.fillText(
+      `SIZE ${Math.round(roomSize * 100)}% · DAMP ${Math.round(damping * 100)}%`,
+      w - 7,
+      5,
+    );
+
+    if (active) {
+      const azDeg = Math.round((Math.atan2(active.x, active.y) * 180) / Math.PI);
+      const distM = (Math.hypot(active.x, active.y) * (2.5 + roomSize * 9.5)).toFixed(1);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = resolvePalettePair(theme, active.palette).colour;
+      ctx.fillText(
+        `${active.label}: Az ${azDeg >= 0 ? '+' : ''}${azDeg}° · ${distM} m · Spread ${Math.round(active.spread * 100)}%`,
+        7,
+        h - 4,
+      );
+      ctx.textAlign = 'right';
+      ctx.fillStyle = theme.ink.dim;
+      ctx.fillText('Drag source · Scroll = spread', w - 7, h - 4);
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+
+    strokeRoundedRect(
+      ctx,
+      0.5,
+      0.5,
+      w - 1,
+      h - 1,
+      r,
+      dragging ? theme.accent : theme.surfaces.border,
+      1,
+    );
+  });
+
+  function updateActiveFromPointer(e) {
+    const rect = element.getBoundingClientRect();
+    const box = roomBounds(rect.width, rect.height);
+    const src = sources[activeIdx];
+    if (!src) return;
+    src.x = clamp((e.clientX - rect.left - box.cx) / Math.max(1, box.rw * 0.44), -1, 1);
+    src.y = clamp(-(e.clientY - rect.top - box.cy) / Math.max(1, box.rh * 0.44), -1, 1);
+    paint();
+    onChange(
+      activeIdx,
+      { ...src },
+      sources.map((s) => ({ ...s })),
+    );
+  }
+
+  element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const rect = element.getBoundingClientRect();
+    const box = roomBounds(rect.width, rect.height);
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    let best = activeIdx;
+    let bestD = 22;
+    sources.forEach((src, i) => {
+      const { px, py } = srcToPx(src, box);
+      const d = Math.hypot(mx - px, my - py);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    activeIdx = best;
+    dragging = true;
+    element.setPointerCapture?.(e.pointerId);
+    updateActiveFromPointer(e);
+  });
+  element.addEventListener('pointermove', (e) => {
+    if (dragging) updateActiveFromPointer(e);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, () => {
+      if (dragging) {
+        dragging = false;
+        paint();
+      }
+    });
+  }
+  element.addEventListener('wheel', (e) => {
+    const src = sources[activeIdx];
+    if (!src) return;
+    e.preventDefault();
+    src.spread = clamp(src.spread + (e.deltaY < 0 ? 0.05 : -0.05), 0, 1);
+    paint();
+    onChange(
+      activeIdx,
+      { ...src },
+      sources.map((s) => ({ ...s })),
+    );
+  });
+
+  paint();
+  return {
+    element,
+    paint,
+    getSources: () => sources.map((s) => ({ ...s })),
+    setSource(idx, patch) {
+      if (!sources[idx]) return;
+      sources[idx] = {
+        ...sources[idx],
+        ...patch,
+        x: clamp(Number(patch.x ?? sources[idx].x), -1, 1),
+        y: clamp(Number(patch.y ?? sources[idx].y), -1, 1),
+        spread: clamp(Number(patch.spread ?? sources[idx].spread), 0, 1),
+      };
+      paint();
+    },
+    setRoom({ name, size, damping: nextDamp } = {}) {
+      if (name !== undefined) roomName = String(name);
+      if (size !== undefined) roomSize = clamp(Number(size), 0.25, 1);
+      if (nextDamp !== undefined) damping = clamp(Number(nextDamp), 0, 1);
+      paint();
+    },
+    onChange(cb) {
+      onChange = typeof cb === 'function' ? cb : () => {};
+    },
+    destroy() {
+      cleanup();
+    },
+  };
+}
