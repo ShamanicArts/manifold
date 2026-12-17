@@ -42,7 +42,7 @@ jobs:
       # not ship; the plug-in crates only link manifold-editor on macOS/Windows.
       # manifold-native-gui (egui without eframe + pure-Rust x11rb) needs none.
       RUST_PACKAGES: >-
-        -p manifold-node -p manifold-core
+        -p manifold-node -p manifold-faust -p manifold-core
         -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
         -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral
         -p manifold-pack-synth -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-tape
