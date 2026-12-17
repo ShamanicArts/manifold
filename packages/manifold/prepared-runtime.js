@@ -266,24 +266,39 @@ export class PreparedGraphRuntime {
     for (const [key, source] of sources) {
       if (this.nodeModuleKeys.has(key)) continue;
       let module;
-      if (source instanceof WebAssembly.Module) module = source;
-      else if (source instanceof ArrayBuffer || ArrayBuffer.isView(source))
-        module = await WebAssembly.compile(source);
-      else {
+      let bytes = null;
+      if (source instanceof WebAssembly.Module) {
+        module = source;
+      } else if (source instanceof ArrayBuffer) {
+        bytes = source.slice(0);
+        module = await WebAssembly.compile(bytes);
+      } else if (ArrayBuffer.isView(source)) {
+        bytes = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+        module = await WebAssembly.compile(bytes);
+      } else {
         const response = await fetch(source);
         if (!response.ok)
           throw new Error(`Node module Wasm fetch failed (${source}): ${response.status}`);
-        module = await WebAssembly.compile(await response.arrayBuffer());
+        bytes = await response.arrayBuffer();
+        module = await WebAssembly.compile(bytes);
       }
       const index = this.nodeModules.length;
       this.nodeModules.push(module);
       this.nodeModuleKeys.set(key, index);
-      added.push({ index, module, user: key.startsWith('user:') });
+      added.push({ index, module, bytes, user: key.startsWith('user:') });
     }
     if (!added.length) return;
-    const modules = added.map(({ index, module }) => ({ index, module }));
-    const { manifests } = await this.send(this.compiler, { type: 'load-modules', modules });
-    await this.send(this.node.port, { type: 'load-modules', modules });
+    const compilerModules = added.map(({ index, module }) => ({ index, module }));
+    // Send raw Wasm bytes to AudioWorklet MessagePort when available: some Chromium/Electron
+    // builds refuse structured-cloning WebAssembly.Module across AudioWorklet MessagePorts.
+    const audioModules = added.map(({ index, module, bytes }) =>
+      bytes ? { index, bytes } : { index, module },
+    );
+    const { manifests } = await this.send(this.compiler, {
+      type: 'load-modules',
+      modules: compilerModules,
+    });
+    await this.send(this.node.port, { type: 'load-modules', modules: audioModules });
     for (const { index, manifest } of manifests) {
       for (const spec of manifest.nodes ?? []) this.externalTypes.add(spec.typeId);
       // User nodes join the authoring registry; official packs stay catalog types.
@@ -337,6 +352,11 @@ export class PreparedGraphRuntime {
         },
       });
       this.node.port.onmessage = ({ data }) => this.receive(data);
+      this.node.port.onmessageerror = () => {
+        this.processorFailed = true;
+        this.ready = false;
+        this.failRequests(new Error('Prepared graph AudioWorklet message deserialization failed'));
+      };
       this.node.onprocessorerror = () => {
         this.processorFailed = true;
         this.ready = false;
@@ -348,6 +368,10 @@ export class PreparedGraphRuntime {
         ? new Worker(this.compilerUrl, { type: 'module' })
         : new Worker(new URL('./prepared-compiler.js', import.meta.url), { type: 'module' });
       this.compiler.onmessage = ({ data }) => this.receive(data);
+      this.compiler.onmessageerror = () => {
+        this.compilerFailed = true;
+        this.failRequests(new Error('Prepared graph compiler message deserialization failed'));
+      };
       this.compiler.onerror = (event) => {
         event.preventDefault();
         this.compilerFailed = true;
