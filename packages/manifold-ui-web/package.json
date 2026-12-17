@@ -27,6 +27,14 @@
       "types": "./widgets.d.ts",
       "default": "./widgets.js"
     },
+    "./theme": {
+      "types": "./theme.d.ts",
+      "default": "./theme.js"
+    },
+    "./dsp-widgets": {
+      "types": "./dsp-widgets.d.ts",
+      "default": "./dsp-widgets.js"
+    },
     "./manifold-ui.css": "./manifold-ui.css",
     "./project-view": {
       "types": "./project-view.d.ts",
@@ -68,6 +76,10 @@
     "dropdown.d.ts",
     "widgets.js",
     "widgets.d.ts",
+    "theme.js",
+    "theme.d.ts",
+    "dsp-widgets.js",
+    "dsp-widgets.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",

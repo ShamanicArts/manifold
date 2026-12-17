@@ -1,32 +1,11 @@
-import type { SliderSpec, mountCompactSlider as _mountCompactSlider } from './compact-slider.js';
-import type { DropdownHandle, DropdownOption, DropdownSpec } from './dropdown.js';
+import type { CompactSliderSpec, mountCompactSlider } from './compact-slider.js';
+import type { DropdownOption, DropdownSpec, DropdownHandle, mountDropdown } from './dropdown.js';
+import type { PalettePair } from './theme.js';
 
-export { mountCompactSlider } from './compact-slider.js';
-export { mountDropdown } from './dropdown.js';
-export type { DropdownHandle, DropdownOption, DropdownSpec } from './dropdown.js';
+export { mountCompactSlider, mountDropdown };
+export type { CompactSliderSpec, DropdownOption, DropdownSpec, DropdownHandle };
 
-export type CompactSliderHandle = ReturnType<typeof _mountCompactSlider>;
-export type CompactSliderSpec = SliderSpec & {
-  readonly palette?: keyof typeof MANIFOLD_PALETTE;
-  readonly colour?: string;
-  readonly bg?: string;
-  readonly onChange?: (value: number) => void;
-};
-
-export interface PalettePair {
-  readonly colour: string;
-  readonly bg: string;
-}
-
-export declare const MANIFOLD_PALETTE: Readonly<{
-  readonly green: PalettePair;
-  readonly cyan: PalettePair;
-  readonly blue: PalettePair;
-  readonly violet: PalettePair;
-  readonly pink: PalettePair;
-  readonly amber: PalettePair;
-  readonly rose: PalettePair;
-}>;
+export const MANIFOLD_PALETTE: Readonly<Record<string, PalettePair>>;
 
 export interface ToggleSpec {
   readonly label?: string;
@@ -34,12 +13,8 @@ export interface ToggleSpec {
   readonly offLabel?: string;
   readonly value?: boolean;
   readonly onColour?: string;
-  readonly offColour?: string;
-  readonly colour?: string;
-  readonly textColour?: string;
-  readonly fontSize?: number;
-  readonly radius?: number;
-  readonly disabled?: boolean;
+  readonly accent?: string;
+  readonly toggleStyle?: 'led' | 'switch' | 'fill';
   readonly onChange?: (value: boolean) => void;
 }
 
@@ -49,60 +24,64 @@ export interface ToggleHandle {
   getValue(): boolean;
   setValue(next: boolean, emit?: boolean): void;
   setLabel(next: string): void;
-  setStyle(next: { onColour?: string; offColour?: string; textColour?: string }): void;
-  setDisabled(next: boolean): void;
   onChange(cb: (value: boolean) => void): void;
   destroy(): void;
 }
 
 export function mountToggle(element: HTMLElement, spec?: ToggleSpec): ToggleHandle;
 
-export interface SegmentedSpec<T = string | number> {
+export interface SegmentedSpec {
   readonly label?: string;
-  readonly options?: readonly DropdownOption<T>[];
-  readonly segments?: readonly DropdownOption<T>[];
-  readonly value?: T;
+  readonly options: readonly (string | number | DropdownOption)[];
+  readonly value?: string | number;
   readonly selected?: number;
-  readonly bg?: string;
   readonly selectedBg?: string;
-  readonly colour?: string;
-  readonly textColour?: string;
   readonly selectedTextColour?: string;
-  readonly radius?: number;
-  readonly onChange?: (value: T, index: number) => void;
+  readonly onChange?: (value: string | number, index: number) => void;
 }
 
-export interface SegmentedHandle<T = string | number> {
+export interface SegmentedHandle {
   readonly element: HTMLElement;
   paint(): void;
-  getValue(): T | undefined;
+  getValue(): string | number | undefined;
   getSelected(): number;
-  setValue(next: T, emit?: boolean): void;
+  setValue(next: string | number, emit?: boolean): void;
   setSelected(index: number, emit?: boolean): void;
-  setLabel(next: string): void;
-  setOptions(next: readonly DropdownOption<T>[]): void;
-  setStyle(next: { bg?: string; selectedBg?: string; colour?: string }): void;
-  onChange(cb: (value: T, index: number) => void): void;
+  setOptions(next: readonly (string | number | DropdownOption)[]): void;
+  onChange(cb: (value: string | number, index: number) => void): void;
   destroy(): void;
 }
 
-export function mountSegmented<T = string | number>(
-  element: HTMLElement,
-  spec?: SegmentedSpec<T>,
-): SegmentedHandle<T>;
+export function mountSegmented(element: HTMLElement, spec?: SegmentedSpec): SegmentedHandle;
+
+export interface RadioSpec {
+  readonly label?: string;
+  readonly options: readonly (string | number | DropdownOption)[];
+  readonly value?: string | number;
+  readonly selected?: number;
+  readonly onChange?: (value: string | number, index: number) => void;
+}
+
+export interface RadioHandle {
+  readonly element: HTMLElement;
+  paint(): void;
+  getValue(): string | number | undefined;
+  getSelected(): number;
+  setValue(next: string | number, emit?: boolean): void;
+  setSelected(index: number, emit?: boolean): void;
+  onChange(cb: (value: string | number, index: number) => void): void;
+  destroy(): void;
+}
+
+export function mountRadio(element: HTMLElement, spec?: RadioSpec): RadioHandle;
 
 export interface NumberBoxSpec {
   readonly label?: string;
   readonly value?: number;
-  readonly defaultValue?: number;
   readonly min?: number;
   readonly max?: number;
   readonly step?: number;
   readonly unit?: string;
-  readonly suffix?: string;
-  readonly colour?: string;
-  readonly bg?: string;
-  readonly radius?: number;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
 }
@@ -113,7 +92,6 @@ export interface NumberBoxHandle {
   getValue(): number;
   setValue(next: number, emit?: boolean): void;
   setLabel(next: string): void;
-  setStyle(next: { colour?: string; bg?: string }): void;
   onChange(cb: (value: number) => void): void;
   destroy(): void;
 }
@@ -122,24 +100,17 @@ export function mountNumberBox(element: HTMLElement, spec?: NumberBoxSpec): Numb
 
 export interface ButtonSpec {
   readonly label?: string;
-  readonly variant?: 'default' | 'primary' | 'accent' | 'run' | 'danger';
+  readonly variant?: 'default' | 'primary' | 'accent' | 'danger';
   readonly bg?: string;
-  readonly textColour?: string;
-  readonly fontSize?: number;
-  readonly radius?: number;
-  readonly active?: boolean;
-  readonly disabled?: boolean;
-  readonly onClick?: (event: Event) => void;
+  readonly onClick?: () => void;
 }
 
 export interface ButtonHandle {
   readonly element: HTMLElement;
   paint(): void;
   setLabel(next: string): void;
-  setActive(next: boolean): void;
-  setDisabled(next: boolean): void;
-  setBg(next: string): void;
-  onClick(cb: (event: Event) => void): void;
+  setBg(next: string | null): void;
+  onClick(cb: () => void): void;
   destroy(): void;
 }
 
@@ -147,14 +118,14 @@ export function mountButton(element: HTMLElement, spec?: ButtonSpec): ButtonHand
 
 export interface KnobSpec {
   readonly label?: string;
-  readonly value?: number;
-  readonly defaultValue?: number;
   readonly min?: number;
   readonly max?: number;
   readonly step?: number;
-  readonly suffix?: string;
+  readonly value?: number;
+  readonly unit?: string;
+  readonly palette?: string;
   readonly colour?: string;
-  readonly bg?: string;
+  readonly color?: string;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
 }
@@ -164,12 +135,33 @@ export interface KnobHandle {
   paint(): void;
   getValue(): number;
   setValue(next: number, emit?: boolean): void;
-  setLabel(next: string): void;
   onChange(cb: (value: number) => void): void;
   destroy(): void;
 }
 
 export function mountKnob(element: HTMLElement, spec?: KnobSpec): KnobHandle;
+
+export interface DonutSpec {
+  readonly label?: string;
+  readonly playhead?: number;
+  readonly peaks?: readonly number[];
+  readonly palette?: string;
+  readonly ringColour?: string;
+  readonly colour?: string;
+  readonly onSeek?: (playhead: number) => void;
+}
+
+export interface DonutHandle {
+  readonly element: HTMLElement;
+  paint(): void;
+  getPlayhead(): number;
+  setPlayhead(next: number): void;
+  setPeaks(next: readonly number[]): void;
+  onSeek(cb: (playhead: number) => void): void;
+  destroy(): void;
+}
+
+export function mountDonut(element: HTMLElement, spec?: DonutSpec): DonutHandle;
 
 export interface XYPadSpec {
   readonly title?: string;
@@ -177,11 +169,8 @@ export interface XYPadSpec {
   readonly yLabel?: string;
   readonly x?: number;
   readonly y?: number;
+  readonly height?: number;
   readonly handleColour?: string;
-  readonly colour?: string;
-  readonly bgColour?: string;
-  readonly gridColour?: string;
-  readonly radius?: number;
   readonly onChange?: (x: number, y: number) => void;
 }
 
@@ -200,7 +189,6 @@ export interface MeterSpec {
   readonly value?: number;
   readonly orientation?: 'horizontal' | 'vertical';
   readonly colour?: string;
-  readonly bg?: string;
   readonly showPeak?: boolean;
   readonly decay?: number;
 }
@@ -216,13 +204,19 @@ export interface MeterHandle {
 export function mountMeter(element: HTMLElement, spec?: MeterSpec): MeterHandle;
 
 export type SettingsPanelItem =
-  | ({ readonly key: string; readonly type: 'slider'; readonly span?: 'full' } & CompactSliderSpec)
+  | ({
+      readonly key: string;
+      readonly type: 'slider';
+      readonly span?: 'full';
+      readonly palette?: string;
+    } & CompactSliderSpec)
   | ({
       readonly key: string;
       readonly type: 'dropdown' | 'select';
       readonly span?: 'full';
     } & DropdownSpec)
   | ({ readonly key: string; readonly type: 'segmented'; readonly span?: 'full' } & SegmentedSpec)
+  | ({ readonly key: string; readonly type: 'radio'; readonly span?: 'full' } & RadioSpec)
   | ({ readonly key: string; readonly type: 'toggle'; readonly span?: 'full' } & ToggleSpec)
   | ({ readonly key: string; readonly type: 'number'; readonly span?: 'full' } & NumberBoxSpec)
   | ({ readonly key: string; readonly type: 'button'; readonly span?: 'full' } & ButtonSpec)
@@ -242,6 +236,7 @@ export interface SettingsPanelSpec {
   readonly meta?: string;
   readonly accent?: string;
   readonly columns?: 1 | 2 | 3;
+  readonly bare?: boolean;
   readonly items: readonly SettingsPanelItem[];
 }
 
@@ -267,3 +262,28 @@ export function mountSettingsPanel(
   element: HTMLElement,
   spec?: SettingsPanelSpec,
 ): SettingsPanelHandle;
+
+export interface TabSpec {
+  readonly key?: string;
+  readonly id?: string;
+  readonly label?: string;
+}
+
+export interface TabsSpec {
+  readonly tabs: readonly TabSpec[];
+  readonly active?: string;
+  readonly value?: string;
+  readonly onChange?: (key: string) => void;
+}
+
+export interface TabsHandle {
+  readonly element: HTMLElement;
+  readonly panels: Record<string, HTMLDivElement>;
+  getPanel(key: string): HTMLDivElement | null;
+  getActive(): string;
+  setActive(key: string, emit?: boolean): void;
+  onChange(cb: (key: string) => void): void;
+  destroy(): void;
+}
+
+export function mountTabs(element: HTMLElement, spec?: TabsSpec): TabsHandle;
