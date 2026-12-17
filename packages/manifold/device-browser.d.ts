@@ -21,6 +21,9 @@ export class BrowserDeviceHost {
   readonly diagnostics: BrowserGraphHost['diagnostics'];
   /** Prepare once; the caller controls its own sources and output routing. */
   prepare(device: Device): Promise<this>;
+  /** Compile another Device with the same I/O layout off the audio thread and swap
+   *  atomically at the next audio block boundary without stopping audio (prepared mode). */
+  replaceDevice(device: Device): Promise<this>;
   connectInput(name: string, source: AudioNode | null, sourceOutput?: number): this;
   connectOutput(name: string, destination: AudioNode, destinationInput?: number): this;
   sendMidi(

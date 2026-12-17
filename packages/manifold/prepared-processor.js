@@ -364,6 +364,16 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.eventVelocities = new Uint8Array(this.eventCapacity);
     this.eventValues = new Float32Array(this.eventCapacity);
     this.eventValueBits = new Int32Array(this.eventValues.buffer);
+    this.swapMaxChannels = 64;
+    this.lastOut = new Float32Array(this.swapMaxChannels);
+    this.deglitchDelta = new Float32Array(this.swapMaxChannels);
+    this.deglitchLen = 256;
+    this.deglitchPos = 0;
+    this.deglitchArmed = false;
+    this.deglitchRamp = new Float32Array(this.deglitchLen);
+    for (let i = 0; i < this.deglitchLen; i++) {
+      this.deglitchRamp[i] = 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / (this.deglitchLen + 1)));
+    }
     this.nodeModules = new PreparedNodeModules();
     this.nodeModules.bind(this.memory);
     this.wasm = new WebAssembly.Instance(options.processorOptions.module, {
@@ -881,6 +891,8 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       : 0;
     this.active = next;
     this.pending = null;
+    this.deglitchArmed = Boolean(previous);
+    this.deglitchPos = 0;
     this.publishParameters(next);
     Atomics.store(this.control, 2, previous?.handle ?? 0);
     Atomics.store(this.control, 4, transferred);
@@ -974,13 +986,58 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       }
       Atomics.add(this.control, 8, 1);
       if (succeeded) {
+        if (this.deglitchArmed) {
+          let offset = 0;
+          let flatCh = 0;
+          let anyDelta = false;
+          for (let bus = 0; bus < outputs.length; bus++) {
+            for (let channel = 0; channel < outputs[bus].length; channel++) {
+              if (flatCh < this.swapMaxChannels) {
+                const delta = this.lastOut[flatCh] - active.output[offset];
+                if (Math.abs(delta) > 1e-4) {
+                  this.deglitchDelta[flatCh] = delta;
+                  anyDelta = true;
+                } else {
+                  this.deglitchDelta[flatCh] = 0;
+                }
+              }
+              flatCh++;
+              offset += CAPACITY;
+            }
+          }
+          this.deglitchArmed = false;
+          this.deglitchPos = anyDelta ? this.deglitchLen : 0;
+        }
         let offset = 0;
+        let flatCh = 0;
+        const rampRemaining = this.deglitchPos;
+        const rampStart = this.deglitchLen - rampRemaining;
         for (let bus = 0; bus < outputs.length; bus++)
           for (let channel = 0; channel < outputs[bus].length; channel++) {
-            for (let frame = 0; frame < frames; frame++)
-              outputs[bus][channel][frame] = active.output[offset + frame];
+            const dst = outputs[bus][channel];
+            if (rampRemaining > 0 && flatCh < this.swapMaxChannels) {
+              const delta = this.deglitchDelta[flatCh];
+              const rampFrames = frames < rampRemaining ? frames : rampRemaining;
+              for (let frame = 0; frame < rampFrames; frame++) {
+                dst[frame] =
+                  active.output[offset + frame] + delta * this.deglitchRamp[rampStart + frame];
+              }
+              for (let frame = rampFrames; frame < frames; frame++) {
+                dst[frame] = active.output[offset + frame];
+              }
+            } else {
+              for (let frame = 0; frame < frames; frame++)
+                dst[frame] = active.output[offset + frame];
+            }
+            if (flatCh < this.swapMaxChannels && frames > 0) {
+              this.lastOut[flatCh] = dst[frames - 1];
+            }
+            flatCh++;
             offset += CAPACITY;
           }
+        if (rampRemaining > 0) {
+          this.deglitchPos = rampRemaining > frames ? rampRemaining - frames : 0;
+        }
       }
     }
     this.inProcess = false;
