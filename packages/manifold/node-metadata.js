@@ -659,4 +659,34 @@ export const NODE_METADATA = {
     description:
       'Nonlinear chaotic attractor audio oscillator & West-Coast CV generator (Lorenz, Rössler, Chua double-scroll, and Benjolin Rungler shift-register).',
   },
+  'euclidean-seq': {
+    category: 'MIDI & Composition',
+    description:
+      'Bjorklund Euclidean rhythm generator (E(k, n)) synced to host PPQ with rotation, accents, probability, swing, and MIDI + Gate/Velocity CV outputs.',
+  },
+  'step-sequencer': {
+    category: 'MIDI & Composition',
+    description:
+      '16-step polymetric MIDI + 1V/oct CV sequencer with Forward/Reverse/Pendulum/Random directions, live step editing, swing, transpose, and built-in patterns.',
+  },
+  'turing-machine': {
+    category: 'MIDI & Composition',
+    description:
+      'West-Coast 16-bit probabilistic shift-register melody loop (lock from pure random to repeating loop) quantized to 8 musical scales with MIDI + Pitch/Gate CV.',
+  },
+  'chord-engine': {
+    category: 'MIDI & Composition',
+    description:
+      'Diatonic, modal & extended harmonic chord generator (Triads, 7ths, 9ths, Sus4, Quartal, Drop-2, PowerOct) with smooth automatic voice-leading and clean NoteOff tracking.',
+  },
+  'markov-melody': {
+    category: 'MIDI & Composition',
+    description:
+      'First-order Markov-chain generative melody composer with tonic gravity, stepwise/leap bias, rest probability, phrase memory, and custom 8x8 transition matrix uploads.',
+  },
+  'microtonal-mapper': {
+    category: 'MIDI & Composition',
+    description:
+      'Scala & non-Western microtonal pitch mapper (12-TET, 5-Limit Just, Pythagorean, 19-TET, 24-TET Maqam, 31-TET, Bohlen-Pierce, Slendro, plus custom cent tables) outputting MPE MIDI + exact freqHz CV.',
+  },
 };

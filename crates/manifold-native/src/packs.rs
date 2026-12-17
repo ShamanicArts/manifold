@@ -35,6 +35,8 @@ pub fn register_official_packs(registry: &mut NodeRegistry) -> Result<(), GraphE
     manifold_pack_spatial::pack::register_all(registry)?;
     #[cfg(feature = "pack-daw")]
     manifold_pack_daw::pack::register_all(registry)?;
+    #[cfg(feature = "pack-compose")]
+    manifold_pack_compose::pack::register_all(registry)?;
     #[cfg(feature = "pack-spectral")]
     manifold_pack_spectral::pack::register_all(registry)?;
     #[cfg(feature = "pack-sampler")]

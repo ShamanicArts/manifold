@@ -18,6 +18,7 @@ manifold-pack-fx = { version = "0.1.6", path = "../manifold-pack-fx", default-fe
 manifold-pack-synth = { version = "0.1.6", path = "../manifold-pack-synth", default-features = false, optional = true }
 manifold-pack-spatial = { version = "0.1.6", path = "../manifold-pack-spatial", default-features = false, optional = true }
 manifold-pack-daw = { version = "0.1.6", path = "../manifold-pack-daw", default-features = false, optional = true }
+manifold-pack-compose = { version = "0.1.6", path = "../manifold-pack-compose", default-features = false, optional = true }
 manifold-pack-spectral = { version = "0.1.6", path = "../manifold-pack-spectral", default-features = false, optional = true }
 manifold-pack-main = { version = "0.1.6", path = "../manifold-pack-main", default-features = false, optional = true }
 manifold-pack-sampler = { version = "0.1.6", path = "../manifold-pack-sampler", default-features = false, optional = true }
@@ -39,9 +40,10 @@ pack-fx = ["dep:manifold-pack-fx"]
 pack-synth = ["dep:manifold-pack-synth"]
 pack-spatial = ["dep:manifold-pack-spatial"]
 pack-daw = ["dep:manifold-pack-daw"]
+pack-compose = ["dep:manifold-pack-compose"]
 pack-spectral = ["dep:manifold-pack-spectral"]
 pack-main = ["dep:manifold-pack-main"]
 pack-sampler = ["dep:manifold-pack-sampler"]
 pack-looper = ["dep:manifold-pack-looper"]
 pack-tape = ["dep:manifold-pack-tape"]
-all-packs = ["pack-fx", "pack-synth", "pack-spatial", "pack-daw", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]
+all-packs = ["pack-fx", "pack-synth", "pack-spatial", "pack-daw", "pack-compose", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]

@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  chordEngine,
+  createInstrument,
+  euclideanSeq,
+  markovMelody,
+  membraneDrum,
+  microtonalMapper,
+  oscillator,
+  stepSequencer,
+  turingMachine,
+  voiceSynth,
+} from '@shamanicarts/manifold';
+import { renderDevice } from '@shamanicarts/manifold/headless';
+import { resolveRequiredPackIds } from '../../packages/manifold/pack-manifest.js';
+
+function rms(buf, start = 0, end = buf.length) {
+  let sum = 0;
+  for (let i = start; i < end; i++) sum += buf[i] * buf[i];
+  return Math.sqrt(sum / Math.max(1, end - start));
+}
+
+function dftMag(samples, freqHz, sr = 48000) {
+  let re = 0;
+  let im = 0;
+  const n = samples.length;
+  for (let k = 0; k < n; k++) {
+    const w = 0.5 * (1 - Math.cos((2 * Math.PI * k) / n));
+    const a = (2 * Math.PI * freqHz * k) / sr;
+    re += samples[k] * w * Math.cos(a);
+    im -= samples[k] * w * Math.sin(a);
+  }
+  return Math.hypot(re, im);
+}
+
+test('euclideanSeq, stepSequencer -> chordEngine, turingMachine, and markovMelody generate autonomous music in Wasm', async () => {
+  // 1. Euclidean rhythm -> Membrane Drum
+  const eucDev = createInstrument({ id: 'euc-test', name: 'Euclidean Drum' });
+  const euc = eucDev.add('euc', euclideanSeq, {
+    play: 'Play',
+    steps: 8,
+    pulses: 5,
+    tempo: 130,
+    division: '1/16',
+    note: 42,
+  });
+  const drum = eucDev.add('drum', membraneDrum, { decayS: 0.25, level: 0.7 });
+  eucDev.connect(euc.outputs.midi, drum.inputs.midi);
+  eucDev.connect(drum, eucDev.outputs.audio);
+  const proj = JSON.parse(eucDev.toProjectJson());
+  assert.deepEqual(resolveRequiredPackIds(proj.signal), ['manifold-compose', 'manifold-synth']);
+
+  const eucRes = await renderDevice(eucDev, { seconds: 0.8, notes: [] });
+  assert.equal(eucRes.stats.nanCount, 0);
+  assert.ok(rms(eucRes.outputs[0], 0) > 0.02, 'euclideanSeq must drive membraneDrum autonomously');
+
+  // 2. Step Sequencer -> Chord Engine (Voice-Led 7th chords) -> Voice Synth
+  const chordDev = createInstrument({ id: 'step-chord-test', name: 'Step Chord' });
+  const seq = chordDev.add('seq', stepSequencer, {
+    play: 'Play',
+    preset: 'BerlinSeq',
+    direction: 'Pendulum',
+    tempo: 126,
+  });
+  const chords = chordDev.add('chords', chordEngine, {
+    root: 'C',
+    scale: 'Minor',
+    voicing: 'Seventh',
+    voiceLead: 'On',
+  });
+  const synth = chordDev.add('synth', voiceSynth, { waveform: 'triangle', level: 0.25 });
+  chordDev.connect(seq.outputs.midi, chords.inputs.midi);
+  chordDev.connect(chords.outputs.midi, synth.inputs.midi);
+  chordDev.connect(synth, chordDev.outputs.audio);
+  const chordRes = await renderDevice(chordDev, { seconds: 0.8, notes: [] });
+  assert.equal(chordRes.stats.nanCount, 0);
+  assert.ok(rms(chordRes.outputs[0], 1024) > 0.015, 'stepSequencer -> chordEngine must sound');
+
+  // 3. Turing Machine & Markov Melody
+  for (const [label, gen] of [
+    ['turing', turingMachine],
+    ['markov', markovMelody],
+  ]) {
+    const d = createInstrument({ id: `${label}-test`, name: label });
+    const g = d.add('g', gen, { play: 'Play', tempo: 140 });
+    const v = d.add('v', voiceSynth, { waveform: 'sine', level: 0.3 });
+    d.connect(g.outputs.midi, v.inputs.midi);
+    d.connect(v, d.outputs.audio);
+    const r = await renderDevice(d, { seconds: 0.7, notes: [] });
+    assert.equal(r.stats.nanCount, 0);
+    assert.ok(rms(r.outputs[0], 1024) > 0.01, `${label} should generate audible melody`);
+  }
+});
+
+test('microtonalMapper drives exact 5-Limit Just Intonation (550.0 Hz) and Bohlen-Pierce tritave (1320 Hz) in Wasm', async () => {
+  const dev = createInstrument({ id: 'micro-test', name: 'Microtonal Test' });
+  const map = dev.add('map', microtonalMapper, {
+    tuning: 'JustIntonation',
+    refNote: 60,
+    refHz: 440.0,
+  });
+  const osc = dev.add('osc', oscillator, { waveform: 'sine', frequency: 440, level: 0.5 });
+  dev.connect(dev.inputs.midi, map.inputs.midi);
+  dev.connect(map.outputs.freqHz, osc.inputs.frequency);
+  dev.connect(osc, dev.outputs.audio);
+  dev.expose('Tuning', { tuning: map.parameters.tuning });
+
+  // Note 64 (+4 from refNote 60 @ 440Hz) in 5-Limit Just = exact 5/4 = 550.0 Hz!
+  const ji = await renderDevice(dev, {
+    seconds: 0.25,
+    controls: { tuning: 'JustIntonation' },
+    notes: [{ time: 0.0, duration: 0.24, note: 64, velocity: 100 }],
+  });
+  const tail = ji.outputs[0].subarray(2048, 10240);
+  const mag550 = dftMag(tail, 550.0);
+  const mag554 = dftMag(tail, 554.37); // 12-TET major third
+  assert.ok(
+    mag550 > mag554 * 1.4,
+    `expected pure 5/4 Just third at 550 Hz (${mag550.toFixed(1)}) > 12-TET 554.37 Hz (${mag554.toFixed(1)})`,
+  );
+
+  // Note 73 (+13 from refNote 60 @ 440Hz) in Bohlen-Pierce = exact 3:1 tritave = 1320.0 Hz!
+  const bp = await renderDevice(dev, {
+    seconds: 0.25,
+    controls: { tuning: 'BohlenPierce' },
+    notes: [{ time: 0.0, duration: 0.24, note: 73, velocity: 100 }],
+  });
+  const bpTail = bp.outputs[0].subarray(2048, 10240);
+  assert.ok(
+    dftMag(bpTail, 1320.0) > dftMag(bpTail, 880.0) * 10.0,
+    'expected Bohlen-Pierce +13 steps to resonate at exact 3:1 tritave (1320 Hz)',
+  );
+});

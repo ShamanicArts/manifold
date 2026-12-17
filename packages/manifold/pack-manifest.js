@@ -71,6 +71,16 @@ const DAW_TYPES = Object.freeze([
   'midi-clip',
 ]);
 
+// Algorithmic, generative, harmonic & microtonal composition nodes (`packs/manifold-compose.wasm`).
+const COMPOSE_TYPES = Object.freeze([
+  'chord-engine',
+  'euclidean-seq',
+  'markov-melody',
+  'microtonal-mapper',
+  'step-sequencer',
+  'turing-machine',
+]);
+
 // Spectral, phase-vocoder, granular, and additive/partial nodes served by
 // `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).
 const SPECTRAL_TYPES = Object.freeze([
@@ -157,6 +167,11 @@ export const PACK_MANIFEST = Object.freeze({
     id: 'manifold-daw',
     url: new URL('./runtime/packs/manifold-daw.wasm', import.meta.url),
     types: packTypes(DAW_TYPES),
+  }),
+  'manifold-compose': Object.freeze({
+    id: 'manifold-compose',
+    url: new URL('./runtime/packs/manifold-compose.wasm', import.meta.url),
+    types: packTypes(COMPOSE_TYPES),
   }),
   'manifold-spectral': Object.freeze({
     id: 'manifold-spectral',

@@ -1,0 +1,15 @@
+//! Algorithmic, generative, harmonic, and microtonal composition pack for Manifold.
+//!
+//! Exports 6 real-time-safe MIDI + CV composition primitives through
+//! `manifold-node-v1` (`manifold-compose.wasm`) and exposes raw structs for native hosts.
+
+pub mod chord_engine;
+pub mod euclidean_seq;
+pub mod markov_melody;
+pub mod microtonal_mapper;
+pub mod scales;
+pub mod step_sequencer;
+pub mod turing_machine;
+
+pub mod pack;
+pub use pack::register_all;

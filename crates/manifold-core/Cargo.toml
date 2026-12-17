@@ -22,6 +22,7 @@ manifold-pack-fx = { version = "0.1.6", path = "../manifold-pack-fx", default-fe
 manifold-pack-synth = { version = "0.1.6", path = "../manifold-pack-synth", default-features = false }
 manifold-pack-spatial = { version = "0.1.6", path = "../manifold-pack-spatial", default-features = false }
 manifold-pack-daw = { version = "0.1.6", path = "../manifold-pack-daw", default-features = false }
+manifold-pack-compose = { version = "0.1.6", path = "../manifold-pack-compose", default-features = false }
 manifold-pack-spectral = { version = "0.1.6", path = "../manifold-pack-spectral", default-features = false }
 manifold-pack-main = { version = "0.1.6", path = "../manifold-pack-main", default-features = false }
 manifold-pack-sampler = { version = "0.1.6", path = "../manifold-pack-sampler", default-features = false }

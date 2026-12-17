@@ -1,0 +1,20 @@
+[package]
+name = "manifold-pack-compose"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Algorithmic, generative, harmonic, and microtonal composition pack for Manifold — Euclidean rhythm generator, 16-step polymetric sequencer, Turing Machine shift-register, voice-leading chord engine, Markov melody composer, and Scala/microtonal pitch mapper."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "wasm", "midi", "generative", "microtonal", "euclidean", "manifold"]
+categories = ["multimedia::audio", "wasm"]
+
+[lib]
+name = "manifold_pack_compose"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+manifold-node = { version = "0.1.6", path = "../manifold-node" }
+
+[features]
+default = ["module"]
+module = []
