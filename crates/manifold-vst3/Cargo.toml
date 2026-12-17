@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 # Official packs + optional PsychoScript JS runtime; see manifold-native.
 # `manifold export` builds pure-DSP devices with `--no-default-features` plus
 # only the packs (and optional `scripting`) the device uses.
-default = ["all-packs", "scripting", "native-gui"]
+default = ["all-packs", "scripting", "native-gui", "webview-editor"]
 all-packs = ["manifold-native/all-packs"]
 pack-fx = ["manifold-native/pack-fx"]
 pack-synth = ["manifold-native/pack-synth"]
@@ -23,6 +23,7 @@ pack-looper = ["manifold-native/pack-looper"]
 pack-tape = ["manifold-native/pack-tape"]
 scripting = ["manifold-plugin-host/scripting", "manifold-project-js/scripting"]
 native-gui = ["manifold-plugin-host/native-gui"]
+webview-editor = ["manifold-plugin-host/webview-editor"]
 
 [dependencies]
 base64 = "0.23"
@@ -42,6 +43,5 @@ sha2 = "0.10"
 serde_json = "1"
 sha2 = "0.10"
 
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-manifold-editor = { path = "../manifold-editor" }
+[target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
