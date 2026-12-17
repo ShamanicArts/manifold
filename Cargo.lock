@@ -2092,6 +2092,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-faust"
+version = "0.1.6"
+dependencies = [
+ "manifold-core",
+ "manifold-node",
+]
+
+[[package]]
 name = "manifold-native"
 version = "0.1.6"
 dependencies = [
