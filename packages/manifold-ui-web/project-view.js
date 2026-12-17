@@ -1,6 +1,7 @@
 import { mountKeyboard } from './keyboard.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFilterResponse } from './filter.js';
+import { createParameterGesture, PARAMETER_GESTURE } from './parameter-gesture.js';
 import { lowerDevice } from '@shamanicarts/manifold/graph';
 
 /** Retained kit projection of the same component/endpoint model used by egui. */
@@ -10,8 +11,13 @@ export function mountProjectView(
   {
     request = (command) => runtime.request(command),
     onError = (error) => console.error(error),
+    undo = true,
   } = {},
 ) {
+  const ownedGesture = !runtime?.[PARAMETER_GESTURE];
+  const gesture = ownedGesture
+    ? createParameterGesture(runtime, request, onError, { undo })
+    : runtime;
   let signature = '',
     bindings = [],
     items = new Map(),
@@ -33,10 +39,9 @@ export function mountProjectView(
   const schema = ({ activeNotes, points, color, style, label, ...component }) =>
     JSON.stringify(component);
   const send = (path, value, operation = 'parameter.set') =>
-    Promise.resolve(request({ operation, path, value, origin: 'retained' })).catch((error) => {
-      onError(error);
-      display(runtime.snapshot());
-    });
+    gesture.set(path, value, 'retained', operation).catch(() => {});
+  const sendBatch = (edits, operation = 'parameter.set') =>
+    gesture.setBatch(edits, 'retained', operation).catch(() => {});
   const value = (state, path) => {
     const control = state.graph.controls?.find((e) => e.path === path);
     if (control) return control.value;
@@ -46,8 +51,9 @@ export function mountProjectView(
     )?.value;
   };
   function display(state) {
-    const components = runtime.presentation?.().components ?? state.view;
-    state = { ...state, view: components };
+    const presented = gesture.presentation?.(state) ?? state;
+    const components = presented.components ?? presented.view ?? state.view;
+    state = { ...presented, view: components };
     const next = JSON.stringify([
       state.view.map(schema),
       state.graph.endpoints,
@@ -132,8 +138,10 @@ export function mountProjectView(
           node = canvas;
           const base = component.base ?? '/plugin/params';
           const response = mountFilterResponse(canvas, (values) => {
-            send(`${base}/cutoff`, values.cutoff);
-            send(`${base}/resonance`, values.resonance);
+            sendBatch([
+              { path: `${base}/cutoff`, value: values.cutoff },
+              { path: `${base}/resonance`, value: values.resonance },
+            ]);
           });
           bindings.push({
             paint: response.paint,
@@ -193,7 +201,7 @@ export function mountProjectView(
               min: endpoint.min,
               max: endpoint.max,
               value: endpoint.default,
-              step: endpoint.discrete || endpoint.max > 100 ? 1 : 0.01,
+              step: endpoint.discrete ? 1 : 0,
               scale: component.scale ?? 'linear',
               style: { colour: '#a78bfa', bg: '#1e1b33' },
             });
@@ -301,16 +309,17 @@ export function mountProjectView(
       binding.paint?.();
     }
   }
-  const unsubscribe = runtime.subscribe(display);
+  const unsubscribe = gesture.subscribe(display);
   const observer = new ResizeObserver(() => {
     for (const binding of bindings) binding.paint?.();
   });
   observer.observe(element);
-  display(runtime.snapshot());
+  display(gesture.snapshot());
   return {
-    paint: () => display(runtime.snapshot()),
+    paint: () => display(gesture.snapshot()),
     destroy() {
       unsubscribe();
+      if (ownedGesture) gesture.destroy();
       observer.disconnect();
       for (const binding of bindings) binding.destroy?.();
       element.replaceChildren();
@@ -389,6 +398,10 @@ export function mountDeviceView(
       const state = { graph: graph() };
       return { ...state, view: frame(state) };
     },
+    presentation(state) {
+      const base = state ?? { graph: graph() };
+      return { ...base, components: frame(base) };
+    },
     subscribe: (listener) => player.onControl(() => listener(runtime.snapshot())),
   };
   const play = (event) => {
@@ -410,6 +423,14 @@ export function mountDeviceView(
   const request = async (command) => {
     if (command.operation === 'parameter.set')
       return player.setControl(command.path, command.value);
+    if (command.operation === 'parameter.batch') {
+      if (command.undoable === true) return;
+      const edits = command.edits ?? [];
+      if (edits.length === 1) return player.setControl(edits[0].path, edits[0].value);
+      if (edits.length > 1)
+        return player.setControls(Object.fromEntries(edits.map((e) => [e.path, e.value])));
+      return;
+    }
     if (command.operation === 'event.send') {
       const sent = await play(command.event);
       mounted.paint();
@@ -417,7 +438,8 @@ export function mountDeviceView(
     }
     throw new TypeError(`Unsupported device view operation ${command.operation}`);
   };
-  const mounted = mountProjectView(element, runtime, { request, onError });
+  const gesture = createParameterGesture(runtime, request, onError, { undo: false });
+  const mounted = mountProjectView(element, gesture, { request, onError, undo: false });
   let presetBar = null;
   let stopPresetSync = null;
   if (
@@ -454,13 +476,20 @@ export function mountDeviceView(
       });
       presetEntries.push({ btn, targets });
     }
-    const syncPresets = () => {
-      const vals = player.values ?? {};
+    const endpointByName = new Map(endpoints.map((ep) => [ep.path.slice(1), ep]));
+    const syncPresets = (state) => {
+      const params = state?.graph?.signal?.initialParameters;
+      const byNodeParam = params
+        ? new Map(params.map((p) => [`${p.nodeId}:${p.id}`, p.value]))
+        : null;
+      const fallbackVals = player.values ?? {};
       for (const { btn, targets } of presetEntries) {
         const matches =
           targets.length > 0 &&
           targets.every(([k, want]) => {
-            const actual = vals[k];
+            const ep = endpointByName.get(k);
+            const actual =
+              byNodeParam && ep ? byNodeParam.get(`${ep.nodeId}:${ep.id}`) : fallbackVals[k];
             return (
               typeof actual === 'number' &&
               Math.abs(actual - want) <= 1e-3 * Math.max(1, Math.abs(want))
@@ -469,8 +498,8 @@ export function mountDeviceView(
         btn.classList.toggle('active', matches);
       }
     };
-    syncPresets();
-    stopPresetSync = player.onControl(syncPresets);
+    syncPresets(gesture.snapshot());
+    stopPresetSync = gesture.subscribe(syncPresets);
     element.prepend(presetBar);
   }
   return {
@@ -479,6 +508,7 @@ export function mountDeviceView(
       stopPresetSync?.();
       presetBar?.remove();
       mounted.destroy();
+      gesture.destroy();
     },
   };
 }

@@ -88,6 +88,7 @@ export function mountCompactSlider(element, spec = {}) {
     if (step >= 1) return `${round(value)}${suffix}`;
     if (Math.abs(value) >= 1000) return `${value.toFixed(0)}${suffix}`;
     if (Math.abs(value) >= 100) return `${value.toFixed(1)}${suffix}`;
+    if (Math.abs(value) > 0 && Math.abs(value) < 0.1) return `${value.toFixed(3)}${suffix}`;
     return `${value.toFixed(2)}${suffix}`;
   }
 
