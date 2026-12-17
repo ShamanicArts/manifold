@@ -17,7 +17,7 @@ function overlaps(a, b) {
   );
 }
 
-/** Resolve collisions by pushing colliding tiles downward (deterministic, overlap-free). */
+/** Resolve collisions by pushing colliding tiles downward and compacting vacated rows upward. */
 export function resolvePushLayout(items, anchorId, cols) {
   const next = items.map((it) => ({
     ...it,
@@ -27,7 +27,7 @@ export function resolvePushLayout(items, anchorId, cols) {
     row: Math.max(0, Math.round(it.row)),
   }));
   const fixed = new Set(anchorId ? [anchorId] : []);
-  // Iteratively push overlapping non-fixed tiles down below the colliding tile
+  // 1. Push overlapping non-fixed tiles down below the colliding tile
   for (let pass = 0; pass < next.length * 4 + 4; pass++) {
     let moved = false;
     for (let i = 0; i < next.length; i++) {
@@ -36,7 +36,6 @@ export function resolvePushLayout(items, anchorId, cols) {
         const a = next[i];
         const b = next[j];
         if (!overlaps(a, b)) continue;
-        // Anchor stays put; otherwise lower-row or later item yields downward
         const target = fixed.has(a.id) ? b : fixed.has(b.id) ? a : b.row >= a.row ? b : a;
         const pusher = target === b ? a : b;
         const nextRow = pusher.row + pusher.rowSpan;
@@ -48,7 +47,50 @@ export function resolvePushLayout(items, anchorId, cols) {
     }
     if (!moved) break;
   }
+  // 2. Compact non-fixed tiles upward into vacated space (no runaway cascade)
+  const order = [...next].sort((a, b) => a.row - b.row || a.col - b.col);
+  for (const tile of order) {
+    if (fixed.has(tile.id)) continue;
+    while (tile.row > 0) {
+      const test = { ...tile, row: tile.row - 1 };
+      if (next.some((other) => other.id !== tile.id && overlaps(test, other))) break;
+      tile.row -= 1;
+    }
+  }
   return next;
+}
+
+/** Check if dropping candidate onto a single overlapping tile in Strict mode allows a clean 1-for-1 swap. */
+function findStrictSwap(items, candidate, orig, cols) {
+  if (
+    candidate.col < 0 ||
+    candidate.row < 0 ||
+    candidate.colSpan < 1 ||
+    candidate.rowSpan < 1 ||
+    candidate.col + candidate.colSpan > cols
+  ) {
+    return null;
+  }
+  const hits = items.filter((other) => other.id !== candidate.id && overlaps(candidate, other));
+  if (hits.length !== 1) return null;
+  const target = hits[0];
+  // Candidate takes target's top-left (clamped to cols); target takes candidate's original top-left (clamped to cols)
+  const candPlaced = {
+    ...candidate,
+    col: clamp(target.col, 0, cols - candidate.colSpan),
+    row: target.row,
+  };
+  const targetPlaced = {
+    ...target,
+    col: clamp(orig.col, 0, cols - target.colSpan),
+    row: orig.row,
+  };
+  if (overlaps(candPlaced, targetPlaced)) return null;
+  for (const other of items) {
+    if (other.id === candidate.id || other.id === target.id) continue;
+    if (overlaps(candPlaced, other) || overlaps(targetPlaced, other)) return null;
+  }
+  return { candPlaced, targetId: target.id, targetPlaced };
 }
 
 /** Strict Eurorack rail check: returns true only if candidate collides with zero other tiles. */
@@ -98,8 +140,10 @@ export function mountGridSurface(element, spec = {}) {
     headerActions: it.headerActions,
   }));
 
-  const normalized = resolvePushLayout(items, null, cols);
-  for (let i = 0; i < items.length; i++) Object.assign(items[i], normalized[i]);
+  if (packing === 'push') {
+    const normalized = resolvePushLayout(items, null, cols);
+    for (let i = 0; i < items.length; i++) Object.assign(items[i], normalized[i]);
+  }
 
   const surface = document.createElement('div');
   surface.className = 'mf-euro-grid';
@@ -261,7 +305,8 @@ export function mountGridSurface(element, spec = {}) {
 
       const startDrag = (mode, e) => {
         if (e.button !== undefined && e.button !== 0) return;
-        if (mode === 'move' && e.target.closest?.('button, input, select')) return;
+        if (mode === 'move' && e.target.closest?.('button, input, select, canvas, .mf-dropdown'))
+          return;
         e.preventDefault();
         e.target.setPointerCapture?.(e.pointerId);
         activeDrag = {
@@ -270,7 +315,15 @@ export function mountGridSurface(element, spec = {}) {
           startX: e.clientX,
           startY: e.clientY,
           orig: { col: item.col, row: item.row, colSpan: item.colSpan, rowSpan: item.rowSpan },
+          baseLayout: items.map((it) => ({
+            id: it.id,
+            col: it.col,
+            row: it.row,
+            colSpan: it.colSpan,
+            rowSpan: it.rowSpan,
+          })),
           candidate: { ...item },
+          swap: null,
           valid: true,
         };
         card.style.zIndex = '10';
@@ -312,40 +365,73 @@ export function mountGridSurface(element, spec = {}) {
       cand.rowSpan = Math.max(it.minRowSpan, activeDrag.orig.rowSpan + dRow);
     }
     activeDrag.candidate = cand;
-    activeDrag.valid = packing === 'push' ? true : canPlaceStrict(items, cand, cols);
-    updateGhost(cand, activeDrag.valid);
+    activeDrag.swap = null;
 
     if (packing === 'push') {
-      Object.assign(it, cand);
-      const resolved = resolvePushLayout(items, it.id, cols);
+      activeDrag.valid = true;
+      updateGhost(cand, true);
+      // Always recompute from pre-drag baseLayout so dragging back restores displaced tiles cleanly!
+      const fresh = activeDrag.baseLayout.map((b) =>
+        b.id === it.id ? { ...b, ...cand } : { ...b },
+      );
+      const resolved = resolvePushLayout(fresh, it.id, cols);
       for (let i = 0; i < items.length; i++) Object.assign(items[i], resolved[i]);
       applyPositions();
+    } else {
+      const fitsDirect = canPlaceStrict(items, cand, cols);
+      if (fitsDirect) {
+        activeDrag.valid = true;
+        updateGhost(cand, true);
+      } else if (activeDrag.mode === 'move') {
+        const swap = findStrictSwap(items, cand, activeDrag.orig, cols);
+        activeDrag.swap = swap;
+        activeDrag.valid = Boolean(swap);
+        updateGhost(swap ? swap.candPlaced : cand, activeDrag.valid);
+      } else {
+        activeDrag.valid = false;
+        updateGhost(cand, false);
+      }
     }
   };
 
-  const onPointerUp = () => {
+  const finishDrag = (commit) => {
     if (!activeDrag) return;
-    const { item, candidate, valid } = activeDrag;
+    const { item, candidate, valid, swap, baseLayout } = activeDrag;
     const entry = tiles.get(item.id);
     if (entry) {
       entry.card.style.zIndex = '2';
       entry.card.style.opacity = '1';
     }
     ghost.style.display = 'none';
-    if (valid) {
-      Object.assign(item, candidate);
+    if (commit && valid) {
       if (packing === 'push') {
-        const resolved = resolvePushLayout(items, item.id, cols);
+        const fresh = baseLayout.map((b) => (b.id === item.id ? { ...b, ...candidate } : { ...b }));
+        const resolved = resolvePushLayout(fresh, item.id, cols);
         for (let i = 0; i < items.length; i++) Object.assign(items[i], resolved[i]);
+      } else if (swap) {
+        Object.assign(item, swap.candPlaced);
+        const other = items.find((x) => x.id === swap.targetId);
+        if (other) Object.assign(other, swap.targetPlaced);
+      } else {
+        Object.assign(item, candidate);
       }
       applyPositions();
       onLayoutChange(snapshotLayout());
+    } else {
+      // Restore pre-drag layout cleanly on cancel or invalid drop
+      for (let i = 0; i < items.length; i++) Object.assign(items[i], baseLayout[i]);
+      applyPositions();
     }
     activeDrag = null;
   };
 
+  const onPointerUp = () => finishDrag(true);
+  const onPointerCancel = () => finishDrag(false);
+
   window.addEventListener?.('pointermove', onPointerMove);
   window.addEventListener?.('pointerup', onPointerUp);
+  window.addEventListener?.('pointercancel', onPointerCancel);
+  window.addEventListener?.('blur', onPointerCancel);
 
   for (const item of items) buildTile(item);
   applyPositions();
@@ -417,6 +503,8 @@ export function mountGridSurface(element, spec = {}) {
       destroy() {
         window.removeEventListener?.('pointermove', onPointerMove);
         window.removeEventListener?.('pointerup', onPointerUp);
+        window.removeEventListener?.('pointercancel', onPointerCancel);
+        window.removeEventListener?.('blur', onPointerCancel);
         unsubTheme();
         for (const entry of tiles.values()) {
           if (typeof entry.cleanup === 'function') entry.cleanup();

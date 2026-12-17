@@ -147,6 +147,21 @@ export function createRack(spec = {}) {
       return rebuild(next);
     },
 
+    reorder(keys) {
+      if (!Array.isArray(keys)) return rack;
+      const byKey = new Map(entries.map((e) => [e.key, e]));
+      const ordered = [];
+      for (const k of keys) {
+        const found = byKey.get(k);
+        if (found) {
+          ordered.push(found);
+          byKey.delete(k);
+        }
+      }
+      for (const rest of byKey.values()) ordered.push(rest);
+      return rebuild(ordered);
+    },
+
     bypass(key, bypassed) {
       return rebuild(
         entries.map((e) => (e.key === key ? { ...e, bypassed: Boolean(bypassed) } : e)),

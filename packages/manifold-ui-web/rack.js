@@ -77,6 +77,7 @@ export function mountRack(element, spec = {}) {
     Math.max(0, spec.inspectedTap ?? 0),
     Math.max(0, rack.modules.length - 1),
   );
+  let probeLayout = { col: 0, row: 3, colSpan: 6, rowSpan: 3 };
   const onRackChange = typeof spec.onRackChange === 'function' ? spec.onRackChange : () => {};
 
   const root = document.createElement('div');
@@ -227,10 +228,19 @@ export function mountRack(element, spec = {}) {
           level: e.bypassed ? 0.1 : 0.72,
         })),
         onReorder: (nextMods) => {
-          const movedKey = nextMods.find((m, i) => rack.modules[i]?.key !== m.id)?.id;
-          if (!movedKey) return;
-          const destIdx = nextMods.findIndex((m) => m.id === movedKey);
-          updateRack(rack.move(movedKey, destIdx));
+          const keys = nextMods.map((m) => m.id);
+          if (typeof rack.reorder === 'function') updateRack(rack.reorder(keys));
+          else {
+            const movedKey = nextMods.find((m, i) => rack.modules[i]?.key !== m.id)?.id;
+            if (movedKey) {
+              updateRack(
+                rack.move(
+                  movedKey,
+                  nextMods.findIndex((m) => m.id === movedKey),
+                ),
+              );
+            }
+          }
         },
         onToggleBypass: ({ id, bypassed }) => updateRack(rack.bypass(id, bypassed)),
         onInspectTap: ({ index }) => {
@@ -249,19 +259,58 @@ export function mountRack(element, spec = {}) {
       deck.style.gap = 'var(--mf-gutter, 8px)';
       root.append(deck);
 
+      let dragCardKey = null;
       for (const entry of rack.modules) {
         const card = document.createElement('section');
         card.className = 'mf-card';
         card.style.opacity = entry.bypassed ? '0.52' : '1';
         const head = document.createElement('div');
         head.className = 'mf-card-head';
+        head.draggable = true;
+        head.style.cursor = 'grab';
+        head.title = 'Drag card header to reorder signal chain';
+        const titleGroup = document.createElement('div');
+        titleGroup.style.display = 'inline-flex';
+        titleGroup.style.alignItems = 'center';
+        titleGroup.style.gap = '5px';
+        const grip = document.createElement('span');
+        grip.textContent = '⋮⋮';
+        grip.style.color = 'var(--mf-text-dim)';
+        grip.style.fontSize = '10px';
         const h3 = document.createElement('h3');
         h3.className = 'mf-card-title';
         h3.textContent = entry.module.name ?? entry.key;
+        titleGroup.append(grip, h3);
         const tag = document.createElement('span');
         tag.className = 'mf-card-meta';
         tag.textContent = entry.bypassed ? 'BYPASSED' : (entry.module.kind ?? 'MODULE');
-        head.append(h3, tag);
+        head.append(titleGroup, tag);
+
+        head.addEventListener('dragstart', (e) => {
+          dragCardKey = entry.key;
+          card.style.opacity = '0.55';
+          e.dataTransfer?.setData?.('text/plain', entry.key);
+          e.dataTransfer?.setDragImage?.(card, 24, 16);
+        });
+        head.addEventListener('dragend', () => {
+          dragCardKey = null;
+          card.style.opacity = entry.bypassed ? '0.52' : '1';
+        });
+        card.addEventListener('dragover', (e) => {
+          if (!dragCardKey || dragCardKey === entry.key) return;
+          e.preventDefault();
+          card.style.outline = '1.5px dashed var(--mf-accent)';
+        });
+        card.addEventListener('dragleave', () => {
+          card.style.outline = '';
+        });
+        card.addEventListener('drop', (e) => {
+          e.preventDefault();
+          card.style.outline = '';
+          if (!dragCardKey || dragCardKey === entry.key) return;
+          const destIdx = rack.modules.findIndex((m) => m.key === entry.key);
+          if (destIdx >= 0) updateRack(rack.move(dragCardKey, destIdx));
+        });
 
         const body = document.createElement('div');
         body.style.display = 'flex';
@@ -301,6 +350,7 @@ export function mountRack(element, spec = {}) {
       // Euro Grid view (drag headers to move, drag corners to stretch, Push vs Strict packing)
       const gridSlot = document.createElement('div');
       root.append(gridSlot);
+      let gridProbeScope = null;
       const gridHandle = mountGridSurface(gridSlot, {
         cols: rack.cols ?? 12,
         rowHeight: 66,
@@ -328,10 +378,32 @@ export function mountRack(element, spec = {}) {
             title: 'Tap Probe Scope',
             subtitle: `Post ${rack.modules[inspectedIdx]?.key ?? 'stage'}`,
             palette: 'amber',
-            col: 0,
-            row: 3,
-            colSpan: 6,
-            rowSpan: 3,
+            col: probeLayout.col,
+            row: probeLayout.row,
+            colSpan: probeLayout.colSpan,
+            rowSpan: probeLayout.rowSpan,
+            headerActions: (actions) => {
+              const sel = document.createElement('div');
+              sel.style.width = '118px';
+              actions.append(sel);
+              const drop = mountDropdown(sel, {
+                options: rack.modules.map((m, idx) => ({
+                  label: `Post ${m.module.name ?? m.key}`,
+                  value: idx,
+                })),
+                value: inspectedIdx,
+                onChange: (idx) => {
+                  inspectedIdx = Number(idx);
+                  const nextTap = tapKeyForIdx(inspectedIdx);
+                  const subEl = actions.parentElement?.querySelector?.('.mf-euro-tile-sub');
+                  if (subEl)
+                    subEl.textContent = `Post ${rack.modules[inspectedIdx]?.key ?? 'stage'}`;
+                  if (gridProbeScope?.setTapTarget && nextTap) gridProbeScope.setTapTarget(nextTap);
+                  spec.onSelectTap?.({ index: inspectedIdx, tapKey: nextTap });
+                },
+              });
+              activeCleanups.push(drop);
+            },
             render: (body) => {
               body.style.overflow = 'hidden';
               const slot = document.createElement('div');
@@ -343,14 +415,18 @@ export function mountRack(element, spec = {}) {
                 ui && tapKeyForIdx(inspectedIdx)
                   ? ui.tap(tapKeyForIdx(inspectedIdx), { palette: 'amber' })
                   : { palette: 'amber' };
-              return mountOscilloscope(slot, tapSpec);
+              gridProbeScope = mountOscilloscope(slot, tapSpec);
+              return gridProbeScope;
             },
           },
         ],
         onLayoutChange: (rects) => {
           let next = rack;
           for (const r of rects) {
-            if (r.id === '__probe__') continue;
+            if (r.id === '__probe__') {
+              probeLayout = { col: r.col, row: r.row, colSpan: r.colSpan, rowSpan: r.rowSpan };
+              continue;
+            }
             next = next.setLayout(r.id, r);
           }
           rack = next;
