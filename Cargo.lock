@@ -2067,6 +2067,7 @@ name = "manifold-core"
 version = "0.1.6"
 dependencies = [
  "manifold-node",
+ "manifold-pack-compose",
  "manifold-pack-daw",
  "manifold-pack-fx",
  "manifold-pack-looper",
@@ -2098,6 +2099,7 @@ dependencies = [
  "crossbeam-queue",
  "manifold-core",
  "manifold-node",
+ "manifold-pack-compose",
  "manifold-pack-daw",
  "manifold-pack-fx",
  "manifold-pack-looper",
@@ -2135,6 +2137,13 @@ version = "0.1.6"
 dependencies = [
  "manifold-pack-sampler",
  "manifold-pack-spectral",
+]
+
+[[package]]
+name = "manifold-pack-compose"
+version = "0.1.6"
+dependencies = [
+ "manifold-node",
 ]
 
 [[package]]
@@ -2279,6 +2288,7 @@ name = "manifold-web"
 version = "0.1.6"
 dependencies = [
  "manifold-core",
+ "manifold-pack-compose",
  "manifold-pack-daw",
  "manifold-pack-fx",
  "manifold-pack-looper",

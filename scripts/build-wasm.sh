@@ -14,7 +14,7 @@ mkdir -p "$packs_dir"
 cp "$release_dir/manifold_web.wasm" "$repo_dir/packages/manifold/runtime/manifold.wasm"
 
 # Dynamic manifold-node-v1 & standalone packs: crate name -> runtime/packs/<file>.
-for pack in fx synth spatial daw spectral main sampler looper tape analysis; do
+for pack in fx synth spatial daw compose spectral main sampler looper tape analysis; do
   cargo build --manifest-path "$repo_dir/Cargo.toml" -p "manifold-pack-$pack" --target wasm32-unknown-unknown --profile wasm-release
   cp "$release_dir/manifold_pack_$pack.wasm" "$packs_dir/manifold-$pack.wasm"
 done

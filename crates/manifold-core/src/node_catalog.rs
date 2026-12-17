@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 149] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 155] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -1056,6 +1056,48 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 149] = [
     WorkspaceType {
         id: "chaos-osc",
         code: 153,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "euclidean-seq",
+        code: 154,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "step-sequencer",
+        code: 155,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "turing-machine",
+        code: 156,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "chord-engine",
+        code: 157,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "markov-melody",
+        code: 158,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "microtonal-mapper",
+        code: 159,
         a: 0.0,
         b: 0.0,
         arg_count: 0,

@@ -45,7 +45,7 @@ jobs:
         -p manifold-node -p manifold-core
         -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
         -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral
-        -p manifold-pack-synth -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-tape
+        -p manifold-pack-synth -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-tape
         -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services
         -p manifold-plugin-host -p manifold-clap -p manifold-vst3 -p manifold-auv3
         -p manifold-native-gui
