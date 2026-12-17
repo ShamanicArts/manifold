@@ -155,22 +155,39 @@ export function buildEventLookup(project) {
   return lookup;
 }
 
+function snapEndpointRange(value, low, high) {
+  const lowTol = Math.max(1e-6, Math.abs(low) * 1e-6);
+  const highTol = Math.max(1e-6, Math.abs(high) * 1e-6);
+  if (value < low && low - value <= lowTol) return low;
+  if (value > high && value - high <= highTol) return high;
+  return value;
+}
+
 function validateParamEdit(entry, nodeId, id, value) {
   if (!entry) throw new Error(`Invalid node parameter ${nodeId}:${id}`);
   const { spec, endpoint } = entry;
+  const snappedSpec =
+    !spec.discrete && !spec.choices && Number.isFinite(value)
+      ? snapEndpointRange(value, spec.min, spec.max)
+      : value;
   if (
-    !Number.isFinite(value) ||
-    (spec.discrete && !Number.isInteger(value)) ||
+    !Number.isFinite(snappedSpec) ||
+    (spec.discrete && !Number.isInteger(snappedSpec)) ||
     (spec.choices
-      ? !Number.isInteger(value) ||
-        !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(value)
-      : value < spec.min || value > spec.max)
+      ? !Number.isInteger(snappedSpec) ||
+        !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(snappedSpec)
+      : snappedSpec < spec.min || snappedSpec > spec.max)
   ) {
     throw new Error(`Invalid ${entry.kind} parameter ${id}`);
   }
-  if (endpoint && (value < endpoint.min || value > endpoint.max)) {
+  const snapped =
+    endpoint && !spec.discrete && !spec.choices
+      ? snapEndpointRange(snappedSpec, endpoint.min, endpoint.max)
+      : snappedSpec;
+  if (endpoint && (snapped < endpoint.min || snapped > endpoint.max)) {
     throw new Error(`Value exceeds published range for ${endpoint.path}`);
   }
+  return snapped;
 }
 
 /** Internal device/scheduling adapter used by the public BrowserGraphHost. */
@@ -622,8 +639,8 @@ export class PreparedGraphRuntime {
       throw new Error('Invalid or duplicate parameter batch');
     const resolved = submitted.map((update) => {
       const entry = current.paramLookup.get(`${update.nodeId}:${update.id}`);
-      validateParamEdit(entry, update.nodeId, update.id, update.value);
-      return { ...update, kind: entry.kind, path: entry.path };
+      const value = validateParamEdit(entry, update.nodeId, update.id, update.value);
+      return { ...update, value, kind: entry.kind, path: entry.path };
     });
     const operation = this.commandTail.then(async () => {
       if (this.closed) throw new Error('Graph host closed before parameter command');

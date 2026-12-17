@@ -650,17 +650,33 @@ export class BrowserGraphHost {
         const entry = this.#paramLookup?.get(`${edit.nodeId}:${edit.id}`);
         if (!entry) throw new Error(`Unknown node parameter ${edit.nodeId}:${edit.id}`);
         const { spec, endpoint } = entry;
+        let nextValue = edit.value;
+        if (!spec.discrete && !spec.choices && Number.isFinite(nextValue)) {
+          const sLow = Math.max(1e-6, Math.abs(spec.min) * 1e-6);
+          const sHigh = Math.max(1e-6, Math.abs(spec.max) * 1e-6);
+          if (nextValue < spec.min && spec.min - nextValue <= sLow) nextValue = spec.min;
+          if (nextValue > spec.max && nextValue - spec.max <= sHigh) nextValue = spec.max;
+          if (endpoint) {
+            const eLow = Math.max(1e-6, Math.abs(endpoint.min) * 1e-6);
+            const eHigh = Math.max(1e-6, Math.abs(endpoint.max) * 1e-6);
+            if (nextValue < endpoint.min && endpoint.min - nextValue <= eLow)
+              nextValue = endpoint.min;
+            if (nextValue > endpoint.max && nextValue - endpoint.max <= eHigh)
+              nextValue = endpoint.max;
+          }
+          edit.value = nextValue;
+        }
         if (
-          !Number.isFinite(edit.value) ||
-          (spec.discrete && !Number.isInteger(edit.value)) ||
+          !Number.isFinite(nextValue) ||
+          (spec.discrete && !Number.isInteger(nextValue)) ||
           (spec.choices
-            ? !Number.isInteger(edit.value) ||
-              !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(edit.value)
-            : edit.value < spec.min || edit.value > spec.max)
+            ? !Number.isInteger(nextValue) ||
+              !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(nextValue)
+            : nextValue < spec.min || nextValue > spec.max)
         ) {
           throw new Error(`Invalid ${entry.kind} parameter ${edit.id}`);
         }
-        if (endpoint && (edit.value < endpoint.min || edit.value > endpoint.max)) {
+        if (endpoint && (nextValue < endpoint.min || nextValue > endpoint.max)) {
           throw new Error(`Value exceeds published range for ${endpoint.path}`);
         }
       }

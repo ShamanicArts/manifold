@@ -1053,6 +1053,12 @@ export class GraphWorkspace {
     const endpoint = [...this.#endpoints.values()].find(
       (entry) => entry.nodeId === handle.id && entry.id === id,
     );
+    if (endpoint && !spec.discrete && !spec.choices && Number.isFinite(value)) {
+      const lowTol = Math.max(1e-6, Math.abs(endpoint.min) * 1e-6);
+      const highTol = Math.max(1e-6, Math.abs(endpoint.max) * 1e-6);
+      if (value < endpoint.min && endpoint.min - value <= lowTol) value = endpoint.min;
+      if (value > endpoint.max && value - endpoint.max <= highTol) value = endpoint.max;
+    }
     if (endpoint && (value < endpoint.min || value > endpoint.max)) {
       fail('invalid-parameter', `Value exceeds published range for ${endpoint.path}`);
     }

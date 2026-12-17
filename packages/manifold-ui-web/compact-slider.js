@@ -93,12 +93,14 @@ export function mountCompactSlider(element, spec = {}) {
       : exponential
         ? Math.sqrt(clamp((next - min) / Math.max(0.001, max - min), 0, 1))
         : (next - min) / Math.max(0.001, max - min);
-  const fromUnit = (unit) =>
-    logarithmic
+  const fromUnit = (unit) => {
+    const raw = logarithmic
       ? min * Math.pow(max / min, unit)
       : exponential
         ? min + unit * unit * (max - min)
         : min + unit * (max - min);
+    return clamp(raw, min, max);
+  };
 
   function formatValue() {
     if (spec.format) return spec.format(value);

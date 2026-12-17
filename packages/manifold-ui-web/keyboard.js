@@ -40,8 +40,17 @@ export function mountKeyboard(element, component, request, onError = console.err
     button.onlostpointercapture = release;
   }
   const mapping = 'awsedftgyhujkolp;';
-  element.onkeydown = (event) => {
+  const globalKeys = component.globalKeys !== false;
+  const isTextTarget = (target) => {
+    if (!target || typeof target !== 'object') return false;
+    const tag = String(target.tagName ?? '').toUpperCase();
+    return (
+      tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable)
+    );
+  };
+  const onKeyDown = (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (isTextTarget(event.target)) return;
     const index = mapping.indexOf(event.key.toLowerCase());
     if (index < 0 || index >= count || event.repeat) return;
     event.preventDefault();
@@ -50,6 +59,11 @@ export function mountKeyboard(element, component, request, onError = console.err
       send({ type: 'note-on', note: first + index, owner: owner + ':keys', velocity: 100 });
     }
   };
+  if (globalKeys) {
+    window.addEventListener('keydown', onKeyDown);
+  } else {
+    element.onkeydown = onKeyDown;
+  }
   const up = (event) => {
     const note = keys.get(event.code);
     if (note !== undefined) {
@@ -66,7 +80,7 @@ export function mountKeyboard(element, component, request, onError = console.err
   };
   window.addEventListener('keyup', up);
   window.addEventListener('blur', releaseAll);
-  element.onblur = releaseAll;
+  if (!globalKeys) element.onblur = releaseAll;
   const panic = document.createElement('button');
   panic.type = 'button';
   panic.textContent = 'Release all notes';
@@ -77,7 +91,9 @@ export function mountKeyboard(element, component, request, onError = console.err
   };
   element.parentElement.append(panic);
   const hint = document.createElement('small');
-  hint.textContent = 'Focus keyboard • A W S E D F T G Y H U J';
+  hint.textContent = globalKeys
+    ? 'Keys • A W S E D F T G Y H U J'
+    : 'Focus keyboard • A W S E D F T G Y H U J';
   element.parentElement.append(hint);
   return {
     sync(notes = []) {
@@ -85,6 +101,7 @@ export function mountKeyboard(element, component, request, onError = console.err
     },
     destroy() {
       releaseAll();
+      if (globalKeys) window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', releaseAll);
     },
