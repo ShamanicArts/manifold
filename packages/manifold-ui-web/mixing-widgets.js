@@ -1,7 +1,14 @@
 // Vertical console mixing fader and 2D acoustic spatial/room panner widgets.
 // Zero dependencies, theme-reactive across all Manifold ThemeTokens & skins.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
-import { mixHex, onThemeChange, resolvePalettePair, resolveTheme, withAlpha } from './theme.js';
+import {
+  mixHex,
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -324,25 +331,28 @@ export function mountFader(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getValue: () => value,
-    setValue,
-    setLevel(l, r = l) {
-      levelL = clamp(Number(l) || 0, 0, 1);
-      levelR = clamp(Number(r) || 0, 0, 1);
-      peakL = Math.max(levelL, peakL * 0.95);
-      peakR = Math.max(levelR, peakR * 0.95);
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => value,
+      setValue,
+      setLevel(l, r = l) {
+        levelL = clamp(Number(l) || 0, 0, 1);
+        levelR = clamp(Number(r) || 0, 0, 1);
+        peakL = Math.max(levelL, peakL * 0.95);
+        peakR = Math.max(levelR, peakR * 0.95);
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 2. 2D Acoustic Spatial Panner & Early-Reflections Room View ──────────────
@@ -627,32 +637,35 @@ export function mountSpatialPanner(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getSources: () => sources.map((s) => ({ ...s })),
-    setSource(idx, patch) {
-      if (!sources[idx]) return;
-      sources[idx] = {
-        ...sources[idx],
-        ...patch,
-        x: clamp(Number(patch.x ?? sources[idx].x), -1, 1),
-        y: clamp(Number(patch.y ?? sources[idx].y), -1, 1),
-        spread: clamp(Number(patch.spread ?? sources[idx].spread), 0, 1),
-      };
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getSources: () => sources.map((s) => ({ ...s })),
+      setSource(idx, patch) {
+        if (!sources[idx]) return;
+        sources[idx] = {
+          ...sources[idx],
+          ...patch,
+          x: clamp(Number(patch.x ?? sources[idx].x), -1, 1),
+          y: clamp(Number(patch.y ?? sources[idx].y), -1, 1),
+          spread: clamp(Number(patch.spread ?? sources[idx].spread), 0, 1),
+        };
+        paint();
+      },
+      setRoom({ name, size, damping: nextDamp } = {}) {
+        if (name !== undefined) roomName = String(name);
+        if (size !== undefined) roomSize = clamp(Number(size), 0.25, 1);
+        if (nextDamp !== undefined) damping = clamp(Number(nextDamp), 0, 1);
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    setRoom({ name, size, damping: nextDamp } = {}) {
-      if (name !== undefined) roomName = String(name);
-      if (size !== undefined) roomSize = clamp(Number(size), 0.25, 1);
-      if (nextDamp !== undefined) damping = clamp(Number(nextDamp), 0, 1);
-      paint();
-    },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }

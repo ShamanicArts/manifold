@@ -4,7 +4,7 @@
 // - mountPresetBar  : Commercial plugin preset bar (prev/next, searchable drawer, A/B, undo/redo)
 // Zero external dependencies. Theme-reactive via getTheme() / subscribeTheme().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha } from './theme.js';
+import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
@@ -501,32 +501,35 @@ export function mountPianoRoll(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setNotes(next) {
-      notes = (next ?? []).map((n, i) => ({
-        id: n.id ?? `note-${i + 1}`,
-        note: clamp(Math.round(n.note), lowNote, highNote),
-        start: clamp(Number(n.start ?? 0), 0, totalBeats - 0.25),
-        duration: clamp(Number(n.duration ?? 0.5), 0.25, totalBeats),
-        velocity: clamp(Number(n.velocity ?? 0.8), 0.05, 1),
-      }));
-      draw();
+  return finishMount(
+    {
+      setNotes(next) {
+        notes = (next ?? []).map((n, i) => ({
+          id: n.id ?? `note-${i + 1}`,
+          note: clamp(Math.round(n.note), lowNote, highNote),
+          start: clamp(Number(n.start ?? 0), 0, totalBeats - 0.25),
+          duration: clamp(Number(n.duration ?? 0.5), 0.25, totalBeats),
+          velocity: clamp(Number(n.velocity ?? 0.8), 0.05, 1),
+        }));
+        draw();
+      },
+      getNotes: () => notes.map((n) => ({ ...n })),
+      setPlayhead(beat) {
+        playhead = Number(beat);
+        draw();
+      },
+      setSnap(div) {
+        subdivisions = clamp(Math.round(div), 1, 8);
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    getNotes: () => notes.map((n) => ({ ...n })),
-    setPlayhead(beat) {
-      playhead = Number(beat);
-      draw();
-    },
-    setSnap(div) {
-      subdivisions = clamp(Math.round(div), 1, 8);
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 2. Modular Eurorack Jack-Cable Patchbay ──────────────────────────────────
@@ -905,22 +908,25 @@ export function mountPatchbay(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setConnections(next) {
-      connections = (next ?? []).map((c) => ({ ...c }));
-      draw();
+  return finishMount(
+    {
+      setConnections(next) {
+        connections = (next ?? []).map((c) => ({ ...c }));
+        draw();
+      },
+      getConnections: () => connections.map((c) => ({ ...c })),
+      setSignalLevels(next) {
+        levels = { ...(next ?? {}) };
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    getConnections: () => connections.map((c) => ({ ...c })),
-    setSignalLevels(next) {
-      levels = { ...(next ?? {}) };
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 3. Commercial-Plugin Top Preset Bar (Prev/Next, Search Drawer, A/B, Undo) ─
@@ -1221,36 +1227,39 @@ export function mountPresetBar(element, spec = {}) {
   const unsub = onThemeChange(render);
   render();
 
-  return {
-    setPresets(next) {
-      presets = (next ?? []).map((p) => ({
-        id: p.id,
-        name: p.name ?? p.id,
-        category: p.category ?? 'Factory',
-        author: p.author ?? '',
-      }));
-      render();
+  return finishMount(
+    {
+      setPresets(next) {
+        presets = (next ?? []).map((p) => ({
+          id: p.id,
+          name: p.name ?? p.id,
+          category: p.category ?? 'Factory',
+          author: p.author ?? '',
+        }));
+        render();
+      },
+      setActivePreset(id) {
+        activeId = id;
+        render();
+      },
+      setDirty(next) {
+        dirty = Boolean(next);
+        render();
+      },
+      setSlot(next) {
+        slot = next === 'B' ? 'B' : 'A';
+        render();
+      },
+      setHistoryState(state) {
+        if (state?.canUndo !== undefined) canUndo = Boolean(state.canUndo);
+        if (state?.canRedo !== undefined) canRedo = Boolean(state.canRedo);
+        render();
+      },
+      destroy() {
+        document.removeEventListener?.('pointerdown', onDocPointer);
+        unsub();
+      },
     },
-    setActivePreset(id) {
-      activeId = id;
-      render();
-    },
-    setDirty(next) {
-      dirty = Boolean(next);
-      render();
-    },
-    setSlot(next) {
-      slot = next === 'B' ? 'B' : 'A';
-      render();
-    },
-    setHistoryState(state) {
-      if (state?.canUndo !== undefined) canUndo = Boolean(state.canUndo);
-      if (state?.canRedo !== undefined) canRedo = Boolean(state.canRedo);
-      render();
-    },
-    destroy() {
-      document.removeEventListener?.('pointerdown', onDocPointer);
-      unsub();
-    },
-  };
+    spec,
+  );
 }

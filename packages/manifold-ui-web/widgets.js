@@ -14,6 +14,7 @@ import {
   resolvePalettePair,
   resolveTheme,
   withAlpha,
+  finishMount,
 } from './theme.js';
 
 export { mountCompactSlider } from './compact-slider.js';
@@ -234,22 +235,25 @@ export function mountToggle(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getValue: () => value,
-    setValue,
-    setLabel(next) {
-      label = String(next ?? '');
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => value,
+      setValue,
+      setLabel(next) {
+        label = String(next ?? '');
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Segmented Control (ported from segmented.lua) ────────────────────────────
@@ -395,25 +399,28 @@ export function mountSegmented(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getValue: () => options[selected]?.value,
-    getSelected: () => selected,
-    setValue,
-    setSelected: selectIndex,
-    setOptions(next) {
-      options = normalizeOptions(next);
-      selected = clamp(selected, 0, Math.max(0, options.length - 1));
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => options[selected]?.value,
+      getSelected: () => selected,
+      setValue,
+      setSelected: selectIndex,
+      setOptions(next) {
+        options = normalizeOptions(next);
+        selected = clamp(selected, 0, Math.max(0, options.length - 1));
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Radio Group (ported from radio.lua — radio dots + labels) ────────────────
@@ -537,23 +544,26 @@ export function mountRadio(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getValue: () => options[selected]?.value,
-    getSelected: () => selected,
-    setValue(val, emit = false) {
-      const idx = options.findIndex((o) => o.value === val || String(o.value) === String(val));
-      if (idx >= 0) selectIndex(idx, emit);
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => options[selected]?.value,
+      getSelected: () => selected,
+      setValue(val, emit = false) {
+        const idx = options.findIndex((o) => o.value === val || String(o.value) === String(val));
+        if (idx >= 0) selectIndex(idx, emit);
+      },
+      setSelected: selectIndex,
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    setSelected: selectIndex,
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── NumberBox (ported from numberbox.lua — flanking −/+, vertical drag) ──────
@@ -787,22 +797,25 @@ export function mountNumberBox(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getValue: () => value,
-    setValue,
-    setLabel(next) {
-      label = String(next ?? '');
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => value,
+      setValue,
+      setLabel(next) {
+        label = String(next ?? '');
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Button (ported from button.lua — tactile action button) ──────────────────
@@ -894,25 +907,28 @@ export function mountButton(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    setLabel(next) {
-      label = String(next ?? '');
-      element.setAttribute('aria-label', label);
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      setLabel(next) {
+        label = String(next ?? '');
+        element.setAttribute('aria-label', label);
+        paint();
+      },
+      setBg(next) {
+        bgOverride = next ?? null;
+        paint();
+      },
+      onClick(cb) {
+        onClick = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    setBg(next) {
-      bgOverride = next ?? null;
-      paint();
-    },
-    onClick(cb) {
-      onClick = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Knob (ported from knob.lua — 270° rotary arc or skin renderer) ───────────
@@ -1121,23 +1137,26 @@ export function mountKnob(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getValue: () => value,
-    setValue,
-    setModulation(depth, colour = null) {
-      modDepth = clamp(Number(depth) || 0, -1, 1);
-      if (colour !== undefined) modColour = colour;
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => value,
+      setValue,
+      setModulation(depth, colour = null) {
+        modDepth = clamp(Number(depth) || 0, -1, 1);
+        if (colour !== undefined) modColour = colour;
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Donut (ported from donut.lua — circular looper ring + playhead) ──────────
@@ -1256,27 +1275,30 @@ export function mountDonut(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    getPlayhead: () => playhead,
-    setPlayhead(next) {
-      playhead = clamp(Number(next) || 0, 0, 1);
-      paint();
-    },
-    setPeaks(next) {
-      if (Array.isArray(next) && next.length) {
-        peaks = next;
+  return finishMount(
+    {
+      element,
+      paint,
+      getPlayhead: () => playhead,
+      setPlayhead(next) {
+        playhead = clamp(Number(next) || 0, 0, 1);
         paint();
-      }
+      },
+      setPeaks(next) {
+        if (Array.isArray(next) && next.length) {
+          peaks = next;
+          paint();
+        }
+      },
+      onSeek(cb) {
+        onSeek = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onSeek(cb) {
-      onSeek = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── XY Pad (ported from xypad.lua) ───────────────────────────────────────────
@@ -1401,18 +1423,21 @@ export function mountXYPad(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    getValues: () => ({ x, y }),
-    setValues,
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
+  return finishMount(
+    {
+      element,
+      paint,
+      getValues: () => ({ x, y }),
+      setValues,
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Meter (ported from meter.lua — peak-hold LED bar) ────────────────────────
@@ -1462,19 +1487,22 @@ export function mountMeter(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getValue: () => value,
-    setValue(next) {
-      value = clamp(Number(next) || 0, 0, 1);
-      peak = Math.max(value, peak * (spec.decay ?? 0.96));
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => value,
+      setValue(next) {
+        value = clamp(Number(next) || 0, 0, 1);
+        peak = Math.max(value, peak * (spec.decay ?? 0.96));
+        paint();
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── SettingsPanel (composes all real Manifold widgets) ───────────────────────
@@ -1610,33 +1638,36 @@ export function mountSettingsPanel(element, spec = {}) {
     globalThis.requestAnimationFrame(paintAll);
   }
 
-  return {
-    element: card,
-    controls,
-    get values() {
-      return Object.freeze({ ...values });
+  return finishMount(
+    {
+      element: card,
+      controls,
+      get values() {
+        return Object.freeze({ ...values });
+      },
+      get: (key) => values[key],
+      set(key, next) {
+        const ctrl = controls[key];
+        if (!ctrl?.setValue) return;
+        ctrl.setValue(next, false);
+        values[key] = ctrl.getValue ? ctrl.getValue() : next;
+      },
+      setMeta(text) {
+        if (metaEl) metaEl.textContent = String(text ?? '');
+      },
+      paint: paintAll,
+      onChange(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      destroy() {
+        listeners.clear();
+        for (const ctrl of Object.values(controls)) ctrl.destroy?.();
+        card.remove();
+      },
     },
-    get: (key) => values[key],
-    set(key, next) {
-      const ctrl = controls[key];
-      if (!ctrl?.setValue) return;
-      ctrl.setValue(next, false);
-      values[key] = ctrl.getValue ? ctrl.getValue() : next;
-    },
-    setMeta(text) {
-      if (metaEl) metaEl.textContent = String(text ?? '');
-    },
-    paint: paintAll,
-    onChange(fn) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    destroy() {
-      listeners.clear();
-      for (const ctrl of Object.values(controls)) ctrl.destroy?.();
-      card.remove();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Tabs (ported from tabhost.lua — compact bottom-underlined tab strip) ─────
@@ -1696,17 +1727,20 @@ export function mountTabs(element, spec = {}) {
   element.replaceChildren(wrap);
   sync();
 
-  return {
-    element: wrap,
-    panels: Object.fromEntries(panels),
-    getPanel: (key) => panels.get(key) ?? null,
-    getActive: () => activeKey,
-    setActive,
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
+  return finishMount(
+    {
+      element: wrap,
+      panels: Object.fromEntries(panels),
+      getPanel: (key) => panels.get(key) ?? null,
+      getActive: () => activeKey,
+      setActive,
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        wrap.remove();
+      },
     },
-    destroy() {
-      wrap.remove();
-    },
-  };
+    spec,
+  );
 }

@@ -33,6 +33,12 @@ export function withAlpha(hex, alpha) {
   return `rgba(${r},${g},${b},${clamp(alpha, 0, 1)})`;
 }
 
+/** Invoke an optional `spec.onMount(handle)` lifecycle hook (used by `createBindings`). */
+export function finishMount(handle, spec) {
+  if (typeof spec?.onMount === 'function') spec.onMount(handle);
+  return handle;
+}
+
 // ── Eurorack Tactile Skeuomorphic Skin Renderers ─────────────────────────────
 // Demonstrates Layer 2 skin hooks: custom material rendering over the exact
 // same widget state, pointer capture, keyboard navigation, and DSP sync.

@@ -5,7 +5,7 @@
 // - mountChainRack      : Horizontal drag-reorder signal-flow module strip with inter-stage meters
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha } from './theme.js';
+import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -251,23 +251,26 @@ export function mountHarmonicEditor(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setPartials(next) {
-      partials = Float32Array.from(next ?? partials);
-      draw();
+  return finishMount(
+    {
+      setPartials(next) {
+        partials = Float32Array.from(next ?? partials);
+        draw();
+      },
+      getPartials: () => Float32Array.from(partials),
+      applyPreset(kind) {
+        partials = harmonicPreset(partials.length, kind);
+        draw();
+        emit();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    getPartials: () => Float32Array.from(partials),
-    applyPreset(kind) {
-      partials = harmonicPreset(partials.length, kind);
-      draw();
-      emit();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 2. Concentric Euclidean Polyrhythmic Sequencer ───────────────────────────
@@ -467,30 +470,33 @@ export function mountEuclidean(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setRings(next) {
-      rings = (next ?? []).map((r, i) => ({
-        id: r.id ?? `ring-${i}`,
-        label: r.label ?? `R${i + 1}`,
-        steps: clamp(Math.round(r.steps ?? 16), 2, 32),
-        pulses: clamp(Math.round(r.pulses ?? 4), 0, clamp(Math.round(r.steps ?? 16), 2, 32)),
-        rotation: Math.round(r.rotation ?? 0),
-        palette: r.palette ?? ['red', 'cyan', 'amber', 'violet'][i % 4],
-      }));
-      draw();
+  return finishMount(
+    {
+      setRings(next) {
+        rings = (next ?? []).map((r, i) => ({
+          id: r.id ?? `ring-${i}`,
+          label: r.label ?? `R${i + 1}`,
+          steps: clamp(Math.round(r.steps ?? 16), 2, 32),
+          pulses: clamp(Math.round(r.pulses ?? 4), 0, clamp(Math.round(r.steps ?? 16), 2, 32)),
+          rotation: Math.round(r.rotation ?? 0),
+          palette: r.palette ?? ['red', 'cyan', 'amber', 'violet'][i % 4],
+        }));
+        draw();
+      },
+      getRings: () =>
+        rings.map((r) => ({ ...r, pattern: computeEuclidean(r.steps, r.pulses, r.rotation) })),
+      setPlayhead(phase) {
+        playheadPhase = ((Number(phase) % 1) + 1) % 1;
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    getRings: () =>
-      rings.map((r) => ({ ...r, pattern: computeEuclidean(r.steps, r.pulses, r.rotation) })),
-    setPlayhead(phase) {
-      playheadPhase = ((Number(phase) % 1) + 1) % 1;
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 3. Isomorphic Harmonic / Tonnetz Playing Lattice ─────────────────────────
@@ -671,18 +677,21 @@ export function mountHarmonicGrid(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setScale(nextRoot, nextScale) {
-      if (nextRoot !== undefined) root = ((Math.round(nextRoot) % 12) + 12) % 12;
-      if (nextScale && SCALES[nextScale]) scaleName = nextScale;
-      draw();
+  return finishMount(
+    {
+      setScale(nextRoot, nextScale) {
+        if (nextRoot !== undefined) root = ((Math.round(nextRoot) % 12) + 12) % 12;
+        if (nextScale && SCALES[nextScale]) scaleName = nextScale;
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 4. Horizontal Signal-Flow Module Chain Rack Strip ────────────────────────
@@ -953,26 +962,29 @@ export function mountChainRack(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setModules(next) {
-      modules = (next ?? []).map((mod, i) => ({ ...mod, id: mod.id ?? `mod-${i}` }));
-      draw();
+  return finishMount(
+    {
+      setModules(next) {
+        modules = (next ?? []).map((mod, i) => ({ ...mod, id: mod.id ?? `mod-${i}` }));
+        draw();
+      },
+      getModules: () => modules.map((mod) => ({ ...mod })),
+      setLevels(map) {
+        for (const mod of modules) {
+          if (map?.[mod.id] !== undefined) mod.level = clamp(Number(map[mod.id]), 0, 1);
+        }
+        draw();
+      },
+      setInspectedTap(idx) {
+        inspectedTap = clamp(Math.round(idx), 0, Math.max(0, modules.length - 2));
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    getModules: () => modules.map((mod) => ({ ...mod })),
-    setLevels(map) {
-      for (const mod of modules) {
-        if (map?.[mod.id] !== undefined) mod.level = clamp(Number(map[mod.id]), 0, 1);
-      }
-      draw();
-    },
-    setInspectedTap(idx) {
-      inspectedTap = clamp(Math.round(idx), 0, Math.max(0, modules.length - 2));
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
