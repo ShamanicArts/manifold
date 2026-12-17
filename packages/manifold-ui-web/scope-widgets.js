@@ -61,7 +61,8 @@ export function mountOscilloscope(element, spec = {}) {
   const { canvas, measure } = setupCanvas(element, spec.width ?? 480, spec.height ?? 186);
   const title = spec.title ?? 'TRIGGERED OSCILLOSCOPE';
   let samples = spec.samples ?? defaultScopeBuffer(512, 0.25, 0.32);
-  let compareSamples = spec.compareSamples ?? defaultScopeBuffer(512, 0.25, 0.08);
+  let compareSamples =
+    spec.compareSamples === undefined ? defaultScopeBuffer(512, 0.25, 0.08) : spec.compareSamples;
   let triggerLevel = clamp(Number(spec.triggerLevel ?? 0), -0.9, 0.9);
   let zoom = clamp(Number(spec.zoom ?? 2), 1, 6);
   let frozen = Boolean(spec.frozen);

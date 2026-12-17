@@ -157,7 +157,7 @@ fx.present((ui, live) => {
 export default fx;
 ```
 
-## 5. Available Primitives (125 Rust/WASM Nodes: 66 Core + 59 Across On-Demand Packs)
+## 5. Available Primitives (151 Rust/WASM Nodes: 66 Core + 85 Across 11 On-Demand Packs)
 
 Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choices. **Common wiring rules (zero guessing):**
 - **Exposing a UI control:** pass `node.parameters.<paramName>` to `device.control(...)` / `device.expose(...)` / `voice.expose(...)`.

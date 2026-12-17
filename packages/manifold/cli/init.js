@@ -100,7 +100,7 @@ export const cutoff = synth.control('cutoff', filter.parameters.cutoff, {
   label: 'Cutoff', min: 120, max: 12000, default: 2400, unit: 'Hz', group: 'Tone',
 });
 export const resonance = synth.control('resonance', filter.parameters.resonance, {
-  label: 'Resonance', min: 0.1, max: 1.8, default: 0.5, group: 'Tone',
+  label: 'Resonance', min: 0.1, max: 0.95, default: 0.5, group: 'Tone',
 });
 export const delayMix = synth.control('delayMix', delay.parameters.mix, {
   label: 'Delay', min: 0, max: 1, default: 0.28, group: 'Space',
@@ -182,6 +182,7 @@ export default fx;
     "@shamanicarts/manifold/rack": "/node_modules/@shamanicarts/manifold/rack.js",
     "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
     "@shamanicarts/manifold/presentation": "/node_modules/@shamanicarts/manifold/presentation.js",
+    "@shamanicarts/manifold/visual-primitives": "/node_modules/@shamanicarts/manifold/visual-primitives.js",
     "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
     "@shamanicarts/manifold/": "/node_modules/@shamanicarts/manifold/",
     "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
