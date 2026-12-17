@@ -48,3 +48,4 @@ export {
   mountWavetableView,
   mountGranularView,
 } from './synth-widgets.js';
+export { mountPianoRoll, mountPatchbay, mountPresetBar } from './workflow-widgets.js';

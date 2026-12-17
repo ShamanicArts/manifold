@@ -1,0 +1,1256 @@
+// Musical & Workflow Surface Widgets for Manifold UI Web:
+// - mountPianoRoll  : Compact interactive MIDI piano roll + velocity stem lane
+// - mountPatchbay   : Modular Eurorack jack-cable patchbay with draped bezier cables
+// - mountPresetBar  : Commercial plugin preset bar (prev/next, searchable drawer, A/B, undo/redo)
+// Zero external dependencies. Theme-reactive via getTheme() / subscribeTheme().
+
+import { mixHex, onThemeChange, resolveTheme, withAlpha } from './theme.js';
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+function noteLabel(midi) {
+  const name = NOTE_NAMES[((midi % 12) + 12) % 12];
+  const oct = Math.floor(midi / 12) - 1;
+  return `${name}${oct}`;
+}
+
+function setupCanvas(element, widthHint, heightHint) {
+  const canvas = document.createElement('canvas');
+  canvas.style.display = 'block';
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  canvas.style.userSelect = 'none';
+  canvas.style.touchAction = 'none';
+  element.replaceChildren(canvas);
+  const measure = () => {
+    const rect = canvas.getBoundingClientRect?.() ?? { width: 0, height: 0 };
+    return {
+      width: Math.max(120, Math.round(rect.width || element.clientWidth || widthHint)),
+      height: Math.max(80, Math.round(rect.height || element.clientHeight || heightHint)),
+    };
+  };
+  return { canvas, measure };
+}
+
+function observeResize(element, fn) {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  const ro = new ResizeObserver(fn);
+  ro.observe(element);
+  return () => ro.disconnect();
+}
+
+function resolvePaletteColour(theme, key, fallback) {
+  if (!key) return fallback;
+  if (key.startsWith('#') || key.startsWith('rgb')) return key;
+  return theme.palette?.[key]?.colour ?? fallback;
+}
+
+// ── 1. Compact Interactive MIDI Piano Roll + Velocity Lane ───────────────────
+
+const DEFAULT_NOTES = [
+  { id: 'n1', note: 60, start: 0, duration: 0.75, velocity: 0.86 },
+  { id: 'n2', note: 64, start: 0.5, duration: 0.75, velocity: 0.74 },
+  { id: 'n3', note: 67, start: 1.0, duration: 1.0, velocity: 0.9 },
+  { id: 'n4', note: 71, start: 1.5, duration: 0.5, velocity: 0.68 },
+  { id: 'n5', note: 69, start: 2.0, duration: 0.75, velocity: 0.82 },
+  { id: 'n6', note: 64, start: 2.5, duration: 0.5, velocity: 0.65 },
+  { id: 'n7', note: 62, start: 3.0, duration: 1.0, velocity: 0.78 },
+  { id: 'n8', note: 60, start: 4.0, duration: 0.5, velocity: 0.92 },
+  { id: 'n9', note: 67, start: 4.5, duration: 0.75, velocity: 0.76 },
+  { id: 'n10', note: 72, start: 5.0, duration: 1.0, velocity: 0.88 },
+  { id: 'n11', note: 71, start: 6.0, duration: 0.5, velocity: 0.7 },
+  { id: 'n12', note: 67, start: 6.5, duration: 0.75, velocity: 0.8 },
+  { id: 'n13', note: 64, start: 7.0, duration: 0.75, velocity: 0.72 },
+];
+
+export function mountPianoRoll(element, spec = {}) {
+  const { canvas, measure } = setupCanvas(element, spec.width ?? 540, spec.height ?? 240);
+  const bars = Math.max(1, Number(spec.bars ?? 2));
+  const beatsPerBar = Math.max(1, Number(spec.beatsPerBar ?? 4));
+  const totalBeats = bars * beatsPerBar;
+  let subdivisions = Math.max(1, Number(spec.subdivisions ?? 4));
+  const lowNote = clamp(Math.round(spec.lowNote ?? 55), 0, 115);
+  const highNote = clamp(Math.round(spec.highNote ?? 74), lowNote + 6, 127);
+  const rowCount = highNote - lowNote + 1;
+  let playhead = Number(spec.playhead ?? -1);
+  let nextId = 100;
+  let notes = (spec.notes ?? DEFAULT_NOTES).map((n, i) => ({
+    id: n.id ?? `note-${i + 1}`,
+    note: clamp(Math.round(n.note), lowNote, highNote),
+    start: clamp(Number(n.start ?? 0), 0, totalBeats - 0.25),
+    duration: clamp(Number(n.duration ?? 0.5), 0.25, totalBeats),
+    velocity: clamp(Number(n.velocity ?? 0.8), 0.05, 1),
+  }));
+  const onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+  const onAudition = typeof spec.onAudition === 'function' ? spec.onAudition : () => {};
+
+  const KEY_W = 38;
+  const HEADER_H = 18;
+  let drag = null;
+  let selectedId = null;
+  let hoverNoteId = null;
+
+  function emit() {
+    onChange(notes.map((n) => ({ ...n })));
+  }
+
+  function layout(w, h) {
+    const velH = Math.max(42, Math.min(64, Math.round(h * 0.24)));
+    const gridX = KEY_W;
+    const gridY = HEADER_H;
+    const gridW = Math.max(60, w - gridX - 4);
+    const gridH = Math.max(60, h - HEADER_H - velH - 6);
+    const velY = gridY + gridH + 6;
+    const rowH = gridH / rowCount;
+    const pxPerBeat = gridW / totalBeats;
+    return { w, h, gridX, gridY, gridW, gridH, velY, velH, rowH, pxPerBeat };
+  }
+
+  function snapBeat(b) {
+    const step = 1 / subdivisions;
+    return Math.round(b / step) * step;
+  }
+
+  function noteRect(n, lay) {
+    const x = lay.gridX + n.start * lay.pxPerBeat;
+    const w = Math.max(8, n.duration * lay.pxPerBeat);
+    const rowIdx = highNote - n.note;
+    const y = lay.gridY + rowIdx * lay.rowH;
+    return { x, y, w, h: lay.rowH };
+  }
+
+  function hitTestNote(px, py, lay) {
+    for (let i = notes.length - 1; i >= 0; i--) {
+      const n = notes[i];
+      const r = noteRect(n, lay);
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
+        const edge = px >= r.x + Math.max(6, r.w - 8);
+        return { note: n, edge };
+      }
+    }
+    return null;
+  }
+
+  function draw() {
+    const theme = resolveTheme(element);
+    const { width: w, height: h } = measure();
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const lay = layout(w, h);
+    const isLight = theme.mode === 'light';
+    const noteColour = resolvePaletteColour(theme, spec.palette, theme.accent);
+    const wellBg = theme.surfaces.well;
+    const blackRowBg = isLight ? mixHex(wellBg, '#000000', 0.06) : mixHex(wellBg, '#000000', 0.24);
+
+    // Outer background
+    ctx.fillStyle = wellBg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Top bar ruler
+    ctx.fillStyle = theme.surfaces.panelAlt;
+    ctx.fillRect(0, 0, w, HEADER_H);
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, HEADER_H - 0.5);
+    ctx.lineTo(w, HEADER_H - 0.5);
+    ctx.stroke();
+
+    ctx.font = `700 9px ${theme.typography.mono}`;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = theme.ink.dim;
+    ctx.fillText('MIDI', 6, HEADER_H / 2 + 0.5);
+
+    for (let bar = 0; bar < bars; bar++) {
+      const bx = lay.gridX + bar * beatsPerBar * lay.pxPerBeat;
+      ctx.fillStyle = theme.ink.muted;
+      ctx.fillText(`BAR ${bar + 1}`, bx + 4, HEADER_H / 2 + 0.5);
+    }
+
+    // Horizontal pitch rows & piano key sidebar
+    for (let i = 0; i < rowCount; i++) {
+      const midi = highNote - i;
+      const y = lay.gridY + i * lay.rowH;
+      const isBlack = IS_BLACK[((midi % 12) + 12) % 12];
+      const isC = midi % 12 === 0;
+
+      // Grid lane tint
+      ctx.fillStyle = isBlack ? blackRowBg : wellBg;
+      ctx.fillRect(lay.gridX, y, lay.gridW, lay.rowH);
+      ctx.strokeStyle = isC ? withAlpha(theme.surfaces.borderStrong, 0.7) : theme.surfaces.grid;
+      ctx.beginPath();
+      ctx.moveTo(lay.gridX, y + lay.rowH);
+      ctx.lineTo(lay.gridX + lay.gridW, y + lay.rowH);
+      ctx.stroke();
+
+      // Piano sidebar key
+      ctx.fillStyle = isBlack ? (isLight ? '#3b4048' : '#0a0d13') : isLight ? '#f2eee6' : '#262f40';
+      ctx.fillRect(0, y, KEY_W - 1, lay.rowH - 0.5);
+      if (isBlack) {
+        ctx.fillStyle = isLight ? '#23272e' : '#05070b';
+        ctx.fillRect(0, y + 0.5, KEY_W * 0.62, lay.rowH - 1.5);
+      }
+      if (isC || lay.rowH >= 13) {
+        ctx.fillStyle = isBlack
+          ? isLight
+            ? '#d9dce2'
+            : '#808fa8'
+          : isLight
+            ? '#2c313a'
+            : '#cbd5e1';
+        ctx.font = `${isC ? 700 : 500} ${Math.min(9.5, Math.max(7.5, lay.rowH - 2))}px ${theme.typography.mono}`;
+        ctx.textAlign = 'right';
+        ctx.fillText(noteLabel(midi), KEY_W - 4, y + lay.rowH * 0.54);
+        ctx.textAlign = 'left';
+      }
+    }
+
+    // Sidebar divider
+    ctx.strokeStyle = theme.surfaces.borderStrong;
+    ctx.beginPath();
+    ctx.moveTo(KEY_W - 0.5, HEADER_H);
+    ctx.lineTo(KEY_W - 0.5, h);
+    ctx.stroke();
+
+    // Vertical beat & subdivision lines (extending through velocity lane)
+    const totalSteps = totalBeats * subdivisions;
+    for (let s = 0; s <= totalSteps; s++) {
+      const beat = s / subdivisions;
+      const x = Math.round(lay.gridX + beat * lay.pxPerBeat) + 0.5;
+      const isBar = s % (beatsPerBar * subdivisions) === 0;
+      const isBeat = s % subdivisions === 0;
+      ctx.strokeStyle = isBar
+        ? withAlpha(theme.surfaces.borderStrong, 0.95)
+        : isBeat
+          ? withAlpha(theme.surfaces.border, 0.85)
+          : withAlpha(theme.surfaces.grid, 0.55);
+      ctx.lineWidth = isBar ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, lay.gridY);
+      ctx.lineTo(x, lay.gridY + lay.gridH);
+      ctx.moveTo(x, lay.velY);
+      ctx.lineTo(x, lay.velY + lay.velH);
+      ctx.stroke();
+    }
+
+    // Velocity lane header & backdrop
+    ctx.fillStyle = theme.surfaces.panelAlt;
+    ctx.fillRect(0, lay.velY - 6, w, 6);
+    ctx.fillStyle = mixHex(wellBg, theme.surfaces.panel, 0.35);
+    ctx.fillRect(lay.gridX, lay.velY, lay.gridW, lay.velH);
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, lay.velY - 0.5);
+    ctx.lineTo(w, lay.velY - 0.5);
+    ctx.stroke();
+
+    ctx.fillStyle = theme.ink.dim;
+    ctx.font = `700 8.5px ${theme.typography.mono}`;
+    ctx.fillText('VEL', 8, lay.velY + 12);
+
+    // Draw MIDI notes + velocity stems
+    for (const n of notes) {
+      const r = noteRect(n, lay);
+      const isPlaying = playhead >= n.start && playhead < n.start + n.duration;
+      const isSelected = n.id === selectedId || n.id === hoverNoteId;
+      const velT = clamp(n.velocity, 0.05, 1);
+      const bodyFill = isPlaying
+        ? mixHex(noteColour, '#ffffff', isLight ? 0.1 : 0.35)
+        : mixHex(theme.surfaces.control, noteColour, 0.42 + velT * 0.58);
+
+      // Note block
+      ctx.fillStyle = bodyFill;
+      ctx.beginPath();
+      ctx.roundRect(r.x + 1, r.y + 1, Math.max(4, r.w - 2), Math.max(4, r.h - 2), 2);
+      ctx.fill();
+
+      // Inner velocity bar along bottom edge of note
+      ctx.fillStyle = withAlpha('#ffffff', isLight ? 0.45 : 0.32);
+      ctx.fillRect(r.x + 2, r.y + r.h - 3, Math.max(2, (r.w - 4) * velT), 1.5);
+
+      ctx.strokeStyle = isSelected ? (isLight ? '#111827' : '#ffffff') : withAlpha(noteColour, 0.9);
+      ctx.lineWidth = isSelected ? 1.4 : 0.9;
+      ctx.stroke();
+
+      // Right resize handle cue
+      if (r.w >= 18) {
+        ctx.fillStyle = withAlpha(isLight ? '#111827' : '#ffffff', 0.35);
+        ctx.fillRect(r.x + r.w - 4, r.y + 3, 1.5, Math.max(2, r.h - 6));
+      }
+
+      // Velocity stem in lower lane
+      const sx = Math.round(r.x + 3) + 0.5;
+      const stemTop = lay.velY + lay.velH - 4 - velT * (lay.velH - 12);
+      const stemBot = lay.velY + lay.velH - 3;
+      ctx.strokeStyle = isPlaying || isSelected ? noteColour : withAlpha(noteColour, 0.78);
+      ctx.lineWidth = isSelected ? 2.4 : 1.8;
+      ctx.beginPath();
+      ctx.moveTo(sx, stemBot);
+      ctx.lineTo(sx, stemTop);
+      ctx.stroke();
+
+      ctx.fillStyle = isPlaying ? '#ffffff' : noteColour;
+      ctx.beginPath();
+      ctx.arc(sx, stemTop, isSelected ? 3.5 : 2.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Playhead cursor
+    if (playhead >= 0 && playhead <= totalBeats) {
+      const px = lay.gridX + playhead * lay.pxPerBeat;
+      ctx.strokeStyle = theme.status.warn;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(px, HEADER_H);
+      ctx.lineTo(px, h);
+      ctx.stroke();
+      ctx.fillStyle = theme.status.warn;
+      ctx.beginPath();
+      ctx.moveTo(px - 4.5, HEADER_H - 7);
+      ctx.lineTo(px + 4.5, HEADER_H - 7);
+      ctx.lineTo(px, HEADER_H);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Outer frame border
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+  }
+
+  function pointerCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0 && e.button !== 2) return;
+    const { width: w, height: h } = measure();
+    const lay = layout(w, h);
+    const p = pointerCoords(e);
+
+    // Click piano sidebar to audition pitch
+    if (p.x < KEY_W && p.y >= lay.gridY && p.y <= lay.gridY + lay.gridH) {
+      const midi = clamp(highNote - Math.floor((p.y - lay.gridY) / lay.rowH), lowNote, highNote);
+      onAudition(midi, 0.85);
+      return;
+    }
+
+    // Velocity lane edit
+    if (p.x >= lay.gridX && p.y >= lay.velY) {
+      canvas.setPointerCapture?.(e.pointerId);
+      const editVel = (pt) => {
+        const beat = (pt.x - lay.gridX) / lay.pxPerBeat;
+        const vel = clamp(1 - (pt.y - (lay.velY + 8)) / Math.max(10, lay.velH - 12), 0.05, 1);
+        let best = null;
+        let bestDist = 0.6;
+        for (const n of notes) {
+          const d = Math.abs(n.start - beat);
+          if (d < bestDist) {
+            bestDist = d;
+            best = n;
+          }
+        }
+        if (best) {
+          best.velocity = Math.round(vel * 100) / 100;
+          selectedId = best.id;
+          draw();
+          emit();
+        }
+      };
+      drag = { mode: 'vel', editVel };
+      editVel(p);
+      return;
+    }
+
+    if (p.x < lay.gridX || p.y < lay.gridY || p.y > lay.gridY + lay.gridH) return;
+
+    const hit = hitTestNote(p.x, p.y, lay);
+    if (hit && e.button === 2) {
+      notes = notes.filter((n) => n.id !== hit.note.id);
+      if (selectedId === hit.note.id) selectedId = null;
+      draw();
+      emit();
+      return;
+    }
+
+    canvas.setPointerCapture?.(e.pointerId);
+    if (hit) {
+      selectedId = hit.note.id;
+      onAudition(hit.note.note, hit.note.velocity);
+      drag = {
+        mode: hit.edge ? 'resize' : 'move',
+        note: hit.note,
+        startX: p.x,
+        origStart: hit.note.start,
+        origDur: hit.note.duration,
+        origMidi: hit.note.note,
+      };
+      draw();
+      return;
+    }
+
+    // Create new note
+    const beat = clamp(snapBeat((p.x - lay.gridX) / lay.pxPerBeat), 0, totalBeats - 0.25);
+    const midi = clamp(highNote - Math.floor((p.y - lay.gridY) / lay.rowH), lowNote, highNote);
+    const created = {
+      id: `n-${nextId++}`,
+      note: midi,
+      start: beat,
+      duration: Math.min((1 / subdivisions) * 2, totalBeats - beat),
+      velocity: 0.82,
+    };
+    notes.push(created);
+    selectedId = created.id;
+    onAudition(midi, created.velocity);
+    drag = {
+      mode: 'resize',
+      note: created,
+      startX: p.x,
+      origStart: created.start,
+      origDur: created.duration,
+      origMidi: created.note,
+    };
+    draw();
+    emit();
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const { width: w, height: h } = measure();
+    const lay = layout(w, h);
+    const p = pointerCoords(e);
+    if (!drag) {
+      const hit = hitTestNote(p.x, p.y, lay);
+      const nextHover = hit?.note.id ?? null;
+      canvas.style.cursor = hit
+        ? hit.edge
+          ? 'ew-resize'
+          : 'grab'
+        : p.y >= lay.velY
+          ? 'ns-resize'
+          : 'crosshair';
+      if (nextHover !== hoverNoteId) {
+        hoverNoteId = nextHover;
+        draw();
+      }
+      return;
+    }
+    if (drag.mode === 'vel') {
+      drag.editVel(p);
+      return;
+    }
+    if (drag.mode === 'resize') {
+      const endBeat = clamp(
+        snapBeat((p.x - lay.gridX) / lay.pxPerBeat),
+        drag.note.start + 1 / subdivisions,
+        totalBeats,
+      );
+      drag.note.duration = Math.max(1 / subdivisions, endBeat - drag.note.start);
+      draw();
+      emit();
+    } else if (drag.mode === 'move') {
+      const dBeats = (p.x - drag.startX) / lay.pxPerBeat;
+      drag.note.start = clamp(
+        snapBeat(drag.origStart + dBeats),
+        0,
+        totalBeats - drag.note.duration,
+      );
+      const nextMidi = clamp(
+        highNote - Math.floor((p.y - lay.gridY) / lay.rowH),
+        lowNote,
+        highNote,
+      );
+      if (nextMidi !== drag.note.note) {
+        drag.note.note = nextMidi;
+        onAudition(nextMidi, drag.note.velocity);
+      }
+      draw();
+      emit();
+    }
+  });
+
+  canvas.addEventListener('pointerup', () => {
+    drag = null;
+  });
+  canvas.addEventListener('dblclick', (e) => {
+    const { width: w, height: h } = measure();
+    const lay = layout(w, h);
+    const p = pointerCoords(e);
+    const hit = hitTestNote(p.x, p.y, lay);
+    if (hit) {
+      notes = notes.filter((n) => n.id !== hit.note.id);
+      if (selectedId === hit.note.id) selectedId = null;
+      draw();
+      emit();
+    }
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  const unsub = onThemeChange(draw);
+  const stopResize = observeResize(element, draw);
+  draw();
+
+  return {
+    setNotes(next) {
+      notes = (next ?? []).map((n, i) => ({
+        id: n.id ?? `note-${i + 1}`,
+        note: clamp(Math.round(n.note), lowNote, highNote),
+        start: clamp(Number(n.start ?? 0), 0, totalBeats - 0.25),
+        duration: clamp(Number(n.duration ?? 0.5), 0.25, totalBeats),
+        velocity: clamp(Number(n.velocity ?? 0.8), 0.05, 1),
+      }));
+      draw();
+    },
+    getNotes: () => notes.map((n) => ({ ...n })),
+    setPlayhead(beat) {
+      playhead = Number(beat);
+      draw();
+    },
+    setSnap(div) {
+      subdivisions = clamp(Math.round(div), 1, 8);
+      draw();
+    },
+    paint: draw,
+    destroy() {
+      unsub();
+      stopResize();
+    },
+  };
+}
+
+// ── 2. Modular Eurorack Jack-Cable Patchbay ──────────────────────────────────
+
+const DEFAULT_JACKS = [
+  // Row 1: Outputs
+  { id: 'vco-out', label: 'VCO', group: 'SOURCES', direction: 'out', signal: 'audio' },
+  { id: 'sub-out', label: 'SUB', group: 'SOURCES', direction: 'out', signal: 'audio' },
+  { id: 'noise-out', label: 'NOISE', group: 'SOURCES', direction: 'out', signal: 'audio' },
+  { id: 'lfo-out', label: 'LFO 1', group: 'MOD', direction: 'out', signal: 'cv' },
+  { id: 'env-out', label: 'ENV 2', group: 'MOD', direction: 'out', signal: 'cv' },
+  { id: 'clk-out', label: 'CLK', group: 'SYNC', direction: 'out', signal: 'clock' },
+  // Row 2: Inputs
+  { id: 'vcf-in', label: 'VCF IN', group: 'FILTER', direction: 'in', signal: 'audio' },
+  { id: 'vcf-fm', label: 'FM CV', group: 'FILTER', direction: 'in', signal: 'cv' },
+  { id: 'fold-in', label: 'FOLD', group: 'SHAPER', direction: 'in', signal: 'cv' },
+  { id: 'vca-cv', label: 'VCA CV', group: 'AMP', direction: 'in', signal: 'cv' },
+  { id: 'dly-in', label: 'DLY IN', group: 'FX', direction: 'in', signal: 'audio' },
+  { id: 'trig-in', label: 'TRIG', group: 'SYNC', direction: 'in', signal: 'gate' },
+];
+
+const DEFAULT_CONNECTIONS = [
+  { from: 'vco-out', to: 'vcf-in', colour: 'cyan' },
+  { from: 'lfo-out', to: 'vcf-fm', colour: 'violet' },
+  { from: 'env-out', to: 'vca-cv', colour: 'amber' },
+  { from: 'clk-out', to: 'trig-in', colour: 'green' },
+];
+
+function signalColour(theme, signal) {
+  switch (signal) {
+    case 'audio':
+      return theme.palette?.cyan?.colour ?? theme.accent;
+    case 'cv':
+      return theme.palette?.violet?.colour ?? theme.accentAlt;
+    case 'gate':
+      return theme.palette?.amber?.colour ?? theme.status.warn;
+    case 'clock':
+      return theme.palette?.green?.colour ?? theme.status.live;
+    default:
+      return theme.accent;
+  }
+}
+
+export function mountPatchbay(element, spec = {}) {
+  const { canvas, measure } = setupCanvas(element, spec.width ?? 460, spec.height ?? 195);
+  const jacks = (spec.jacks ?? DEFAULT_JACKS).map((j) => ({
+    id: j.id,
+    label: j.label ?? j.id,
+    group: j.group ?? '',
+    direction: j.direction === 'out' ? 'out' : 'in',
+    signal: j.signal ?? 'cv',
+    x: j.x,
+    y: j.y,
+  }));
+  let connections = (spec.connections ?? DEFAULT_CONNECTIONS).map((c) => ({ ...c }));
+  let levels = {};
+  const onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+
+  let dragCable = null;
+  let hoverJackId = null;
+
+  function emit() {
+    onChange(connections.map((c) => ({ ...c })));
+  }
+
+  function jackPositions(w, h) {
+    const outs = jacks.filter((j) => j.direction === 'out');
+    const ins = jacks.filter((j) => j.direction === 'in');
+    const padX = 36;
+    const usableW = Math.max(80, w - padX * 2);
+    const outY = Math.round(h * 0.3);
+    const inY = Math.round(h * 0.72);
+    const map = new Map();
+    outs.forEach((j, idx) => {
+      const px =
+        j.x !== undefined
+          ? j.x * w
+          : padX + (outs.length > 1 ? (idx / (outs.length - 1)) * usableW : usableW / 2);
+      const py = j.y !== undefined ? j.y * h : outY;
+      map.set(j.id, { ...j, px, py });
+    });
+    ins.forEach((j, idx) => {
+      const px =
+        j.x !== undefined
+          ? j.x * w
+          : padX + (ins.length > 1 ? (idx / (ins.length - 1)) * usableW : usableW / 2);
+      const py = j.y !== undefined ? j.y * h : inY;
+      map.set(j.id, { ...j, px, py });
+    });
+    return map;
+  }
+
+  function findJackAt(x, y, posMap) {
+    for (const j of posMap.values()) {
+      if (Math.hypot(x - j.px, y - j.py) <= 17) return j;
+    }
+    return null;
+  }
+
+  function drawCable(ctx, ax, ay, bx, by, colour, pulse = 0, dashed = false, panelW = 460) {
+    const dx = bx - ax;
+    const dist = Math.hypot(dx, by - ay);
+    const nearlyVertical = Math.abs(dx) < 28;
+    let c1x, c1y, c2x, c2y;
+    if (nearlyVertical) {
+      const bow = ax < panelW * 0.5 ? 20 : -20;
+      c1x = ax + bow;
+      c1y = ay + (by - ay) * 0.35;
+      c2x = bx + bow;
+      c2y = ay + (by - ay) * 0.72;
+    } else {
+      const sag = 20 + Math.min(68, dist * 0.2);
+      c1x = ax + dx * 0.22;
+      c1y = Math.max(ay, by) + sag * 0.56;
+      c2x = ax + dx * 0.78;
+      c2y = Math.max(ay, by) + sag * 0.56;
+    }
+
+    ctx.save();
+    if (dashed) ctx.setLineDash([5, 4]);
+    // Soft drop shadow
+    ctx.strokeStyle = 'rgba(0,0,0,0.42)';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ax, ay + 3);
+    ctx.bezierCurveTo(c1x, c1y + 4, c2x, c2y + 4, bx, by + 3);
+    ctx.stroke();
+
+    // Main jacket
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 3.8 + pulse * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
+    ctx.stroke();
+
+    // Subtle specular sheen along upper edge
+    ctx.strokeStyle = withAlpha('#ffffff', 0.34 + pulse * 0.25);
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay - 0.8);
+    ctx.bezierCurveTo(c1x, c1y - 1.1, c2x, c2y - 1.1, bx, by - 0.8);
+    ctx.stroke();
+
+    // Plug caps at both ends
+    for (const [px, py] of [
+      [ax, ay],
+      [bx, by],
+    ]) {
+      ctx.fillStyle = '#181c24';
+      ctx.beginPath();
+      ctx.arc(px, py, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = colour;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function draw() {
+    const theme = resolveTheme(element);
+    const { width: w, height: h } = measure();
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const isLight = theme.mode === 'light';
+    ctx.fillStyle = theme.surfaces.well;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle faceplate grid lines & row band labels
+    ctx.strokeStyle = withAlpha(theme.surfaces.border, 0.5);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(10, Math.round(h * 0.51) + 0.5);
+    ctx.lineTo(w - 10, Math.round(h * 0.51) + 0.5);
+    ctx.stroke();
+
+    ctx.font = `700 8.5px ${theme.typography.mono}`;
+    ctx.fillStyle = theme.ink.dim;
+    ctx.fillText('OUTPUTS (DRAG TO PATCH)', 10, 14);
+    ctx.fillText('INPUTS (CLICK SOCKET TO UNPLUG)', 10, Math.round(h * 0.51) + 14);
+
+    // Legend top-right
+    const legend = [
+      ['AUDIO', 'audio'],
+      ['CV', 'cv'],
+      ['GATE', 'gate'],
+      ['CLK', 'clock'],
+    ];
+    let lx = w - 10;
+    ctx.textAlign = 'right';
+    for (let i = legend.length - 1; i >= 0; i--) {
+      const [txt, sig] = legend[i];
+      ctx.fillStyle = theme.ink.dim;
+      ctx.fillText(txt, lx, 14);
+      const tw = ctx.measureText(txt).width;
+      ctx.fillStyle = signalColour(theme, sig);
+      ctx.beginPath();
+      ctx.arc(lx - tw - 6, 11, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      lx -= tw + 18;
+    }
+    ctx.textAlign = 'left';
+
+    const posMap = jackPositions(w, h);
+    const connectedIds = new Set();
+    for (const c of connections) {
+      connectedIds.add(c.from);
+      connectedIds.add(c.to);
+    }
+
+    // Draw jacks first (under cables)
+    for (const j of posMap.values()) {
+      const col = signalColour(theme, j.signal);
+      const hovered = j.id === hoverJackId;
+      const validDrop =
+        dragCable && dragCable.fromJack.direction !== j.direction && dragCable.fromJack.id !== j.id;
+
+      // Eurorack convention: filled badge behind outputs, outlined behind inputs
+      const badgeW = 46;
+      const badgeH = 14;
+      const by = j.direction === 'out' ? j.py - 28 : j.py + 16;
+      if (j.direction === 'out') {
+        ctx.fillStyle = withAlpha(col, isLight ? 0.2 : 0.24);
+        ctx.beginPath();
+        ctx.roundRect(j.px - badgeW / 2, by, badgeW, badgeH, 2);
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(col, 0.7);
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      }
+      ctx.fillStyle =
+        j.direction === 'out' ? (isLight ? theme.ink.text : '#eef4ff') : theme.ink.muted;
+      ctx.font = `700 8.5px ${theme.typography.mono}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(j.label, j.px, by + badgeH / 2 + 0.5);
+
+      // Hex nut ring
+      ctx.save();
+      ctx.translate(j.px, j.py);
+      ctx.beginPath();
+      const nutR = 11.5;
+      for (let s = 0; s < 6; s++) {
+        const a = (Math.PI / 3) * s - Math.PI / 6;
+        const hx = Math.cos(a) * nutR;
+        const hy = Math.sin(a) * nutR;
+        if (s === 0) ctx.moveTo(hx, hy);
+        else ctx.lineTo(hx, hy);
+      }
+      ctx.closePath();
+      ctx.fillStyle = isLight ? '#d5d1c6' : '#3a4250';
+      ctx.fill();
+      ctx.strokeStyle = hovered || validDrop ? col : theme.surfaces.borderStrong;
+      ctx.lineWidth = hovered || validDrop ? 1.6 : 1;
+      ctx.stroke();
+
+      // Signal colour collar
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.2, 0, Math.PI * 2);
+      ctx.fillStyle = isLight ? '#232830' : '#12161e';
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(col, connectedIds.has(j.id) || hovered ? 1 : 0.65);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // 3.5mm sleeve hole
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#05070a';
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.textAlign = 'left';
+
+    // Draw patched cables
+    for (const c of connections) {
+      const a = posMap.get(c.from);
+      const b = posMap.get(c.to);
+      if (!a || !b) continue;
+      const col = c.colour
+        ? resolvePaletteColour(theme, c.colour, signalColour(theme, a.signal))
+        : signalColour(theme, a.signal);
+      const pulse = clamp(Number(levels[c.from] ?? 0), 0, 1);
+      drawCable(ctx, a.px, a.py, b.px, b.py, col, pulse, false, w);
+    }
+
+    // Active drag cable
+    if (dragCable) {
+      const a = dragCable.fromJack;
+      const col = signalColour(theme, a.signal);
+      drawCable(ctx, a.px, a.py, dragCable.x, dragCable.y, col, 0.4, true, w);
+    }
+
+    // Border
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+  }
+
+  function pointerCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const { width: w, height: h } = measure();
+    const posMap = jackPositions(w, h);
+    const p = pointerCoords(e);
+    const jack = findJackAt(p.x, p.y, posMap);
+    if (!jack) return;
+
+    // Clicking an already-connected input jack unplugs its cable cleanly
+    if (jack.direction === 'in' && connections.some((c) => c.to === jack.id)) {
+      connections = connections.filter((c) => c.to !== jack.id);
+      draw();
+      emit();
+      return;
+    }
+
+    canvas.setPointerCapture?.(e.pointerId);
+    dragCable = { fromJack: jack, x: p.x, y: p.y };
+    draw();
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const { width: w, height: h } = measure();
+    const posMap = jackPositions(w, h);
+    const p = pointerCoords(e);
+    const jack = findJackAt(p.x, p.y, posMap);
+    hoverJackId = jack?.id ?? null;
+    canvas.style.cursor = dragCable ? 'grabbing' : jack ? 'pointer' : 'default';
+    if (dragCable) {
+      dragCable.x = p.x;
+      dragCable.y = p.y;
+    }
+    draw();
+  });
+
+  canvas.addEventListener('pointerup', (e) => {
+    if (!dragCable) return;
+    const { width: w, height: h } = measure();
+    const posMap = jackPositions(w, h);
+    const p = pointerCoords(e);
+    const target = findJackAt(p.x, p.y, posMap);
+    const start = dragCable.fromJack;
+    dragCable = null;
+
+    if (target && target.id !== start.id && target.direction !== start.direction) {
+      const from = start.direction === 'out' ? start : target;
+      const to = start.direction === 'in' ? start : target;
+      const paletteBySignal = { audio: 'cyan', cv: 'violet', gate: 'amber', clock: 'green' };
+      // Replace any existing cable into the same input (standard Eurorack 1-in rule)
+      connections = connections.filter((c) => c.to !== to.id);
+      connections.push({
+        from: from.id,
+        to: to.id,
+        colour: paletteBySignal[from.signal] ?? 'cyan',
+      });
+      emit();
+    }
+    draw();
+  });
+
+  const unsub = onThemeChange(draw);
+  const stopResize = observeResize(element, draw);
+  draw();
+
+  return {
+    setConnections(next) {
+      connections = (next ?? []).map((c) => ({ ...c }));
+      draw();
+    },
+    getConnections: () => connections.map((c) => ({ ...c })),
+    setSignalLevels(next) {
+      levels = { ...(next ?? {}) };
+      draw();
+    },
+    paint: draw,
+    destroy() {
+      unsub();
+      stopResize();
+    },
+  };
+}
+
+// ── 3. Commercial-Plugin Top Preset Bar (Prev/Next, Search Drawer, A/B, Undo) ─
+
+const DEFAULT_PRESETS = [
+  { id: 'init-saw', name: 'Init Analog Lead', category: 'Lead', author: 'Manifold' },
+  { id: 'glass-pad', name: 'Crystalline FDN Pad', category: 'Pad', author: 'Manifold' },
+  { id: 'acid-303', name: 'Zero-Delay Acid Squelch', category: 'Bass', author: 'Manifold' },
+  { id: 'tape-keys', name: 'M-201 Flutter Keys', category: 'Keys', author: 'Manifold' },
+  { id: 'shimmer-arp', name: 'Cathedral Octave Arp', category: 'Arp', author: 'Manifold' },
+  { id: 'grain-cloud', name: 'Micro-Grain Drift', category: 'Texture', author: 'Manifold' },
+];
+
+export function mountPresetBar(element, spec = {}) {
+  let presets = (spec.presets ?? DEFAULT_PRESETS).map((p) => ({
+    id: p.id,
+    name: p.name ?? p.id,
+    category: p.category ?? 'Factory',
+    author: p.author ?? '',
+  }));
+  let activeId = spec.activeId ?? presets[0]?.id ?? '';
+  let dirty = Boolean(spec.dirty);
+  let slot = spec.slot === 'B' ? 'B' : 'A';
+  let canUndo = Boolean(spec.canUndo ?? true);
+  let canRedo = Boolean(spec.canRedo ?? false);
+  let drawerOpen = false;
+  let search = '';
+  let activeCat = 'All';
+
+  const onSelect = typeof spec.onSelect === 'function' ? spec.onSelect : () => {};
+  const onSlotChange = typeof spec.onSlotChange === 'function' ? spec.onSlotChange : () => {};
+  const onCopySlot = typeof spec.onCopySlot === 'function' ? spec.onCopySlot : () => {};
+  const onUndo = typeof spec.onUndo === 'function' ? spec.onUndo : () => {};
+  const onRedo = typeof spec.onRedo === 'function' ? spec.onRedo : () => {};
+
+  const root = document.createElement('div');
+  root.className = 'mf-preset-bar';
+  root.style.position = 'relative';
+  root.style.display = 'flex';
+  root.style.alignItems = 'center';
+  root.style.gap = '4px';
+  root.style.width = '100%';
+  root.style.fontFamily = 'var(--mf-font-ui)';
+  element.replaceChildren(root);
+
+  function mkBtn(text, title, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    b.title = title;
+    b.style.height = 'var(--mf-control-h, 24px)';
+    b.style.padding = '0 7px';
+    b.style.borderRadius = 'var(--mf-radius-control, 2px)';
+    b.style.border = '1px solid var(--mf-border)';
+    b.style.background = 'var(--mf-control)';
+    b.style.color = 'var(--mf-text)';
+    b.style.fontSize = '11px';
+    b.style.fontWeight = '600';
+    b.style.fontFamily = 'var(--mf-font-mono)';
+    b.style.cursor = 'pointer';
+    b.style.display = 'inline-flex';
+    b.style.alignItems = 'center';
+    b.style.justifyContent = 'center';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function stepPreset(delta) {
+    if (!presets.length) return;
+    const idx = Math.max(
+      0,
+      presets.findIndex((p) => p.id === activeId),
+    );
+    const next = presets[(idx + delta + presets.length) % presets.length];
+    activeId = next.id;
+    dirty = false;
+    render();
+    onSelect(next);
+  }
+
+  function render() {
+    root.replaceChildren();
+    const current = presets.find((p) => p.id === activeId) ?? presets[0];
+
+    const prevBtn = mkBtn('◀', 'Previous preset', () => stepPreset(-1));
+    const nextBtn = mkBtn('▶', 'Next preset', () => stepPreset(1));
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.style.flex = '1 1 180px';
+    trigger.style.minWidth = '0';
+    trigger.style.height = 'var(--mf-control-h, 24px)';
+    trigger.style.padding = '0 9px';
+    trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
+    trigger.style.border = '1px solid var(--mf-border-strong)';
+    trigger.style.background = 'var(--mf-well)';
+    trigger.style.color = 'var(--mf-text)';
+    trigger.style.display = 'flex';
+    trigger.style.alignItems = 'center';
+    trigger.style.justifyContent = 'space-between';
+    trigger.style.gap = '8px';
+    trigger.style.cursor = 'pointer';
+    trigger.style.fontSize = '11px';
+
+    const leftMeta = document.createElement('span');
+    leftMeta.style.display = 'inline-flex';
+    leftMeta.style.alignItems = 'center';
+    leftMeta.style.gap = '6px';
+    leftMeta.style.overflow = 'hidden';
+    leftMeta.style.whiteSpace = 'nowrap';
+    leftMeta.style.textOverflow = 'ellipsis';
+
+    const catTag = document.createElement('span');
+    catTag.textContent = current?.category ?? 'Factory';
+    catTag.style.fontSize = '9.5px';
+    catTag.style.fontWeight = '700';
+    catTag.style.textTransform = 'uppercase';
+    catTag.style.letterSpacing = '0.06em';
+    catTag.style.color = 'var(--mf-accent)';
+    catTag.style.fontFamily = 'var(--mf-font-mono)';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = `${current?.name ?? 'Untitled'}${dirty ? ' *' : ''}`;
+    nameSpan.style.fontWeight = '600';
+    nameSpan.style.overflow = 'hidden';
+    nameSpan.style.textOverflow = 'ellipsis';
+    leftMeta.append(catTag, nameSpan);
+
+    const caret = document.createElement('span');
+    caret.textContent = drawerOpen ? '▴' : '▾';
+    caret.style.color = 'var(--mf-text-dim)';
+    caret.style.fontSize = '10px';
+    trigger.append(leftMeta, caret);
+    trigger.addEventListener('click', () => {
+      drawerOpen = !drawerOpen;
+      render();
+    });
+
+    // A / B compare group
+    const abWrap = document.createElement('div');
+    abWrap.style.display = 'inline-flex';
+    abWrap.style.gap = '2px';
+    const btnA = mkBtn('A', 'Compare slot A', () => {
+      slot = 'A';
+      render();
+      onSlotChange('A');
+    });
+    const btnB = mkBtn('B', 'Compare slot B', () => {
+      slot = 'B';
+      render();
+      onSlotChange('B');
+    });
+    for (const [b, s] of [
+      [btnA, 'A'],
+      [btnB, 'B'],
+    ]) {
+      if (slot === s) {
+        b.style.background = 'var(--mf-accent)';
+        b.style.color = 'var(--mf-accent-ink)';
+        b.style.borderColor = 'var(--mf-accent)';
+      }
+    }
+    const copyBtn = mkBtn(slot === 'A' ? 'A→B' : 'B→A', 'Copy active slot to compare slot', () => {
+      onCopySlot(slot, slot === 'A' ? 'B' : 'A');
+    });
+    copyBtn.style.fontSize = '10px';
+    copyBtn.style.color = 'var(--mf-text-muted)';
+    abWrap.append(btnA, btnB, copyBtn);
+
+    // Undo / Redo
+    const undoBtn = mkBtn('↶', 'Undo parameter change', () => {
+      if (canUndo) onUndo();
+    });
+    const redoBtn = mkBtn('↷', 'Redo parameter change', () => {
+      if (canRedo) onRedo();
+    });
+    undoBtn.disabled = !canUndo;
+    redoBtn.disabled = !canRedo;
+    undoBtn.style.opacity = canUndo ? '1' : '0.42';
+    redoBtn.style.opacity = canRedo ? '1' : '0.42';
+
+    root.append(prevBtn, trigger, nextBtn, abWrap, undoBtn, redoBtn);
+
+    // Dropdown searchable browser drawer
+    if (drawerOpen) {
+      const drawer = document.createElement('div');
+      drawer.style.position = 'absolute';
+      drawer.style.left = '0';
+      drawer.style.right = '0';
+      drawer.style.top = 'calc(100% + 4px)';
+      drawer.style.zIndex = '60';
+      drawer.style.background = 'var(--mf-panel)';
+      drawer.style.border = '1px solid var(--mf-border-strong)';
+      drawer.style.borderRadius = 'var(--mf-radius-card, 3px)';
+      drawer.style.padding = '8px';
+      drawer.style.boxShadow = '0 10px 28px rgba(0,0,0,0.45)';
+      drawer.style.display = 'flex';
+      drawer.style.flexDirection = 'column';
+      drawer.style.gap = '6px';
+
+      const input = document.createElement('input');
+      input.type = 'search';
+      input.placeholder = 'Filter presets by name or category…';
+      input.value = search;
+      input.style.height = '24px';
+      input.style.padding = '0 8px';
+      input.style.background = 'var(--mf-well)';
+      input.style.border = '1px solid var(--mf-border)';
+      input.style.borderRadius = 'var(--mf-radius-control, 2px)';
+      input.style.color = 'var(--mf-text)';
+      input.style.fontSize = '11px';
+      input.addEventListener('input', () => {
+        search = input.value;
+        renderList();
+      });
+
+      const cats = ['All', ...new Set(presets.map((p) => p.category))];
+      const catRow = document.createElement('div');
+      catRow.style.display = 'flex';
+      catRow.style.flexWrap = 'wrap';
+      catRow.style.gap = '4px';
+      for (const c of cats) {
+        const chip = mkBtn(c, `Category: ${c}`, () => {
+          activeCat = c;
+          render();
+        });
+        chip.style.height = '20px';
+        chip.style.fontSize = '10px';
+        if (activeCat === c) {
+          chip.style.background = 'var(--mf-accent)';
+          chip.style.color = 'var(--mf-accent-ink)';
+          chip.style.borderColor = 'var(--mf-accent)';
+        }
+        catRow.append(chip);
+      }
+
+      const listEl = document.createElement('div');
+      listEl.style.display = 'flex';
+      listEl.style.flexDirection = 'column';
+      listEl.style.gap = '2px';
+      listEl.style.maxHeight = '180px';
+      listEl.style.overflowY = 'auto';
+
+      const renderList = () => {
+        listEl.replaceChildren();
+        const q = search.trim().toLowerCase();
+        const filtered = presets.filter((p) => {
+          if (activeCat !== 'All' && p.category !== activeCat) return false;
+          if (!q) return true;
+          return p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+        });
+        for (const p of filtered) {
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.style.display = 'flex';
+          item.style.justifyContent = 'space-between';
+          item.style.alignItems = 'center';
+          item.style.padding = '4px 8px';
+          item.style.border = '1px solid transparent';
+          item.style.borderRadius = 'var(--mf-radius-control, 2px)';
+          item.style.background = p.id === activeId ? 'var(--mf-control-active)' : 'transparent';
+          item.style.color = 'var(--mf-text)';
+          item.style.fontSize = '11px';
+          item.style.cursor = 'pointer';
+          const n = document.createElement('span');
+          n.textContent = p.name;
+          n.style.fontWeight = p.id === activeId ? '700' : '500';
+          const tag = document.createElement('span');
+          tag.textContent = p.category;
+          tag.style.fontSize = '9.5px';
+          tag.style.color = 'var(--mf-text-dim)';
+          tag.style.fontFamily = 'var(--mf-font-mono)';
+          item.append(n, tag);
+          item.addEventListener('click', () => {
+            activeId = p.id;
+            dirty = false;
+            drawerOpen = false;
+            render();
+            onSelect(p);
+          });
+          listEl.append(item);
+        }
+      };
+
+      renderList();
+      drawer.append(input, catRow, listEl);
+      root.append(drawer);
+    }
+  }
+
+  const onDocPointer = (e) => {
+    if (drawerOpen && !root.contains(e.target)) {
+      drawerOpen = false;
+      render();
+    }
+  };
+  document.addEventListener?.('pointerdown', onDocPointer);
+  const unsub = onThemeChange(render);
+  render();
+
+  return {
+    setPresets(next) {
+      presets = (next ?? []).map((p) => ({
+        id: p.id,
+        name: p.name ?? p.id,
+        category: p.category ?? 'Factory',
+        author: p.author ?? '',
+      }));
+      render();
+    },
+    setActivePreset(id) {
+      activeId = id;
+      render();
+    },
+    setDirty(next) {
+      dirty = Boolean(next);
+      render();
+    },
+    setSlot(next) {
+      slot = next === 'B' ? 'B' : 'A';
+      render();
+    },
+    setHistoryState(state) {
+      if (state?.canUndo !== undefined) canUndo = Boolean(state.canUndo);
+      if (state?.canRedo !== undefined) canRedo = Boolean(state.canRedo);
+      render();
+    },
+    destroy() {
+      document.removeEventListener?.('pointerdown', onDocPointer);
+      unsub();
+    },
+  };
+}
