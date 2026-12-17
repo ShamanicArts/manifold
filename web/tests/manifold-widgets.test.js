@@ -54,6 +54,11 @@ import {
   mountMseg,
   mountWavetableView,
 } from '../../packages/manifold-ui-web/synth-widgets.js';
+import {
+  mountPatchbay,
+  mountPianoRoll,
+  mountPresetBar,
+} from '../../packages/manifold-ui-web/workflow-widgets.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -157,6 +162,7 @@ function installMiniDom() {
         scale() {},
         clearRect() {},
         fillRect() {},
+        strokeRect() {},
         fillText() {},
         beginPath() {},
         rect() {},
@@ -164,6 +170,8 @@ function installMiniDom() {
         arc() {},
         moveTo() {},
         lineTo() {},
+        bezierCurveTo() {},
+        translate() {},
         closePath() {},
         setLineDash() {},
         createLinearGradient: () => ({ addColorStop() {} }),
@@ -545,6 +553,33 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     gran.setState({ position: 0.6, spray: 0.25 });
     assert.equal(gran.getState().position, 0.6);
     gran.destroy();
+
+    // Pass 4: Piano roll, modular patchbay, preset bar
+    const pr = mountPianoRoll(dom.createElement('div'));
+    assert.ok(pr.getNotes().length >= 8);
+    pr.setNotes([{ id: 'a', note: 60, start: 0, duration: 1, velocity: 0.9 }]);
+    assert.equal(pr.getNotes().length, 1);
+    pr.setPlayhead(0.5);
+    pr.setSnap(2);
+    pr.destroy();
+
+    const pb = mountPatchbay(dom.createElement('div'));
+    assert.ok(pb.getConnections().length >= 3);
+    pb.setConnections([{ from: 'vco-out', to: 'vcf-in', colour: 'cyan' }]);
+    assert.equal(pb.getConnections().length, 1);
+    pb.setSignalLevels({ 'vco-out': 0.8 });
+    pb.destroy();
+
+    const presetEvents = [];
+    const barSlot = dom.createElement('div');
+    const bar = mountPresetBar(barSlot, {
+      onSelect: (p) => presetEvents.push(p.id),
+      onSlotChange: (s) => presetEvents.push(`slot:${s}`),
+    });
+    bar.setDirty(true);
+    bar.setSlot('B');
+    bar.setHistoryState({ canUndo: true, canRedo: true });
+    bar.destroy();
   } finally {
     dom.restore();
   }
@@ -584,6 +619,7 @@ test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn import
   await walk(join(uiRoot, 'analysis-widgets.js'));
   await walk(join(uiRoot, 'mixing-widgets.js'));
   await walk(join(uiRoot, 'synth-widgets.js'));
+  await walk(join(uiRoot, 'workflow-widgets.js'));
   assert.equal(
     external.has('acorn'),
     false,

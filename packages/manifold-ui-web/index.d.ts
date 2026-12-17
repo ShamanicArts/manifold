@@ -134,3 +134,16 @@ export type {
   GranularViewSpec,
   GranularViewHandle,
 } from './synth-widgets.js';
+export { mountPianoRoll, mountPatchbay, mountPresetBar } from './workflow-widgets.js';
+export type {
+  PianoRollNote,
+  PianoRollSpec,
+  PianoRollHandle,
+  PatchbayJack,
+  PatchbayConnection,
+  PatchbaySpec,
+  PatchbayHandle,
+  PresetItem,
+  PresetBarSpec,
+  PresetBarHandle,
+} from './workflow-widgets.js';
