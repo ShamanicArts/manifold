@@ -6,7 +6,12 @@ import type {
   SampleOptions,
 } from './device.js';
 import type { BrowserDeviceHost, BrowserDeviceOptions } from './device-browser.js';
-export type { ControlChange, ControlSelector, DeviceControlInfo } from './device-browser.js';
+export type {
+  AudioTapSnapshot,
+  ControlChange,
+  ControlSelector,
+  DeviceControlInfo,
+} from './device-browser.js';
 
 export * from './graph-host.js';
 export * from './sab-ring.js';
@@ -47,6 +52,7 @@ export interface StartedDevice
     | 'getControl'
     | 'onControl'
     | 'readMeters'
+    | 'readTap'
     | 'close'
   > {
   /** The AudioContext driving this device (either supplied or created by startInstrument). */

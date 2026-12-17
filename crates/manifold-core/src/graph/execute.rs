@@ -373,6 +373,7 @@ impl ExecutionPlan {
             Kernel::Custom { node, .. } => {
                 node.export_resource(slot, kind, offset, meta_out, data_out)
             }
+            Kernel::AudioTap(tap) => tap.export_resource(slot, kind, offset, meta_out, data_out),
             _ => None,
         }
     }
@@ -1209,6 +1210,16 @@ impl ExecutionPlan {
                     let from_left = source(0, 0);
                     let from_right = source(0, 1);
                     blocker.process_stereo(
+                        &from_left[..frames],
+                        &from_right[..frames],
+                        &mut left[..frames],
+                        &mut right[..frames],
+                    );
+                }
+                Kernel::AudioTap(tap) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    tap.process_stereo(
                         &from_left[..frames],
                         &from_right[..frames],
                         &mut left[..frames],

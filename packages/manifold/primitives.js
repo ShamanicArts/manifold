@@ -9,6 +9,7 @@ export const attenuverterBias = getPrimitive('attenuverter-bias');
 export const audioFm = getPrimitive('audio-fm');
 export const audioSwitch = getPrimitive('audio-switch');
 export const audioSync = getPrimitive('audio-sync');
+export const audioTap = getPrimitive('audio-tap');
 export const bitCrusher = getPrimitive('bit-crusher');
 export const chorus = getPrimitive('chorus');
 export const clock = getPrimitive('clock');

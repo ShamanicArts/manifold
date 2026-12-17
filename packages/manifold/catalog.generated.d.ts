@@ -65,6 +65,14 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "audio-tap": {
+    readonly code: 131;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "bit-crusher": {
     readonly code: 44;
     readonly args: {  };

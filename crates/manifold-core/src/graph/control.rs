@@ -982,6 +982,7 @@ impl ExecutionPlan {
             Kernel::EnvelopeFollower(follower) if band == 0 => Some(follower.meter()),
             Kernel::EnvelopeControl(follower) if band == 0 => Some(follower.meter()),
             Kernel::Oscillator(oscillator) => oscillator.meter(band),
+            Kernel::AudioTap(tap) => tap.meter(band),
             Kernel::Custom { node, .. } => node.meter(band),
             _ => None,
         }

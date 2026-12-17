@@ -9,6 +9,7 @@ export {
   audioFm,
   audioSwitch,
   audioSync,
+  audioTap,
   bitCrusher,
   chorus,
   clock,

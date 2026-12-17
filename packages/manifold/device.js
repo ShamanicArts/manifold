@@ -1,4 +1,4 @@
-import { svf, oscillator } from './primitives.js';
+import { audioTap, svf, oscillator } from './primitives.js';
 import {
   CHAINABLE,
   audio,
@@ -230,6 +230,9 @@ export function createDevice({ id, name } = {}) {
     },
     wetDry(keyOrSource, sourceOrWet, wetOrOpts, maybeOpts) {
       return addWetDry(device, state, keyOrSource, sourceOrWet, wetOrOpts, maybeOpts);
+    },
+    tap(key) {
+      return key === undefined ? device.add(audioTap) : device.add(key, audioTap);
     },
     feedbackLoop(keyOrSource, sourceOrOpts, optsOrBuilder, maybeBuilder) {
       return addFeedbackLoop(device, state, keyOrSource, sourceOrOpts, optsOrBuilder, maybeBuilder);

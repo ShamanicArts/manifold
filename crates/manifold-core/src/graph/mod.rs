@@ -6,6 +6,7 @@ use crate::ad_envelope::AdEnvelope;
 use crate::audio_fm::{self, AudioFm};
 use crate::audio_switch::AudioSwitch;
 use crate::audio_sync::{self, AudioSync};
+use crate::audio_tap::AudioTap;
 use crate::control_math::{
     Clock, CvConvert, CvCurve, CvMath, CvSelect, EdgeDetector, Ramp, SELECT_INPUTS,
 };
@@ -302,6 +303,7 @@ pub enum NodeKind {
     DcBlocker {
         cutoff_hz: f32,
     },
+    AudioTap,
     Panner {
         pan: f32,
         law: u32,
@@ -573,6 +575,7 @@ impl NodeKind {
             | Self::CvRange
             | Self::AdsrEnvelope
             | Self::DcBlocker { .. }
+            | Self::AudioTap
             | Self::EnvelopeFollower { .. }
             | Self::EnvelopeControl { .. }
             | Self::Output => 1,
@@ -796,6 +799,7 @@ impl NodeKind {
             Self::DcBlocker { cutoff_hz } => {
                 cutoff_hz.is_finite() && (5.0..=100.0).contains(cutoff_hz)
             }
+            Self::AudioTap => true,
             Self::Panner { pan, law } => pan.is_finite() && *law <= 1,
             Self::Delay { max_delay_ms } => {
                 max_delay_ms.is_finite() && (1.0..=2000.0).contains(max_delay_ms)

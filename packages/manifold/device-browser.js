@@ -1,6 +1,7 @@
 import { encodeMidiEvent } from './midi-event.js';
 import { BrowserAudioRouting } from './audio-routing.js';
 import { BrowserGraphHost } from './graph-host.js';
+import { NODE_RESOURCE } from './wasm-bridge.js';
 import {
   GraphContractError,
   LiveGraphSession,
@@ -378,9 +379,7 @@ export class BrowserDeviceHost {
     return this.setControls(preset.values);
   }
 
-  /** Read bounded DSP meter bands for a processor (by processor ref, key like 'env' / 'space/limiter', instance path, or numeric node ID). */
-  async readMeters(processorOrKey, count = 8) {
-    this.#requireReady();
+  #resolveNodeId(processorOrKey, operation) {
     let nodeId = null;
     if (Number.isInteger(processorOrKey)) {
       nodeId = processorOrKey;
@@ -395,9 +394,53 @@ export class BrowserDeviceHost {
     }
     if (nodeId === null)
       fail(
-        `Unknown processor ${JSON.stringify(processorOrKey?.name ?? processorOrKey)} for readMeters`,
+        `Unknown processor ${JSON.stringify(processorOrKey?.name ?? processorOrKey)} for ${operation}`,
       );
+    return nodeId;
+  }
+
+  /** Read bounded DSP meter bands for a processor (by processor ref, key like 'env' / 'space/limiter', instance path, or numeric node ID). */
+  async readMeters(processorOrKey, count = 8) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'readMeters');
     return this.#host.readNodeMeters(nodeId, count);
+  }
+
+  /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
+  async readTap(processorOrKey, frames = 512) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'readTap');
+    const clampedFrames = Math.max(16, Math.min(1024, Math.round(frames)));
+    const offset = Math.max(0, 1024 - clampedFrames);
+    const [meters, exported] = await Promise.all([
+      this.#host.readNodeMeters(nodeId, 5),
+      this.#host.exportNodeResource(nodeId, {
+        slot: 0,
+        kind: NODE_RESOURCE.STEREO_PCM,
+        offset,
+        maxMeta: 3,
+        maxData: clampedFrames * 2,
+      }),
+    ]);
+    const raw = exported?.data ?? new Float32Array(0);
+    const meta = exported?.meta ?? new Float32Array(0);
+    const count = Math.floor(raw.length / 2);
+    const left = new Float32Array(count);
+    const right = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      left[i] = raw[i * 2];
+      right[i] = raw[i * 2 + 1];
+    }
+    return {
+      sampleRate: meta[0] || this.#context.sampleRate || 48000,
+      left,
+      right,
+      rmsL: meters[0] ?? 0,
+      rmsR: meters[1] ?? 0,
+      peakL: meters[2] ?? 0,
+      peakR: meters[3] ?? 0,
+      correlation: meters[4] ?? 0,
+    };
   }
 
   /** Called with { name, path, control, value, values } after each accepted change. */

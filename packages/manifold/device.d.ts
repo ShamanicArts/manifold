@@ -415,6 +415,8 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     wetStages: DeviceStage | readonly DeviceStage[],
     options?: { readonly mix?: number },
   ): DeviceProcessor<'linear-blend'>;
+  /** Insert a zero-latency stereo audio probe (`audioTap`) whose live waveform and meters can be inspected by `player.readTap(key)`. */
+  tap(name?: string): DeviceProcessor<'audio-tap'>;
   /** DAG-safe sample-accurate audio feedback loop around an arbitrary inner FX subgraph. */
   feedbackLoop(
     name: string,

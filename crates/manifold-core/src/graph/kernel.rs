@@ -92,6 +92,7 @@ pub(super) enum Kernel {
     },
     PhraseGain(PhraseGain),
     DcBlocker(DcBlocker),
+    AudioTap(Box<AudioTap>),
     Panner(Panner),
     Delay(Box<ShortDelay>),
     AdEnvelope(AdEnvelope),
@@ -261,6 +262,7 @@ impl Kernel {
             }
             Self::PhraseGain(node) => node.reset(),
             Self::DcBlocker(node) => node.reset(),
+            Self::AudioTap(node) => node.reset(),
             Self::Panner(node) => node.reset(),
             Self::Delay(node) => node.reset(),
             Self::AdEnvelope(node) => node.reset(),
@@ -582,6 +584,7 @@ impl Kernel {
             NodeKind::DcBlocker { cutoff_hz } => {
                 Self::DcBlocker(DcBlocker::new(sample_rate, *cutoff_hz))
             }
+            NodeKind::AudioTap => Self::AudioTap(Box::new(AudioTap::new(sample_rate))),
             NodeKind::Panner { pan, law } => Self::Panner(Panner::new(*pan, *law)),
             NodeKind::Delay { max_delay_ms } => {
                 Self::Delay(Box::new(ShortDelay::new(sample_rate, *max_delay_ms)))

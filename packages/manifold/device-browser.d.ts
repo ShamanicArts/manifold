@@ -66,8 +66,24 @@ export class BrowserDeviceHost {
     processorOrKey: string | number | { readonly name: string },
     count?: number,
   ): Promise<readonly number[]>;
+  /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
+  readTap(
+    processorOrKey: string | number | { readonly name: string },
+    frames?: number,
+  ): Promise<AudioTapSnapshot>;
   /** Disconnect owned routes and dispose the runtime; leave the caller's context open. */
   close(): Promise<void>;
+}
+
+export interface AudioTapSnapshot {
+  readonly sampleRate: number;
+  readonly left: Float32Array;
+  readonly right: Float32Array;
+  readonly rmsL: number;
+  readonly rmsR: number;
+  readonly peakL: number;
+  readonly peakR: number;
+  readonly correlation: number;
 }
 
 /** A control by reference, name ('cutoff', 'voice/cutoff') or path ('/cutoff'). */

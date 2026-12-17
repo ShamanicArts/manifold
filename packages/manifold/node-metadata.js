@@ -544,4 +544,9 @@ export const NODE_METADATA = {
     description:
       'Composable thru-zero linear PM / Yamaha TX81Z FM operator with 8 waveforms, ratio/fixed tuning, DX7 2-sample averaged self-PM feedback, and hard sync.',
   },
+  'audio-tap': {
+    category: 'Routing & Analysis',
+    description:
+      'Zero-latency stereo passthrough probe capturing a lock-free 1024-frame stereo ring buffer and live RMS, peak, and stereo phase correlation meters for inter-stage UI scopes.',
+  },
 };
