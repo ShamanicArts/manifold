@@ -317,7 +317,15 @@ impl<E> GraphHost<E> {
             if live_loops.is_some_and(|cache| cache.contains_node(descriptor.node)) {
                 continue;
             }
-            let physical = descriptor.from_normalized(values[slot])?;
+            let normalized = values[slot];
+            let physical = if descriptor
+                .to_normalized(descriptor.initial)
+                .is_some_and(|init_norm| init_norm == normalized)
+            {
+                descriptor.initial
+            } else {
+                descriptor.from_normalized(normalized)?
+            };
             if let Some(entry) = entries.iter_mut().find(|entry| {
                 entry["nodeId"] == descriptor.node && entry["id"] == descriptor.local_id
             }) {
