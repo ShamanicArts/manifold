@@ -11,11 +11,13 @@ export function mountKeyboard(element, component, request, onError = console.err
   element.className = 'manifold-keyboard';
   element.tabIndex = 0;
   element.setAttribute('aria-label', 'Instrument keyboard');
+  let whiteCount = 0;
   for (let note = first; note < first + count; note++) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.note = String(note);
     const sharp = [1, 3, 6, 8, 10].includes(note % 12);
+    if (!sharp) whiteCount++;
     button.className = sharp ? 'black-key' : 'white-key';
     button.textContent = note % 12 === 0 ? 'C' + (Math.floor(note / 12) - 1) : '';
     button.setAttribute('aria-label', 'MIDI note ' + note);
@@ -39,6 +41,7 @@ export function mountKeyboard(element, component, request, onError = console.err
     button.onpointercancel = release;
     button.onlostpointercapture = release;
   }
+  element.style.setProperty('--mf-white-keys', String(Math.max(1, whiteCount)));
   const mapping = 'awsedftgyhujkolp;';
   const globalKeys = component.globalKeys !== false;
   const isTextTarget = (target) => {
