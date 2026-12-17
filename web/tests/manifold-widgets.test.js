@@ -8,17 +8,35 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
+  THEME_PRESETS,
+  applyTheme,
+  createTheme,
+  resolveTheme,
+} from '../../packages/manifold-ui-web/theme.js';
+import {
   MANIFOLD_PALETTE,
   mountButton,
+  mountDonut,
   mountDropdown,
   mountKnob,
   mountMeter,
   mountNumberBox,
+  mountRadio,
   mountSegmented,
   mountSettingsPanel,
+  mountTabs,
   mountToggle,
   mountXYPad,
 } from '../../packages/manifold-ui-web/widgets.js';
+import {
+  mountAdsr,
+  mountCurve,
+  mountEq,
+  mountLfo,
+  mountPadGrid,
+  mountStepGrid,
+  mountWaveform,
+} from '../../packages/manifold-ui-web/dsp-widgets.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -71,7 +89,15 @@ function installMiniDom() {
       clientWidth: 200,
       clientHeight: 28,
       _className: '',
-      style: {},
+      style: {
+        _props: new Map(),
+        setProperty(k, v) {
+          this._props.set(k, String(v));
+        },
+        getPropertyValue(k) {
+          return this._props.get(k) ?? '';
+        },
+      },
       get className() {
         return this._className;
       },
@@ -121,6 +147,10 @@ function installMiniDom() {
         arc() {},
         moveTo() {},
         lineTo() {},
+        closePath() {},
+        setLineDash() {},
+        createLinearGradient: () => ({ addColorStop() {} }),
+        createRadialGradient: () => ({ addColorStop() {} }),
         fill() {},
         stroke() {},
         clip() {},
@@ -148,13 +178,16 @@ function installMiniDom() {
     el.classList = makeClassList(el);
     return el;
   };
+  const docEl = createElement('html');
   const body = createElement('body');
+  docEl.append(body);
   const prev = {
     document: globalThis.document,
     window: globalThis.window,
     devicePixelRatio: globalThis.devicePixelRatio,
   };
   globalThis.document = {
+    documentElement: docEl,
     body,
     createElement,
     addEventListener() {},
@@ -309,6 +342,99 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     panel.set('bpm', 128);
     assert.equal(panel.get('bpm'), 128);
     panel.destroy();
+
+    // Radio + Donut + Tabs + ThemeTokens + DSP visualizers + Musical Surfaces
+    const radioSlot = dom.createElement('div');
+    const radioEvents = [];
+    const radio = mountRadio(radioSlot, {
+      options: ['Poly', 'Mono', 'Unison'],
+      value: 0,
+      onChange: (v) => radioEvents.push(v),
+    });
+    radioSlot.dispatch('keydown', { key: 'ArrowRight' });
+    assert.equal(radio.getValue(), 1);
+    assert.deepEqual(radioEvents, [1]);
+    radio.destroy();
+
+    const donutSlot = dom.createElement('div');
+    const donut = mountDonut(donutSlot, { playhead: 0.25 });
+    donut.setPlayhead(0.75);
+    assert.equal(donut.getPlayhead(), 0.75);
+    donut.destroy();
+
+    const tabSlot = dom.createElement('div');
+    const tabEvents = [];
+    const tabs = mountTabs(tabSlot, {
+      tabs: [
+        { key: 'routing', label: 'Voice & Routing' },
+        { key: 'midi', label: 'MIDI & Clock' },
+      ],
+      active: 'routing',
+      onChange: (k) => tabEvents.push(k),
+    });
+    assert.equal(tabs.getActive(), 'routing');
+    tabs.setActive('midi', true);
+    assert.equal(tabs.getActive(), 'midi');
+    assert.deepEqual(tabEvents, ['midi']);
+    assert.ok(tabs.getPanel('routing'));
+    tabs.destroy();
+
+    // Theme switching across all 5 built-in presets + custom renderer skin hook
+    let customKnobCalls = 0;
+    const root = dom.createElement('div');
+    const themedKnobSlot = dom.createElement('div');
+    root.append(themedKnobSlot);
+    const themedKnob = mountKnob(themedKnobSlot, { label: 'Mix', value: 0.5 });
+    for (const id of Object.keys(THEME_PRESETS)) {
+      applyTheme(root, id);
+      assert.equal(resolveTheme(themedKnobSlot).id, id);
+    }
+    const customSkin = createTheme('eurorack', {
+      id: 'custom-skin',
+      renderers: {
+        knob() {
+          customKnobCalls++;
+        },
+      },
+    });
+    applyTheme(root, customSkin);
+    assert.ok(customKnobCalls >= 1, 'Custom theme.renderers.knob hook should run on theme apply');
+    themedKnob.destroy();
+
+    // DSP visualizers & musical surfaces
+    const adsr = mountAdsr(dom.createElement('div'), { attack: 0.05, sustain: 0.7 });
+    adsr.setValues({ attack: 0.12 });
+    assert.equal(adsr.getValues().attack, 0.12);
+    adsr.destroy();
+
+    const eq = mountEq(dom.createElement('div'));
+    eq.setBand(0, { gain: 6 });
+    assert.equal(eq.getBands()[0].gain, 6);
+    eq.destroy();
+
+    const lfo = mountLfo(dom.createElement('div'), { shape: 0, rate: 2 });
+    lfo.setState({ shape: 2, phase: 0.5 });
+    lfo.destroy();
+
+    const wave = mountWaveform(dom.createElement('div'));
+    wave.setPlayhead(0.6);
+    wave.destroy();
+
+    const curve = mountCurve(dom.createElement('div'), { drive: 0.5 });
+    curve.setDrive(0.8);
+    curve.destroy();
+
+    const pads = mountPadGrid(dom.createElement('div'), { rows: 4, cols: 4 });
+    pads.setPad(0, 0, { palette: 'blue', label: 'C' });
+    pads.destroy();
+
+    const seq = mountStepGrid(dom.createElement('div'), { steps: 8 });
+    seq.setStep(0, 2, true);
+    assert.equal(seq.getGrid()[0][2], true);
+    seq.setPlayhead(2);
+    seq.clear();
+    assert.equal(seq.getGrid()[0][2], false);
+    seq.destroy();
   } finally {
     dom.restore();
   }
@@ -342,7 +468,9 @@ test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn import
   }
 
   await walk(join(uiRoot, 'index.js'));
+  await walk(join(uiRoot, 'theme.js'));
   await walk(join(uiRoot, 'widgets.js'));
+  await walk(join(uiRoot, 'dsp-widgets.js'));
   assert.equal(
     external.has('acorn'),
     false,
