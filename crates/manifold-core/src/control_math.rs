@@ -840,6 +840,10 @@ mod tests {
         };
         clock.apply_host_transport(tr);
         let out = clock.process_sample(0.0, 0.0);
-        assert!((out.phase - 0.5).abs() < 1e-4, "expected 0.5 phase, got {}", out.phase);
+        assert!(
+            (out.phase - 0.5).abs() < 1e-4,
+            "expected 0.5 phase, got {}",
+            out.phase
+        );
     }
 }

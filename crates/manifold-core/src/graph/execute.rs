@@ -980,8 +980,8 @@ impl ExecutionPlan {
                         let expr = node.expression_outputs(voice);
                         for (lane, &value) in expr.iter().enumerate() {
                             let port = voice_count * 4 + voice * 2 + lane;
-                            let (l, r) = current.additional_outputs[port - 1]
-                                .split_at_mut(self.max_frames);
+                            let (l, r) =
+                                current.additional_outputs[port - 1].split_at_mut(self.max_frames);
                             l[..frames].fill(value);
                             r[..frames].fill(value);
                         }

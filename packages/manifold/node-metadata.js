@@ -549,4 +549,14 @@ export const NODE_METADATA = {
     description:
       'Zero-latency stereo passthrough probe capturing a lock-free 1024-frame stereo ring buffer and live RMS, peak, and stereo phase correlation meters for inter-stage UI scopes.',
   },
+  'plucked-string': {
+    category: 'Sources',
+    description:
+      'Physical-modeling digital waveguide string with pick-position comb excitation, analytical T60 decay, brightness damping, allpass stiffness dispersion, and continuous stick-slip bow pressure.',
+  },
+  mseg: {
+    category: 'Modulation & CV',
+    description:
+      'Multi-segment envelope and host-transport-synced custom curve LFO (up to 16 curved breakpoints with sustain hold, loop points, built-in presets, and runtime breakpoint uploads).',
+  },
 };

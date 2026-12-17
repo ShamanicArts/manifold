@@ -7,17 +7,7 @@ const MAX_SEQUENCE: usize = VOICES * 4;
 
 /// Musical beat divisions for tempo-synced arpeggiation:
 /// 0: 1/1, 1: 1/2, 2: 1/4, 3: 1/8, 4: 1/16, 5: 1/32, 6: 1/8d, 7: 1/8t, 8: 1/16t.
-const ARP_DIVISION_BEATS: [f64; 9] = [
-    4.0,
-    2.0,
-    1.0,
-    0.5,
-    0.25,
-    0.125,
-    0.75,
-    1.0 / 3.0,
-    1.0 / 6.0,
-];
+const ARP_DIVISION_BEATS: [f64; 9] = [4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 0.75, 1.0 / 3.0, 1.0 / 6.0];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Note {
