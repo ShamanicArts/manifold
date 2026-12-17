@@ -151,6 +151,11 @@ export function mountProjectView(
           ).find((e) => e.path === component.path);
           const operation = component.type === 'control' ? 'control.set' : 'parameter.set';
           if (component.choices?.length) {
+            const row = document.createElement('label');
+            row.className = 'manifold-choice';
+            const caption = document.createElement('span');
+            caption.className = 'manifold-choice-label';
+            caption.textContent = component.label ?? component.path.slice(1);
             const select = document.createElement('select');
             select.dataset.parameterPath = component.path;
             select.setAttribute('aria-label', component.label ?? component.path);
@@ -162,10 +167,12 @@ export function mountProjectView(
               select.append(option);
             });
             select.onchange = () => send(component.path, Number(select.value), operation);
-            node = select;
+            row.append(caption, select);
+            node = row;
             bindings.push({
               sync: (state) => {
                 const current = state.view.find((c) => c.id === component.id);
+                caption.textContent = current.label ?? current.path.slice(1);
                 select.value = String(value(state, component.path));
                 [...select.options].forEach((option, index) => {
                   option.disabled = current.disabledChoices?.includes(index) ?? false;
@@ -412,11 +419,23 @@ export function mountDeviceView(
   };
   const mounted = mountProjectView(element, runtime, { request, onError });
   let presetBar = null;
+  let stopPresetSync = null;
   if (
     Array.isArray(player.presets) &&
     player.presets.length &&
     typeof player.loadPreset === 'function'
   ) {
+    const resolvePresetNum = (key, raw) => {
+      if (typeof raw === 'number') return raw;
+      if (typeof raw === 'boolean') return raw ? 1 : 0;
+      const meta = player.controls?.[key];
+      if (meta?.choices && typeof raw === 'string') {
+        const idx = meta.choices.findIndex((c) => c.toLowerCase() === raw.toLowerCase());
+        if (idx >= 0) return meta.choiceValues?.[idx] ?? idx;
+      }
+      return Number(raw);
+    };
+    const presetEntries = [];
     presetBar = document.createElement('div');
     presetBar.className = 'manifold-presets';
     for (const preset of player.presets) {
@@ -429,12 +448,35 @@ export function mountDeviceView(
         Promise.resolve(player.loadPreset(preset.name)).catch(onError);
       });
       presetBar.append(btn);
+      const targets = Object.entries(preset.values ?? {}).map(([k, v]) => {
+        const name = k.startsWith('/') ? k.slice(1) : k;
+        return [name, resolvePresetNum(name, v)];
+      });
+      presetEntries.push({ btn, targets });
     }
+    const syncPresets = () => {
+      const vals = player.values ?? {};
+      for (const { btn, targets } of presetEntries) {
+        const matches =
+          targets.length > 0 &&
+          targets.every(([k, want]) => {
+            const actual = vals[k];
+            return (
+              typeof actual === 'number' &&
+              Math.abs(actual - want) <= 1e-3 * Math.max(1, Math.abs(want))
+            );
+          });
+        btn.classList.toggle('active', matches);
+      }
+    };
+    syncPresets();
+    stopPresetSync = player.onControl(syncPresets);
     element.prepend(presetBar);
   }
   return {
     update: () => mounted.paint(),
     dispose: () => {
+      stopPresetSync?.();
       presetBar?.remove();
       mounted.destroy();
     },

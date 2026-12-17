@@ -471,7 +471,7 @@ export function createWavetableSynth(options = {}) {
 
   synth.chain(synth.inputs.midi, voices, space, synth.outputs.audio);
 
-  synth.expose('Oscillator', {
+  const oscC = synth.expose('Oscillator', {
     table: [voices.controls.table, { label: 'Wavetable' }],
     tablePos: [voices.controls.tablePos, { label: 'Table Pos' }],
     warpMode: [voices.controls.warpMode, { label: 'Warp Mode' }],
@@ -482,13 +482,13 @@ export function createWavetableSynth(options = {}) {
     lfoRateHz: [voices.controls.lfoRateHz, { label: 'WT LFO Rate', unit: 'Hz' }],
     lfoDepth: [voices.controls.lfoDepth, { label: 'WT LFO Depth' }],
   });
-  synth.expose('Wavefolder', {
+  const foldC = synth.expose('Wavefolder', {
     foldTopology: [voices.controls.foldTopology, { label: 'Folder' }],
     folds: [voices.controls.folds, { label: 'Folds' }],
     foldSymmetry: [voices.controls.foldSymmetry, { label: 'Symmetry' }],
     foldMix: [voices.controls.foldMix, { label: 'Fold Mix' }],
   });
-  synth.expose('Analog Filter', {
+  const filtC = synth.expose('Analog Filter', {
     filterTopology: [voices.controls.filterTopology, { label: 'Filter' }],
     cutoffHz: [voices.controls.cutoffHz, { label: 'Cutoff', unit: 'Hz', scale: 'log' }],
     envAmountHz: [voices.controls.envAmountHz, { label: 'Env Amt', unit: 'Hz' }],
@@ -499,12 +499,87 @@ export function createWavetableSynth(options = {}) {
     filtAttack: [voices.controls.filtAttack, { label: 'Filt Atk', unit: 's' }],
     filtDecay: [voices.controls.filtDecay, { label: 'Filt Dec', unit: 's' }],
   });
-  synth.expose('Envelope & Space', {
+  const envC = synth.expose('Envelope & Space', {
     attack: [voices.controls.attack, { label: 'Attack', unit: 's' }],
     decay: [voices.controls.decay, { label: 'Decay', unit: 's' }],
     sustain: [voices.controls.sustain, { label: 'Sustain' }],
     release: [voices.controls.release, { label: 'Release', unit: 's' }],
     reverbMix: [space.parameters.mix, { label: 'Reverb Mix' }],
+  });
+
+  const oscStyle = { accent: '#38bdf8', background: '#111b2a', text: '#e0f2fe' };
+  const foldStyle = { accent: '#fb923c', background: '#241811', text: '#ffedd5' };
+  const filtStyle = { accent: '#f472b6', background: '#261421', text: '#fce7f3' };
+  const envStyle = { accent: '#a78bfa', background: '#1b1730', text: '#ede9fe' };
+
+  synth.present((ui, live) => {
+    const pos = live.value(oscC.tablePos);
+    const warp = live.value(oscC.warp);
+    const folds = live.value(foldC.folds);
+    const sym = live.value(foldC.foldSymmetry);
+    const fMix = live.value(foldC.foldMix);
+    const fc = live.value(filtC.cutoffHz);
+    const res = live.value(filtC.resonance);
+    const morph = live.value(filtC.filterMorph);
+    const topo = Math.round(live.value(filtC.filterTopology));
+
+    const wavePts = Array.from({ length: 129 }, (_, i) => {
+      const p = i / 128;
+      const wp = Math.max(0, Math.min(1, p + 0.25 * warp * Math.sin(2 * Math.PI * p)));
+      const sine = Math.sin(2 * Math.PI * wp);
+      const saw = 1 - 2 * wp;
+      const base = sine * (1 - pos) + saw * pos;
+      const folded = Math.sin((base * folds + sym * 0.85) * (Math.PI / 2));
+      const y = base * (1 - fMix) + folded * fMix;
+      return [p, 0.5 - Math.max(-1, Math.min(1, y)) * 0.42];
+    });
+    const filtPts = Array.from({ length: 97 }, (_, i) => {
+      const x = i / 96;
+      const f = 30 * Math.pow(18000 / 30, x);
+      const r = f / Math.max(20, fc);
+      const q = 0.55 + res * 5.5;
+      let mag;
+      if (topo === 3) {
+        const denom = Math.hypot(1 - r * r, r / q);
+        const lp = 1 / denom;
+        const hp = (r * r) / denom;
+        const bp = r / q / denom;
+        mag =
+          morph < 0.5
+            ? lp * (1 - morph * 2) + (lp + hp) * 0.5 * (morph * 2)
+            : (lp + hp) * 0.5 * (2 - morph * 2) + (hp * 0.7 + bp * 0.6) * (morph * 2 - 1);
+      } else {
+        const poles = topo === 2 ? 1 : 2 - morph * 0.9;
+        mag = 1 / Math.pow(Math.hypot(1 - r * r, r / q), poles);
+      }
+      const db = Math.max(-36, Math.min(14, 20 * Math.log10(Math.max(1e-4, mag))));
+      return [x, 1 - (db + 36) / 50];
+    });
+
+    ui.curve({
+      id: 'wt-wave',
+      label: `Waveform · pos ${pos.toFixed(2)} · fold ${folds.toFixed(1)}`,
+      group: 'Signal',
+      points: wavePts,
+      height: 118,
+      style: oscStyle,
+    });
+    ui.curve({
+      id: 'wt-filt',
+      label: `Analog Filter · ${Math.round(fc)} Hz · res ${res.toFixed(2)}`,
+      group: 'Signal',
+      points: filtPts,
+      height: 118,
+      style: filtStyle,
+    });
+
+    for (const c of Object.values(oscC)) ui.control(c, { group: 'Oscillator', style: oscStyle });
+    for (const c of Object.values(foldC)) ui.control(c, { group: 'Wavefolder', style: foldStyle });
+    for (const c of Object.values(filtC))
+      ui.control(c, { group: 'Analog Filter', style: filtStyle });
+    for (const c of Object.values(envC))
+      ui.control(c, { group: 'Envelope & Space', style: envStyle });
+    ui.keyboard({ id: 'keyboard', group: 'Play' });
   });
 
   if (includePresets && !customFrames) {
@@ -629,7 +704,7 @@ export function createFmSynth(options = {}) {
 
   synth.chain(synth.inputs.midi, voices, space, synth.outputs.audio);
 
-  synth.expose('Stack A', {
+  const stackA = synth.expose('Stack A', {
     car1Waveform: [voices.controls.car1Waveform, { label: 'Car 1 Wave' }],
     car1Ratio: [voices.controls.car1Ratio, { label: 'Car 1 Ratio' }],
     mod1Waveform: [voices.controls.mod1Waveform, { label: 'Mod 1 Wave' }],
@@ -638,7 +713,7 @@ export function createFmSynth(options = {}) {
     mod1Decay: [voices.controls.mod1Decay, { label: 'Mod 1 Decay', unit: 's' }],
     mod1Feedback: [voices.controls.mod1Feedback, { label: 'Mod 1 FB' }],
   });
-  synth.expose('Stack B', {
+  const stackB = synth.expose('Stack B', {
     car2Waveform: [voices.controls.car2Waveform, { label: 'Car 2 Wave' }],
     car2Ratio: [voices.controls.car2Ratio, { label: 'Car 2 Ratio' }],
     mod2Waveform: [voices.controls.mod2Waveform, { label: 'Mod 2 Wave' }],
@@ -648,12 +723,52 @@ export function createFmSynth(options = {}) {
     mod2Feedback: [voices.controls.mod2Feedback, { label: 'Mod 2 FB' }],
     branch2Level: [voices.controls.branch2Level, { label: 'Stack B Level' }],
   });
-  synth.expose('Envelope & Space', {
+  const fmEnv = synth.expose('Envelope & Space', {
     attack: [voices.controls.attack, { label: 'Attack', unit: 's' }],
     decay: [voices.controls.decay, { label: 'Decay', unit: 's' }],
     sustain: [voices.controls.sustain, { label: 'Sustain' }],
     release: [voices.controls.release, { label: 'Release', unit: 's' }],
     reverbMix: [space.parameters.mix, { label: 'Reverb Mix' }],
+  });
+
+  const aStyle = { accent: '#a78bfa', background: '#1b1730', text: '#ede9fe' };
+  const bStyle = { accent: '#38bdf8', background: '#111b2a', text: '#e0f2fe' };
+  const eStyle = { accent: '#34d399', background: '#10261e', text: '#d1fae5' };
+
+  synth.present((ui, live) => {
+    const c1 = live.value(stackA.car1Ratio);
+    const m1 = live.value(stackA.mod1Ratio);
+    const i1 = live.value(stackA.mod1Index);
+    const fb1 = live.value(stackA.mod1Feedback);
+    const c2 = live.value(stackB.car2Ratio);
+    const m2 = live.value(stackB.mod2Ratio);
+    const i2 = live.value(stackB.mod2Index);
+    const l2 = live.value(stackB.branch2Level);
+
+    let prev = 0;
+    const pts = Array.from({ length: 161 }, (_, i) => {
+      const p = i / 160;
+      const mod1 = Math.sin(2 * Math.PI * m1 * p + fb1 * 1.4 * prev);
+      prev = mod1;
+      const y1 = Math.sin(2 * Math.PI * c1 * p + i1 * 0.65 * mod1);
+      const mod2 = Math.sin(2 * Math.PI * m2 * p);
+      const y2 = Math.sin(2 * Math.PI * c2 * p + i2 * 0.65 * mod2);
+      const y = (y1 * 0.65 + y2 * l2) / Math.max(1, 0.65 + l2);
+      return [p, 0.5 - y * 0.42];
+    });
+    ui.curve({
+      id: 'fm-wave',
+      label: `4-Op FM · A ${c1.toFixed(1)}:${m1.toFixed(1)} (idx ${i1.toFixed(1)}) + B ${c2.toFixed(1)}:${m2.toFixed(1)}`,
+      group: 'Signal',
+      points: pts,
+      height: 118,
+      style: aStyle,
+    });
+    for (const c of Object.values(stackA)) ui.control(c, { group: 'Stack A', style: aStyle });
+    for (const c of Object.values(stackB)) ui.control(c, { group: 'Stack B', style: bStyle });
+    for (const c of Object.values(fmEnv))
+      ui.control(c, { group: 'Envelope & Space', style: eStyle });
+    ui.keyboard({ id: 'keyboard', group: 'Play' });
   });
 
   if (includePresets) {
@@ -744,7 +859,7 @@ export function createModalSynth(options = {}) {
 
   synth.chain(synth.inputs.midi, voices, space, synth.outputs.audio);
 
-  synth.expose('Resonator', {
+  const resC = synth.expose('Resonator', {
     geometry: [voices.controls.geometry, { label: 'Geometry' }],
     structure: [voices.controls.structure, { label: 'Structure' }],
     brightness: [voices.controls.brightness, { label: 'Brightness' }],
@@ -752,13 +867,49 @@ export function createModalSynth(options = {}) {
     position: [voices.controls.position, { label: 'Strike Pos' }],
     stereoSpread: [voices.controls.stereoSpread, { label: 'Spread' }],
   });
-  synth.expose('Exciter & Space', {
+  const excC = synth.expose('Exciter & Space', {
     exciterDecay: [voices.controls.exciterDecay, { label: 'Mallet Len', unit: 's' }],
     malletToneHz: [
       voices.controls.malletToneHz,
       { label: 'Mallet Tone', unit: 'Hz', scale: 'log' },
     ],
     reverbMix: [space.parameters.mix, { label: 'Reverb Mix' }],
+  });
+
+  const resStyle = { accent: '#34d399', background: '#10261e', text: '#d1fae5' };
+  const excStyle = { accent: '#fbbf24', background: '#261f0e', text: '#fef3c7' };
+
+  synth.present((ui, live) => {
+    const struct = live.value(resC.structure);
+    const bright = live.value(resC.brightness);
+    const pos = live.value(resC.position);
+    const exp = 1 + 0.35 * struct;
+    const pts = [];
+    const n = 128;
+    for (let i = 0; i <= n; i++) {
+      const x = i / n;
+      const ratio = 0.5 + x * 11.5;
+      let mag = 0;
+      for (let m = 0; m < 12; m++) {
+        const mr = Math.pow(m + 1, exp);
+        const nodal = Math.abs(Math.sin(Math.PI * (m + 1) * pos));
+        const amp = (nodal * Math.pow(0.12 + 0.88 * bright, (m / 11) * 2.0)) / (1 + m * 0.25);
+        mag += amp * Math.exp(-Math.pow((ratio - mr) / 0.16, 2));
+      }
+      pts.push([x, 0.92 - Math.min(1, mag) * 0.78]);
+    }
+    ui.curve({
+      id: 'modal-modes',
+      label: `16-Mode Spectrum · strike pos ${pos.toFixed(2)} · struct ${struct.toFixed(2)}`,
+      group: 'Signal',
+      points: pts,
+      height: 118,
+      style: resStyle,
+    });
+    for (const c of Object.values(resC)) ui.control(c, { group: 'Resonator', style: resStyle });
+    for (const c of Object.values(excC))
+      ui.control(c, { group: 'Exciter & Space', style: excStyle });
+    ui.keyboard({ id: 'keyboard', group: 'Play' });
   });
 
   if (includePresets && !customModes) {
