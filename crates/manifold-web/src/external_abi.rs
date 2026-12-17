@@ -123,12 +123,14 @@ mod native_bridge {
         NATIVE_HOST.with_borrow_mut(|h| {
             let in_slice = unsafe { std::slice::from_raw_parts(in_ptrs, in_ports * 2) };
             for port in 0..in_ports {
-                let is_partials = h.input_signal(handle, port)
-                    == Some(manifold_core::graph::SignalKind::Partials);
-                let copy_len = if is_partials {
-                    manifold_core::PARTIALS_BLOCK_FLOATS
-                } else {
-                    frames
+                let copy_len = match h.input_signal(handle, port) {
+                    Some(manifold_core::graph::SignalKind::Partials) => {
+                        manifold_core::PARTIALS_BLOCK_FLOATS
+                    }
+                    Some(manifold_core::graph::SignalKind::Ambisonics) => {
+                        frames * manifold_core::FOA_CHANNELS
+                    }
+                    _ => frames,
                 };
                 for ch in 0..2 {
                     let src_addr = in_slice[port * 2 + ch];
@@ -148,12 +150,14 @@ mod native_bridge {
             }
             let out_slice = unsafe { std::slice::from_raw_parts(out_ptrs, out_ports * 2) };
             for port in 0..out_ports {
-                let is_partials = h.output_signal(handle, port)
-                    == Some(manifold_core::graph::SignalKind::Partials);
-                let copy_len = if is_partials {
-                    manifold_core::PARTIALS_BLOCK_FLOATS
-                } else {
-                    frames
+                let copy_len = match h.output_signal(handle, port) {
+                    Some(manifold_core::graph::SignalKind::Partials) => {
+                        manifold_core::PARTIALS_BLOCK_FLOATS
+                    }
+                    Some(manifold_core::graph::SignalKind::Ambisonics) => {
+                        frames * manifold_core::FOA_CHANNELS
+                    }
+                    _ => frames,
                 };
                 for ch in 0..2 {
                     let dst_addr = out_slice[port * 2 + ch];
@@ -374,6 +378,11 @@ impl CustomNode for DynamicWasmNode {
                         in_ptrs[port * 2] = p.as_ptr() as Addr;
                     }
                 }
+                Some(SignalKind::Ambisonics) => {
+                    if let Some([w, _, _, _]) = ctx.input_ambisonics(port) {
+                        in_ptrs[port * 2] = w.as_ptr() as Addr;
+                    }
+                }
                 _ => {}
             }
         }
@@ -395,6 +404,11 @@ impl CustomNode for DynamicWasmNode {
                 Some(SignalKind::Partials) => {
                     if let Some(p) = ctx.output_partials(port) {
                         out_ptrs[port * 2] = p.as_mut_ptr() as Addr;
+                    }
+                }
+                Some(SignalKind::Ambisonics) => {
+                    if let Some([w, _, _, _]) = ctx.output_ambisonics(port) {
+                        out_ptrs[port * 2] = w.as_mut_ptr() as Addr;
                     }
                 }
                 _ => {}

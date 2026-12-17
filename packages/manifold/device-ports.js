@@ -167,7 +167,7 @@ export const midi = Object.freeze({ events: Object.freeze({ signal: 'midi' }) })
 
 // Signals a chain follows when neither side names a port. Control inputs exist
 // for every parameter, so control wiring always names its ports.
-export const CHAINABLE = new Set(['audio', 'midi', 'partials']);
+export const CHAINABLE = new Set(['audio', 'midi', 'partials', 'ambisonics']);
 // When a stage has several ports of one signal, the conventionally named one
 // (inputs.audio / inputs.midi / outputs.out) is its main port.
 export const isPrimary = (port, direction) =>

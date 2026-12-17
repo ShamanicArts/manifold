@@ -81,6 +81,10 @@ impl Default for TransportState {
 /// `[revision, count, fundamental_hz, freq0, amp0, phase0, decay0, ...]` (3 + 32 * 4 floats).
 pub const PARTIALS_BLOCK_FLOATS: usize = 131;
 
+/// Number of planar channels on a `SignalKind::Ambisonics` port:
+/// First-Order Ambisonics (FOA) in ACN/SN3D channel order `[W, Y, Z, X]`.
+pub const FOA_CHANNELS: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalKind {
     Audio,
@@ -88,6 +92,8 @@ pub enum SignalKind {
     Midi,
     /// A bounded partial set published once per block, not a sample buffer.
     Partials,
+    /// First-Order Ambisonics (4-channel ACN/SN3D planar `[W, Y, Z, X]`).
+    Ambisonics,
 }
 
 impl SignalKind {
@@ -97,6 +103,7 @@ impl SignalKind {
             Self::Control => "control",
             Self::Midi => "midi",
             Self::Partials => "partials",
+            Self::Ambisonics => "ambisonics",
         }
     }
 }

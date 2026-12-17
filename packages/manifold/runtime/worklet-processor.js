@@ -98,22 +98,22 @@ function createExternalNodeBridge() {
           outPorts = spec.outputs.length;
         const inIdx = new Int32Array(inPorts * 2),
           outIdx = new Int32Array(outPorts * 2);
-        const inPartials = new Uint8Array(inPorts),
-          outPartials = new Uint8Array(outPorts);
+        const inKind = new Uint8Array(inPorts),
+          outKind = new Uint8Array(outPorts);
         for (let p = 0; p < inPorts; p++) {
-          inPartials[p] = spec.inputs[p].signal === 'partials' ? 1 : 0;
+          const sig = spec.inputs[p].signal;
+          inKind[p] = sig === 'partials' ? 1 : sig === 'ambisonics' ? 2 : 0;
           const p0 = mod.manifold_node_input_ptr(modHandle, p, 0);
           inIdx[p * 2] = p0 ? p0 >>> 2 : -1;
-          const p1 =
-            spec.inputs[p].signal === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
+          const p1 = sig === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
           inIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
         for (let p = 0; p < outPorts; p++) {
-          outPartials[p] = spec.outputs[p].signal === 'partials' ? 1 : 0;
+          const sig = spec.outputs[p].signal;
+          outKind[p] = sig === 'partials' ? 1 : sig === 'ambisonics' ? 2 : 0;
           const p0 = mod.manifold_node_output_ptr(modHandle, p, 0);
           outIdx[p * 2] = p0 ? p0 >>> 2 : -1;
-          const p1 =
-            spec.outputs[p].signal === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
+          const p1 = sig === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
           outIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
         const slot = {
@@ -124,8 +124,8 @@ function createExternalNodeBridge() {
           modF32: new Float32Array(mod.memory.buffer),
           inIdx,
           outIdx,
-          inPartials,
-          outPartials,
+          inKind,
+          outKind,
           inPorts,
           outPorts,
         };
@@ -155,13 +155,13 @@ function createExternalNodeBridge() {
         const copier = slot.copier;
         if (copier) {
           for (let p = 0; p < inCount; p++) {
-            const isPartials = slot.inPartials[p];
-            const bytes0 = (isPartials ? 131 : frames) << 2;
+            const kind = slot.inKind[p];
+            const bytes0 = (kind === 1 ? 131 : kind === 2 ? frames << 2 : frames) << 2;
             const k0 = p * 2,
               src0 = coreU32[inBase + k0],
               dst0 = slot.inIdx[k0];
             if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
-            if (!isPartials) {
+            if (kind === 0) {
               const k1 = k0 + 1,
                 src1 = coreU32[inBase + k1],
                 dst1 = slot.inIdx[k1];
@@ -171,13 +171,13 @@ function createExternalNodeBridge() {
           slot.mod.manifold_node_process(slot.modHandle, frames);
           syncCore();
           for (let p = 0; p < outCount; p++) {
-            const isPartials = slot.outPartials[p];
-            const bytes0 = (isPartials ? 131 : frames) << 2;
+            const kind = slot.outKind[p];
+            const bytes0 = (kind === 1 ? 131 : kind === 2 ? frames << 2 : frames) << 2;
             const k0 = p * 2,
               dst0 = coreU32[outBase + k0],
               src0 = slot.outIdx[k0];
             if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
-            if (!isPartials) {
+            if (kind === 0) {
               const k1 = k0 + 1,
                 dst1 = coreU32[outBase + k1],
                 src1 = slot.outIdx[k1];
@@ -188,13 +188,13 @@ function createExternalNodeBridge() {
         }
         const modF32 = syncModF32(slot);
         for (let p = 0; p < inCount; p++) {
-          const isPartials = slot.inPartials[p];
-          const len = isPartials ? 131 : frames;
+          const kind = slot.inKind[p];
+          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
           const k0 = p * 2,
             src0 = coreU32[inBase + k0] >>> 2,
             dst0 = slot.inIdx[k0];
           if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
-          if (!isPartials) {
+          if (kind === 0) {
             const k1 = k0 + 1,
               src1 = coreU32[inBase + k1] >>> 2,
               dst1 = slot.inIdx[k1];
@@ -205,13 +205,13 @@ function createExternalNodeBridge() {
         const modOutF32 = syncModF32(slot);
         syncCore();
         for (let p = 0; p < outCount; p++) {
-          const isPartials = slot.outPartials[p];
-          const len = isPartials ? 131 : frames;
+          const kind = slot.outKind[p];
+          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
           const k0 = p * 2,
             dst0 = coreU32[outBase + k0] >>> 2,
             src0 = slot.outIdx[k0];
           if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
-          if (!isPartials) {
+          if (kind === 0) {
             const k1 = k0 + 1,
               dst1 = coreU32[outBase + k1] >>> 2,
               src1 = slot.outIdx[k1];

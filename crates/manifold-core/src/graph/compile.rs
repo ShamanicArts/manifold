@@ -275,12 +275,10 @@ impl GraphDescription {
                 scratch_slot: 0,
                 additional_outputs: (1..self.nodes[index].kind.output_port_count())
                     .map(|port| {
-                        let min_len = if self.nodes[index].kind.output_port_signal(port)
-                            == Some(SignalKind::Partials)
-                        {
-                            crate::PARTIALS_BLOCK_FLOATS
-                        } else {
-                            0
+                        let min_len = match self.nodes[index].kind.output_port_signal(port) {
+                            Some(SignalKind::Partials) => crate::PARTIALS_BLOCK_FLOATS,
+                            Some(SignalKind::Ambisonics) => max_frames * crate::FOA_CHANNELS,
+                            _ => 0,
                         };
                         vec![0.0; (max_frames * 2).max(min_len)]
                     })
@@ -288,6 +286,13 @@ impl GraphDescription {
                 partial_output: [0.0; crate::PARTIALS_BLOCK_FLOATS],
                 partial_revision: 0,
                 partial_seen: 0,
+                ambisonics_output: if self.nodes[index].kind.output_port_signal(0)
+                    == Some(SignalKind::Ambisonics)
+                {
+                    vec![0.0; max_frames * crate::FOA_CHANNELS]
+                } else {
+                    Vec::new()
+                },
             });
         }
         for node in &mut nodes {
@@ -306,7 +311,7 @@ impl GraphDescription {
             }
             let mut arrival = 0usize;
             for (port, signal) in nodes[index].input_signals.iter().enumerate() {
-                if *signal == SignalKind::Audio
+                if matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics)
                     && let Some((src, _)) = nodes[index].sources[port]
                 {
                     arrival = arrival.max(node_latencies[src]);
@@ -515,7 +520,7 @@ impl GraphDescription {
             sample_rate,
             max_frames,
             scratch_pool,
-            silence: vec![0.0; max_frames * 2],
+            silence: vec![0.0; max_frames * crate::FOA_CHANNELS],
             patchable,
             has_modulated_nodes: has_modulated_nodes || has_feedback_buses,
             latency_samples,

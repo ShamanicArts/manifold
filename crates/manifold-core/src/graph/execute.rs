@@ -1349,6 +1349,18 @@ impl ExecutionPlan {
                                 })
                                 .unwrap_or(&EMPTY_PARTIALS);
                             input_right[port] = &EMPTY_PARTIALS;
+                        } else if sig == SignalKind::Ambisonics {
+                            let foa_len = frames * crate::FOA_CHANNELS;
+                            input_left[port] = current.sources[port]
+                                .map(|(src, out_port)| {
+                                    if out_port == 0 {
+                                        &previous[src].ambisonics_output[..foa_len]
+                                    } else {
+                                        &previous[src].additional_outputs[out_port - 1][..foa_len]
+                                    }
+                                })
+                                .unwrap_or(&self.silence[..foa_len]);
+                            input_right[port] = silence_slice;
                         } else {
                             input_left[port] = source(port, 0);
                             input_right[port] = source(port, 1);
@@ -1361,9 +1373,21 @@ impl ExecutionPlan {
                     }
                     left.fill(0.0);
                     right.fill(0.0);
+                    let foa_len = frames * crate::FOA_CHANNELS;
                     for (idx, extra) in current.additional_outputs.iter_mut().enumerate() {
-                        if idx + 1 < out_count && output_signals[idx + 1] == SignalKind::Partials {
-                            extra[..crate::PARTIALS_BLOCK_FLOATS].fill(0.0);
+                        if idx + 1 < out_count {
+                            match output_signals[idx + 1] {
+                                SignalKind::Partials => {
+                                    extra[..crate::PARTIALS_BLOCK_FLOATS].fill(0.0);
+                                }
+                                SignalKind::Ambisonics => {
+                                    extra[..foa_len].fill(0.0);
+                                }
+                                _ => {
+                                    extra[..frames].fill(0.0);
+                                    extra[self.max_frames..self.max_frames + frames].fill(0.0);
+                                }
+                            }
                         } else {
                             extra[..frames].fill(0.0);
                             extra[self.max_frames..self.max_frames + frames].fill(0.0);
@@ -1371,10 +1395,17 @@ impl ExecutionPlan {
                     }
                     let out0_is_partials =
                         out_count > 0 && output_signals[0] == SignalKind::Partials;
+                    let out0_is_ambisonics =
+                        out_count > 0 && output_signals[0] == SignalKind::Ambisonics;
+                    if out0_is_ambisonics {
+                        current.ambisonics_output[..foa_len].fill(0.0);
+                    }
                     let mut partials_scratch = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
                     {
                         let out0_left: &mut [f32] = if out0_is_partials {
                             &mut partials_scratch
+                        } else if out0_is_ambisonics {
+                            &mut current.ambisonics_output[..foa_len]
                         } else {
                             left
                         };

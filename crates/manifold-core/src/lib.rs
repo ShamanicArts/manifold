@@ -3,8 +3,8 @@
 pub mod node_catalog;
 pub mod parameter_catalog;
 pub use manifold_node::{
-    PARTIALS_BLOCK_FLOATS, TransportState, custom_node, events, export_node_module, node_abi,
-    resource,
+    FOA_CHANNELS, PARTIALS_BLOCK_FLOATS, TransportState, custom_node, events, export_node_module,
+    node_abi, resource,
 };
 
 #[cfg(test)]

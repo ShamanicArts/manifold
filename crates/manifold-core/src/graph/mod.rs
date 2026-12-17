@@ -1035,6 +1035,9 @@ struct CompiledNode {
     /// The producer revision a `partials` consumer last loaded.
     #[allow(dead_code)]
     partial_seen: u64,
+    /// Contiguous 4-plane First-Order Ambisonics output (`[W, Y, Z, X]`, length `max_frames * 4`),
+    /// allocated only for nodes whose port 0 outputs `SignalKind::Ambisonics`.
+    ambisonics_output: Vec<f32>,
 }
 
 impl CompiledNode {
