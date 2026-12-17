@@ -103,19 +103,19 @@ cargo add --git https://github.com/ShamanicArts/manifold manifold-core
 
 ### JavaScript / TypeScript (GitHub Release tarballs — Bun, pnpm, npm)
 ```sh
-# Install directly from the v0.2.1 GitHub Release (works today, no registry account needed):
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.1/shamanicarts-manifold-0.2.1.tgz
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.1/shamanicarts-manifold-ui-web-0.2.1.tgz
+# Install directly from the v0.2.2 GitHub Release (works today, no registry account needed):
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.2/shamanicarts-manifold-0.2.2.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.2/shamanicarts-manifold-ui-web-0.2.2.tgz
 
 # Scaffold a playable browser instrument or modular rack in seconds:
 npx manifold init my-synth --instrument --web
 npx manifold init my-rack --rack
 ```
 
-### Standalone Release Artifacts (`v0.2.1`)
-Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.1):
-- `shamanicarts-manifold-0.2.1.tgz` — JS/TS engine, `manifold` CLI (`init`, `describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 11 modular `.wasm` DSP packs (151 primitives), and `SKILL.md` + visual references
-- `shamanicarts-manifold-ui-web-0.2.1.tgz` — zero-dependency 5-theme Manifold House UI kit (~40 studio primitives: sliders, knobs, scopes, FFT+waterfall, vectorscope, ADSR/EQ/LFO/wavetable editors, mixer strips, patchbay, rack, keyboard, `createBindings` + `audioTap`)
+### Standalone Release Artifacts (`v0.2.2`)
+Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.2):
+- `shamanicarts-manifold-0.2.2.tgz` — JS/TS engine, `manifold` CLI (`init`, `describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 11 modular `.wasm` DSP packs (151 primitives), and `SKILL.md` + visual references
+- `shamanicarts-manifold-ui-web-0.2.2.tgz` — zero-dependency 5-theme Manifold House UI kit (~40 studio primitives: sliders, knobs, scopes, FFT+waterfall, vectorscope, ADSR/EQ/LFO/wavetable editors, mixer strips, patchbay, rack, keyboard, `createBindings` + `audioTap`)
 
 | Target | How you run or export it |
 |---|---|
