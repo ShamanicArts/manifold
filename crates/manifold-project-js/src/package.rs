@@ -72,7 +72,7 @@ impl ProjectPackage {
                 obj.get("view").is_some_and(Value::is_array)
                     && obj.keys().all(|k| {
                         k == "view"
-                            || (k == "theme" && obj[k].is_string())
+                            || (k == "theme" && (obj[k].is_string() || obj[k].is_object()))
                             || (k == "webView"
                                 && obj[k]["version"] == 1
                                 && obj[k]["source"].is_string())

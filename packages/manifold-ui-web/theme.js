@@ -1,6 +1,8 @@
 // Unified Manifold ThemeTokens + optional skin renderer hooks.
-// Bridges the ThemeTokens contract from manifold/ui/imgui/Theme.h and DESIGN.md
-// across both CSS chrome and Canvas-rendered Manifold primitives.
+// Theme presets, palette pairs, and aliases are generated from packages/manifold/ui-spec.json
+// so JS (@shamanicarts/manifold-ui-web) and Rust (crates/manifold-ui) stay 1:1.
+
+import { DEFAULT_THEME_ID, PALETTE_ALIASES, THEME_SPEC } from './ui-spec.generated.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -329,341 +331,138 @@ const EURORACK_RENDERERS = Object.freeze({
   },
 });
 
-// ── 5 Curated Built-In Manifold Theme Presets ────────────────────────────────
+// ── 5 Curated Built-In Manifold Theme Presets (generated from ui-spec.json) ──
 
-const BASE_STUDIO_PALETTE = Object.freeze({
-  blue: Object.freeze({ colour: '#5b8ec9', bg: '#192a3d' }),
-  cyan: Object.freeze({ colour: '#3fa7b8', bg: '#122c33' }),
-  violet: Object.freeze({ colour: '#8f6ce0', bg: '#231b38' }),
-  pink: Object.freeze({ colour: '#c95c82', bg: '#331926' }),
-  amber: Object.freeze({ colour: '#d99a32', bg: '#302310' }),
-  green: Object.freeze({ colour: '#52a666', bg: '#152e1d' }),
-  red: Object.freeze({ colour: '#d95757', bg: '#331618' }),
-});
+function buildThemePreset(raw, renderers = {}) {
+  return Object.freeze({
+    id: raw.id,
+    name: raw.name,
+    mode: raw.mode,
+    description: raw.description,
+    surfaces: Object.freeze({ ...raw.surfaces }),
+    ink: Object.freeze({ ...raw.ink }),
+    accent: raw.accent,
+    accentAlt: raw.accentAlt,
+    status: Object.freeze({ ...raw.status }),
+    radii: Object.freeze({ ...raw.radii }),
+    spacing: Object.freeze({ ...raw.spacing }),
+    typography: Object.freeze({ ...raw.typography }),
+    trackStyle: raw.trackStyle,
+    toggleStyle: raw.toggleStyle,
+    knobStyle: raw.knobStyle,
+    palette: Object.freeze(
+      Object.fromEntries(Object.entries(raw.palette).map(([k, v]) => [k, Object.freeze({ ...v })])),
+    ),
+    renderers: Object.freeze(renderers),
+  });
+}
 
-export const THEME_PRESETS = Object.freeze({
-  'manifold-slate': Object.freeze({
-    id: 'manifold-slate',
-    name: 'Manifold Slate',
-    mode: 'dark',
-    description:
-      'Refined original Manifold slate chassis with paired tinted slider tracks and LED toggles.',
-    surfaces: Object.freeze({
-      canvas: '#0d121c',
-      panel: '#141b28',
-      panelAlt: '#101622',
-      well: '#0a0f18',
-      control: '#1c2536',
-      controlHover: '#243047',
-      controlActive: '#2c3b56',
-      border: '#253247',
-      borderStrong: '#364866',
-      grid: '#1c2638',
-    }),
-    ink: Object.freeze({
-      text: '#e6edf6',
-      muted: '#8ea0b8',
-      dim: '#5e7089',
-      accentInk: '#09111a',
-    }),
-    accent: '#38bdf8',
-    accentAlt: '#a78bfa',
-    status: Object.freeze({
-      live: '#4ade80',
-      warn: '#fbbf24',
-      err: '#f87171',
-    }),
-    radii: Object.freeze({
-      card: 3,
-      control: 2,
-      well: 2,
-    }),
-    spacing: Object.freeze({
-      gutter: 8,
-      cardPad: 10,
-      controlGap: 6,
-      controlHeight: 24,
-    }),
-    typography: Object.freeze({
-      ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    }),
-    trackStyle: 'tinted',
-    toggleStyle: 'led',
-    knobStyle: 'arc',
-    palette: Object.freeze({
-      blue: Object.freeze({ colour: '#38bdf8', bg: '#173047' }),
-      cyan: Object.freeze({ colour: '#22d3ee', bg: '#10313b' }),
-      violet: Object.freeze({ colour: '#a78bfa', bg: '#261e40' }),
-      pink: Object.freeze({ colour: '#f472b6', bg: '#38192c' }),
-      amber: Object.freeze({ colour: '#fbbf24', bg: '#36270e' }),
-      green: Object.freeze({ colour: '#4ade80', bg: '#143322' }),
-      red: Object.freeze({ colour: '#f87171', bg: '#38181b' }),
-    }),
-    renderers: Object.freeze({}),
-  }),
+export const THEME_PRESETS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(THEME_SPEC).map(([id, raw]) => [
+      id,
+      buildThemePreset(raw, id === 'eurorack' ? EURORACK_RENDERERS : {}),
+    ]),
+  ),
+);
 
-  'studio-charcoal': Object.freeze({
-    id: 'studio-charcoal',
-    name: 'Studio Charcoal',
-    mode: 'dark',
-    description: 'Neutral matte charcoal DAW desk with recessed wells and warm amber active state.',
-    surfaces: Object.freeze({
-      canvas: '#19191b',
-      panel: '#232326',
-      panelAlt: '#1e1e21',
-      well: '#121214',
-      control: '#2e2e33',
-      controlHover: '#38383f',
-      controlActive: '#42424a',
-      border: '#34343a',
-      borderStrong: '#4a4a52',
-      grid: '#28282d',
-    }),
-    ink: Object.freeze({
-      text: '#f0f0f3',
-      muted: '#9b9ba4',
-      dim: '#6c6c75',
-      accentInk: '#121214',
-    }),
-    accent: '#f59e0b',
-    accentAlt: '#5b8ec9',
-    status: Object.freeze({
-      live: '#52a666',
-      warn: '#f59e0b',
-      err: '#d95757',
-    }),
-    radii: Object.freeze({
-      card: 3,
-      control: 2,
-      well: 2,
-    }),
-    spacing: Object.freeze({
-      gutter: 6,
-      cardPad: 9,
-      controlGap: 5,
-      controlHeight: 24,
-    }),
-    typography: Object.freeze({
-      ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    }),
-    trackStyle: 'recessed',
-    toggleStyle: 'led',
-    knobStyle: 'arc',
-    palette: Object.freeze({
-      blue: Object.freeze({ colour: '#5b8ec9', bg: '#121214' }),
-      cyan: Object.freeze({ colour: '#47a3a3', bg: '#121214' }),
-      violet: Object.freeze({ colour: '#8f6ce0', bg: '#121214' }),
-      pink: Object.freeze({ colour: '#bf5e7e', bg: '#121214' }),
-      amber: Object.freeze({ colour: '#d99a32', bg: '#121214' }),
-      green: Object.freeze({ colour: '#5aa65b', bg: '#121214' }),
-      red: Object.freeze({ colour: '#d95757', bg: '#121214' }),
-    }),
-    renderers: Object.freeze({}),
-  }),
-
-  eurorack: Object.freeze({
-    id: 'eurorack',
-    name: 'Eurorack Hardware',
-    mode: 'dark',
-    description:
-      'Tactile skeuomorphic pack: anodized faceplates, grooved fader caps, knurled dials, recessed LEDs.',
-    surfaces: Object.freeze({
-      canvas: '#1a1c20',
-      panel: '#282c33',
-      panelAlt: '#22252b',
-      well: '#121418',
-      control: '#363b45',
-      controlHover: '#434956',
-      controlActive: '#2a2e36',
-      border: '#49505e',
-      borderStrong: '#646d7e',
-      grid: '#21252b',
-    }),
-    ink: Object.freeze({
-      text: '#eef1f6',
-      muted: '#a4adb9',
-      dim: '#737c89',
-      accentInk: '#121417',
-    }),
-    accent: '#ff8a2a',
-    accentAlt: '#3ec7b8',
-    status: Object.freeze({
-      live: '#4cd964',
-      warn: '#ffae2a',
-      err: '#ff4d4f',
-    }),
-    radii: Object.freeze({
-      card: 2,
-      control: 2,
-      well: 2,
-    }),
-    spacing: Object.freeze({
-      gutter: 6,
-      cardPad: 10,
-      controlGap: 6,
-      controlHeight: 26,
-    }),
-    typography: Object.freeze({
-      ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    }),
-    trackStyle: 'grooved',
-    toggleStyle: 'led',
-    knobStyle: 'hardware',
-    palette: BASE_STUDIO_PALETTE,
-    renderers: EURORACK_RENDERERS,
-  }),
-
-  'daylight-lab': Object.freeze({
-    id: 'daylight-lab',
-    name: 'Daylight Lab',
-    mode: 'light',
-    description:
-      'Warm industrial alabaster & stone instrument surface with crisp graphite ink and Rams accents.',
-    surfaces: Object.freeze({
-      canvas: '#e3dfd6',
-      panel: '#f4f1ea',
-      panelAlt: '#ece8df',
-      well: '#dbd6ca',
-      control: '#e6e2d8',
-      controlHover: '#dcd7cb',
-      controlActive: '#cfc9bc',
-      border: '#c4beb0',
-      borderStrong: '#9f9889',
-      grid: '#d3cec2',
-    }),
-    ink: Object.freeze({
-      text: '#1a1c20',
-      muted: '#575b63',
-      dim: '#7f838b',
-      accentInk: '#ffffff',
-    }),
-    accent: '#d94826',
-    accentAlt: '#2463a6',
-    status: Object.freeze({
-      live: '#267a48',
-      warn: '#c07a10',
-      err: '#c6362c',
-    }),
-    radii: Object.freeze({
-      card: 3,
-      control: 2,
-      well: 2,
-    }),
-    spacing: Object.freeze({
-      gutter: 7,
-      cardPad: 10,
-      controlGap: 6,
-      controlHeight: 24,
-    }),
-    typography: Object.freeze({
-      ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    }),
-    trackStyle: 'tinted',
-    toggleStyle: 'switch',
-    knobStyle: 'arc',
-    palette: Object.freeze({
-      blue: Object.freeze({ colour: '#669cd4', bg: '#d6e1ec' }),
-      cyan: Object.freeze({ colour: '#4fa8a5', bg: '#d3e5e4' }),
-      violet: Object.freeze({ colour: '#9977c7', bg: '#e1daeb' }),
-      pink: Object.freeze({ colour: '#d46c8e', bg: '#ecd8df' }),
-      amber: Object.freeze({ colour: '#dfa238', bg: '#eee3cd' }),
-      green: Object.freeze({ colour: '#55ab76', bg: '#d4e6db' }),
-      red: Object.freeze({ colour: '#db6558', bg: '#eed8d5' }),
-    }),
-    renderers: Object.freeze({}),
-  }),
-
-  phosphor: Object.freeze({
-    id: 'phosphor',
-    name: 'Phosphor Terminal',
-    mode: 'dark',
-    description:
-      'Obsidian zero-radius technical deck with hairline grid dividers and high-contrast phosphor traces.',
-    surfaces: Object.freeze({
-      canvas: '#08090a',
-      panel: '#0e1012',
-      panelAlt: '#0a0c0e',
-      well: '#040506',
-      control: '#15191d',
-      controlHover: '#1d2329',
-      controlActive: '#262e36',
-      border: '#242c30',
-      borderStrong: '#3c4a52',
-      grid: '#171d20',
-    }),
-    ink: Object.freeze({
-      text: '#e8f0ec',
-      muted: '#7f9390',
-      dim: '#4d5d5b',
-      accentInk: '#060808',
-    }),
-    accent: '#ffb000',
-    accentAlt: '#1ee6c2',
-    status: Object.freeze({
-      live: '#2ee67a',
-      warn: '#ffb000',
-      err: '#ff495c',
-    }),
-    radii: Object.freeze({
-      card: 0,
-      control: 0,
-      well: 0,
-    }),
-    spacing: Object.freeze({
-      gutter: 5,
-      cardPad: 8,
-      controlGap: 5,
-      controlHeight: 23,
-    }),
-    typography: Object.freeze({
-      ui: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    }),
-    trackStyle: 'recessed',
-    toggleStyle: 'led',
-    knobStyle: 'arc',
-    palette: Object.freeze({
-      blue: Object.freeze({ colour: '#26c6ff', bg: '#050607' }),
-      cyan: Object.freeze({ colour: '#1ee6c2', bg: '#050607' }),
-      violet: Object.freeze({ colour: '#b47cff', bg: '#050607' }),
-      pink: Object.freeze({ colour: '#ff5294', bg: '#050607' }),
-      amber: Object.freeze({ colour: '#ffb000', bg: '#050607' }),
-      green: Object.freeze({ colour: '#2ee67a', bg: '#050607' }),
-      red: Object.freeze({ colour: '#ff495c', bg: '#050607' }),
-    }),
-    renderers: Object.freeze({}),
-  }),
-});
-
-let defaultTheme = THEME_PRESETS['manifold-slate'];
+let defaultTheme = THEME_PRESETS[DEFAULT_THEME_ID];
 const themeListeners = new Set();
 
-function mergeTheme(base, overrides = {}) {
-  if (!overrides || typeof overrides !== 'object') return base;
+function normalizeOverrides(overrides = {}) {
+  if (!overrides || typeof overrides !== 'object') return {};
+  const surfaces = { ...(overrides.surfaces ?? {}) };
+  for (const key of [
+    'canvas',
+    'panel',
+    'panelAlt',
+    'well',
+    'control',
+    'controlHover',
+    'controlActive',
+    'border',
+    'borderStrong',
+    'grid',
+  ]) {
+    if (typeof overrides[key] === 'string') surfaces[key] = overrides[key];
+  }
+  const ink = { ...(overrides.ink ?? {}) };
+  if (typeof overrides.text === 'string') ink.text = overrides.text;
+  if (typeof overrides.textMuted === 'string') ink.muted = overrides.textMuted;
+  if (typeof overrides.textDim === 'string') ink.dim = overrides.textDim;
+  if (typeof overrides.accentInk === 'string') ink.accentInk = overrides.accentInk;
+  const radii = { ...(overrides.radii ?? {}) };
+  if (typeof overrides.radius === 'number') {
+    radii.card = overrides.radius;
+    radii.control = Math.max(0, overrides.radius - 1);
+    radii.well = Math.max(0, overrides.radius - 1);
+  }
+  if (typeof overrides.cardRadius === 'number') radii.card = overrides.cardRadius;
+  if (typeof overrides.controlRadius === 'number') radii.control = overrides.controlRadius;
+  if (typeof overrides.wellRadius === 'number') radii.well = overrides.wellRadius;
+  const spacing = { ...(overrides.spacing ?? {}) };
+  if (typeof overrides.gutter === 'number') spacing.gutter = overrides.gutter;
+  if (typeof overrides.cardPad === 'number') spacing.cardPad = overrides.cardPad;
+  if (typeof overrides.controlGap === 'number') spacing.controlGap = overrides.controlGap;
+  if (typeof overrides.controlHeight === 'number') spacing.controlHeight = overrides.controlHeight;
+  const mode =
+    overrides.mode ??
+    (typeof overrides.light === 'boolean' ? (overrides.light ? 'light' : 'dark') : undefined);
+  return {
+    ...overrides,
+    ...(mode ? { mode } : {}),
+    surfaces,
+    ink,
+    radii,
+    spacing,
+  };
+}
+
+function mergeTheme(base, rawOverrides = {}) {
+  if (!rawOverrides || typeof rawOverrides !== 'object') return base;
+  const overrides = normalizeOverrides(rawOverrides);
+  const mergedPalette = { ...base.palette };
+  if (overrides.palette && typeof overrides.palette === 'object') {
+    for (const [k, v] of Object.entries(overrides.palette)) {
+      if (typeof v === 'string')
+        mergedPalette[k] = { colour: v, bg: overrides.surfaces.well ?? base.surfaces.well };
+      else if (v && typeof v === 'object')
+        mergedPalette[k] = {
+          colour: v.colour ?? v.color ?? base.palette[k]?.colour ?? base.accent,
+          bg: v.bg ?? base.palette[k]?.bg ?? base.surfaces.well,
+        };
+    }
+  }
   return {
     ...base,
     ...overrides,
-    surfaces: { ...base.surfaces, ...(overrides.surfaces ?? {}) },
-    ink: { ...base.ink, ...(overrides.ink ?? {}) },
+    surfaces: { ...base.surfaces, ...overrides.surfaces },
+    ink: { ...base.ink, ...overrides.ink },
     status: { ...base.status, ...(overrides.status ?? {}) },
-    radii: { ...base.radii, ...(overrides.radii ?? {}) },
-    spacing: { ...base.spacing, ...(overrides.spacing ?? {}) },
+    radii: { ...base.radii, ...overrides.radii },
+    spacing: { ...base.spacing, ...overrides.spacing },
     typography: { ...base.typography, ...(overrides.typography ?? {}) },
-    palette: { ...base.palette, ...(overrides.palette ?? {}) },
+    palette: mergedPalette,
     renderers: { ...base.renderers, ...(overrides.renderers ?? {}) },
   };
 }
 
-export function createTheme(baseOrName = 'manifold-slate', overrides = {}) {
-  const base =
-    typeof baseOrName === 'string'
-      ? (THEME_PRESETS[baseOrName] ?? THEME_PRESETS['manifold-slate'])
-      : mergeTheme(THEME_PRESETS['manifold-slate'], baseOrName);
-  return mergeTheme(base, overrides);
+export function createTheme(baseOrName = DEFAULT_THEME_ID, overrides = {}) {
+  if (typeof baseOrName === 'string') {
+    const base = THEME_PRESETS[baseOrName] ?? THEME_PRESETS[DEFAULT_THEME_ID];
+    return mergeTheme(base, overrides);
+  }
+  if (baseOrName && typeof baseOrName === 'object') {
+    const baseKey =
+      typeof baseOrName.base === 'string'
+        ? baseOrName.base
+        : typeof baseOrName.id === 'string' && THEME_PRESETS[baseOrName.id]
+          ? baseOrName.id
+          : DEFAULT_THEME_ID;
+    const base = THEME_PRESETS[baseKey] ?? THEME_PRESETS[DEFAULT_THEME_ID];
+    return mergeTheme(mergeTheme(base, baseOrName), overrides);
+  }
+  return mergeTheme(THEME_PRESETS[DEFAULT_THEME_ID], overrides);
 }
 
 export function listThemes() {
@@ -759,26 +558,6 @@ export function onThemeChange(fn) {
   themeListeners.add(fn);
   return () => themeListeners.delete(fn);
 }
-
-const PALETTE_ALIASES = Object.freeze({
-  emerald: 'green',
-  mint: 'green',
-  lime: 'green',
-  teal: 'cyan',
-  aqua: 'cyan',
-  sky: 'blue',
-  indigo: 'blue',
-  purple: 'violet',
-  lavender: 'violet',
-  magenta: 'pink',
-  rose: 'pink',
-  fuchsia: 'pink',
-  orange: 'amber',
-  gold: 'amber',
-  yellow: 'amber',
-  crimson: 'red',
-  coral: 'red',
-});
 
 export function resolvePalettePair(theme, key) {
   const pal = theme?.palette ?? THEME_PRESETS['manifold-slate'].palette;

@@ -55,4 +55,7 @@ export const editorModules = {
   '@shamanicarts/manifold-ui-web/grid': mod(() => import('@shamanicarts/manifold-ui-web/grid')),
   '@shamanicarts/manifold-ui-web/rack': mod(() => import('@shamanicarts/manifold-ui-web/rack')),
   '@shamanicarts/manifold-ui-web/bind': mod(() => import('@shamanicarts/manifold-ui-web/bind')),
+  '@shamanicarts/manifold-ui-web/composition-view': mod(() =>
+    import('@shamanicarts/manifold-ui-web/composition-view'),
+  ),
 };

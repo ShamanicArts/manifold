@@ -1,14 +1,17 @@
 import { mountKeyboard } from './keyboard.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFilterResponse } from './filter.js';
-import { mountAdsr } from './dsp-widgets.js';
-import { mountSpectrum } from './analysis-widgets.js';
+import { mountAdsr, mountEq, mountStepGrid } from './dsp-widgets.js';
+import { mountSpectrum, mountVectorscope } from './analysis-widgets.js';
+import { mountFader, mountSpatialPanner } from './mixing-widgets.js';
 import { mountOscilloscope, mountLoudnessMeter } from './scope-widgets.js';
 import { mountChordPads } from './chord-pads.js';
 import { applyTheme, onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
+import { GROUP_PALETTES, UI_METRICS } from './ui-spec.generated.js';
 import {
   formatControlValue,
   mountButton,
+  mountDonut,
   mountDropdown,
   mountKnob,
   mountMeter,
@@ -18,11 +21,75 @@ import {
   mountXYPad,
 } from './widgets.js';
 import { createParameterGesture, PARAMETER_GESTURE } from './parameter-gesture.js';
-import { lowerDevice } from '@shamanicarts/manifold/graph';
+import { createViewCollector, lowerDevice } from '@shamanicarts/manifold/graph';
 
-const GROUP_PALETTES = ['cyan', 'amber', 'violet', 'green', 'pink', 'blue', 'red'];
+function findComponentById(list, id) {
+  if (!Array.isArray(list)) return null;
+  for (const item of list) {
+    if (item.id === id) return item;
+    if (Array.isArray(item.children)) {
+      const hit = findComponentById(item.children, id);
+      if (hit) return hit;
+    }
+    if (Array.isArray(item.tabs)) {
+      for (const tab of item.tabs) {
+        const hit = findComponentById(tab.children, id);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
 
-/** Retained kit projection of the same component/endpoint model used by egui. */
+function hasComponentType(list, types) {
+  if (!Array.isArray(list)) return false;
+  for (const item of list) {
+    if (types.includes(item.type)) return true;
+    if (Array.isArray(item.children) && hasComponentType(item.children, types)) return true;
+    if (Array.isArray(item.tabs) && item.tabs.some((tab) => hasComponentType(tab.children, types)))
+      return true;
+  }
+  return false;
+}
+
+function applyPortableStyle(el, style) {
+  if (!style || typeof style !== 'object') return;
+  if (style.background) el.style.backgroundColor = style.background;
+  if (style.border) el.style.borderColor = style.border;
+  if (style.text) el.style.color = style.text;
+  if (Number.isFinite(style.radius)) el.style.borderRadius = `${style.radius}px`;
+  if (Number.isFinite(style.padding)) el.style.padding = `${style.padding}px`;
+  if (Number.isFinite(style.gap)) el.style.gap = `${style.gap}px`;
+  if (Number.isFinite(style.height)) el.style.height = `${style.height}px`;
+  if (Number.isFinite(style.minHeight)) el.style.minHeight = `${style.minHeight}px`;
+  if (Number.isFinite(style.width)) el.style.width = `${style.width}px`;
+  if (Number.isFinite(style.fontSize)) el.style.fontSize = `${style.fontSize}px`;
+  if (style.fontWeight) el.style.fontWeight = String(style.fontWeight);
+  if (Number.isFinite(style.opacity)) el.style.opacity = String(style.opacity);
+  if (style.align) {
+    const map = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch' };
+    el.style.alignItems = map[style.align] ?? style.align;
+  }
+}
+
+function schemaOf(component) {
+  const { activeNotes, points, color, style, label, children, tabs, ...rest } = component;
+  return JSON.stringify({
+    ...rest,
+    ...(Array.isArray(children) ? { children: children.map(schemaOf) } : {}),
+    ...(Array.isArray(tabs)
+      ? {
+          tabs: tabs.map((t) => ({
+            id: t.id,
+            label: t.label,
+            children: (t.children ?? []).map(schemaOf),
+          })),
+        }
+      : {}),
+  });
+}
+
+/** Retained kit projection of the same compositional component/endpoint model used by egui. */
 export function mountProjectView(
   element,
   runtime,
@@ -40,13 +107,14 @@ export function mountProjectView(
     bindings = [],
     items = new Map(),
     groupElements = new Map();
+  const activeTabById = new Map();
   element.classList.add('manifold-project-view');
   const responses = document.createElement('div'),
     controls = document.createElement('div');
   responses.className = 'manifold-responses';
   controls.className = 'manifold-controls';
   element.replaceChildren(responses, controls);
-  // Keep unchanged controls mounted, including pointer capture and keyboard focus.
+
   const place = (parent, children) => {
     children.forEach((child, index) => {
       if (parent.children[index] !== child)
@@ -54,12 +122,12 @@ export function mountProjectView(
     });
     while (parent.children.length > children.length) parent.lastElementChild.remove();
   };
-  const schema = ({ activeNotes, points, color, style, label, ...component }) =>
-    JSON.stringify(component);
+
   const send = (path, value, operation = 'parameter.set') =>
     gesture.set(path, value, 'retained', operation).catch(() => {});
   const sendBatch = (edits, operation = 'parameter.set') =>
     gesture.setBatch(edits, 'retained', operation).catch(() => {});
+
   const value = (state, path) => {
     const control = state.graph.controls?.find((e) => e.path === path);
     if (control) return control.value;
@@ -68,12 +136,1109 @@ export function mountProjectView(
       (p) => p.nodeId === endpoint?.nodeId && p.id === endpoint?.id,
     )?.value;
   };
+
+  const findEndpoint = (state, path, kind = 'parameter') =>
+    (kind === 'control' ? state.graph.controls : state.graph.endpoints)?.find(
+      (e) => e.path === path,
+    ) ?? state.graph.endpoints?.find((e) => e.path === path);
+
+  function mountLeafOrContainer(component, state, inheritedPalette, outBindings, groupCounter) {
+    const palKey = component.palette || inheritedPalette || 'blue';
+    const findCurrent = (st) => findComponentById(st.view, component.id) ?? component;
+
+    // ── Compositional containers ────────────────────────────────────────────
+    if (component.type === 'group') {
+      const section = document.createElement('section');
+      section.className = 'manifold-group';
+      section.dataset.componentId = component.id;
+      const gIdx = groupCounter.value++;
+      const groupPal = component.palette || GROUP_PALETTES[gIdx % GROUP_PALETTES.length];
+      if (component.span === 'full' || component.span === 2) section.classList.add('full-width');
+      applyPortableStyle(section, component.style);
+      if (Number.isFinite(component.gap)) section.style.gap = `${component.gap}px`;
+
+      let heading = null;
+      if (component.label) {
+        heading = document.createElement('h3');
+        heading.textContent = component.label;
+        section.append(heading);
+      }
+
+      const body = document.createElement('div');
+      if (Number.isFinite(component.columns) && component.columns > 1) {
+        body.className = 'manifold-grid';
+        body.style.gridTemplateColumns = `repeat(${Math.floor(component.columns)}, minmax(0, 1fr))`;
+      } else {
+        body.className = 'manifold-column';
+      }
+      if (Number.isFinite(component.gap)) body.style.gap = `${component.gap}px`;
+      for (const child of component.children ?? []) {
+        body.append(mountLeafOrContainer(child, state, groupPal, outBindings, groupCounter));
+      }
+      section.append(body);
+
+      if (heading) {
+        outBindings.push({
+          sync: (st) => {
+            const cur = findCurrent(st);
+            const theme = resolveTheme(element);
+            heading.textContent = cur.label ?? '';
+            heading.style.color =
+              cur.style?.accent ?? resolvePalettePair(theme, cur.palette || groupPal).colour;
+          },
+        });
+      }
+      return section;
+    }
+
+    if (component.type === 'row') {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'manifold-row';
+      rowEl.dataset.componentId = component.id;
+      if (Number.isFinite(component.gap)) rowEl.style.gap = `${component.gap}px`;
+      if (component.align) {
+        const map = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch' };
+        rowEl.style.alignItems = map[component.align] ?? component.align;
+      }
+      if (Array.isArray(component.weights) && component.weights.length) {
+        rowEl.style.display = 'grid';
+        rowEl.style.gridTemplateColumns = component.weights
+          .map((w) => `minmax(0, ${Math.max(0.05, Number(w) || 1)}fr)`)
+          .join(' ');
+      }
+      applyPortableStyle(rowEl, component.style);
+      for (const child of component.children ?? []) {
+        rowEl.append(mountLeafOrContainer(child, state, palKey, outBindings, groupCounter));
+      }
+      return rowEl;
+    }
+
+    if (component.type === 'column') {
+      const colEl = document.createElement('div');
+      colEl.className = 'manifold-column';
+      colEl.dataset.componentId = component.id;
+      if (Number.isFinite(component.gap)) colEl.style.gap = `${component.gap}px`;
+      applyPortableStyle(colEl, component.style);
+      for (const child of component.children ?? []) {
+        colEl.append(mountLeafOrContainer(child, state, palKey, outBindings, groupCounter));
+      }
+      return colEl;
+    }
+
+    if (component.type === 'grid') {
+      const gridEl = document.createElement('div');
+      gridEl.className = 'manifold-grid';
+      gridEl.dataset.componentId = component.id;
+      const cols = Math.max(1, Math.floor(component.columns ?? 2));
+      gridEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      if (Number.isFinite(component.gap)) gridEl.style.gap = `${component.gap}px`;
+      applyPortableStyle(gridEl, component.style);
+      for (const child of component.children ?? []) {
+        gridEl.append(mountLeafOrContainer(child, state, palKey, outBindings, groupCounter));
+      }
+      return gridEl;
+    }
+
+    if (component.type === 'tabs') {
+      const wrap = document.createElement('div');
+      wrap.className = 'manifold-tabs';
+      wrap.dataset.componentId = component.id;
+      applyPortableStyle(wrap, component.style);
+
+      const bar = document.createElement('div');
+      bar.className = 'manifold-tabs-bar';
+      const tabs = component.tabs ?? [];
+      let activeId =
+        activeTabById.get(component.id) ?? component.defaultTab ?? tabs[0]?.id ?? 'tab-0';
+      if (!tabs.some((t) => t.id === activeId)) activeId = tabs[0]?.id ?? 'tab-0';
+      activeTabById.set(component.id, activeId);
+
+      const panels = new Map();
+      const buttons = new Map();
+
+      const selectTab = (id) => {
+        activeId = id;
+        activeTabById.set(component.id, id);
+        const tabAccent =
+          component.style?.accent ?? resolvePalettePair(resolveTheme(element), palKey).colour;
+        for (const [tid, btn] of buttons) {
+          const on = tid === id;
+          btn.classList.toggle('active', on);
+          btn.style.backgroundColor = on ? tabAccent : '';
+          btn.style.borderColor = on ? tabAccent : '';
+        }
+        for (const [tid, panel] of panels) panel.hidden = tid !== id;
+        for (const b of outBindings) b.paint?.();
+      };
+
+      for (const tab of tabs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'manifold-tab-btn';
+        btn.textContent = tab.label;
+        const on = tab.id === activeId;
+        btn.classList.toggle('active', on);
+        if (on) {
+          const tabAccent =
+            component.style?.accent ?? resolvePalettePair(resolveTheme(element), palKey).colour;
+          btn.style.backgroundColor = tabAccent;
+          btn.style.borderColor = tabAccent;
+        }
+        btn.addEventListener('click', () => selectTab(tab.id));
+        bar.append(btn);
+        buttons.set(tab.id, btn);
+
+        const panel = document.createElement('div');
+        panel.className = 'manifold-tabs-panel';
+        panel.hidden = tab.id !== activeId;
+        for (const child of tab.children ?? []) {
+          panel.append(mountLeafOrContainer(child, state, palKey, outBindings, groupCounter));
+        }
+        panels.set(tab.id, panel);
+      }
+
+      wrap.append(bar, ...panels.values());
+      return wrap;
+    }
+
+    // ── Leaf primitives ─────────────────────────────────────────────────────
+    if (component.type === 'filter-response') {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'manifold-filter-response';
+      applyPortableStyle(canvas, component.style);
+      const base = component.base ?? '/plugin/params';
+      const response = mountFilterResponse(canvas, (values) => {
+        sendBatch([
+          { path: `${base}/cutoff`, value: values.cutoff },
+          { path: `${base}/resonance`, value: values.resonance },
+        ]);
+      });
+      outBindings.push({
+        paint: response.paint,
+        destroy: response.destroy,
+        sync: (st) =>
+          response.sync({
+            mode: value(st, `${base}/type`),
+            cutoff: value(st, `${base}/cutoff`),
+            resonance: value(st, `${base}/resonance`),
+          }),
+      });
+      return canvas;
+    }
+
+    if (['parameter', 'control'].includes(component.type)) {
+      const endpoint = findEndpoint(state, component.path, component.type);
+      const operation = component.type === 'control' ? 'control.set' : 'parameter.set';
+      if (!endpoint) {
+        const missing = document.createElement('span');
+        missing.textContent = component.label ?? component.path;
+        return missing;
+      }
+
+      if (
+        component.widget === 'toggle' ||
+        (!component.widget &&
+          !component.choices?.length &&
+          endpoint.discrete &&
+          endpoint.min === 0 &&
+          endpoint.max === 1)
+      ) {
+        const row = document.createElement('div');
+        row.className = 'manifold-toggle';
+        row.dataset.parameterPath = component.path;
+        applyPortableStyle(row, component.style);
+        const toggle = mountToggle(row, {
+          label: component.label ?? component.path.slice(1),
+          value: Number(endpoint.default) >= 0.5,
+          palette: component.style?.accent ? undefined : palKey,
+          ...(component.style?.accent
+            ? {
+                onColour: component.style.accent,
+                offColour: component.style.background ?? '#334155',
+                textColour: component.style.text,
+              }
+            : {}),
+          onChange: (next) => send(component.path, next ? 1 : 0, operation),
+        });
+        outBindings.push({
+          paint: toggle.paint,
+          destroy: toggle.destroy,
+          sync: (st) => {
+            const current = findCurrent(st);
+            toggle.setLabel(current.label ?? current.path.slice(1));
+            if (current.style?.accent) {
+              toggle.setStyle({
+                onColour: current.style.accent,
+                offColour: current.style.background ?? '#334155',
+                textColour: current.style.text,
+              });
+            }
+            toggle.setValue(Number(value(st, component.path)) >= 0.5, false);
+          },
+        });
+        return row;
+      }
+
+      if (
+        component.choices?.length &&
+        (component.widget === 'segmented' || component.inlineChoices)
+      ) {
+        const row = document.createElement('div');
+        row.className = 'manifold-segmented';
+        row.dataset.parameterPath = component.path;
+        applyPortableStyle(row, component.style);
+        const seg = mountSegmented(row, {
+          label: component.label ?? component.path.slice(1),
+          options: component.choices.map((choice, index) => ({
+            label: choice,
+            value: component.choiceValues?.[index] ?? index,
+            disabled: component.disabledChoices?.includes(index) ?? false,
+          })),
+          value: endpoint.default,
+          selectedBg:
+            component.style?.accent ?? resolvePalettePair(resolveTheme(element), palKey).colour,
+          bg: component.style?.background,
+          onChange: (next) => send(component.path, Number(next), operation),
+        });
+        outBindings.push({
+          paint: seg.paint,
+          destroy: seg.destroy,
+          sync: (st) => {
+            const current = findCurrent(st);
+            seg.setLabel?.(current.label ?? current.path.slice(1));
+            seg.setStyle?.({
+              selectedBg:
+                current.style?.accent ??
+                resolvePalettePair(resolveTheme(element), current.palette || palKey).colour,
+              bg: current.style?.background,
+            });
+            seg.setValue(Number(value(st, component.path)), false);
+          },
+        });
+        return row;
+      }
+
+      if (component.choices?.length && component.widget === 'dropdown') {
+        const row = document.createElement('div');
+        row.className = 'manifold-dropdown';
+        row.dataset.parameterPath = component.path;
+        applyPortableStyle(row, component.style);
+        const drop = mountDropdown(row, {
+          id: component.id,
+          label: component.label ?? component.path.slice(1),
+          options: component.choices.map((choice, index) => ({
+            label: choice,
+            value: component.choiceValues?.[index] ?? index,
+            disabled: component.disabledChoices?.includes(index) ?? false,
+          })),
+          value: endpoint.default,
+          colour: component.style?.accent,
+          bg: component.style?.background,
+          onChange: (next) => send(component.path, Number(next), operation),
+        });
+        outBindings.push({
+          paint: drop.paint,
+          destroy: drop.destroy,
+          sync: (st) => {
+            const current = findCurrent(st);
+            drop.setLabel?.(current.label ?? current.path.slice(1));
+            drop.setStyle?.({
+              colour: current.style?.accent,
+              bg: current.style?.background,
+            });
+            drop.setValue(Number(value(st, component.path)), false);
+          },
+        });
+        return row;
+      }
+
+      if (component.choices?.length) {
+        const row = document.createElement('label');
+        row.className = 'manifold-choice';
+        applyPortableStyle(row, component.style);
+        const caption = document.createElement('span');
+        caption.className = 'manifold-choice-label';
+        caption.textContent = component.label ?? component.path.slice(1);
+        const select = document.createElement('select');
+        select.dataset.parameterPath = component.path;
+        select.setAttribute('aria-label', component.label ?? component.path);
+        component.choices.forEach((choice, index) => {
+          const option = document.createElement('option');
+          option.value = String(component.choiceValues?.[index] ?? index);
+          option.textContent = choice;
+          option.disabled = component.disabledChoices?.includes(index) ?? false;
+          select.append(option);
+        });
+        select.onchange = () => send(component.path, Number(select.value), operation);
+        row.append(caption, select);
+        outBindings.push({
+          sync: (st) => {
+            const current = findCurrent(st);
+            caption.textContent = current.label ?? current.path.slice(1);
+            select.value = String(value(st, component.path));
+            [...select.options].forEach((option, index) => {
+              option.disabled = current.disabledChoices?.includes(index) ?? false;
+            });
+            select.setAttribute('aria-label', current.label ?? current.path);
+            select.style.color = current.style?.text ?? '';
+            select.style.backgroundColor = current.style?.background ?? '';
+            select.style.borderColor = current.style?.accent ?? '';
+          },
+        });
+        return row;
+      }
+
+      if (component.widget === 'numberbox') {
+        const row = document.createElement('div');
+        row.className = 'manifold-numberbox';
+        row.dataset.parameterPath = component.path;
+        applyPortableStyle(row, component.style);
+        const num = mountNumberBox(row, {
+          label: component.label ?? component.path.slice(1),
+          min: endpoint.min,
+          max: endpoint.max,
+          value: endpoint.default,
+          step: endpoint.discrete ? 1 : 0.1,
+          unit: component.unit ?? '',
+          format: (v) =>
+            formatControlValue(v, {
+              min: endpoint.min,
+              max: endpoint.max,
+              discrete: endpoint.discrete,
+              unit: component.unit ?? '',
+            }),
+          palette: component.style?.accent ? undefined : palKey,
+          ...(component.style?.accent
+            ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
+            : {}),
+          onChange: (next) => send(component.path, next, operation),
+        });
+        outBindings.push({
+          paint: num.paint,
+          destroy: num.destroy,
+          sync: (st) => {
+            const current = findCurrent(st);
+            num.setLabel(current.label ?? current.path.slice(1));
+            num.setValue(Number(value(st, component.path)), false);
+          },
+        });
+        return row;
+      }
+
+      if (component.widget === 'fader') {
+        const row = document.createElement('div');
+        row.className = 'manifold-fader';
+        row.dataset.parameterPath = component.path;
+        applyPortableStyle(row, component.style);
+        const fader = mountFader(row, {
+          label: component.label ?? component.path.slice(1),
+          minDb: endpoint.min,
+          maxDb: endpoint.max,
+          value: endpoint.default,
+          height: component.height ?? UI_METRICS.faderHeight,
+          showMeter: component.showMeter !== false,
+          palette: palKey,
+          onChange: (next) => send(component.path, next, operation),
+        });
+        outBindings.push({
+          paint: fader.paint,
+          destroy: fader.destroy,
+          sync: (st) => {
+            fader.setValue(Number(value(st, component.path)), false);
+            const rms = st.analysis?.rms;
+            if (Number.isFinite(rms)) fader.setLevel(rms, rms);
+          },
+        });
+        return row;
+      }
+
+      if (component.widget === 'donut') {
+        const row = document.createElement('div');
+        row.className = 'manifold-donut';
+        row.dataset.parameterPath = component.path;
+        applyPortableStyle(row, component.style);
+        const isLog = component.scale === 'log' && endpoint.min > 0 && endpoint.max > endpoint.min;
+        const toUnit = (v) =>
+          isLog
+            ? Math.log(Math.max(endpoint.min, v) / endpoint.min) /
+              Math.log(endpoint.max / endpoint.min)
+            : (v - endpoint.min) / Math.max(1e-6, endpoint.max - endpoint.min);
+        const fromUnit = (u) =>
+          isLog
+            ? endpoint.min * Math.pow(endpoint.max / endpoint.min, u)
+            : endpoint.min + u * (endpoint.max - endpoint.min);
+        const fmt = (v) =>
+          formatControlValue(v, {
+            min: endpoint.min,
+            max: endpoint.max,
+            discrete: endpoint.discrete,
+            unit: component.unit ?? '',
+          });
+        const donut = mountDonut(row, {
+          label: component.label ?? component.path.slice(1),
+          playhead: toUnit(endpoint.default),
+          valueText: fmt(endpoint.default),
+          palette: component.style?.accent ? undefined : palKey,
+          ...(component.style?.accent ? { ringColour: component.style.accent } : {}),
+          onSeek: (unit) => send(component.path, fromUnit(unit), operation),
+        });
+        outBindings.push({
+          paint: donut.paint,
+          destroy: donut.destroy,
+          sync: (st) => {
+            const curVal = Number(value(st, component.path));
+            donut.setPlayhead(toUnit(curVal), fmt(curVal));
+          },
+        });
+        return row;
+      }
+
+      if (component.widget === 'knob') {
+        const row = document.createElement('div');
+        row.className = 'manifold-knob';
+        row.dataset.parameterPath = component.path;
+        applyPortableStyle(row, component.style);
+        const knob = mountKnob(row, {
+          label: component.label ?? component.path.slice(1),
+          min: endpoint.min,
+          max: endpoint.max,
+          value: endpoint.default,
+          step: endpoint.discrete ? 1 : 0,
+          scale: component.scale ?? 'linear',
+          unit: component.unit ?? '',
+          format: (v) =>
+            formatControlValue(v, {
+              min: endpoint.min,
+              max: endpoint.max,
+              discrete: endpoint.discrete,
+              unit: component.unit ?? '',
+            }),
+          palette: component.style?.accent ? undefined : palKey,
+          ...(component.style?.accent
+            ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
+            : {}),
+          onChange: (next) => send(component.path, next, operation),
+        });
+        outBindings.push({
+          paint: knob.paint,
+          destroy: knob.destroy,
+          sync: (st) => {
+            const current = findCurrent(st);
+            knob.setLabel(current.label ?? current.path.slice(1));
+            knob.setValue(Number(value(st, component.path)), false);
+          },
+        });
+        return row;
+      }
+
+      const row = document.createElement('div');
+      row.className = 'manifold-slider';
+      row.dataset.parameterPath = component.path;
+      applyPortableStyle(row, component.style);
+      const slider = mountCompactSlider(row, {
+        label: component.label ?? component.path,
+        min: endpoint.min,
+        max: endpoint.max,
+        value: endpoint.default,
+        step: endpoint.discrete ? 1 : 0,
+        scale: component.scale ?? 'linear',
+        format: (v) =>
+          formatControlValue(v, {
+            min: endpoint.min,
+            max: endpoint.max,
+            discrete: endpoint.discrete,
+            unit: component.unit ?? '',
+          }),
+        palette: component.style?.accent ? undefined : palKey,
+        ...(component.style?.accent
+          ? {
+              style: {
+                colour: component.style.accent,
+                bg: component.style.background ?? '#1e1b33',
+                text: component.style.text,
+              },
+            }
+          : {}),
+      });
+      slider.onChange((next) => send(component.path, next, operation));
+      outBindings.push({
+        paint: slider.paint,
+        sync: (st) => {
+          const current = findCurrent(st);
+          slider.setLabel(current.label ?? current.path);
+          if (current.style?.accent) {
+            slider.setStyle({
+              colour: current.style.accent,
+              bg: current.style.background ?? '#1e1b33',
+              text: current.style.text,
+            });
+          }
+          slider.setValue(value(st, component.path));
+        },
+      });
+      return row;
+    }
+
+    if (component.type === 'xypad') {
+      const padEl = document.createElement('div');
+      padEl.dataset.componentId = component.id;
+      padEl.style.height = `${component.height ?? UI_METRICS.xypadHeight}px`;
+      applyPortableStyle(padEl, component.style);
+      const xEp = findEndpoint(state, component.xPath);
+      const yEp = findEndpoint(state, component.yPath);
+      const norm = (v, ep) => (ep && ep.max > ep.min ? (v - ep.min) / (ep.max - ep.min) : v);
+      const denorm = (t, ep) => (ep ? ep.min + t * (ep.max - ep.min) : t);
+      const pad = mountXYPad(padEl, {
+        title: component.label ?? '',
+        xLabel: component.xLabel ?? 'X',
+        yLabel: component.yLabel ?? 'Y',
+        palette: component.style?.accent ? undefined : palKey,
+        ...(component.style?.accent
+          ? {
+              handleColour: component.style.accent,
+              bgColour: component.style.background ?? '#0d1420',
+            }
+          : {}),
+        onChange: (nx, ny) => {
+          const edits = [];
+          if (component.xPath) edits.push({ path: component.xPath, value: denorm(nx, xEp) });
+          if (component.yPath) edits.push({ path: component.yPath, value: denorm(ny, yEp) });
+          if (edits.length) sendBatch(edits);
+        },
+      });
+      outBindings.push({
+        paint: pad.paint,
+        destroy: pad.destroy,
+        sync: (st) => {
+          const xv = component.xPath ? value(st, component.xPath) : 0.5;
+          const yv = component.yPath ? value(st, component.yPath) : 0.5;
+          pad.setValues(norm(xv, xEp), norm(yv, yEp), false);
+        },
+      });
+      return padEl;
+    }
+
+    if (component.type === 'meter') {
+      const meterEl = document.createElement('div');
+      meterEl.dataset.componentId = component.id;
+      if (component.orientation === 'vertical') {
+        meterEl.style.width = '18px';
+        meterEl.style.height = `${component.height ?? UI_METRICS.faderHeight}px`;
+        meterEl.style.flex = '0 0 auto';
+      }
+      applyPortableStyle(meterEl, component.style);
+      const meter = mountMeter(meterEl, {
+        value: component.value ?? 0,
+        orientation: component.orientation ?? 'horizontal',
+        colour: component.style?.accent ?? '#22c55e',
+        bg: component.style?.background ?? '#1e293b',
+      });
+      outBindings.push({
+        paint: meter.paint,
+        destroy: meter.destroy,
+        sync: (st) => {
+          const current = findCurrent(st);
+          const val = component.path
+            ? value(st, component.path)
+            : (st.analysis?.rms ?? current?.value ?? 0);
+          meter.setValue(Number(val) || 0);
+        },
+      });
+      return meterEl;
+    }
+
+    if (component.type === 'button') {
+      // Composed MIDI pad (chord pad / drum pad) when `notes` array is present
+      if (Array.isArray(component.notes) && component.notes.length > 0) {
+        const padBtn = document.createElement('button');
+        padBtn.type = 'button';
+        padBtn.className = 'manifold-midi-pad';
+        padBtn.dataset.componentId = component.id;
+        if (Number.isFinite(component.height)) padBtn.style.minHeight = `${component.height}px`;
+        applyPortableStyle(padBtn, component.style);
+
+        const top = document.createElement('div');
+        top.className = 'manifold-midi-pad-top';
+        const sub = document.createElement('span');
+        sub.className = 'manifold-midi-pad-sub';
+        sub.textContent = component.sublabel ?? '';
+        const badge = document.createElement('span');
+        badge.className = 'manifold-midi-pad-badge';
+        badge.textContent = component.badge ?? '';
+        badge.hidden = !component.badge;
+        top.append(sub, badge);
+
+        const mainLbl = document.createElement('span');
+        mainLbl.className = 'manifold-midi-pad-label';
+        mainLbl.textContent = component.label ?? 'Pad';
+
+        const hint = document.createElement('span');
+        hint.className = 'manifold-midi-pad-hint';
+        hint.textContent = component.hint ?? '';
+        hint.hidden = !component.hint;
+
+        padBtn.append(top, mainLbl, hint);
+
+        let held = false;
+        const notes = component.notes.map((n) => Math.max(0, Math.min(127, Math.round(n))));
+        const vel = Math.max(1, Math.min(127, Math.round(component.velocity ?? 108)));
+        const trigger = (on) => {
+          if (held === on) return;
+          held = on;
+          padBtn.classList.toggle('held', on);
+          for (const note of notes) {
+            Promise.resolve(
+              request({
+                operation: 'event.send',
+                event: { type: on ? 'note-on' : 'note-off', note, velocity: on ? vel : 0 },
+                origin: 'retained',
+              }),
+            ).catch(onError);
+          }
+        };
+
+        padBtn.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          padBtn.setPointerCapture?.(e.pointerId);
+          trigger(true);
+        });
+        for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+          padBtn.addEventListener(ev, () => trigger(false));
+        }
+
+        const keyCap = String(component.badge ?? '').toUpperCase();
+        const onKeyDown = (e) => {
+          if (!keyCap || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+          if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+          if (padBtn.closest('[hidden]')) return;
+          if (e.key.toUpperCase() === keyCap) trigger(true);
+        };
+        const onKeyUp = (e) => {
+          if (keyCap && e.key.toUpperCase() === keyCap) trigger(false);
+        };
+        if (keyCap && keyCap.length === 1) {
+          window.addEventListener('keydown', onKeyDown);
+          window.addEventListener('keyup', onKeyUp);
+        }
+
+        outBindings.push({
+          sync: (st) => {
+            const cur = findCurrent(st);
+            const theme = resolveTheme(element);
+            const pair = resolvePalettePair(theme, cur.palette || palKey);
+            padBtn.style.setProperty('--pad-accent', cur.style?.accent ?? pair.colour);
+            padBtn.style.setProperty('--pad-bg', cur.style?.background ?? pair.bg);
+            mainLbl.textContent = cur.label ?? 'Pad';
+            sub.textContent = cur.sublabel ?? '';
+          },
+          destroy: () => {
+            if (held) trigger(false);
+            if (keyCap && keyCap.length === 1) {
+              window.removeEventListener('keydown', onKeyDown);
+              window.removeEventListener('keyup', onKeyUp);
+            }
+          },
+        });
+        return padBtn;
+      }
+
+      const btnEl = document.createElement('div');
+      btnEl.dataset.componentId = component.id;
+      applyPortableStyle(btnEl, component.style);
+      const btn = mountButton(btnEl, {
+        label: component.label ?? 'Action',
+        palette: component.style?.accent ? undefined : palKey,
+        bg: component.style?.background,
+        textColour: component.style?.text,
+        onClick: () => {
+          if (component.path) send(component.path, component.value ?? 1);
+        },
+      });
+      outBindings.push({
+        paint: btn.paint,
+        destroy: btn.destroy,
+        sync: (st) => {
+          const current = findCurrent(st);
+          btn.setLabel(current?.label ?? 'Action');
+        },
+      });
+      return btnEl;
+    }
+
+    if (component.type === 'curve') {
+      const canvas = document.createElement('canvas');
+      canvas.dataset.componentId = component.id;
+      canvas.className = 'manifold-curve';
+      canvas.setAttribute('role', 'img');
+      applyPortableStyle(canvas, component.style);
+      let current = component;
+      const paint = () => {
+        const theme = resolveTheme(element);
+        const pair = resolvePalettePair(theme, current.palette || palKey);
+        const ratio = window.devicePixelRatio || 1,
+          w = canvas.clientWidth || 240,
+          h = current.height ?? 108;
+        canvas.style.height = h + 'px';
+        canvas.width = Math.max(1, Math.round(w * ratio));
+        canvas.height = Math.max(1, Math.round(h * ratio));
+        const pen = canvas.getContext('2d');
+        pen.setTransform(ratio, 0, 0, ratio, 0, 0);
+        pen.fillStyle = current.style?.background ?? theme.surfaces.well;
+        pen.fillRect(0, 0, w, h);
+        pen.strokeStyle = theme.surfaces.grid;
+        pen.lineWidth = 1;
+        for (let i = 1; i <= 3; i++) {
+          pen.beginPath();
+          pen.moveTo(0, (h * i) / 4);
+          pen.lineTo(w, (h * i) / 4);
+          pen.stroke();
+        }
+        const stroke = current.color ?? current.style?.accent ?? pair.colour;
+        pen.strokeStyle = stroke;
+        pen.lineWidth = 1.75;
+        pen.beginPath();
+        (current.points ?? []).forEach(([x, y], i) => {
+          i ? pen.lineTo(x * w, (1 - y) * h) : pen.moveTo(x * w, (1 - y) * h);
+        });
+        pen.stroke();
+        if (current.label) {
+          pen.fillStyle = current.style?.text ?? stroke;
+          pen.font = '11px system-ui';
+          pen.fillText(current.label, 6, 14);
+        }
+      };
+      outBindings.push({
+        paint,
+        sync: (st) => {
+          current = findCurrent(st);
+          canvas.setAttribute('aria-label', current.label ?? 'Curve');
+        },
+      });
+      return canvas;
+    }
+
+    if (component.type === 'adsr') {
+      const adsrEl = document.createElement('div');
+      adsrEl.dataset.componentId = component.id;
+      adsrEl.style.height = `${component.height ?? UI_METRICS.adsrHeight}px`;
+      applyPortableStyle(adsrEl, component.style);
+      const aEp = findEndpoint(state, component.attackPath);
+      const dEp = findEndpoint(state, component.decayPath);
+      const sEp = findEndpoint(state, component.sustainPath);
+      const rEp = findEndpoint(state, component.releasePath);
+      const clampEp = (v, ep) => (ep ? Math.max(ep.min, Math.min(ep.max, v)) : v);
+      const readVal = (st, path, fb) => {
+        const v = path ? value(st, path) : undefined;
+        return Number.isFinite(v) ? v : fb;
+      };
+      const adsrHandle = mountAdsr(adsrEl, {
+        title: component.label ?? 'ENVELOPE',
+        palette: palKey,
+        height: component.height ?? UI_METRICS.adsrHeight,
+        attack: readVal(state, component.attackPath, 0.02),
+        decay: readVal(state, component.decayPath, 0.25),
+        sustain: readVal(state, component.sustainPath, 0.65),
+        release: readVal(state, component.releasePath, 0.45),
+        onChange: (next) => {
+          const edits = [];
+          if (component.attackPath && aEp)
+            edits.push({ path: component.attackPath, value: clampEp(next.attack, aEp) });
+          if (component.decayPath && dEp)
+            edits.push({ path: component.decayPath, value: clampEp(next.decay, dEp) });
+          if (component.sustainPath && sEp)
+            edits.push({ path: component.sustainPath, value: clampEp(next.sustain, sEp) });
+          if (component.releasePath && rEp)
+            edits.push({ path: component.releasePath, value: clampEp(next.release, rEp) });
+          if (edits.length) sendBatch(edits);
+        },
+      });
+      outBindings.push({
+        destroy: adsrHandle.destroy,
+        sync: (st) => {
+          adsrHandle.setValues(
+            {
+              attack: readVal(st, component.attackPath, 0.02),
+              decay: readVal(st, component.decayPath, 0.25),
+              sustain: readVal(st, component.sustainPath, 0.65),
+              release: readVal(st, component.releasePath, 0.45),
+            },
+            false,
+          );
+        },
+      });
+      return adsrEl;
+    }
+
+    if (component.type === 'eq') {
+      const eqEl = document.createElement('div');
+      eqEl.dataset.componentId = component.id;
+      eqEl.style.height = `${component.height ?? UI_METRICS.eqHeight}px`;
+      applyPortableStyle(eqEl, component.style);
+      const bandDefs = component.bands ?? [];
+      const readBands = (st) =>
+        bandDefs.map((b, i) => ({
+          type: b.bandType ?? 'peak',
+          freq: b.freqPath ? (value(st, b.freqPath) ?? 1000) : (b.freq ?? 1000),
+          gain: b.gainPath ? (value(st, b.gainPath) ?? 0) : (b.gain ?? 0),
+          q: b.qPath ? (value(st, b.qPath) ?? 1) : (b.q ?? 1),
+          enabled: b.enabledPath ? (value(st, b.enabledPath) ?? 1) >= 0.5 : true,
+          palette: b.palette || GROUP_PALETTES[i % GROUP_PALETTES.length],
+        }));
+      const eqHandle = mountEq(eqEl, {
+        title: component.label ?? 'PARAMETRIC EQ',
+        height: component.height ?? UI_METRICS.eqHeight,
+        bands: readBands(state),
+        onChange: (idx, band) => {
+          const def = bandDefs[idx];
+          if (!def) return;
+          const edits = [];
+          const clampPath = (p, v) => {
+            const ep = findEndpoint(state, p);
+            return ep ? Math.max(ep.min, Math.min(ep.max, v)) : v;
+          };
+          if (def.freqPath)
+            edits.push({ path: def.freqPath, value: clampPath(def.freqPath, band.freq) });
+          if (def.gainPath)
+            edits.push({ path: def.gainPath, value: clampPath(def.gainPath, band.gain) });
+          if (def.qPath) edits.push({ path: def.qPath, value: clampPath(def.qPath, band.q) });
+          if (edits.length) sendBatch(edits);
+        },
+      });
+      outBindings.push({
+        destroy: eqHandle.destroy,
+        paint: eqHandle.paint,
+        sync: (st) => eqHandle.setBands(readBands(st)),
+      });
+      return eqEl;
+    }
+
+    if (component.type === 'spatial-panner') {
+      const panEl = document.createElement('div');
+      panEl.dataset.componentId = component.id;
+      panEl.style.height = `${component.height ?? UI_METRICS.spatialPannerHeight}px`;
+      applyPortableStyle(panEl, component.style);
+      const azEp = findEndpoint(state, component.azimuthPath);
+      const distEp = findEndpoint(state, component.distancePath);
+      const spEp = findEndpoint(state, component.spreadPath);
+      const toXY = (st) => {
+        const azDeg = component.azimuthPath ? (value(st, component.azimuthPath) ?? 0) : 0;
+        const dist = component.distancePath ? (value(st, component.distancePath) ?? 2.5) : 2.5;
+        const maxD = distEp?.max ?? 10;
+        const r = Math.max(0.12, Math.min(0.95, dist / Math.max(1, maxD)));
+        const rad = (azDeg * Math.PI) / 180;
+        return {
+          id: 'src',
+          label: component.label ?? 'FOA',
+          x: -Math.sin(rad) * r,
+          y: Math.cos(rad) * r,
+          spread: component.spreadPath
+            ? Math.max(0, Math.min(1, (value(st, component.spreadPath) ?? 15) / (spEp?.max ?? 180)))
+            : 0.25,
+          palette: palKey,
+        };
+      };
+      const panHandle = mountSpatialPanner(panEl, {
+        roomName: component.label ?? '360° SOUNDFIELD',
+        height: component.height ?? UI_METRICS.spatialPannerHeight,
+        sources: [toXY(state)],
+        onChange: (_idx, src) => {
+          const edits = [];
+          const azDeg = (-Math.atan2(src.x, src.y) * 180) / Math.PI;
+          const r = Math.hypot(src.x, src.y);
+          if (component.azimuthPath && azEp) {
+            edits.push({
+              path: component.azimuthPath,
+              value: Math.max(azEp.min, Math.min(azEp.max, azDeg)),
+            });
+          }
+          if (component.distancePath && distEp) {
+            const d = distEp.min + Math.min(1, r) * (distEp.max - distEp.min);
+            edits.push({ path: component.distancePath, value: d });
+          }
+          if (edits.length) sendBatch(edits);
+        },
+      });
+      outBindings.push({
+        destroy: panHandle.destroy,
+        paint: panHandle.paint,
+        sync: (st) => panHandle.setSources([toXY(st)]),
+      });
+      return panEl;
+    }
+
+    if (component.type === 'step-grid') {
+      const gridEl = document.createElement('div');
+      gridEl.dataset.componentId = component.id;
+      gridEl.style.height = `${component.height ?? UI_METRICS.stepGridHeight}px`;
+      applyPortableStyle(gridEl, component.style);
+      const sgHandle = mountStepGrid(gridEl, {
+        steps: component.steps ?? 16,
+        rows: component.rows ?? ['HI', 'SN', 'OH', 'KD'],
+        rowPalettes: GROUP_PALETTES,
+        initial: component.pattern,
+        height: component.height ?? UI_METRICS.stepGridHeight,
+        onChange: (r, c, active) => {
+          const idx = r * (component.steps ?? 16) + c;
+          const path = component.stepPaths?.[idx];
+          if (path) send(path, active ? 1 : 0);
+        },
+      });
+      outBindings.push({
+        destroy: sgHandle.destroy,
+        paint: sgHandle.paint,
+        sync: () => {},
+      });
+      return gridEl;
+    }
+
+    if (component.type === 'scope') {
+      const scopeEl = document.createElement('div');
+      scopeEl.dataset.componentId = component.id;
+      scopeEl.style.height = `${component.height ?? UI_METRICS.scopeHeight}px`;
+      applyPortableStyle(scopeEl, component.style);
+      const scope = mountOscilloscope(scopeEl, {
+        title: component.label ?? 'OUTPUT SCOPE',
+        palette: palKey,
+        height: component.height ?? UI_METRICS.scopeHeight,
+        empty: true,
+        compareSamples: null,
+      });
+      outBindings.push({
+        destroy: scope.destroy,
+        pushSamples: (s) => scope.pushSamples(s, null),
+        sync: (st) => {
+          const wf = st.analysis?.waveform;
+          if (wf && wf.length) scope.pushSamples(wf, null);
+        },
+      });
+      return scopeEl;
+    }
+
+    if (component.type === 'spectrum') {
+      const specEl = document.createElement('div');
+      specEl.dataset.componentId = component.id;
+      specEl.style.height = `${component.height ?? UI_METRICS.spectrumHeight}px`;
+      applyPortableStyle(specEl, component.style);
+      const spec = mountSpectrum(specEl, {
+        title: component.label ?? 'FFT SPECTRUM',
+        palette: palKey,
+        height: component.height ?? UI_METRICS.spectrumHeight,
+        empty: true,
+      });
+      outBindings.push({
+        destroy: spec.destroy,
+        pushBins: (b) => spec.pushBins(b),
+        sync: (st) => {
+          const bins = st.analysis?.spectrum;
+          if (bins && bins.length) spec.pushBins(bins);
+        },
+      });
+      return specEl;
+    }
+
+    if (component.type === 'vectorscope') {
+      const vecEl = document.createElement('div');
+      vecEl.dataset.componentId = component.id;
+      vecEl.style.height = `${component.height ?? UI_METRICS.vectorscopeHeight}px`;
+      applyPortableStyle(vecEl, component.style);
+      const vec = mountVectorscope(vecEl, {
+        title: component.label ?? 'VECTORSCOPE',
+        palette: palKey,
+        height: component.height ?? UI_METRICS.vectorscopeHeight,
+        empty: true,
+      });
+      outBindings.push({
+        destroy: vec.destroy,
+        paint: vec.paint,
+        sync: (st) => {
+          const wf = st.analysis?.waveform;
+          const wfR = st.analysis?.waveformR ?? wf;
+          if (wf && wf.length) vec.pushStereo(wf, wfR);
+        },
+      });
+      return vecEl;
+    }
+
+    if (component.type === 'loudness') {
+      const loudEl = document.createElement('div');
+      loudEl.dataset.componentId = component.id;
+      loudEl.style.height = `${component.height ?? UI_METRICS.loudnessHeight}px`;
+      applyPortableStyle(loudEl, component.style);
+      const loud = mountLoudnessMeter(loudEl, {
+        targetLufs: component.targetLufs ?? -14,
+        height: component.height ?? UI_METRICS.loudnessHeight,
+      });
+      outBindings.push({
+        destroy: loud.destroy,
+        sync: (st) => {
+          const m = st.analysis?.loudness;
+          if (m) loud.pushMetrics(m);
+        },
+      });
+      return loudEl;
+    }
+
+    if (component.type === 'chord-pads') {
+      const padsEl = document.createElement('div');
+      padsEl.dataset.componentId = component.id;
+      applyPortableStyle(padsEl, component.style);
+      const pads = mountChordPads(padsEl, {
+        root: component.root ?? 0,
+        scale: component.scale ?? 'minor',
+        chordSet: component.chordSet ?? 'dub9',
+        octave: component.octave ?? 3,
+        showToolbar: component.showToolbar !== false,
+        request,
+      });
+      outBindings.push({ destroy: pads.destroy, sync: () => {} });
+      return padsEl;
+    }
+
+    if (component.type === 'keyboard') {
+      const keyboard = document.createElement('div');
+      const wrap = document.createElement('div');
+      applyPortableStyle(wrap, component.style);
+      wrap.append(keyboard);
+      const binding = mountKeyboard(keyboard, component, request, onError);
+      outBindings.push({
+        destroy: binding.destroy,
+        sync: (st) => binding.sync(findCurrent(st)?.activeNotes ?? []),
+      });
+      return wrap;
+    }
+
+    if (component.type === 'label') {
+      const label = document.createElement('span');
+      label.className = 'manifold-label';
+      label.dataset.componentId = component.id;
+      applyPortableStyle(label, component.style);
+      outBindings.push({
+        sync: (st) => {
+          const current = findCurrent(st);
+          label.textContent = current.label ?? '';
+          label.style.color = current.style?.text ?? current.style?.accent ?? '';
+          label.style.backgroundColor = current.style?.background ?? '';
+          label.style.fontSize = current.fontSize
+            ? current.fontSize + 'px'
+            : current.style?.fontSize
+              ? current.style.fontSize + 'px'
+              : '';
+        },
+      });
+      return label;
+    }
+
+    const fallback = document.createElement('div');
+    fallback.dataset.componentId = component.id;
+    return fallback;
+  }
+
   function display(state) {
     const presented = gesture.presentation?.(state) ?? state;
     const components = presented.components ?? presented.view ?? state.view;
     state = { ...presented, view: components };
     const next = JSON.stringify([
-      state.view.map(schema),
+      state.view.map(schemaOf),
       state.graph.endpoints,
       (state.graph.controls ?? []).map(({ value, ...schema }) => schema),
     ]);
@@ -89,35 +1254,19 @@ export function mountProjectView(
           JSON.stringify(JSON.parse(next).slice(1));
       bindings = [];
       signature = next;
-      element.classList.toggle(
-        'has-response',
-        state.view.some((c) => c.type === 'filter-response'),
-      );
+      element.classList.toggle('has-response', hasComponentType(state.view, ['filter-response']));
       const groups = new Map();
       const groupPalettes = new Map();
-      const resolveCompPalette = (comp) => {
-        if (comp.palette) return comp.palette;
-        if (comp.group && groupPalettes.has(comp.group)) return groupPalettes.get(comp.group);
-        return 'blue';
-      };
-      const resolveColors = (comp) => {
-        const theme = resolveTheme(element);
-        const pair = resolvePalettePair(theme, resolveCompPalette(comp));
-        return {
-          accent: comp.style?.accent ?? pair.colour,
-          bg: comp.style?.background ?? pair.bg,
-          text: comp.style?.text,
-        };
-      };
-      controls.classList.toggle(
-        'has-groups',
-        state.view.some((c) => c.group),
-      );
+      const groupCounter = { value: 0 };
+      const hasGroups = state.view.some((c) => c.group || c.type === 'group');
+      controls.classList.toggle('has-groups', hasGroups);
+
       for (const component of state.view) {
         let container = controls;
-        if (component.group) {
+        let inheritedPal = component.palette || 'blue';
+        if (component.group && component.type !== 'group') {
           if (!groups.has(component.group)) {
-            const gIdx = groups.size;
+            const gIdx = groupCounter.value++;
             const gPal =
               state.view.find((c) => c.group === component.group && c.palette)?.palette ??
               GROUP_PALETTES[gIdx % GROUP_PALETTES.length];
@@ -138,21 +1287,25 @@ export function mountProjectView(
             );
             group.classList.toggle(
               'full-width',
-              groupMembers.every((c) => ['curve', 'keyboard', 'chord-pads'].includes(c.type)),
+              groupMembers.every((c) =>
+                ['curve', 'keyboard', 'chord-pads', 'tabs', 'step-grid', 'eq'].includes(c.type),
+              ),
             );
             group.classList.toggle(
               'knobs-only',
               groupMembers.length > 0 &&
                 groupMembers.every(
-                  (c) => ['parameter', 'control'].includes(c.type) && c.widget === 'knob',
+                  (c) =>
+                    ['parameter', 'control'].includes(c.type) &&
+                    ['knob', 'donut'].includes(c.widget),
                 ),
             );
             groups.set(component.group, group);
             controlChildren.push(group);
             desired.set(group, [heading]);
             bindings.push({
-              sync: (state) => {
-                const first = state.view.find((c) => c.group === component.group);
+              sync: (st) => {
+                const first = st.view.find((c) => c.group === component.group);
                 const theme = resolveTheme(element);
                 heading.style.color =
                   first?.style?.accent ?? resolvePalettePair(theme, gPal).colour;
@@ -160,15 +1313,18 @@ export function mountProjectView(
             });
           }
           container = groups.get(component.group);
+          inheritedPal = groupPalettes.get(component.group) ?? inheritedPal;
         }
+
         const prior = previous.get(component.id),
-          key = schema(component);
+          key = schemaOf(component);
         const children =
           component.type === 'filter-response'
             ? responseChildren
-            : component.group
+            : component.group && component.type !== 'group'
               ? desired.get(container)
               : controlChildren;
+
         if (
           prior &&
           prior.schema === key &&
@@ -179,553 +1335,10 @@ export function mountProjectView(
           children.push(prior.element);
           continue;
         }
+
         prior?.bindings.forEach((binding) => binding.destroy?.());
         const firstBinding = bindings.length;
-        let node;
-        if (component.type === 'filter-response') {
-          const canvas = document.createElement('canvas');
-          canvas.className = 'manifold-filter-response';
-          node = canvas;
-          const base = component.base ?? '/plugin/params';
-          const response = mountFilterResponse(canvas, (values) => {
-            sendBatch([
-              { path: `${base}/cutoff`, value: values.cutoff },
-              { path: `${base}/resonance`, value: values.resonance },
-            ]);
-          });
-          bindings.push({
-            paint: response.paint,
-            destroy: response.destroy,
-            sync: (state) =>
-              response.sync({
-                mode: value(state, `${base}/type`),
-                cutoff: value(state, `${base}/cutoff`),
-                resonance: value(state, `${base}/resonance`),
-              }),
-          });
-        } else if (['parameter', 'control'].includes(component.type)) {
-          const endpoint = (
-            component.type === 'control' ? state.graph.controls : state.graph.endpoints
-          ).find((e) => e.path === component.path);
-          const operation = component.type === 'control' ? 'control.set' : 'parameter.set';
-          if (
-            component.widget === 'toggle' ||
-            (!component.widget &&
-              !component.choices?.length &&
-              endpoint.discrete &&
-              endpoint.min === 0 &&
-              endpoint.max === 1)
-          ) {
-            const row = document.createElement('div');
-            row.className = 'manifold-toggle';
-            row.dataset.parameterPath = component.path;
-            node = row;
-            const toggle = mountToggle(row, {
-              label: component.label ?? component.path.slice(1),
-              value: Number(endpoint.default) >= 0.5,
-              palette: component.style?.accent ? undefined : resolveCompPalette(component),
-              ...(component.style?.accent
-                ? {
-                    onColour: component.style.accent,
-                    offColour: component.style.background ?? '#334155',
-                    textColour: component.style.text,
-                  }
-                : {}),
-              onChange: (next) => send(component.path, next ? 1 : 0, operation),
-            });
-            bindings.push({
-              paint: toggle.paint,
-              destroy: toggle.destroy,
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                toggle.setLabel(current.label ?? current.path.slice(1));
-                if (current.style?.accent) {
-                  toggle.setStyle({
-                    onColour: current.style.accent,
-                    offColour: current.style.background ?? '#334155',
-                    textColour: current.style.text,
-                  });
-                }
-                toggle.setValue(Number(value(state, component.path)) >= 0.5, false);
-              },
-            });
-          } else if (
-            component.choices?.length &&
-            (component.widget === 'segmented' || component.inlineChoices)
-          ) {
-            const row = document.createElement('div');
-            row.className = 'manifold-segmented';
-            row.dataset.parameterPath = component.path;
-            node = row;
-            const seg = mountSegmented(row, {
-              label: component.label ?? component.path.slice(1),
-              options: component.choices.map((choice, index) => ({
-                label: choice,
-                value: index,
-                disabled: component.disabledChoices?.includes(index) ?? false,
-              })),
-              value: endpoint.default,
-              selectedBg: component.style?.accent,
-              bg: component.style?.background,
-              onChange: (next) => send(component.path, Number(next), operation),
-            });
-            bindings.push({
-              paint: seg.paint,
-              destroy: seg.destroy,
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                seg.setLabel(current.label ?? current.path.slice(1));
-                seg.setStyle({
-                  selectedBg: current.style?.accent,
-                  bg: current.style?.background,
-                });
-                seg.setValue(Number(value(state, component.path)), false);
-              },
-            });
-          } else if (component.choices?.length && component.widget === 'dropdown') {
-            const row = document.createElement('div');
-            row.className = 'manifold-dropdown';
-            row.dataset.parameterPath = component.path;
-            node = row;
-            const drop = mountDropdown(row, {
-              id: component.id,
-              label: component.label ?? component.path.slice(1),
-              options: component.choices.map((choice, index) => ({
-                label: choice,
-                value: index,
-                disabled: component.disabledChoices?.includes(index) ?? false,
-              })),
-              value: endpoint.default,
-              colour: component.style?.accent,
-              bg: component.style?.background,
-              onChange: (next) => send(component.path, Number(next), operation),
-            });
-            bindings.push({
-              paint: drop.paint,
-              destroy: drop.destroy,
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                drop.setLabel(current.label ?? current.path.slice(1));
-                drop.setStyle({
-                  colour: current.style?.accent,
-                  bg: current.style?.background,
-                });
-                drop.setValue(Number(value(state, component.path)), false);
-              },
-            });
-          } else if (component.choices?.length) {
-            const row = document.createElement('label');
-            row.className = 'manifold-choice';
-            const caption = document.createElement('span');
-            caption.className = 'manifold-choice-label';
-            caption.textContent = component.label ?? component.path.slice(1);
-            const select = document.createElement('select');
-            select.dataset.parameterPath = component.path;
-            select.setAttribute('aria-label', component.label ?? component.path);
-            component.choices.forEach((choice, index) => {
-              const option = document.createElement('option');
-              option.value = String(index);
-              option.textContent = choice;
-              option.disabled = component.disabledChoices?.includes(index) ?? false;
-              select.append(option);
-            });
-            select.onchange = () => send(component.path, Number(select.value), operation);
-            row.append(caption, select);
-            node = row;
-            bindings.push({
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                caption.textContent = current.label ?? current.path.slice(1);
-                select.value = String(value(state, component.path));
-                [...select.options].forEach((option, index) => {
-                  option.disabled = current.disabledChoices?.includes(index) ?? false;
-                });
-                select.setAttribute('aria-label', current.label ?? current.path);
-                select.style.color = current.style?.text ?? '';
-                select.style.backgroundColor = current.style?.background ?? '';
-                select.style.borderColor = current.style?.accent ?? '';
-              },
-            });
-          } else if (component.widget === 'numberbox') {
-            const row = document.createElement('div');
-            row.className = 'manifold-numberbox';
-            row.dataset.parameterPath = component.path;
-            node = row;
-            const num = mountNumberBox(row, {
-              label: component.label ?? component.path.slice(1),
-              min: endpoint.min,
-              max: endpoint.max,
-              value: endpoint.default,
-              step: endpoint.discrete ? 1 : 0.1,
-              unit: component.unit ?? '',
-              format: (v) =>
-                formatControlValue(v, {
-                  min: endpoint.min,
-                  max: endpoint.max,
-                  discrete: endpoint.discrete,
-                  unit: component.unit ?? '',
-                }),
-              palette: component.style?.accent ? undefined : resolveCompPalette(component),
-              ...(component.style?.accent
-                ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
-                : {}),
-              onChange: (next) => send(component.path, next, operation),
-            });
-            bindings.push({
-              paint: num.paint,
-              destroy: num.destroy,
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                num.setLabel(current.label ?? current.path.slice(1));
-                num.setValue(Number(value(state, component.path)), false);
-              },
-            });
-          } else if (component.widget === 'knob') {
-            const row = document.createElement('div');
-            row.className = 'manifold-knob';
-            row.dataset.parameterPath = component.path;
-            node = row;
-            const knob = mountKnob(row, {
-              label: component.label ?? component.path.slice(1),
-              min: endpoint.min,
-              max: endpoint.max,
-              value: endpoint.default,
-              step: endpoint.discrete ? 1 : 0,
-              scale: component.scale ?? 'linear',
-              unit: component.unit ?? '',
-              format: (v) =>
-                formatControlValue(v, {
-                  min: endpoint.min,
-                  max: endpoint.max,
-                  discrete: endpoint.discrete,
-                  unit: component.unit ?? '',
-                }),
-              palette: component.style?.accent ? undefined : resolveCompPalette(component),
-              ...(component.style?.accent
-                ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
-                : {}),
-              onChange: (next) => send(component.path, next, operation),
-            });
-            bindings.push({
-              paint: knob.paint,
-              destroy: knob.destroy,
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                knob.setLabel(current.label ?? current.path.slice(1));
-                knob.setValue(Number(value(state, component.path)), false);
-              },
-            });
-          } else {
-            const row = document.createElement('div');
-            row.className = 'manifold-slider';
-            row.dataset.parameterPath = component.path;
-            node = row;
-            const palKey = resolveCompPalette(component);
-            const slider = mountCompactSlider(row, {
-              label: component.label ?? component.path,
-              min: endpoint.min,
-              max: endpoint.max,
-              value: endpoint.default,
-              step: endpoint.discrete ? 1 : 0,
-              scale: component.scale ?? 'linear',
-              format: (v) =>
-                formatControlValue(v, {
-                  min: endpoint.min,
-                  max: endpoint.max,
-                  discrete: endpoint.discrete,
-                  unit: component.unit ?? '',
-                }),
-              palette: component.style?.accent ? undefined : palKey,
-              ...(component.style?.accent
-                ? {
-                    style: {
-                      colour: component.style.accent,
-                      bg: component.style.background ?? '#1e1b33',
-                      text: component.style.text,
-                    },
-                  }
-                : {}),
-            });
-            slider.onChange((next) => send(component.path, next, operation));
-            bindings.push({
-              paint: slider.paint,
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                slider.setLabel(current.label ?? current.path);
-                if (current.style?.accent) {
-                  slider.setStyle({
-                    colour: current.style.accent,
-                    bg: current.style.background ?? '#1e1b33',
-                    text: current.style.text,
-                  });
-                }
-                slider.setValue(value(state, component.path));
-              },
-            });
-          }
-        } else if (component.type === 'xypad') {
-          const padEl = document.createElement('div');
-          padEl.dataset.componentId = component.id;
-          node = padEl;
-          const xEp = state.graph.endpoints.find((e) => e.path === component.xPath);
-          const yEp = state.graph.endpoints.find((e) => e.path === component.yPath);
-          const norm = (v, ep) => (ep && ep.max > ep.min ? (v - ep.min) / (ep.max - ep.min) : v);
-          const denorm = (t, ep) => (ep ? ep.min + t * (ep.max - ep.min) : t);
-          const pad = mountXYPad(padEl, {
-            title: component.label ?? '',
-            xLabel: component.xLabel ?? 'X',
-            yLabel: component.yLabel ?? 'Y',
-            palette: component.style?.accent ? undefined : resolveCompPalette(component),
-            ...(component.style?.accent
-              ? {
-                  handleColour: component.style.accent,
-                  bgColour: component.style.background ?? '#0d1420',
-                }
-              : {}),
-            onChange: (nx, ny) => {
-              const edits = [];
-              if (component.xPath) edits.push({ path: component.xPath, value: denorm(nx, xEp) });
-              if (component.yPath) edits.push({ path: component.yPath, value: denorm(ny, yEp) });
-              if (edits.length) sendBatch(edits);
-            },
-          });
-          bindings.push({
-            paint: pad.paint,
-            destroy: pad.destroy,
-            sync: (state) => {
-              const xv = component.xPath ? value(state, component.xPath) : 0.5;
-              const yv = component.yPath ? value(state, component.yPath) : 0.5;
-              pad.setValues(norm(xv, xEp), norm(yv, yEp), false);
-            },
-          });
-        } else if (component.type === 'meter') {
-          const meterEl = document.createElement('div');
-          meterEl.dataset.componentId = component.id;
-          node = meterEl;
-          const meter = mountMeter(meterEl, {
-            value: component.value ?? 0,
-            orientation: component.orientation ?? 'horizontal',
-            colour: component.style?.accent ?? '#22c55e',
-            bg: component.style?.background ?? '#1e293b',
-          });
-          bindings.push({
-            paint: meter.paint,
-            destroy: meter.destroy,
-            sync: (state) => {
-              const current = state.view.find((c) => c.id === component.id);
-              const val = component.path ? value(state, component.path) : (current?.value ?? 0);
-              meter.setValue(Number(val) || 0);
-            },
-          });
-        } else if (component.type === 'button') {
-          const btnEl = document.createElement('div');
-          btnEl.dataset.componentId = component.id;
-          node = btnEl;
-          const btn = mountButton(btnEl, {
-            label: component.label ?? 'Action',
-            bg: component.style?.background ?? '#334155',
-            textColour: component.style?.text ?? '#f8fafc',
-            onClick: () => {
-              if (component.path) send(component.path, component.value ?? 1);
-            },
-          });
-          bindings.push({
-            paint: btn.paint,
-            destroy: btn.destroy,
-            sync: (state) => {
-              const current = state.view.find((c) => c.id === component.id);
-              btn.setLabel(current?.label ?? 'Action');
-            },
-          });
-        } else if (component.type === 'curve') {
-          const canvas = document.createElement('canvas');
-          canvas.dataset.componentId = component.id;
-          canvas.className = 'manifold-curve';
-          canvas.setAttribute('role', 'img');
-          node = canvas;
-          let current = component;
-          const paint = () => {
-            const ratio = window.devicePixelRatio || 1,
-              w = canvas.clientWidth,
-              h = current.height ?? 132;
-            canvas.style.height = h + 'px';
-            canvas.width = Math.max(1, w * ratio);
-            canvas.height = h * ratio;
-            const pen = canvas.getContext('2d');
-            pen.scale(ratio, ratio);
-            pen.fillStyle = current.style?.background ?? '#0d1420';
-            pen.fillRect(0, 0, w, h);
-            pen.strokeStyle = '#1a1a3a';
-            pen.lineWidth = 1;
-            for (let i = 1; i <= 3; i++) {
-              pen.beginPath();
-              pen.moveTo(0, (h * i) / 4);
-              pen.lineTo(w, (h * i) / 4);
-              pen.stroke();
-            }
-            pen.strokeStyle = current.color ?? current.style?.accent ?? '#a78bfa';
-            pen.beginPath();
-            current.points.forEach(([x, y], i) => {
-              i ? pen.lineTo(x * w, y * h) : pen.moveTo(x * w, y * h);
-            });
-            pen.stroke();
-            pen.fillStyle = current.style?.text ?? pen.strokeStyle;
-            pen.font = '11px system-ui';
-            pen.fillText(current.label ?? '', 4, 14);
-          };
-          bindings.push({
-            paint,
-            sync: (state) => {
-              current = state.view.find((c) => c.id === component.id);
-              canvas.setAttribute('aria-label', current.label);
-            },
-          });
-        } else if (component.type === 'adsr') {
-          const adsrEl = document.createElement('div');
-          adsrEl.dataset.componentId = component.id;
-          adsrEl.style.height = `${component.height ?? 114}px`;
-          node = adsrEl;
-          const findEp = (p) => (p ? state.graph.endpoints.find((e) => e.path === p) : null);
-          const aEp = findEp(component.attackPath);
-          const dEp = findEp(component.decayPath);
-          const sEp = findEp(component.sustainPath);
-          const rEp = findEp(component.releasePath);
-          const clampEp = (v, ep) => (ep ? Math.max(ep.min, Math.min(ep.max, v)) : v);
-          const readVal = (st, path, fb) => {
-            const v = path ? value(st, path) : undefined;
-            return Number.isFinite(v) ? v : fb;
-          };
-          const adsrHandle = mountAdsr(adsrEl, {
-            title: component.label ?? 'ENVELOPE',
-            palette: resolveCompPalette(component),
-            height: component.height ?? 114,
-            attack: readVal(state, component.attackPath, 0.02),
-            decay: readVal(state, component.decayPath, 0.25),
-            sustain: readVal(state, component.sustainPath, 0.65),
-            release: readVal(state, component.releasePath, 0.45),
-            onChange: (next) => {
-              const edits = [];
-              if (component.attackPath && aEp)
-                edits.push({ path: component.attackPath, value: clampEp(next.attack, aEp) });
-              if (component.decayPath && dEp)
-                edits.push({ path: component.decayPath, value: clampEp(next.decay, dEp) });
-              if (component.sustainPath && sEp)
-                edits.push({ path: component.sustainPath, value: clampEp(next.sustain, sEp) });
-              if (component.releasePath && rEp)
-                edits.push({ path: component.releasePath, value: clampEp(next.release, rEp) });
-              if (edits.length) sendBatch(edits);
-            },
-          });
-          bindings.push({
-            destroy: adsrHandle.destroy,
-            sync: (st) => {
-              adsrHandle.setValues(
-                {
-                  attack: readVal(st, component.attackPath, 0.02),
-                  decay: readVal(st, component.decayPath, 0.25),
-                  sustain: readVal(st, component.sustainPath, 0.65),
-                  release: readVal(st, component.releasePath, 0.45),
-                },
-                false,
-              );
-            },
-          });
-        } else if (component.type === 'scope') {
-          const scopeEl = document.createElement('div');
-          scopeEl.dataset.componentId = component.id;
-          scopeEl.style.height = `${component.height ?? 108}px`;
-          node = scopeEl;
-          const scope = mountOscilloscope(scopeEl, {
-            title: component.label ?? 'OUTPUT SCOPE',
-            palette: resolveCompPalette(component),
-            height: component.height ?? 108,
-            empty: true,
-            compareSamples: null,
-          });
-          bindings.push({
-            destroy: scope.destroy,
-            pushSamples: (s) => scope.pushSamples(s, null),
-            sync: (st) => {
-              const wf = st.analysis?.waveform;
-              if (wf && wf.length) scope.pushSamples(wf, null);
-            },
-          });
-        } else if (component.type === 'spectrum') {
-          const specEl = document.createElement('div');
-          specEl.dataset.componentId = component.id;
-          specEl.style.height = `${component.height ?? 108}px`;
-          node = specEl;
-          const spec = mountSpectrum(specEl, {
-            title: component.label ?? 'FFT SPECTRUM',
-            palette: resolveCompPalette(component),
-            height: component.height ?? 108,
-            empty: true,
-          });
-          bindings.push({
-            destroy: spec.destroy,
-            pushBins: (b) => spec.pushBins(b),
-            sync: (st) => {
-              const bins = st.analysis?.spectrum;
-              if (bins && bins.length) spec.pushBins(bins);
-            },
-          });
-        } else if (component.type === 'loudness') {
-          const loudEl = document.createElement('div');
-          loudEl.dataset.componentId = component.id;
-          loudEl.style.height = `${component.height ?? 120}px`;
-          node = loudEl;
-          const loud = mountLoudnessMeter(loudEl, {
-            targetLufs: component.targetLufs ?? -14,
-          });
-          bindings.push({
-            destroy: loud.destroy,
-            sync: (st) => {
-              const m = st.analysis?.loudness;
-              if (m) loud.pushMetrics(m);
-            },
-          });
-        } else if (component.type === 'chord-pads') {
-          const padsEl = document.createElement('div');
-          padsEl.dataset.componentId = component.id;
-          node = padsEl;
-          const pads = mountChordPads(padsEl, {
-            root: component.root ?? 0,
-            scale: component.scale ?? 'minor',
-            chordSet: component.chordSet ?? 'dub9',
-            octave: component.octave ?? 3,
-            showToolbar: component.showToolbar !== false,
-            request,
-          });
-          bindings.push({
-            destroy: pads.destroy,
-            sync: () => {},
-          });
-        } else if (component.type === 'keyboard') {
-          const keyboard = document.createElement('div');
-          // The keyboard owns sibling panic/help controls. Give it a parent
-          // before mounting, and keep that content inside this component.
-          node = document.createElement('div');
-          node.append(keyboard);
-          const binding = mountKeyboard(keyboard, component, request, onError);
-          bindings.push({
-            destroy: binding.destroy,
-            sync: (state) =>
-              binding.sync(state.view.find((c) => c.id === component.id)?.activeNotes ?? []),
-          });
-        } else if (component.type === 'label') {
-          const label = document.createElement('span');
-          label.dataset.componentId = component.id;
-          node = label;
-          bindings.push({
-            sync: (state) => {
-              const current = state.view.find((c) => c.id === component.id);
-              label.textContent = current.label ?? '';
-              label.style.color = current.style?.text ?? current.style?.accent ?? '';
-              label.style.backgroundColor = current.style?.background ?? '';
-              label.style.fontSize = current.fontSize ? current.fontSize + 'px' : '';
-            },
-          });
-        }
+        const node = mountLeafOrContainer(component, state, inheritedPal, bindings, groupCounter);
         children.push(node);
         nextItems.set(component.id, {
           schema: key,
@@ -733,6 +1346,7 @@ export function mountProjectView(
           bindings: bindings.slice(firstBinding),
         });
       }
+
       for (const [id, item] of previous)
         if (!nextItems.has(id)) item.bindings.forEach((binding) => binding.destroy?.());
       for (const [group, children] of desired) place(group, children);
@@ -746,6 +1360,7 @@ export function mountProjectView(
       binding.paint?.();
     }
   }
+
   const unsubscribe = gesture.subscribe(display);
   const stopTheme = onThemeChange(() => display(gesture.snapshot()));
   const observer = new ResizeObserver(() => {
@@ -766,11 +1381,30 @@ export function mountProjectView(
   };
 }
 
+function annotateHeldNotes(list, heldNotes) {
+  return list.map((component) => {
+    if (component.type === 'keyboard') {
+      return { ...component, activeNotes: [...heldNotes] };
+    }
+    if (Array.isArray(component.children)) {
+      return { ...component, children: annotateHeldNotes(component.children, heldNotes) };
+    }
+    if (Array.isArray(component.tabs)) {
+      return {
+        ...component,
+        tabs: component.tabs.map((tab) => ({
+          ...tab,
+          children: annotateHeldNotes(tab.children ?? [], heldNotes),
+        })),
+      };
+    }
+    return component;
+  });
+}
+
 /**
- * A started Device's face, live: the device's present(ui, live) drawing, or its
- * declared controls by group, kept in step with player.values. Gestures go to
- * player.setControl and keyboard notes to player.noteOn/noteOff. The same
- * retained view as mountProjectView, without a LiveProjectRuntime.
+ * A started Device's face, live: the device's present(ui, live) compositional
+ * tree, or its declared controls by group, kept in step with player.values.
  */
 export function mountDeviceView(
   element,
@@ -793,7 +1427,7 @@ export function mountDeviceView(
   else if (theme && !hasAncestorTheme) applyTheme(element, theme);
   const endpoints = project.endpoints ?? [];
   const held = new Set();
-  // The lowered project with the player's accepted values in place.
+
   const graph = () => {
     const values = player.values,
       current = new Map();
@@ -813,58 +1447,16 @@ export function mountDeviceView(
       },
     };
   };
+
   const frame = (state) => {
     let components = view;
     if (paint) {
       components = [];
-      const add = (component) => components.push(component);
-      paint(
-        Object.freeze({
-          parameter: (path, options = {}) =>
-            add({ ...options, id: options.id ?? path, type: 'parameter', path }),
-          label: (text, id = `label-${components.length}`, options = {}) =>
-            add({ ...options, id, type: 'label', label: String(text) }),
-          keyboard: (options = {}) =>
-            add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
-          chordPads: (options = {}) =>
-            add({
-              ...options,
-              id: options.id ?? `chord-pads-${components.length}`,
-              type: 'chord-pads',
-            }),
-          xypad: (options = {}) =>
-            add({ ...options, id: options.id ?? `xypad-${components.length}`, type: 'xypad' }),
-          adsr: (options = {}) =>
-            add({ ...options, id: options.id ?? `adsr-${components.length}`, type: 'adsr' }),
-          scope: (options = {}) =>
-            add({ ...options, id: options.id ?? `scope-${components.length}`, type: 'scope' }),
-          spectrum: (options = {}) =>
-            add({
-              ...options,
-              id: options.id ?? `spectrum-${components.length}`,
-              type: 'spectrum',
-            }),
-          loudness: (options = {}) =>
-            add({
-              ...options,
-              id: options.id ?? `loudness-${components.length}`,
-              type: 'loudness',
-            }),
-          meter: (options = {}) =>
-            add({ ...options, id: options.id ?? `meter-${components.length}`, type: 'meter' }),
-          button: (options = {}) =>
-            add({ ...options, id: options.id ?? `button-${components.length}`, type: 'button' }),
-          curve: (options) => add({ ...options, type: 'curve' }),
-          filterResponse: (base = '', id = 'response') =>
-            add({ id, type: 'filter-response', base }),
-        }),
-        state,
-      );
+      paint(createViewCollector(components), state);
     }
-    return components.map((component) =>
-      component.type === 'keyboard' ? { ...component, activeNotes: [...held] } : component,
-    );
+    return annotateHeldNotes(components, held);
   };
+
   const runtime = {
     snapshot() {
       const state = { graph: graph() };
@@ -876,6 +1468,7 @@ export function mountDeviceView(
     },
     subscribe: (listener) => player.onControl(() => listener(runtime.snapshot())),
   };
+
   const play = (event) => {
     if (typeof player.noteOn !== 'function') throw new TypeError('This player has no MIDI input');
     if (event.type === 'note-on') {
@@ -892,6 +1485,7 @@ export function mountDeviceView(
     }
     throw new TypeError(`Unsupported event ${event.type}`);
   };
+
   const request = async (command) => {
     if (command.operation === 'parameter.set')
       return player.setControl(command.path, command.value);
@@ -910,8 +1504,10 @@ export function mountDeviceView(
     }
     throw new TypeError(`Unsupported device view operation ${command.operation}`);
   };
+
   const gesture = createParameterGesture(runtime, request, onError, { undo: false });
   const mounted = mountProjectView(element, gesture, { request, onError, undo: false });
+
   let presetBar = null;
   let stopPresetSync = null;
   if (

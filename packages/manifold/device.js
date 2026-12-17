@@ -327,11 +327,23 @@ export function createDevice({ id, name } = {}) {
       state.paint = paint;
       return device;
     },
-    // Default House UI theme applied identically by browser and native renderers.
-    theme(themeId) {
-      if (typeof themeId !== 'string' || !themeId.trim()) fail('theme expects a theme ID');
-      state.theme = themeId.trim();
-      return device;
+    // Default House UI theme (preset string or custom token override object)
+    // applied identically by browser and native renderers.
+    theme(themeOrOverrides) {
+      if (typeof themeOrOverrides === 'string') {
+        if (!themeOrOverrides.trim()) fail('theme expects a non-empty theme ID or token object');
+        state.theme = themeOrOverrides.trim();
+        return device;
+      }
+      if (
+        themeOrOverrides &&
+        typeof themeOrOverrides === 'object' &&
+        !Array.isArray(themeOrOverrides)
+      ) {
+        state.theme = structuredClone(themeOrOverrides);
+        return device;
+      }
+      fail('theme expects a theme ID string or custom theme token object');
     },
     // A custom web face: a module with a default createView export, its exact
     // dependency versions, height and optional layout.

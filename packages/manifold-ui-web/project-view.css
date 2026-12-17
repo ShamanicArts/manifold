@@ -173,6 +173,190 @@
   grid-column: 1 / -1;
 }
 
+/* ── Compositional Layout Primitives (1:1 with crates/manifold-ui) ──────── */
+
+.manifold-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mf-control-gap, 6px);
+  min-width: 0;
+  padding: var(--mf-card-pad, 10px);
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card, 3px);
+}
+
+.manifold-group.full-width {
+  grid-column: 1 / -1;
+}
+
+.manifold-row {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: var(--mf-control-gap, 6px);
+  min-width: 0;
+}
+
+.manifold-row > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.manifold-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mf-control-gap, 6px);
+  min-width: 0;
+}
+
+.manifold-grid {
+  display: grid;
+  gap: var(--mf-control-gap, 6px);
+  min-width: 0;
+}
+
+.manifold-grid > * {
+  min-width: 0;
+}
+
+.manifold-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.manifold-tabs-bar {
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+  border-bottom: 1px solid var(--mf-border);
+  padding-bottom: 6px;
+}
+
+.manifold-tab-btn {
+  font: 600 11px/1 var(--mf-font);
+  height: 24px;
+  padding: 0 11px;
+  border-radius: var(--mf-radius-control, 2px);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-control);
+  color: var(--mf-text-muted);
+  cursor: pointer;
+}
+
+.manifold-tab-btn:hover {
+  background: var(--mf-control-hover);
+  color: var(--mf-text);
+}
+
+.manifold-tab-btn.active {
+  background: var(--mf-accent);
+  border-color: var(--mf-accent);
+  color: var(--mf-accent-ink);
+}
+
+.manifold-tabs-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mf-control-gap, 6px);
+  min-width: 0;
+}
+
+.manifold-tabs-panel[hidden] {
+  display: none !important;
+}
+
+.manifold-midi-pad {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 54px;
+  padding: 6px 8px;
+  border-radius: var(--mf-radius-control, 2px);
+  border: 1px solid var(--pad-accent, var(--mf-accent));
+  background: var(--pad-bg, var(--mf-surface-well));
+  color: var(--mf-text);
+  font-family: var(--mf-font);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition: transform 0.05s ease, filter 0.08s ease;
+}
+
+.manifold-midi-pad:hover {
+  filter: brightness(1.12);
+}
+
+.manifold-midi-pad.held {
+  background: var(--pad-accent, var(--mf-accent));
+  color: var(--mf-accent-ink);
+  transform: translateY(1px);
+}
+
+.manifold-midi-pad-top {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.manifold-midi-pad-sub {
+  font: 700 10px/1 var(--mf-mono);
+  color: var(--pad-accent, var(--mf-accent));
+}
+
+.manifold-midi-pad.held .manifold-midi-pad-sub,
+.manifold-midi-pad.held .manifold-midi-pad-hint {
+  color: var(--mf-accent-ink);
+}
+
+.manifold-midi-pad-badge {
+  font: 700 9.5px/1 var(--mf-mono);
+  padding: 2px 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--mf-text-muted);
+}
+
+.manifold-midi-pad.held .manifold-midi-pad-badge {
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--mf-accent-ink);
+}
+
+.manifold-midi-pad-label {
+  font: 700 13px/1.15 var(--mf-font);
+  letter-spacing: -0.01em;
+}
+
+.manifold-midi-pad-hint {
+  font: 500 9.5px/1 var(--mf-mono);
+  color: var(--mf-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.manifold-fader {
+  width: 56px;
+  min-width: 52px;
+  flex: 0 0 auto !important;
+}
+
+.manifold-donut {
+  width: 66px;
+  min-width: 62px;
+  height: 76px;
+  margin: 0 auto;
+}
+
 .manifold-label {
   display: block;
   font-size: 12px;

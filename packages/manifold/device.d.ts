@@ -160,6 +160,64 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
 }
 
 export type ControlScale = 'linear' | 'log' | 'exp';
+export interface PortableStyle {
+  readonly accent?: string;
+  readonly background?: string;
+  readonly text?: string;
+  readonly border?: string;
+  readonly radius?: number;
+  readonly padding?: number;
+  readonly gap?: number;
+  readonly height?: number;
+  readonly minHeight?: number;
+  readonly width?: number;
+  readonly fontSize?: number;
+  readonly fontWeight?: string;
+  readonly align?: 'start' | 'center' | 'end' | 'stretch';
+  readonly opacity?: number;
+}
+export interface DeviceThemeOverrides {
+  readonly base?: string;
+  readonly id?: string;
+  readonly mode?: 'dark' | 'light';
+  readonly light?: boolean;
+  readonly canvas?: string;
+  readonly panel?: string;
+  readonly panelAlt?: string;
+  readonly well?: string;
+  readonly control?: string;
+  readonly controlHover?: string;
+  readonly controlActive?: string;
+  readonly border?: string;
+  readonly borderStrong?: string;
+  readonly grid?: string;
+  readonly text?: string;
+  readonly textMuted?: string;
+  readonly textDim?: string;
+  readonly accent?: string;
+  readonly accentAlt?: string;
+  readonly accentInk?: string;
+  readonly radius?: number;
+  readonly cardRadius?: number;
+  readonly controlRadius?: number;
+  readonly wellRadius?: number;
+  readonly gutter?: number;
+  readonly cardPad?: number;
+  readonly controlGap?: number;
+  readonly controlHeight?: number;
+  readonly trackStyle?: 'tinted' | 'recessed' | 'grooved';
+  readonly toggleStyle?: 'led' | 'switch' | 'fill';
+  readonly surfaces?: Readonly<Record<string, string>>;
+  readonly ink?: Readonly<Record<string, string>>;
+  readonly radii?: Readonly<Record<string, number>>;
+  readonly spacing?: Readonly<Record<string, number>>;
+  readonly palette?: Readonly<
+    Record<
+      string,
+      string | { readonly colour?: string; readonly color?: string; readonly bg?: string }
+    >
+  >;
+}
 export interface DeviceControlOptions {
   readonly label?: string;
   readonly min?: number;
@@ -169,13 +227,17 @@ export interface DeviceControlOptions {
   readonly unit?: string;
   readonly group?: string;
   readonly scale?: ControlScale;
-  readonly widget?: 'slider' | 'knob' | 'toggle' | 'segmented' | 'numberbox';
+  readonly widget?:
+    | 'slider'
+    | 'knob'
+    | 'fader'
+    | 'donut'
+    | 'toggle'
+    | 'segmented'
+    | 'numberbox'
+    | 'dropdown';
   readonly palette?: string;
-  readonly style?: {
-    readonly accent?: string;
-    readonly background?: string;
-    readonly text?: string;
-  };
+  readonly style?: PortableStyle;
 }
 export interface DeviceControl extends DeviceControlOptions {
   readonly label: string;
@@ -506,8 +568,8 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   ): this;
   /** A face drawn every frame from accepted values. */
   present(paint: (ui: DeviceSurface, live: LiveValues) => void): this;
-  /** Default House UI theme applied identically by browser and native renderers. */
-  theme(themeId: string): this;
+  /** Default House UI theme (preset string or custom token override object) applied identically by browser and native renderers. */
+  theme(themeOrOverrides: string | DeviceThemeOverrides): this;
   /** A custom web face: a module whose default export creates the view. */
   webView(view: {
     readonly source: string;
@@ -534,16 +596,39 @@ export interface LiveValues {
   control(path: string): DeviceControl | null;
 }
 export interface DeviceSurface {
+  // Compositional layout containers
+  group(
+    label: string,
+    build: (ui: DeviceSurface) => void,
+    options?: Readonly<Record<string, unknown>>,
+  ): void;
+  row(build: (ui: DeviceSurface) => void, options?: Readonly<Record<string, unknown>>): void;
+  column(build: (ui: DeviceSurface) => void, options?: Readonly<Record<string, unknown>>): void;
+  grid(build: (ui: DeviceSurface) => void, options?: Readonly<Record<string, unknown>>): void;
+  tabs(
+    tabs: readonly {
+      readonly id?: string;
+      readonly label: string;
+      readonly build: (ui: DeviceSurface) => void;
+    }[],
+    options?: Readonly<Record<string, unknown>>,
+  ): void;
+  // Leaf value controls
   control(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  slider(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   knob(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  fader(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  donut(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   toggle(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   segmented(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   numberbox(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  dropdown(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   xypad(
     xControl: DeviceControl | string,
     yControl: DeviceControl | string,
     options?: Readonly<Record<string, unknown>>,
   ): void;
+  // Leaf DSP / playable / telemetry primitives
   adsr(options: {
     readonly attack?: DeviceControl | string;
     readonly decay?: DeviceControl | string;
@@ -554,25 +639,39 @@ export interface DeviceSurface {
     readonly group?: string;
     readonly palette?: string;
     readonly height?: number;
+    readonly style?: PortableStyle;
   }): void;
+  eq(options?: Readonly<Record<string, unknown>>): void;
+  spatialPanner(options?: Readonly<Record<string, unknown>>): void;
+  stepGrid(options?: Readonly<Record<string, unknown>>): void;
   scope(options?: Readonly<Record<string, unknown>>): void;
   spectrum(options?: Readonly<Record<string, unknown>>): void;
+  vectorscope(options?: Readonly<Record<string, unknown>>): void;
   loudness(options?: Readonly<Record<string, unknown>>): void;
   meter(options?: Readonly<Record<string, unknown>>): void;
   button(options?: Readonly<Record<string, unknown>>): void;
-  chordPads(options?: Readonly<Record<string, unknown>>): void;
   label(
     text: string,
     options?: {
       readonly id?: string;
       readonly group?: string;
       readonly fontSize?: number;
-      readonly style?: DeviceControlOptions['style'];
+      readonly style?: PortableStyle;
     },
   ): void;
   curve(options: Readonly<Record<string, unknown>>): void;
   keyboard(options?: Readonly<Record<string, unknown>>): void;
   filterResponse(id?: string): void;
+  // Composed House widgets (derived once from the leaf primitives above)
+  chordPads(options?: Readonly<Record<string, unknown>>): void;
+  performanceDeck(options?: Readonly<Record<string, unknown>>): void;
+  channelStrip(options?: Readonly<Record<string, unknown>>): void;
+  transportBar(options?: Readonly<Record<string, unknown>>): void;
+  macroBar(controls: readonly unknown[], options?: Readonly<Record<string, unknown>>): void;
+  drumPads(pads: readonly unknown[], options?: Readonly<Record<string, unknown>>): void;
+  lfoView(options?: Readonly<Record<string, unknown>>): void;
+  transferPlot(options?: Readonly<Record<string, unknown>>): void;
+  modMatrix(rows: readonly unknown[], options?: Readonly<Record<string, unknown>>): void;
 }
 export type NetworkEvent = Readonly<Record<string, unknown>> & { readonly type: string };
 export interface NetworkChanges {

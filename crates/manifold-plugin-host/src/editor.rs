@@ -36,12 +36,153 @@ pub const MIN_HEIGHT: u32 = 160;
 pub const MAX_WIDTH: u32 = 2560;
 pub const MAX_HEIGHT: u32 = 1600;
 
+fn estimate_node_height(item: &Value) -> u32 {
+    let k = item["type"].as_str().unwrap_or("");
+    let w = item["widget"].as_str().unwrap_or("");
+    match k {
+        "group" => {
+            let head: u32 = if item["label"].as_str().unwrap_or("").is_empty() {
+                18
+            } else {
+                38
+            };
+            let children = item["children"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let cols = item["columns"].as_u64().unwrap_or(1).max(1) as usize;
+            let body: u32 = if cols > 1 {
+                children
+                    .chunks(cols)
+                    .map(|row| row.iter().map(estimate_node_height).max().unwrap_or(0) + 6)
+                    .sum()
+            } else {
+                children.iter().map(|c| estimate_node_height(c) + 6).sum()
+            };
+            head + body
+        }
+        "row" => {
+            let children = item["children"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            children
+                .iter()
+                .map(estimate_node_height)
+                .max()
+                .unwrap_or(30)
+                + 6
+        }
+        "column" => {
+            let children = item["children"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            children.iter().map(|c| estimate_node_height(c) + 6).sum()
+        }
+        "grid" => {
+            let cols = item["columns"].as_u64().unwrap_or(2).max(1) as usize;
+            let children = item["children"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            children
+                .chunks(cols)
+                .map(|row| row.iter().map(estimate_node_height).max().unwrap_or(0) + 6)
+                .sum()
+        }
+        "tabs" => {
+            let tabs = item["tabs"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let max_tab: u32 = tabs
+                .iter()
+                .map(|t| {
+                    t["children"]
+                        .as_array()
+                        .map(|ch| ch.iter().map(|c| estimate_node_height(c) + 6).sum())
+                        .unwrap_or(0)
+                })
+                .max()
+                .unwrap_or(80);
+            36 + max_tab
+        }
+        "filter-response" | "filterResponse" => 200,
+        "adsr" => item["height"].as_u64().unwrap_or(132) as u32 + 6,
+        "eq" => item["height"].as_u64().unwrap_or(168) as u32 + 6,
+        "spatial-panner" => item["height"].as_u64().unwrap_or(176) as u32 + 6,
+        "step-grid" => item["height"].as_u64().unwrap_or(144) as u32 + 6,
+        "scope" | "spectrum" | "loudness" => item["height"].as_u64().unwrap_or(124) as u32 + 6,
+        "vectorscope" => item["height"].as_u64().unwrap_or(136) as u32 + 6,
+        "xypad" => item["height"].as_u64().unwrap_or(132) as u32 + 6,
+        "curve" => item["height"].as_u64().unwrap_or(108) as u32 + 6,
+        "keyboard" => 130,
+        "chord-pads" => 110,
+        "button" => item["height"].as_u64().unwrap_or(28) as u32 + 4,
+        "meter" => item["height"].as_u64().unwrap_or(22) as u32,
+        "label" => 22,
+        _ if w == "fader" => item["height"].as_u64().unwrap_or(148) as u32 + 6,
+        _ if w == "donut" => 78,
+        _ if w == "knob" => 78,
+        _ if w == "numberbox" => 40,
+        _ => 30,
+    }
+}
+
 /// Estimate logical `(width, height)` for a `presentation.view` array laid out
-/// by `manifold_ui::ProjectView::draw` (top monitors, 2-column group cards,
-/// bottom performance deck).
+/// by `manifold_ui::ProjectView::draw` (compositional trees or 2-column cards).
 pub fn estimate_view_size(view: &[Value], has_header: bool) -> (u32, u32) {
     let header: u32 = if has_header { 42 } else { 24 };
-    let is_monitor = |k: &str| matches!(k, "curve" | "scope" | "spectrum" | "loudness");
+    let is_container = |k: &str| matches!(k, "group" | "row" | "column" | "grid" | "tabs");
+    if view
+        .iter()
+        .any(|c| is_container(c["type"].as_str().unwrap_or("")))
+    {
+        let is_full = |c: &Value| {
+            let k = c["type"].as_str().unwrap_or("");
+            c["span"].as_str() == Some("full")
+                || c["span"].as_u64() == Some(2)
+                || matches!(
+                    k,
+                    "row" | "column" | "grid" | "tabs" | "keyboard" | "chord-pads"
+                )
+        };
+        let mut total: u32 = header + 24;
+        let mut idx = 0usize;
+        let mut wide = false;
+        while idx < view.len() {
+            let cur = &view[idx];
+            if cur["type"].as_str() == Some("group") && !is_full(cur) {
+                let mut pair_end = idx + 1;
+                if pair_end < view.len()
+                    && view[pair_end]["type"].as_str() == Some("group")
+                    && !is_full(&view[pair_end])
+                {
+                    pair_end += 1;
+                    wide = true;
+                }
+                let row_h = view[idx..pair_end]
+                    .iter()
+                    .map(estimate_node_height)
+                    .max()
+                    .unwrap_or(80);
+                total += row_h + 10;
+                idx = pair_end;
+            } else {
+                if matches!(cur["type"].as_str(), Some("row" | "grid" | "tabs")) {
+                    wide = true;
+                }
+                total += estimate_node_height(cur) + 10;
+                idx += 1;
+            }
+        }
+        let width = if wide || view.len() >= 3 { 860 } else { 640 };
+        return (width, total.clamp(280, 980));
+    }
+    let is_monitor = |k: &str| {
+        matches!(
+            k,
+            "curve" | "scope" | "spectrum" | "vectorscope" | "loudness"
+        )
+    };
     let is_deck = |k: &str| matches!(k, "keyboard" | "chord-pads");
 
     let monitors: Vec<&Value> = view

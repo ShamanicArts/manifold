@@ -480,6 +480,18 @@ export function mountEq(element, spec = {}) {
         bands[idx] = { ...bands[idx], ...patch };
         paint();
       },
+      setBands(next) {
+        if (!Array.isArray(next)) return;
+        bands = next.map((b, i) => ({
+          type: b.type ?? 'peak',
+          freq: clamp(Number(b.freq ?? 1000), 20, 20000),
+          gain: clamp(Number(b.gain ?? 0), -18, 18),
+          q: clamp(Number(b.q ?? 1), 0.25, 10),
+          enabled: b.enabled !== false,
+          palette: b.palette ?? ['amber', 'cyan', 'blue', 'violet', 'pink', 'green'][i % 6],
+        }));
+        paint();
+      },
       onChange(cb) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
