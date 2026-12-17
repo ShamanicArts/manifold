@@ -495,9 +495,9 @@ body.mf-app {
   gap: 10px;
   flex-wrap: wrap;
   padding: 6px 10px;
-  background: var(--mf-panel, #151923);
-  border: 1px solid var(--mf-border, #262d3d);
-  border-radius: var(--mf-radius, 5px);
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
 }
 
 .mf-daw-tgroup {
@@ -511,30 +511,31 @@ body.mf-app {
   height: 28px;
   min-width: 30px;
   padding: 0 9px;
-  border-radius: 4px;
-  border: 1px solid var(--mf-border, #2a3245);
-  background: var(--mf-surface, #10131b);
-  color: var(--mf-text, #e6eaf2);
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-control);
+  color: var(--mf-text);
   font-size: 11px;
   font-weight: 700;
-  font-family: ui-monospace, monospace;
+  font-family: var(--mf-mono);
   cursor: pointer;
 }
 
 .mf-daw-tbtn:hover {
-  border-color: var(--mf-accent, #38bdf8);
+  background: var(--mf-control-hover);
+  border-color: var(--mf-accent);
 }
 
 .mf-daw-tbtn.is-active {
-  background: var(--mf-accent, #38bdf8);
-  color: #090d14;
-  border-color: var(--mf-accent, #38bdf8);
+  background: var(--mf-accent);
+  color: var(--mf-accent-ink);
+  border-color: var(--mf-accent);
 }
 
 .mf-daw-tbtn.mf-daw-rec.is-active {
-  background: #f43f5e;
-  border-color: #f43f5e;
-  color: #ffffff;
+  background: var(--mf-red);
+  border-color: var(--mf-red);
+  color: var(--mf-accent-ink);
 }
 
 .mf-daw-lcd {
@@ -542,11 +543,11 @@ body.mf-app {
   display: flex;
   align-items: center;
   padding: 0 11px;
-  border-radius: 4px;
-  background: #090c12;
-  border: 1px solid var(--mf-border, #262d3d);
-  color: var(--mf-accent, #38bdf8);
-  font-family: ui-monospace, monospace;
+  border-radius: var(--mf-radius-well);
+  background: var(--mf-surface-well);
+  border: 1px solid var(--mf-border);
+  color: var(--mf-accent);
+  font-family: var(--mf-mono);
   font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -558,11 +559,11 @@ body.mf-app {
   display: flex;
   align-items: center;
   padding: 0 10px;
-  border-radius: 4px;
-  background: #090c12;
-  border: 1px solid var(--mf-border, #262d3d);
-  color: #f59e0b;
-  font-family: ui-monospace, monospace;
+  border-radius: var(--mf-radius-well);
+  background: var(--mf-surface-well);
+  border: 1px solid var(--mf-border);
+  color: var(--mf-amber);
+  font-family: var(--mf-mono);
   font-size: 12px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -573,11 +574,11 @@ body.mf-app {
 .mf-daw-sig {
   height: 28px;
   padding: 0 6px;
-  border-radius: 4px;
-  background: var(--mf-surface, #10131b);
-  border: 1px solid var(--mf-border, #262d3d);
-  color: var(--mf-text, #e6eaf2);
-  font-family: ui-monospace, monospace;
+  border-radius: var(--mf-radius-control);
+  background: var(--mf-control);
+  border: 1px solid var(--mf-border);
+  color: var(--mf-text);
+  font-family: var(--mf-mono);
   font-size: 11px;
   font-weight: 600;
 }
@@ -587,39 +588,39 @@ body.mf-app {
   display: inline-flex;
   align-items: center;
   padding: 0 8px;
-  border-radius: 4px;
-  background: #0b0e15;
-  border: 1px solid var(--mf-border, #262d3d);
-  color: var(--mf-muted, #94a3b8);
-  font-family: ui-monospace, monospace;
+  border-radius: var(--mf-radius-well);
+  background: var(--mf-surface-well);
+  border: 1px solid var(--mf-border);
+  color: var(--mf-text-muted);
+  font-family: var(--mf-mono);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
 .mf-daw-pill.is-hot {
-  color: #fb7185;
-  border-color: #f43f5e;
+  color: var(--mf-red);
+  border-color: var(--mf-red);
 }
 
 .mf-daw-status-pill.is-live {
-  color: #34d399;
-  border-color: #10b981;
+  color: var(--mf-green);
+  border-color: var(--mf-green);
 }
 
 /* Session Clip Launcher */
 .mf-daw-launcher {
   display: grid;
   gap: 6px;
-  background: var(--mf-surface, #0e121a);
-  border: 1px solid var(--mf-border, #262d3d);
-  border-radius: var(--mf-radius, 5px);
+  background: var(--mf-surface-well);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
   padding: 8px;
 }
 
 .mf-daw-lhead {
-  background: var(--mf-panel, #151923);
-  border: 1px solid var(--mf-border, #262d3d);
-  border-radius: 4px;
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-control);
   padding: 6px 8px;
   display: flex;
   flex-direction: column;
@@ -631,25 +632,26 @@ body.mf-app {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
+  color: var(--mf-text);
 }
 
 .mf-daw-lhead span {
   font-size: 9.5px;
-  color: var(--mf-muted, #8b93a7);
-  font-family: ui-monospace, monospace;
+  color: var(--mf-text-muted);
+  font-family: var(--mf-mono);
 }
 
 .mf-daw-shead {
-  border-top: 3px solid var(--mf-muted, #64748b);
+  border-top: 3px solid var(--mf-text-muted);
 }
 
 .mf-daw-clipcell {
   position: relative;
   height: 44px;
-  border-radius: 4px;
-  border: 1px solid var(--mf-border, #262d3d);
-  background: var(--mf-panel, #151923);
-  color: var(--mf-text, #e6eaf2);
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-surface);
+  color: var(--mf-text);
   padding: 4px 8px;
   display: flex;
   align-items: center;
@@ -660,18 +662,18 @@ body.mf-app {
 }
 
 .mf-daw-clipcell.has-clip {
-  border-left: 3px solid var(--clip-col, #38bdf8);
-  background: color-mix(in srgb, var(--clip-col, #38bdf8) 12%, var(--mf-panel, #151923));
+  border-left: 3px solid var(--clip-col, var(--mf-accent));
+  background: color-mix(in srgb, var(--clip-col, var(--mf-accent)) 14%, var(--mf-surface));
 }
 
 .mf-daw-clipcell.is-playing {
-  border-color: var(--clip-col, #38bdf8);
-  background: color-mix(in srgb, var(--clip-col, #38bdf8) 28%, var(--mf-panel, #151923));
+  border-color: var(--clip-col, var(--mf-accent));
+  background: color-mix(in srgb, var(--clip-col, var(--mf-accent)) 30%, var(--mf-surface));
 }
 
 .mf-daw-clipglyph {
   font-size: 11px;
-  color: var(--clip-col, #38bdf8);
+  color: var(--clip-col, var(--mf-accent));
   flex-shrink: 0;
 }
 
@@ -689,36 +691,36 @@ body.mf-app {
   right: 0;
   bottom: 0;
   height: 3px;
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--mf-text) 10%, transparent);
 }
 
 .mf-daw-clipbar i {
   display: block;
   height: 100%;
-  background: var(--clip-col, #38bdf8);
+  background: var(--clip-col, var(--mf-accent));
 }
 
 .mf-daw-clipcell.is-empty {
   justify-content: center;
-  opacity: 0.45;
+  opacity: 0.55;
 }
 
 .mf-daw-clipcell.is-empty:hover {
-  opacity: 0.9;
-  border-color: #ef4444;
+  opacity: 0.95;
+  border-color: var(--mf-red);
 }
 
 .mf-daw-clipstop {
   font-size: 9px;
-  color: var(--mf-muted, #8b93a7);
+  color: var(--mf-text-muted);
 }
 
 .mf-daw-scenebtn {
   height: 44px;
-  border-radius: 4px;
-  border: 1px solid var(--mf-border, #262d3d);
-  background: var(--mf-panel, #171c28);
-  color: var(--mf-text, #e6eaf2);
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-control);
+  color: var(--mf-text);
   padding: 0 8px;
   display: flex;
   align-items: center;
@@ -728,15 +730,16 @@ body.mf-app {
 }
 
 .mf-daw-scenebtn:hover {
-  border-color: var(--mf-accent, #38bdf8);
-  color: var(--mf-accent, #38bdf8);
+  background: var(--mf-control-hover);
+  border-color: var(--mf-accent);
+  color: var(--mf-accent);
 }
 
 /* Console Channel Strip */
 .mf-daw-strip {
-  background: var(--mf-panel, #151923);
-  border: 1px solid var(--mf-border, #262d3d);
-  border-radius: var(--mf-radius, 5px);
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -756,12 +759,13 @@ body.mf-app {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  color: var(--mf-text);
 }
 
 .mf-daw-strip-head span {
   font-size: 9px;
-  color: var(--mf-muted, #8b93a7);
-  font-family: ui-monospace, monospace;
+  color: var(--mf-text-muted);
+  font-family: var(--mf-mono);
 }
 
 .mf-daw-inserts {
@@ -774,20 +778,20 @@ body.mf-app {
   flex: 1;
   min-width: 42px;
   height: 20px;
-  border-radius: 3px;
-  border: 1px solid var(--mf-border, #2a3245);
-  background: #0d1018;
-  color: var(--mf-muted, #8b93a7);
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-surface-well);
+  color: var(--mf-text-muted);
   font-size: 9.5px;
-  font-family: ui-monospace, monospace;
+  font-family: var(--mf-mono);
   font-weight: 600;
   cursor: pointer;
 }
 
 .mf-daw-ins.is-on {
-  background: #1b2738;
-  color: var(--mf-accent, #38bdf8);
-  border-color: var(--mf-accent, #38bdf8);
+  background: color-mix(in srgb, var(--mf-accent) 18%, var(--mf-surface));
+  color: var(--mf-accent);
+  border-color: var(--mf-accent);
 }
 
 .mf-daw-strip-btns {
@@ -798,38 +802,38 @@ body.mf-app {
 
 .mf-daw-sbtn {
   height: 22px;
-  border-radius: 3px;
-  border: 1px solid var(--mf-border, #2a3245);
-  background: #0f131b;
-  color: var(--mf-muted, #94a3b8);
-  font-family: ui-monospace, monospace;
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-control);
+  color: var(--mf-text-muted);
+  font-family: var(--mf-mono);
   font-size: 10px;
   font-weight: 700;
   cursor: pointer;
 }
 
 .mf-daw-sbtn.is-mute.is-on {
-  background: #ef4444;
-  border-color: #ef4444;
-  color: #0b0e14;
+  background: var(--mf-red);
+  border-color: var(--mf-red);
+  color: var(--mf-accent-ink);
 }
 
 .mf-daw-sbtn.is-solo.is-on {
-  background: #f59e0b;
-  border-color: #f59e0b;
-  color: #0b0e14;
+  background: var(--mf-amber);
+  border-color: var(--mf-amber);
+  color: var(--mf-accent-ink);
 }
 
 .mf-daw-sbtn.is-arm.is-on {
-  background: #f43f5e;
-  border-color: #f43f5e;
-  color: #ffffff;
+  background: var(--mf-red);
+  border-color: var(--mf-red);
+  color: var(--mf-accent-ink);
 }
 
 .mf-daw-sbtn.is-phi.is-on {
-  background: #38bdf8;
-  border-color: #38bdf8;
-  color: #0b0e14;
+  background: var(--mf-accent);
+  border-color: var(--mf-accent);
+  color: var(--mf-accent-ink);
 }
 
 .mf-daw-strip-fader {
