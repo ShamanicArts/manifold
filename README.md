@@ -103,19 +103,19 @@ cargo add --git https://github.com/ShamanicArts/manifold manifold-core
 
 ### JavaScript / TypeScript (GitHub Release tarballs — Bun, pnpm, npm)
 ```sh
-# Install directly from the v0.1.5 GitHub Release (works today, no registry account needed):
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.5/shamanicarts-manifold-0.1.5.tgz
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.5/shamanicarts-manifold-ui-web-0.1.5.tgz
+# Install directly from the v0.1.6 GitHub Release (works today, no registry account needed):
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.6/shamanicarts-manifold-0.1.6.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.6/shamanicarts-manifold-ui-web-0.1.6.tgz
 
 # Scaffold a playable browser instrument or modular rack in seconds:
 npx manifold init my-synth --instrument --web
 npx manifold init my-rack --rack
 ```
 
-### Standalone Release Artifacts (`v0.1.5`)
-Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.1.5):
-- `shamanicarts-manifold-0.1.5.tgz` — JS/TS engine, `manifold` CLI (`init`, `describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 8 modular `.wasm` DSP packs, and `SKILL.md` + visual references
-- `shamanicarts-manifold-ui-web-0.1.5.tgz` — zero-dependency 5-theme Manifold House UI kit (~40 studio primitives: sliders, knobs, scopes, FFT+waterfall, vectorscope, ADSR/EQ/LFO/wavetable editors, mixer strips, patchbay, rack, keyboard, `createBindings` + `audioTap`)
+### Standalone Release Artifacts (`v0.1.6`)
+Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.1.6):
+- `shamanicarts-manifold-0.1.6.tgz` — JS/TS engine, `manifold` CLI (`init`, `describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 8 modular `.wasm` DSP packs, and `SKILL.md` + visual references
+- `shamanicarts-manifold-ui-web-0.1.6.tgz` — zero-dependency 5-theme Manifold House UI kit (~40 studio primitives: sliders, knobs, scopes, FFT+waterfall, vectorscope, ADSR/EQ/LFO/wavetable editors, mixer strips, patchbay, rack, keyboard, `createBindings` + `audioTap`)
 
 | Target | How you run or export it |
 |---|---|
@@ -164,7 +164,7 @@ The audio-thread guarantee is enforced at the crate boundary:
   - `manifold-pack-{fx,synth,spectral,main,sampler,looper,tape,analysis}` — 8 modular DSP packs built as dynamic `manifold-node-v1` `.wasm` modules (`runtime/packs/manifold-*.wasm`) and run through the exact same `CustomNode` port in `manifold-native`, CLAP, VST3, AUv2, and AUv3.
   - `manifold-web` — thin WebAssembly `AudioWorklet` ABI (`manifold.wasm` 39 pure generic exports, `manifold-prepared.wasm`), loading required packs and user `.wasm` modules dynamically.
   - `manifold-native`, `manifold-plugin-host`, `manifold-clap`, `manifold-vst3`, `manifold-auv3`, `manifold-editor` — native audio preparation, shared lock-free plug-in host runtime, thin CLAP / VST3 / macOS AUv3 format adapters, and WebView editor host.
-  - `manifold-ui` & `manifold-native-gui` — presentation-only 5-theme `egui` client + zero-WebView CPU-rasterized native plug-in view (X11 on Linux, Retina `NSView` CGContext bridge on macOS AUv3).
+  - `manifold-ui` & `manifold-native-gui` — presentation-only 5-theme `egui` client + zero-WebView CPU-rasterized native plug-in view across all three desktop OSes (X11 on Linux, Retina Cocoa `NSView` on macOS CLAP/VST3/AUv3, Win32 `HWND` on Windows CLAP/VST3; WebView `manifold-editor` is strictly opt-in).
   - `manifold-services` — OSC / TCP / UDP / Link clock adapters (strictly off the audio thread).
 - **JS/TS packages (`packages/`):**
   - `@shamanicarts/manifold` (lean core `.wasm` + 8 on-demand packs + `npx manifold` CLI + `SKILL.md`) — `createDevice`, `createEffect`, `createInstrument`, `createRack`, `createReverbEngine`, `createDelayEngine`, `defineCustomNode`, `BrowserDeviceHost`, `BrowserGraphHost`, `LiveProjectRuntime`, `GraphWorkspace`, and confined PsychoScript runner.

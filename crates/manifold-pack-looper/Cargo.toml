@@ -13,7 +13,7 @@ name = "manifold_pack_looper"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { version = "0.1.5", path = "../manifold-node" }
+manifold-node = { version = "0.1.6", path = "../manifold-node" }
 
 [features]
 default = ["module"]

@@ -164,8 +164,8 @@ export default fx;
       preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
     },
     dependencies: {
-      '@shamanicarts/manifold': '^0.1.5',
-      ...(withWeb ? { '@shamanicarts/manifold-ui-web': '^0.1.5' } : {}),
+      '@shamanicarts/manifold': '^0.1.6',
+      ...(withWeb ? { '@shamanicarts/manifold-ui-web': '^0.1.6' } : {}),
     },
   };
 
