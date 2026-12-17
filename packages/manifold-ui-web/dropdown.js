@@ -1,6 +1,7 @@
 // Direct browser port of manifold/ui/widgets/dropdown.lua's retained main and
-// overlay display lists (refined to on-brand 4px corner radius).
-import { brighten, drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+// overlay display lists, driven live by Manifold ThemeTokens.
+import { drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+import { onThemeChange, resolveTheme } from './theme.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -77,13 +78,13 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   let opened = false;
   let hovered = false;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
-  const radius = spec.radius ?? 4;
+  const explicitRadius = spec.radius;
   const maxRows = spec.maxVisibleRows ?? 10;
-  let accent = spec.style?.colour ?? spec.colour ?? '#38bdf8';
-  let background = spec.style?.bg ?? spec.bg ?? '#1e293b';
-  let border = spec.style?.border ?? spec.border;
+  let accentOverride = spec.style?.colour ?? spec.colour ?? null;
+  let backgroundOverride = spec.style?.bg ?? spec.bg ?? null;
+  let borderOverride = spec.style?.border ?? spec.border ?? null;
   const borderWidth = spec.style?.borderWidth ?? 1;
-  const itemHeight = 26;
+  const itemHeight = 24;
 
   const scaleOf = (target) => {
     const rect = target.getBoundingClientRect?.();
@@ -93,23 +94,28 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
 
   function paint() {
     const width = element.clientWidth || 160;
-    const height = element.clientHeight || 28;
+    const height = element.clientHeight || 24;
     if (!width || !height) return;
+    const theme = resolveTheme(element);
+    const radius = explicitRadius ?? theme.radii.control;
+    const accent = accentOverride ?? theme.accent;
+    const bg = backgroundOverride ?? (hovered ? theme.surfaces.controlHover : theme.surfaces.well);
+    const borderColor = opened
+      ? accent
+      : (borderOverride ?? (hovered ? theme.surfaces.borderStrong : theme.surfaces.border));
     const ctx = contextFor(canvas, width, height, scaleOf(element));
-    const bg = hovered ? brighten(background, 12) : background;
-    const borderColor = opened ? accent : (border ?? brighten(bg, 26));
     fillRoundedRect(ctx, 0.5, 0.5, width - 1, height - 1, radius, bg);
     strokeRoundedRect(ctx, 0.5, 0.5, width - 1, height - 1, radius, borderColor, borderWidth);
 
-    const fontSize = Math.min(12, Math.max(10, Math.floor(height * 0.44)));
-    let textX = 8;
+    const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(height * 0.45)));
+    let textX = 7;
     if (label) {
-      ctx.font = `${fontSize}px system-ui, sans-serif`;
+      ctx.font = `${fontSize}px ${theme.typography.ui}`;
       const labelW = Math.min(
-        Math.floor(width * 0.42),
+        Math.floor(width * 0.44),
         Math.ceil(ctx.measureText(label).width) + 10,
       );
-      drawText(ctx, label, textX, 0, labelW, height, 0xff94a3b8, 'left', fontSize);
+      drawText(ctx, label, textX, 0, labelW, height, theme.ink.muted, 'left', fontSize);
       textX += labelW;
     }
     const chosenText = options[selected]?.label ?? '---';
@@ -118,37 +124,49 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       chosenText,
       textX,
       0,
-      Math.max(0, Math.floor(width - textX - 24)),
+      Math.max(0, Math.floor(width - textX - 20)),
       height,
-      0xffe2e8f0,
+      theme.ink.text,
       'left',
       fontSize,
     );
     drawText(
       ctx,
       opened ? '▲' : '▼',
-      Math.floor(width - 22),
+      Math.floor(width - 20),
       0,
-      16,
+      15,
       height,
-      opened ? accent : 0xff94a3b8,
+      opened ? accent : theme.ink.muted,
       'center',
-      9,
+      8.5,
     );
   }
 
   function paintOverlay() {
     if (!opened) return;
+    const theme = resolveTheme(element);
+    const radius = explicitRadius ?? theme.radii.control;
+    const accent = accentOverride ?? theme.accent;
     const width = overlay.clientWidth || 200;
     const height = overlay.clientHeight || itemHeight + 4;
     const visibleRows = Math.max(1, Math.min(options.length, maxRows));
     const ctx = contextFor(overlayCanvas, width, height, scaleOf(overlay));
-    fillRoundedRect(ctx, 0, 0, width, height, radius, '#141c2e');
-    strokeRoundedRect(ctx, 0.5, 0.5, width - 1, height - 1, radius, border ?? '#475569', 1);
+    fillRoundedRect(ctx, 0, 0, width, height, radius, theme.surfaces.panel);
+    strokeRoundedRect(
+      ctx,
+      0.5,
+      0.5,
+      width - 1,
+      height - 1,
+      radius,
+      borderOverride ?? theme.surfaces.borderStrong,
+      1,
+    );
 
     const hasScroll = options.length > visibleRows;
-    const scrollbarWidth = hasScroll ? 12 : 0;
-    const textWidth = width - 20 - scrollbarWidth;
+    const scrollbarWidth = hasScroll ? 10 : 0;
+    const textWidth = width - 18 - scrollbarWidth;
     for (let row = 0; row < visibleRows && scrollRow + row < options.length; row++) {
       const index = scrollRow + row;
       const opt = options[index];
@@ -162,8 +180,8 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
           y,
           Math.max(0, width - 4 - scrollbarWidth),
           itemHeight,
-          3,
-          '#26344d',
+          Math.max(0, radius - 0.5),
+          accent,
         );
       } else if (isHover) {
         fillRoundedRect(
@@ -172,30 +190,38 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
           y,
           Math.max(0, width - 4 - scrollbarWidth),
           itemHeight,
-          3,
-          '#1e293b',
+          Math.max(0, radius - 0.5),
+          theme.surfaces.controlHover,
         );
       }
-      const textCol = opt.disabled ? 0xff475569 : active ? accent : 0xffe2e8f0;
-      drawText(ctx, opt.label, 10, y, Math.max(0, textWidth), itemHeight, textCol, 'left', 12);
+      const textCol = opt.disabled ? theme.ink.dim : active ? theme.ink.accentInk : theme.ink.text;
+      drawText(ctx, opt.label, 9, y, Math.max(0, textWidth), itemHeight, textCol, 'left', 11.5);
     }
 
     if (hasScroll) {
-      const trackX = width - scrollbarWidth - 3;
+      const trackX = width - scrollbarWidth - 2;
       const trackY = 3;
       const trackHeight = height - 6;
       const travel = Math.max(1, trackHeight - 4);
-      const thumbHeight = Math.max(16, Math.floor((visibleRows / options.length) * travel));
+      const thumbHeight = Math.max(14, Math.floor((visibleRows / options.length) * travel));
       const maxScroll = Math.max(1, options.length - visibleRows);
       const thumbY = trackY + 2 + Math.floor(((travel - thumbHeight) * scrollRow) / maxScroll);
-      fillRoundedRect(ctx, trackX, trackY, scrollbarWidth, trackHeight, 3, '#0f172a');
+      fillRoundedRect(
+        ctx,
+        trackX,
+        trackY,
+        scrollbarWidth,
+        trackHeight,
+        radius,
+        theme.surfaces.well,
+      );
       fillRoundedRect(
         ctx,
         trackX + 2,
         thumbY,
         Math.max(4, scrollbarWidth - 4),
         thumbHeight,
-        2,
+        radius,
         accent,
       );
     }
@@ -332,6 +358,10 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   element.dataset.selectedIndex = String(selected);
   element.dataset.optionCount = String(options.length);
   element.setAttribute('aria-valuetext', options[selected]?.label ?? '---');
+  const unsubTheme = onThemeChange(() => {
+    paint();
+    if (opened) paintOverlay();
+  });
   paint();
   if (typeof globalThis.requestAnimationFrame === 'function') {
     globalThis.requestAnimationFrame(() => paint());
@@ -356,9 +386,9 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       if (opened) paintOverlay();
     },
     setStyle(next = {}) {
-      if (next.colour) accent = next.colour;
-      if (next.bg) background = next.bg;
-      if (next.border !== undefined) border = next.border;
+      if (next.colour !== undefined) accentOverride = next.colour;
+      if (next.bg !== undefined) backgroundOverride = next.bg;
+      if (next.border !== undefined) borderOverride = next.border;
       paint();
     },
     onChange(cb) {
@@ -366,6 +396,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     },
     destroy() {
       close();
+      unsubTheme();
       resizeObserver?.disconnect();
       document.removeEventListener?.('pointerdown', closeOnOutsidePointer);
       overlay.remove();

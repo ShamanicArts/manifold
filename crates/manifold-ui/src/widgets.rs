@@ -2,6 +2,7 @@
 //! (`my-plugin-experiment/manifold/ui/widgets/*.lua`), matching
 //! `@shamanicarts/manifold-ui-web/widgets.js` 1:1.
 
+use crate::theme::{Theme, ToggleStyle};
 use crate::{Component, Parameter};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
@@ -19,50 +20,113 @@ pub fn parse_hex(value: &str, fallback: Color32) -> Color32 {
         .unwrap_or(fallback)
 }
 
-/// Port of `toggle.lua`: full-fill rounded button (radius 4), `brighten(bg, 38)` border,
-/// centered label with 1px dark drop shadow.
+/// Port of `toggle.lua` with clear LED / switch / fill visual semantics
+/// distinct from momentary action buttons.
 pub fn draw_toggle(ui: &mut egui::Ui, component: &Component, value: &mut f64) -> Rect {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    draw_toggle_themed(ui, component, value, &Theme::default())
+}
+
+pub fn draw_toggle_themed(
+    ui: &mut egui::Ui,
+    component: &Component,
+    value: &mut f64,
+    theme: &Theme,
+) -> Rect {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), theme.control_height),
+        Sense::click(),
+    );
     if response.clicked() {
         *value = if *value >= 0.5 { 0.0 } else { 1.0 };
     }
     let on = *value >= 0.5;
-    let base = if on {
-        parse_hex(&component.style.accent, Color32::from_rgb(14, 165, 233))
-    } else {
-        parse_hex(&component.style.background, Color32::from_rgb(51, 65, 85))
-    };
-    let bg = if response.is_pointer_button_down_on() {
-        brighten(base, -20)
-    } else if response.hovered() {
-        brighten(base, 22)
-    } else {
-        base
-    };
+    let accent = parse_hex(&component.style.accent, theme.accent);
+    let r = theme.control_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, bg);
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, brighten(bg, 38)),
-        StrokeKind::Inside,
-    );
     let label = if component.label.is_empty() {
         if on { "ON" } else { "OFF" }
     } else {
         &component.label
     };
-    let font = FontId::proportional(11.5);
-    let fg = parse_hex(&component.style.text, Color32::from_rgb(241, 245, 249));
-    painter.text(
-        rect.center() + Vec2::new(1.0, 1.0),
-        Align2::CENTER_CENTER,
-        label,
-        font.clone(),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 176),
-    );
-    painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    let font = FontId::proportional(11.0);
+
+    if theme.toggle_style == ToggleStyle::Fill {
+        let bg = if on {
+            accent
+        } else if response.hovered() {
+            theme.control_hover
+        } else {
+            parse_hex(&component.style.background, theme.control)
+        };
+        painter.rect_filled(rect, r, bg);
+        painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
+        let fg = if on {
+            theme.accent_ink
+        } else {
+            parse_hex(&component.style.text, theme.text)
+        };
+        painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+        return rect;
+    }
+
+    let bg = if response.hovered() {
+        theme.control_hover
+    } else if on {
+        theme.control
+    } else {
+        parse_hex(&component.style.background, theme.well)
+    };
+    let border = if on {
+        accent
+    } else if response.hovered() {
+        theme.border_strong
+    } else {
+        theme.border
+    };
+    painter.rect_filled(rect, r, bg);
+    painter.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
+
+    if theme.toggle_style == ToggleStyle::Switch {
+        let sw_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 7.0, rect.center().y - 6.0),
+            Vec2::new(24.0, 12.0),
+        );
+        painter.rect_filled(sw_rect, 6.0, if on { accent } else { theme.border_strong });
+        let kx = if on {
+            sw_rect.right() - 6.0
+        } else {
+            sw_rect.left() + 6.0
+        };
+        painter.circle_filled(
+            Pos2::new(kx, sw_rect.center().y),
+            4.0,
+            if on { theme.accent_ink } else { theme.panel },
+        );
+        painter.text(
+            Pos2::new(sw_rect.right() + 7.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            if on { theme.text } else { theme.text_muted },
+        );
+    } else {
+        let led = Pos2::new(rect.left() + 11.0, rect.center().y);
+        if on {
+            painter.circle_filled(
+                led,
+                5.5,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 72),
+            );
+        }
+        painter.circle_filled(led, 3.2, if on { accent } else { theme.border_strong });
+        painter.text(
+            Pos2::new(rect.left() + 21.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            if on { theme.text } else { theme.text_muted },
+        );
+    }
     rect
 }
 

@@ -1,172 +1,236 @@
-/* Manifold House UI Stylesheet
- * Grounded in Manifold's signed-off slate-navy card & canvas widget grammar
- * (my-plugin-experiment/manifold/ui/widgets + crates/manifold-ui + manifold-studio).
- */
+/* Manifold UI Kit — Token-driven chassis & widget chrome.
+ * Defaults match THEME_PRESETS['manifold-slate']; calling applyTheme() updates
+ * these CSS custom properties live across any subtree or document root. */
 
 :root {
-  --mf-bg: #0b1120;
-  --mf-surface: #14182b;
-  --mf-surface-alt: #111827;
-  --mf-well: #0d1420;
-  --mf-control: #1e293b;
-  --mf-control-hover: #263449;
-  --mf-border: #35435e;
-  --mf-border-soft: #26314a;
-  --mf-grid: #1a1a3a;
-  --mf-text: #f8fafc;
-  --mf-text-secondary: #dae1f0;
-  --mf-text-muted: #94a3b8;
+  --mf-bg: #0d121c;
+  --mf-surface: #141b28;
+  --mf-surface-alt: #101622;
+  --mf-surface-well: #0a0f18;
+  --mf-control: #1c2536;
+  --mf-control-hover: #243047;
+  --mf-control-active: #2c3b56;
+  --mf-border: #253247;
+  --mf-border-strong: #364866;
+  --mf-grid: #1c2638;
+  --mf-text: #e6edf6;
+  --mf-text-muted: #8ea0b8;
+  --mf-text-dim: #5e7089;
   --mf-accent: #38bdf8;
-  --mf-violet: #a78bfa;
-  --mf-cyan: #22d3ee;
+  --mf-accent-alt: #a78bfa;
+  --mf-accent-ink: #09111a;
   --mf-green: #4ade80;
   --mf-amber: #fbbf24;
-  --mf-pink: #f472b6;
-  --mf-rose: #fda4af;
-  --mf-danger: #ef4444;
-  --mf-radius-card: 6px;
-  --mf-radius-control: 4px;
-  --mf-radius-slider: 2px;
-  --mf-font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --mf-mono: ui-monospace, 'SFMono-Regular', 'IBM Plex Mono', Menlo, monospace;
+  --mf-red: #f87171;
+  --mf-radius-card: 3px;
+  --mf-radius-control: 2px;
+  --mf-radius-well: 2px;
+  --mf-gutter: 8px;
+  --mf-card-pad: 10px;
+  --mf-control-gap: 6px;
+  --mf-control-h: 24px;
+  --mf-font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --mf-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .mf-app,
-.mf-app * {
-  box-sizing: border-box;
-}
-
-.mf-app {
+body.mf-app {
   margin: 0;
+  min-height: 100vh;
   background: var(--mf-bg);
-  color: var(--mf-text-secondary);
-  font: 13px/1.4 var(--mf-font);
+  color: var(--mf-text);
+  font-family: var(--mf-font);
+  font-size: 12px;
+  line-height: 1.35;
+  box-sizing: border-box;
   -webkit-font-smoothing: antialiased;
 }
 
-/* Header bar */
+.mf-app *,
+.mf-app *::before,
+.mf-app *::after {
+  box-sizing: border-box;
+}
+
+/* ── Top instrument bar ───────────────────────────────────────────────────── */
+
 .mf-header {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  background: #0f1525;
-  border-bottom: 1px solid var(--mf-border-soft);
+  gap: 8px;
+  min-height: 40px;
+  padding: 5px 12px;
+  background: var(--mf-surface);
+  border-bottom: 1px solid var(--mf-border);
+  flex-wrap: wrap;
 }
 
 .mf-brand {
   display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  white-space: nowrap;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--mf-text);
 }
 
 .mf-brand-wordmark {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--mf-violet);
+  color: var(--mf-accent);
+  padding: 2px 5px;
+  border: 1px solid var(--mf-border-strong);
+  border-radius: var(--mf-radius-control);
+  background: var(--mf-surface-well);
 }
 
-.mf-brand strong {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--mf-text);
-  letter-spacing: -0.01em;
-}
-
-.mf-brand span.mf-sub {
-  font-size: 12px;
+.mf-sub {
   color: var(--mf-text-muted);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .mf-spacer {
   flex: 1 1 auto;
 }
 
-.mf-main {
-  max-width: 1440px;
-  margin: 0 auto;
-  padding: 14px 16px 20px;
-  display: grid;
-  gap: 14px;
-}
+/* ── Tight chassis layout containers ──────────────────────────────────────── */
 
-/* Cards / module panels matching crates/manifold-ui Frame (#14182b, 1px #35435e) */
-.mf-card {
-  background: var(--mf-surface);
-  border: 1px solid var(--mf-border);
-  border-radius: var(--mf-radius-card);
-  padding: 12px;
+.mf-main {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
+  gap: var(--mf-gutter);
+  padding: var(--mf-gutter);
+  max-width: 1520px;
+  margin: 0 auto;
 }
 
-.mf-card-head {
+.mf-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--mf-border-soft);
-}
-
-.mf-card-title {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--mf-text);
-}
-
-.mf-card-meta {
-  font-size: 11px;
-  color: var(--mf-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Grid helpers */
-.mf-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 10px;
-}
-
-.mf-grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px 10px;
+  gap: var(--mf-control-gap);
+  flex-wrap: wrap;
 }
 
 .mf-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--mf-control-gap);
+  min-width: 0;
+}
+
+.mf-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--mf-control-gap) 10px;
+}
+
+.mf-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--mf-control-gap) 8px;
 }
 
 .mf-span-full {
   grid-column: 1 / -1;
 }
 
-.mf-row {
+/* Tight deliberate module chassis — no floating bubble cards */
+.mf-card {
+  position: relative;
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
+  padding: var(--mf-card-pad);
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: var(--mf-control-gap);
+  min-width: 0;
 }
 
-/* Status line */
+/* Eurorack skeuomorphic faceplate treatment (driven by data-mf-theme) */
+[data-mf-theme='eurorack'] .mf-card {
+  background: linear-gradient(180deg, #2d323a 0%, #242830 100%);
+  border-color: #4b5260;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+[data-mf-theme='eurorack'] .mf-card::before,
+[data-mf-theme='eurorack'] .mf-card::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #9ca4b0 0%, #4e5561 65%, #23272e 100%);
+  border: 1px solid #15171b;
+  pointer-events: none;
+}
+
+[data-mf-theme='eurorack'] .mf-card::before {
+  left: 5px;
+}
+
+[data-mf-theme='eurorack'] .mf-card::after {
+  right: 5px;
+}
+
+[data-mf-theme='eurorack'] .mf-card-head {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+[data-mf-theme='eurorack'] .mf-header {
+  background: linear-gradient(180deg, #30353e 0%, #23272f 100%);
+  border-bottom-color: #4d5564;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+[data-mf-theme='daylight-lab'] .mf-card {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset;
+}
+
+.mf-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--mf-border);
+}
+
+.mf-card-title {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mf-text-muted);
+}
+
+.mf-card-meta {
+  font-size: 10.5px;
+  font-family: var(--mf-mono);
+  color: var(--mf-text-dim);
+}
+
+/* ── Status & hints ───────────────────────────────────────────────────────── */
+
 .mf-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
+  gap: 5px;
+  font-size: 11px;
+  font-family: var(--mf-mono);
   color: var(--mf-text-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .mf-status::before {
@@ -174,7 +238,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--mf-text-muted);
+  background: var(--mf-text-dim);
   flex: none;
 }
 
@@ -195,149 +259,176 @@
 }
 
 .mf-status.err {
-  color: var(--mf-danger);
+  color: var(--mf-red);
 }
 
 .mf-status.err::before {
-  background: var(--mf-danger);
+  background: var(--mf-red);
 }
 
 .mf-hint {
   margin: 0;
-  font-size: 11.5px;
-  color: var(--mf-text-muted);
+  font-size: 10.5px;
+  color: var(--mf-text-dim);
 }
 
-/* Canvas widget slots */
+/* ── Widget containers ────────────────────────────────────────────────────── */
+
 .mf-slider,
-.mf-dropdown,
-.mf-toggle,
-.mf-segmented,
-.mf-button {
-  position: relative;
-  height: 28px;
+.mf-widget {
+  display: block;
+  width: 100%;
   min-width: 0;
+  position: relative;
   user-select: none;
-  touch-action: none;
-  outline: none;
-  cursor: pointer;
 }
 
 .mf-slider {
-  height: 24px;
-  cursor: ew-resize;
+  height: var(--mf-control-h);
+}
+
+.mf-dropdown {
+  height: var(--mf-control-h);
+}
+
+.mf-toggle {
+  height: var(--mf-control-h);
+}
+
+.mf-button {
+  height: var(--mf-control-h);
 }
 
 .mf-numberbox {
-  position: relative;
-  height: 34px;
-  min-width: 0;
-  user-select: none;
-  touch-action: none;
-  outline: none;
-  cursor: ns-resize;
+  height: var(--mf-control-h);
 }
 
-.mf-knob {
-  position: relative;
-  width: 68px;
-  height: 76px;
-  user-select: none;
-  touch-action: none;
-  outline: none;
-  cursor: ns-resize;
-}
-
-.mf-xypad {
-  position: relative;
-  width: 100%;
-  height: 188px;
-  user-select: none;
-  touch-action: none;
-  outline: none;
-  cursor: crosshair;
+.mf-segmented,
+.mf-radio {
+  height: var(--mf-control-h);
 }
 
 .mf-meter {
-  position: relative;
-  min-width: 0;
   height: 12px;
 }
 
-.mf-meter.vertical {
-  width: 14px;
-  height: 120px;
+.mf-knob {
+  width: 66px;
+  height: 76px;
 }
 
-.mf-slider:focus-visible,
-.mf-dropdown:focus-visible,
-.mf-toggle:focus-visible,
-.mf-segmented:focus-visible,
-.mf-numberbox:focus-visible,
-.mf-button:focus-visible,
-.mf-knob:focus-visible,
-.mf-xypad:focus-visible {
-  outline: 1.5px solid var(--mf-accent);
-  outline-offset: 1px;
-  border-radius: var(--mf-radius-control);
+.mf-donut {
+  width: 82px;
+  height: 82px;
 }
 
-.mf-slider canvas,
-.mf-dropdown canvas,
-.mf-toggle canvas,
-.mf-segmented canvas,
-.mf-numberbox canvas,
-.mf-button canvas,
-.mf-knob canvas,
-.mf-xypad canvas,
-.mf-meter canvas {
+.mf-xypad {
+  width: 100%;
+  height: 132px;
+}
+
+.mf-widget canvas,
+.mf-slider canvas {
   display: block;
   width: 100%;
   height: 100%;
 }
 
-.mf-dropdown-overlay {
-  border-radius: var(--mf-radius-control);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
+.mf-widget:focus-visible,
+.mf-slider:focus-visible {
+  outline: 1.5px solid var(--mf-accent);
+  outline-offset: 1px;
 }
 
-.mf-numberbox-input {
-  position: absolute;
-  inset: 2px 26px;
-  background: #0f172a;
-  color: #f8fafc;
-  border: 1px solid var(--mf-accent);
-  border-radius: 3px;
-  text-align: center;
-  font: 600 12px/1 var(--mf-font);
-  font-variant-numeric: tabular-nums;
-  outline: none;
-  padding: 0 4px;
-}
+/* ── Compact Tab Strip (ported from tabhost.lua) ──────────────────────────── */
 
-.mf-scope {
-  display: block;
-  width: 100%;
-  height: 112px;
-  background: var(--mf-well);
-  border: 1px solid var(--mf-grid);
-  border-radius: var(--mf-radius-control);
-}
-
-/* Segmented row with optional left caption */
-.mf-labeled-row {
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
-  align-items: center;
+.mf-tabs-wrap {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   min-width: 0;
 }
 
-.mf-labeled-caption {
-  font-size: 11.5px;
+.mf-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--mf-border);
+}
+
+.mf-tab-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 5px 10px;
+  font: 600 11px/1.2 var(--mf-font);
   color: var(--mf-text-muted);
+  cursor: pointer;
+  transition:
+    color 80ms ease,
+    border-color 80ms ease;
+}
+
+.mf-tab-btn:hover {
+  color: var(--mf-text);
+}
+
+.mf-tab-btn.active {
+  color: var(--mf-text);
+  border-bottom-color: var(--mf-accent);
+}
+
+.mf-tab-pane {
+  min-width: 0;
+}
+
+.mf-tab-pane[hidden] {
+  display: none;
+}
+
+/* ── Dropdown Overlay Popup ───────────────────────────────────────────────── */
+
+.mf-dropdown-popup {
+  position: fixed;
+  z-index: 9999;
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border-strong);
+  border-radius: var(--mf-radius-control);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  overflow-y: auto;
+  padding: 2px;
+  font-family: var(--mf-font);
+}
+
+.mf-dropdown-row {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--mf-text);
+  border-radius: var(--mf-radius-control);
+  cursor: pointer;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.mf-dropdown-row:hover {
+  background: var(--mf-control-hover);
+}
+
+.mf-dropdown-row.selected {
+  background: var(--mf-accent);
+  color: var(--mf-accent-ink);
+  font-weight: 600;
+}
+
+@media (max-width: 820px) {
+  .mf-grid-2,
+  .mf-grid-3 {
+    grid-template-columns: 1fr;
+  }
 }
