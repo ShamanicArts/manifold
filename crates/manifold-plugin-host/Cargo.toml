@@ -27,8 +27,8 @@ native-gui = ["dep:manifold-native-gui"]
 [dependencies]
 base64 = "0.22.1"
 crossbeam-queue = "0.3.14"
-manifold-core = { version = "0.1.1", path = "../manifold-core" }
-manifold-native = { version = "0.1.1", path = "../manifold-native", default-features = false }
+manifold-core = { version = "0.1.2", path = "../manifold-core" }
+manifold-native = { version = "0.1.2", path = "../manifold-native", default-features = false }
 manifold-project-js = { path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 
@@ -36,10 +36,10 @@ serde_json = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-manifold-native-gui = { version = "0.1.1", path = "../manifold-native-gui", optional = true }
+manifold-native-gui = { version = "0.1.2", path = "../manifold-native-gui", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-manifold-editor = { version = "0.1.1", path = "../manifold-editor" }
+manifold-editor = { version = "0.1.2", path = "../manifold-editor" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
