@@ -121,91 +121,112 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
     "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
     "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
+    "@shamanicarts/manifold-ui-web/theme": "/node_modules/@shamanicarts/manifold-ui-web/theme.js",
     "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
+    "@shamanicarts/manifold-ui-web/dsp-widgets": "/node_modules/@shamanicarts/manifold-ui-web/dsp-widgets.js",
     "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
-    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js"
+    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
+    "@shamanicarts/manifold-ui-web/diegetic": "/node_modules/@shamanicarts/manifold-ui-web/diegetic.js",
+    "@shamanicarts/manifold-ui-web/control-panel": "/node_modules/@shamanicarts/manifold-ui-web/control-panel.js"
   }
 }
 </script>
 <link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
 ```
 
-Importing `@shamanicarts/manifold-ui-web` or `@shamanicarts/manifold-ui-web/widgets` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
+Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
-## 4. Building Your UI — UI-Agnostic Core, Batteries-Included Manifold House UI Kit
+## 4. Building Your UI — UI-Agnostic Core, Themeable Batteries-Included Kit & Diegetic Faces
 
 **Manifold is UI-agnostic.** The only architectural boundary Manifold forces is the lock-free Rust/WASM audio graph and monotonic parameter sync (`player.setControl`, `player.onControl`, `player.values`). If the user gives you a visual brief, brand identity, or asks for bespoke hardware/WebGL/React/Solid UI, follow their creative direction completely.
 
-**When the user does NOT specify a custom visual style**, default to the **Manifold House UI Kit** (`@shamanicarts/manifold-ui-web/project-view.css` + `@shamanicarts/manifold-ui-web`) for **every control on the page** — both DSP parameters AND app-level settings (MIDI devices, sync clock, tempo, brightness, channel numbers, toggles, actions). See `references/house-reference.png` for the canonical Manifold visual language.
+**When the user does NOT specify a custom visual style**, default to the **Manifold UI Kit** (`@shamanicarts/manifold-ui-web/project-view.css` + `@shamanicarts/manifold-ui-web`) for **every control on the page** — both DSP parameters AND app-level settings (MIDI ports, sync clock, tempo, brightness, toggles, actions, visualizers, and playable grids). Never mix unstyled browser `<input type="range">`, raw radios/checkboxes, raw `<input type="number">`, or unstyled `<select>` elements alongside Manifold widgets.
 
-### Manifold House Style Grammar (`manifold-ui.css` + `widgets.js`)
+### Unified ThemeTokens & Skin Packs (`theme.js` / Rust `manifold_ui::theme`)
 
-- **Slate-navy studio cards & crisp canvas widgets:** deep navy canvas `#0b1120`, module cards `#14182b` with `1px solid #35435e` border (`radius: 6px`), dark graph/XY wells `#0d1420` with `#1a1a3a` grid, control bodies `#1e293b`, crisp `4px` widget corners (`2px` on sliders, `3px` on meters), clean `system-ui` typography with tabular numeric readouts.
-- **Paired bright-fill / dark-tinted-track palette (`MANIFOLD_PALETTE`):** give each functional group or fader its own color pair so controls scan immediately:
-  - `green`:  `{ colour: '#4ade80', bg: '#102317' }`
-  - `cyan`:   `{ colour: '#22d3ee', bg: '#08212a' }`
-  - `blue`:   `{ colour: '#38bdf8', bg: '#0b1c2e' }`
-  - `violet`: `{ colour: '#a78bfa', bg: '#1e1b33' }`
-  - `pink`:   `{ colour: '#f472b6', bg: '#2b1020' }`
-  - `amber`:  `{ colour: '#fbbf24', bg: '#2b2008' }`
-  - `rose`:   `{ colour: '#fda4af', bg: '#2b141b' }`
+Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates/manifold-ui/src/theme.rs`) reads from a live `ManifoldTheme` token layer plus optional per-primitive skin renderer hooks (`theme.renderers`):
 
-### Control-to-Primitive Mapping (Never Fall Back to Raw HTML Inputs)
+- **5 built-in starter themes** (`THEME_PRESETS`, switchable live via `applyTheme(document.documentElement, id)` or scoped to any container):
+  - `'manifold-slate'` *(default)* — tight machined slate chassis, `2px` controls, paired tinted parameter tracks, LED-indicator toggles.
+  - `'studio-charcoal'` — matte neutral charcoal DAW desk (`#19191b` / `#232326` / `#121214`), warm amber active accent, recessed wells.
+  - `'eurorack'` — tactile skeuomorphic hardware pack (anodized aluminum faceplates with corner screws, grooved metallic fader caps, knurled tick-ring knobs, glowing recessed LEDs via `theme.renderers`).
+  - `'daylight-lab'` — warm industrial stone/alabaster light theme (`#e3dfd6` / `#f4f1ea`), graphite ink, physical slide switches, Rams accents.
+  - `'phosphor'` — pure obsidian `#08090a` experimental terminal, razor `0px` corners, hairline grid dividers, phosphor amber/cyan traces.
+- **Custom themes & skeuomorphic skins:** derive a custom theme or plug in custom `renderers: { slider, knob, toggle, button }` via `createTheme('eurorack', { ... })` without reimplementing pointer capture, keyboard navigation, accessibility, or monotonic DSP sync.
+- **Layout craft:** give the instrument's primary interactive focus (pad surface, sequencer, XY/visualizer, synth deck) the hero footprint; tile panels tightly (`var(--mf-gutter)`) instead of floating rounded boxes in empty voids; tuck low-frequency setup into `mountTabs`.
 
-Every primitive below matches Manifold's native `crates/manifold-ui` Rust `egui` renderer 1:1:
+### Complete Primitive Catalog (Never Fall Back to Raw HTML Inputs)
 
 | Need | Use this Manifold Widget | Never fall back to |
 |---|---|---|
-| Continuous or stepped parameter (DSP or app, e.g. Brightness) | `mountCompactSlider` (`.mf-slider`, 24px filled bar + tinted track) | `<input type="range">` |
-| Long or dynamic list (MIDI Input/Output, Scale, FX type) | `mountDropdown` (`.mf-dropdown`, 28px canvas dropdown + dark overlay) | Unstyled `<select>` |
-| Exclusive mode (2–4 options, e.g. Standalone / MIDI Clock / Link) | `mountSegmented` (`.mf-segmented`, multi-button bar) | `<input type="radio">` |
-| Boolean switch (e.g. Overdub, Send MIDI clock, Freeze) | `mountToggle` (`.mf-toggle`, full-fill state button + shadow) | `<input type="checkbox">` |
-| Integer / numeric field (Tempo BPM, MIDI ch, First CC, Octave) | `mountNumberBox` (`.mf-numberbox`, flanking `−`/`+` + drag + dblclick type) | `<input type="number">` |
-| Command / action button (`default` / `primary` / `accent` / `run` / `danger`) | `mountButton` (`.mf-button`) | Unstyled `<button>` |
-| Rotary parameter dial | `mountKnob` (`.mf-knob`, `-135°..+135°` arc + pointer) | Hand-rolled SVG dial |
-| 2D morph / filter / modulation surface | `mountXYPad` (`.mf-xypad`, `#0d1420` 4×4 grid + crosshair) | Raw `<canvas>` |
-| Live signal level / gain reduction readout | `mountMeter` (`.mf-meter`, peak hold tick) | CSS width div |
-| App-level settings card (MIDI, sync, routing, show config) | `mountSettingsPanel` (`.mf-card` composing all widgets above) | Hand-rolled `<form>` |
-| Device DSP parameters, presets & keyboard | `mountDeviceView` (`project-view.css`) | Rebuilding sync by hand |
+| Continuous or stepped parameter (DSP or app) | `mountCompactSlider` (`.mf-slider`, theme-aware `palette: 'blue'\|'cyan'\|'violet'\|'pink'\|'amber'\|'green'\|'red'`) | `<input type="range">` |
+| Long or dynamic list (MIDI ports, Scale, Wave, Theme) | `mountDropdown` (`.mf-dropdown`, canvas trigger + scrollable overlay) | Unstyled `<select>` |
+| Exclusive compact bar (2–4 modes, pattern banks) | `mountSegmented` (`.mf-segmented`) | `<input type="radio">` |
+| Explicit radio group with indicator dots | `mountRadio` (`.mf-radio`) | `<input type="radio">` |
+| Boolean switch (Run, Follow, Oversample, Hold) | `mountToggle` (`.mf-toggle`, distinct `led` / `switch` / `fill` indicator) | `<input type="checkbox">` |
+| Integer / numeric field (BPM, MIDI ch, Voices, Octave) | `mountNumberBox` (`.mf-numberbox`, flanking `−`/`+` + vertical drag + wheel) | `<input type="number">` |
+| Command / action button (`default` / `primary` / `accent` / `danger`) | `mountButton` (`.mf-button`) | Unstyled `<button>` |
+| Rotary parameter dial (arc or Eurorack knurled dial) | `mountKnob` (`.mf-knob`) | Hand-rolled SVG dial |
+| Circular / annular looper waveform + scrub playhead | `mountDonut` (`.mf-donut`) | Raw `<canvas>` |
+| 2D morph / filter / modulation surface | `mountXYPad` (`.mf-xypad`, 4×4 grid + crosshair) | Raw `<canvas>` |
+| Live peak-hold level / gain-reduction meter | `mountMeter` (`.mf-meter`) | CSS width div |
+| Compact bottom-underlined settings / tool tabs | `mountTabs` (`.mf-tabs-wrap` + `bare: true` panels) | Hand-rolled tab divs |
+| Composed app-level settings panel | `mountSettingsPanel` (composes all controls above) | Hand-rolled `<form>` |
+| Interactive ADSR envelope graph | `mountAdsr` (`@shamanicarts/manifold-ui-web/dsp-widgets`) | Static SVG envelope |
+| Interactive multi-band parametric EQ curve | `mountEq` / `mountFilterResponse` | Raw `<canvas>` |
+| Live LFO waveform / phase visualizer | `mountLfo` (`dsp-widgets`) | Raw `<canvas>` |
+| Sample / oscilloscope waveform display + scrub | `mountWaveform` (`dsp-widgets`) | Raw `<canvas>` |
+| Waveshaper / saturation / CV transfer curve | `mountCurve` (`dsp-widgets`) | Raw `<canvas>` |
+| Playable N×M pad surface (Launchpad / MPC hero) | `mountPadGrid` (`dsp-widgets`, glide/pointer play + mode/side rings) | Hand-rolled grid divs |
+| Polyphonic step sequencer grid | `mountStepGrid` (`dsp-widgets`, paint-drag + playhead highlight) | Hand-rolled table |
+| Automatic Device face (presets, grouped controls, keyboard) | `mountDeviceView` (`project-view.css`) | Rebuilding sync by hand |
 
-### App-Level Settings + Live Device Face Together
+### Diegetic Artwork, Projected 3D Panels & Visual Compositions (Already Built-In)
+
+When an artist wants a **bespoke painted, skeuomorphic, or 3D instrument face** (like Manifold's Nacre or Orbit examples), `@shamanicarts/manifold-ui-web` ships the renderer-neutral bridge:
+- **`@shamanicarts/manifold-ui-web/diegetic`:** `imagePixelPoint(x, y, imgW, imgH, worldW, worldH)`, `imagePixelRect(...)`, and `followTelemetry(current, target, dt, response)` map painted artwork pixel anchors onto world-space interactive controls bound to graph parameters.
+- **`@shamanicarts/manifold-ui-web/control-panel`:** `mountControlPanel` + `placeProjectedPanel(el, corners, { width, height })` project live accessible Manifold controls onto an angled 3D/artwork panel via CSS `matrix3d` homography.
+- **`@shamanicarts/manifold-ui-web/composition-view`:** `mountCompositionView` runs authored `PresentationScript` / `SceneObject` / `Field2D` visual compositions driven by live audio analysis without ever owning a second DSP value.
+
+### Quick Example: Theme + Settings + Live Device Face
 
 ```js
-import '@shamanicarts/manifold-ui-web/project-view.css'; // imports manifold-ui.css automatically
+import '@shamanicarts/manifold-ui-web/project-view.css';
 import {
-  MANIFOLD_PALETTE,
+  applyTheme,
   mountDeviceView,
   mountSettingsPanel,
+  mountTabs,
 } from '@shamanicarts/manifold-ui-web';
 
-// 1. App-level settings (MIDI, sync, brightness) using the real Manifold widgets:
-const syncPanel = mountSettingsPanel(document.getElementById('sync'), {
-  title: 'Sync',
-  meta: 'Standalone master',
-  accent: MANIFOLD_PALETTE.cyan.colour,
+// Optional: pick any built-in theme ('manifold-slate' | 'studio-charcoal' | 'eurorack' | 'daylight-lab' | 'phosphor')
+applyTheme(document.documentElement, 'studio-charcoal');
+
+const tabs = mountTabs(document.getElementById('settings'), {
+  tabs: [{ key: 'sync', label: 'Sync' }, { key: 'midi', label: 'MIDI' }],
+  active: 'sync',
+});
+mountSettingsPanel(tabs.getPanel('sync'), {
+  bare: true,
   columns: 2,
   items: [
-    { key: 'source', type: 'segmented', label: 'Clock', options: ['Standalone', 'MIDI Clock', 'Link'], value: 0, span: 'full' },
-    { key: 'bpm', type: 'number', label: 'Tempo', value: 120, min: 30, max: 300, step: 1, unit: 'BPM' },
-    { key: 'sendClock', type: 'toggle', label: 'Send MIDI clock', value: false },
-    { key: 'brightness', type: 'slider', label: 'Brightness', min: 0, max: 100, step: 1, value: 85, palette: 'amber', format: (v) => `${Math.round(v)}%`, span: 'full' },
+    { key: 'source', type: 'segmented', options: ['Internal', 'MIDI', 'Link'], value: 0, span: 'full' },
+    { key: 'bpm', type: 'number', label: 'BPM', value: 124, min: 40, max: 240, step: 1 },
+    { key: 'sendClock', type: 'toggle', label: 'Send clock', value: false },
   ],
 });
-syncPanel.onChange(({ key, value }) => console.log(key, value));
 
-// 2. Device DSP face (presets, grouped sliders/selects/toggles, keyboard, zero-snapback sync):
 const view = mountDeviceView(document.getElementById('sound'), synth, player);
 ```
 
 ### Visual Verification Checklist (Before Handing Off a UI)
 
-When building a browser UI in Manifold House Style, open or screenshot the rendered page and compare against `references/house-reference.png`:
 1. Zero unstyled native browser controls (`<input type="range">`, raw radios, blue checkboxes, raw number spinners) anywhere on the page.
-2. Filled sliders use paired bright fill + dark tinted track colors (`MANIFOLD_PALETTE`).
-3. No layout jumps when values change (fixed widget heights, tabular numerals).
-4. App-level settings cards match the `#14182b` / `#35435e` Manifold card chrome.
+2. Toggles are visually distinct from momentary action buttons (`led` / `switch` vs push button).
+3. Panels form a tight cohesive chassis with deliberate gutters — hero playable/DSP surfaces get hero space, config lives in compact tabs.
+4. No layout jumps when values change (fixed widget heights, tabular numerals).
 
 ## 5. Interactive Live-Scripting Surfaces (`LiveProjectRuntime`)
 
