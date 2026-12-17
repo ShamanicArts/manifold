@@ -147,3 +147,42 @@ export type {
   PresetBarSpec,
   PresetBarHandle,
 } from './workflow-widgets.js';
+export { mountSampleSlicer, mountKeyzoneMap, mountDrumRack } from './sampler-widgets.js';
+export type {
+  SampleSlicerSpec,
+  SampleSlicerHandle,
+  KeyzoneItem,
+  KeyzoneMapSpec,
+  KeyzoneMapHandle,
+  DrumPadSpec,
+  DrumRackSpec,
+  DrumRackHandle,
+} from './sampler-widgets.js';
+export { mountOscilloscope, mountLoudnessMeter, mountTransferPlot } from './scope-widgets.js';
+export type {
+  OscilloscopeSpec,
+  OscilloscopeHandle,
+  LoudnessMeterSpec,
+  LoudnessMeterHandle,
+  TransferPlotSpec,
+  TransferPlotHandle,
+} from './scope-widgets.js';
+export {
+  computeEuclidean,
+  mountHarmonicEditor,
+  mountEuclidean,
+  mountHarmonicGrid,
+  mountChainRack,
+} from './generative-widgets.js';
+export type {
+  HarmonicEditorSpec,
+  HarmonicEditorHandle,
+  EuclideanRingSpec,
+  EuclideanSpec,
+  EuclideanHandle,
+  HarmonicGridSpec,
+  HarmonicGridHandle,
+  ChainModuleSpec,
+  ChainRackSpec,
+  ChainRackHandle,
+} from './generative-widgets.js';

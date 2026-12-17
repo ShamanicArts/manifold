@@ -128,6 +128,9 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold-ui-web/mixing-widgets": "/node_modules/@shamanicarts/manifold-ui-web/mixing-widgets.js",
     "@shamanicarts/manifold-ui-web/synth-widgets": "/node_modules/@shamanicarts/manifold-ui-web/synth-widgets.js",
     "@shamanicarts/manifold-ui-web/workflow-widgets": "/node_modules/@shamanicarts/manifold-ui-web/workflow-widgets.js",
+    "@shamanicarts/manifold-ui-web/sampler-widgets": "/node_modules/@shamanicarts/manifold-ui-web/sampler-widgets.js",
+    "@shamanicarts/manifold-ui-web/scope-widgets": "/node_modules/@shamanicarts/manifold-ui-web/scope-widgets.js",
+    "@shamanicarts/manifold-ui-web/generative-widgets": "/node_modules/@shamanicarts/manifold-ui-web/generative-widgets.js",
     "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
     "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
     "@shamanicarts/manifold-ui-web/diegetic": "/node_modules/@shamanicarts/manifold-ui-web/diegetic.js",
@@ -138,7 +141,7 @@ When serving plain HTML without a bundler:
 <link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
 ```
 
-Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
+Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
@@ -198,6 +201,16 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 | Modular Eurorack jack-cable patchbay | `mountPatchbay` (`workflow-widgets`, Audio/CV/Gate/Clock hex jacks, gravity-draped cubic bezier cables) | Hand-rolled SVG |
 | Commercial top preset bar (Prev/Next, Search, A/B, Undo) | `mountPresetBar` (`workflow-widgets`, category search drawer, A/B compare & copy, undo/redo, dirty `*`) | Raw `<select>` |
 | Playable 2-octave instrument keyboard (mouse + QWERTY) | `mountKeyboard` (`index.js` + `manifold-ui.css` horizontal layout) | Hand-rolled key divs |
+| Transient beat slicer & chop marker editor | `mountSampleSlicer` (`sampler-widgets`, draggable slice diamonds, dbl-click add/remove, click trigger) | Raw `<canvas>` |
+| 2D Pitch × Velocity multisample keyzone map | `mountKeyzoneMap` (`sampler-widgets`, draggable zones, edge resize, root-key pins, live hit dot) | Hand-rolled grid |
+| 4×4 MPC/TR drum machine pad rack | `mountDrumRack` (`sampler-widgets`, mini transient waveforms, velocity pads, choke tags, M/S micro-pills) | Hand-rolled buttons |
+| Zero-crossing pitch-locked triggered oscilloscope | `mountOscilloscope` (`scope-widgets`, A/B ghost trace, trigger marker, wheel zoom, click freeze) | Raw `<canvas>` |
+| Broadcast LUFS & True-Peak loudness meter | `mountLoudnessMeter` (`scope-widgets`, ITU-R BS.1770 M/S/I/TP bars, LRA, scrolling target history) | CSS meter bars |
+| Log-frequency Bode Magnitude/Phase & FDN RT60 plot | `mountTransferPlot` (`scope-widgets`, dual `'bode'\|'rt60'` modes) | Raw `<canvas>` |
+| Swipeable 32/64-partial additive harmonic drawbars | `mountHarmonicEditor` (`generative-widgets`, live single-cycle preview + Saw/Odd/Even/Organ presets) | Raw `<canvas>` |
+| Concentric Euclidean polyrhythmic ring sequencer | `mountEuclidean` (`generative-widgets`, Bjorklund `computeEuclidean`, geometric chords, click rotate, wheel pulses) | Raw `<canvas>` |
+| Playable isomorphic 4ths / Tonnetz harmonic lattice | `mountHarmonicGrid` (`generative-widgets`, scale highlight + pointer glide play) | Hand-rolled grid |
+| Horizontal drag-reorder signal-flow module chain strip | `mountChainRack` (`generative-widgets`, bypass LEDs, wet/dry bars, inter-stage micro-meters + tap probe dots) | Hand-rolled cards |
 | Automatic Device face (presets, grouped controls, keyboard) | `mountDeviceView` (`project-view.css`) | Rebuilding sync by hand |
 
 ### Diegetic Artwork, Projected 3D Panels & Visual Compositions (Already Built-In)

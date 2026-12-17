@@ -59,6 +59,23 @@ import {
   mountPianoRoll,
   mountPresetBar,
 } from '../../packages/manifold-ui-web/workflow-widgets.js';
+import {
+  mountDrumRack,
+  mountKeyzoneMap,
+  mountSampleSlicer,
+} from '../../packages/manifold-ui-web/sampler-widgets.js';
+import {
+  mountLoudnessMeter,
+  mountOscilloscope,
+  mountTransferPlot,
+} from '../../packages/manifold-ui-web/scope-widgets.js';
+import {
+  computeEuclidean,
+  mountChainRack,
+  mountEuclidean,
+  mountHarmonicEditor,
+  mountHarmonicGrid,
+} from '../../packages/manifold-ui-web/generative-widgets.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -580,6 +597,65 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     bar.setSlot('B');
     bar.setHistoryState({ canUndo: true, canRedo: true });
     bar.destroy();
+
+    // Pass 5: Sampling, slicing & drum crate
+    const slicer = mountSampleSlicer(dom.createElement('div'));
+    assert.ok(slicer.getMarkers().length >= 4);
+    slicer.setMarkers([0, 0.25, 0.5, 0.75]);
+    assert.equal(slicer.getMarkers().length, 4);
+    slicer.destroy();
+
+    const kz = mountKeyzoneMap(dom.createElement('div'));
+    assert.ok(kz.getZones().length >= 4);
+    kz.setActiveHit({ note: 60, velocity: 96 });
+    kz.destroy();
+
+    const drums = mountDrumRack(dom.createElement('div'));
+    assert.equal(drums.getPads().length, 16);
+    drums.triggerPad(0, 0.9);
+    drums.destroy();
+
+    // Pass 6: Triggered oscilloscope, LUFS loudness meter, Bode/RT60 transfer plot
+    const scope = mountOscilloscope(dom.createElement('div'));
+    scope.setTrigger(0.1);
+    scope.setZoom(3);
+    scope.pushSamples(Float32Array.from({ length: 128 }, (_, i) => Math.sin(i * 0.2)));
+    scope.destroy();
+
+    const lufs = mountLoudnessMeter(dom.createElement('div'));
+    lufs.pushMetrics({ momentary: -11.5, shortTerm: -13.2, integrated: -14.0, truePeak: -0.9 });
+    lufs.setTarget(-16);
+    lufs.destroy();
+
+    const xfer = mountTransferPlot(dom.createElement('div'));
+    xfer.setBode({ cutoffHz: 2200, resonance: 0.7 });
+    xfer.setMode('rt60');
+    xfer.setRt60({ low: 5.0, mid: 3.2, high: 1.1 });
+    xfer.destroy();
+
+    // Pass 7: Additive harmonic drawbars, Euclidean rings, isomorphic lattice, chain rack
+    const harm = mountHarmonicEditor(dom.createElement('div'), { count: 16 });
+    harm.applyPreset('odd');
+    assert.equal(harm.getPartials().length, 16);
+    assert.equal(harm.getPartials()[1], 0);
+    harm.destroy();
+
+    const eucPat = computeEuclidean(16, 5, 0);
+    assert.equal(eucPat.filter(Boolean).length, 5);
+    const euc = mountEuclidean(dom.createElement('div'));
+    euc.setPlayhead(0.5);
+    assert.equal(euc.getRings().length, 4);
+    euc.destroy();
+
+    const lat = mountHarmonicGrid(dom.createElement('div'));
+    lat.setScale(0, 'major');
+    lat.destroy();
+
+    const rack = mountChainRack(dom.createElement('div'));
+    assert.ok(rack.getModules().length >= 5);
+    rack.setLevels({ osc: 0.9 });
+    rack.setInspectedTap(1);
+    rack.destroy();
   } finally {
     dom.restore();
   }
@@ -620,6 +696,9 @@ test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn import
   await walk(join(uiRoot, 'mixing-widgets.js'));
   await walk(join(uiRoot, 'synth-widgets.js'));
   await walk(join(uiRoot, 'workflow-widgets.js'));
+  await walk(join(uiRoot, 'sampler-widgets.js'));
+  await walk(join(uiRoot, 'scope-widgets.js'));
+  await walk(join(uiRoot, 'generative-widgets.js'));
   assert.equal(
     external.has('acorn'),
     false,

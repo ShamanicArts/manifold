@@ -49,3 +49,12 @@ export {
   mountGranularView,
 } from './synth-widgets.js';
 export { mountPianoRoll, mountPatchbay, mountPresetBar } from './workflow-widgets.js';
+export { mountSampleSlicer, mountKeyzoneMap, mountDrumRack } from './sampler-widgets.js';
+export { mountOscilloscope, mountLoudnessMeter, mountTransferPlot } from './scope-widgets.js';
+export {
+  computeEuclidean,
+  mountHarmonicEditor,
+  mountEuclidean,
+  mountHarmonicGrid,
+  mountChainRack,
+} from './generative-widgets.js';

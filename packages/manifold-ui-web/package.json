@@ -51,6 +51,18 @@
       "types": "./workflow-widgets.d.ts",
       "default": "./workflow-widgets.js"
     },
+    "./sampler-widgets": {
+      "types": "./sampler-widgets.d.ts",
+      "default": "./sampler-widgets.js"
+    },
+    "./scope-widgets": {
+      "types": "./scope-widgets.d.ts",
+      "default": "./scope-widgets.js"
+    },
+    "./generative-widgets": {
+      "types": "./generative-widgets.d.ts",
+      "default": "./generative-widgets.js"
+    },
     "./manifold-ui.css": "./manifold-ui.css",
     "./project-view": {
       "types": "./project-view.d.ts",
@@ -104,6 +116,12 @@
     "synth-widgets.d.ts",
     "workflow-widgets.js",
     "workflow-widgets.d.ts",
+    "sampler-widgets.js",
+    "sampler-widgets.d.ts",
+    "scope-widgets.js",
+    "scope-widgets.d.ts",
+    "generative-widgets.js",
+    "generative-widgets.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",
