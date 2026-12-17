@@ -39,9 +39,14 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 ### Rust workspace (`crates/`)
 | Crate | Responsibility |
 |---|---|
-| `crates/manifold-node` | Lightweight zero-bloat node contract (`CustomNode`, `CustomNodeFactory`, `CustomProcessCtx`, `NodeRegistry`, `EventKind`, `SignalKind::Partials`, `receive_resource` / `export_resource` / `apply_command` / `transfer_state_from` / `always_active`) and `manifold-node-v1` dynamic `.wasm` module ABI (`export_node_module!`). |
-| `crates/manifold-pack-fx` | Modular FX DSP pack (22 effects: reverb, shimmer, delays, chorus, phaser, dynamics, saturation, filters) — dynamic `runtime/packs/manifold-fx.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
-| `crates/manifold-pack-spectral` | Spectral/EQ/granular/additive pack (12 nodes: `eq8`, `three-band-eq`, `granulator`, `spectrum-analyzer`, `fft-spectrum`, `phase-vocoder`, `partial-set`, `partial-shape`, `partial-drive`, `partial-morph`, `temporal-resynth`, `sine-bank`) — dynamic `runtime/packs/manifold-spectral.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
+| `crates/manifold-node` | Lightweight zero-bloat node contract (`CustomNode`, `CustomNodeFactory`, `CustomProcessCtx`, `NodeRegistry`, `EventKind`, `SignalKind::{Audio, Control, Midi, Partials, Ambisonics}`, `drain_midi_output`, `receive_resource` / `export_resource` / `apply_command` / `transfer_state_from` / `always_active`) and `manifold-node-v1` dynamic `.wasm` module ABI (`export_node_module!`). |
+| `crates/manifold-faust` | Pure-MIT opt-in adapter bridging Faust-compiled Rust DSP (`faust -lang rust`) into `CustomNode` / `CustomNodeFactory` (zero GPL/LGPL dependencies; never linked by `manifold-core` or `manifold-native`). |
+| `crates/manifold-pack-fx` | Modular FX DSP pack (32 effects: reverb, shimmer, FDN tank, diffuser, early reflections, convolver, OTT multiband dynamics, delays, chorus, phaser, analog filter, wavefolder, modal bank, dynamics, saturation) — dynamic `runtime/packs/manifold-fx.wasm` or optional `rlib`. |
+| `crates/manifold-pack-synth` | Synthesis & physical modeling pack (7 nodes: `wavetable-osc`, `fm-operator`, `plucked-string`, `mseg`, `bowed-string`, `membrane-drum`, `chaos-osc`) — dynamic `runtime/packs/manifold-synth.wasm` or optional `rlib`. |
+| `crates/manifold-pack-spatial` | First-Order Ambisonics (ACN/SN3D) & 3D spatialization pack (7 nodes: `foa-encoder`, `foa-rotator`, `foa-binaural`, `foa-decoder`, `foa-mixer`, `foa-reverb`, `spatial-panner`) — dynamic `runtime/packs/manifold-spatial.wasm` or optional `rlib`. |
+| `crates/manifold-pack-daw` | DAW mixing, timeline & metering pack (7 nodes: `channel-strip`, `bus-mixer`, `clip-player`, `midi-clip`, `automation-lane`, `loudness-meter` EBU R128, `crossfade-router`) — dynamic `runtime/packs/manifold-daw.wasm` or optional `rlib`. |
+| `crates/manifold-pack-compose` | Algorithmic, generative & microtonal composition pack (6 nodes: `euclidean-seq`, `step-sequencer`, `turing-machine`, `chord-engine`, `markov-melody`, `microtonal-mapper`) — dynamic `runtime/packs/manifold-compose.wasm` or optional `rlib`. |
+| `crates/manifold-pack-spectral` | Spectral/EQ/granular/additive pack (13 nodes: `eq8`, `three-band-eq`, `vocoder`, `granulator`, `spectrum-analyzer`, `fft-spectrum`, `phase-vocoder`, `partial-set`, `partial-shape`, `partial-drive`, `partial-morph`, `temporal-resynth`, `sine-bank`) — dynamic `runtime/packs/manifold-spectral.wasm` or optional `rlib`. |
 | `crates/manifold-pack-main` | Multi-voice additive/spectral voice bank pack (`voice_bank/` + `main-voice-bank`) — dynamic `runtime/packs/manifold-main.wasm`, consumed by native hosts through the same `CustomNode` port. |
 | `crates/manifold-pack-sampler` | Sample playback pack (`sample-region`, `sample-instrument`, sample analysis) — dynamic `runtime/packs/manifold-sampler.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
 | `crates/manifold-pack-looper` | Looping & retrospective capture pack (10 nodes: `loop-capture`, `retrospective-capture`, `loop-layer`, `playback-gate`, `transport-state`, `record-state`, `record-mode-policy`, `musical-quantizer`, `tempo-inference`, `forward-commit-scheduler`) — dynamic `runtime/packs/manifold-looper.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
@@ -77,11 +82,12 @@ Before pushing or opening a PR, run the checks matching what you changed:
 ```sh
 # Rust formatting, lints, and tests (every crate except the GUI clients
 # manifold-editor and manifold-ui, which need GTK/WebKit dev headers)
-RUST_PACKAGES="-p manifold-node -p manifold-core -p manifold-native-gui \
-  -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper \
+RUST_PACKAGES="-p manifold-node -p manifold-faust -p manifold-core -p manifold-native-gui \
+  -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-synth \
+  -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-looper \
   -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape \
   -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services \
-  -p manifold-plugin-host -p manifold-clap -p manifold-vst3"
+  -p manifold-plugin-host -p manifold-clap -p manifold-vst3 -p manifold-auv3"
 cargo fmt --all --check
 cargo clippy $RUST_PACKAGES --all-targets -- -D warnings
 cargo test $RUST_PACKAGES
