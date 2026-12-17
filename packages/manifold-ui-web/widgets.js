@@ -1242,6 +1242,13 @@ export function mountSettingsPanel(element, spec = {}) {
   }
 
   element.replaceChildren(card);
+  const paintAll = () => {
+    for (const ctrl of Object.values(controls)) ctrl.paint?.();
+  };
+  paintAll();
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    globalThis.requestAnimationFrame(paintAll);
+  }
 
   return {
     element: card,
@@ -1259,9 +1266,7 @@ export function mountSettingsPanel(element, spec = {}) {
     setMeta(text) {
       if (metaEl) metaEl.textContent = String(text ?? '');
     },
-    paint() {
-      for (const ctrl of Object.values(controls)) ctrl.paint?.();
-    },
+    paint: paintAll,
     onChange(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);

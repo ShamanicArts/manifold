@@ -322,11 +322,20 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   };
   document.addEventListener?.('pointerdown', closeOnOutsidePointer);
 
+  const resizeObserver =
+    typeof globalThis.ResizeObserver === 'function'
+      ? new globalThis.ResizeObserver(() => paint())
+      : null;
+  resizeObserver?.observe(element);
+
   element.dataset.value = String(options[selected]?.value ?? '');
   element.dataset.selectedIndex = String(selected);
   element.dataset.optionCount = String(options.length);
   element.setAttribute('aria-valuetext', options[selected]?.label ?? '---');
   paint();
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    globalThis.requestAnimationFrame(() => paint());
+  }
 
   return {
     element,
@@ -357,6 +366,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     },
     destroy() {
       close();
+      resizeObserver?.disconnect();
       document.removeEventListener?.('pointerdown', closeOnOutsidePointer);
       overlay.remove();
       element.replaceChildren();

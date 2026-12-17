@@ -1,0 +1,371 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import {
+  MANIFOLD_PALETTE,
+  mountButton,
+  mountDropdown,
+  mountKnob,
+  mountMeter,
+  mountNumberBox,
+  mountSegmented,
+  mountSettingsPanel,
+  mountToggle,
+  mountXYPad,
+} from '../../packages/manifold-ui-web/widgets.js';
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+
+function installMiniDom() {
+  const makeClassList = (el) => {
+    const set = new Set();
+    const sync = () => {
+      el._className = [...set].join(' ');
+    };
+    return {
+      add(...names) {
+        for (const n of names) if (n) set.add(n);
+        sync();
+      },
+      remove(...names) {
+        for (const n of names) set.delete(n);
+        sync();
+      },
+      toggle(name, force) {
+        const on = force === undefined ? !set.has(name) : Boolean(force);
+        if (on) set.add(name);
+        else set.delete(name);
+        sync();
+        return on;
+      },
+      contains: (name) => set.has(name),
+      reset(str) {
+        set.clear();
+        for (const n of String(str ?? '')
+          .split(/\s+/)
+          .filter(Boolean))
+          set.add(n);
+        sync();
+      },
+    };
+  };
+  const createElement = (tag) => {
+    const listeners = new Map();
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      children: [],
+      parentElement: null,
+      dataset: {},
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      tabIndex: 0,
+      clientWidth: 200,
+      clientHeight: 28,
+      _className: '',
+      style: {},
+      get className() {
+        return this._className;
+      },
+      set className(v) {
+        this.classList.reset(v);
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.get(k) ?? null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatch(type, event = {}) {
+        const ev = { preventDefault() {}, ...event, target: this };
+        for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+      },
+      click() {
+        if (!this.disabled) this.dispatch('click');
+      },
+      focus() {},
+      select() {},
+      contains(target) {
+        return target === this || this.children.some((c) => c.contains?.(target));
+      },
+      getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 28, width: 200, height: 28 }),
+      getContext: () => ({
+        save() {},
+        restore() {},
+        setTransform() {},
+        scale() {},
+        clearRect() {},
+        fillRect() {},
+        fillText() {},
+        beginPath() {},
+        rect() {},
+        roundRect() {},
+        arc() {},
+        moveTo() {},
+        lineTo() {},
+        fill() {},
+        stroke() {},
+        clip() {},
+        measureText: (t) => ({ width: String(t).length * 7 }),
+      }),
+      append(...nodes) {
+        for (const n of nodes) {
+          if (!n) continue;
+          n.parentElement = this;
+          this.children.push(n);
+        }
+      },
+      replaceChildren(...nodes) {
+        for (const c of this.children) c.parentElement = null;
+        this.children = [];
+        this.append(...nodes);
+      },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      },
+    };
+    el.classList = makeClassList(el);
+    return el;
+  };
+  const body = createElement('body');
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    devicePixelRatio: globalThis.devicePixelRatio,
+  };
+  globalThis.document = {
+    body,
+    createElement,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.window = { devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} };
+  globalThis.devicePixelRatio = 1;
+  return {
+    createElement,
+    restore: () => Object.assign(globalThis, prev),
+  };
+}
+
+test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, knob, xypad, meter, settings panel', () => {
+  const dom = installMiniDom();
+  try {
+    // Dropdown (ported from dropdown.lua)
+    const dropSlot = dom.createElement('div');
+    const dropEvents = [];
+    const drop = mountDropdown(dropSlot, {
+      label: 'Scale',
+      options: ['Major', 'Minor', 'Dorian'],
+      value: 0,
+      onChange: (v) => dropEvents.push(v),
+    });
+    assert.equal(drop.getValue(), 0);
+    dropSlot.dispatch('keydown', { key: 'ArrowDown' });
+    assert.equal(drop.getValue(), 1);
+    assert.deepEqual(dropEvents, [1]);
+    drop.destroy();
+
+    // Toggle (ported from toggle.lua)
+    const togSlot = dom.createElement('div');
+    const togEvents = [];
+    const tog = mountToggle(togSlot, {
+      label: 'Send MIDI clock',
+      value: false,
+      onChange: (v) => togEvents.push(v),
+    });
+    togSlot.click();
+    assert.equal(tog.getValue(), true);
+    assert.deepEqual(togEvents, [true]);
+    tog.destroy();
+
+    // Segmented (ported from segmented.lua)
+    const segSlot = dom.createElement('div');
+    const segEvents = [];
+    const seg = mountSegmented(segSlot, {
+      label: 'Sync',
+      options: [
+        { label: 'Standalone', value: 'standalone' },
+        { label: 'MIDI', value: 'midi' },
+        { label: 'Link', value: 'link', disabled: true },
+      ],
+      value: 'standalone',
+      onChange: (v) => segEvents.push(v),
+    });
+    seg.element.dispatch('keydown', { key: 'ArrowRight' });
+    assert.equal(seg.getValue(), 'midi');
+    assert.deepEqual(segEvents, ['midi']);
+    // Disabled 'link' is skipped, wraps back to standalone
+    seg.element.dispatch('keydown', { key: 'ArrowRight' });
+    assert.equal(seg.getValue(), 'standalone');
+    seg.destroy();
+
+    // NumberBox (ported from numberbox.lua with flanking −/+)
+    const numSlot = dom.createElement('div');
+    const numEvents = [];
+    const num = mountNumberBox(numSlot, {
+      label: 'Tempo',
+      value: 120,
+      min: 30,
+      max: 240,
+      step: 1,
+      unit: 'BPM',
+      onChange: (v) => numEvents.push(v),
+    });
+    numSlot.dispatch('pointerdown', { clientX: 195, clientY: 14 }); // hits '+' button
+    assert.equal(num.getValue(), 121);
+    numSlot.dispatch('pointerdown', { clientX: 5, clientY: 14 }); // hits '−' button
+    assert.equal(num.getValue(), 120);
+    numSlot.dispatch('keydown', { key: 'ArrowUp', shiftKey: true });
+    assert.equal(num.getValue(), 130);
+    assert.deepEqual(numEvents, [121, 120, 130]);
+    num.destroy();
+
+    // Button (ported from button.lua)
+    const btnSlot = dom.createElement('div');
+    let clicks = 0;
+    const btn = mountButton(btnSlot, {
+      label: 'Re-sync',
+      variant: 'primary',
+      onClick: () => clicks++,
+    });
+    btnSlot.click();
+    assert.equal(clicks, 1);
+    btn.destroy();
+
+    // Knob (ported from knob.lua)
+    const knobSlot = dom.createElement('div');
+    const knob = mountKnob(knobSlot, { label: 'Drive', min: 0, max: 10, value: 5 });
+    knob.setValue(7.5, false);
+    assert.equal(knob.getValue(), 7.5);
+    knob.destroy();
+
+    // XYPad (ported from xypad.lua)
+    const xySlot = dom.createElement('div');
+    const xyEvents = [];
+    const xy = mountXYPad(xySlot, { x: 0.5, y: 0.5, onChange: (x, y) => xyEvents.push([x, y]) });
+    xy.setValues(0.25, 0.75, true);
+    assert.deepEqual(xy.getValues(), { x: 0.25, y: 0.75 });
+    assert.deepEqual(xyEvents, [[0.25, 0.75]]);
+    xy.destroy();
+
+    // Meter (ported from meter.lua)
+    const meterSlot = dom.createElement('div');
+    const meter = mountMeter(meterSlot, { value: 0.4 });
+    meter.setValue(0.8);
+    assert.equal(meter.getValue(), 0.8);
+    meter.destroy();
+
+    // SettingsPanel composing real Manifold widgets
+    const panelSlot = dom.createElement('div');
+    const panel = mountSettingsPanel(panelSlot, {
+      title: 'Sync',
+      accent: MANIFOLD_PALETTE.cyan.colour,
+      columns: 2,
+      items: [
+        {
+          key: 'clock',
+          type: 'segmented',
+          options: ['Standalone', 'MIDI', 'Link'],
+          value: 0,
+          span: 'full',
+        },
+        { key: 'bpm', type: 'number', label: 'Tempo', value: 120, min: 30, max: 300, unit: 'BPM' },
+        { key: 'send', type: 'toggle', label: 'Send MIDI clock', value: false },
+        {
+          key: 'bright',
+          type: 'slider',
+          label: 'Brightness',
+          min: 0,
+          max: 100,
+          value: 85,
+          palette: 'amber',
+          span: 'full',
+        },
+      ],
+    });
+    panel.controls.send.element.click();
+    assert.equal(panel.get('send'), true);
+    panel.set('bpm', 128);
+    assert.equal(panel.get('bpm'), 128);
+    panel.destroy();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn imports', async () => {
+  const seen = new Set();
+  const external = new Set();
+  const manifoldRoot = join(REPO_ROOT, 'packages/manifold');
+  const uiRoot = join(REPO_ROOT, 'packages/manifold-ui-web');
+  const pkgMap = {
+    '@shamanicarts/manifold': join(manifoldRoot, 'index.js'),
+    '@shamanicarts/manifold/graph': join(manifoldRoot, 'graph.js'),
+    '@shamanicarts/manifold/browser': join(manifoldRoot, 'browser.js'),
+    '@shamanicarts/manifold/presentation': join(manifoldRoot, 'presentation.js'),
+    '@shamanicarts/manifold/live-project': join(manifoldRoot, 'live-project.js'),
+  };
+
+  async function walk(file) {
+    const abs = resolve(file);
+    if (seen.has(abs)) return;
+    seen.add(abs);
+    const src = await readFile(abs, 'utf8');
+    const re = /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+    for (const match of src.matchAll(re)) {
+      const spec = match[1];
+      if (spec.startsWith('.')) await walk(resolve(dirname(abs), spec));
+      else if (pkgMap[spec]) await walk(pkgMap[spec]);
+      else external.add(spec);
+    }
+  }
+
+  await walk(join(uiRoot, 'index.js'));
+  await walk(join(uiRoot, 'widgets.js'));
+  assert.equal(
+    external.has('acorn'),
+    false,
+    `manifold-ui-web must not pull in acorn; found externals: ${[...external].join(', ')}`,
+  );
+});
+
+test('manifold init --instrument --web scaffolds a Manifold House UI index.html shell', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'manifold-init-web-'));
+  try {
+    const cli = join(REPO_ROOT, 'packages/manifold/cli.js');
+    await execFileAsync(process.execPath, [cli, 'init', dir, '--instrument', '--web']);
+    assert.ok(existsSync(join(dir, 'instrument.js')));
+    assert.ok(existsSync(join(dir, 'index.html')));
+    assert.ok(existsSync(join(dir, 'package.json')));
+    const html = await readFile(join(dir, 'index.html'), 'utf8');
+    assert.ok(html.includes('project-view.css'));
+    assert.ok(html.includes('mountDeviceView'));
+    assert.ok(html.includes('mountSettingsPanel'));
+    assert.ok(html.includes('mountButton'));
+    const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+    assert.ok(pkg.dependencies['@shamanicarts/manifold-ui-web']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
