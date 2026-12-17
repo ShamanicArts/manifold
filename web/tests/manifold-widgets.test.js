@@ -37,6 +37,11 @@ import {
   mountStepGrid,
   mountWaveform,
 } from '../../packages/manifold-ui-web/dsp-widgets.js';
+import {
+  mountDynamicsHistory,
+  mountSpectrum,
+  mountVectorscope,
+} from '../../packages/manifold-ui-web/analysis-widgets.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -435,6 +440,46 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     seq.clear();
     assert.equal(seq.getGrid()[0][2], false);
     seq.destroy();
+
+    // Pass 1: Real-time metering & spectral analysis widgets
+    const specWidget = mountSpectrum(dom.createElement('div'), { mode: 'fft', bins: 64 });
+    specWidget.pushBins(new Float32Array(64).fill(-24));
+    specWidget.setMode('split');
+    assert.equal(specWidget.getMode(), 'split');
+    specWidget.setMode('waterfall');
+    assert.equal(specWidget.getMode(), 'waterfall');
+    specWidget.resetPeaks();
+    specWidget.destroy();
+
+    const vec = mountVectorscope(dom.createElement('div'));
+    // Perfectly correlated mono signal -> correlation moves toward +1
+    const mono = Float32Array.from({ length: 128 }, (_, i) => Math.sin(i * 0.2));
+    for (let k = 0; k < 12; k++) vec.pushStereo(mono, mono);
+    assert.ok(
+      vec.getCorrelation() > 0.95,
+      `expected mono correlation > 0.95, got ${vec.getCorrelation()}`,
+    );
+    // Anti-phase stereo signal -> correlation drops negative
+    const inv = mono.map((v) => -v);
+    for (let k = 0; k < 18; k++) vec.pushStereo(mono, inv);
+    assert.ok(
+      vec.getCorrelation() < -0.5,
+      `expected anti-phase correlation < -0.5, got ${vec.getCorrelation()}`,
+    );
+    vec.destroy();
+
+    const dyn = mountDynamicsHistory(dom.createElement('div'), { thresholdDb: -12 });
+    dyn.pushFrame({
+      inputDb: -6,
+      outputDb: -10,
+      grDb: -4,
+      lufsM: -10.5,
+      lufsS: -11.2,
+      truePeakDb: -0.5,
+    });
+    dyn.setThreshold(-16);
+    dyn.resetPeaks();
+    dyn.destroy();
   } finally {
     dom.restore();
   }
@@ -471,6 +516,7 @@ test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn import
   await walk(join(uiRoot, 'theme.js'));
   await walk(join(uiRoot, 'widgets.js'));
   await walk(join(uiRoot, 'dsp-widgets.js'));
+  await walk(join(uiRoot, 'analysis-widgets.js'));
   assert.equal(
     external.has('acorn'),
     false,

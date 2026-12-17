@@ -35,6 +35,10 @@
       "types": "./dsp-widgets.d.ts",
       "default": "./dsp-widgets.js"
     },
+    "./analysis-widgets": {
+      "types": "./analysis-widgets.d.ts",
+      "default": "./analysis-widgets.js"
+    },
     "./manifold-ui.css": "./manifold-ui.css",
     "./project-view": {
       "types": "./project-view.d.ts",
@@ -80,6 +84,8 @@
     "theme.d.ts",
     "dsp-widgets.js",
     "dsp-widgets.d.ts",
+    "analysis-widgets.js",
+    "analysis-widgets.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",
