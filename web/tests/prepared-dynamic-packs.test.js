@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createEffect, chorus, reverb, limiter, defineCustomNode } from '../../packages/manifold/index.js';
+import { createEffect, createFmSynth, createModalSynth, chorus, reverb, limiter, defineCustomNode } from '../../packages/manifold/index.js';
 import { BrowserDeviceHost } from '../../packages/manifold/device-browser.js';
 
 const registered = new Map();
@@ -198,6 +198,39 @@ test('BrowserDeviceHost runs caller `modules` (manifold-node-v1) in prepared mod
     assert.equal(processor.nodeModules.slots.size, 1);
     const out = render(processor, 16);
     assert.ok(out.left.every(Number.isFinite) && energy(out.left) > 1e-3 && energy(out.right) > 1e-3);
+    assert.equal(host.diagnostics.rustProcessingFailures, 0);
+    assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+  } finally { await host.close(); }
+});
+
+test('BrowserDeviceHost.replaceDevice hot-swaps synths across packs with zero callback allocs and click-free deglitch', async () => {
+  installBrowserShells();
+  const modal = createModalSynth({ voices: 2, preset: 'marimba' });
+  const fm = createFmSynth({ voices: 2, preset: 'epiano' });
+  const host = new BrowserDeviceHost(fakeContext());
+  try {
+    await host.prepare(modal);
+    const processor = processors.at(-1);
+    await host.sendMidi('midi', { type: 'noteOn', note: 60, velocity: 115, channel: 0 });
+    const before = render(processor, 4);
+    const lastSampleL = before.left.at(-1);
+    assert.ok(energy(before.left) > 1e-4, 'initial synth renders audio');
+
+    // Hot-swap to a completely different synth topology (also dynamically loading manifold-synth.wasm).
+    await host.replaceDevice(fm);
+    assert.ok('mod1Ratio' in host.controls, 'controls updated to FM synth');
+    assert.ok(!('strikePos' in host.controls), 'old modal controls retired');
+    assert.equal(host.presets[0].name, 'DX Electric Piano');
+
+    // First block after swap must smoothly deglitch from the previous output sample (no step click).
+    const boundary = render(processor, 3);
+    const firstJumpL = Math.abs(boundary.left[0] - lastSampleL);
+    assert.ok(firstJumpL < 0.05, `boundary step should be deglitched smoothly, got jump ${firstJumpL}`);
+
+    // Play a note on the new FM synth on the exact same AudioWorkletProcessor!
+    await host.sendMidi('midi', { type: 'noteOn', note: 64, velocity: 110, channel: 0 });
+    const after = render(processor, 12);
+    assert.ok(after.left.every(Number.isFinite) && energy(after.left) > 1e-4, 'swapped FM synth renders audio');
     assert.equal(host.diagnostics.rustProcessingFailures, 0);
     assert.equal(host.diagnostics.rustCallbackAllocations, 0);
   } finally { await host.close(); }

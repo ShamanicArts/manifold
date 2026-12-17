@@ -108,15 +108,15 @@ export class BrowserDeviceHost {
     return this.#presets;
   }
 
-  async prepare(device) {
-    if (this.#started || this.#closed)
-      throw new Error('Create a new host to prepare another device');
-    const lowered = lowerDevice(device);
+  #adoptDevice(device, lowered) {
     const { graph, project } = lowered;
-    this.#started = true;
-    await this.#host.prepare(project);
-    if (this.#closed) throw new Error('Device host was closed during preparation');
     this.#device = device;
+    this.#instances.clear();
+    this.#midi.clear();
+    this.#byName.clear();
+    this.#byPath.clear();
+    this.#values.clear();
+    this.#latestControlSeq.clear();
     for (const instance of project.instances) {
       this.#instances.set(instance.path, instance.nodeId);
       const short = instance.path
@@ -140,7 +140,6 @@ export class BrowserDeviceHost {
       Object.fromEntries([...this.#byName].map(([name, entry]) => [name, entry.meta])),
     );
     this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
-    this.#routing = new BrowserAudioRouting(this.#context, this.#host);
     this.#session = new LiveGraphSession(
       graph,
       (route) => this.#host.setRoute(route),
@@ -149,6 +148,30 @@ export class BrowserDeviceHost {
       (edits) => this.#host.setParameterBatch(edits),
       () => this.#host.readPublishedParameters(),
     );
+  }
+
+  async prepare(device) {
+    if (this.#started || this.#closed)
+      throw new Error('Create a new host to prepare another device');
+    const lowered = lowerDevice(device);
+    const { project } = lowered;
+    this.#started = true;
+    await this.#host.prepare(project);
+    if (this.#closed) throw new Error('Device host was closed during preparation');
+    this.#routing = new BrowserAudioRouting(this.#context, this.#host);
+    this.#adoptDevice(device, lowered);
+    return this;
+  }
+
+  /** Compile another Device with the same I/O layout off the audio thread and swap
+   *  atomically at the next audio block boundary without stopping audio (prepared mode). */
+  async replaceDevice(device) {
+    this.#requireReady();
+    const lowered = lowerDevice(device);
+    const { project } = lowered;
+    await this.#host.replaceGraph(project);
+    if (this.#closed) throw new Error('Device host was closed during replacement');
+    this.#adoptDevice(device, lowered);
     return this;
   }
 

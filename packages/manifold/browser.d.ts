@@ -25,6 +25,7 @@ export interface StartedDevice
     | 'values'
     | 'controls'
     | 'presets'
+    | 'diagnostics'
     | 'setControl'
     | 'setControls'
     | 'loadPreset'
@@ -35,10 +36,12 @@ export interface StartedDevice
   > {
   /** The AudioContext driving this device (either supplied or created by startInstrument). */
   readonly context: AudioContext;
+  /** Hot-swap to another compatible Device off the audio thread without stopping audio (prepared mode). */
+  replaceDevice(device: ReturnType<typeof createEffect>): Promise<void>;
 }
 
 type MidiSent = ReturnType<BrowserDeviceHost['sendMidi']>;
-export interface StartedInstrument extends StartedDevice {
+export interface StartedInstrument extends Omit<StartedDevice, 'replaceDevice'> {
   /** MIDI note and velocity are 0–127. Velocity defaults to 100. Channel is 0–15, default 0. */
   noteOn(note: number, velocity?: number, channel?: number): MidiSent;
   noteOff(note: number, channel?: number): MidiSent;
@@ -47,6 +50,8 @@ export interface StartedInstrument extends StartedDevice {
   controlChange(controller: number, value: number, channel?: number): MidiSent;
   /** 14-bit bend from 0 to 16383; 8192 is the centre. */
   pitchBend(value: number, channel?: number): MidiSent;
+  /** Hot-swap to another compatible instrument off the audio thread without stopping audio (prepared mode). */
+  replaceDevice(instrument: ReturnType<typeof createInstrument>): Promise<void>;
 }
 
 /** Start from a user gesture. Uses prepared execution when cross-origin isolated,

@@ -61,8 +61,15 @@ function player(context, host, close, extra = {}) {
     get values() {
       return host.values;
     },
-    controls: host.controls,
-    presets: host.presets,
+    get controls() {
+      return host.controls;
+    },
+    get presets() {
+      return host.presets;
+    },
+    get diagnostics() {
+      return host.diagnostics;
+    },
     setControl: (control, value) => host.setControl(control, value),
     setControls: (values) => host.setControls(values),
     loadPreset: (name) => host.loadPreset(name),
@@ -92,6 +99,17 @@ export async function startInstrument(instrument, options = {}) {
     controlChange: (controller, value, channel = 0) =>
       midi({ type: 'controlChange', controller, value, channel }),
     pitchBend: (value, channel = 0) => midi({ type: 'pitchBend', value, channel }),
+    replaceDevice: async (next) => {
+      if (
+        !isDevice(next) ||
+        next.inputs.midi?.signal !== 'midi' ||
+        next.outputs.audio?.signal !== 'audio'
+      )
+        throw new TypeError(
+          'Expected an instrument with a MIDI input named "midi" and an output named "audio"',
+        );
+      await host.replaceDevice(next);
+    },
   });
 }
 
@@ -105,5 +123,15 @@ export async function startEffect(effect, { input, ...options } = {}) {
   if (!input?.context || typeof input.connect !== 'function')
     throw new TypeError('Pass a Web Audio source to startEffect(effect, { input })');
   const { context, host, close } = await start(effect, options, input);
-  return player(context, host, close);
+  return player(context, host, close, {
+    replaceDevice: async (next) => {
+      if (
+        !isDevice(next) ||
+        next.inputs.audio?.signal !== 'audio' ||
+        next.outputs.audio?.signal !== 'audio'
+      )
+        throw new TypeError('Expected an effect with an input and output named "audio"');
+      await host.replaceDevice(next);
+    },
+  });
 }
