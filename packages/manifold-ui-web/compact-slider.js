@@ -1,5 +1,8 @@
 // Direct browser port of manifold/ui/widgets/slider.lua's compact retained
-// display list and mouse mapping. The Canvas commands below follow that list.
+// display list and mouse mapping, upgraded to react live to Manifold themes
+// and optional skin renderer hooks (`theme.renderers.slider`).
+import { onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
+
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const round = (value) => Math.floor(value + 0.5);
 
@@ -58,8 +61,8 @@ export function drawText(ctx, text, x, y, width, height, color, align, fontSize)
 }
 
 export function mountCompactSlider(element, spec = {}) {
-  const DEFAULT_STYLE = { colour: '#6e9cd2', bg: '#1b1f26' };
-  let style = { ...DEFAULT_STYLE, ...(spec.style ?? {}) };
+  const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
+  let explicitStyle = spec.style ? { ...spec.style } : null;
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
@@ -79,7 +82,7 @@ export function mountCompactSlider(element, spec = {}) {
   let dragging = false;
   let pointerAnchor;
   let fineDrag = false;
-  let onChange = () => {};
+  let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
   const logarithmic = spec.scale === 'log' && min > 0 && max > min;
   const exponential = spec.scale === 'exp' && max > min;
   const toUnit = (next) =>
@@ -105,10 +108,26 @@ export function mountCompactSlider(element, spec = {}) {
     return `${value.toFixed(2)}${suffix}`;
   }
 
+  function currentStyle(theme) {
+    if (paletteKey) return resolvePalettePair(theme, paletteKey);
+    if (explicitStyle) {
+      const base = resolvePalettePair(theme, 'blue');
+      const colour = explicitStyle.colour ?? explicitStyle.color ?? base.colour;
+      const bg =
+        theme.trackStyle === 'recessed' && !spec.preserveBg
+          ? theme.surfaces.well
+          : (explicitStyle.bg ?? base.bg);
+      return { colour, bg, text: explicitStyle.text };
+    }
+    return resolvePalettePair(theme, 'blue');
+  }
+
   function paint() {
     const width = element.clientWidth;
     const height = element.clientHeight;
     if (!width || !height) return;
+    const theme = resolveTheme(element);
+    const style = currentStyle(theme);
     const scale = element.getBoundingClientRect().width / width;
     const ratio = Math.min((devicePixelRatio || 1) * scale, 3);
     const pixelWidth = Math.round(width * ratio);
@@ -120,14 +139,41 @@ export function mountCompactSlider(element, spec = {}) {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    fillRoundedRect(ctx, 0, 0, width, height, 2, style.bg);
-    const fill = dragging
-      ? brighten(style.colour, 20)
-      : hovered
-        ? brighten(style.colour, 10)
-        : style.colour;
+
     const baseT = clamp(toUnit(value), 0, 1);
-    const fontSize = spec.fontSize ?? Math.min(10, Math.max(7, height - 4));
+    const fontSize = spec.fontSize ?? Math.min(10.5, Math.max(8, height - 13));
+    const valueText = spec.showValue !== false ? formatValue() : '';
+
+    if (typeof theme.renderers?.slider === 'function') {
+      theme.renderers.slider(ctx, {
+        width,
+        height,
+        unit: baseT,
+        value,
+        min,
+        max,
+        colour: style.colour,
+        bg: style.bg,
+        label,
+        valueText,
+        hovered,
+        dragging,
+        fontSize,
+        bidirectional: Boolean(spec.bidirectional),
+        theme,
+      });
+      return;
+    }
+
+    const r = theme.radii.control;
+    const isLight = theme.mode === 'light';
+    fillRoundedRect(ctx, 0, 0, width, height, r, style.bg);
+    const fill = dragging
+      ? brighten(style.colour, isLight ? -16 : 20)
+      : hovered
+        ? brighten(style.colour, isLight ? -8 : 10)
+        : style.colour;
+
     if (spec.bidirectional) {
       const centerX = round(
         width * clamp(((min + max) / 2 - min) / Math.max(0.001, max - min), 0, 1),
@@ -139,44 +185,75 @@ export function mountCompactSlider(element, spec = {}) {
         0,
         Math.abs(valueX - centerX),
         height,
-        2,
+        r,
         fill,
       );
-      ctx.fillStyle = rgba(0x70e2e8f0);
+      ctx.fillStyle = isLight ? 'rgba(26,28,32,0.45)' : rgba(0x70e2e8f0);
       ctx.fillRect(Math.max(0, centerX - 1), 2, 2, Math.max(1, height - 4));
     } else {
-      fillRoundedRect(ctx, 0, 0, Math.max(0, round(width * baseT)), height, 2, fill);
+      fillRoundedRect(ctx, 0, 0, Math.max(0, round(width * baseT)), height, r, fill);
     }
-    fillRoundedRect(ctx, 0, 0, width, height, 2, hovered ? 0x50000000 : 0x44000000);
+
+    if (isLight) {
+      strokeRoundedRect(
+        ctx,
+        0.5,
+        0.5,
+        width - 1,
+        height - 1,
+        r,
+        hovered || dragging ? theme.surfaces.borderStrong : theme.surfaces.border,
+        1,
+      );
+    } else {
+      fillRoundedRect(ctx, 0, 0, width, height, r, hovered ? 0x36000000 : 0x2a000000);
+      if (theme.radii.control === 0 || theme.trackStyle === 'recessed') {
+        strokeRoundedRect(
+          ctx,
+          0.5,
+          0.5,
+          width - 1,
+          height - 1,
+          r,
+          hovered || dragging ? theme.surfaces.borderStrong : theme.surfaces.border,
+          1,
+        );
+      }
+    }
+
+    const textColor = style.text ?? (isLight ? '#14161a' : '#f4f7fb');
+    const valColor = style.text ?? (isLight ? '#1a1c20' : '#e4eaf3');
+    const shadowColor = isLight ? 'rgba(255,255,255,0.55)' : 0x90000000;
+
     if (label) {
       let caption = label,
         labelWidth = Math.max(1, width - 6);
       if (spec.fitLabel && spec.showValue !== false) {
         ctx.font = `${fontSize}px sans-serif`;
-        labelWidth = Math.max(1, width - ctx.measureText(formatValue()).width - 18);
+        labelWidth = Math.max(1, width - ctx.measureText(valueText).width - 18);
         if (ctx.measureText(caption).width > labelWidth - 8) {
           while (caption.length && ctx.measureText(caption + '…').width > labelWidth - 8)
             caption = caption.slice(0, -1);
           caption += '…';
         }
       }
-      drawText(ctx, caption, 4, 1, labelWidth, height, 0xb0000000, 'left', fontSize);
-      drawText(ctx, caption, 3, 0, labelWidth, height, style.text ?? 0xfff8fafc, 'left', fontSize);
+      if (!isLight) drawText(ctx, caption, 4, 1, labelWidth, height, shadowColor, 'left', fontSize);
+      drawText(ctx, caption, 3, 0, labelWidth, height, textColor, 'left', fontSize);
     }
-    if (spec.showValue !== false) {
-      const formatted = formatValue();
-      drawText(ctx, formatted, 4, 1, Math.max(1, width - 6), height, 0xb0000000, 'right', fontSize);
-      drawText(
-        ctx,
-        formatted,
-        3,
-        0,
-        Math.max(1, width - 6),
-        height,
-        style.text ?? 0xffe2e8f0,
-        'right',
-        fontSize,
-      );
+    if (valueText) {
+      if (!isLight)
+        drawText(
+          ctx,
+          valueText,
+          4,
+          1,
+          Math.max(1, width - 6),
+          height,
+          shadowColor,
+          'right',
+          fontSize,
+        );
+      drawText(ctx, valueText, 3, 0, Math.max(1, width - 6), height, valColor, 'right', fontSize);
     }
   }
 
@@ -259,15 +336,18 @@ export function mountCompactSlider(element, spec = {}) {
   element.setAttribute('aria-valuenow', String(value));
   element.setAttribute('aria-valuetext', formatValue());
   element.setAttribute('aria-label', label);
+  const unsubTheme = onThemeChange(() => paint());
+  let resizeObserver = null;
+  if (typeof globalThis.ResizeObserver === 'function') {
+    resizeObserver = new globalThis.ResizeObserver(() => paint());
+    resizeObserver.observe(element);
+  }
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => paint());
   return {
     getValue: () => value,
     setValue,
     setStyle(next) {
-      const merged = { ...DEFAULT_STYLE, ...(next ?? {}) };
-      if (merged.colour === style.colour && merged.bg === style.bg && merged.text === style.text)
-        return;
-      style = merged;
+      explicitStyle = next ? { ...next } : null;
       paint();
     },
     setLabel(next) {
@@ -280,5 +360,10 @@ export function mountCompactSlider(element, spec = {}) {
       onChange = callback;
     },
     paint,
+    destroy() {
+      unsubTheme();
+      resizeObserver?.disconnect();
+      canvas.remove();
+    },
   };
 }

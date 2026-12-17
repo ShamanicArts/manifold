@@ -5,6 +5,7 @@ pub use egui;
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde::Deserialize;
 pub mod gesture;
+pub mod theme;
 pub mod widgets;
 
 #[derive(Clone, Default, Deserialize)]
@@ -124,9 +125,17 @@ pub struct ProjectView {
     /// Controls moved by the gesture in progress, with the value each had when
     /// it began. Releasing the pointer turns them into one deliberate edit.
     gesture_from: std::collections::BTreeMap<String, (f64, f64)>,
+    /// Active Manifold theme tokens (shared across web and native egui faces).
+    pub theme: theme::Theme,
 }
 
 impl ProjectView {
+    pub fn set_theme(&mut self, theme: theme::Theme) {
+        self.theme = theme;
+        if let Some(ctx) = &self.repaint {
+            ctx.request_repaint();
+        }
+    }
     pub fn receive(&mut self, json: &str) -> Result<(), serde_json::Error> {
         let next: ViewSnapshot = serde_json::from_str(json)?;
         let removed: Vec<_> =
@@ -901,11 +910,14 @@ impl ProjectView {
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         self.control_geometry.clear();
         self.repaint = Some(ui.ctx().clone());
-        ui.ctx().set_theme(egui::Theme::Dark);
-        ui.visuals_mut().clone_from(&egui::Visuals::dark());
-        ui.visuals_mut().override_text_color = Some(Color32::from_rgb(218, 225, 240));
+        ui.ctx().set_theme(if self.theme.light {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        });
+        self.theme.apply_visuals(ui.ctx());
         ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, Color32::from_rgb(11, 17, 27));
+            .rect_filled(ui.max_rect(), 0.0, self.theme.canvas);
         egui::ScrollArea::vertical().show(ui, |ui| self.draw(ui));
     }
 }

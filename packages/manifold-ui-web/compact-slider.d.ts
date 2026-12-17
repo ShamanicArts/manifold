@@ -9,21 +9,24 @@ export interface SliderSpec {
   bidirectional?: boolean;
   fitLabel?: boolean;
   fontSize?: number;
-  scale?: 'linear' | 'log';
+  scale?: 'linear' | 'log' | 'exp';
+  palette?: string;
+  preserveBg?: boolean;
   format?: (value: number) => string;
-  style?: { colour?: string; bg?: string; text?: string };
+  onChange?: (value: number) => void;
+  style?: { colour?: string; color?: string; bg?: string; text?: string };
 }
-export function mountCompactSlider(
-  element: HTMLElement,
-  spec?: SliderSpec,
-): {
+export type CompactSliderSpec = SliderSpec;
+export interface CompactSliderHandle {
   getValue(): number;
   setValue(value: number, emit?: boolean): void;
   setLabel(label: string): void;
-  setStyle(style: NonNullable<SliderSpec['style']>): void;
+  setStyle(style: NonNullable<SliderSpec['style']> | null): void;
   onChange(callback: (value: number) => void): void;
   paint(): void;
-};
+  destroy(): void;
+}
+export function mountCompactSlider(element: HTMLElement, spec?: SliderSpec): CompactSliderHandle;
 export function rgba(colour: number | string): string;
 export function brighten(hex: string, amount: number): string;
 export function darken(hex: string, amount: number): string;
