@@ -124,6 +124,10 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold-ui-web/theme": "/node_modules/@shamanicarts/manifold-ui-web/theme.js",
     "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
     "@shamanicarts/manifold-ui-web/dsp-widgets": "/node_modules/@shamanicarts/manifold-ui-web/dsp-widgets.js",
+    "@shamanicarts/manifold-ui-web/analysis-widgets": "/node_modules/@shamanicarts/manifold-ui-web/analysis-widgets.js",
+    "@shamanicarts/manifold-ui-web/mixing-widgets": "/node_modules/@shamanicarts/manifold-ui-web/mixing-widgets.js",
+    "@shamanicarts/manifold-ui-web/synth-widgets": "/node_modules/@shamanicarts/manifold-ui-web/synth-widgets.js",
+    "@shamanicarts/manifold-ui-web/workflow-widgets": "/node_modules/@shamanicarts/manifold-ui-web/workflow-widgets.js",
     "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
     "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
     "@shamanicarts/manifold-ui-web/diegetic": "/node_modules/@shamanicarts/manifold-ui-web/diegetic.js",
@@ -134,7 +138,7 @@ When serving plain HTML without a bundler:
 <link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
 ```
 
-Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
+Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
@@ -161,14 +165,14 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 
 | Need | Use this Manifold Widget | Never fall back to |
 |---|---|---|
-| Continuous or stepped parameter (DSP or app) | `mountCompactSlider` (`.mf-slider`, theme-aware `palette: 'blue'\|'cyan'\|'violet'\|'pink'\|'amber'\|'green'\|'red'`) | `<input type="range">` |
+| Continuous or stepped parameter (DSP or app) | `mountCompactSlider` (`.mf-slider`, `palette`, optional `modDepth` / `setModulation(depth, colour?)` rim bar) | `<input type="range">` |
 | Long or dynamic list (MIDI ports, Scale, Wave, Theme) | `mountDropdown` (`.mf-dropdown`, canvas trigger + scrollable overlay) | Unstyled `<select>` |
 | Exclusive compact bar (2–4 modes, pattern banks) | `mountSegmented` (`.mf-segmented`) | `<input type="radio">` |
 | Explicit radio group with indicator dots | `mountRadio` (`.mf-radio`) | `<input type="radio">` |
 | Boolean switch (Run, Follow, Oversample, Hold) | `mountToggle` (`.mf-toggle`, distinct `led` / `switch` / `fill` indicator) | `<input type="checkbox">` |
 | Integer / numeric field (BPM, MIDI ch, Voices, Octave) | `mountNumberBox` (`.mf-numberbox`, flanking `−`/`+` + vertical drag + wheel) | `<input type="number">` |
 | Command / action button (`default` / `primary` / `accent` / `danger`) | `mountButton` (`.mf-button`) | Unstyled `<button>` |
-| Rotary parameter dial (arc or Eurorack knurled dial) | `mountKnob` (`.mf-knob`) | Hand-rolled SVG dial |
+| Rotary parameter dial (arc or Eurorack knurled dial) | `mountKnob` (`.mf-knob`, optional Serum/Vital `modDepth` / `setModulation(depth, colour?)` outer modulation ring) | Hand-rolled SVG dial |
 | Circular / annular looper waveform + scrub playhead | `mountDonut` (`.mf-donut`) | Raw `<canvas>` |
 | 2D morph / filter / modulation surface | `mountXYPad` (`.mf-xypad`, 4×4 grid + crosshair) | Raw `<canvas>` |
 | Live peak-hold level / gain-reduction meter | `mountMeter` (`.mf-meter`) | CSS width div |
@@ -181,6 +185,19 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 | Waveshaper / saturation / CV transfer curve | `mountCurve` (`dsp-widgets`) | Raw `<canvas>` |
 | Playable N×M pad surface (Launchpad / MPC hero) | `mountPadGrid` (`dsp-widgets`, glide/pointer play + mode/side rings) | Hand-rolled grid divs |
 | Polyphonic step sequencer grid | `mountStepGrid` (`dsp-widgets`, paint-drag + playhead highlight) | Hand-rolled table |
+| Real-time FFT spectrum / spectrogram waterfall | `mountSpectrum` (`analysis-widgets`, `'fft'\|'waterfall'\|'split'`, peak hold, Hz/Note/dB crosshair) | Raw `<canvas>` |
+| Stereo phase goniometer + correlation meter | `mountVectorscope` (`analysis-widgets`, Lissajous M/S cloud + `-1..+1` phase bar) | Raw `<canvas>` |
+| Scrolling compressor / limiter dynamics history | `mountDynamicsHistory` (`analysis-widgets`, scrolling input + GR trace + draggable threshold) | Raw `<canvas>` |
+| Long-throw vertical IEC console fader + stereo meter | `mountFader` (`mixing-widgets`, `-∞..+12 dB` IEC law, `dbToFaderNorm`/`faderNormToDb`, Shift-fine, dbl-click 0 dB) | Rotated `<input type="range">` |
+| 2D acoustic room & early-reflection spatial panner | `mountSpatialPanner` (`mixing-widgets`, multi-source drag, wheel spread, first-order wall bounces) | Raw `<canvas>` |
+| Modulation routing matrix | `mountModMatrix` (`synth-widgets`, enable/source/bipolar-depth/target rows + add/remove) | Hand-rolled table |
+| Multi-segment curve envelope (MSEG) | `mountMseg` (`synth-widgets`, add/delete points, tension diamonds, grid snap, loop brackets) | Raw `<canvas>` |
+| 3D isometric wavetable ribbon viewer + morph scrub | `mountWavetableView` (`synth-widgets`, drag to morph active slice, harmonic bank synthesis) | Raw `<canvas>` |
+| Granular cloud & multi-slice waveform viewer | `mountGranularView` (`synth-widgets`, draggable L/R loop brackets, spray window, live grain particles) | Raw `<canvas>` |
+| Compact interactive MIDI piano roll + velocity lane | `mountPianoRoll` (`workflow-widgets`, click-add, drag move/resize, velocity stems, playhead) | Hand-rolled grid |
+| Modular Eurorack jack-cable patchbay | `mountPatchbay` (`workflow-widgets`, Audio/CV/Gate/Clock hex jacks, gravity-draped cubic bezier cables) | Hand-rolled SVG |
+| Commercial top preset bar (Prev/Next, Search, A/B, Undo) | `mountPresetBar` (`workflow-widgets`, category search drawer, A/B compare & copy, undo/redo, dirty `*`) | Raw `<select>` |
+| Playable 2-octave instrument keyboard (mouse + QWERTY) | `mountKeyboard` (`index.js` + `manifold-ui.css` horizontal layout) | Hand-rolled key divs |
 | Automatic Device face (presets, grouped controls, keyboard) | `mountDeviceView` (`project-view.css`) | Rebuilding sync by hand |
 
 ### Diegetic Artwork, Projected 3D Panels & Visual Compositions (Already Built-In)
