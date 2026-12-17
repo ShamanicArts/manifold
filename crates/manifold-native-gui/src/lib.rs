@@ -21,6 +21,7 @@
 //! format adapter's existing lock-free queue.
 
 pub mod face;
+pub mod ffi;
 pub mod raster;
 pub mod view;
 #[cfg(target_os = "linux")]
@@ -28,4 +29,5 @@ pub mod x11;
 
 pub use egui;
 pub use face::{HostGesture, PluginFace};
+pub use ffi::ManifoldGui;
 pub use view::{Frame, Inbound, PluginView};

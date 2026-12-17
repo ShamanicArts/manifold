@@ -1,0 +1,40 @@
+[package]
+name = "manifold-auv3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../build/plugin-export.rs"
+description = "MIT-licensed Apple Audio Unit v3 (AUv3) staticlib runtime and zero-WebView native UI bridge for Manifold."
+repository = "https://github.com/ShamanicArts/manifold"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# Official packs + zero-WebView native egui GUI. PsychoScript (`scripting`) is
+# opt-in so AUv3 App Extensions stay sandbox-clean and lean by default.
+default = ["all-packs", "native-gui"]
+all-packs = ["manifold-native/all-packs"]
+pack-fx = ["manifold-native/pack-fx"]
+pack-synth = ["manifold-native/pack-synth"]
+pack-spectral = ["manifold-native/pack-spectral"]
+pack-main = ["manifold-native/pack-main"]
+pack-sampler = ["manifold-native/pack-sampler"]
+pack-looper = ["manifold-native/pack-looper"]
+pack-tape = ["manifold-native/pack-tape"]
+scripting = ["manifold-plugin-host/scripting", "manifold-project-js/scripting"]
+native-gui = ["dep:manifold-native-gui"]
+
+[dependencies]
+crossbeam-queue = "0.3.14"
+libc = "0.2"
+manifold-core = { path = "../manifold-core" }
+manifold-native = { path = "../manifold-native", default-features = false }
+manifold-native-gui = { path = "../manifold-native-gui", optional = true }
+manifold-plugin-host = { path = "../manifold-plugin-host", default-features = false }
+manifold-project-js = { path = "../manifold-project-js", default-features = false }
+serde_json = "1"
+
+[build-dependencies]
+serde_json = "1"
+sha2 = "0.10"

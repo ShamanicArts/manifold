@@ -1,0 +1,1405 @@
+//! MIT-licensed Apple Audio Unit v3 (AUv3) runtime + zero-WebView native egui
+//! view bridge for Manifold.
+//!
+//! Exports a minimal, real-time-safe C ABI (`include/manifold_auv3.h`) linked
+//! as a static library (`libmanifold_auv3.a`) into the thin Objective-C++
+//! `AUAudioUnit` / `AUViewController` App Extension (`macos/`).
+//!
+//! Real-time audio thread discipline:
+//! - `manifold_auv3_render` never acquires locks, allocates/frees heap memory,
+//!   or touches Objective-C/UI state.
+//! - Parameter edits from the host or native UI cross a lock-free
+//!   `ArrayQueue` into the audio thread; `allocate` / `deallocate` prepare and
+//!   retire `GraphRuntime` off the audio thread.
+
+#[allow(dead_code)]
+mod product {
+    include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
+}
+
+use std::collections::BTreeMap;
+use std::ffi::c_char;
+use std::ptr::{self, null, null_mut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crossbeam_queue::ArrayQueue;
+use manifold_core::TransportState;
+use manifold_core::events::{EventKind, TimedEvent};
+use manifold_native::host_buffers::RawHostBlock;
+use manifold_native::parameters::{
+    HOST_SLOT_BASE, HostParameter, HostParameterDisplay, HostSurface, TimedAutomation,
+    host_parameter_displays, host_slots, normalized_host_values,
+};
+use manifold_native::project::NativeProject;
+use manifold_plugin_host::editor::{EditorInbox, EditorRequest, GestureKind};
+use manifold_plugin_host::{
+    GraphHost, ProductMeta, build_presentation as shared_build_presentation, stable_offset_sort,
+};
+use manifold_project_js::package::ProjectPackage;
+
+#[cfg(feature = "native-gui")]
+use manifold_native_gui::ManifoldGui;
+
+const DEFAULT_GRAPH: &[u8] = product::DEFAULT_GRAPH;
+const PARAM_QUEUE_CAP: usize = 1024;
+
+#[repr(C)]
+pub struct ManifoldAuv3ParamInfo {
+    pub address: u64,
+    pub min_value: f32,
+    pub max_value: f32,
+    pub default_value: f32,
+    pub discrete: bool,
+    pub name: [c_char; 128],
+    pub module: [c_char; 128],
+    pub unit: [c_char; 32],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ManifoldAuv3Transport {
+    pub valid: bool,
+    pub playing: bool,
+    pub tempo_bpm: f64,
+    pub ppq_position: f64,
+    pub bar_start_ppq: f64,
+    pub time_sig_num: u16,
+    pub time_sig_den: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ManifoldAuv3MidiEvent {
+    pub sample_offset: u32,
+    pub status: u8,
+    pub data1: u8,
+    pub data2: u8,
+    pub port_index: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ManifoldAuv3ParamEvent {
+    pub sample_offset: u32,
+    pub address: u64,
+    pub value: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ManifoldAuv3GuiGesture {
+    pub kind: u8,
+    pub address: u64,
+    pub value: f32,
+}
+
+struct PendingParam {
+    slot: usize,
+    normalized: f32,
+}
+
+struct PresetEntry {
+    name: String,
+    values: Vec<(usize, f32)>,
+}
+
+pub struct ManifoldAuv3 {
+    core: GraphHost<()>,
+    bound_slots: Vec<usize>,
+    displays: BTreeMap<usize, HostParameterDisplay>,
+    presets: Vec<PresetEntry>,
+    param_queue: ArrayQueue<PendingParam>,
+    sample_rate_bits: AtomicU64,
+    has_audio_input: bool,
+    has_midi_output: bool,
+    editor_json: Vec<u8>,
+    presentation: serde_json::Value,
+}
+
+fn copy_cstr<const N: usize>(dst: &mut [c_char; N], src: &str) {
+    dst.fill(0);
+    let max_len = N.saturating_sub(1);
+    for (slot, byte) in dst.iter_mut().take(max_len).zip(src.bytes()) {
+        *slot = byte as c_char;
+    }
+}
+
+fn copy_str_to_buf(src: &str, out_buf: *mut c_char, out_cap: usize) -> usize {
+    if out_buf.is_null() || out_cap < 2 {
+        return 0;
+    }
+    let bytes = src.as_bytes();
+    let len = bytes.len().min(out_cap - 1);
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf as *mut u8, len);
+        *out_buf.add(len) = 0;
+    }
+    len
+}
+
+fn to_physical(parameter: Option<HostParameter>, normalized: f32) -> f32 {
+    parameter
+        .and_then(|p| p.from_normalized(normalized))
+        .unwrap_or(normalized)
+}
+
+fn to_normalized(parameter: Option<HostParameter>, physical: f32) -> Option<f32> {
+    if !physical.is_finite() {
+        return None;
+    }
+    let Some(p) = parameter else {
+        return Some(physical.clamp(0.0, 1.0));
+    };
+    let clamped = if p.discrete {
+        physical.round().clamp(p.min, p.max)
+    } else {
+        physical.clamp(p.min, p.max)
+    };
+    p.to_normalized(clamped)
+}
+
+fn build_fallback_editor_json(name: &str, bytes: &[u8]) -> Vec<u8> {
+    if !product::EDITOR.is_empty() {
+        return product::EDITOR.to_vec();
+    }
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return Vec::new();
+    };
+    let endpoints = doc["endpoints"].as_array().cloned().unwrap_or_default();
+    let view: Vec<serde_json::Value> = endpoints
+        .iter()
+        .filter_map(|ep| {
+            let path = ep["path"].as_str()?;
+            Some(serde_json::json!({
+                "type": "slider",
+                "path": path,
+                "label": ep["label"].as_str().unwrap_or(path),
+            }))
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({
+        "name": name,
+        "presentation": { "theme": "manifold-slate", "view": view },
+        "endpoints": endpoints,
+        "initialParameters": doc["signal"]["initialParameters"],
+        "presets": doc["presets"],
+    }))
+    .unwrap_or_default()
+}
+
+fn extract_presets(project: &NativeProject) -> Vec<PresetEntry> {
+    let surface = HostSurface::for_product(product::EXPORTED);
+    project
+        .presets()
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, preset)| {
+            let vals = project.preset_host_values(idx, surface)?;
+            Some(PresetEntry {
+                name: preset.name.clone(),
+                values: vals
+                    .into_iter()
+                    .map(|(slot, norm)| (slot, norm as f32))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+fn inspect_graph_io(bytes: &[u8]) -> (bool, bool) {
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return (!product::INSTRUMENT, false);
+    };
+    let nodes = doc["signal"]["nodes"].as_array();
+    let has_audio_in = nodes.is_some_and(|list| {
+        list.iter()
+            .any(|n| matches!(n["type"].as_str(), Some("audio-input" | "sidechain-input")))
+    });
+    let has_midi_out = nodes.is_some_and(|list| {
+        list.iter()
+            .any(|n| n["type"].as_str() == Some("midi-output"))
+    });
+    (has_audio_in || !product::INSTRUMENT, has_midi_out)
+}
+
+fn parse_midi_bytes(
+    event: ManifoldAuv3MidiEvent,
+    midi_nodes: &[u64],
+    frames: usize,
+) -> Option<TimedEvent> {
+    let node_id = midi_nodes
+        .get(event.port_index as usize)
+        .or_else(|| midi_nodes.first())
+        .copied()? as u32;
+    let status = event.status;
+    let kind_nibble = status & 0xF0;
+    let channel = status & 0x0F;
+    let kind = match kind_nibble {
+        0x90 => {
+            if event.data2 == 0 {
+                EventKind::NoteOff {
+                    channel,
+                    note: event.data1 & 0x7F,
+                }
+            } else {
+                EventKind::NoteOn {
+                    channel,
+                    note: event.data1 & 0x7F,
+                    velocity: event.data2 & 0x7F,
+                }
+            }
+        }
+        0x80 => EventKind::NoteOff {
+            channel,
+            note: event.data1 & 0x7F,
+        },
+        0xA0 => EventKind::PolyPressure {
+            channel,
+            note: event.data1 & 0x7F,
+            pressure: event.data2 & 0x7F,
+        },
+        0xB0 => {
+            let cc = event.data1 & 0x7F;
+            if cc == 123 || cc == 120 {
+                EventKind::AllNotesOff
+            } else {
+                EventKind::ControlChange {
+                    channel,
+                    controller: cc,
+                    value: event.data2 & 0x7F,
+                }
+            }
+        }
+        0xD0 => EventKind::ChannelPressure {
+            channel,
+            pressure: event.data1 & 0x7F,
+        },
+        0xE0 => {
+            let value = ((event.data2 as u16 & 0x7F) << 7) | (event.data1 as u16 & 0x7F);
+            EventKind::PitchBend { channel, value }
+        }
+        _ => return None,
+    };
+    let offset = (event.sample_offset as usize).min(frames.saturating_sub(1));
+    Some(TimedEvent {
+        offset,
+        node: node_id.into(),
+        kind,
+    })
+}
+
+fn encode_midi_out(event: &TimedEvent, port_index: u8) -> Option<ManifoldAuv3MidiEvent> {
+    let sample_offset = event.offset as u32;
+    let (status, data1, data2) = match event.kind {
+        EventKind::NoteOn {
+            channel,
+            note,
+            velocity,
+        } => (0x90 | (channel & 0x0F), note & 0x7F, velocity & 0x7F),
+        EventKind::NoteOff { channel, note } => (0x80 | (channel & 0x0F), note & 0x7F, 0),
+        EventKind::ControlChange {
+            channel,
+            controller,
+            value,
+        } => (0xB0 | (channel & 0x0F), controller & 0x7F, value & 0x7F),
+        EventKind::PitchBend { channel, value } => (
+            0xE0 | (channel & 0x0F),
+            (value & 0x7F) as u8,
+            ((value >> 7) & 0x7F) as u8,
+        ),
+        EventKind::ChannelPressure { channel, pressure } => {
+            (0xD0 | (channel & 0x0F), pressure & 0x7F, 0)
+        }
+        EventKind::PolyPressure {
+            channel,
+            note,
+            pressure,
+        } => (0xA0 | (channel & 0x0F), note & 0x7F, pressure & 0x7F),
+        EventKind::AllNotesOff => (0xB0, 123, 0),
+        EventKind::NoteExpression { .. } | EventKind::Control { .. } => return None,
+    };
+    Some(ManifoldAuv3MidiEvent {
+        sample_offset,
+        status,
+        data1,
+        data2,
+        port_index,
+    })
+}
+
+impl ManifoldAuv3 {
+    pub fn new() -> Box<Self> {
+        let product = ProductMeta {
+            name: product::NAME,
+            id: product::CLAP_ID.to_str().unwrap_or("manifold.auv3"),
+            exported: product::EXPORTED,
+        };
+        let initial_bytes = if product::EXPORTED && !product::DEFAULT_PACKAGE.is_empty() {
+            ProjectPackage::parse_with_registry(
+                product::DEFAULT_PACKAGE,
+                &manifold_plugin_host::default_node_registry(),
+            )
+            .map(|pkg| pkg.state().to_vec())
+            .unwrap_or_else(|_| DEFAULT_GRAPH.to_vec())
+        } else {
+            DEFAULT_GRAPH.to_vec()
+        };
+
+        let (core, parsed, descriptors, _bank) = GraphHost::new(&initial_bytes, product, 2);
+        let displays = host_parameter_displays(&parsed, &descriptors);
+        let bound_slots: Vec<usize> = descriptors
+            .iter()
+            .filter_map(|(&slot, param)| param.map(|_| slot))
+            .collect();
+        let presets = extract_presets(&parsed);
+        let (has_audio_input, has_midi_output) = inspect_graph_io(&initial_bytes);
+        let editor_json = build_fallback_editor_json(product::NAME, &initial_bytes);
+        let presentation = shared_build_presentation(&initial_bytes, &parsed, product::EXPORTED)
+            .unwrap_or_else(|| serde_json::json!({}));
+
+        Box::new(Self {
+            core,
+            bound_slots,
+            displays,
+            presets,
+            param_queue: ArrayQueue::new(PARAM_QUEUE_CAP),
+            sample_rate_bits: AtomicU64::new(48_000.0f64.to_bits()),
+            has_audio_input,
+            has_midi_output,
+            editor_json,
+            presentation,
+        })
+    }
+
+    pub fn allocate(&mut self, sample_rate: f64, max_frames: usize) -> bool {
+        if !sample_rate.is_finite() || sample_rate <= 0.0 || max_frames == 0 {
+            return false;
+        }
+        let Ok(_control) = self.core.control.lock() else {
+            return false;
+        };
+        self.deallocate_locked();
+        let bytes = match self.core.state.lock() {
+            Ok(s) => s.clone(),
+            Err(_) => return false,
+        };
+        let values = match self.core.values.lock() {
+            Ok(v) => Arc::clone(&v),
+            Err(_) => return false,
+        };
+        let Some(mut runtime) =
+            self.core
+                .prepare_runtime(&bytes, sample_rate as f32, max_frames, values, (), |_| true)
+        else {
+            return false;
+        };
+        let generation = self.core.next_generation.fetch_add(1, Ordering::AcqRel);
+        runtime.generation = generation;
+        // Apply current ValueBank values into the freshly prepared processor.
+        let bank_values = runtime.values.read_all();
+        for (&slot, &index_opt) in &runtime.slot_indices {
+            if let Some(index) = index_opt
+                && let Some(&norm) = bank_values.get(&slot)
+            {
+                runtime.param_base[index] = norm;
+                let desc = runtime.prepared.processor.host_parameters()[index];
+                if let Some(physical) = desc.from_normalized(norm) {
+                    let _ = runtime.prepared.processor.set_parameter(
+                        (desc.node as u32).into(),
+                        desc.local_id,
+                        physical,
+                    );
+                }
+            }
+        }
+        let latency = runtime.prepared.processor.latency_samples();
+        self.core.record_published_latency(latency);
+        let ptr = Box::into_raw(runtime);
+        let old = self.core.current.swap(ptr, Ordering::AcqRel);
+        if !old.is_null() {
+            unsafe { drop(Box::from_raw(old)) };
+        }
+        self.sample_rate_bits
+            .store(sample_rate.to_bits(), Ordering::Release);
+        self.core.active.store(true, Ordering::Release);
+        true
+    }
+
+    fn deallocate_locked(&self) {
+        self.core.active.store(false, Ordering::Release);
+        for slot in [&self.core.current, &self.core.pending] {
+            let old = slot.swap(null_mut(), Ordering::AcqRel);
+            if !old.is_null() {
+                unsafe { drop(Box::from_raw(old)) };
+            }
+        }
+        self.core.retire_old();
+    }
+
+    pub fn deallocate(&self) {
+        if let Ok(_control) = self.core.control.lock() {
+            self.deallocate_locked();
+        }
+    }
+
+    pub fn reset(&self) {
+        let ptr = self.core.current.load(Ordering::Acquire);
+        if ptr.is_null() {
+            return;
+        }
+        let runtime = unsafe { &mut *ptr };
+        runtime.prepared.processor.reset_processing();
+        runtime.events.clear();
+        runtime.automation.clear();
+    }
+
+    /// Real-time audio callback: zero locks, zero heap allocations.
+    ///
+    /// # Safety
+    /// Any non-null audio/MIDI buffer pointers must be valid for `frames`
+    /// samples (or `out_midi_capacity` events) for the duration of this call.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn render(
+        &self,
+        in_left: *const f32,
+        in_right: *const f32,
+        out_left: *mut f32,
+        out_right: *mut f32,
+        frames: usize,
+        transport: Option<&ManifoldAuv3Transport>,
+        midi_events: &[ManifoldAuv3MidiEvent],
+        param_events: &[ManifoldAuv3ParamEvent],
+        out_midi_events: *mut ManifoldAuv3MidiEvent,
+        out_midi_capacity: usize,
+    ) -> Option<usize> {
+        let ptr = self.core.current.load(Ordering::Acquire);
+        if ptr.is_null() || out_left.is_null() {
+            return None;
+        }
+        let runtime = unsafe { &mut *ptr };
+        if frames == 0 {
+            return Some(0);
+        }
+        if frames > runtime.max_frames {
+            return None;
+        }
+
+        if let Some(t) = transport {
+            runtime.prepared.processor.set_transport(TransportState {
+                playing: t.playing,
+                tempo_bpm: if t.tempo_bpm.is_finite() && t.tempo_bpm > 0.0 {
+                    t.tempo_bpm
+                } else {
+                    120.0
+                },
+                ppq_position: if t.ppq_position.is_finite() {
+                    t.ppq_position
+                } else {
+                    0.0
+                },
+                bar_start_ppq: if t.bar_start_ppq.is_finite() {
+                    t.bar_start_ppq
+                } else {
+                    0.0
+                },
+                time_sig_num: if t.time_sig_num > 0 {
+                    t.time_sig_num
+                } else {
+                    4
+                },
+                time_sig_den: if t.time_sig_den > 0 {
+                    t.time_sig_den
+                } else {
+                    4
+                },
+                valid: t.valid,
+            });
+        } else {
+            runtime
+                .prepared
+                .processor
+                .set_transport(TransportState::inactive());
+        }
+
+        runtime.events.clear();
+        runtime.automation.clear();
+        runtime.automation_has_value = false;
+
+        // 1. Drain lock-free UI/host parameter queue at sample offset 0.
+        while let Some(item) = self.param_queue.pop() {
+            if let Some(index) = runtime.slot_indices.get(&item.slot).copied().flatten() {
+                runtime.param_base[index] = item.normalized;
+                let desc = runtime.prepared.processor.host_parameters()[index];
+                if let Some(physical) = desc.from_normalized(item.normalized) {
+                    let _ = runtime.prepared.processor.set_parameter(
+                        (desc.node as u32).into(),
+                        desc.local_id,
+                        physical,
+                    );
+                }
+                runtime.automation_has_value = true;
+            }
+        }
+
+        // 2. Sample-accurate AUv3 parameter events.
+        for ev in param_events {
+            if runtime.automation.len() >= runtime.automation.capacity() {
+                break;
+            }
+            let slot = ev.address as usize;
+            let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
+                continue;
+            };
+            let desc = runtime.prepared.processor.host_parameters()[index];
+            let Some(norm) = to_normalized(Some(desc), ev.value) else {
+                continue;
+            };
+            runtime.param_base[index] = norm;
+            runtime.automation.push(TimedAutomation {
+                offset: (ev.sample_offset as usize).min(frames.saturating_sub(1)),
+                id: u64::from(HOST_SLOT_BASE) + slot as u64,
+                normalized: norm,
+            });
+            runtime.automation_has_value = true;
+        }
+        stable_offset_sort(&mut runtime.automation, |a| a.offset);
+
+        // 3. Sample-accurate MIDI events.
+        if !runtime.midi_nodes.is_empty() {
+            for &ev in midi_events {
+                if runtime.events.len() >= runtime.events.capacity() {
+                    break;
+                }
+                if let Some(timed) = parse_midi_bytes(ev, &runtime.midi_nodes, frames) {
+                    runtime.events.push(timed);
+                }
+            }
+            stable_offset_sort(&mut runtime.events, |e| e.offset);
+        }
+
+        let main_in = [
+            in_left,
+            if in_right.is_null() {
+                in_left
+            } else {
+                in_right
+            },
+        ];
+        let raw = RawHostBlock {
+            frames,
+            main: main_in,
+            sidechain: [null(); 2],
+            output: [out_left, out_right],
+            events: &runtime.events,
+            automation: &runtime.automation,
+        };
+        if unsafe { runtime.buffers.render(&mut runtime.prepared.processor, raw) }.is_err() {
+            return None;
+        }
+
+        let mut midi_written = 0usize;
+        if !out_midi_events.is_null() && out_midi_capacity > 0 && !runtime.midi_out_nodes.is_empty()
+        {
+            for ev in runtime.prepared.processor.midi_output_events() {
+                if midi_written >= out_midi_capacity {
+                    break;
+                }
+                let port_idx = runtime
+                    .midi_out_nodes
+                    .iter()
+                    .position(|&id| id == ev.node)
+                    .unwrap_or(0) as u8;
+                if let Some(encoded) = encode_midi_out(ev, port_idx) {
+                    unsafe { *out_midi_events.add(midi_written) = encoded };
+                    midi_written += 1;
+                }
+            }
+        }
+
+        let rms = runtime.buffers.output_rms(frames);
+        self.core.output_rms.store(rms.to_bits(), Ordering::Relaxed);
+        if runtime.automation_has_value {
+            self.core.publish_snapshot(runtime);
+        }
+        Some(midi_written)
+    }
+
+    pub fn param_get(&self, address: u64) -> f32 {
+        let slot = address as usize;
+        let norm = self
+            .core
+            .values
+            .lock()
+            .ok()
+            .map(|bank| bank.read_slot(slot))
+            .unwrap_or(0.0);
+        let desc = self.displays.get(&slot).and_then(|d| d.parameter);
+        to_physical(desc, norm)
+    }
+
+    pub fn param_set(&self, address: u64, value: f32) -> bool {
+        let slot = address as usize;
+        let desc = self.displays.get(&slot).and_then(|d| d.parameter);
+        let Some(norm) = to_normalized(desc, value) else {
+            return false;
+        };
+        if let Ok(bank) = self.core.values.lock() {
+            bank.write_slot(slot, norm);
+        }
+        let _ = self.param_queue.push(PendingParam {
+            slot,
+            normalized: norm,
+        });
+        true
+    }
+
+    pub fn select_preset(&self, index: usize) -> bool {
+        let Some(preset) = self.presets.get(index) else {
+            return false;
+        };
+        if let Ok(bank) = self.core.values.lock() {
+            for &(slot, norm) in &preset.values {
+                bank.write_slot(slot, norm);
+                let _ = self.param_queue.push(PendingParam {
+                    slot,
+                    normalized: norm,
+                });
+            }
+        }
+        true
+    }
+
+    pub fn state_save(&self) -> Option<Vec<u8>> {
+        self.core.current_state_bytes()
+    }
+
+    pub fn state_restore(&self, bytes: &[u8]) -> bool {
+        let Ok(project) = self.core.parse_project(bytes) else {
+            return false;
+        };
+        let slots = host_slots(&project, HostSurface::for_product(product::EXPORTED));
+        let normalized = normalized_host_values(&slots);
+        if let Ok(bank) = self.core.values.lock() {
+            for (&slot, &norm) in &normalized {
+                if bank.contains(slot) {
+                    bank.write_slot(slot, norm);
+                    let _ = self.param_queue.push(PendingParam {
+                        slot,
+                        normalized: norm,
+                    });
+                }
+            }
+        }
+        true
+    }
+
+    pub fn presentation_document(&self) -> Option<serde_json::Value> {
+        let mut document = self.presentation.clone();
+        let values = self.core.values.lock().ok()?.read_all();
+        if let Some(controls) = document["controls"].as_array_mut() {
+            for control in controls {
+                let Some(id) = control["id"].as_u64().and_then(|v| u32::try_from(v).ok()) else {
+                    continue;
+                };
+                if let Some(slot) = id.checked_sub(HOST_SLOT_BASE)
+                    && let Some(&norm) = values.get(&(slot as usize))
+                {
+                    control["normalized"] = serde_json::Value::from(norm);
+                }
+            }
+        }
+        Some(document)
+    }
+
+    pub fn latency_seconds(&self) -> f64 {
+        let samples = self.core.published_latency.load(Ordering::Acquire) as f64;
+        let rate = f64::from_bits(self.sample_rate_bits.load(Ordering::Acquire)).max(1.0);
+        samples / rate
+    }
+}
+
+pub struct ManifoldAuv3View {
+    #[cfg(feature = "native-gui")]
+    gui: ManifoldGui,
+    inbox: EditorInbox,
+    sent_device: bool,
+}
+
+// =========================================================================
+// C ABI Exports
+// =========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_product_name() -> *const c_char {
+    product::NAME_C.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_product_vendor() -> *const c_char {
+    product::VENDOR_C.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_product_id() -> *const c_char {
+    product::CLAP_ID.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_product_is_instrument() -> bool {
+    product::INSTRUMENT
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_new() -> *mut ManifoldAuv3 {
+    Box::into_raw(ManifoldAuv3::new())
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_free(inst: *mut ManifoldAuv3) {
+    if !inst.is_null() {
+        let boxed = unsafe { Box::from_raw(inst) };
+        boxed.deallocate();
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_allocate(
+    inst: *mut ManifoldAuv3,
+    sample_rate: f64,
+    max_frames: u32,
+) -> bool {
+    if inst.is_null() {
+        return false;
+    }
+    unsafe { &mut *inst }.allocate(sample_rate, max_frames as usize)
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_deallocate(inst: *mut ManifoldAuv3) {
+    if !inst.is_null() {
+        unsafe { &mut *inst }.deallocate();
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_reset(inst: *mut ManifoldAuv3) {
+    if !inst.is_null() {
+        unsafe { &*inst }.reset();
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref, clippy::too_many_arguments)] // C ABI audio callback
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_render(
+    inst: *mut ManifoldAuv3,
+    in_left: *const f32,
+    in_right: *const f32,
+    out_left: *mut f32,
+    out_right: *mut f32,
+    frames: u32,
+    transport: *const ManifoldAuv3Transport,
+    midi_events: *const ManifoldAuv3MidiEvent,
+    midi_event_count: usize,
+    param_events: *const ManifoldAuv3ParamEvent,
+    param_event_count: usize,
+    out_midi_events: *mut ManifoldAuv3MidiEvent,
+    out_midi_capacity: usize,
+    out_midi_written: *mut usize,
+) -> bool {
+    if inst.is_null() {
+        return false;
+    }
+    let inst = unsafe { &*inst };
+    let transport_ref = if transport.is_null() {
+        None
+    } else {
+        Some(unsafe { &*transport })
+    };
+    let midi_slice = if midi_events.is_null() || midi_event_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(midi_events, midi_event_count) }
+    };
+    let param_slice = if param_events.is_null() || param_event_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(param_events, param_event_count) }
+    };
+    let Some(written) = (unsafe {
+        inst.render(
+            in_left,
+            in_right,
+            out_left,
+            out_right,
+            frames as usize,
+            transport_ref,
+            midi_slice,
+            param_slice,
+            out_midi_events,
+            out_midi_capacity,
+        )
+    }) else {
+        return false;
+    };
+    if !out_midi_written.is_null() {
+        unsafe { *out_midi_written = written };
+    }
+    true
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_param_count(inst: *const ManifoldAuv3) -> u32 {
+    if inst.is_null() {
+        return 0;
+    }
+    unsafe { &*inst }.bound_slots.len() as u32
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_param_info(
+    inst: *const ManifoldAuv3,
+    index: u32,
+    out_info: *mut ManifoldAuv3ParamInfo,
+) -> bool {
+    if inst.is_null() || out_info.is_null() {
+        return false;
+    }
+    let inst = unsafe { &*inst };
+    let Some(&slot) = inst.bound_slots.get(index as usize) else {
+        return false;
+    };
+    let Some(display) = inst.displays.get(&slot) else {
+        return false;
+    };
+    let (min_value, max_value, discrete) = match display.parameter {
+        Some(p) => (p.min, p.max, p.discrete),
+        None => (0.0, 1.0, false),
+    };
+    let info = unsafe { &mut *out_info };
+    info.address = slot as u64;
+    info.min_value = min_value;
+    info.max_value = max_value;
+    info.default_value = display.default_value.clamp(min_value, max_value);
+    info.discrete = discrete;
+    copy_cstr(&mut info.name, &display.name);
+    copy_cstr(&mut info.module, &display.module);
+    copy_cstr(&mut info.unit, &display.unit);
+    true
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_param_get(inst: *const ManifoldAuv3, address: u64) -> f32 {
+    if inst.is_null() {
+        return 0.0;
+    }
+    unsafe { &*inst }.param_get(address)
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_param_set(
+    inst: *mut ManifoldAuv3,
+    address: u64,
+    value: f32,
+) -> bool {
+    if inst.is_null() {
+        return false;
+    }
+    unsafe { &*inst }.param_set(address, value)
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_param_format(
+    inst: *const ManifoldAuv3,
+    address: u64,
+    value: f32,
+    out_buf: *mut c_char,
+    out_cap: usize,
+) -> usize {
+    if inst.is_null() {
+        return 0;
+    }
+    let inst = unsafe { &*inst };
+    let slot = address as usize;
+    let Some(display) = inst.displays.get(&slot) else {
+        return 0;
+    };
+    let formatted = display.text_from_physical(f64::from(value));
+    copy_str_to_buf(&formatted, out_buf, out_cap)
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_preset_count(inst: *const ManifoldAuv3) -> u32 {
+    if inst.is_null() {
+        return 0;
+    }
+    unsafe { &*inst }.presets.len() as u32
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_preset_name(
+    inst: *const ManifoldAuv3,
+    index: u32,
+    out_buf: *mut c_char,
+    out_cap: usize,
+) -> usize {
+    if inst.is_null() {
+        return 0;
+    }
+    let inst = unsafe { &*inst };
+    let Some(preset) = inst.presets.get(index as usize) else {
+        return 0;
+    };
+    copy_str_to_buf(&preset.name, out_buf, out_cap)
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_preset_select(inst: *mut ManifoldAuv3, index: u32) -> bool {
+    if inst.is_null() {
+        return false;
+    }
+    unsafe { &*inst }.select_preset(index as usize)
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_state_save(
+    inst: *const ManifoldAuv3,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if inst.is_null() || out_len.is_null() {
+        return null_mut();
+    }
+    let Some(bytes) = unsafe { &*inst }.state_save() else {
+        return null_mut();
+    };
+    let mut boxed = bytes.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = boxed.as_mut_ptr();
+    std::mem::forget(boxed);
+    unsafe { *out_len = len };
+    ptr
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_state_restore(
+    inst: *mut ManifoldAuv3,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    if inst.is_null() || data.is_null() || len == 0 {
+        return false;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    unsafe { &*inst }.state_restore(slice)
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_bytes_free(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() && len > 0 {
+        unsafe {
+            let slice = std::ptr::slice_from_raw_parts_mut(ptr, len);
+            drop(Box::from_raw(slice));
+        }
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_latency_seconds(inst: *const ManifoldAuv3) -> f64 {
+    if inst.is_null() {
+        return 0.0;
+    }
+    unsafe { &*inst }.latency_seconds()
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_tail_seconds(_inst: *const ManifoldAuv3) -> f64 {
+    // Allow generous tail clearance for ambient reverbs/delays.
+    4.0
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_has_audio_input(inst: *const ManifoldAuv3) -> bool {
+    if inst.is_null() {
+        return false;
+    }
+    unsafe { &*inst }.has_audio_input
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_has_midi_output(inst: *const ManifoldAuv3) -> bool {
+    if inst.is_null() {
+        return false;
+    }
+    unsafe { &*inst }.has_midi_output
+}
+
+// =========================================================================
+// Zero-WebView Native egui View Bridge
+// =========================================================================
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_new(
+    inst: *mut ManifoldAuv3,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> *mut ManifoldAuv3View {
+    #[cfg(feature = "native-gui")]
+    {
+        if inst.is_null() {
+            return null_mut();
+        }
+        let mut view = Box::new(ManifoldAuv3View {
+            gui: ManifoldGui::new(width as usize, height as usize, scale),
+            inbox: EditorInbox::new(),
+            sent_device: false,
+        });
+        manifold_auv3_view_sync_state(&mut *view, inst);
+        Box::into_raw(view)
+    }
+    #[cfg(not(feature = "native-gui"))]
+    {
+        let _ = (inst, width, height, scale);
+        null_mut()
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_free(view: *mut ManifoldAuv3View) {
+    if !view.is_null() {
+        unsafe { drop(Box::from_raw(view)) };
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_sync_state(
+    view: *mut ManifoldAuv3View,
+    inst: *const ManifoldAuv3,
+) {
+    #[cfg(feature = "native-gui")]
+    {
+        if view.is_null() || inst.is_null() {
+            return;
+        }
+        let view = unsafe { &mut *view };
+        let inst = unsafe { &*inst };
+        let Some(mut doc) = inst.presentation_document() else {
+            return;
+        };
+        if !view.sent_device
+            && !inst.editor_json.is_empty()
+            && let Ok(device) = serde_json::from_slice::<serde_json::Value>(&inst.editor_json)
+        {
+            doc["device"] = device;
+            view.sent_device = true;
+        }
+        let line = serde_json::json!({ "kind": "state", "document": doc }).to_string();
+        let _ = view.gui.receive_line(&line);
+    }
+    #[cfg(not(feature = "native-gui"))]
+    {
+        let _ = (view, inst);
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_resize(
+    view: *mut ManifoldAuv3View,
+    width: u32,
+    height: u32,
+    scale: f32,
+) {
+    #[cfg(feature = "native-gui")]
+    if !view.is_null() {
+        unsafe { &mut *view }
+            .gui
+            .resize(width as usize, height as usize, scale);
+    }
+    #[cfg(not(feature = "native-gui"))]
+    let _ = (view, width, height, scale);
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_pointer_move(view: *mut ManifoldAuv3View, x: f32, y: f32) {
+    #[cfg(feature = "native-gui")]
+    if !view.is_null() {
+        unsafe { &mut *view }.gui.pointer_move(x, y);
+    }
+    #[cfg(not(feature = "native-gui"))]
+    let _ = (view, x, y);
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_pointer_gone(view: *mut ManifoldAuv3View) {
+    #[cfg(feature = "native-gui")]
+    if !view.is_null() {
+        unsafe { &mut *view }.gui.pointer_gone();
+    }
+    #[cfg(not(feature = "native-gui"))]
+    let _ = view;
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_pointer_button(
+    view: *mut ManifoldAuv3View,
+    x: f32,
+    y: f32,
+    button: i32,
+    pressed: bool,
+    modifiers: u32,
+) {
+    #[cfg(feature = "native-gui")]
+    if !view.is_null() {
+        unsafe { &mut *view }
+            .gui
+            .pointer_button(x, y, button, pressed, modifiers);
+    }
+    #[cfg(not(feature = "native-gui"))]
+    let _ = (view, x, y, button, pressed, modifiers);
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_scroll(
+    view: *mut ManifoldAuv3View,
+    dx: f32,
+    dy: f32,
+    modifiers: u32,
+) {
+    #[cfg(feature = "native-gui")]
+    if !view.is_null() {
+        unsafe { &mut *view }.gui.scroll(dx, dy, modifiers);
+    }
+    #[cfg(not(feature = "native-gui"))]
+    let _ = (view, dx, dy, modifiers);
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_preferred_size(
+    view: *const ManifoldAuv3View,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> bool {
+    #[cfg(feature = "native-gui")]
+    {
+        if view.is_null() || out_w.is_null() || out_h.is_null() {
+            return false;
+        }
+        let Some((w, h)) = unsafe { &*view }.gui.view().preferred_size() else {
+            return false;
+        };
+        unsafe {
+            *out_w = w;
+            *out_h = h;
+        }
+        true
+    }
+    #[cfg(not(feature = "native-gui"))]
+    {
+        let _ = (view, out_w, out_h);
+        false
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_render(
+    view: *mut ManifoldAuv3View,
+    time_secs: f64,
+    force: bool,
+    out_rgba: *mut u8,
+    out_len: usize,
+) -> bool {
+    #[cfg(feature = "native-gui")]
+    {
+        if view.is_null() || out_rgba.is_null() {
+            return false;
+        }
+        let slice = unsafe { std::slice::from_raw_parts_mut(out_rgba, out_len) };
+        unsafe { &mut *view }
+            .gui
+            .render_into(time_secs, force, slice)
+    }
+    #[cfg(not(feature = "native-gui"))]
+    {
+        let _ = (view, time_secs, force, out_rgba, out_len);
+        false
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_view_pop_gesture(
+    view: *mut ManifoldAuv3View,
+    inst: *const ManifoldAuv3,
+    out_gesture: *mut ManifoldAuv3GuiGesture,
+) -> bool {
+    #[cfg(feature = "native-gui")]
+    {
+        if view.is_null() || inst.is_null() || out_gesture.is_null() {
+            return false;
+        }
+        let view = unsafe { &mut *view };
+        let inst = unsafe { &*inst };
+        while let Some(line) = view.gui.pop_outbound() {
+            let Some(EditorRequest::Gesture { kind, id, value }) = view.inbox.decode(&line) else {
+                continue;
+            };
+            let slot = id.saturating_sub(HOST_SLOT_BASE) as usize;
+            let desc = inst.displays.get(&slot).and_then(|d| d.parameter);
+            let physical = to_physical(desc, value as f32);
+            let kind_code = match kind {
+                GestureKind::Begin => 1,
+                GestureKind::Value => 2,
+                GestureKind::End => 3,
+            };
+            unsafe {
+                *out_gesture = ManifoldAuv3GuiGesture {
+                    kind: kind_code,
+                    address: slot as u64,
+                    value: physical,
+                };
+            }
+            return true;
+        }
+        false
+    }
+    #[cfg(not(feature = "native-gui"))]
+    {
+        let _ = (view, inst, out_gesture);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auv3_lifecycle_renders_audio_on_midi_note_and_roundtrips_state() {
+        let inst = manifold_auv3_new();
+        assert!(!inst.is_null());
+        assert!(manifold_auv3_allocate(inst, 48_000.0, 256));
+
+        let param_count = manifold_auv3_param_count(inst);
+        assert!(param_count > 0, "default graph should expose parameters");
+        let mut info = unsafe { std::mem::zeroed::<ManifoldAuv3ParamInfo>() };
+        assert!(manifold_auv3_param_info(inst, 0, &mut info));
+
+        let mut out_l = vec![0.0f32; 256];
+        let mut out_r = vec![0.0f32; 256];
+        let note_on = ManifoldAuv3MidiEvent {
+            sample_offset: 0,
+            status: 0x90,
+            data1: 60,
+            data2: 110,
+            port_index: 0,
+        };
+        let param_ev = ManifoldAuv3ParamEvent {
+            sample_offset: 16,
+            address: info.address,
+            value: info.default_value,
+        };
+        let transport = ManifoldAuv3Transport {
+            valid: true,
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+        };
+        let mut peak = 0.0f32;
+        for block in 0..8 {
+            let midi = if block == 0 {
+                &note_on as *const _
+            } else {
+                null()
+            };
+            let midi_count = usize::from(block == 0);
+            let param = if block == 1 {
+                &param_ev as *const _
+            } else {
+                null()
+            };
+            let param_count = usize::from(block == 1);
+            assert!(manifold_auv3_render(
+                inst,
+                null(),
+                null(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                256,
+                &transport,
+                midi,
+                midi_count,
+                param,
+                param_count,
+                null_mut(),
+                0,
+                null_mut(),
+            ));
+            for &s in out_l.iter().chain(out_r.iter()) {
+                assert!(s.is_finite());
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(
+            peak > 1e-3,
+            "expected audible output from default graph after MIDI note-on, got peak={peak}"
+        );
+
+        let mut len = 0usize;
+        let saved = manifold_auv3_state_save(inst, &mut len);
+        assert!(!saved.is_null() && len > 0);
+        assert!(manifold_auv3_state_restore(inst, saved, len));
+        manifold_auv3_bytes_free(saved, len);
+
+        // Zero-WebView native egui view renders real pixels
+        #[cfg(feature = "native-gui")]
+        {
+            let view = manifold_auv3_view_new(inst, 560, 320, 1.0);
+            assert!(!view.is_null());
+            let mut rgba = vec![0u8; 560 * 320 * 4];
+            assert!(manifold_auv3_view_render(
+                view,
+                0.0,
+                true,
+                rgba.as_mut_ptr(),
+                rgba.len()
+            ));
+            assert!(rgba.iter().any(|&b| b != 0));
+            manifold_auv3_view_free(view);
+        }
+
+        manifold_auv3_deallocate(inst);
+        manifold_auv3_free(inst);
+    }
+}
