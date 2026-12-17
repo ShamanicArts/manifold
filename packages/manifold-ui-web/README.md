@@ -10,9 +10,13 @@ Full documentation and Rust/WASM engine live at [github.com/ShamanicArts/manifol
 
 | Import | Purpose |
 | --- | --- |
-| `@shamanicarts/manifold-ui-web` | `mountDeviceView`, `mountProjectView`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`, `mountSettingsPanel`, `MANIFOLD_PALETTE`, `mountControlPanel` |
-| `@shamanicarts/manifold-ui-web/widgets` | Standalone zero-dependency Manifold widget primitives (no `@shamanicarts/manifold` imports) |
-| `@shamanicarts/manifold-ui-web/manifold-ui.css` | Manifold House Style slate-navy card and widget stylesheet (`#0b1120` / `#14182b`, `#35435e` borders, `4px` studio widget radii) |
+| `@shamanicarts/manifold-ui-web` | Full zero-dependency House UI kit: `applyTheme`, `listThemes`, `mountDeviceView`, `mountProjectView`, `mountRack`, `mountGridSurface`, `createBindings`, `audioTap`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`, `mountOscilloscope`, `mountSpectrum`, `mountVectorscope`, `mountKeyboard`, and all DSP/analysis/mixing/synth/workflow/sampler/scope/generative widget crates |
+| `@shamanicarts/manifold-ui-web/theme` | 5 House themes (`manifold-slate`, `ableton-warm`, `eurorack`, `daylight-lab`, `phosphor`), `applyTheme`, `listThemes`, custom theme tokens |
+| `@shamanicarts/manifold-ui-web/bind` | `createBindings(player)` + `audioTap` — zero-snapback bidirectional control & live audio binding |
+| `@shamanicarts/manifold-ui-web/rack` | `mountRack` — Strip, Euro Grid, and live Patchbay rack host |
+| `@shamanicarts/manifold-ui-web/grid` | `mountGridSurface` — draggable/resizable modular grid surface (`free`, `push`, `strict`) |
+| `@shamanicarts/manifold-ui-web/widgets` | Standalone zero-dependency core widget primitives (never imports `acorn` or `@shamanicarts/manifold`) |
+| `@shamanicarts/manifold-ui-web/manifold-ui.css` | 5-theme Manifold House stylesheet (`[data-theme="..."]` CSS tokens, studio surfaces, cards, typography) |
 | `@shamanicarts/manifold-ui-web/project-view` | `mountDeviceView(el, device, player)` — a started device's live face with no `LiveProjectRuntime`; `mountProjectView(el, runtime, { request })` — renders the full grouped control surface, live readouts, reactive curves, filter responses, and keyboard declared by `device.present(...)` |
 | `@shamanicarts/manifold-ui-web/project-view.css` | Base styles for `mountProjectView` and `mountDeviceView` (imports `manifold-ui.css`) |
 | `@shamanicarts/manifold-ui-web/slider` | `mountCompactSlider(el, options)` — high-DPI filled canvas slider ported from `slider.lua` with Shift fine-drag, keyboard arrows, log scaling, and double-click reset |
