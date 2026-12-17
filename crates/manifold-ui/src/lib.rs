@@ -792,7 +792,7 @@ impl ProjectView {
             };
             painter.rect_filled(*key, 2., fill);
             if has_scale && (*note % 12) == root_pc && !held(*note) {
-                painter.circle_filled(Pos2::new(key.center().x, key.bottom() - 15.0), 2.6, active);
+                painter.circle_filled(Pos2::new(key.center().x, key.bottom() - 22.0), 2.6, active);
             }
             if let Some(letter) = label(index) {
                 painter.text(
@@ -1149,7 +1149,7 @@ impl ProjectView {
                     {
                         response.request_focus();
                         let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
-                        value = parameter.min + t * (parameter.max - parameter.min);
+                        value = widgets::norm_to_value(t, parameter.min, parameter.max, &component.scale);
                         if parameter.discrete { value = value.round(); }
                     }
                     if response.double_clicked() {
@@ -1188,8 +1188,7 @@ impl ProjectView {
                     let fill_col = pair.colour;
                     let text_color = color(&component.style.text, self.theme.text);
                     painter.rect_filled(rect, r, track_bg);
-                    let t =
-                        ((value - parameter.min) / (parameter.max - parameter.min)).clamp(0.0, 1.0);
+                    let t = widgets::value_to_norm(value, parameter.min, parameter.max, &component.scale);
                     if self.theme.track_style == theme::TrackStyle::Grooved {
                         // Eurorack recessed bottom groove + illuminated LED strip + metallic cap
                         let groove_y = rect.bottom() - 6.0;
@@ -1245,11 +1244,7 @@ impl ProjectView {
                         ),
                         egui::StrokeKind::Inside,
                     );
-                    let formatted = if parameter.max > 100.0 {
-                        format!("{value:.0}")
-                    } else {
-                        format!("{value:.2}")
-                    };
+                    let formatted = widgets::format_value(value, &parameter, &component.unit);
                     let font = egui::FontId::proportional(11.5);
                     let value_width = painter.layout_no_wrap(formatted.clone(), font.clone(), text_color).size().x;
                     let mut label = egui::text::LayoutJob::simple_singleline(component.label.clone(), font.clone(), text_color);

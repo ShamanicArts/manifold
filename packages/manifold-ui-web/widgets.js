@@ -24,6 +24,47 @@ export const MANIFOLD_PALETTE = THEME_PRESETS['manifold-slate'].palette;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+/**
+ * Shared unit-aware value formatter mirrored 1:1 in Rust `crates/manifold-ui/src/widgets.rs::format_value`.
+ */
+export function formatControlValue(value, { min = 0, max = 1, discrete = false, unit = '' } = {}) {
+  if (!Number.isFinite(value)) return '—';
+  const u = String(unit ?? '').trim();
+  if (u === 'Hz') {
+    if (Math.abs(value) >= 1000) return `${(value / 1000).toFixed(2)} kHz`;
+    if (Math.abs(value) >= 100) return `${Math.round(value)} Hz`;
+    return `${value.toFixed(1)} Hz`;
+  }
+  if (u === 's') {
+    if (Math.abs(value) < 1) {
+      const ms = value * 1000;
+      return ms >= 10 ? `${Math.round(ms)} ms` : `${ms.toFixed(1)} ms`;
+    }
+    return `${value.toFixed(2)} s`;
+  }
+  if (u === 'BPM') {
+    return Math.abs(value - Math.round(value)) < 0.05
+      ? `${Math.round(value)} BPM`
+      : `${value.toFixed(1)} BPM`;
+  }
+  if (u === 'ct') {
+    return Math.abs(value - Math.round(value)) < 0.05
+      ? `${Math.round(value)} ct`
+      : `${value.toFixed(1)} ct`;
+  }
+  if (u === '%' || u === 'dB') {
+    const num = discrete ? String(Math.round(value)) : value.toFixed(1);
+    return u === '%' ? `${num}%` : `${num} dB`;
+  }
+  const span = Math.abs(max - min);
+  let num;
+  if (discrete) num = String(Math.round(value));
+  else if (span >= 100 || Math.abs(value) >= 100) num = String(Math.round(value));
+  else if (Math.abs(value) > 0 && Math.abs(value) < 0.1) num = value.toFixed(3);
+  else num = value.toFixed(2);
+  return u ? `${num} ${u}` : num;
+}
+
 function setupCanvas(element, className, paintFn) {
   if (className) element.classList?.add?.('mf-widget', className);
   const canvas = document.createElement('canvas');
@@ -960,11 +1001,19 @@ export function mountKnob(element, spec = {}) {
   element.setAttribute('aria-label', label || 'Knob');
   element.style.touchAction = 'none';
 
-  const toNorm = (v) => clamp((v - min) / Math.max(1e-6, max - min), 0, 1);
+  const scale = spec.scale ?? 'linear';
+  const logarithmic = scale === 'log' && min > 0 && max > min;
+  const toNorm = (v) =>
+    logarithmic
+      ? clamp(Math.log(Math.max(v, min) / min) / Math.log(max / min), 0, 1)
+      : clamp((v - min) / Math.max(1e-6, max - min), 0, 1);
+  const fromNorm = (t) => {
+    const k = clamp(t, 0, 1);
+    return logarithmic ? min * Math.pow(max / min, k) : min + k * (max - min);
+  };
   const fmtVal = () => {
     if (format) return format(value);
-    const num = step >= 1 ? String(Math.round(value)) : value.toFixed(2);
-    return unit ? `${num}${unit}` : num;
+    return formatControlValue(value, { min, max, discrete: step >= 1, unit });
   };
 
   const START_ANGLE = Math.PI * 0.75;
@@ -1106,7 +1155,7 @@ export function mountKnob(element, spec = {}) {
     const dy = dragStartY - e.clientY;
     const sens = e.shiftKey ? 500 : 140;
     const nextNorm = clamp(dragStartNorm + dy / sens, 0, 1);
-    setValue(min + nextNorm * (max - min), true);
+    setValue(fromNorm(nextNorm), true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     element.addEventListener(ev, () => {

@@ -8,7 +8,7 @@ use crate::{Component, Parameter, ViewAnalysis};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
 pub const NOTE_NAMES: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
 ];
 
 pub const SCALE_IDS: [(&str, &str); 6] = [
@@ -73,6 +73,81 @@ pub struct ChordPadSpec {
     pub notes: Vec<u8>,
 }
 
+fn classify_chord(root_pc: u8, notes: &[u8], chord_set: &str) -> (&'static str, bool, bool) {
+    let mut pcs = [false; 12];
+    for &n in notes {
+        pcs[((n + 12 - (root_pc % 12)) % 12) as usize] = true;
+    }
+    let has_min3 = pcs[3];
+    let has_maj3 = pcs[4];
+    let has_dim5 = pcs[6] && !pcs[7];
+    let has_aug5 = pcs[8] && !pcs[7];
+    let has_min7 = pcs[10];
+    let has_maj7 = pcs[11];
+    let has_9 = pcs[2];
+    let has_flat9 = pcs[1];
+    let has_11 = pcs[5];
+
+    if chord_set == "sus" && !has_min3 && !has_maj3 {
+        let q = if has_11 {
+            if has_min7 { "7sus4" } else { "sus4" }
+        } else if has_9 {
+            "sus2"
+        } else {
+            "sus"
+        };
+        return (q, false, false);
+    }
+    if has_min3 && has_dim5 {
+        let q = if has_min7 { "m7b5" } else { "dim" };
+        return (q, true, true);
+    }
+    if has_min3 {
+        let q = if has_11 && has_min7 {
+            "m11"
+        } else if has_9 && has_min7 {
+            "m9"
+        } else if has_flat9 && has_min7 {
+            "m7b9"
+        } else if has_maj7 {
+            "mMaj7"
+        } else if has_min7 {
+            "m7"
+        } else {
+            "m"
+        };
+        return (q, true, false);
+    }
+    if has_maj3 {
+        let q = if has_aug5 {
+            if has_maj7 { "maj7#5" } else { "aug" }
+        } else if has_11 && has_maj7 {
+            "maj11"
+        } else if has_9 && has_maj7 {
+            "maj9"
+        } else if has_9 && has_min7 {
+            "9"
+        } else if has_flat9 && has_min7 {
+            "7b9"
+        } else if has_maj7 {
+            "maj7"
+        } else if has_min7 {
+            "7"
+        } else {
+            ""
+        };
+        return (q, false, false);
+    }
+    let q = if has_11 {
+        "sus4"
+    } else if has_9 {
+        "sus2"
+    } else {
+        "5"
+    };
+    (q, false, false)
+}
+
 pub fn build_scale_chords(
     root_pc: u8,
     scale: &str,
@@ -86,61 +161,45 @@ pub fn build_scale_chords(
     let romans_lower = ["i", "ii", "iii", "iv", "v", "vi", "vii"];
     let degree_steps: &[usize] = match chord_set {
         "triads" => &[0, 2, 4],
-        "classic-7ths" => &[0, 2, 4, 6],
-        "extended-11ths" => &[0, 2, 4, 6, 8, 10],
-        _ => &[0, 2, 4, 6, 8], // dub-9ths
+        "classic-7ths" | "sevenths" => &[0, 2, 4, 6],
+        "extended-11ths" | "elevenths" => &[0, 2, 6, 8, 10],
+        _ => &[0, 2, 6, 8], // dub-9ths (matches chord-pads.js 1:1)
     };
 
     let mut pads = Vec::with_capacity(n);
     for deg in 0..n {
-        let mut notes = Vec::with_capacity(degree_steps.len());
-        let deg_semi = intervals[deg] as i32;
+        let mut raw_notes = Vec::with_capacity(degree_steps.len());
         for &step in degree_steps {
             let idx = deg + step;
             let oct_shift = (idx / n) as i32 * 12;
             let semi = intervals[idx % n] as i32 + oct_shift;
-            let mut midi = base_midi + semi;
-            // Keep upper extensions tightly voiced within two octaves for lush dub/jazz voicings.
-            while midi > base_midi + deg_semi + 19 {
-                midi -= 12;
-            }
-            let clamped = midi.clamp(24, 108) as u8;
-            if !notes.contains(&clamped) {
-                notes.push(clamped);
+            let midi = (base_midi + semi).clamp(24, 108) as u8;
+            if !raw_notes.contains(&midi) {
+                raw_notes.push(midi);
             }
         }
+        let first = raw_notes.first().copied().unwrap_or(60);
+        let mut notes: Vec<u8> = raw_notes
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| if i > 0 && m > first + 19 { m - 12 } else { m })
+            .collect();
         notes.sort_unstable();
-        let root_note = (base_midi + deg_semi) as u8;
-        let third_semi = ((intervals[(deg + 2) % n] as i32 + if deg + 2 >= n { 12 } else { 0 })
-            - deg_semi)
-            .rem_euclid(12);
-        let fifth_semi = ((intervals[(deg + 4) % n] as i32 + if deg + 4 >= n { 12 } else { 0 })
-            - deg_semi)
-            .rem_euclid(12);
-        let is_minor = third_semi == 3;
-        let is_dim = is_minor && fifth_semi == 6;
-        let roman = if is_dim {
-            format!("{}°", romans_lower[deg % 7])
-        } else if is_minor {
-            romans_lower[deg % 7].to_owned()
+        notes.dedup();
+
+        let chord_root_pc = notes.first().copied().unwrap_or(60) % 12;
+        let (quality, is_minor, is_dim) = classify_chord(chord_root_pc, &notes, chord_set);
+        let roman_base = if is_minor {
+            romans_lower[deg % 7]
         } else {
-            romans_upper[deg % 7].to_owned()
+            romans_upper[deg % 7]
         };
-        let suffix = match (chord_set, is_minor, is_dim) {
-            ("triads", _, true) => "dim",
-            ("triads", true, false) => "m",
-            ("triads", false, _) => "",
-            ("classic-7ths", _, true) => "m7b5",
-            ("classic-7ths", true, false) => "m7",
-            ("classic-7ths", false, _) => "maj7",
-            ("extended-11ths", _, true) => "m11b5",
-            ("extended-11ths", true, false) => "m11",
-            ("extended-11ths", false, _) => "maj11",
-            (_, _, true) => "m9b5",
-            (_, true, false) => "m9",
-            (_, false, _) => "maj9",
+        let roman = if is_dim {
+            format!("{roman_base}°")
+        } else {
+            roman_base.to_owned()
         };
-        let root_name = NOTE_NAMES[(root_note % 12) as usize];
+        let root_name = NOTE_NAMES[chord_root_pc as usize];
         let note_names = notes
             .iter()
             .map(|&m| NOTE_NAMES[(m % 12) as usize])
@@ -148,7 +207,7 @@ pub fn build_scale_chords(
             .join(" ");
         pads.push(ChordPadSpec {
             degree: roman,
-            symbol: format!("{root_name}{suffix}"),
+            symbol: format!("{root_name}{quality}"),
             note_names,
             notes,
         });
@@ -174,32 +233,34 @@ pub fn draw_adsr_themed(
         Sense::click_and_drag(),
     );
 
-    let norm = |slot: &Option<(&Parameter, f64)>, fallback: f32| -> f32 {
-        slot.map(|(p, v)| ((v - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0) as f32)
-            .unwrap_or(fallback)
-    };
-    let mut a_t = norm(a, 0.12);
-    let mut d_t = norm(d, 0.28);
-    let mut s_t = norm(s, 0.65);
-    let mut r_t = norm(r, 0.35);
+    let mut a_sec = a.map(|(_, v)| v as f32).unwrap_or(0.02).clamp(0.001, 5.0);
+    let mut d_sec = d.map(|(_, v)| v as f32).unwrap_or(0.22).clamp(0.001, 5.0);
+    let mut s_val = s
+        .map(|(p, v)| ((v - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0) as f32)
+        .unwrap_or(0.65);
+    let mut r_sec = r.map(|(_, v)| v as f32).unwrap_or(0.45).clamp(0.001, 10.0);
 
-    let pad_l = 10.0;
-    let pad_r = 10.0;
-    let pad_t = 22.0;
+    let pad_l = 8.0;
+    let pad_r = 8.0;
+    let pad_t = 20.0;
     let pad_b = 10.0;
     let inner = Rect::from_min_max(
         Pos2::new(rect.left() + pad_l, rect.top() + pad_t),
         Pos2::new(rect.right() - pad_r, rect.bottom() - pad_b),
     );
-    let w = inner.width().max(1.0);
+    let w = inner.width().max(20.0);
     let h = inner.height().max(1.0);
-
-    let ax = inner.left() + (0.04 + a_t * 0.24) * w;
+    let hold_sec = 0.45_f32;
+    let compute_xs = |a_s: f32, d_s: f32, r_s: f32| -> (f32, f32, f32, f32) {
+        let total = (a_s + d_s + hold_sec + r_s).max(0.1);
+        let ax = inner.left() + (a_s / total) * w;
+        let dx = ax + (d_s / total) * w;
+        let sx = dx + (hold_sec / total) * w;
+        (ax, dx, sx, total)
+    };
+    let (ax, dx, sustain_end_x, total_sec) = compute_xs(a_sec, d_sec, r_sec);
     let ay = inner.top();
-    let dx = ax + (0.05 + d_t * 0.28) * w;
-    let sy = inner.bottom() - s_t * h;
-    let sustain_end_x = (dx + w * 0.16).min(inner.right() - w * 0.12);
-    let rx = (sustain_end_x + (0.05 + r_t * 0.30) * w).min(inner.right());
+    let sy = inner.bottom() - s_val * h;
 
     let mut changed = false;
     let drag_id = ui.id().with("adsr_drag_node");
@@ -209,13 +270,13 @@ pub fn draw_adsr_themed(
     {
         let p_a = Pos2::new(ax, ay);
         let p_d = Pos2::new(dx, sy);
-        let p_r = Pos2::new(rx, inner.bottom());
+        let p_s = Pos2::new(sustain_end_x, sy);
         let da = pos.distance(p_a);
         let dd = pos.distance(p_d);
-        let dr = pos.distance(p_r);
-        let chosen = if da <= dd && da <= dr {
+        let ds = pos.distance(p_s);
+        let chosen = if da <= dd && da <= ds {
             0
-        } else if dd <= dr {
+        } else if dd <= ds {
             1
         } else {
             2
@@ -232,39 +293,40 @@ pub fn draw_adsr_themed(
     {
         match node {
             0 => {
-                a_t = (((pos.x - inner.left()) / w - 0.04) / 0.24).clamp(0.0, 1.0);
+                let frac = ((pos.x - inner.left()) / w).clamp(0.002, 0.5);
+                a_sec = (frac * total_sec).clamp(0.001, 5.0);
                 if let Some((p, v)) = a.as_mut() {
-                    *v = p.min + f64::from(a_t) * (p.max - p.min);
+                    *v = f64::from(a_sec).clamp(p.min, p.max);
                     changed = true;
                 }
             }
             1 => {
-                d_t = (((pos.x - ax) / w - 0.05) / 0.28).clamp(0.0, 1.0);
-                s_t = ((inner.bottom() - pos.y) / h).clamp(0.0, 1.0);
+                let frac = ((pos.x - ax) / w).clamp(0.002, 0.6);
+                d_sec = (frac * total_sec).clamp(0.001, 5.0);
+                s_val = ((inner.bottom() - pos.y) / h).clamp(0.0, 1.0);
                 if let Some((p, v)) = d.as_mut() {
-                    *v = p.min + f64::from(d_t) * (p.max - p.min);
+                    *v = f64::from(d_sec).clamp(p.min, p.max);
                     changed = true;
                 }
                 if let Some((p, v)) = s.as_mut() {
-                    *v = p.min + f64::from(s_t) * (p.max - p.min);
+                    *v = p.min + f64::from(s_val) * (p.max - p.min);
                     changed = true;
                 }
             }
             _ => {
-                r_t = (((pos.x - sustain_end_x) / w - 0.05) / 0.30).clamp(0.0, 1.0);
+                let frac = ((inner.right() - pos.x) / w).clamp(0.005, 0.8);
+                r_sec = (frac * total_sec).clamp(0.001, 10.0);
                 if let Some((p, v)) = r.as_mut() {
-                    *v = p.min + f64::from(r_t) * (p.max - p.min);
+                    *v = f64::from(r_sec).clamp(p.min, p.max);
                     changed = true;
                 }
             }
         }
     }
 
-    let ax = inner.left() + (0.04 + a_t * 0.24) * w;
-    let dx = ax + (0.05 + d_t * 0.28) * w;
-    let sy = inner.bottom() - s_t * h;
-    let sustain_end_x = (dx + w * 0.16).min(inner.right() - w * 0.12);
-    let rx = (sustain_end_x + (0.05 + r_t * 0.30) * w).min(inner.right());
+    let (ax, dx, sustain_end_x, _) = compute_xs(a_sec, d_sec, r_sec);
+    let sy = inner.bottom() - s_val * h;
+    let rx = inner.right();
 
     let pair = resolve_palette(component, theme, group_pair);
     let accent = pair.colour;
@@ -342,7 +404,7 @@ pub fn draw_adsr_themed(
     for (idx, center) in [
         Pos2::new(ax, ay),
         Pos2::new(dx, sy),
-        Pos2::new(rx, inner.bottom()),
+        Pos2::new(sustain_end_x, sy),
     ]
     .into_iter()
     .enumerate()
@@ -350,14 +412,10 @@ pub fn draw_adsr_themed(
         let active = active_node == Some(idx as u8);
         painter.circle_filled(
             center,
-            if active { 5.5 } else { 4.2 },
-            if active {
-                brighten(accent, 28)
-            } else {
-                theme.text
-            },
+            if active { 5.0 } else { 4.0 },
+            if active { accent } else { bg },
         );
-        painter.circle_stroke(center, 4.5, Stroke::new(1.5, accent));
+        painter.circle_stroke(center, 4.2, Stroke::new(1.8, accent));
     }
 
     let label = if component.label.is_empty() {
@@ -406,7 +464,7 @@ pub fn draw_scope_themed(
     theme: &Theme,
     group_pair: Option<PalettePair>,
 ) -> Rect {
-    let height = component.height.unwrap_or(106.0).clamp(72.0, 220.0);
+    let height = component.height.unwrap_or(108.0).clamp(72.0, 220.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let pair = resolve_palette(component, theme, group_pair);
     let accent = pair.colour;
@@ -512,7 +570,7 @@ pub fn draw_spectrum_themed(
     theme: &Theme,
     group_pair: Option<PalettePair>,
 ) -> Rect {
-    let height = component.height.unwrap_or(106.0).clamp(72.0, 220.0);
+    let height = component.height.unwrap_or(108.0).clamp(72.0, 220.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let pair = resolve_palette(component, theme, group_pair);
     let accent = pair.colour;
@@ -624,7 +682,7 @@ pub fn draw_loudness_themed(
     theme: &Theme,
     group_pair: Option<PalettePair>,
 ) -> Rect {
-    let height = component.height.unwrap_or(106.0).clamp(72.0, 220.0);
+    let height = component.height.unwrap_or(108.0).clamp(72.0, 220.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let pair = resolve_palette(component, theme, group_pair);
     let accent = pair.colour;
