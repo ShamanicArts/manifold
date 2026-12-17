@@ -25,7 +25,7 @@ function renderDefaultFace(body, entry, ui, player) {
     empty.textContent = `${entry.module.name ?? entry.key} · active`;
     empty.style.fontSize = '11px';
     empty.style.color = 'var(--mf-text-dim)';
-    empty.style.fontFamily = 'var(--mf-font-mono)';
+    empty.style.fontFamily = 'var(--mf-mono)';
     body.append(empty);
     return () => {};
   }
@@ -127,6 +127,8 @@ export function mountRack(element, spec = {}) {
     // 1. Rack Toolbar (Strip | Euro Grid, Push | Strict, Patchbay toggle, optional PresetBar)
     const bar = document.createElement('div');
     bar.className = 'mf-card';
+    bar.style.position = 'relative';
+    bar.style.zIndex = '20';
     bar.style.display = 'flex';
     bar.style.flexDirection = 'row';
     bar.style.flexWrap = 'wrap';
@@ -139,7 +141,7 @@ export function mountRack(element, spec = {}) {
     title.style.fontSize = '11px';
     title.style.letterSpacing = '0.07em';
     title.style.textTransform = 'uppercase';
-    title.style.fontFamily = 'var(--mf-font-mono)';
+    title.style.fontFamily = 'var(--mf-mono)';
 
     const viewSegSlot = document.createElement('div');
     viewSegSlot.style.width = '164px';

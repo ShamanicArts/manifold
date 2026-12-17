@@ -889,3 +889,30 @@ test('manifold init --instrument --web scaffolds a Manifold House UI index.html 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('every var(--mf-*) referenced in manifold-ui-web is defined in manifold-ui.css and theme.js', async () => {
+  const { readdir } = await import('node:fs/promises');
+  const uiRoot = join(REPO_ROOT, 'packages/manifold-ui-web');
+  const cssSrc = await readFile(join(uiRoot, 'manifold-ui.css'), 'utf8');
+  const themeSrc = await readFile(join(uiRoot, 'theme.js'), 'utf8');
+  const cssDefined = new Set([...cssSrc.matchAll(/(--mf-[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+  const themeDefined = new Set(
+    [...themeSrc.matchAll(/setProperty\(['"](--mf-[a-z0-9-]+)['"]/g)].map((m) => m[1]),
+  );
+  const files = (await readdir(uiRoot)).filter((f) => /\.(js|css)$/.test(f));
+  const missing = [];
+  for (const file of files) {
+    const src = await readFile(join(uiRoot, file), 'utf8');
+    for (const m of src.matchAll(/var\((--mf-[a-z0-9-]+)/g)) {
+      const tok = m[1];
+      if (!cssDefined.has(tok) || !themeDefined.has(tok)) {
+        missing.push(`${file}: ${tok}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    missing,
+    [],
+    `Undefined CSS custom properties found (causes transparent surfaces): ${missing.join(', ')}`,
+  );
+});

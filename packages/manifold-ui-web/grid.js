@@ -155,7 +155,7 @@ export function mountGridSurface(element, spec = {}) {
   surface.style.padding = `${gap}px`;
   surface.style.borderRadius = 'var(--mf-radius-card, 3px)';
   surface.style.border = '1px solid var(--mf-border)';
-  surface.style.background = 'var(--mf-well)';
+  surface.style.background = 'var(--mf-surface-well)';
   surface.style.boxSizing = 'border-box';
   surface.style.userSelect = 'none';
   element.replaceChildren(surface);
@@ -230,7 +230,7 @@ export function mountGridSurface(element, spec = {}) {
     head.style.gap = '6px';
     head.style.padding = '5px 8px';
     head.style.borderBottom = '1px solid var(--mf-border)';
-    head.style.background = 'var(--mf-surface-alt, var(--mf-panel-alt))';
+    head.style.background = 'var(--mf-surface-alt)';
     head.style.cursor = editable ? 'grab' : 'default';
     head.style.flex = 'none';
 
@@ -266,7 +266,7 @@ export function mountGridSurface(element, spec = {}) {
       sub.textContent = item.subtitle;
       sub.style.fontSize = '9.5px';
       sub.style.color = 'var(--mf-text-dim)';
-      sub.style.fontFamily = 'var(--mf-font-mono)';
+      sub.style.fontFamily = 'var(--mf-mono)';
       titleWrap.append(sub);
     }
 
