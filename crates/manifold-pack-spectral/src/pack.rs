@@ -1011,6 +1011,66 @@ pub fn temporal_resynth_factory() -> TemporalResynthFactory {
     })
 }
 
+struct VocoderNode(crate::vocoder::Vocoder);
+impl CustomNode for VocoderNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(carrier) = ctx.input_audio(0) else {
+            return;
+        };
+        let modulator = ctx.input_audio(1);
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(carrier, modulator, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct VocoderFactory(CustomNodeSpec);
+impl CustomNodeFactory for VocoderFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _c: &CustomNodeConfig,
+        sr: f32,
+        _mf: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(VocoderNode(crate::vocoder::Vocoder::new(sr))))
+    }
+}
+
+pub fn vocoder_factory() -> VocoderFactory {
+    VocoderFactory(CustomNodeSpec {
+        type_id: "manifold/vocoder".into(),
+        display_name: "Channel Vocoder".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("carrier"),
+            CustomPortSpec::audio("modulator"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "formantShift", -12.0, 12.0, 0.0, false),
+            param(1, "attackMs", 1.0, 80.0, 8.0, false),
+            param(2, "releaseMs", 5.0, 400.0, 45.0, false),
+            param(3, "bandwidth", 0.3, 2.5, 1.0, false),
+            param(4, "sibilance", 0.0, 1.0, 0.25, false),
+            param(5, "level", 0.0, 4.0, 2.2, false),
+            param(6, "mix", 0.0, 1.0, 1.0, false),
+        ],
+    })
+}
+
 /// Register every spectral pack node into a native `NodeRegistry`.
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(eq8_factory())?;
@@ -1025,6 +1085,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(spectrum_analyzer_factory())?;
     registry.register_or_match(temporal_resynth_factory())?;
     registry.register_or_match(three_band_eq_factory())?;
+    registry.register_or_match(vocoder_factory())?;
     Ok(())
 }
 
@@ -1042,6 +1103,7 @@ manifold_node::export_node_module!(
     spectrum_analyzer_factory,
     temporal_resynth_factory,
     three_band_eq_factory,
+    vocoder_factory,
 );
 
 #[cfg(test)]

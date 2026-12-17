@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 143] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 149] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -1014,6 +1014,48 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 143] = [
     WorkspaceType {
         id: "crossfade-router",
         code: 147,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "convolver",
+        code: 148,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "multiband-dynamics",
+        code: 149,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "vocoder",
+        code: 150,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "bowed-string",
+        code: 151,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "membrane-drum",
+        code: 152,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "chaos-osc",
+        code: 153,
         a: 0.0,
         b: 0.0,
         arg_count: 0,

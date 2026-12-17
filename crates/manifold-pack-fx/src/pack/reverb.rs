@@ -516,3 +516,77 @@ pub fn fdn_tank_factory() -> FdnTankFactory {
         ],
     })
 }
+
+struct ConvolverNode(crate::convolver::Convolver);
+impl CustomNode for ConvolverNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn latency_samples(&self) -> usize {
+        self.0.latency_samples()
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.0.tail_samples())
+    }
+    fn receive_resource(&mut self, slot: u32, kind: u32, _meta: &[f32], data: &[f32]) -> bool {
+        if slot != 0 || kind != manifold_node::resource::STEREO_PCM {
+            return false;
+        }
+        self.0.load_stereo_interleaved(data)
+    }
+}
+
+pub struct ConvolverFactory(CustomNodeSpec);
+impl CustomNodeFactory for ConvolverFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities {
+            accepts_pcm_asset: true,
+            ..NodeCapabilities::NONE
+        }
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(ConvolverNode(crate::convolver::Convolver::new(
+            sr,
+        ))))
+    }
+}
+
+pub fn convolver_factory() -> ConvolverFactory {
+    ConvolverFactory(CustomNodeSpec {
+        type_id: "manifold/convolver".into(),
+        display_name: "IR Convolver".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "preset", 0.0_f32, 4.0_f32, 1.0_f32, true),
+            param(1, "highCutHz", 800.0_f32, 20_000.0_f32, 16_000.0_f32, false),
+            param(2, "width", 0.0_f32, 2.0_f32, 1.0_f32, false),
+            param(3, "gainDb", -24.0_f32, 12.0_f32, 0.0_f32, false),
+            param(4, "mix", 0.0_f32, 1.0_f32, 0.45_f32, false),
+        ],
+    })
+}

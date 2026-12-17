@@ -1,0 +1,317 @@
+//! 3-band Linkwitz-Riley 4th-order (LR4, 24 dB/oct) multiband upward & downward
+//! dynamics processor (OTT sound-design compression + mastering multiband).
+//!
+//! Phase-coherent LR4 crossovers split stereo input into Low, Mid, and High bands
+//! whose linear sum reconstructs flat magnitude (`0 dB` ripple). Each band runs an
+//! independent RMS/peak detector with simultaneous downward compression and OTT
+//! upward expansion, per-band makeup gain, and parallel wet/dry mix.
+
+use std::f32::consts::{PI, SQRT_2};
+
+pub const PARAM_LOW_XOVER_HZ: u32 = 0;
+pub const PARAM_HIGH_XOVER_HZ: u32 = 1;
+pub const PARAM_THRESHOLD_DB: u32 = 2;
+pub const PARAM_DOWN_RATIO: u32 = 3;
+pub const PARAM_UP_DEPTH: u32 = 4; // 0..1 OTT upward compression depth
+pub const PARAM_ATTACK_MS: u32 = 5;
+pub const PARAM_RELEASE_MS: u32 = 6;
+pub const PARAM_LOW_GAIN_DB: u32 = 7;
+pub const PARAM_MID_GAIN_DB: u32 = 8;
+pub const PARAM_HIGH_GAIN_DB: u32 = 9;
+pub const PARAM_MIX: u32 = 10;
+
+#[derive(Clone, Copy)]
+struct Biquad2 {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: [f32; 2],
+    z2: [f32; 2],
+}
+
+impl Biquad2 {
+    fn new() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: [0.0; 2],
+            z2: [0.0; 2],
+        }
+    }
+
+    fn reset(&mut self) {
+        self.z1 = [0.0; 2];
+        self.z2 = [0.0; 2];
+    }
+
+    fn set_butterworth_lp(&mut self, sr: f32, freq: f32) {
+        let w0 = 2.0 * PI * freq.clamp(25.0, sr * 0.45) / sr;
+        let (s, c) = w0.sin_cos();
+        let alpha = s / SQRT_2;
+        let inv = 1.0 / (1.0 + alpha);
+        self.b0 = ((1.0 - c) * 0.5) * inv;
+        self.b1 = (1.0 - c) * inv;
+        self.b2 = self.b0;
+        self.a1 = (-2.0 * c) * inv;
+        self.a2 = (1.0 - alpha) * inv;
+    }
+
+    fn set_butterworth_hp(&mut self, sr: f32, freq: f32) {
+        let w0 = 2.0 * PI * freq.clamp(25.0, sr * 0.45) / sr;
+        let (s, c) = w0.sin_cos();
+        let alpha = s / SQRT_2;
+        let inv = 1.0 / (1.0 + alpha);
+        self.b0 = ((1.0 + c) * 0.5) * inv;
+        self.b1 = -(1.0 + c) * inv;
+        self.b2 = self.b0;
+        self.a1 = (-2.0 * c) * inv;
+        self.a2 = (1.0 - alpha) * inv;
+    }
+
+    #[inline]
+    fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let yl = self.b0 * l + self.z1[0];
+        self.z1[0] = self.b1 * l - self.a1 * yl + self.z2[0];
+        self.z2[0] = self.b2 * l - self.a2 * yl;
+        let yr = self.b0 * r + self.z1[1];
+        self.z1[1] = self.b1 * r - self.a1 * yr + self.z2[1];
+        self.z2[1] = self.b2 * r - self.a2 * yr;
+        (yl, yr)
+    }
+}
+
+/// Cascaded 2x Butterworth = Linkwitz-Riley 4th-order (in-phase at crossover!)
+struct Lr4Split {
+    lp1: Biquad2,
+    lp2: Biquad2,
+    hp1: Biquad2,
+    hp2: Biquad2,
+}
+
+impl Lr4Split {
+    fn new(sr: f32, freq: f32) -> Self {
+        let mut s = Self {
+            lp1: Biquad2::new(),
+            lp2: Biquad2::new(),
+            hp1: Biquad2::new(),
+            hp2: Biquad2::new(),
+        };
+        s.set_freq(sr, freq);
+        s
+    }
+
+    fn set_freq(&mut self, sr: f32, freq: f32) {
+        self.lp1.set_butterworth_lp(sr, freq);
+        self.lp2.set_butterworth_lp(sr, freq);
+        self.hp1.set_butterworth_hp(sr, freq);
+        self.hp2.set_butterworth_hp(sr, freq);
+    }
+
+    fn reset(&mut self) {
+        self.lp1.reset();
+        self.lp2.reset();
+        self.hp1.reset();
+        self.hp2.reset();
+    }
+
+    #[inline]
+    fn split(&mut self, l: f32, r: f32) -> ((f32, f32), (f32, f32)) {
+        let (ll1, lr1) = self.lp1.process(l, r);
+        let lo = self.lp2.process(ll1, lr1);
+        let (hl1, hr1) = self.hp1.process(l, r);
+        let hi = self.hp2.process(hl1, hr1);
+        (lo, hi)
+    }
+}
+
+pub struct MultibandDynamics {
+    sample_rate: f32,
+    low_xover_hz: f32,
+    high_xover_hz: f32,
+    threshold_db: f32,
+    down_ratio: f32,
+    up_depth: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    band_gains_db: [f32; 3],
+    mix: f32,
+
+    xover_lo: Lr4Split,
+    xover_hi: Lr4Split,
+    env: [f32; 3],
+    gr_db: [f32; 3],
+}
+
+impl MultibandDynamics {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(8_000.0);
+        Self {
+            sample_rate: sr,
+            low_xover_hz: 160.0,
+            high_xover_hz: 2_500.0,
+            threshold_db: -18.0,
+            down_ratio: 4.0,
+            up_depth: 0.35,
+            attack_ms: 8.0,
+            release_ms: 90.0,
+            band_gains_db: [0.0; 3],
+            mix: 1.0,
+            xover_lo: Lr4Split::new(sr, 160.0),
+            xover_hi: Lr4Split::new(sr, 2_500.0),
+            env: [1e-5; 3],
+            gr_db: [0.0; 3],
+        }
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            PARAM_LOW_XOVER_HZ => {
+                self.low_xover_hz = value.clamp(60.0, 600.0);
+                self.xover_lo.set_freq(self.sample_rate, self.low_xover_hz);
+            }
+            PARAM_HIGH_XOVER_HZ => {
+                self.high_xover_hz = value.clamp(900.0, 9_000.0);
+                self.xover_hi.set_freq(self.sample_rate, self.high_xover_hz);
+            }
+            PARAM_THRESHOLD_DB => self.threshold_db = value.clamp(-48.0, 0.0),
+            PARAM_DOWN_RATIO => self.down_ratio = value.clamp(1.0, 20.0),
+            PARAM_UP_DEPTH => self.up_depth = value.clamp(0.0, 1.0),
+            PARAM_ATTACK_MS => self.attack_ms = value.clamp(0.5, 100.0),
+            PARAM_RELEASE_MS => self.release_ms = value.clamp(10.0, 800.0),
+            PARAM_LOW_GAIN_DB => self.band_gains_db[0] = value.clamp(-18.0, 18.0),
+            PARAM_MID_GAIN_DB => self.band_gains_db[1] = value.clamp(-18.0, 18.0),
+            PARAM_HIGH_GAIN_DB => self.band_gains_db[2] = value.clamp(-18.0, 18.0),
+            PARAM_MIX => self.mix = value.clamp(0.0, 1.0),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        Some(match id {
+            PARAM_LOW_XOVER_HZ => self.low_xover_hz,
+            PARAM_HIGH_XOVER_HZ => self.high_xover_hz,
+            PARAM_THRESHOLD_DB => self.threshold_db,
+            PARAM_DOWN_RATIO => self.down_ratio,
+            PARAM_UP_DEPTH => self.up_depth,
+            PARAM_ATTACK_MS => self.attack_ms,
+            PARAM_RELEASE_MS => self.release_ms,
+            PARAM_LOW_GAIN_DB => self.band_gains_db[0],
+            PARAM_MID_GAIN_DB => self.band_gains_db[1],
+            PARAM_HIGH_GAIN_DB => self.band_gains_db[2],
+            PARAM_MIX => self.mix,
+            _ => return None,
+        })
+    }
+
+    pub fn reset(&mut self) {
+        self.xover_lo.reset();
+        self.xover_hi.reset();
+        self.env = [1e-5; 3];
+        self.gr_db = [0.0; 3];
+    }
+
+    pub fn meter(&self, band: usize) -> Option<f32> {
+        self.gr_db.get(band).copied()
+    }
+
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let frames = input[0].len();
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+
+        let sr = self.sample_rate;
+        let atk = 1.0 - (-1.0 / ((self.attack_ms * 0.001) * sr).max(1.0)).exp();
+        let rel = 1.0 - (-1.0 / ((self.release_ms * 0.001) * sr).max(1.0)).exp();
+        let thresh = self.threshold_db;
+        let up_thresh = thresh - 14.0; // OTT upward band sits 14 dB below downward threshold
+        let slope_down = 1.0 - 1.0 / self.down_ratio.max(1.0);
+        let up_slope = 0.65 * self.up_depth;
+        let band_lin = [
+            10.0_f32.powf(self.band_gains_db[0] / 20.0),
+            10.0_f32.powf(self.band_gains_db[1] / 20.0),
+            10.0_f32.powf(self.band_gains_db[2] / 20.0),
+        ];
+        let wet = self.mix;
+        let dry = 1.0 - wet;
+
+        for i in 0..frames {
+            let il = in_l[i];
+            let ir = in_r[i];
+
+            let (low, rest) = self.xover_lo.split(il, ir);
+            let (mid, high) = self.xover_hi.split(rest.0, rest.1);
+            let bands = [low, mid, high];
+
+            let mut sum_l = 0.0f32;
+            let mut sum_r = 0.0f32;
+            for (b, &(bl, br)) in bands.iter().enumerate() {
+                let det = bl.abs().max(br.abs());
+                let coeff = if det > self.env[b] { atk } else { rel };
+                self.env[b] += (det - self.env[b]) * coeff;
+                let lvl_db = 20.0 * self.env[b].max(1e-5).log10();
+
+                let gr = if lvl_db > thresh {
+                    -(lvl_db - thresh) * slope_down
+                } else if lvl_db < up_thresh && lvl_db > -62.0 && up_slope > 1e-4 {
+                    ((up_thresh - lvl_db) * up_slope).min(18.0)
+                } else {
+                    0.0
+                };
+                self.gr_db[b] = gr;
+                let g = 10.0_f32.powf(gr / 20.0) * band_lin[b];
+                sum_l += bl * g;
+                sum_r += br * g;
+            }
+
+            out_l[i] = il * dry + sum_l * wet;
+            out_r[i] = ir * dry + sum_r * wet;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ott_upward_boosts_quiet_band_and_downward_clamps_loud_band() {
+        let mut mb = MultibandDynamics::new(48_000.0);
+        mb.set_parameter(PARAM_THRESHOLD_DB, -16.0);
+        mb.set_parameter(PARAM_DOWN_RATIO, 8.0);
+        mb.set_parameter(PARAM_UP_DEPTH, 0.85);
+        let n = 4096usize;
+        let quiet: Vec<f32> = (0..n)
+            .map(|i| 0.008 * (2.0 * PI * 1_000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let loud: Vec<f32> = (0..n)
+            .map(|i| 0.75 * (2.0 * PI * 1_000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let mut ol = vec![0.0; n];
+        let mut or = vec![0.0; n];
+        mb.process_planar([&quiet, &quiet], [&mut ol, &mut or]);
+        let quiet_out_rms: f32 = (ol[2048..].iter().map(|v| v * v).sum::<f32>() / 2048.0).sqrt();
+        let quiet_in_rms: f32 = (quiet[2048..].iter().map(|v| v * v).sum::<f32>() / 2048.0).sqrt();
+        assert!(
+            quiet_out_rms > quiet_in_rms * 2.0,
+            "OTT upward should lift quiet mid band"
+        );
+
+        mb.reset();
+        mb.process_planar([&loud, &loud], [&mut ol, &mut or]);
+        let loud_out_rms: f32 = (ol[2048..].iter().map(|v| v * v).sum::<f32>() / 2048.0).sqrt();
+        let loud_in_rms: f32 = (loud[2048..].iter().map(|v| v * v).sum::<f32>() / 2048.0).sqrt();
+        assert!(
+            loud_out_rms < loud_in_rms * 0.5,
+            "downward should clamp loud mid band"
+        );
+    }
+}

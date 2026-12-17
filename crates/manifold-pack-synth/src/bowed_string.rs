@@ -1,0 +1,333 @@
+//! Physical-modeling Helmholtz stick-slip bowed string waveguide (`manifold/bowed-string`).
+//!
+//! Splits the string into nut-side and bridge-side waveguides around `bowPosition`,
+//! applies Julius Smith's nonlinear stick-slip bow-hair friction table (`bowForce`,
+//! `bowVelocity`), bridge loss filtering, wooden violin/cello body resonance, and
+//! expressive vibrato. Plays via MIDI NoteOn/NoteOff or continuous bow velocity!
+
+use std::f32::consts::PI;
+
+use manifold_node::EventKind;
+
+pub const PARAM_FREQ_HZ: u32 = 0;
+pub const PARAM_BOW_FORCE: u32 = 1; // 0.5..8.0 (stick-slip friction slope)
+pub const PARAM_BOW_VELOCITY: u32 = 2; // 0..1 continuous bow speed
+pub const PARAM_BOW_POSITION: u32 = 3; // 0.05..0.45 (bridge -> fingerboard)
+pub const PARAM_BRIGHTNESS: u32 = 4; // 0..1 string damping
+pub const PARAM_BODY_RESONANCE: u32 = 5; // 0..1 wooden body formant mix
+pub const PARAM_VIBRATO_RATE: u32 = 6; // 0.5..10 Hz
+pub const PARAM_VIBRATO_DEPTH: u32 = 7; // 0..1 (semitones)
+pub const PARAM_LEVEL: u32 = 8;
+
+const MAX_DELAY: usize = 2048;
+
+struct FracDelay {
+    buf: Vec<f32>,
+    mask: usize,
+    write: usize,
+}
+
+impl FracDelay {
+    fn new(cap: usize) -> Self {
+        let len = cap.max(64).next_power_of_two();
+        Self {
+            buf: vec![0.0; len],
+            mask: len - 1,
+            write: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.write = 0;
+    }
+
+    #[inline]
+    fn write_sample(&mut self, x: f32) {
+        self.buf[self.write] = x;
+        self.write = (self.write + 1) & self.mask;
+    }
+
+    #[inline]
+    fn read(&self, delay: f32) -> f32 {
+        let d = delay.clamp(1.0, (self.mask - 2) as f32);
+        let i = d.floor() as usize;
+        let frac = d - i as f32;
+        let p0 = self.write.wrapping_sub(i) & self.mask;
+        let p1 = self.write.wrapping_sub(i + 1) & self.mask;
+        self.buf[p0] + (self.buf[p1] - self.buf[p0]) * frac
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BodyResonator {
+    b0: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl BodyResonator {
+    fn new(sr: f32, freq: f32, q: f32) -> Self {
+        let w0 = 2.0 * PI * freq.clamp(80.0, sr * 0.42) / sr;
+        let (s, c) = w0.sin_cos();
+        let alpha = s / (2.0 * q);
+        let inv = 1.0 / (1.0 + alpha);
+        Self {
+            b0: alpha * inv,
+            b2: -alpha * inv,
+            a1: (-2.0 * c) * inv,
+            a2: (1.0 - alpha) * inv,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = -self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+pub struct BowedString {
+    sample_rate: f32,
+    freq_hz: f32,
+    bow_force: f32,
+    bow_velocity: f32,
+    bow_position: f32,
+    brightness: f32,
+    body_resonance: f32,
+    vibrato_rate: f32,
+    vibrato_depth: f32,
+    level: f32,
+
+    nut: FracDelay,
+    bridge: FracDelay,
+    bridge_lp: f32,
+    dc_x1: f32,
+    dc_y1: f32,
+    dc_r: f32,
+    body_a: BodyResonator, // ~280 Hz air cavity
+    body_b: BodyResonator, // ~510 Hz main wood
+    body_c: BodyResonator, // ~1450 Hz bridge hill
+    vib_phase: f32,
+    gate_env: f32,
+    midi_gate: bool,
+    active_note: Option<u8>,
+    midi_vel: f32,
+    rng: u32,
+}
+
+impl BowedString {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(8_000.0);
+        Self {
+            sample_rate: sr,
+            freq_hz: 220.0,
+            bow_force: 3.2,
+            bow_velocity: 0.55,
+            bow_position: 0.14,
+            brightness: 0.65,
+            body_resonance: 0.55,
+            vibrato_rate: 5.4,
+            vibrato_depth: 0.18,
+            level: 0.5,
+            nut: FracDelay::new(MAX_DELAY),
+            bridge: FracDelay::new(MAX_DELAY),
+            bridge_lp: 0.0,
+            dc_x1: 0.0,
+            dc_y1: 0.0,
+            dc_r: 1.0 - (2.0 * PI * 15.0 / sr).min(0.05),
+            body_a: BodyResonator::new(sr, 280.0, 5.5),
+            body_b: BodyResonator::new(sr, 510.0, 4.5),
+            body_c: BodyResonator::new(sr, 1_450.0, 3.8),
+            vib_phase: 0.0,
+            gate_env: 0.0,
+            midi_gate: false,
+            active_note: None,
+            midi_vel: 0.85,
+            rng: 0x9E37_79B9,
+        }
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            PARAM_FREQ_HZ => self.freq_hz = value.clamp(32.0, 2_000.0),
+            PARAM_BOW_FORCE => self.bow_force = value.clamp(0.5, 8.0),
+            PARAM_BOW_VELOCITY => self.bow_velocity = value.clamp(0.0, 1.0),
+            PARAM_BOW_POSITION => self.bow_position = value.clamp(0.05, 0.45),
+            PARAM_BRIGHTNESS => self.brightness = value.clamp(0.0, 1.0),
+            PARAM_BODY_RESONANCE => self.body_resonance = value.clamp(0.0, 1.0),
+            PARAM_VIBRATO_RATE => self.vibrato_rate = value.clamp(0.5, 10.0),
+            PARAM_VIBRATO_DEPTH => self.vibrato_depth = value.clamp(0.0, 1.0),
+            PARAM_LEVEL => self.level = value.clamp(0.0, 1.5),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        Some(match id {
+            PARAM_FREQ_HZ => self.freq_hz,
+            PARAM_BOW_FORCE => self.bow_force,
+            PARAM_BOW_VELOCITY => self.bow_velocity,
+            PARAM_BOW_POSITION => self.bow_position,
+            PARAM_BRIGHTNESS => self.brightness,
+            PARAM_BODY_RESONANCE => self.body_resonance,
+            PARAM_VIBRATO_RATE => self.vibrato_rate,
+            PARAM_VIBRATO_DEPTH => self.vibrato_depth,
+            PARAM_LEVEL => self.level,
+            _ => return None,
+        })
+    }
+
+    pub fn send_event(&mut self, event: EventKind) {
+        match event {
+            EventKind::NoteOn { note, velocity, .. } => {
+                if velocity == 0 {
+                    if self.active_note == Some(note) {
+                        self.midi_gate = false;
+                        self.active_note = None;
+                    }
+                } else {
+                    self.freq_hz = 440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0);
+                    self.midi_vel = (velocity as f32 / 127.0).clamp(0.1, 1.0);
+                    self.midi_gate = true;
+                    self.active_note = Some(note);
+                }
+            }
+            EventKind::NoteOff { note, .. } => {
+                if self.active_note == Some(note) {
+                    self.midi_gate = false;
+                    self.active_note = None;
+                }
+            }
+            EventKind::AllNotesOff => {
+                self.midi_gate = false;
+                self.active_note = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.nut.reset();
+        self.bridge.reset();
+        self.bridge_lp = 0.0;
+        self.dc_x1 = 0.0;
+        self.dc_y1 = 0.0;
+        self.body_a.reset();
+        self.body_b.reset();
+        self.body_c.reset();
+        self.gate_env = 0.0;
+        self.midi_gate = false;
+        self.active_note = None;
+    }
+
+    #[inline]
+    fn bow_table(delta_v: f32, slope: f32) -> f32 {
+        // Julius Smith's STK Friedlander bow reflection curve
+        let x = (delta_v * slope).abs() + 0.75;
+        let r = 1.0 / (x * x * x * x);
+        r.clamp(0.01, 0.98)
+    }
+
+    pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
+        let frames = output[0].len();
+        let [ol, or] = output;
+        let sr = self.sample_rate;
+        let vib_inc = 2.0 * PI * self.vibrato_rate / sr;
+        let atk = 1.0 - (-1.0 / (0.045 * sr)).exp();
+        let rel = 1.0 - (-1.0 / (0.14 * sr)).exp();
+        let lp_alpha = (0.18 + 0.74 * self.brightness).clamp(0.1, 0.95);
+        let target_gate = if self.midi_gate { self.midi_vel } else { 0.0 };
+
+        for i in 0..frames {
+            let env_c = if target_gate > self.gate_env {
+                atk
+            } else {
+                rel
+            };
+            self.gate_env += (target_gate - self.gate_env) * env_c;
+
+            self.vib_phase = (self.vib_phase + vib_inc) % (2.0 * PI);
+            let vib_mul = 2.0_f32.powf((self.vib_phase.sin() * self.vibrato_depth * 0.5) / 12.0);
+            let total_delay = (sr / (self.freq_hz * vib_mul).max(30.0) - 2.0).clamp(12.0, 1800.0);
+            let d_bridge = (total_delay * self.bow_position).max(3.0);
+            let d_nut = (total_delay - d_bridge).max(3.0);
+
+            // Subtle rosin hair micro-roughness to ignite Helmholtz oscillation immediately
+            let mut r = self.rng;
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            self.rng = r;
+            let rosin = ((r as f32 / u32::MAX as f32) - 0.5) * 0.004;
+
+            let nut_out = -self.nut.read(d_nut);
+            let bridge_raw = self.bridge.read(d_bridge);
+            self.bridge_lp += (bridge_raw - self.bridge_lp) * lp_alpha;
+            let bridge_out = -self.bridge_lp * 0.992;
+
+            let string_vel = nut_out + bridge_out;
+            let bow_v = self.bow_velocity * self.gate_env * 0.32;
+            let delta_v = bow_v - string_vel + rosin * self.gate_env;
+            let new_vel = delta_v * Self::bow_table(delta_v, self.bow_force);
+
+            self.nut
+                .write_sample((bridge_out + new_vel).clamp(-2.0, 2.0));
+            self.bridge
+                .write_sample((nut_out + new_vel).clamp(-2.0, 2.0));
+
+            let raw = bridge_out;
+            let dc = raw - self.dc_x1 + self.dc_r * self.dc_y1;
+            self.dc_x1 = raw;
+            self.dc_y1 = dc;
+
+            let body = self.body_a.process(dc) * 1.4
+                + self.body_b.process(dc) * 1.1
+                + self.body_c.process(dc) * 0.7;
+            let mixed = dc * (1.0 - 0.5 * self.body_resonance) + body * self.body_resonance;
+            let out_s = (mixed * self.level * 1.8).tanh();
+            // Subtle stereo acoustic body spread
+            ol[i] = out_s;
+            or[i] = (out_s * 0.94 + body * self.body_resonance * 0.14 * self.level).tanh();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bowed_string_sustains_helmholtz_oscillation_on_midi_note() {
+        let mut s = BowedString::new(48_000.0);
+        s.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 69, // A4 440 Hz
+            velocity: 110,
+        });
+        let mut ol = vec![0.0f32; 8192];
+        let mut or = vec![0.0f32; 8192];
+        s.process_planar([&mut ol, &mut or]);
+        let rms: f32 = (ol[4096..].iter().map(|v| v * v).sum::<f32>() / 4096.0).sqrt();
+        assert!(
+            rms > 0.03 && rms.is_finite(),
+            "expected sustained bowed tone, rms={rms}"
+        );
+    }
+}
