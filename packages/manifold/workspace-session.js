@@ -102,11 +102,11 @@ export class LiveGraphSession {
   #enqueue(change) {
     const result = this.#pending.then(async () => {
       if (this.#readPublishedParameters) {
-        this.#adoptParameters(await this.#readPublishedParameters());
+        this.#adoptParameters(await this.#readPublishedParameters(), false);
       }
       const changed = await change();
       if (this.#readPublishedParameters) {
-        this.#adoptParameters(await this.#readPublishedParameters());
+        this.#adoptParameters(await this.#readPublishedParameters(), false);
       }
       return changed?.format === 'manifold.project' ? this.#graph.toProject() : changed;
     });
@@ -125,11 +125,26 @@ export class LiveGraphSession {
     return this.#enqueue(() => this.#adoptParameters(edits));
   }
 
-  #adoptParameters(edits) {
+  #adoptParameters(edits, returnProject = true) {
     if (!Array.isArray(edits))
       fail('invalid-parameter-snapshot', 'Published parameters must be an array');
-    const staged = this.#graph.fork();
     const seen = new Set();
+    let changed = false;
+    for (const { nodeId, id, value } of edits) {
+      const key = `${nodeId}:${id}`;
+      if (seen.has(key))
+        fail('invalid-parameter-snapshot', `Duplicate published parameter: ${key}`);
+      seen.add(key);
+      const current = this.#graph.parameterValueOf(nodeId, id);
+      if (current === undefined) {
+        changed = true;
+        break;
+      }
+      if (current !== value) changed = true;
+    }
+    if (!changed) return returnProject ? this.#graph.toProject() : null;
+    const staged = this.#graph.fork();
+    seen.clear();
     for (const { nodeId, id, value } of edits) {
       const key = `${nodeId}:${id}`;
       if (seen.has(key))
@@ -139,15 +154,9 @@ export class LiveGraphSession {
       if (!node) fail('missing-node', `Published parameter node ${nodeId} is unavailable`);
       staged.setParameter(node, id, value);
     }
-    const project = staged.toProject();
-    if (
-      JSON.stringify(project.signal.initialParameters) !==
-      JSON.stringify(this.#graph.toProject().signal.initialParameters)
-    ) {
-      this.#graph = staged;
-      this.#revision++;
-    }
-    return this.#graph.toProject();
+    this.#graph = staged;
+    this.#revision++;
+    return returnProject ? this.#graph.toProject() : null;
   }
 
   route({ to, input, from = null, output } = {}) {

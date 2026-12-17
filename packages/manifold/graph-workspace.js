@@ -1024,6 +1024,11 @@ export class GraphWorkspace {
     return this;
   }
 
+  parameterValueOf(nodeId, id) {
+    const key = `${nodeId}:${id}`;
+    return this.#parameters.get(key)?.value;
+  }
+
   setParameter(handle, id, value) {
     this.assertHandle(handle);
     const spec = nodeParameters(this.#nodes.get(handle.id)).find(

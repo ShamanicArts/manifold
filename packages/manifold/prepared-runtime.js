@@ -115,6 +115,43 @@ function loopTransfers(previous, next, identity, inherited, sampleRate) {
   });
 }
 
+function buildParamLookup(project) {
+  const names = new Map((project.instances ?? []).map((entry) => [entry.nodeId, entry.path]));
+  const endpoints = new Map((project.endpoints ?? []).map((ep) => [`${ep.nodeId}:${ep.id}`, ep]));
+  const lookup = new Map();
+  for (const node of project.signal.nodes) {
+    const path = names.get(node.id) ?? null;
+    for (const spec of configuredWorkspaceType(node).parameters ?? []) {
+      const key = `${node.id}:${spec.id}`;
+      lookup.set(key, {
+        kind: node.type,
+        path,
+        spec,
+        endpoint: endpoints.get(key) ?? null,
+      });
+    }
+  }
+  return lookup;
+}
+
+function validateParamEdit(entry, nodeId, id, value) {
+  if (!entry) throw new Error(`Invalid node parameter ${nodeId}:${id}`);
+  const { spec, endpoint } = entry;
+  if (
+    !Number.isFinite(value) ||
+    (spec.discrete && !Number.isInteger(value)) ||
+    (spec.choices
+      ? !Number.isInteger(value) ||
+        !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(value)
+      : value < spec.min || value > spec.max)
+  ) {
+    throw new Error(`Invalid ${entry.kind} parameter ${id}`);
+  }
+  if (endpoint && (value < endpoint.min || value > endpoint.max)) {
+    throw new Error(`Value exceeds published range for ${endpoint.path}`);
+  }
+}
+
 /** Internal device/scheduling adapter used by the public BrowserGraphHost. */
 const PREPARED_EVENT_TARGETS = new Set([
   'midi-input',
@@ -161,6 +198,7 @@ export class PreparedGraphRuntime {
     this.processorFailed = false;
     this.busSources = new Map();
     this.ioShape = null;
+    this.rollbackPool = new Map();
   }
   get diagnostics() {
     return {
@@ -487,6 +525,7 @@ export class PreparedGraphRuntime {
         ...candidate,
         project: structuredClone(project),
         parameters,
+        paramLookup: buildParamLookup(project),
         parameterControl: new Int32Array(parameterBank, 0, 1),
         parameterValues: new Float32Array(parameterBank, 4),
       };
@@ -557,21 +596,22 @@ export class PreparedGraphRuntime {
       new Set(submitted.map((p) => `${p.nodeId}:${p.id}`)).size !== submitted.length
     )
       throw new Error('Invalid or duplicate parameter batch');
-    const graph = GraphWorkspace.fromProject(current.project);
-    const names = new Map(
-      (current.project.instances ?? []).map((entry) => [entry.nodeId, entry.path]),
-    );
     const resolved = submitted.map((update) => {
-      const node = graph.find(update.nodeId);
-      graph.setParameter(node, update.id, update.value);
-      return { ...update, kind: node.type, path: names.get(update.nodeId) ?? null };
+      const entry = current.paramLookup.get(`${update.nodeId}:${update.id}`);
+      validateParamEdit(entry, update.nodeId, update.id, update.value);
+      return { ...update, kind: entry.kind, path: entry.path };
     });
     const operation = this.commandTail.then(async () => {
       if (this.closed) throw new Error('Graph host closed before parameter command');
+      let rollback = this.rollbackPool.get(resolved.length);
+      if (!rollback) {
+        rollback = new SharedArrayBuffer(resolved.length * Float32Array.BYTES_PER_ELEMENT);
+        this.rollbackPool.set(resolved.length, rollback);
+      }
       await this.send(this.node.port, {
         type: 'parameter-batch',
         updates: resolved,
-        rollback: new SharedArrayBuffer(resolved.length * Float32Array.BYTES_PER_ELEMENT),
+        rollback,
       });
       this.readPublishedParameters();
     });
