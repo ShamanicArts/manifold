@@ -164,8 +164,14 @@ export default fx;
       preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
     },
     dependencies: {
-      '@shamanicarts/manifold': '^0.2.0',
-      ...(withWeb ? { '@shamanicarts/manifold-ui-web': '^0.2.0' } : {}),
+      '@shamanicarts/manifold':
+        'https://github.com/ShamanicArts/manifold/releases/download/v0.2.1/shamanicarts-manifold-0.2.1.tgz',
+      ...(withWeb
+        ? {
+            '@shamanicarts/manifold-ui-web':
+              'https://github.com/ShamanicArts/manifold/releases/download/v0.2.1/shamanicarts-manifold-ui-web-0.2.1.tgz',
+          }
+        : {}),
     },
   };
 
@@ -175,16 +181,20 @@ export default fx;
     "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
     "@shamanicarts/manifold/rack": "/node_modules/@shamanicarts/manifold/rack.js",
     "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
+    "@shamanicarts/manifold/presentation": "/node_modules/@shamanicarts/manifold/presentation.js",
     "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
+    "@shamanicarts/manifold/": "/node_modules/@shamanicarts/manifold/",
     "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
     "@shamanicarts/manifold-ui-web/theme": "/node_modules/@shamanicarts/manifold-ui-web/theme.js",
     "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
+    "@shamanicarts/manifold-ui-web/daw-widgets": "/node_modules/@shamanicarts/manifold-ui-web/daw-widgets.js",
     "@shamanicarts/manifold-ui-web/bind": "/node_modules/@shamanicarts/manifold-ui-web/bind.js",
     "@shamanicarts/manifold-ui-web/grid": "/node_modules/@shamanicarts/manifold-ui-web/grid.js",
     "@shamanicarts/manifold-ui-web/rack": "/node_modules/@shamanicarts/manifold-ui-web/rack.js",
     "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
     "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
-    "@shamanicarts/manifold-ui-web/scope-widgets": "/node_modules/@shamanicarts/manifold-ui-web/scope-widgets.js"
+    "@shamanicarts/manifold-ui-web/scope-widgets": "/node_modules/@shamanicarts/manifold-ui-web/scope-widgets.js",
+    "@shamanicarts/manifold-ui-web/": "/node_modules/@shamanicarts/manifold-ui-web/"
   }
 }`;
 

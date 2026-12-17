@@ -256,6 +256,7 @@ export function mountTimeline(element, spec = {}) {
     ...t,
     clips: (t.clips ?? []).map((c) => ({ ...c })),
   }));
+  let markers = (spec.markers ?? []).map((m) => ({ ...m }));
   let totalBeats = spec.totalBeats ?? 16;
   let beatsPerBar = spec.beatsPerBar ?? 4;
   let loopStart = spec.loopStart ?? 0;
@@ -359,6 +360,19 @@ export function mountTimeline(element, spec = {}) {
         ctx.font = '600 10px ui-monospace, monospace';
         ctx.fillText(`${Math.floor(b / beatsPerBar) + 1}`, x + 4, 22);
       }
+    }
+
+    // Arrangement Section Markers (clickable flags along ruler)
+    for (const mk of markers) {
+      const mx = Math.round(beatToX(clamp(mk.beat, 0, totalBeats), lay));
+      const mCol = resolveColor(theme, mk.palette, accent);
+      const label = String(mk.name || 'SEC').toUpperCase();
+      ctx.font = '700 8.5px ui-monospace, monospace';
+      const mw = Math.max(30, ctx.measureText(label).width + 10);
+      ctx.fillStyle = mCol;
+      ctx.fillRect(mx, 11, mw, 13);
+      ctx.fillStyle = isLight ? '#ffffff' : '#090d14';
+      ctx.fillText(label, mx + 5, 20.5);
     }
 
     // Track lanes + headers + clips
@@ -503,6 +517,14 @@ export function mountTimeline(element, spec = {}) {
   function hitTest(x, y) {
     const lay = layout();
     if (y <= RULER_H && x >= HEADER_W) {
+      if (y >= 11) {
+        for (let mi = markers.length - 1; mi >= 0; mi--) {
+          const mk = markers[mi];
+          const mx = beatToX(clamp(mk.beat, 0, totalBeats), lay);
+          const mw = Math.max(32, String(mk.name || 'SEC').length * 6 + 12);
+          if (x >= mx && x <= mx + mw) return { type: 'marker', marker: mk, index: mi };
+        }
+      }
       if (loopEnabled && y <= 12) {
         const lx0 = beatToX(loopStart, lay);
         const lx1 = beatToX(loopEnd, lay);
@@ -544,6 +566,20 @@ export function mountTimeline(element, spec = {}) {
     const hit = hitTest(x, y);
     if (!hit) return;
 
+    if (hit.type === 'marker') {
+      playhead = clamp(hit.marker.beat, 0, totalBeats);
+      if (e.shiftKey) {
+        const nextMk = markers[hit.index + 1];
+        loopStart = playhead;
+        loopEnd = nextMk ? clamp(nextMk.beat, loopStart + 1, totalBeats) : totalBeats;
+        loopEnabled = true;
+        spec.onLoopChange?.(loopStart, loopEnd);
+      }
+      paint();
+      spec.onSeek?.(playhead);
+      spec.onMarkerClick?.({ ...hit.marker }, e.shiftKey);
+      return;
+    }
     if (hit.type === 'mute') {
       hit.tr.muted = !hit.tr.muted;
       paint();
@@ -1141,14 +1177,21 @@ export function mountClipLauncher(element, spec = {}) {
 // ── 5. Full DAW Console Channel Strip ────────────────────────────────────────
 
 export function mountChannelStrip(element, spec = {}) {
+  const kind = spec.kind ?? 'track'; // 'track' | 'return' | 'group' | 'master'
+  const isReturn = kind === 'return';
+  const isMaster = kind === 'master';
   const state = {
-    name: spec.name ?? 'CH 1',
-    subtitle: spec.subtitle ?? 'AUDIO',
-    palette: spec.palette ?? 'cyan',
+    kind,
+    name: spec.name ?? (isReturn ? 'RET A' : isMaster ? 'MASTER' : 'CH 1'),
+    subtitle: spec.subtitle ?? (isReturn ? 'RETURN' : isMaster ? 'MASTER' : 'AUDIO'),
+    ioLabel: spec.ioLabel ?? (isReturn ? 'AUX → MST' : isMaster ? 'OUT 1–2' : 'IN → MST'),
+    palette: spec.palette ?? (isReturn ? 'violet' : isMaster ? 'emerald' : 'cyan'),
     faderDb: spec.faderDb ?? 0,
     pan: spec.pan ?? 0,
     hpfHz: spec.hpfHz ?? 30,
     auxASend: spec.auxASend ?? 0.2,
+    auxBSend: spec.auxBSend ?? null,
+    auxPreFader: Boolean(spec.auxPreFader),
     mute: Boolean(spec.mute),
     solo: Boolean(spec.solo),
     armed: Boolean(spec.armed),
@@ -1157,13 +1200,17 @@ export function mountChannelStrip(element, spec = {}) {
   };
 
   const card = document.createElement('div');
-  card.className = 'mf-daw-strip';
+  card.className = `mf-daw-strip mf-daw-strip-${kind}`;
   element.replaceChildren(card);
 
   const head = document.createElement('div');
   head.className = 'mf-daw-strip-head';
   head.innerHTML = `<strong>${state.name}</strong><span>${state.subtitle}</span>`;
   head.addEventListener('click', () => spec.onSelect?.());
+
+  const ioBadge = document.createElement('div');
+  ioBadge.className = 'mf-daw-strip-io';
+  ioBadge.textContent = state.ioLabel;
 
   const insBox = document.createElement('div');
   insBox.className = 'mf-daw-inserts';
@@ -1186,11 +1233,6 @@ export function mountChannelStrip(element, spec = {}) {
 
   const panEl = document.createElement('div');
   panEl.className = 'manifold-slider';
-  const hpfEl = document.createElement('div');
-  hpfEl.className = 'manifold-slider';
-  const auxEl = document.createElement('div');
-  auxEl.className = 'manifold-slider';
-
   const panSlider = mountCompactSlider(panEl, {
     label: 'Pan',
     min: -1,
@@ -1203,30 +1245,67 @@ export function mountChannelStrip(element, spec = {}) {
       spec.onPanChange?.(v);
     },
   });
-  const hpfSlider = mountCompactSlider(hpfEl, {
-    label: 'HPF',
-    min: 20,
-    max: 400,
-    step: 1,
-    value: state.hpfHz,
-    palette: state.palette,
-    onChange: (v) => {
-      state.hpfHz = v;
-      spec.onHpfChange?.(v);
-    },
-  });
-  const auxSlider = mountCompactSlider(auxEl, {
-    label: 'Aux A',
-    min: 0,
-    max: 1.2,
-    step: 0.01,
-    value: state.auxASend,
-    palette: state.palette,
-    onChange: (v) => {
-      state.auxASend = v;
-      spec.onAuxAChange?.(v);
-    },
-  });
+
+  const extraSliders = [];
+  const sliderNodes = [panEl];
+
+  if (!isReturn && !isMaster) {
+    const hpfEl = document.createElement('div');
+    hpfEl.className = 'manifold-slider';
+    extraSliders.push(
+      mountCompactSlider(hpfEl, {
+        label: 'HPF',
+        min: 20,
+        max: 400,
+        step: 1,
+        value: state.hpfHz,
+        palette: state.palette,
+        onChange: (v) => {
+          state.hpfHz = v;
+          spec.onHpfChange?.(v);
+        },
+      }),
+    );
+    sliderNodes.push(hpfEl);
+
+    const auxEl = document.createElement('div');
+    auxEl.className = 'manifold-slider';
+    extraSliders.push(
+      mountCompactSlider(auxEl, {
+        label: 'Aux A',
+        min: 0,
+        max: 1.2,
+        step: 0.01,
+        value: state.auxASend,
+        palette: state.palette,
+        onChange: (v) => {
+          state.auxASend = v;
+          spec.onAuxAChange?.(v);
+        },
+      }),
+    );
+    sliderNodes.push(auxEl);
+
+    if (state.auxBSend != null || typeof spec.onAuxBChange === 'function') {
+      const auxBEl = document.createElement('div');
+      auxBEl.className = 'manifold-slider';
+      extraSliders.push(
+        mountCompactSlider(auxBEl, {
+          label: 'Aux B',
+          min: 0,
+          max: 1.2,
+          step: 0.01,
+          value: state.auxBSend ?? 0,
+          palette: state.palette,
+          onChange: (v) => {
+            state.auxBSend = v;
+            spec.onAuxBChange?.(v);
+          },
+        }),
+      );
+      sliderNodes.push(auxBEl);
+    }
+  }
 
   const btnRow = document.createElement('div');
   btnRow.className = 'mf-daw-strip-btns';
@@ -1245,9 +1324,11 @@ export function mountChannelStrip(element, spec = {}) {
   };
   const muteBtn = mkSBtn('M', 'is-mute', 'mute', spec.onMuteChange);
   const soloBtn = mkSBtn('S', 'is-solo', 'solo', spec.onSoloChange);
-  const armBtn = mkSBtn('R', 'is-arm', 'armed', spec.onArmChange);
+  const thirdBtn = isReturn
+    ? mkSBtn('PRE', 'is-phi', 'auxPreFader', spec.onAuxPreChange)
+    : mkSBtn('R', 'is-arm', 'armed', spec.onArmChange);
   const phiBtn = mkSBtn('Ø', 'is-phi', 'phaseInvert', spec.onPhaseChange);
-  btnRow.append(muteBtn, soloBtn, armBtn, phiBtn);
+  btnRow.append(muteBtn, soloBtn, thirdBtn, phiBtn);
 
   const faderWrap = document.createElement('div');
   faderWrap.className = 'mf-daw-strip-fader';
@@ -1265,11 +1346,11 @@ export function mountChannelStrip(element, spec = {}) {
     },
   });
 
-  card.append(head, insBox, panEl, hpfEl, auxEl, btnRow, faderWrap);
+  card.append(head, ioBadge, insBox, ...sliderNodes, btnRow, faderWrap);
 
   function syncTheme() {
     const theme = resolveTheme(element);
-    const col = resolveColor(theme, state.palette, '#38bdf8');
+    const col = resolveColor(theme, state.palette, theme.accent || '#38bdf8');
     card.style.borderTop = `3px solid ${col}`;
   }
   const untheme = onThemeChange(syncTheme);
@@ -1296,12 +1377,138 @@ export function mountChannelStrip(element, spec = {}) {
         syncTheme();
         fader.paint();
         panSlider.paint?.();
-        hpfSlider.paint?.();
-        auxSlider.paint?.();
+        for (const s of extraSliders) s.paint?.();
       },
       destroy() {
         untheme();
         fader.destroy?.();
+        element.replaceChildren();
+      },
+    },
+    spec,
+  );
+}
+
+// ── 6. DAW Device & Preset Library Browser ───────────────────────────────────
+
+export function mountBrowser(element, spec = {}) {
+  const title = spec.title ?? 'LIBRARY';
+  let items = (spec.items ?? []).map((it) => ({ ...it }));
+  const categories = spec.categories ?? [
+    'All',
+    ...new Set(items.map((i) => i.category).filter(Boolean)),
+  ];
+  let activeCat = categories[0] ?? 'All';
+  let query = '';
+  let selectedId = spec.selectedId ?? null;
+
+  const box = document.createElement('div');
+  box.className = 'mf-daw-browser';
+  element.replaceChildren(box);
+
+  const head = document.createElement('div');
+  head.className = 'mf-daw-browser-head';
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = title;
+  const countEl = document.createElement('span');
+  head.append(titleEl, countEl);
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'mf-daw-browser-search';
+  search.placeholder = spec.placeholder ?? 'Search devices, packs, presets…';
+
+  const catBar = document.createElement('div');
+  catBar.className = 'mf-daw-browser-cats';
+
+  const list = document.createElement('div');
+  list.className = 'mf-daw-browser-list';
+  if (spec.height) list.style.maxHeight = `${Math.max(120, spec.height - 86)}px`;
+
+  box.append(head, search, catBar, list);
+
+  function renderCats() {
+    catBar.replaceChildren();
+    for (const cat of categories) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `mf-daw-browser-cat ${cat === activeCat ? 'is-active' : ''}`;
+      b.textContent = cat;
+      b.addEventListener('click', () => {
+        activeCat = cat;
+        renderCats();
+        renderList();
+      });
+      catBar.append(b);
+    }
+  }
+
+  function renderList() {
+    const q = query.trim().toLowerCase();
+    const filtered = items.filter((it) => {
+      if (activeCat !== 'All' && it.category !== activeCat) return false;
+      if (!q) return true;
+      return (
+        String(it.name || '')
+          .toLowerCase()
+          .includes(q) ||
+        String(it.badge || '')
+          .toLowerCase()
+          .includes(q) ||
+        String(it.subtitle || '')
+          .toLowerCase()
+          .includes(q)
+      );
+    });
+    countEl.textContent = `${filtered.length}`;
+    list.replaceChildren();
+    for (const it of filtered) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `mf-daw-browser-row ${it.id === selectedId ? 'is-selected' : ''}`;
+      row.innerHTML = `
+        <span class="mf-daw-browser-name">${it.name}</span>
+        ${it.badge ? `<span class="mf-daw-browser-badge">${it.badge}</span>` : ''}
+      `;
+      if (it.subtitle) row.title = it.subtitle;
+      row.addEventListener('click', () => {
+        selectedId = it.id;
+        renderList();
+        spec.onSelect?.({ ...it });
+      });
+      row.addEventListener('dblclick', () => {
+        selectedId = it.id;
+        spec.onInsert?.({ ...it });
+      });
+      list.append(row);
+    }
+  }
+
+  search.addEventListener('input', () => {
+    query = search.value;
+    renderList();
+  });
+
+  renderCats();
+  renderList();
+
+  return finishMount(
+    {
+      setItems(next) {
+        items = next.map((it) => ({ ...it }));
+        renderList();
+      },
+      setQuery(q) {
+        query = String(q ?? '');
+        search.value = query;
+        renderList();
+      },
+      setCategory(cat) {
+        activeCat = cat;
+        renderCats();
+        renderList();
+      },
+      destroy() {
         element.replaceChildren();
       },
     },

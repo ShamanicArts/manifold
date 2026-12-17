@@ -134,8 +134,8 @@ export function mountFader(element, spec = {}) {
     const travelH = Math.max(16, trackH - capH);
     const travelTop = topPad + capH / 2;
 
-    const tickX = 24;
-    const trackX = showMeter ? Math.round(w * 0.5) : Math.round(w * 0.58);
+    const trackX = showMeter ? Math.round(w * 0.5) : Math.round(w * 0.56);
+    const tickX = Math.max(22, trackX - 18);
     const meterX = Math.min(w - 13, trackX + 14);
 
     // dB scale ticks

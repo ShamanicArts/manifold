@@ -13,7 +13,7 @@ name = "manifold_pack_daw"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { version = "0.2.0", path = "../manifold-node" }
+manifold-node = { version = "0.2.1", path = "../manifold-node" }
 
 [features]
 default = ["module"]

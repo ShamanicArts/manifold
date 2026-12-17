@@ -840,3 +840,142 @@ body.mf-app {
   display: flex;
   justify-content: center;
 }
+
+.mf-daw-strip-io {
+  font-size: 9px;
+  font-family: var(--mf-mono);
+  color: var(--mf-text-muted);
+  background: var(--mf-surface-well);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-well);
+  padding: 2px 6px;
+  text-align: center;
+  letter-spacing: 0.05em;
+}
+
+.mf-daw-strip-return {
+  background: var(--mf-surface-alt);
+}
+
+/* DAW Library Browser */
+.mf-daw-browser {
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mf-daw-browser-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--mf-text-muted);
+}
+
+.mf-daw-browser-head span {
+  font-family: var(--mf-mono);
+  background: var(--mf-surface-well);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-well);
+  padding: 1px 6px;
+}
+
+.mf-daw-browser-search {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-surface-well);
+  color: var(--mf-text);
+  font-size: 11px;
+  font-family: var(--mf-font);
+  outline: none;
+}
+
+.mf-daw-browser-search:focus {
+  border-color: var(--mf-accent);
+}
+
+.mf-daw-browser-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.mf-daw-browser-cat {
+  appearance: none;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-control);
+  color: var(--mf-text-muted);
+  font-size: 9.5px;
+  font-family: var(--mf-mono);
+  cursor: pointer;
+}
+
+.mf-daw-browser-cat.is-active {
+  background: var(--mf-accent);
+  border-color: var(--mf-accent);
+  color: var(--mf-accent-ink);
+  font-weight: 700;
+}
+
+.mf-daw-browser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 260px;
+}
+
+.mf-daw-browser-row {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--mf-radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mf-text);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mf-daw-browser-row:hover {
+  background: var(--mf-control);
+}
+
+.mf-daw-browser-row.is-selected {
+  background: color-mix(in srgb, var(--mf-accent) 16%, var(--mf-surface));
+  border-color: var(--mf-accent);
+}
+
+.mf-daw-browser-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mf-daw-browser-badge {
+  font-size: 9px;
+  font-family: var(--mf-mono);
+  color: var(--mf-text-muted);
+  background: var(--mf-surface-well);
+  border: 1px solid var(--mf-border);
+  border-radius: 3px;
+  padding: 1px 4px;
+  flex-shrink: 0;
+}
