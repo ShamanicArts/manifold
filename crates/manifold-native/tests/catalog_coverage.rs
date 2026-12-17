@@ -68,6 +68,7 @@ fn expanded_catalog_prepares_wires_and_processes_real_audio_and_midi() {
         // ports that follow the signal ports; one MIDI input feeds MIDI ports.
         let mut lfo = false;
         let mut partials = false;
+        let mut ambisonics = false;
         for port in 0..kind.input_port_count() {
             let from = match kind.input_port_signal(port).unwrap() {
                 SignalKind::Audio => 1,
@@ -92,6 +93,14 @@ fn expanded_catalog_prepares_wires_and_processes_real_audio_and_midi() {
                     }
                     13
                 }
+                SignalKind::Ambisonics => {
+                    if !ambisonics {
+                        nodes.push(json!({"id":14,"type":"foa-encoder"}));
+                        connections.push(edge(1, 14, 0));
+                        ambisonics = true;
+                    }
+                    14
+                }
             };
             connections.push(edge(from, 4, port));
         }
@@ -108,6 +117,10 @@ fn expanded_catalog_prepares_wires_and_processes_real_audio_and_midi() {
             }
             SignalKind::Midi => {
                 nodes.push(json!({"id":12,"type":"voice-synth"}));
+                connections.extend([edge(4, 12, 0), edge(12, 3, 0)]);
+            }
+            SignalKind::Ambisonics => {
+                nodes.push(json!({"id":12,"type":"foa-binaural"}));
                 connections.extend([edge(4, 12, 0), edge(12, 3, 0)]);
             }
         }
