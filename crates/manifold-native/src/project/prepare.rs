@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use manifold_core::custom_node::NodeRegistry;
 
-use manifold_pack_main::voice_bank::MainTemporalRecipe;
-use manifold_pack_spectral::spectral_targets::{AddFlavor, MorphRecipe, SpectralShape};
+#[cfg(feature = "pack-spectral")]
+use manifold_node::protocol::partials::{AddFlavor, MorphRecipe, SpectralShape};
+use manifold_node::protocol::partials::{MainTemporalRecipe, TemporalFrame};
+#[cfg(feature = "pack-spectral")]
 use manifold_pack_spectral::temporal_partials::analyze_temporal_stereo;
 
 use crate::NativeProcessor;
@@ -101,7 +103,16 @@ impl NativeProject {
         patchable: bool,
     ) -> Result<PreparedNativeProject, ProjectError> {
         let document = self.document.take();
-        let mut prepared_temporal = Vec::with_capacity(self.temporal.len());
+        #[allow(unused_mut)]
+        let mut prepared_temporal: Vec<(u32, f32, Vec<TemporalFrame>, MainTemporalRecipe)> =
+            Vec::with_capacity(self.temporal.len());
+        #[cfg(not(feature = "pack-spectral"))]
+        if !self.temporal.is_empty() {
+            return Err(ProjectError::Invalid(
+                "pack-spectral required for temporal analysis",
+            ));
+        }
+        #[cfg(feature = "pack-spectral")]
         for entry in &self.temporal {
             let source = self
                 .assets

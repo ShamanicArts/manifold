@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use manifold_core::custom_node::NodeRegistry;
 use manifold_core::graph::GraphDescription;
 use manifold_core::io::IoLayout;
-use manifold_pack_spectral::sine_bank::PartialSet;
+use manifold_node::protocol::partials::PartialSet;
 use serde_json::Value;
 
 use crate::parameters::{HostBinding, HostParameter};
@@ -90,6 +90,7 @@ struct Target {
     partials: PartialSet,
 }
 
+#[cfg_attr(not(feature = "pack-spectral"), allow(dead_code))]
 struct TemporalRecipe {
     node: u32,
     speed: f32,

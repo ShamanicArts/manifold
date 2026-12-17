@@ -12,19 +12,17 @@ categories = ["multimedia::audio"]
 # only the packs their device uses (`manifold export` derives the list from
 # the package graph); everything else defaults to all packs.
 #
-# fx, sampler and tape are linked only when enabled. spectral, main and
-# looper types (partials, temporal recipes, capture timing) are still part of
-# the native project model, so those crates stay linked and the features gate
-# only their node registration, which lets the linker drop their DSP.
+# Every official pack is 100% optional: shared wire types (partials, temporal
+# recipes, looper staging/timing) live in `manifold-node::protocol`.
 [features]
 default = ["all-packs"]
 all-packs = ["pack-fx", "pack-synth", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]
 pack-fx = ["dep:manifold-pack-fx"]
 pack-synth = ["dep:manifold-pack-synth"]
-pack-spectral = []
-pack-main = []
+pack-spectral = ["dep:manifold-pack-spectral"]
+pack-main = ["dep:manifold-pack-main"]
 pack-sampler = ["dep:manifold-pack-sampler"]
-pack-looper = []
+pack-looper = ["dep:manifold-pack-looper"]
 pack-tape = ["dep:manifold-pack-tape"]
 
 [dependencies]
@@ -34,10 +32,10 @@ manifold-node = { version = "0.1.5", path = "../manifold-node" }
 # third-party nodes; they are linked statically and registered on demand.
 manifold-pack-fx = { version = "0.1.5", path = "../manifold-pack-fx", default-features = false, optional = true }
 manifold-pack-synth = { version = "0.1.5", path = "../manifold-pack-synth", default-features = false, optional = true }
-manifold-pack-spectral = { version = "0.1.5", path = "../manifold-pack-spectral", default-features = false }
-manifold-pack-main = { version = "0.1.5", path = "../manifold-pack-main", default-features = false }
+manifold-pack-spectral = { version = "0.1.5", path = "../manifold-pack-spectral", default-features = false, optional = true }
+manifold-pack-main = { version = "0.1.5", path = "../manifold-pack-main", default-features = false, optional = true }
 manifold-pack-sampler = { version = "0.1.5", path = "../manifold-pack-sampler", default-features = false, optional = true }
-manifold-pack-looper = { version = "0.1.5", path = "../manifold-pack-looper", default-features = false }
+manifold-pack-looper = { version = "0.1.5", path = "../manifold-pack-looper", default-features = false, optional = true }
 manifold-pack-tape = { version = "0.1.5", path = "../manifold-pack-tape", default-features = false, optional = true }
 serde_json = "1"
 base64 = "0.23"

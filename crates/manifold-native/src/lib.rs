@@ -13,10 +13,11 @@ pub use manifold_core::io::{
     OutputBus, OutputChannel, prepare_planar_buffer,
 };
 use manifold_core::node_catalog::WorkspaceType;
+use manifold_node::protocol::partials::{
+    CMD_SET_TEMPORAL_SPEED, MainTemporalRecipe, PartialSet, TemporalFrame,
+    encode_temporal_frames_resource,
+};
 use manifold_node::resource;
-use manifold_pack_main::voice_bank::MainTemporalRecipe;
-use manifold_pack_spectral::sine_bank::PartialSet;
-use manifold_pack_spectral::temporal_partials::TemporalFrame;
 
 /// A catalog type as a graph node: core kinds by ABI code, official pack
 /// kinds as `NodeKind::Custom` through the same factories hosts prepare.
@@ -558,14 +559,14 @@ impl NativeProcessor {
         frames: Vec<TemporalFrame>,
         recipe: MainTemporalRecipe,
     ) -> bool {
-        let (meta, data) = manifold_pack_main::encode_temporal_frames_resource(&frames, &recipe);
+        let (meta, data) = encode_temporal_frames_resource(&frames, &recipe);
         self.plan
             .load_node_resource(node, 0, resource::TEMPORAL_RAW_FRAMES, &meta, &data)
     }
 
     pub fn set_main_temporal_speed(&mut self, node: NodeId, speed: f32) -> bool {
         self.plan
-            .apply_node_command(node, manifold_pack_main::CMD_SET_TEMPORAL_SPEED, &[speed])
+            .apply_node_command(node, CMD_SET_TEMPORAL_SPEED, &[speed])
     }
 
     /// Render one host block without allocating. Missing buses are silence.

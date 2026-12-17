@@ -961,7 +961,7 @@ impl GraphWorkspace {
                 return Ok(total);
             };
             let Some((seconds, rings)) =
-                manifold_pack_looper::pack::ring_storage(&spec.type_id, config)
+                manifold_node::protocol::looper::ring_storage(&spec.type_id, config)
             else {
                 return Ok(total);
             };

@@ -1,76 +1,10 @@
-//! Frame decisions used by the old sample-synth capture control path.
-//! Hosts supply transport timing; the audio graph receives a bounded frame count.
+//! Frame decisions used by the sample-synth capture control path.
+//! Canonical pure timing helpers live in `manifold_node::protocol::looper`.
 
-/// The original host prefers its `samplesPerBar` value and otherwise assumes
-/// four quarter-note beats per bar at the supplied tempo.
-pub fn samples_per_bar(host_value: Option<f64>, sample_rate: f64, tempo_bpm: f64) -> Option<f64> {
-    if let Some(value) = host_value.filter(|value| value.is_finite() && *value > 0.0) {
-        return Some(value);
-    }
-    if !sample_rate.is_finite() || !tempo_bpm.is_finite() {
-        return None;
-    }
-    let rate = if sample_rate > 0.0 {
-        sample_rate
-    } else {
-        44_100.0
-    };
-    let tempo = if tempo_bpm > 0.0 { tempo_bpm } else { 120.0 };
-    Some(rate * 240.0 / tempo)
-}
-
-/// A host or authored project with an explicit meter can derive its own bar
-/// length. Tempo remains quarter notes per minute; 6/8 is three quarters.
-pub fn samples_per_bar_at_meter(
-    sample_rate: f64,
-    tempo_bpm: f64,
-    numerator: u32,
-    denominator: u32,
-) -> Option<f64> {
-    if !sample_rate.is_finite()
-        || sample_rate <= 0.0
-        || !tempo_bpm.is_finite()
-        || tempo_bpm <= 0.0
-        || numerator == 0
-        || denominator == 0
-    {
-        return None;
-    }
-    let value =
-        sample_rate * 60.0 / tempo_bpm * f64::from(numerator) * 4.0 / f64::from(denominator);
-    (value.is_finite() && value > 0.0).then_some(value)
-}
-
-/// `sample_synth.lua` rounds retrospective bars to the nearest frame, with a
-/// minimum of one. The authored bar count has no preset upper bound.
-pub fn retrospective_frames(samples_per_bar: f64, bars: f64) -> Option<u32> {
-    if !samples_per_bar.is_finite() || samples_per_bar <= 0.0 || !bars.is_finite() || bars <= 0.0 {
-        return None;
-    }
-    let frames = (samples_per_bar * bars + 0.5).floor().max(1.0);
-    (frames <= u32::MAX as f64).then_some(frames as u32)
-}
-
-/// The free-mode request measures one span between offsets in a circular ring.
-/// Equal offsets produce one frame, as in the original Lua request builder.
-pub fn free_frames_from_offsets(start: i64, end: i64, capacity: u32) -> Option<u32> {
-    if capacity == 0 {
-        return None;
-    }
-    let mut duration = end.max(0).saturating_sub(start.max(0));
-    if duration < 0 {
-        duration = duration.saturating_add(i64::from(capacity));
-    }
-    u32::try_from(duration.max(1)).ok()
-}
-
-/// A negative manual start offset means "this many frames back" in the old
-/// control path. Zero instead arms free capture.
-pub fn manual_negative_offset_frames(offset: i64) -> Option<u32> {
-    (offset < 0)
-        .then(|| u32::try_from(offset.unsigned_abs()).ok())
-        .flatten()
-}
+pub use manifold_node::protocol::looper::{
+    free_frames_from_offsets, manual_negative_offset_frames, retrospective_frames, samples_per_bar,
+    samples_per_bar_at_meter,
+};
 
 #[cfg(test)]
 mod tests {

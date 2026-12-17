@@ -63,14 +63,11 @@ every pack. `manifold export` derives the list from the package graph with
 manifold-clap/pack-…`. A node type it cannot map falls back to all packs;
 `--packs all|fx,spectral,…` overrides.
 
-- fx, sampler and tape are dropped from the link entirely when disabled.
-- spectral, main and looper still link, because `manifold-native` uses their
-  types directly (`PartialSet`, `TemporalFrame`, `MainTemporalRecipe`,
-  capture timing, looper ring storage). Disabling them removes their node
-  registration, so their DSP is unreferenced and dropped by the linker. To make
-  them truly optional, those shared types belong in `manifold-node` (the
-  contract crate). That is a follow-up for the owners of the node and pack
-  crates.
+- All 7 packs (`fx`, `synth`, `spectral`, `main`, `sampler`, `looper`, `tape`) are
+  100% optional dependencies of `manifold-native` and are dropped from the link
+  entirely when disabled — shared wire types (`PartialSet`, `TemporalFrame`,
+  `MainTemporalRecipe`, looper staging/timing) live in `manifold_node::protocol`.
+  `cargo check -p manifold-native --no-default-features` links zero pack crates.
 - A graph naming a pack the build left out fails to prepare with an
   unknown-node error. It is never silently bypassed.
 

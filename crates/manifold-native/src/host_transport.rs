@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use manifold_pack_looper::capture_timing::{retrospective_frames, samples_per_bar_at_meter};
+use manifold_node::protocol::looper::{retrospective_frames, samples_per_bar_at_meter};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CaptureWindow {
