@@ -5,7 +5,7 @@
 //! This is the Rust twin of `web/src/plugin-runtime.js`. Slot numbers are
 //! host identities, not paths, so they never leave this module.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -56,8 +56,9 @@ pub struct PluginFace {
     presets: Vec<FacePreset>,
     selected_preset: Option<usize>,
     by_path: BTreeMap<String, HostControl>,
-    /// Host slots inside an open begin/end gesture.
-    active: BTreeSet<u32>,
+    /// Host slots inside an open begin/end gesture, mapped to their latest sent
+    /// normalized value so stale async host state echoes never snap back a drag.
+    active: BTreeMap<u32, f64>,
     revision: u64,
 }
 
@@ -122,7 +123,7 @@ impl PluginFace {
             presets,
             selected_preset: None,
             by_path: BTreeMap::new(),
-            active: BTreeSet::new(),
+            active: BTreeMap::new(),
             revision: 0,
         })
     }
@@ -213,7 +214,11 @@ impl PluginFace {
                 continue;
             };
             let discrete = control["discrete"].as_bool().unwrap_or(false);
-            let normalized = control["normalized"].as_f64().unwrap_or(0.0);
+            let normalized = self
+                .active
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| control["normalized"].as_f64().unwrap_or(0.0));
             let physical = min + normalized * (max - min);
             let value = if discrete { physical.round() } else { physical };
             let default = endpoint["default"]
@@ -264,7 +269,7 @@ impl PluginFace {
             }
             let normalized = (value - control.min) / (control.max - control.min);
             let id = control.id;
-            if self.active.insert(id) {
+            if self.active.insert(id, normalized).is_none() {
                 gestures.push(HostGesture::Begin { id });
             }
             gestures.push(HostGesture::Value { id, normalized });
@@ -276,7 +281,7 @@ impl PluginFace {
     /// ended where they began (no undoable commit) and discrete clicks.
     pub fn release(&mut self) -> Vec<HostGesture> {
         std::mem::take(&mut self.active)
-            .into_iter()
+            .into_keys()
             .map(|id| HostGesture::End { id })
             .collect()
     }
@@ -348,5 +353,28 @@ mod tests {
             face.translate(&json!({"operation": "event.send", "event": {"type": "note-on"}}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn stale_host_state_cannot_snap_back_active_drag_gesture() {
+        let mut face = face();
+        face.translate(&json!({"operation": "parameter.set", "path": "/fx/drive", "value": 1.5}))
+            .unwrap();
+        let stale: Value = serde_json::from_str(&face.snapshot(&json!({"controls": [
+            {"id": 1_000_001, "nodeId": 4, "parameterId": 0, "min": 0, "max": 2,
+             "discrete": false, "normalized": 0.25}
+        ]})))
+        .unwrap();
+        assert_eq!(
+            stale["parameters"][0]["value"], 1.5,
+            "active drag intent must overlay stale host state echoes"
+        );
+        assert_eq!(face.release(), vec![HostGesture::End { id: 1_000_001 }]);
+        let settled: Value = serde_json::from_str(&face.snapshot(&json!({"controls": [
+            {"id": 1_000_001, "nodeId": 4, "parameterId": 0, "min": 0, "max": 2,
+             "discrete": false, "normalized": 0.5}
+        ]})))
+        .unwrap();
+        assert_eq!(settled["parameters"][0]["value"], 1.0);
     }
 }
