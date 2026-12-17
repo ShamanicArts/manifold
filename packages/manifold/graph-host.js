@@ -824,7 +824,13 @@ export class BrowserGraphHost {
 
   exportNodeResource(nodeId, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
     if (this.#preparedRuntime) {
-      return Promise.reject(new Error('Generic node resource export requires worklet execution'));
+      return this.#preparedRuntime.exportNodeResource(nodeId, {
+        slot,
+        kind,
+        offset,
+        maxMeta,
+        maxData,
+      });
     }
     return this.#request('node-resource-export', {
       nodeId,

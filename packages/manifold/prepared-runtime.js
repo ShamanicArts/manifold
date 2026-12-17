@@ -765,6 +765,24 @@ export class PreparedGraphRuntime {
     const res = await this.send(this.node.port, { type: 'node-meters', nodeId, count });
     return Float32Array.from(res?.values ?? []);
   }
+  async exportNodeResource(nodeId, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
+    if (!this.ready || this.closed || !Number.isInteger(nodeId))
+      throw new Error('Prepared graph host is not ready');
+    const res = await this.send(this.node.port, {
+      type: 'node-resource-export',
+      nodeId,
+      slot,
+      kind,
+      offset,
+      maxMeta,
+      maxData,
+    });
+    return {
+      ok: Boolean(res?.ok),
+      meta: res?.meta instanceof Float32Array ? res.meta : new Float32Array(0),
+      data: res?.data instanceof Float32Array ? res.data : new Float32Array(0),
+    };
+  }
   async sendNodeCommand(nodeId, opcode, args = []) {
     if (!this.ready || this.closed || !Number.isInteger(nodeId))
       throw new Error('Prepared graph host is not ready');
