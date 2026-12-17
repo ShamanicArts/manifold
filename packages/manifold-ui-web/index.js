@@ -69,3 +69,12 @@ export {
   mountChannelStrip,
   mountBrowser,
 } from './daw-widgets.js';
+export {
+  NOTE_NAMES,
+  MUSIC_SCALES,
+  CHORD_SETS,
+  parseRootNote,
+  buildScaleChordPads,
+  mountChordPads,
+  mountPerformanceDeck,
+} from './chord-pads.js';

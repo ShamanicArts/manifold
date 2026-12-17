@@ -3,6 +3,8 @@ export { mountCompactSlider } from './compact-slider.js';
 export type { SliderSpec, CompactSliderSpec, CompactSliderHandle } from './compact-slider.js';
 export { mountControlPanel, placeProjectedPanel } from './control-panel.js';
 export { mountFilterResponse } from './filter.js';
+export { mountKeyboard } from './keyboard.js';
+export type { KeyboardScaleMode, KeyboardComponentSpec, KeyboardHandle } from './keyboard.js';
 export { imagePixelPoint, imagePixelRect, followTelemetry } from './diegetic.js';
 export {
   THEME_PRESETS,
@@ -227,3 +229,22 @@ export type {
   BrowserSpec,
   BrowserHandle,
 } from './daw-widgets.js';
+export {
+  NOTE_NAMES,
+  MUSIC_SCALES,
+  CHORD_SETS,
+  parseRootNote,
+  buildScaleChordPads,
+  mountChordPads,
+  mountPerformanceDeck,
+} from './chord-pads.js';
+export type {
+  ScaleDefinition,
+  ScaleKey,
+  ChordSetKey,
+  ChordPadDescriptor,
+  ChordPadsSpec,
+  ChordPadsHandle,
+  PerformanceDeckSpec,
+  PerformanceDeckHandle,
+} from './chord-pads.js';
