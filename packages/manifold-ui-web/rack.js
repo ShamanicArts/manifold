@@ -1,0 +1,404 @@
+// Interactive Composable Rack Host (`mountRack`) supporting live switching
+// between Pedalboard Strip (`mountChainRack` + docked faces) and free/snap
+// Euro Grid (`mountGridSurface` with `push` / `strict` packing modes), plus
+// inter-stage `audioTap` probing into `mountOscilloscope` / `mountSpectrum`.
+// Zero external dependencies. Theme-reactive across all Manifold themes.
+
+import { createBindings } from './bind.js';
+import { mountCompactSlider } from './compact-slider.js';
+import { mountDropdown } from './dropdown.js';
+import { mountChainRack } from './generative-widgets.js';
+import { mountGridSurface } from './grid.js';
+import { mountOscilloscope } from './scope-widgets.js';
+import { finishMount } from './theme.js';
+import { mountSegmented, mountToggle } from './widgets.js';
+import { mountPatchbay, mountPresetBar } from './workflow-widgets.js';
+
+function renderDefaultFace(body, entry, ui, player) {
+  const prefix = `${entry.key}/`;
+  const controls = Object.entries(player?.controls ?? {}).filter(([name]) =>
+    name.startsWith(prefix),
+  );
+  const handles = [];
+  if (!controls.length) {
+    const empty = document.createElement('div');
+    empty.textContent = `${entry.module.name ?? entry.key} · active`;
+    empty.style.fontSize = '11px';
+    empty.style.color = 'var(--mf-text-dim)';
+    empty.style.fontFamily = 'var(--mf-font-mono)';
+    body.append(empty);
+    return () => {};
+  }
+  for (const [name, meta] of controls) {
+    const slot = document.createElement('div');
+    if (meta.choices?.length) {
+      slot.className = 'mf-dropdown';
+      body.append(slot);
+      handles.push(
+        mountDropdown(slot, ui.control(name, { label: meta.label ?? name.slice(prefix.length) })),
+      );
+    } else if (meta.discrete && meta.min === 0 && meta.max === 1) {
+      slot.className = 'mf-toggle';
+      body.append(slot);
+      handles.push(
+        mountToggle(slot, ui.control(name, { label: meta.label ?? name.slice(prefix.length) })),
+      );
+    } else {
+      slot.className = 'mf-slider';
+      body.append(slot);
+      handles.push(
+        mountCompactSlider(
+          slot,
+          ui.control(name, {
+            label: meta.label ?? name.slice(prefix.length),
+            palette: entry.module.palette ?? 'cyan',
+          }),
+        ),
+      );
+    }
+  }
+  return () => {
+    for (const h of handles) h.destroy?.();
+  };
+}
+
+export function mountRack(element, spec = {}) {
+  let rack = spec.rack;
+  if (!rack || !Array.isArray(rack.modules)) {
+    throw new TypeError('mountRack expects { rack } created by createRack(...)');
+  }
+  const player = spec.player ?? null;
+  const ownsBindings = !spec.bindings && Boolean(player);
+  const ui = spec.bindings ?? (player ? createBindings(player) : null);
+  let view = spec.view === 'grid' ? 'grid' : 'strip';
+  let packing = spec.packing === 'strict' ? 'strict' : 'push';
+  let showPatchbay = Boolean(spec.showPatchbay);
+  let inspectedIdx = Math.min(
+    Math.max(0, spec.inspectedTap ?? 0),
+    Math.max(0, rack.modules.length - 1),
+  );
+  const onRackChange = typeof spec.onRackChange === 'function' ? spec.onRackChange : () => {};
+
+  const root = document.createElement('div');
+  root.className = 'mf-rack-host';
+  root.style.display = 'flex';
+  root.style.flexDirection = 'column';
+  root.style.gap = 'var(--mf-gutter, 8px)';
+  element.replaceChildren(root);
+
+  let activeCleanups = [];
+
+  function cleanupChildren() {
+    for (const fn of activeCleanups) {
+      if (typeof fn === 'function') fn();
+      else fn?.destroy?.();
+    }
+    activeCleanups = [];
+  }
+
+  function updateRack(nextRack) {
+    rack = nextRack;
+    onRackChange(rack);
+    if (player && typeof player.replaceDevice === 'function') {
+      Promise.resolve(player.replaceDevice(rack.toDevice())).catch(() => {});
+    }
+    render();
+  }
+
+  function moduleScopeUi(entry) {
+    if (!ui) return null;
+    const prefix = `${entry.key}/`;
+    const scoped = (name) => (name.includes('/') ? name : `${prefix}${name}`);
+    return {
+      ...ui,
+      control: (name, overrides) => ui.control(scoped(name), overrides),
+      adsr: (map, overrides) =>
+        ui.adsr(Object.fromEntries(Object.entries(map).map(([k, v]) => [k, scoped(v)])), overrides),
+      xy: (x, y, overrides) => ui.xy(scoped(x), scoped(y), overrides),
+      fader: (gain, overrides) => ui.fader(scoped(gain), overrides),
+    };
+  }
+
+  function render() {
+    cleanupChildren();
+    root.replaceChildren();
+
+    // 1. Rack Toolbar (Strip | Euro Grid, Push | Strict, Patchbay toggle, optional PresetBar)
+    const bar = document.createElement('div');
+    bar.className = 'mf-card';
+    bar.style.display = 'flex';
+    bar.style.flexDirection = 'row';
+    bar.style.flexWrap = 'wrap';
+    bar.style.alignItems = 'center';
+    bar.style.gap = '8px';
+    bar.style.padding = '8px 10px';
+
+    const title = document.createElement('strong');
+    title.textContent = rack.name ?? 'MANIFOLD RACK';
+    title.style.fontSize = '11px';
+    title.style.letterSpacing = '0.07em';
+    title.style.textTransform = 'uppercase';
+    title.style.fontFamily = 'var(--mf-font-mono)';
+
+    const viewSegSlot = document.createElement('div');
+    viewSegSlot.style.width = '164px';
+
+    const packSegSlot = document.createElement('div');
+    packSegSlot.style.width = '144px';
+    if (view !== 'grid') packSegSlot.style.display = 'none';
+
+    const patchTogSlot = document.createElement('div');
+    patchTogSlot.style.width = '94px';
+
+    bar.append(title, viewSegSlot, packSegSlot, patchTogSlot);
+
+    if (ui) {
+      const presetSlot = document.createElement('div');
+      presetSlot.style.flex = '1 1 280px';
+      bar.append(presetSlot);
+      activeCleanups.push(mountPresetBar(presetSlot, ui.presetBar()));
+    }
+    root.append(bar);
+
+    activeCleanups.push(
+      mountSegmented(viewSegSlot, {
+        options: [
+          { label: 'Strip', value: 'strip' },
+          { label: 'Euro Grid', value: 'grid' },
+        ],
+        value: view,
+        onChange: (v) => {
+          view = String(v) === 'grid' ? 'grid' : 'strip';
+          render();
+        },
+      }),
+    );
+
+    activeCleanups.push(
+      mountSegmented(packSegSlot, {
+        options: [
+          { label: 'Push', value: 'push' },
+          { label: 'Strict', value: 'strict' },
+        ],
+        value: packing,
+        onChange: (v) => {
+          packing = String(v) === 'strict' ? 'strict' : 'push';
+          render();
+        },
+      }),
+    );
+
+    activeCleanups.push(
+      mountToggle(patchTogSlot, {
+        label: 'Patchbay',
+        value: showPatchbay,
+        onChange: (v) => {
+          showPatchbay = Boolean(v);
+          render();
+        },
+      }),
+    );
+
+    // 2. Main Rack Surface: Strip OR Euro Grid
+    const tapKeyForIdx = (idx) => {
+      const entry = rack.modules[idx];
+      return entry ? `tap_${entry.key}` : null;
+    };
+
+    if (view === 'strip') {
+      // Top Pedalboard Signal-Flow Strip
+      const stripCard = document.createElement('section');
+      stripCard.className = 'mf-card';
+      const stripSlot = document.createElement('div');
+      stripCard.append(stripSlot);
+      root.append(stripCard);
+
+      let probeScope = null;
+      const chainHandle = mountChainRack(stripSlot, {
+        height: 98,
+        inspectedTap: inspectedIdx,
+        modules: rack.modules.map((e) => ({
+          id: e.key,
+          name: (e.module.name ?? e.key).toUpperCase(),
+          kind: e.module.kind ?? 'FX',
+          palette: e.module.palette ?? 'cyan',
+          bypassed: e.bypassed,
+          mix: 1,
+          level: e.bypassed ? 0.1 : 0.72,
+        })),
+        onReorder: (nextMods) => {
+          const movedKey = nextMods.find((m, i) => rack.modules[i]?.key !== m.id)?.id;
+          if (!movedKey) return;
+          const destIdx = nextMods.findIndex((m) => m.id === movedKey);
+          updateRack(rack.move(movedKey, destIdx));
+        },
+        onToggleBypass: ({ id, bypassed }) => updateRack(rack.bypass(id, bypassed)),
+        onInspectTap: ({ index }) => {
+          inspectedIdx = index;
+          const nextTap = tapKeyForIdx(index);
+          if (probeScope?.setTapTarget && nextTap) probeScope.setTapTarget(nextTap);
+          spec.onSelectTap?.({ index, tapKey: nextTap });
+        },
+      });
+      activeCleanups.push(chainHandle);
+
+      // Docked Module Faces row + live Probe Scope card
+      const deck = document.createElement('div');
+      deck.style.display = 'grid';
+      deck.style.gridTemplateColumns = `repeat(auto-fit, minmax(220px, 1fr))`;
+      deck.style.gap = 'var(--mf-gutter, 8px)';
+      root.append(deck);
+
+      for (const entry of rack.modules) {
+        const card = document.createElement('section');
+        card.className = 'mf-card';
+        card.style.opacity = entry.bypassed ? '0.52' : '1';
+        const head = document.createElement('div');
+        head.className = 'mf-card-head';
+        const h3 = document.createElement('h3');
+        h3.className = 'mf-card-title';
+        h3.textContent = entry.module.name ?? entry.key;
+        const tag = document.createElement('span');
+        tag.className = 'mf-card-meta';
+        tag.textContent = entry.bypassed ? 'BYPASSED' : (entry.module.kind ?? 'MODULE');
+        head.append(h3, tag);
+
+        const body = document.createElement('div');
+        body.style.display = 'flex';
+        body.style.flexDirection = 'column';
+        body.style.gap = '6px';
+        card.append(head, body);
+        deck.append(card);
+
+        const modUi = moduleScopeUi(entry);
+        const cleanup =
+          typeof entry.module.face === 'function'
+            ? entry.module.face(body, modUi, entry)
+            : renderDefaultFace(body, entry, modUi, player);
+        if (cleanup) activeCleanups.push(cleanup);
+      }
+
+      // Live Tap Probe card
+      const probeCard = document.createElement('section');
+      probeCard.className = 'mf-card';
+      const probeHead = document.createElement('div');
+      probeHead.className = 'mf-card-head';
+      const probeTitle = document.createElement('h3');
+      probeTitle.className = 'mf-card-title';
+      probeTitle.textContent = `Stage Tap Probe · ${rack.modules[inspectedIdx]?.module.name ?? 'Master'}`;
+      probeHead.append(probeTitle);
+      const probeSlot = document.createElement('div');
+      probeCard.append(probeHead, probeSlot);
+      deck.append(probeCard);
+
+      const tapSpec =
+        ui && tapKeyForIdx(inspectedIdx)
+          ? ui.tap(tapKeyForIdx(inspectedIdx), { height: 156, palette: 'amber' })
+          : { height: 156, palette: 'amber' };
+      probeScope = mountOscilloscope(probeSlot, tapSpec);
+      activeCleanups.push(probeScope);
+    } else {
+      // Euro Grid view (drag headers to move, drag corners to stretch, Push vs Strict packing)
+      const gridSlot = document.createElement('div');
+      root.append(gridSlot);
+      const gridHandle = mountGridSurface(gridSlot, {
+        cols: rack.cols ?? 12,
+        rowHeight: 66,
+        gap: 8,
+        packing,
+        items: [
+          ...rack.modules.map((entry) => ({
+            id: entry.key,
+            title: entry.module.name ?? entry.key,
+            subtitle: entry.bypassed ? 'BYPASSED' : (entry.module.kind ?? 'MODULE'),
+            palette: entry.module.palette ?? 'cyan',
+            col: entry.layout.col,
+            row: entry.layout.row,
+            colSpan: entry.layout.colSpan,
+            rowSpan: entry.layout.rowSpan,
+            render: (body) => {
+              const modUi = moduleScopeUi(entry);
+              return typeof entry.module.face === 'function'
+                ? entry.module.face(body, modUi, entry)
+                : renderDefaultFace(body, entry, modUi, player);
+            },
+          })),
+          {
+            id: '__probe__',
+            title: 'Tap Probe Scope',
+            subtitle: `Post ${rack.modules[inspectedIdx]?.key ?? 'stage'}`,
+            palette: 'amber',
+            col: 0,
+            row: 3,
+            colSpan: 6,
+            rowSpan: 3,
+            render: (body) => {
+              body.style.overflow = 'hidden';
+              const slot = document.createElement('div');
+              slot.style.flex = '1 1 auto';
+              slot.style.minHeight = '0';
+              slot.style.height = '100%';
+              body.append(slot);
+              const tapSpec =
+                ui && tapKeyForIdx(inspectedIdx)
+                  ? ui.tap(tapKeyForIdx(inspectedIdx), { palette: 'amber' })
+                  : { palette: 'amber' };
+              return mountOscilloscope(slot, tapSpec);
+            },
+          },
+        ],
+        onLayoutChange: (rects) => {
+          let next = rack;
+          for (const r of rects) {
+            if (r.id === '__probe__') continue;
+            next = next.setLayout(r.id, r);
+          }
+          rack = next;
+          onRackChange(rack);
+        },
+      });
+      activeCleanups.push(gridHandle);
+    }
+
+    // 3. Optional Collapsible Modular Patchbay Drawer
+    if (showPatchbay) {
+      const pbCard = document.createElement('section');
+      pbCard.className = 'mf-card';
+      const pbHead = document.createElement('div');
+      pbHead.className = 'mf-card-head';
+      const pbTitle = document.createElement('h3');
+      pbTitle.className = 'mf-card-title';
+      pbTitle.textContent = 'Rack CV & Audio Patchbay';
+      pbHead.append(pbTitle);
+      const pbSlot = document.createElement('div');
+      pbCard.append(pbHead, pbSlot);
+      root.append(pbCard);
+      activeCleanups.push(mountPatchbay(pbSlot, { height: 196 }));
+    }
+  }
+
+  render();
+
+  return finishMount(
+    {
+      setRack(nextRack) {
+        rack = nextRack;
+        render();
+      },
+      getRack: () => rack,
+      setView(nextView) {
+        view = nextView === 'grid' ? 'grid' : 'strip';
+        render();
+      },
+      setPacking(nextPacking) {
+        packing = nextPacking === 'strict' ? 'strict' : 'push';
+        render();
+      },
+      destroy() {
+        cleanupChildren();
+        if (ownsBindings) ui?.destroy();
+      },
+    },
+    spec,
+  );
+}

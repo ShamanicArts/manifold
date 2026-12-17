@@ -88,11 +88,17 @@
       "types": "./engines.d.ts",
       "default": "./engines.js"
     },
+    "./rack": {
+      "types": "./rack.d.ts",
+      "default": "./rack.js"
+    },
     "./SKILL.md": "./SKILL.md"
   },
   "files": [
     "device-browser.js",
     "device-browser.d.ts",
+    "rack.js",
+    "rack.d.ts",
     "primitives.js",
     "primitives.d.ts",
     "project-source.js",

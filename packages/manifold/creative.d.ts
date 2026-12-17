@@ -80,3 +80,5 @@ export type {
   FmSynthOptions,
   ModalSynthOptions,
 } from './engines.js';
+export { createRack } from './rack.js';
+export type { Rack, RackEntry, RackModule, RackModuleLayout, RackPatch, RackSpec } from './rack.js';

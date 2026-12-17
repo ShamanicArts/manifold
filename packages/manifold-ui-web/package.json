@@ -63,6 +63,18 @@
       "types": "./generative-widgets.d.ts",
       "default": "./generative-widgets.js"
     },
+    "./bind": {
+      "types": "./bind.d.ts",
+      "default": "./bind.js"
+    },
+    "./grid": {
+      "types": "./grid.d.ts",
+      "default": "./grid.js"
+    },
+    "./rack": {
+      "types": "./rack.d.ts",
+      "default": "./rack.js"
+    },
     "./manifold-ui.css": "./manifold-ui.css",
     "./project-view": {
       "types": "./project-view.d.ts",
@@ -122,6 +134,12 @@
     "scope-widgets.d.ts",
     "generative-widgets.js",
     "generative-widgets.d.ts",
+    "bind.js",
+    "bind.d.ts",
+    "grid.js",
+    "grid.d.ts",
+    "rack.js",
+    "rack.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",

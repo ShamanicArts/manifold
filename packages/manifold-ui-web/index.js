@@ -58,3 +58,6 @@ export {
   mountHarmonicGrid,
   mountChainRack,
 } from './generative-widgets.js';
+export { createBindings } from './bind.js';
+export { resolvePushLayout, canPlaceStrict, mountGridSurface } from './grid.js';
+export { mountRack } from './rack.js';
