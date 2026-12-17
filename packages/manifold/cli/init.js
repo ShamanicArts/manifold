@@ -6,12 +6,13 @@ import { basename, join, resolve } from 'node:path';
 export async function cmdInit(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
-      'Usage: manifold init <dir> [--effect | --instrument]\n  Scaffold a minimal Manifold Device project ready for inspect, render, and preview.',
+      'Usage: manifold init <dir> [--effect | --instrument] [--web]\n  Scaffold a minimal Manifold Device project ready for inspect, render, and preview.\n  Pass --web to include a Manifold House UI index.html shell.',
     );
     return positionals[0] ? 0 : 2;
   }
   const dir = resolve(positionals[0]);
   const isInst = Boolean(flags.instrument);
+  const withWeb = Boolean(flags.web);
   const name =
     basename(dir)
       .replace(/[^A-Za-z0-9_-]/g, '-')
@@ -96,22 +97,186 @@ export default fx;
     scripts: {
       inspect: `manifold inspect ${deviceFile}`,
       render: `manifold render ${deviceFile}`,
-      preview: `manifold preview ${deviceFile}`,
+      preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
     },
     dependencies: {
-      '@shamanicarts/manifold': '^0.1.0',
+      '@shamanicarts/manifold': '^0.1.1',
+      ...(withWeb ? { '@shamanicarts/manifold-ui-web': '^0.1.1' } : {}),
     },
   };
 
+  const webHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${name} — Manifold</title>
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
+<script type="importmap">
+{
+  "imports": {
+    "@shamanicarts/manifold": "/node_modules/@shamanicarts/manifold/index.js",
+    "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
+    "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
+    "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
+    "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
+    "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
+    "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
+    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js"
+  }
+}
+</script>
+</head>
+<body class="mf-app">
+  <header class="mf-header">
+    <div class="mf-brand">
+      <span class="mf-brand-wordmark">MANIFOLD</span>
+      <strong>${name}</strong>
+      <span class="mf-sub">${isInst ? 'Instrument' : 'Effect'}</span>
+    </div>
+    <span class="mf-status" id="status">Idle</span>
+    <span class="mf-spacer"></span>
+    <span class="mf-card-meta" id="mode"></span>
+    <div id="startSlot" style="width: 112px;"></div>
+  </header>
+
+  <main class="mf-main">
+    <section class="mf-card">
+      <div class="mf-card-head">
+        <h3 class="mf-card-title" style="color: var(--mf-cyan);">Output Scope</h3>
+        <span class="mf-card-meta">Real-time Rust/WASM AudioWorklet</span>
+      </div>
+      <canvas class="mf-scope" id="scope" width="960" height="112"></canvas>
+    </section>
+
+    <div id="sessionSettings"></div>
+
+    <div id="deviceFace" class="mf-card">
+      <p class="mf-hint">Press Start audio to boot the Rust/WASM engine and mount live controls.</p>
+    </div>
+  </main>
+
+<script type="module">
+import device from './${deviceFile}';
+import { ${isInst ? 'startInstrument' : 'startEffect'} } from '@shamanicarts/manifold/browser';
+import {
+  MANIFOLD_PALETTE,
+  mountButton,
+  mountDeviceView,
+  mountSettingsPanel,
+} from '@shamanicarts/manifold-ui-web';
+
+const statusEl = document.getElementById('status');
+const modeEl = document.getElementById('mode');
+const faceEl = document.getElementById('deviceFace');
+const scopeCanvas = document.getElementById('scope');
+const scopeCtx = scopeCanvas.getContext('2d');
+modeEl.textContent = window.crossOriginIsolated ? 'prepared · SAB' : 'worklet';
+
+const sessionSettings = mountSettingsPanel(document.getElementById('sessionSettings'), {
+  title: 'Monitor',
+  meta: 'Session',
+  accent: MANIFOLD_PALETTE.cyan.colour,
+  columns: 2,
+  items: [
+    { key: 'scopeMode', type: 'segmented', label: 'Scope', options: ['Live', 'Hold'], value: 0 },
+    { key: 'scopeGain', type: 'slider', label: 'Scope Gain', min: 0.5, max: 4, value: 1.4, palette: 'cyan' },
+  ],
+});
+
+let ctx = null, player = null, view = null, analyser = null, stopSrc = null;
+
+function drawScope() {
+  const w = scopeCanvas.width, h = scopeCanvas.height;
+  scopeCtx.fillStyle = '#0d1420';
+  scopeCtx.fillRect(0, 0, w, h);
+  scopeCtx.strokeStyle = '#1a1a3a';
+  scopeCtx.lineWidth = 1;
+  scopeCtx.beginPath();
+  scopeCtx.moveTo(0, h / 2);
+  scopeCtx.lineTo(w, h / 2);
+  scopeCtx.stroke();
+  if (analyser && sessionSettings.get('scopeMode') !== 1) {
+    const data = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(data);
+    const scale = Number(sessionSettings.get('scopeGain') ?? 1.4);
+    scopeCtx.strokeStyle = '#22d3ee';
+    scopeCtx.lineWidth = 1.75;
+    scopeCtx.beginPath();
+    for (let i = 0; i < data.length; i++) {
+      const x = (i / (data.length - 1)) * w;
+      const y = (0.5 - Math.max(-1, Math.min(1, data[i] * scale)) * 0.45) * h;
+      i === 0 ? scopeCtx.moveTo(x, y) : scopeCtx.lineTo(x, y);
+    }
+    scopeCtx.stroke();
+  }
+  requestAnimationFrame(drawScope);
+}
+drawScope();
+
+const startBtn = mountButton(document.getElementById('startSlot'), {
+  label: 'Start audio',
+  variant: 'run',
+  onClick: async () => {
+    if (player) {
+      view?.dispose(); view = null;
+      stopSrc?.(); stopSrc = null;
+      await player.close(); player = null;
+      await ctx.close(); ctx = null; analyser = null;
+      startBtn.setLabel('Start audio');
+      startBtn.setBg('#0f766e');
+      statusEl.textContent = 'Stopped';
+      statusEl.className = 'mf-status';
+      faceEl.className = 'mf-card';
+      faceEl.innerHTML = '<p class="mf-hint">Press Start audio to boot the Rust/WASM engine and mount live controls.</p>';
+      return;
+    }
+    try {
+      ctx = new AudioContext();
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.connect(ctx.destination);
+      ${
+        isInst
+          ? `player = await startInstrument(device, { context: ctx, output: analyser });`
+          : `const bus = ctx.createGain(); bus.gain.value = 0.14;
+      const oscs = [65.41, 98.0, 155.56, 233.08].map((f) => {
+        const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.connect(bus); o.start(); return o;
+      });
+      stopSrc = () => oscs.forEach((o) => { try { o.stop(); } catch {} });
+      player = await startEffect(device, { context: ctx, input: bus, output: analyser });`
+      }
+      faceEl.className = '';
+      faceEl.replaceChildren();
+      view = mountDeviceView(faceEl, device, player);
+      startBtn.setLabel('Stop audio');
+      startBtn.setBg('#b91c1c');
+      statusEl.textContent = 'Running · ' + ctx.sampleRate + ' Hz';
+      statusEl.className = 'mf-status live';
+    } catch (err) {
+      statusEl.textContent = 'Error: ' + err.message;
+      statusEl.className = 'mf-status err';
+    }
+  },
+});
+</script>
+</body>
+</html>
+`;
+
   await writeFile(join(dir, deviceFile), deviceCode);
+  if (withWeb) {
+    await writeFile(join(dir, 'index.html'), webHtml);
+  }
   if (!existsSync(join(dir, 'package.json'))) {
     await writeFile(join(dir, 'package.json'), JSON.stringify(pkgJson, null, 2) + '\n');
   }
   console.log(`Scaffolded ${isInst ? 'instrument' : 'effect'} in ${dir}:`);
   console.log(`  - ${deviceFile}`);
+  if (withWeb) console.log(`  - index.html (Manifold House UI)`);
   console.log(`  - package.json`);
   console.log(
-    `\nNext:\n  npx manifold inspect ${join(dir, deviceFile)}\n  npx manifold render ${join(dir, deviceFile)} --compare cutoff=300:8000\n  npx manifold preview ${join(dir, deviceFile)}`,
+    `\nNext:\n  npx manifold inspect ${join(dir, deviceFile)}\n  npx manifold render ${join(dir, deviceFile)} --compare cutoff=300:8000\n  npx manifold preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
   );
   return 0;
 }

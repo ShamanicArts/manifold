@@ -8,7 +8,7 @@ description: Build audio engines, websites, embedded HTML/iframe audio widgets, 
 Manifold (`ShamanicArts/manifold`, MIT) is an importable Rust/WASM + JavaScript audio library and CLI. You do **not** need to clone the repo or boot a browser to author and verify DSP — install the packages, use the `manifold` CLI to inspect and render real Rust/WASM audio headlessly in Node, and embed the exact same `Device` in websites, iframes, or native CLAP/VST3 plug-ins.
 
 Read focused references only when you need them:
-- Browser embedding, iframes, `mountCompactSlider`, `LiveProjectRuntime`: `references/browser-ui.md`
+- Browser embedding, iframes, Manifold House UI Kit (`manifold-ui.css`, `mountDeviceView`, `mountSettingsPanel`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`), `LiveProjectRuntime`: `references/browser-ui.md` (visual reference: `references/house-reference.png`)
 - External custom Rust DSP nodes (`CustomNode`, `defineCustomNode`): `references/custom-rust-nodes.md`
 - Native Rust, CLAP & VST3 plug-in builds: `references/native-plugins.md`
 
@@ -16,22 +16,22 @@ Read focused references only when you need them:
 
 ```bash
 # JavaScript / TypeScript — from GitHub Release (or npm once published under @shamanicarts):
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.0/shamanicarts-manifold-0.1.0.tgz
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.0/shamanicarts-manifold-ui-web-0.1.0.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.1/shamanicarts-manifold-0.1.1.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.1/shamanicarts-manifold-ui-web-0.1.1.tgz
 
 # Rust (Cargo):
-cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.0 manifold-core
+cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.1 manifold-core
 ```
 
 | Entrypoint | Purpose |
 |---|---|
-| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument` (`chain`, `mix`, `wetDry`, `modulate`, `expose`, `macro`, `preset`, `poly`, `validate`), `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 106 DSP primitives (58 core + 48 across on-demand packs) |
-| `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect` (players with `toProjectJson`, `toPresentation`, `setControl`, `setControls`, `loadPreset`, `getControl`, `values`, `controls`, `presets`, `onControl`, `readMeters`, `replaceDevice`), `loadSample`, `BrowserDeviceHost`, `BrowserGraphHost` |
+| `'@shamanicarts/manifold'` | Creative front door: `createDevice`, `createEffect`, `createInstrument` (`chain`, `mix`, `wetDry`, `modulate`, `expose`, `macro`, `preset`, `poly`, `validate`), `defineCustomNode`, `describePrimitive`, `listPrimitives`, `GraphContractError`, `audio`, `midi`, and 122 DSP primitives (65 core + 57 across on-demand packs) |
+| `'@shamanicarts/manifold/browser'` | `startInstrument`, `startEffect` (players with `toProjectJson`, `toPresentation`, `setControl`, `setControls`, `loadPreset`, `getControl`, `values`, `controls`, `presets`, `onControl`, `readMeters`, `replaceDevice`), `loadSample`, `createSharedControlRing`, `BrowserDeviceHost`, `BrowserGraphHost` |
 | `'@shamanicarts/manifold/headless'` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real `manifold.wasm` DSP in Node |
 | `'@shamanicarts/manifold/confined'` | `runConfinedDevice(source, { typescript, timeoutMs })` — run untrusted or AI-generated Device `.js` / erasable `.ts` (written verbatim, `export default device`) inside the PsychoScript sandbox (no `fetch`, `fs`, `process`, timers, `eval`, `Proxy`); returns `{ ok, project, view, presets, warnings, logs }` or `{ ok: false, error: { kind, message, location, suggestions } }`, never throws. `createConfinedControllerSession` / `restoreConfinedControllerSession` save a live controller's JS state to bytes and resume it. Needs the optional peer `psychoscript@^0.20.0` |
-| `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` |
-| `'@shamanicarts/manifold-ui-web/slider'` | Optional compact fill-bar slider widget — Manifold hooks into any UI framework or visual style kit (bespoke HTML/CSS/SVG/Canvas/WebGL/Three.js, React/Solid, etc.); adapt the UI creatively to what the user asks for |
-| `'@shamanicarts/manifold-ui-web'` | `mountDeviceView(el, device, player)` — a started device's live face (`present(ui, live)` or its controls by `group`, plus the keyboard for instruments); `mountProjectView` for a `LiveProjectRuntime` |
+| `'@shamanicarts/manifold/live-project'` | `LiveProjectRuntime` — live source compilation, rollback, AST `nodeSources` (uses `acorn` for live script parsing) |
+| `'@shamanicarts/manifold-ui-web'` | **Batteries-included Manifold House UI Kit** (zero `acorn` dependency): `mountDeviceView`, `mountProjectView`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`, `mountSettingsPanel`, `MANIFOLD_PALETTE`, `mountControlPanel`. Default to this kit for ALL controls unless the user specifies a custom visual brief. |
+| `'@shamanicarts/manifold-ui-web/widgets'` | Standalone zero-dependency Manifold widget primitives (`mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`, `mountSettingsPanel`, `MANIFOLD_PALETTE`) + `'@shamanicarts/manifold-ui-web/manifold-ui.css'` |
 
 ## 2. The Fast Loop (`npx manifold`)
 
@@ -47,8 +47,9 @@ npx manifold describe modulatedSvf --json
 npx manifold packs
 npx manifold packs manifold-fx --json   # or `npx manifold packs core`
 
-# 2. Optional: scaffold a minimal runnable starter (--effect or --instrument):
+# 2. Optional: scaffold a minimal runnable starter (--effect or --instrument; add --web for a ready-to-run Manifold House UI shell):
 npx manifold init my-fx --effect
+npx manifold init my-synth --instrument --web
 
 # 3. Validate graph topology, I/O buses, controls, ranges, and catch unwired/silent nodes (accepts .js or erasable .ts; exits 2 on error):
 npx manifold inspect effect.js --json
@@ -109,8 +110,11 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
    - `fx.preset('Dark Pad', { cutoff: 900, waveform: 'supersaw' })` validates and stores factory presets into `project.json`, `player.loadPreset()`, `mountDeviceView()`, and `manifold render --preset`.
    - `fx.validate()` checks for disconnected nodes or dead controls without throwing.
 7. **Initial values inline + canonical aliases + fuzzy diagnostics:** `fx.add('filter', lowPassFilter, { cutoff: 1400, mode: 'lowpass' })`; constructor options sit beside them under `config`: `fx.add('mix', mixer, { config: { inputs: 4 }, masterLevel: 0.8 })`. Common cross-primitive aliases (`rate`/`rateHz`, `cutoff`/`cutoffHz`, `mix`/`wet`/`wetMix`, `gain`/`level`, `ceilingDb`/`thresholdDb`, `time`/`timeMs`) resolve automatically without silent shadowing; typos throw `GraphContractError` with `"Did you mean ...?"` suggestions (surfaced in `inspect --json`). Erasable `.ts` device modules work natively in `manifold inspect`, `render`, and `preview`.
-8. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
-9. **Common signal conventions:**
+8. **UI Philosophy — UI-agnostic core, batteries-included Manifold House UI Kit by default:**
+   - Manifold is UI-agnostic (the only forced boundary is the lock-free Rust/WASM graph and monotonic parameter sync). When the user specifies an aesthetic direction, brand, or custom framework, honor their vision fully.
+   - **When the user does NOT give a custom visual brief, default to the Manifold House UI Kit** (`@shamanicarts/manifold-ui-web/project-view.css`, `mountDeviceView`, and `@shamanicarts/manifold-ui-web/widgets`) for **every** control on screen — both DSP controls AND app-level settings (MIDI ports, sync mode, tempo, brightness, toggles, actions). Never mix unstyled browser `<input type="range">`, raw radios/checkboxes, raw `<input type="number">`, or unstyled `<select>` elements alongside Manifold sliders. See `references/browser-ui.md` §4 and `references/house-reference.png`.
+9. **Presentation grouping (`present(ui, live)`):** there is no separate container element — sections are created from each control's `{ group }` option (and optional `ui.label('Section', { group: 'Filter' })` headings/readouts sharing the same `group`).
+10. **Common signal conventions:**
    - **Enable/disable & bypass:** a primitive is enabled or disabled by whether it is connected in the graph — toggle or bypass stages in code by routing/blending around them or rewiring the graph, rather than expecting an internal on/off switch on every node.
    - **CV modulation:** wire `lfo.outputs.uni` (`0..1`) or `lfo.outputs.out` (`-1..+1`) into `modulatedSvf.inputs.cv` or `modulatedGain.inputs.cv`.
    - **Dry/wet blending & summing:** `crossfader` blends `inputs.a` and `inputs.b` via `parameters.position` in **`-1..+1`**; `linearBlend` uses **`0..1`**; `sum2` sums two stereo buses cleanly (`mixer` defaults to 32 inputs — pass `{ config: { inputs: 2 } }` if using `mixer` for 2 channels).
