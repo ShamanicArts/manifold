@@ -561,6 +561,18 @@ function remountDeviceFace() {
         const val =
           typeof command.value === 'number' ? Number(command.value.toFixed(2)) : command.value;
         logLine(`${command.path} -> ${val}`, { tag: 'CTRL', cls: 'dim' });
+      } else if (
+        (command.operation === 'parameter.batch' || command.operation === 'control.batch') &&
+        !command.undoable &&
+        Array.isArray(command.edits)
+      ) {
+        const summary = command.edits
+          .map(
+            (e) =>
+              `${e.path} -> ${typeof e.value === 'number' ? Number(e.value.toFixed(2)) : e.value}`,
+          )
+          .join(', ');
+        if (summary) logLine(summary, { tag: 'CTRL', cls: 'dim' });
       }
       return res;
     },

@@ -3,11 +3,15 @@ import type {
   LiveRequest,
   LiveSnapshot,
 } from '@shamanicarts/manifold/live-project';
+export declare const PARAMETER_GESTURE: unique symbol;
 export function createParameterGesture(
-  runtime: Pick<LiveProjectRuntime, 'snapshot' | 'presentation' | 'subscribe'>,
+  runtime: Pick<LiveProjectRuntime, 'snapshot' | 'subscribe'> &
+    Partial<Pick<LiveProjectRuntime, 'presentation' | 'frame'>>,
   request: (command: LiveRequest) => Promise<unknown>,
   onError?: (error: unknown) => void,
+  options?: { undo?: boolean },
 ): {
+  readonly [PARAMETER_GESTURE]: true;
   set(
     path: string,
     value: number,
@@ -21,7 +25,7 @@ export function createParameterGesture(
   ): Promise<unknown>;
   present<T extends LiveSnapshot>(state: T): T;
   snapshot(): LiveSnapshot;
-  presentation(): ReturnType<LiveProjectRuntime['presentation']>;
+  presentation(base?: LiveSnapshot): ReturnType<LiveProjectRuntime['presentation']>;
   subscribe(listener: (state: LiveSnapshot) => void): () => void;
   settled(): Promise<void>;
   destroy(): void;
