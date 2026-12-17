@@ -35,6 +35,10 @@ pub mod resource {
     /// Custom physical modal resonator table:
     /// `data` = packed `[freq_ratio, decay_mult, amp, ...]` (3 floats per mode, up to 16 modes).
     pub const MODAL_TABLE: u32 = 8;
+    /// Custom multi-segment envelope/LFO breakpoints:
+    /// `meta` = `[sustain_idx, loop_start_idx, loop_end_idx]`,
+    /// `data` = packed `[time_0_1, value_0_1, curve_neg1_1, ...]` (3 floats per point, up to 16).
+    pub const MSEG_POINTS: u32 = 9;
 }
 
 pub type NodeId = u64;

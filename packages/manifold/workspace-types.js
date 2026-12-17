@@ -339,6 +339,8 @@ const NODE_PRESENTATION = {
       },
       { id: 2, label: 'Run', choices: ['Stopped', 'Running'] },
       { id: 3, label: 'Pulse width' },
+      { id: 4, label: 'Swing' },
+      { id: 5, label: 'Host sync', choices: ['Free', 'Host'] },
     ],
   },
   ramp: {
@@ -389,7 +391,11 @@ const NODE_PRESENTATION = {
   },
   'voice-allocator': {
     label: 'Voice allocator',
-    parameters: [{ id: 0, label: 'Bend range (semitones)' }],
+    parameters: [
+      { id: 0, label: 'Bend range (semitones)' },
+      { id: 1, label: 'MPE mode', choices: ['Off', 'Lower Zone', 'Upper Zone'] },
+      { id: 2, label: 'MPE bend range (semitones)' },
+    ],
   },
   'cv-feedback': { label: 'CV feedback' },
   'partial-set': { label: 'Partial set' },

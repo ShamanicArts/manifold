@@ -37,7 +37,7 @@ const FX_TYPES = Object.freeze([
 ]);
 
 // Modern synthesis generators served by `packs/manifold-synth.wasm` over `manifold-node-v1`.
-const SYNTH_TYPES = Object.freeze(['fm-operator', 'wavetable-osc']);
+const SYNTH_TYPES = Object.freeze(['fm-operator', 'mseg', 'plucked-string', 'wavetable-osc']);
 
 // Spectral, phase-vocoder, granular, and additive/partial nodes served by
 // `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).

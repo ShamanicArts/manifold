@@ -9,6 +9,8 @@ import {
   createWavetableSynth,
   fmOperator,
   modalBank,
+  mseg,
+  pluckedString,
   wavefolder,
   wavetableOsc,
 } from '@shamanicarts/manifold';
@@ -233,4 +235,56 @@ test('fmOperator thru-zero PM and Layer 2 synth engines render polyphonic chords
   const sideband = dftMag(pairOut.outputs[0].subarray(2048), 660, sr);
   const offBin = dftMag(pairOut.outputs[0].subarray(2048), 530, sr);
   assert.ok(sideband > offBin * 30, `FM operator sideband 660 Hz dominates: ${sideband} vs ${offBin}`);
+});
+
+test('pluckedString, mseg, and MPE poly voice expression lanes render cleanly in Wasm', async () => {
+  const sr = 48000;
+  const harp = createInstrument({ id: 'mpe-harp', name: 'MPE Harp' });
+  const voices = harp.poly(
+    2,
+    (v) => {
+      const str = v.add('str', pluckedString, {
+        decay: 2.0,
+        brightness: 0.75,
+        pickPosition: 0.25,
+        stiffness: 0.0,
+        level: 0.9,
+      });
+      const env = v.add('mseg', mseg, {
+        mode: 'Envelope',
+        rateHz: 2.0,
+        preset: 'PluckADSR',
+        smoothMs: 1.0,
+      });
+      const flt = v.add('flt', analogFilter, { cutoffHz: 2400, resonance: 0.15 });
+      v.connect(v.inputs.pitch, str.inputs.freqHz);
+      v.connect(v.inputs.gate, str.inputs.gate);
+      v.connect(v.inputs.gate, env.inputs.gate);
+      v.connect(v.inputs.pressure, str.inputs.bowPressure);
+      v.connect(v.inputs.slide, flt.inputs.resonance);
+      v.modulate(env.outputs.out, str.inputs.brightness, { amount: 0.65, bias: 0.3 });
+      v.chain(str, flt, v.outputs.audio);
+      v.level(env.outputs.out);
+    },
+    { mpeMode: 1, mpeBendRange: 48 },
+  );
+  harp.connect(harp.inputs.midi, voices.inputs.midi);
+  harp.connect(voices.outputs.audio, harp.outputs.audio);
+
+  const out = await renderDevice(harp, {
+    seconds: 0.45,
+    sampleRate: sr,
+    notes: [
+      { note: 69, velocity: 118, start: 0.01, duration: 0.4 },
+      { note: 69, velocity: 118, start: 0.22, duration: 0.2 },
+    ],
+  });
+  assert.equal(out.stats.nanCount, 0);
+  assert.ok(out.stats.rms > 0.015, `pluckedString + mseg + MPE poly audible: rms=${out.stats.rms}`);
+  const mag440 = dftMag(out.outputs[0].subarray(4096, 12288), 440, sr);
+  const magOff = dftMag(out.outputs[0].subarray(4096, 12288), 370, sr);
+  assert.ok(
+    mag440 > magOff * 8,
+    `MPE waveguide string rings cleanly at A4 (440 Hz): mag440=${mag440}, magOff=${magOff}`,
+  );
 });

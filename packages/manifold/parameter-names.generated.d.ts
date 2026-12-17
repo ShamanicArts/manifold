@@ -88,8 +88,8 @@ export interface NamedParameters {
   'feedback-zone': 'delaySamples' | 'feedback' | 'dampingHz' | 'drive' | 'mix' | 'invert';
   /** mode [int 0..9, def 0] */
   'cv-convert': 'mode';
-  /** tempo [20..300, def 120], division [int 0..9, def 2], run [int 0..1, def 1], pulseWidth [0.05..0.95, def 0.5] */
-  'clock': 'tempo' | 'division' | 'run' | 'pulseWidth';
+  /** tempo [20..300, def 120], division [int 0..9, def 2], run [int 0..1, def 1], pulseWidth [0.05..0.95, def 0.5], swing [0..0.75, def 0], sync [int 0..1, def 0] */
+  'clock': 'tempo' | 'division' | 'run' | 'pulseWidth' | 'swing' | 'sync';
   /** durationMs [1..600000, def 1000], mode [int 0..2, def 0] */
   'ramp': 'durationMs' | 'mode';
   /** threshold [-1..1, def 0.5], holdMs [0..1000, def 0] */
@@ -102,8 +102,8 @@ export interface NamedParameters {
   'allpass': 'delayMs' | 'feedback';
   /** shiftHz [-5000..5000, def 0], mix [0..1, def 1] */
   'frequency-shift': 'shiftHz' | 'mix';
-  /** bendRange [0..48, def 2] */
-  'voice-allocator': 'bendRange';
+  /** bendRange [0..48, def 2], mpeMode [int 0..2, def 0], mpeBendRange [0..96, def 48] */
+  'voice-allocator': 'bendRange' | 'mpeMode' | 'mpeBendRange';
   'cv-feedback': never;
   'partial-set': never;
   /** stretch [0..1, def 0], tilt [int 0..2, def 0], normalize [int 0..1, def 0] */
@@ -188,8 +188,8 @@ export interface NamedParameters {
   'midi-scale-quantizer': 'root' | 'scale' | 'direction';
   /** amount [0..1, def 1], curve [int 0..2, def 0], offset [-1..1, def 0] */
   'midi-velocity-mapper': 'amount' | 'curve' | 'offset';
-  /** rateHz [0.25..20, def 8], direction [int 0..3, def 0], octaves [int 1..4, def 1], gate [0.05..1, def 0.6], hold [int 0..1, def 0] */
-  'midi-arpeggiator': 'rateHz' | 'direction' | 'octaves' | 'gate' | 'hold';
+  /** rateHz [0.25..20, def 8], direction [int 0..3, def 0], octaves [int 1..4, def 1], gate [0.05..1, def 0.6], hold [int 0..1, def 0], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], swing [0..0.75, def 0] */
+  'midi-arpeggiator': 'rateHz' | 'direction' | 'octaves' | 'gate' | 'hold' | 'sync' | 'division' | 'tempo' | 'swing';
   /** value [-1..1, def 0] */
   'constant': 'value';
   /** mix [0..1, def 0.5] */
@@ -230,4 +230,8 @@ export interface NamedParameters {
   'wavetable-osc': 'table' | 'freqHz' | 'tablePos' | 'warpMode' | 'warp' | 'unison' | 'detuneCents' | 'spread' | 'phaseRand' | 'pmIndex' | 'level';
   /** waveform [int 0..7, def 0], freqHz [15..20000, def 220], ratio [0.25..16, def 1], detuneHz [-50..50, def 0], fixedMode [int 0..1, def 0], fixedHz [1..16000, def 440], level [0..2, def 0.8], pmIndex [0..12, def 1], feedback [0..1, def 0] */
   'fm-operator': 'waveform' | 'freqHz' | 'ratio' | 'detuneHz' | 'fixedMode' | 'fixedHz' | 'level' | 'pmIndex' | 'feedback';
+  /** freqHz [20..8000, def 220], decay [0.05..20, def 2.5], brightness [0..1, def 0.72], pickPosition [0.05..0.95, def 0.22], stiffness [0..0.95, def 0.12], bowPressure [0..1, def 0], stereoWidth [0..1, def 0.35], level [0..2, def 0.85], trigger [int 0..1, def 0] */
+  'plucked-string': 'freqHz' | 'decay' | 'brightness' | 'pickPosition' | 'stiffness' | 'bowPressure' | 'stereoWidth' | 'level' | 'trigger';
+  /** mode [int 0..2, def 0], rateHz [0.05..20, def 1], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], preset [int 0..4, def 0], bipolar [int 0..1, def 0], smoothMs [0..50, def 1.5] */
+  'mseg': 'mode' | 'rateHz' | 'sync' | 'division' | 'tempo' | 'preset' | 'bipolar' | 'smoothMs';
 }

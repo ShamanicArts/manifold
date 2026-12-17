@@ -166,11 +166,167 @@ pub fn fm_operator_factory() -> FmOperatorFactory {
     })
 }
 
+struct PluckedStringNode(crate::plucked_string::PluckedString);
+impl CustomNode for PluckedStringNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let exciter = ctx.input_audio(0);
+        let gate = ctx.input_control(1);
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(exciter, gate, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct PluckedStringFactory(CustomNodeSpec);
+impl CustomNodeFactory for PluckedStringFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(PluckedStringNode(
+            crate::plucked_string::PluckedString::new(sr, crate::plucked_string::DEFAULTS),
+        )))
+    }
+}
+
+pub fn plucked_string_factory() -> PluckedStringFactory {
+    PluckedStringFactory(CustomNodeSpec {
+        type_id: "manifold/plucked-string".into(),
+        display_name: "Plucked String".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("exciter"),
+            CustomPortSpec::control("gate"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "freqHz", 20.0_f32, 8000.0_f32, 220.0_f32, false),
+            param(1, "decay", 0.05_f32, 20.0_f32, 2.5_f32, false),
+            param(2, "brightness", 0.0_f32, 1.0_f32, 0.72_f32, false),
+            param(3, "pickPosition", 0.05_f32, 0.95_f32, 0.22_f32, false),
+            param(4, "stiffness", 0.0_f32, 0.95_f32, 0.12_f32, false),
+            param(5, "bowPressure", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(6, "stereoWidth", 0.0_f32, 1.0_f32, 0.35_f32, false),
+            param(7, "level", 0.0_f32, 2.0_f32, 0.85_f32, false),
+            param(8, "trigger", 0.0_f32, 1.0_f32, 0.0_f32, true),
+        ],
+    })
+}
+
+struct MsegNode(crate::mseg::Mseg);
+impl CustomNode for MsegNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tr = ctx.transport();
+        if tr.valid {
+            self.0.apply_host_transport(tr);
+        }
+        let gate = ctx.input_control(0);
+        let Some(output) = ctx.output_control(0) else {
+            return;
+        };
+        self.0.process_block(gate, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        slot == 0
+            && kind == manifold_node::resource::MSEG_POINTS
+            && self.0.set_custom_points(meta, data)
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct MsegFactory(CustomNodeSpec);
+impl CustomNodeFactory for MsegFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(MsegNode(crate::mseg::Mseg::new(
+            sr,
+            crate::mseg::DEFAULTS,
+        ))))
+    }
+}
+
+pub fn mseg_factory() -> MsegFactory {
+    MsegFactory(CustomNodeSpec {
+        type_id: "manifold/mseg".into(),
+        display_name: "MSEG Envelope".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::control("gate")],
+        outputs: vec![CustomPortSpec::control("out")],
+        parameters: vec![
+            param(0, "mode", 0.0_f32, 2.0_f32, 0.0_f32, true),
+            param(1, "rateHz", 0.05_f32, 20.0_f32, 1.0_f32, false),
+            param(2, "sync", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(3, "division", 0.0_f32, 8.0_f32, 4.0_f32, true),
+            param(4, "tempo", 20.0_f32, 300.0_f32, 120.0_f32, false),
+            param(5, "preset", 0.0_f32, 4.0_f32, 0.0_f32, true),
+            param(6, "bipolar", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(7, "smoothMs", 0.0_f32, 50.0_f32, 1.5_f32, false),
+        ],
+    })
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(fm_operator_factory())?;
     registry.register_or_match(wavetable_osc_factory())?;
+    registry.register_or_match(plucked_string_factory())?;
+    registry.register_or_match(mseg_factory())?;
     Ok(())
 }
 
 #[cfg(feature = "module")]
-manifold_node::export_node_module!(fm_operator_factory, wavetable_osc_factory);
+manifold_node::export_node_module!(
+    fm_operator_factory,
+    wavetable_osc_factory,
+    plucked_string_factory,
+    mseg_factory
+);

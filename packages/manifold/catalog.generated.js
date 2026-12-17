@@ -796,6 +796,16 @@ export const PORT_CATALOG = {
         "name": "parameter:3",
         "parameter": 3,
         "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -840,6 +850,20 @@ export const PORT_CATALOG = {
         "id": 3,
         "max": 0.95,
         "min": 0.05
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 4,
+        "max": 0.75,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
       }
     ]
   },
@@ -5101,6 +5125,26 @@ export const PORT_CATALOG = {
         "name": "parameter:4",
         "parameter": 4,
         "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -5143,6 +5187,34 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 4,
         "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 4.0,
+        "discrete": true,
+        "id": 6,
+        "max": 8.0,
+        "min": 0.0
+      },
+      {
+        "default": 120.0,
+        "discrete": false,
+        "id": 7,
+        "max": 300.0,
+        "min": 20.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 8,
+        "max": 0.75,
         "min": 0.0
       }
     ]
@@ -7068,6 +7140,124 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "mseg": {
+    "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
+    "code": 133,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 1,
+        "max": 20.0,
+        "min": 0.05
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 4.0,
+        "discrete": true,
+        "id": 3,
+        "max": 8.0,
+        "min": 0.0
+      },
+      {
+        "default": 120.0,
+        "discrete": false,
+        "id": 4,
+        "max": 300.0,
+        "min": 20.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 4.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.5,
+        "discrete": false,
+        "id": 7,
+        "max": 50.0,
+        "min": 0.0
+      }
+    ]
+  },
   "multitap-delay": {
     "args": {},
     "code": 41,
@@ -8335,6 +8525,140 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "plucked-string": {
+    "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
+    "code": 132,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "exciter",
+        "signal": "audio"
+      },
+      {
+        "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 220.0,
+        "discrete": false,
+        "id": 0,
+        "max": 8000.0,
+        "min": 20.0
+      },
+      {
+        "default": 2.5,
+        "discrete": false,
+        "id": 1,
+        "max": 20.0,
+        "min": 0.05
+      },
+      {
+        "default": 0.72,
+        "discrete": false,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.22,
+        "discrete": false,
+        "id": 3,
+        "max": 0.95,
+        "min": 0.05
+      },
+      {
+        "default": 0.12,
+        "discrete": false,
+        "id": 4,
+        "max": 0.95,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.35,
+        "discrete": false,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.85,
+        "discrete": false,
+        "id": 7,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 8,
         "max": 1.0,
         "min": 0.0
       }
@@ -10554,6 +10878,16 @@ export const PORT_CATALOG = {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -10684,6 +11018,70 @@ export const PORT_CATALOG = {
       {
         "name": "velocity-8",
         "signal": "control"
+      },
+      {
+        "name": "pressure-1",
+        "signal": "control"
+      },
+      {
+        "name": "slide-1",
+        "signal": "control"
+      },
+      {
+        "name": "pressure-2",
+        "signal": "control"
+      },
+      {
+        "name": "slide-2",
+        "signal": "control"
+      },
+      {
+        "name": "pressure-3",
+        "signal": "control"
+      },
+      {
+        "name": "slide-3",
+        "signal": "control"
+      },
+      {
+        "name": "pressure-4",
+        "signal": "control"
+      },
+      {
+        "name": "slide-4",
+        "signal": "control"
+      },
+      {
+        "name": "pressure-5",
+        "signal": "control"
+      },
+      {
+        "name": "slide-5",
+        "signal": "control"
+      },
+      {
+        "name": "pressure-6",
+        "signal": "control"
+      },
+      {
+        "name": "slide-6",
+        "signal": "control"
+      },
+      {
+        "name": "pressure-7",
+        "signal": "control"
+      },
+      {
+        "name": "slide-7",
+        "signal": "control"
+      },
+      {
+        "name": "pressure-8",
+        "signal": "control"
+      },
+      {
+        "name": "slide-8",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -10692,6 +11090,20 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 0,
         "max": 48.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 1,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 48.0,
+        "discrete": false,
+        "id": 2,
+        "max": 96.0,
         "min": 0.0
       }
     ]

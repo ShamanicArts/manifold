@@ -352,6 +352,16 @@ export const ADDITIONAL_NODES = {
       },
       { id: 3, label: 'Gate length' },
       { id: 4, label: 'Hold', choices: ['Off', 'On'], choiceValues: [0, 1], discrete: true },
+      { id: 5, label: 'Sync', choices: ['Free', 'Tempo'], choiceValues: [0, 1], discrete: true },
+      {
+        id: 6,
+        label: 'Division',
+        choices: ['1/1', '1/2', '1/4', '1/8', '1/16', '1/32', '1/8d', '1/8t', '1/16t'],
+        choiceValues: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        discrete: true,
+      },
+      { id: 7, label: 'Tempo', unit: 'BPM' },
+      { id: 8, label: 'Swing' },
     ],
   },
   constant: {
@@ -644,6 +654,41 @@ export const ADDITIONAL_NODES = {
       { id: 6, label: 'Level' },
       { id: 7, label: 'PM index' },
       { id: 8, label: 'Feedback' },
+    ],
+  },
+  'plucked-string': {
+    label: 'Plucked string',
+    parameters: [
+      { id: 0, label: 'Freq', unit: 'Hz' },
+      { id: 1, label: 'Decay', unit: 's' },
+      { id: 2, label: 'Brightness' },
+      { id: 3, label: 'Pick position' },
+      { id: 4, label: 'Stiffness' },
+      { id: 5, label: 'Bow pressure' },
+      { id: 6, label: 'Stereo width' },
+      { id: 7, label: 'Level' },
+      { id: 8, label: 'Trigger', discrete: true },
+    ],
+  },
+  mseg: {
+    label: 'MSEG envelope',
+    parameters: [
+      { id: 0, label: 'Mode', choices: ['Envelope', 'LoopEnv', 'LFO'] },
+      { id: 1, label: 'Rate', unit: 'Hz' },
+      { id: 2, label: 'Sync', choices: ['Free', 'Tempo'] },
+      {
+        id: 3,
+        label: 'Division',
+        choices: ['4/1', '2/1', '1/1', '1/2', '1/4', '1/8', '1/8d', '1/16', '1/16t'],
+      },
+      { id: 4, label: 'Tempo', unit: 'BPM' },
+      {
+        id: 5,
+        label: 'Preset',
+        choices: ['PluckADSR', 'TranceGate', 'SwellRise', 'BounceDecay', 'WubPump'],
+      },
+      { id: 6, label: 'Bipolar', choices: ['Unipolar', 'Bipolar'] },
+      { id: 7, label: 'Smooth', unit: 'ms' },
     ],
   },
 };
