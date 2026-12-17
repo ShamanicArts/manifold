@@ -630,23 +630,54 @@ impl WavetableOsc {
         let inv_tau = 1.0 / TAU;
         let voice_norm = 1.0 / (unison as f32).sqrt();
 
-        // Precompute symmetric per-voice pan positions in [-1, 1]
-        let mut voice_pos = [0.0f32; MAX_UNISON];
+        // Precompute per-voice detune ratios and stereo pan gains ONCE per block
+        // (eliminating powf/cos/sin/log2 from the inner per-sample loop).
+        let mut voice_ratio = [1.0f32; MAX_UNISON];
+        let mut voice_pan_l = [1.0f32; MAX_UNISON];
+        let mut voice_pan_r = [1.0f32; MAX_UNISON];
+        let block_smooth = (1.0 - (1.0 - self.smooth).powi(frames.min(128) as i32)).min(1.0);
+        self.detune_cents += (self.target[6] - self.detune_cents) * block_smooth;
+        self.spread += (self.target[7] - self.spread) * block_smooth;
+        let det = self.detune_cents;
+        let spr = self.spread;
         if unison > 1 {
             let denom = (unison - 1) as f32;
-            for (v, slot) in voice_pos.iter_mut().take(unison).enumerate() {
-                *slot = (2.0 * v as f32 / denom) - 1.0;
+            for v in 0..unison {
+                let norm_v = (2.0 * v as f32 / denom) - 1.0;
+                voice_ratio[v] = if det < 1e-4 {
+                    1.0
+                } else {
+                    2.0f32.powf((norm_v * det) / 1200.0)
+                };
+                let pan = norm_v * spr;
+                let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                voice_pan_l[v] = ang.cos() * std::f32::consts::SQRT_2;
+                voice_pan_r[v] = ang.sin() * std::f32::consts::SQRT_2;
             }
         }
+
+        let max_vf = self.sample_rate * 0.45;
+        let table_over_sr = TABLE_SIZE as f32 / self.sample_rate;
+        let mut voice_mip = [0.0f32; MAX_UNISON];
+        let mut last_mip_freq = -1.0f32;
 
         for i in 0..frames {
             self.freq_hz += (self.target[1] - self.freq_hz) * self.smooth;
             self.table_pos += (self.target[2] - self.table_pos) * self.smooth;
             self.warp += (self.target[4] - self.warp) * self.smooth;
-            self.detune_cents += (self.target[6] - self.detune_cents) * self.smooth;
-            self.spread += (self.target[7] - self.spread) * self.smooth;
             self.pm_index += (self.target[9] - self.pm_index) * self.smooth;
             self.level += (self.target[10] - self.level) * self.smooth;
+
+            let base_f = self.freq_hz;
+            if (base_f - last_mip_freq).abs() > base_f * 0.01 {
+                last_mip_freq = base_f;
+                for v in 0..unison {
+                    let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
+                    let cycles_per_table = vf * table_over_sr;
+                    voice_mip[v] =
+                        (cycles_per_table.max(1.0).log2() + 1.0).clamp(0.0, (NUM_MIPS - 1) as f32);
+                }
+            }
 
             let (pm_l, pm_r) = match pm {
                 Some([a, b]) => (
@@ -659,39 +690,14 @@ impl WavetableOsc {
 
             let mut acc_l = 0.0f32;
             let mut acc_r = 0.0f32;
-            let base_f = self.freq_hz;
-            let det = self.detune_cents;
-            let spr = self.spread;
 
-            for (v, &norm_v) in voice_pos.iter().enumerate().take(unison) {
-                let vf = if unison == 1 || det < 1e-4 {
-                    base_f
-                } else {
-                    (base_f * 2.0f32.powf((norm_v * det) / 1200.0))
-                        .clamp(10.0, self.sample_rate * 0.45)
-                };
-
-                // Strictly Nyquist-safe octave mipmap selection:
-                // Mip `m` holds harmonics up to `128 >> m`. Requiring `128 >> ceil(m)` <= Nyquist/vf
-                // guarantees `m0 = ceil(log2(2 * vf * 128 / sr))` never folds above Nyquist.
-                let cycles_per_table = (vf / self.sample_rate) * TABLE_SIZE as f32;
-                let mip_f =
-                    (cycles_per_table.max(1.0).log2() + 1.0).clamp(0.0, (NUM_MIPS - 1) as f32);
-
+            for v in 0..unison {
+                let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
                 let raw_p = (self.phases[v] as f32 + pm_mono).rem_euclid(1.0);
                 let (wp, win) = apply_warp(warp_mode, raw_p, self.warp);
-                let sample = wt.sample(wp, self.table_pos, mip_f) * win;
-
-                if unison == 1 {
-                    acc_l += sample;
-                    acc_r += sample;
-                } else {
-                    let pan = norm_v * spr;
-                    let ang = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
-                    acc_l += sample * ang.cos() * std::f32::consts::SQRT_2;
-                    acc_r += sample * ang.sin() * std::f32::consts::SQRT_2;
-                }
-
+                let sample = wt.sample(wp, self.table_pos, voice_mip[v]) * win;
+                acc_l += sample * voice_pan_l[v];
+                acc_r += sample * voice_pan_r[v];
                 self.phases[v] = (self.phases[v] + f64::from(vf) * inv_sr).rem_euclid(1.0);
             }
 

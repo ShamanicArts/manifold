@@ -2173,6 +2173,16 @@ impl CustomNode for WavefolderNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
+        if self.inner.is_bypassed() {
+            let n = output[0]
+                .len()
+                .min(output[1].len())
+                .min(input[0].len())
+                .min(input[1].len());
+            output[0][..n].copy_from_slice(&input[0][..n]);
+            output[1][..n].copy_from_slice(&input[1][..n]);
+            return;
+        }
         match &mut self.oversample {
             OversampleStage::Off => self.inner.process_planar(input, output),
             OversampleStage::X2(os) => {

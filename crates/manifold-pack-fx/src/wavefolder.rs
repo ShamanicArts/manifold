@@ -43,12 +43,19 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 }
 
 #[inline]
+fn fast_tanh(x: f32) -> f32 {
+    let c = x.clamp(-3.0, 3.0);
+    let c2 = c * c;
+    c * (27.0 + c2) / (27.0 + 9.0 * c2)
+}
+
+#[inline]
 fn triangle_fold(x: f32) -> f32 {
     // Periodic triangle wavefolding into [-1, 1] with smooth corner rounding.
     let m = (x + 1.0).rem_euclid(4.0);
     let tri = 1.0 - (m - 2.0).abs();
     // Slight sinusoidal rounding keeps Serge folds musical without harsh digital edges
-    (tri * 1.15).tanh() / 1.15f32.tanh()
+    fast_tanh(tri * 1.15) * (1.0 / 0.817_754_1)
 }
 
 #[inline]
@@ -136,6 +143,10 @@ impl Wavefolder {
     fn lp_coeff(hz: f32, sr: f32) -> f32 {
         let g = (PI * hz.min(sr * 0.45) / sr).tan();
         g / (1.0 + g)
+    }
+
+    pub fn is_bypassed(&self) -> bool {
+        self.mix <= 1e-5 && self.target[4] <= 1e-5
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
