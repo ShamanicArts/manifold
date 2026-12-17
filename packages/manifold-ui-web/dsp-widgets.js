@@ -2,7 +2,13 @@
 // from manifold-studio/web/src/widgets/* and my-plugin-experiment/manifold/ui/widgets/*.
 // Zero dependencies, bound cleanly to any Manifold Device, and live-reactive to ThemeTokens.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
-import { onThemeChange, resolvePalettePair, resolveTheme, withAlpha } from './theme.js';
+import {
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -223,26 +229,29 @@ export function mountAdsr(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    getValues: () => ({ ...state }),
-    setValues(next) {
-      state = {
-        attack: clamp(Number(next.attack ?? state.attack), 0.001, 5),
-        decay: clamp(Number(next.decay ?? state.decay), 0.001, 5),
-        sustain: clamp(Number(next.sustain ?? state.sustain), 0, 1),
-        release: clamp(Number(next.release ?? state.release), 0.001, 10),
-      };
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValues: () => ({ ...state }),
+      setValues(next) {
+        state = {
+          attack: clamp(Number(next.attack ?? state.attack), 0.001, 5),
+          decay: clamp(Number(next.decay ?? state.decay), 0.001, 5),
+          sustain: clamp(Number(next.sustain ?? state.sustain), 0, 1),
+          release: clamp(Number(next.release ?? state.release), 0.001, 10),
+        };
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Multi-Band Parametric EQ (generalized from manifold-studio main-eq.js) ───
@@ -461,22 +470,25 @@ export function mountEq(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getBands: () => bands.map((b) => ({ ...b })),
-    setBand(idx, patch) {
-      if (!bands[idx]) return;
-      bands[idx] = { ...bands[idx], ...patch };
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getBands: () => bands.map((b) => ({ ...b })),
+      setBand(idx, patch) {
+        if (!bands[idx]) return;
+        bands[idx] = { ...bands[idx], ...patch };
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Live LFO Scope (generalized from manifold-studio main-lfo.js) ────────────
@@ -562,20 +574,23 @@ export function mountLfo(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    setState(next = {}) {
-      if (next.shape !== undefined) shape = next.shape;
-      if (next.rate !== undefined) rate = Number(next.rate);
-      if (next.depth !== undefined) depth = clamp(Number(next.depth), 0, 1);
-      if (next.phase !== undefined) phase = ((Number(next.phase) % 1) + 1) % 1;
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      setState(next = {}) {
+        if (next.shape !== undefined) shape = next.shape;
+        if (next.rate !== undefined) rate = Number(next.rate);
+        if (next.depth !== undefined) depth = clamp(Number(next.depth), 0, 1);
+        if (next.phase !== undefined) phase = ((Number(next.phase) % 1) + 1) % 1;
+        paint();
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Waveform / Oscilloscope (ported from manifold/ui/widgets/waveform.lua) ───
@@ -679,24 +694,27 @@ export function mountWaveform(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    setSamples(next) {
-      samples = next;
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      setSamples(next) {
+        samples = next;
+        paint();
+      },
+      setPlayhead(next) {
+        playhead = clamp(Number(next) || 0, 0, 1);
+        paint();
+      },
+      onSeek(cb) {
+        onSeek = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    setPlayhead(next) {
-      playhead = clamp(Number(next) || 0, 0, 1);
-      paint();
-    },
-    onSeek(cb) {
-      onSeek = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Transfer / Shaper Curve (ported from manifold/ui/widgets/curve.lua) ──────
@@ -802,26 +820,29 @@ export function mountCurve(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    setDrive(next) {
-      drive = clamp(Number(next) || 0, 0, 1);
-      paint();
-    },
-    setSampler(fn) {
-      if (typeof fn === 'function') {
-        sampler = fn;
+  return finishMount(
+    {
+      element,
+      paint,
+      setDrive(next) {
+        drive = clamp(Number(next) || 0, 0, 1);
         paint();
-      }
+      },
+      setSampler(fn) {
+        if (typeof fn === 'function') {
+          sampler = fn;
+          paint();
+        }
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Playable Pad Grid (e.g. 8×8 Mini MK3 / MPC musical hero surface) ─────────
@@ -1033,25 +1054,28 @@ export function mountPadGrid(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    setPad(row, col, next) {
-      const key = `${row},${col}`;
-      if (!next) padStates.delete(key);
-      else padStates.set(key, { ...next });
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      setPad(row, col, next) {
+        const key = `${row},${col}`;
+        if (!next) padStates.delete(key);
+        else padStates.set(key, { ...next });
+        paint();
+      },
+      onPadDown(cb) {
+        onPadDown = typeof cb === 'function' ? cb : () => {};
+      },
+      onPadUp(cb) {
+        onPadUp = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onPadDown(cb) {
-      onPadDown = typeof cb === 'function' ? cb : () => {};
-    },
-    onPadUp(cb) {
-      onPadUp = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── Polyphonic Step Sequencer Grid ───────────────────────────────────────────
@@ -1177,28 +1201,31 @@ export function mountStepGrid(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    getGrid: () => grid.map((r) => [...r]),
-    setStep(row, step, active) {
-      if (!grid[row] || step < 0 || step >= steps) return;
-      grid[row][step] = Boolean(active);
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getGrid: () => grid.map((r) => [...r]),
+      setStep(row, step, active) {
+        if (!grid[row] || step < 0 || step >= steps) return;
+        grid[row][step] = Boolean(active);
+        paint();
+      },
+      setPlayhead(step) {
+        playhead = Number.isInteger(step) ? step : -1;
+        paint();
+      },
+      clear() {
+        for (const r of grid) r.fill(false);
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    setPlayhead(step) {
-      playhead = Number.isInteger(step) ? step : -1;
-      paint();
-    },
-    clear() {
-      for (const r of grid) r.fill(false);
-      paint();
-    },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }

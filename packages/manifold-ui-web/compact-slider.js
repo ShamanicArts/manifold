@@ -1,7 +1,7 @@
 // Direct browser port of manifold/ui/widgets/slider.lua's compact retained
 // display list and mouse mapping, upgraded to react live to Manifold themes
 // and optional skin renderer hooks (`theme.renderers.slider`).
-import { onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
+import { onThemeChange, resolvePalettePair, resolveTheme, finishMount } from './theme.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const round = (value) => Math.floor(value + 0.5);
@@ -354,32 +354,35 @@ export function mountCompactSlider(element, spec = {}) {
     resizeObserver.observe(element);
   }
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => paint());
-  return {
-    getValue: () => value,
-    setValue,
-    setStyle(next) {
-      explicitStyle = next ? { ...next } : null;
-      paint();
+  return finishMount(
+    {
+      getValue: () => value,
+      setValue,
+      setStyle(next) {
+        explicitStyle = next ? { ...next } : null;
+        paint();
+      },
+      setLabel(next) {
+        if (label === String(next ?? '')) return;
+        label = String(next ?? '');
+        element.setAttribute('aria-label', label);
+        paint();
+      },
+      setModulation(depth, colour = null) {
+        modDepth = clamp(Number(depth) || 0, -1, 1);
+        if (colour !== undefined) modColour = colour;
+        paint();
+      },
+      onChange(callback) {
+        onChange = callback;
+      },
+      paint,
+      destroy() {
+        unsubTheme();
+        resizeObserver?.disconnect();
+        canvas.remove();
+      },
     },
-    setLabel(next) {
-      if (label === String(next ?? '')) return;
-      label = String(next ?? '');
-      element.setAttribute('aria-label', label);
-      paint();
-    },
-    setModulation(depth, colour = null) {
-      modDepth = clamp(Number(depth) || 0, -1, 1);
-      if (colour !== undefined) modColour = colour;
-      paint();
-    },
-    onChange(callback) {
-      onChange = callback;
-    },
-    paint,
-    destroy() {
-      unsubTheme();
-      resizeObserver?.disconnect();
-      canvas.remove();
-    },
-  };
+    spec,
+  );
 }

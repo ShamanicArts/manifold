@@ -1,7 +1,7 @@
 // Direct browser port of manifold/ui/widgets/dropdown.lua's retained main and
 // overlay display lists, driven live by Manifold ThemeTokens.
 import { drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
-import { onThemeChange, resolveTheme } from './theme.js';
+import { onThemeChange, resolveTheme, finishMount } from './theme.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -367,40 +367,43 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     globalThis.requestAnimationFrame(() => paint());
   }
 
-  return {
-    element,
-    paint,
-    getValue: () => options[selected]?.value,
-    getSelected: () => selected,
-    setValue,
-    setSelected,
-    setLabel(next) {
-      label = String(next ?? '');
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getValue: () => options[selected]?.value,
+      getSelected: () => selected,
+      setValue,
+      setSelected,
+      setLabel(next) {
+        label = String(next ?? '');
+        paint();
+      },
+      setOptions(next) {
+        options = normalizeOptions(next);
+        selected = clamp(selected, 0, Math.max(0, options.length - 1));
+        element.dataset.optionCount = String(options.length);
+        paint();
+        if (opened) paintOverlay();
+      },
+      setStyle(next = {}) {
+        if (next.colour !== undefined) accentOverride = next.colour;
+        if (next.bg !== undefined) backgroundOverride = next.bg;
+        if (next.border !== undefined) borderOverride = next.border;
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        close();
+        unsubTheme();
+        resizeObserver?.disconnect();
+        document.removeEventListener?.('pointerdown', closeOnOutsidePointer);
+        overlay.remove();
+        element.replaceChildren();
+      },
     },
-    setOptions(next) {
-      options = normalizeOptions(next);
-      selected = clamp(selected, 0, Math.max(0, options.length - 1));
-      element.dataset.optionCount = String(options.length);
-      paint();
-      if (opened) paintOverlay();
-    },
-    setStyle(next = {}) {
-      if (next.colour !== undefined) accentOverride = next.colour;
-      if (next.bg !== undefined) backgroundOverride = next.bg;
-      if (next.border !== undefined) borderOverride = next.border;
-      paint();
-    },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      close();
-      unsubTheme();
-      resizeObserver?.disconnect();
-      document.removeEventListener?.('pointerdown', closeOnOutsidePointer);
-      overlay.remove();
-      element.replaceChildren();
-    },
-  };
+    spec,
+  );
 }

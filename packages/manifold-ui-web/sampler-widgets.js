@@ -4,7 +4,7 @@
 // - mountDrumRack     : 4x4 drum pad bank with mini waveforms, M/S, choke tags & hit flash
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha } from './theme.js';
+import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -360,32 +360,35 @@ export function mountSampleSlicer(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setSamples(next) {
-      samples = next ?? synthBreakbeatSamples(256);
-      draw();
+  return finishMount(
+    {
+      setSamples(next) {
+        samples = next ?? synthBreakbeatSamples(256);
+        draw();
+      },
+      setMarkers(next) {
+        markers = [...(next ?? [0])].sort((a, b) => a - b);
+        if (!markers.length || markers[0] > 0.001) markers.unshift(0);
+        selectedSlice = clamp(selectedSlice, 0, markers.length - 1);
+        draw();
+      },
+      getMarkers: () => [...markers],
+      setPlayhead(t) {
+        playhead = Number(t);
+        draw();
+      },
+      setSelectedSlice(idx) {
+        selectedSlice = clamp(Math.round(idx), 0, Math.max(0, markers.length - 1));
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    setMarkers(next) {
-      markers = [...(next ?? [0])].sort((a, b) => a - b);
-      if (!markers.length || markers[0] > 0.001) markers.unshift(0);
-      selectedSlice = clamp(selectedSlice, 0, markers.length - 1);
-      draw();
-    },
-    getMarkers: () => [...markers],
-    setPlayhead(t) {
-      playhead = Number(t);
-      draw();
-    },
-    setSelectedSlice(idx) {
-      selectedSlice = clamp(Math.round(idx), 0, Math.max(0, markers.length - 1));
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 2. 2D Pitch × Velocity Multisample Keyzone Map ───────────────────────────
@@ -718,22 +721,25 @@ export function mountKeyzoneMap(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setZones(next) {
-      zones = (next ?? []).map((z, i) => ({ ...z, id: z.id ?? `zone-${i + 1}` }));
-      draw();
+  return finishMount(
+    {
+      setZones(next) {
+        zones = (next ?? []).map((z, i) => ({ ...z, id: z.id ?? `zone-${i + 1}` }));
+        draw();
+      },
+      getZones: () => zones.map((z) => ({ ...z })),
+      setActiveHit(hit) {
+        activeHit = hit;
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    getZones: () => zones.map((z) => ({ ...z })),
-    setActiveHit(hit) {
-      activeHit = hit;
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 3. 4×4 Drum Machine Pad Rack ─────────────────────────────────────────────
@@ -953,22 +959,25 @@ export function mountDrumRack(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    triggerPad(index, velocity = 0.9) {
-      const pad = pads[index];
-      if (!pad || destroyed) return;
-      pad.hit = clamp(velocity, 0, 1);
-      draw();
-      scheduleDecay(pad);
+  return finishMount(
+    {
+      triggerPad(index, velocity = 0.9) {
+        const pad = pads[index];
+        if (!pad || destroyed) return;
+        pad.hit = clamp(velocity, 0, 1);
+        draw();
+        scheduleDecay(pad);
+      },
+      getPads: () => pads.map((p) => ({ ...p })),
+      paint: draw,
+      destroy() {
+        destroyed = true;
+        for (const id of timers) clearTimeout(id);
+        timers.clear();
+        unsub();
+        stopResize();
+      },
     },
-    getPads: () => pads.map((p) => ({ ...p })),
-    paint: draw,
-    destroy() {
-      destroyed = true;
-      for (const id of timers) clearTimeout(id);
-      timers.clear();
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }

@@ -4,7 +4,7 @@
 // - mountTransferPlot  : Log-frequency Bode Magnitude+Phase OR 3-Band Reverb RT60 Decay plot
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha } from './theme.js';
+import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -240,31 +240,34 @@ export function mountOscilloscope(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    pushSamples(next, compare) {
-      if (frozen) return;
-      if (next) samples = next;
-      if (compare !== undefined) compareSamples = compare;
-      draw();
+  return finishMount(
+    {
+      pushSamples(next, compare) {
+        if (frozen) return;
+        if (next) samples = next;
+        if (compare !== undefined) compareSamples = compare;
+        draw();
+      },
+      setTrigger(level) {
+        triggerLevel = clamp(Number(level), -0.9, 0.9);
+        draw();
+      },
+      setZoom(next) {
+        zoom = clamp(Number(next), 1, 6);
+        draw();
+      },
+      setFrozen(next) {
+        frozen = Boolean(next);
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    setTrigger(level) {
-      triggerLevel = clamp(Number(level), -0.9, 0.9);
-      draw();
-    },
-    setZoom(next) {
-      zoom = clamp(Number(next), 1, 6);
-      draw();
-    },
-    setFrozen(next) {
-      frozen = Boolean(next);
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 2. Broadcast LUFS Loudness & True-Peak Meter ─────────────────────────────
@@ -445,29 +448,32 @@ export function mountLoudnessMeter(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    pushMetrics(m) {
-      if (m.momentary !== undefined) momentary = Number(m.momentary);
-      if (m.shortTerm !== undefined) {
-        shortTerm = Number(m.shortTerm);
-        history.copyWithin(0, 1);
-        history[historyLen - 1] = shortTerm;
-      }
-      if (m.integrated !== undefined) integrated = Number(m.integrated);
-      if (m.truePeak !== undefined) truePeak = Number(m.truePeak);
-      if (m.lra !== undefined) lra = Number(m.lra);
-      draw();
+  return finishMount(
+    {
+      pushMetrics(m) {
+        if (m.momentary !== undefined) momentary = Number(m.momentary);
+        if (m.shortTerm !== undefined) {
+          shortTerm = Number(m.shortTerm);
+          history.copyWithin(0, 1);
+          history[historyLen - 1] = shortTerm;
+        }
+        if (m.integrated !== undefined) integrated = Number(m.integrated);
+        if (m.truePeak !== undefined) truePeak = Number(m.truePeak);
+        if (m.lra !== undefined) lra = Number(m.lra);
+        draw();
+      },
+      setTarget(lufs) {
+        targetLufs = clamp(Number(lufs), -30, -4);
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    setTarget(lufs) {
-      targetLufs = clamp(Number(lufs), -30, -4);
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 3. Log-Frequency Bode Transfer / 3-Band Reverb RT60 Decay Plot ───────────
@@ -648,26 +654,29 @@ export function mountTransferPlot(element, spec = {}) {
   const stopResize = observeResize(element, draw);
   draw();
 
-  return {
-    setMode(next) {
-      mode = next === 'rt60' ? 'rt60' : 'bode';
-      draw();
+  return finishMount(
+    {
+      setMode(next) {
+        mode = next === 'rt60' ? 'rt60' : 'bode';
+        draw();
+      },
+      setBode({ cutoffHz: fc, resonance: res }) {
+        if (fc !== undefined) cutoffHz = clamp(Number(fc), 20, 20000);
+        if (res !== undefined) resonance = clamp(Number(res), 0, 1);
+        draw();
+      },
+      setRt60({ low, mid, high }) {
+        if (low !== undefined) rt60Low = clamp(Number(low), 0.1, 20);
+        if (mid !== undefined) rt60Mid = clamp(Number(mid), 0.1, 20);
+        if (high !== undefined) rt60High = clamp(Number(high), 0.1, 20);
+        draw();
+      },
+      paint: draw,
+      destroy() {
+        unsub();
+        stopResize();
+      },
     },
-    setBode({ cutoffHz: fc, resonance: res }) {
-      if (fc !== undefined) cutoffHz = clamp(Number(fc), 20, 20000);
-      if (res !== undefined) resonance = clamp(Number(res), 0, 1);
-      draw();
-    },
-    setRt60({ low, mid, high }) {
-      if (low !== undefined) rt60Low = clamp(Number(low), 0.1, 20);
-      if (mid !== undefined) rt60Mid = clamp(Number(mid), 0.1, 20);
-      if (high !== undefined) rt60High = clamp(Number(high), 0.1, 20);
-      draw();
-    },
-    paint: draw,
-    destroy() {
-      unsub();
-      stopResize();
-    },
-  };
+    spec,
+  );
 }

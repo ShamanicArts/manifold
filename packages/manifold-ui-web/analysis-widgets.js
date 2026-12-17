@@ -2,7 +2,14 @@
 // Zero dependencies, preallocated ring buffers (no per-frame heap churn),
 // and live-reactive to Manifold ThemeTokens (`applyTheme` / `THEME_PRESETS`).
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
-import { mixHex, onThemeChange, resolvePalettePair, resolveTheme, withAlpha } from './theme.js';
+import {
+  mixHex,
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -379,25 +386,28 @@ export function mountSpectrum(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    pushBins,
-    getMode: () => mode,
-    setMode(next) {
-      if (next === 'fft' || next === 'waterfall' || next === 'split') {
-        mode = next;
+  return finishMount(
+    {
+      element,
+      paint,
+      pushBins,
+      getMode: () => mode,
+      setMode(next) {
+        if (next === 'fft' || next === 'waterfall' || next === 'split') {
+          mode = next;
+          paint();
+        }
+      },
+      resetPeaks() {
+        peaks.set(smoothed);
         paint();
-      }
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    resetPeaks() {
-      peaks.set(smoothed);
-      paint();
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 2. Stereo Vectorscope / Goniometer + Phase Correlation Meter ─────────────
@@ -590,16 +600,19 @@ export function mountVectorscope(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    pushStereo,
-    getCorrelation: () => correlation,
-    getWidthPct: () => widthPct,
-    destroy() {
-      cleanup();
+  return finishMount(
+    {
+      element,
+      paint,
+      pushStereo,
+      getCorrelation: () => correlation,
+      getWidthPct: () => widthPct,
+      destroy() {
+        cleanup();
+      },
     },
-  };
+    spec,
+  );
 }
 
 // ── 3. Rolling Loudness & Gain-Reduction History (FabFilter Pro-L / Pro-C) ───
@@ -823,21 +836,24 @@ export function mountDynamicsHistory(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    pushFrame,
-    setThreshold(db) {
-      thresholdDb = clamp(Number(db) || 0, minDb, maxDb);
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      pushFrame,
+      setThreshold(db) {
+        thresholdDb = clamp(Number(db) || 0, minDb, maxDb);
+        paint();
+      },
+      resetPeaks() {
+        truePeakDb = -60;
+        maxGrDb = 0;
+        paint();
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    resetPeaks() {
-      truePeakDb = -60;
-      maxGrDb = 0;
-      paint();
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }

@@ -5,7 +5,14 @@
 import { fillRoundedRect, mountCompactSlider, strokeRoundedRect } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
 import { mountButton, mountToggle } from './widgets.js';
-import { mixHex, onThemeChange, resolvePalettePair, resolveTheme, withAlpha } from './theme.js';
+import {
+  mixHex,
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -233,31 +240,34 @@ export function mountModMatrix(element, spec = {}) {
   element.replaceChildren(wrap);
   render();
 
-  return {
-    element: wrap,
-    paint() {
-      for (const h of mounted) h.paint?.();
+  return finishMount(
+    {
+      element: wrap,
+      paint() {
+        for (const h of mounted) h.paint?.();
+      },
+      getRows: () => rows.map((r) => ({ ...r })),
+      setRows(next) {
+        rows = (next ?? []).map((r, i) => ({
+          source: r.source ?? sources[0],
+          target: r.target ?? targets[0],
+          amount: clamp(Number(r.amount ?? 0), -1, 1),
+          enabled: r.enabled !== false,
+          palette: r.palette ?? ['violet', 'cyan', 'amber', 'green', 'pink', 'blue'][i % 6],
+        }));
+        render();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        for (const h of mounted) h.destroy?.();
+        mounted = [];
+        wrap.remove();
+      },
     },
-    getRows: () => rows.map((r) => ({ ...r })),
-    setRows(next) {
-      rows = (next ?? []).map((r, i) => ({
-        source: r.source ?? sources[0],
-        target: r.target ?? targets[0],
-        amount: clamp(Number(r.amount ?? 0), -1, 1),
-        enabled: r.enabled !== false,
-        palette: r.palette ?? ['violet', 'cyan', 'amber', 'green', 'pink', 'blue'][i % 6],
-      }));
-      render();
-    },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      for (const h of mounted) h.destroy?.();
-      mounted = [];
-      wrap.remove();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 2. MSEG — Multi-Segment Editable Envelope / Custom LFO Editor ────────────
@@ -548,34 +558,37 @@ export function mountMseg(element, spec = {}) {
   });
 
   paint();
-  return {
-    element,
-    paint,
-    getPoints: () => points.map((p) => ({ ...p })),
-    setPoints(next) {
-      if (!Array.isArray(next) || next.length < 2) return;
-      points = next.map((p) => ({
-        x: clamp(Number(p.x), 0, 1),
-        y: clamp(Number(p.y), 0, 1),
-        curve: clamp(Number(p.curve ?? 0), -1, 1),
-      }));
-      paint();
+  return finishMount(
+    {
+      element,
+      paint,
+      getPoints: () => points.map((p) => ({ ...p })),
+      setPoints(next) {
+        if (!Array.isArray(next) || next.length < 2) return;
+        points = next.map((p) => ({
+          x: clamp(Number(p.x), 0, 1),
+          y: clamp(Number(p.y), 0, 1),
+          curve: clamp(Number(p.curve ?? 0), -1, 1),
+        }));
+        paint();
+      },
+      setSnap(next) {
+        snap = Boolean(next);
+        paint();
+      },
+      setGrid(divs) {
+        gridDivs = Math.max(4, Math.min(32, Math.floor(divs)));
+        paint();
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    setSnap(next) {
-      snap = Boolean(next);
-      paint();
-    },
-    setGrid(divs) {
-      gridDivs = Math.max(4, Math.min(32, Math.floor(divs)));
-      paint();
-    },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 3. 3D Stacked-Ribbon Wavetable Frame Viewer & Morph Scrubber ─────────────
@@ -733,28 +746,31 @@ export function mountWavetableView(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    getMorph: () => morph,
-    setMorph(next, emit = false) {
-      morph = clamp(Number(next) || 0, 0, 1);
-      paint();
-      if (emit) onChange(morph);
-    },
-    setFrames(next) {
-      if (Array.isArray(next) && next.length) {
-        frames = next;
+  return finishMount(
+    {
+      element,
+      paint,
+      getMorph: () => morph,
+      setMorph(next, emit = false) {
+        morph = clamp(Number(next) || 0, 0, 1);
         paint();
-      }
+        if (emit) onChange(morph);
+      },
+      setFrames(next) {
+        if (Array.isArray(next) && next.length) {
+          frames = next;
+          paint();
+        }
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
 
 // ── 4. Granular Grain Cloud & Multi-Slice Sample View ────────────────────────
@@ -940,29 +956,33 @@ export function mountGranularView(element, spec = {}) {
   }
 
   paint();
-  return {
-    element,
-    paint,
-    getState: () => ({ position, spray, loopStart, loopEnd }),
-    setState(patch = {}) {
-      if (patch.position !== undefined) position = clamp(Number(patch.position), 0, 1);
-      if (patch.spray !== undefined) spray = clamp(Number(patch.spray), 0.02, 0.5);
-      if (patch.loopStart !== undefined)
-        loopStart = clamp(Number(patch.loopStart), 0, loopEnd - 0.05);
-      if (patch.loopEnd !== undefined) loopEnd = clamp(Number(patch.loopEnd), loopStart + 0.05, 1);
-      paint();
-    },
-    setGrains(next) {
-      if (Array.isArray(next)) {
-        grains = next;
+  return finishMount(
+    {
+      element,
+      paint,
+      getState: () => ({ position, spray, loopStart, loopEnd }),
+      setState(patch = {}) {
+        if (patch.position !== undefined) position = clamp(Number(patch.position), 0, 1);
+        if (patch.spray !== undefined) spray = clamp(Number(patch.spray), 0.02, 0.5);
+        if (patch.loopStart !== undefined)
+          loopStart = clamp(Number(patch.loopStart), 0, loopEnd - 0.05);
+        if (patch.loopEnd !== undefined)
+          loopEnd = clamp(Number(patch.loopEnd), loopStart + 0.05, 1);
         paint();
-      }
+      },
+      setGrains(next) {
+        if (Array.isArray(next)) {
+          grains = next;
+          paint();
+        }
+      },
+      onChange(cb) {
+        onChange = typeof cb === 'function' ? cb : () => {};
+      },
+      destroy() {
+        cleanup();
+      },
     },
-    onChange(cb) {
-      onChange = typeof cb === 'function' ? cb : () => {};
-    },
-    destroy() {
-      cleanup();
-    },
-  };
+    spec,
+  );
 }
