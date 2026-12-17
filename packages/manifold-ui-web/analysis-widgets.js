@@ -445,12 +445,12 @@ export function mountVectorscope(element, spec = {}) {
 
     fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
 
-    const corrBarH = 22;
-    const scopeTop = 16;
-    const scopeH = Math.max(36, h - scopeTop - corrBarH - 6);
+    const corrBarH = 26;
+    const scopeTop = 18;
+    const scopeH = Math.max(36, h - scopeTop - corrBarH - 8);
     const cx = w / 2;
     const cy = scopeTop + scopeH / 2;
-    const rad = Math.max(16, Math.min(w * 0.42, scopeH * 0.46));
+    const rad = Math.max(14, Math.min(w * 0.4, scopeH * 0.43));
 
     // Concentric graticule circles & 45° L/R + M/S axes
     ctx.strokeStyle = theme.surfaces.grid;
