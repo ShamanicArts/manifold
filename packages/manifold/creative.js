@@ -115,3 +115,4 @@ export {
   FM_SYNTH_PRESETS,
   MODAL_SYNTH_PRESETS,
 } from './engines.js';
+export { createRack } from './rack.js';

@@ -186,3 +186,15 @@ export type {
   ChainRackSpec,
   ChainRackHandle,
 } from './generative-widgets.js';
+export { createBindings } from './bind.js';
+export type { BindablePlayer, CreateBindingsOptions, PlayerBindings } from './bind.js';
+export { resolvePushLayout, canPlaceStrict, mountGridSurface } from './grid.js';
+export type {
+  GridPackingMode,
+  GridTileRect,
+  GridTileSpec,
+  GridSurfaceSpec,
+  GridSurfaceHandle,
+} from './grid.js';
+export { mountRack } from './rack.js';
+export type { RackHostSpec, RackHostHandle } from './rack.js';

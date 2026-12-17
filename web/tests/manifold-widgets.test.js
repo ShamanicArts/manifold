@@ -76,6 +76,15 @@ import {
   mountHarmonicEditor,
   mountHarmonicGrid,
 } from '../../packages/manifold-ui-web/generative-widgets.js';
+import { createBindings } from '../../packages/manifold-ui-web/bind.js';
+import {
+  canPlaceStrict,
+  mountGridSurface,
+  resolvePushLayout,
+} from '../../packages/manifold-ui-web/grid.js';
+import { mountRack } from '../../packages/manifold-ui-web/rack.js';
+import { createEffect, createRack, gain, wavefolder } from '../../packages/manifold/index.js';
+import { renderDevice } from '../../packages/manifold/headless.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -243,7 +252,7 @@ function installMiniDom() {
   };
 }
 
-test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, knob, xypad, meter, settings panel', () => {
+test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, knob, xypad, meter, settings panel', async () => {
   const dom = installMiniDom();
   try {
     // Dropdown (ported from dropdown.lua)
@@ -656,6 +665,158 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     rack.setLevels({ osc: 0.9 });
     rack.setInspectedTap(1);
     rack.destroy();
+
+    // createBindings(player) two-way control sync, A/B, Undo/Redo, and live tap polling
+    const mockState = {
+      cutoff: 1200,
+      drive: 0.4,
+      attack: 0.05,
+      decay: 0.2,
+      sustain: 0.7,
+      release: 0.4,
+    };
+    const mockListeners = new Set();
+    const mockPlayer = {
+      controls: {
+        cutoff: { label: 'Cutoff', min: 20, max: 20000, default: 1200, unit: 'Hz', scale: 'log' },
+        drive: { label: 'Drive', min: 0, max: 1, default: 0.4 },
+        attack: { label: 'Attack', min: 0.001, max: 2, default: 0.05, unit: 's' },
+        decay: { label: 'Decay', min: 0.001, max: 2, default: 0.2, unit: 's' },
+        sustain: { label: 'Sustain', min: 0, max: 1, default: 0.7 },
+        release: { label: 'Release', min: 0.001, max: 5, default: 0.4, unit: 's' },
+      },
+      get values() {
+        return { ...mockState };
+      },
+      presets: [{ name: 'Warm Lead' }, { name: 'Dark Pad' }],
+      async setControl(name, val) {
+        mockState[name] = val;
+        for (const fn of mockListeners) fn({ name, value: val });
+        return val;
+      },
+      async setControls(map) {
+        Object.assign(mockState, map);
+        for (const [name, value] of Object.entries(map)) {
+          for (const fn of mockListeners) fn({ name, value });
+        }
+      },
+      onControl(fn) {
+        mockListeners.add(fn);
+        return () => mockListeners.delete(fn);
+      },
+      async readTap() {
+        const buf = Float32Array.from({ length: 128 }, (_, i) => Math.sin(i * 0.2));
+        return {
+          sampleRate: 48000,
+          left: buf,
+          right: buf,
+          rmsL: 0.5,
+          rmsR: 0.5,
+          peakL: 0.8,
+          peakR: 0.8,
+          correlation: 1,
+        };
+      },
+    };
+    const ui = createBindings(mockPlayer);
+    const boundKnob = mountKnob(
+      dom.createElement('div'),
+      ui.control('cutoff', { palette: 'blue' }),
+    );
+    assert.equal(boundKnob.getValue(), 1200);
+    // Remote change updates widget cleanly
+    await mockPlayer.setControl('cutoff', 3600);
+    assert.equal(boundKnob.getValue(), 3600);
+    // Widget change updates player cleanly
+    boundKnob.setValue(800, true);
+    assert.equal(mockState.cutoff, 800);
+    const boundScope = mountOscilloscope(dom.createElement('div'), ui.tap('tap_filter'));
+    await ui.pollTapsNow();
+    boundScope.setTapTarget('tap_fold');
+    const boundPreset = mountPresetBar(dom.createElement('div'), ui.presetBar());
+    boundPreset.destroy();
+    ui.destroy({ destroyWidgets: true });
+
+    // Euro Grid packing math (push vs strict) + mountGridSurface
+    const pushed = resolvePushLayout(
+      [
+        { id: 'a', col: 0, row: 0, colSpan: 4, rowSpan: 2 },
+        { id: 'b', col: 2, row: 0, colSpan: 4, rowSpan: 2 },
+      ],
+      'a',
+      12,
+    );
+    assert.equal(pushed.find((x) => x.id === 'b').row, 2);
+    assert.equal(
+      canPlaceStrict(
+        [{ id: 'a', col: 0, row: 0, colSpan: 4, rowSpan: 2 }],
+        { id: 'b', col: 2, row: 0, colSpan: 4, rowSpan: 2 },
+        12,
+      ),
+      false,
+    );
+    assert.equal(
+      canPlaceStrict(
+        [{ id: 'a', col: 0, row: 0, colSpan: 4, rowSpan: 2 }],
+        { id: 'b', col: 4, row: 0, colSpan: 4, rowSpan: 2 },
+        12,
+      ),
+      true,
+    );
+    const gridHandle = mountGridSurface(dom.createElement('div'), {
+      cols: 12,
+      packing: 'strict',
+      items: [
+        { id: 't1', title: 'OSC', col: 0, row: 0, colSpan: 4, rowSpan: 2 },
+        { id: 't2', title: 'FLT', col: 4, row: 0, colSpan: 4, rowSpan: 2 },
+      ],
+    });
+    assert.equal(gridHandle.getPacking(), 'strict');
+    gridHandle.setPacking('push');
+    assert.equal(gridHandle.getLayout().length, 2);
+    gridHandle.destroy();
+
+    // Composable createRack -> toDevice() -> real manifold.wasm render + mountRack (strip & grid)
+    const modA = createEffect({ id: 'mod-a', name: 'Gain Stage' });
+    const gNode = modA.add('g', gain, { level: 0.6 });
+    modA.control('level', gNode.parameters.level, { label: 'Level' });
+    modA.chain(modA.inputs.audio, gNode, modA.outputs.audio);
+
+    const modB = createEffect({ id: 'mod-b', name: 'Wavefold' });
+    const fNode = modB.add('wf', wavefolder, { folds: 2.8, mix: 1 });
+    modB.control('folds', fNode.parameters.folds, { label: 'Folds' });
+    modB.chain(modB.inputs.audio, fNode, modB.outputs.audio);
+
+    let compRack = createRack({
+      id: 'test-rack',
+      name: 'Test Rack',
+      kind: 'effect',
+      probed: true,
+      modules: [
+        { id: 'stageA', name: 'Gain Stage', kind: 'AMP', palette: 'cyan', device: modA },
+        { id: 'stageB', name: 'Wavefold', kind: 'SHAPER', palette: 'amber', device: modB },
+      ],
+    });
+    compRack = compRack.move('stageB', 0);
+    assert.equal(compRack.modules[0].key, 'stageB');
+    const compiledDev = compRack.toDevice();
+    const sine = Float32Array.from({ length: 2400 }, (_, i) => Math.sin(i * 0.08) * 0.5);
+    const rendered = await renderDevice(compiledDev, {
+      seconds: 0.05,
+      sampleRate: 48000,
+      input: [sine, sine],
+    });
+    assert.equal(rendered.stats.silent, false);
+    assert.equal(rendered.stats.nanCount, 0);
+
+    const rackHost = mountRack(dom.createElement('div'), {
+      rack: compRack,
+      view: 'strip',
+      packing: 'push',
+    });
+    rackHost.setView('grid');
+    rackHost.setPacking('strict');
+    rackHost.destroy();
   } finally {
     dom.restore();
   }
@@ -699,6 +860,9 @@ test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn import
   await walk(join(uiRoot, 'sampler-widgets.js'));
   await walk(join(uiRoot, 'scope-widgets.js'));
   await walk(join(uiRoot, 'generative-widgets.js'));
+  await walk(join(uiRoot, 'bind.js'));
+  await walk(join(uiRoot, 'grid.js'));
+  await walk(join(uiRoot, 'rack.js'));
   assert.equal(
     external.has('acorn'),
     false,

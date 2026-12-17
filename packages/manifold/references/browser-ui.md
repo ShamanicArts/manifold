@@ -131,6 +131,9 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold-ui-web/sampler-widgets": "/node_modules/@shamanicarts/manifold-ui-web/sampler-widgets.js",
     "@shamanicarts/manifold-ui-web/scope-widgets": "/node_modules/@shamanicarts/manifold-ui-web/scope-widgets.js",
     "@shamanicarts/manifold-ui-web/generative-widgets": "/node_modules/@shamanicarts/manifold-ui-web/generative-widgets.js",
+    "@shamanicarts/manifold-ui-web/bind": "/node_modules/@shamanicarts/manifold-ui-web/bind.js",
+    "@shamanicarts/manifold-ui-web/grid": "/node_modules/@shamanicarts/manifold-ui-web/grid.js",
+    "@shamanicarts/manifold-ui-web/rack": "/node_modules/@shamanicarts/manifold-ui-web/rack.js",
     "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
     "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
     "@shamanicarts/manifold-ui-web/diegetic": "/node_modules/@shamanicarts/manifold-ui-web/diegetic.js",
@@ -141,7 +144,7 @@ When serving plain HTML without a bundler:
 <link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
 ```
 
-Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
+Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/bind`, `/grid`, `/rack`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
@@ -211,6 +214,9 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 | Concentric Euclidean polyrhythmic ring sequencer | `mountEuclidean` (`generative-widgets`, Bjorklund `computeEuclidean`, geometric chords, click rotate, wheel pulses) | Raw `<canvas>` |
 | Playable isomorphic 4ths / Tonnetz harmonic lattice | `mountHarmonicGrid` (`generative-widgets`, scale highlight + pointer glide play) | Hand-rolled grid |
 | Horizontal drag-reorder signal-flow module chain strip | `mountChainRack` (`generative-widgets`, bypass LEDs, wet/dry bars, inter-stage micro-meters + tap probe dots) | Hand-rolled cards |
+| Reusable Euro Grid / free snap-to-cell layout surface | `mountGridSurface` (`grid`, drag-move + corner-stretch `colSpan × rowSpan`, `'push'` & `'strict'` packing) | Hand-rolled drag grid |
+| Composable multi-module Rack UI (Strip ↔ Euro Grid) | `mountRack` (`rack`, pairs with `createRack`, live Strip/Grid & Push/Strict switch, auto-faces, tap probe) | Hand-rolled rack shell |
+| One-line reactive bindings & live audio tap probes | `createBindings(player)` (`bind`: `ui.control`, `ui.adsr`, `ui.xy`, `ui.fader`, `ui.presetBar`, `ui.tap`) | Manual `onControl`/rAF glue |
 | Automatic Device face (presets, grouped controls, keyboard) | `mountDeviceView` (`project-view.css`) | Rebuilding sync by hand |
 
 ### Diegetic Artwork, Projected 3D Panels & Visual Compositions (Already Built-In)
