@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/manifold-node", "crates/manifold-pack-analysis", "crates/manifold-pack-fx", "crates/manifold-pack-synth", "crates/manifold-pack-main", "crates/manifold-pack-sampler", "crates/manifold-pack-looper", "crates/manifold-pack-spectral", "crates/manifold-pack-tape", "crates/manifold-services", "crates/manifold-core", "crates/manifold-web", "crates/manifold-native", "crates/manifold-project-js", "crates/manifold-plugin-host", "crates/manifold-clap", "crates/manifold-editor", "crates/manifold-vst3", "crates/manifold-ui", "crates/manifold-native-gui"]
+members = ["crates/manifold-node", "crates/manifold-pack-analysis", "crates/manifold-pack-fx", "crates/manifold-pack-synth", "crates/manifold-pack-main", "crates/manifold-pack-sampler", "crates/manifold-pack-looper", "crates/manifold-pack-spectral", "crates/manifold-pack-tape", "crates/manifold-services", "crates/manifold-core", "crates/manifold-web", "crates/manifold-native", "crates/manifold-project-js", "crates/manifold-plugin-host", "crates/manifold-clap", "crates/manifold-editor", "crates/manifold-vst3", "crates/manifold-auv3", "crates/manifold-ui", "crates/manifold-native-gui"]
 resolver = "2"
 
 # Networking and Link are native host services, separate from Wasm DSP.

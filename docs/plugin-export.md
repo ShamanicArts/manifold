@@ -1,4 +1,4 @@
-# Native plug-in export: editor backends, pack gating, AUv2
+# Native plug-in export: editor backends, pack gating, AUv2 & AUv3
 
 `manifold package` turns a Device into a `manifold.package` plus a
 `manifold.plugin-export` manifest. `manifold export` bakes that manifest into
@@ -8,12 +8,12 @@ together the way it is, so later changes can keep or deliberately revisit it.
 
 ## Editor: native egui unless the device is a web page
 
-| Device | Linux | macOS / Windows |
-|---|---|---|
-| Standard face (`presentation.view` or endpoints only) | **Native** `manifold-native-gui` | WebView (no native presenter yet) |
-| Authored `presentation.webView` face | WebView | WebView |
-| Live-authoring package (creator mode) | WebView | WebView |
-| Studio graph build (no export manifest) | WebView | WebView |
+| Device | Linux | macOS | Windows |
+|---|---|---|---|
+| Standard face (`presentation.view` or endpoints only) | **Native** `manifold-native-gui` (X11) | **Native** `manifold-native-gui` (AUv3 `NSView` CGContext blit) / WebView (CLAP/VST3) | WebView |
+| Authored `presentation.webView` face | WebView | WebView | WebView |
+| Live-authoring package (creator mode) | WebView | WebView | WebView |
+| Studio graph build (no export manifest) | WebView | WebView | WebView |
 
 `EditorBackend::select` (`manifold-plugin-host/src/editor.rs`) makes this
 choice from the compiled-in editor definition; the manifest's optional
@@ -100,11 +100,11 @@ Done here:
       missing `npm` when a WebView editor is needed, unmapped pack types.
 - [x] `--install` copies into `~/.clap` / `~/.vst3`, `~/Library/Audio/Plug-Ins/{CLAP,VST3}`,
       or `%CommonProgramFiles%\{CLAP,VST3}` (including sibling WebView assets on Linux).
-- [x] `scripts/build-auv2.sh` (below).
+- [x] `scripts/build-auv2.sh` and `scripts/build-auv3.sh` (integrated via `--format auv2,auv3`).
 
 Next:
 - [ ] Package `migrate(fromVersion, state)` hook run off the audio thread before preparation.
-- [ ] Static `--custom-node <crate-path>` linking in `manifold export` and integrated `--format auv2`.
+- [ ] Static `--custom-node <crate-path>` linking in `manifold export`.
 
 ## AUv2 through clap-wrapper
 
@@ -125,5 +125,26 @@ manufacturer code comes from `auv2.manufacturerCode` / `--manufacturer-code`.
 A derived fallback with a warning exists only for local builds. Apple
 requires an uppercase letter and expects vendors to register their code.
 The script ad-hoc signs; distribution needs Developer ID signing,
-notarization and an `auval -v` pass. On macOS the AU's CLAP opens the WebView
-editor until the Cocoa native presenter exists.
+notarization and an `auval -v` pass. On macOS the AUv2's CLAP opens the WebView
+editor until CLAP/VST3 share the Cocoa native presenter.
+
+## Native AUv3 (`crates/manifold-auv3` + `scripts/build-auv3.sh`)
+
+`crates/manifold-auv3` is a 100% MIT-licensed Rust `staticlib` (`libmanifold_auv3.a`)
+paired with a thin Objective-C++ `AUAudioUnit` + `AUViewController` App Extension
+(`crates/manifold-auv3/macos/`) and container host `.app`.
+
+- **Zero CMake / zero GPL / zero WebView:** `scripts/build-auv3.sh` compiles the
+  Rust staticlib (`--features all-packs,native-gui`, with `scripting` opt-in so
+  App Sandbox extensions stay lean), links `ManifoldAUAudioUnit.mm` +
+  `ManifoldAUViewController.mm` directly with `clang++ -fapplication-extension`,
+  applies the required `com.apple.security.app-sandbox` entitlement, registers
+  with LaunchServices/`pluginkit`, and validates with Apple's `auval -v`.
+- **Zero-WebView Retina `NSView` UI:** `ManifoldAUViewController` embeds
+  `ManifoldNativeCanvasView`, which drives `manifold_native_gui::ManifoldGui`
+  (`PluginView` CPU rasterizer) through the C bridge (`crates/manifold-native-gui/src/ffi.rs`)
+  and blits premultiplied RGBA8 straight into `CGContext` — no `WKWebView`, no
+  Metal/GL context conflicts inside DAWs, full bidirectional `AUParameterTree`
+  touch/value/release automation sync.
+- **Usage:** `manifold export my-device.js --format auv3` (macOS) or
+  `bash scripts/build-auv3.sh [export.json] --arch arm64|x86_64|universal --validate`.
