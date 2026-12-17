@@ -204,10 +204,12 @@ export {
   mountAutomationCurve,
   mountClipLauncher,
   mountChannelStrip,
+  mountBrowser,
 } from './daw-widgets.js';
 export type {
   TransportBarSpec,
   TransportBarHandle,
+  TimelineMarker,
   TimelineClip,
   TimelineTrack,
   TimelineSpec,
@@ -221,4 +223,7 @@ export type {
   ClipLauncherHandle,
   ChannelStripSpec,
   ChannelStripHandle,
+  BrowserItem,
+  BrowserSpec,
+  BrowserHandle,
 } from './daw-widgets.js';

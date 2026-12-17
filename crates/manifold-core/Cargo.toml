@@ -12,18 +12,18 @@ categories = ["multimedia::audio"]
 name = "manifold_core"
 
 [dependencies]
-manifold-node = { version = "0.2.0", path = "../manifold-node" }
+manifold-node = { version = "0.2.1", path = "../manifold-node" }
 serde_json = "1"
 
 # Official packs only for the catalog generator and workspace render examples.
 # manifold-core itself links zero pack crates.
 [dev-dependencies]
-manifold-pack-fx = { version = "0.2.0", path = "../manifold-pack-fx", default-features = false }
-manifold-pack-synth = { version = "0.2.0", path = "../manifold-pack-synth", default-features = false }
-manifold-pack-spatial = { version = "0.2.0", path = "../manifold-pack-spatial", default-features = false }
-manifold-pack-daw = { version = "0.2.0", path = "../manifold-pack-daw", default-features = false }
-manifold-pack-compose = { version = "0.2.0", path = "../manifold-pack-compose", default-features = false }
-manifold-pack-spectral = { version = "0.2.0", path = "../manifold-pack-spectral", default-features = false }
-manifold-pack-main = { version = "0.2.0", path = "../manifold-pack-main", default-features = false }
-manifold-pack-sampler = { version = "0.2.0", path = "../manifold-pack-sampler", default-features = false }
-manifold-pack-looper = { version = "0.2.0", path = "../manifold-pack-looper", default-features = false }
+manifold-pack-fx = { version = "0.2.1", path = "../manifold-pack-fx", default-features = false }
+manifold-pack-synth = { version = "0.2.1", path = "../manifold-pack-synth", default-features = false }
+manifold-pack-spatial = { version = "0.2.1", path = "../manifold-pack-spatial", default-features = false }
+manifold-pack-daw = { version = "0.2.1", path = "../manifold-pack-daw", default-features = false }
+manifold-pack-compose = { version = "0.2.1", path = "../manifold-pack-compose", default-features = false }
+manifold-pack-spectral = { version = "0.2.1", path = "../manifold-pack-spectral", default-features = false }
+manifold-pack-main = { version = "0.2.1", path = "../manifold-pack-main", default-features = false }
+manifold-pack-sampler = { version = "0.2.1", path = "../manifold-pack-sampler", default-features = false }
+manifold-pack-looper = { version = "0.2.1", path = "../manifold-pack-looper", default-features = false }

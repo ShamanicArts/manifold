@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold-ui-web",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -172,7 +172,7 @@
     "LICENSE"
   ],
   "peerDependencies": {
-    "@shamanicarts/manifold": "^0.1.0"
+    "@shamanicarts/manifold": ">=0.1.0"
   },
   "devDependencies": {
     "@shamanicarts/manifold": "file:../manifold"

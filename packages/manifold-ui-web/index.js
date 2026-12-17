@@ -67,4 +67,5 @@ export {
   mountAutomationCurve,
   mountClipLauncher,
   mountChannelStrip,
+  mountBrowser,
 } from './daw-widgets.js';

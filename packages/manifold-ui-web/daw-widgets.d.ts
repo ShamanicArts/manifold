@@ -27,6 +27,12 @@ export interface TransportBarHandle {
   destroy(): void;
 }
 
+export interface TimelineMarker {
+  beat: number;
+  name: string;
+  palette?: string;
+}
+
 export interface TimelineClip {
   id: string;
   name: string;
@@ -60,8 +66,10 @@ export interface TimelineSpec {
   selectedTrackId?: string;
   selectedClipId?: string;
   tracks: readonly TimelineTrack[];
+  markers?: readonly TimelineMarker[];
   onSeek?: (beat: number) => void;
   onLoopChange?: (startBeat: number, endBeat: number) => void;
+  onMarkerClick?: (marker: TimelineMarker, shiftKey: boolean) => void;
   onSelectTrack?: (trackId: string) => void;
   onSelectClip?: (trackId: string, clip: TimelineClip) => void;
   onOpenClip?: (trackId: string, clip: TimelineClip) => void;
@@ -146,14 +154,18 @@ export interface ClipLauncherHandle {
 }
 
 export interface ChannelStripSpec {
+  kind?: 'track' | 'return' | 'group' | 'master';
   name?: string;
   subtitle?: string;
+  ioLabel?: string;
   palette?: string;
   faderDb?: number;
   faderHeight?: number;
   pan?: number;
   hpfHz?: number;
   auxASend?: number;
+  auxBSend?: number | null;
+  auxPreFader?: boolean;
   mute?: boolean;
   solo?: boolean;
   armed?: boolean;
@@ -164,6 +176,8 @@ export interface ChannelStripSpec {
   onPanChange?: (pan: number) => void;
   onHpfChange?: (hz: number) => void;
   onAuxAChange?: (send: number) => void;
+  onAuxBChange?: (send: number) => void;
+  onAuxPreChange?: (preFader: boolean) => void;
   onMuteChange?: (muted: boolean) => void;
   onSoloChange?: (solo: boolean) => void;
   onArmChange?: (armed: boolean) => void;
@@ -177,6 +191,32 @@ export interface ChannelStripHandle {
   setSolo(solo: boolean): void;
   setFaderDb(db: number): void;
   paint(): void;
+  destroy(): void;
+}
+
+export interface BrowserItem {
+  id: string;
+  name: string;
+  category?: string;
+  badge?: string;
+  subtitle?: string;
+}
+
+export interface BrowserSpec {
+  title?: string;
+  placeholder?: string;
+  height?: number;
+  categories?: readonly string[];
+  selectedId?: string | null;
+  items: readonly BrowserItem[];
+  onSelect?: (item: BrowserItem) => void;
+  onInsert?: (item: BrowserItem) => void;
+}
+
+export interface BrowserHandle {
+  setItems(items: readonly BrowserItem[]): void;
+  setQuery(query: string): void;
+  setCategory(category: string): void;
   destroy(): void;
 }
 
@@ -194,3 +234,4 @@ export function mountChannelStrip(
   element: HTMLElement,
   spec?: ChannelStripSpec,
 ): ChannelStripHandle;
+export function mountBrowser(element: HTMLElement, spec: BrowserSpec): BrowserHandle;
