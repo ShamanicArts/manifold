@@ -10,7 +10,7 @@ together the way it is, so later changes can keep or deliberately revisit it.
 
 | Device | Linux | macOS | Windows |
 |---|---|---|---|
-| Standard face (`presentation.view` or endpoints only) | **Native** `manifold-native-gui` (X11) | **Native** `manifold-native-gui` (Cocoa `NSView` CGContext blit for CLAP, VST3 & AUv3) | WebView |
+| Standard face (`presentation.view` or endpoints only) | **Native** `manifold-native-gui` (X11) | **Native** `manifold-native-gui` (Cocoa `NSView` CGContext blit for CLAP, VST3 & AUv3) | **Native** `manifold-native-gui` (Win32 `HWND` `StretchDIBits` blit for CLAP & VST3) |
 | Authored `presentation.webView` face | WebView | WebView | WebView |
 | Live-authoring package (creator mode) | WebView | WebView | WebView |
 | Studio graph build (no export manifest) | WebView | WebView | WebView |

@@ -12,7 +12,7 @@ categories = ["multimedia::audio"]
 # Official packs + optional PsychoScript JS runtime; see manifold-native.
 # `manifold export` builds pure-DSP devices with `--no-default-features` plus
 # only the packs (and optional `scripting`) the device uses.
-default = ["all-packs", "scripting", "native-gui"]
+default = ["all-packs", "scripting", "native-gui", "webview-editor"]
 all-packs = ["manifold-native/all-packs"]
 pack-fx = ["manifold-native/pack-fx"]
 pack-synth = ["manifold-native/pack-synth"]
@@ -23,6 +23,7 @@ pack-looper = ["manifold-native/pack-looper"]
 pack-tape = ["manifold-native/pack-tape"]
 scripting = ["manifold-project-js/scripting"]
 native-gui = ["dep:manifold-native-gui"]
+webview-editor = ["dep:manifold-editor"]
 
 [dependencies]
 base64 = "0.22.1"
@@ -35,11 +36,11 @@ serde_json = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 manifold-native-gui = { version = "0.1.5", path = "../manifold-native-gui", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-manifold-editor = { version = "0.1.5", path = "../manifold-editor" }
+manifold-editor = { version = "0.1.5", path = "../manifold-editor", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }

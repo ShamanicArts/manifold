@@ -297,8 +297,8 @@ export async function cmdExport(positionals, flags) {
   }
   const features = packFeatures(flags.packs, pkg.state?.signal);
   const includeScripting = needsScripting(flags.scripting, pkg);
-  const webEditor = needsWebEditor(manifest, pkg, isLinux || isApple);
-  const includeNativeGui = !webEditor && !flags['no-editor'] && (isLinux || isApple);
+  const webEditor = needsWebEditor(manifest, pkg, isLinux || isApple || isWindows);
+  const includeNativeGui = !webEditor && !flags['no-editor'] && (isLinux || isApple || isWindows);
   const includeEditor =
     webEditor &&
     !flags['no-editor'] &&
@@ -335,11 +335,12 @@ export async function cmdExport(positionals, flags) {
   if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
   if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
   if (target !== hostTriple) cargoArgs.push('--target', target);
-  if (features !== null || !includeScripting || !includeNativeGui) {
+  if (features !== null || !includeScripting || !includeNativeGui || !includeEditor) {
     const plugins = [wantClap && 'manifold-clap', wantVst3 && 'manifold-vst3'].filter(Boolean);
     const pluginFeatures = [...(features ?? ['all-packs'])];
     if (includeScripting) pluginFeatures.push('scripting');
     if (includeNativeGui) pluginFeatures.push('native-gui');
+    if (includeEditor) pluginFeatures.push('webview-editor');
     cargoArgs.push('--no-default-features');
     const qualified = plugins.flatMap((crate) => pluginFeatures.map((f) => `${crate}/${f}`));
     if (qualified.length) cargoArgs.push('--features', qualified.join(','));

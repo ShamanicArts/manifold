@@ -399,7 +399,11 @@ impl EditorBackend {
 
 /// Whether this build has a native presenter for the host's window API.
 pub const NATIVE_PRESENTER: bool = cfg!(all(
-    any(target_os = "linux", target_os = "macos"),
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ),
     feature = "native-gui"
 ));
 
@@ -633,6 +637,9 @@ impl EditorSession {
 enum EmbeddedBackend {
     #[cfg(all(target_os = "macos", feature = "native-gui"))]
     Native(manifold_native_gui::macos::MacosEditor),
+    #[cfg(all(target_os = "windows", feature = "native-gui"))]
+    Native(manifold_native_gui::win32::Win32Editor),
+    #[cfg(feature = "webview-editor")]
     WebView(manifold_editor::NativeView),
 }
 
@@ -644,8 +651,8 @@ pub struct EditorSession {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl EditorSession {
     /// Open `backend` in NSView/HWND `parent` at logical `size`.
-    /// On macOS, `EditorBackend::Native` draws zero-WebView egui directly into
-    /// a child `NSView` with no bundled web assets needed.
+    /// On macOS and Windows, `EditorBackend::Native` draws zero-WebView egui
+    /// directly into a child `NSView`/`HWND` with no bundled web assets needed.
     ///
     /// # Safety
     /// `parent` is a live NSView/HWND on this thread, valid until `stop`.
@@ -674,7 +681,26 @@ impl EditorSession {
                     }
                 }
             }
-            #[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+            #[cfg(all(target_os = "windows", feature = "native-gui"))]
+            EditorBackend::Native => {
+                let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
+                let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
+                match unsafe {
+                    manifold_native_gui::win32::Win32Editor::open(parent, width, height, on_tick)
+                } {
+                    Ok(editor) => Some(Self {
+                        backend: EmbeddedBackend::Native(editor),
+                    }),
+                    Err(error) => {
+                        eprintln!("Manifold native editor: {error}");
+                        None
+                    }
+                }
+            }
+            #[cfg(not(all(
+                any(target_os = "macos", target_os = "windows"),
+                feature = "native-gui"
+            )))]
             EditorBackend::Native => {
                 let _ = (bundle, parent, size, creator, on_tick);
                 None
@@ -693,40 +719,69 @@ impl EditorSession {
         creator: bool,
         on_tick: impl Fn() + 'static,
     ) -> Option<Self> {
-        match unsafe {
-            manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, creator, on_tick)
-        } {
-            Ok(view) => Some(Self {
-                backend: EmbeddedBackend::WebView(view),
-            }),
-            Err(error) => {
-                eprintln!("Manifold native editor: {error}");
-                None
+        #[cfg(feature = "webview-editor")]
+        {
+            match unsafe {
+                manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, creator, on_tick)
+            } {
+                Ok(view) => Some(Self {
+                    backend: EmbeddedBackend::WebView(view),
+                }),
+                Err(error) => {
+                    eprintln!("Manifold native editor: {error}");
+                    None
+                }
             }
+        }
+        #[cfg(not(feature = "webview-editor"))]
+        {
+            let _ = (parent, assets, creator, on_tick);
+            None
         }
     }
 
     pub fn send(&mut self, value: &str) -> bool {
         match &mut self.backend {
-            #[cfg(all(target_os = "macos", feature = "native-gui"))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                feature = "native-gui"
+            ))]
             EmbeddedBackend::Native(editor) => editor.send(value),
+            #[cfg(feature = "webview-editor")]
             EmbeddedBackend::WebView(view) => view.send(value),
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = value;
+                false
+            }
         }
     }
 
     pub fn poll(&self) -> Vec<String> {
         match &self.backend {
-            #[cfg(all(target_os = "macos", feature = "native-gui"))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                feature = "native-gui"
+            ))]
             EmbeddedBackend::Native(editor) => editor.poll(),
+            #[cfg(feature = "webview-editor")]
             EmbeddedBackend::WebView(view) => view.poll(),
+            #[allow(unreachable_patterns)]
+            _ => Vec::new(),
         }
     }
 
     pub fn stop(self) {
         match self.backend {
-            #[cfg(all(target_os = "macos", feature = "native-gui"))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                feature = "native-gui"
+            ))]
             EmbeddedBackend::Native(editor) => editor.stop(),
+            #[cfg(feature = "webview-editor")]
             EmbeddedBackend::WebView(view) => view.stop(),
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
     }
 }

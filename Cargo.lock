@@ -2054,7 +2054,6 @@ dependencies = [
  "crossbeam-queue",
  "libc",
  "manifold-core",
- "manifold-editor",
  "manifold-native",
  "manifold-native-gui",
  "manifold-plugin-host",
@@ -2115,6 +2114,7 @@ dependencies = [
  "egui",
  "manifold-ui",
  "serde_json",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -2247,7 +2247,6 @@ dependencies = [
  "crossbeam-queue",
  "libc",
  "manifold-core",
- "manifold-editor",
  "manifold-native",
  "manifold-plugin-host",
  "manifold-project-js",
