@@ -13,14 +13,14 @@ name = "manifold_web"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-core = { version = "0.1.2", path = "../manifold-core" }
-manifold-pack-fx = { version = "0.1.2", path = "../manifold-pack-fx", default-features = false, optional = true }
-manifold-pack-synth = { version = "0.1.2", path = "../manifold-pack-synth", default-features = false, optional = true }
-manifold-pack-spectral = { version = "0.1.2", path = "../manifold-pack-spectral", default-features = false, optional = true }
-manifold-pack-main = { version = "0.1.2", path = "../manifold-pack-main", default-features = false, optional = true }
-manifold-pack-sampler = { version = "0.1.2", path = "../manifold-pack-sampler", default-features = false, optional = true }
-manifold-pack-looper = { version = "0.1.2", path = "../manifold-pack-looper", default-features = false, optional = true }
-manifold-pack-tape = { version = "0.1.2", path = "../manifold-pack-tape", default-features = false, optional = true }
+manifold-core = { version = "0.1.3", path = "../manifold-core" }
+manifold-pack-fx = { version = "0.1.3", path = "../manifold-pack-fx", default-features = false, optional = true }
+manifold-pack-synth = { version = "0.1.3", path = "../manifold-pack-synth", default-features = false, optional = true }
+manifold-pack-spectral = { version = "0.1.3", path = "../manifold-pack-spectral", default-features = false, optional = true }
+manifold-pack-main = { version = "0.1.3", path = "../manifold-pack-main", default-features = false, optional = true }
+manifold-pack-sampler = { version = "0.1.3", path = "../manifold-pack-sampler", default-features = false, optional = true }
+manifold-pack-looper = { version = "0.1.3", path = "../manifold-pack-looper", default-features = false, optional = true }
+manifold-pack-tape = { version = "0.1.3", path = "../manifold-pack-tape", default-features = false, optional = true }
 serde_json = "1"
 
 [features]

@@ -16,11 +16,11 @@ Read focused references only when you need them:
 
 ```bash
 # JavaScript / TypeScript — from GitHub Release (or npm once published under @shamanicarts):
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.1/shamanicarts-manifold-0.1.1.tgz
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.1/shamanicarts-manifold-ui-web-0.1.1.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.3/shamanicarts-manifold-0.1.3.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.1.3/shamanicarts-manifold-ui-web-0.1.3.tgz
 
 # Rust (Cargo):
-cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.1 manifold-core
+cargo add --git https://github.com/ShamanicArts/manifold --tag v0.1.3 manifold-core
 ```
 
 | Entrypoint | Purpose |
