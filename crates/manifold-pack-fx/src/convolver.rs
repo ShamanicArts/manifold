@@ -138,7 +138,7 @@ impl PartitionChannel {
         let len = ir.len().min(max_len).max(1);
         let parts = len.div_ceil(BLOCK_SIZE).clamp(1, MAX_PARTITIONS);
         self.num_parts = parts;
-        for p in 0..parts {
+        for (p, ir_spec) in self.ir_specs.iter_mut().enumerate().take(parts) {
             let mut block = [Cpx::default(); FFT_SIZE];
             let start = p * BLOCK_SIZE;
             let end = (start + BLOCK_SIZE).min(len);
@@ -146,7 +146,7 @@ impl PartitionChannel {
                 block[k].re = if s.is_finite() { s } else { 0.0 };
             }
             fft_inplace(&mut block, false);
-            self.ir_specs[p] = block;
+            *ir_spec = block;
         }
         self.reset();
     }
