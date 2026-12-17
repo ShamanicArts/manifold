@@ -436,7 +436,7 @@ body.mf-app {
   height: 104px;
   padding: 4px;
   gap: 2px;
-  background: var(--mf-well);
+  background: var(--mf-surface-well);
   border: 1px solid var(--mf-border);
   border-radius: var(--mf-radius-control);
   overflow: hidden;

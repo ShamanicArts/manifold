@@ -969,7 +969,7 @@ export function mountPresetBar(element, spec = {}) {
   root.style.alignItems = 'center';
   root.style.gap = '4px';
   root.style.width = '100%';
-  root.style.fontFamily = 'var(--mf-font-ui)';
+  root.style.fontFamily = 'var(--mf-font)';
   element.replaceChildren(root);
 
   function mkBtn(text, title, onClick) {
@@ -985,7 +985,7 @@ export function mountPresetBar(element, spec = {}) {
     b.style.color = 'var(--mf-text)';
     b.style.fontSize = '11px';
     b.style.fontWeight = '600';
-    b.style.fontFamily = 'var(--mf-font-mono)';
+    b.style.fontFamily = 'var(--mf-mono)';
     b.style.cursor = 'pointer';
     b.style.display = 'inline-flex';
     b.style.alignItems = 'center';
@@ -1014,15 +1014,19 @@ export function mountPresetBar(element, spec = {}) {
     const prevBtn = mkBtn('◀', 'Previous preset', () => stepPreset(-1));
     const nextBtn = mkBtn('▶', 'Next preset', () => stepPreset(1));
 
+    const triggerWrap = document.createElement('div');
+    triggerWrap.style.position = 'relative';
+    triggerWrap.style.flex = '1 1 180px';
+    triggerWrap.style.minWidth = '0';
+
     const trigger = document.createElement('button');
     trigger.type = 'button';
-    trigger.style.flex = '1 1 180px';
-    trigger.style.minWidth = '0';
+    trigger.style.width = '100%';
     trigger.style.height = 'var(--mf-control-h, 24px)';
     trigger.style.padding = '0 9px';
     trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
     trigger.style.border = '1px solid var(--mf-border-strong)';
-    trigger.style.background = 'var(--mf-well)';
+    trigger.style.background = 'var(--mf-surface-well)';
     trigger.style.color = 'var(--mf-text)';
     trigger.style.display = 'flex';
     trigger.style.alignItems = 'center';
@@ -1030,6 +1034,7 @@ export function mountPresetBar(element, spec = {}) {
     trigger.style.gap = '8px';
     trigger.style.cursor = 'pointer';
     trigger.style.fontSize = '11px';
+    trigger.style.boxSizing = 'border-box';
 
     const leftMeta = document.createElement('span');
     leftMeta.style.display = 'inline-flex';
@@ -1046,7 +1051,7 @@ export function mountPresetBar(element, spec = {}) {
     catTag.style.textTransform = 'uppercase';
     catTag.style.letterSpacing = '0.06em';
     catTag.style.color = 'var(--mf-accent)';
-    catTag.style.fontFamily = 'var(--mf-font-mono)';
+    catTag.style.fontFamily = 'var(--mf-mono)';
 
     const nameSpan = document.createElement('span');
     nameSpan.textContent = `${current?.name ?? 'Untitled'}${dirty ? ' *' : ''}`;
@@ -1064,6 +1069,7 @@ export function mountPresetBar(element, spec = {}) {
       drawerOpen = !drawerOpen;
       render();
     });
+    triggerWrap.append(trigger);
 
     // A / B compare group
     const abWrap = document.createElement('div');
@@ -1108,21 +1114,26 @@ export function mountPresetBar(element, spec = {}) {
     undoBtn.style.opacity = canUndo ? '1' : '0.42';
     redoBtn.style.opacity = canRedo ? '1' : '0.42';
 
-    root.append(prevBtn, trigger, nextBtn, abWrap, undoBtn, redoBtn);
+    root.append(prevBtn, triggerWrap, nextBtn, abWrap, undoBtn, redoBtn);
 
-    // Dropdown searchable browser drawer
+    // Dropdown searchable browser drawer anchored cleanly to the preset trigger
     if (drawerOpen) {
+      const theme = resolveTheme(element);
       const drawer = document.createElement('div');
+      drawer.className = 'mf-preset-drawer';
       drawer.style.position = 'absolute';
       drawer.style.left = '0';
-      drawer.style.right = '0';
       drawer.style.top = 'calc(100% + 4px)';
-      drawer.style.zIndex = '60';
-      drawer.style.background = 'var(--mf-panel)';
-      drawer.style.border = '1px solid var(--mf-border-strong)';
+      drawer.style.width = '100%';
+      drawer.style.minWidth = '280px';
+      drawer.style.maxWidth = '460px';
+      drawer.style.zIndex = '200';
+      drawer.style.boxSizing = 'border-box';
+      drawer.style.background = `var(--mf-surface, ${theme.surfaces.panel})`;
+      drawer.style.border = `1px solid var(--mf-border-strong, ${theme.surfaces.borderStrong})`;
       drawer.style.borderRadius = 'var(--mf-radius-card, 3px)';
       drawer.style.padding = '8px';
-      drawer.style.boxShadow = '0 10px 28px rgba(0,0,0,0.45)';
+      drawer.style.boxShadow = '0 12px 32px rgba(0, 0, 0, 0.58)';
       drawer.style.display = 'flex';
       drawer.style.flexDirection = 'column';
       drawer.style.gap = '6px';
@@ -1131,16 +1142,25 @@ export function mountPresetBar(element, spec = {}) {
       input.type = 'search';
       input.placeholder = 'Filter presets by name or category…';
       input.value = search;
+      input.style.width = '100%';
+      input.style.boxSizing = 'border-box';
       input.style.height = '24px';
       input.style.padding = '0 8px';
-      input.style.background = 'var(--mf-well)';
-      input.style.border = '1px solid var(--mf-border)';
+      input.style.background = `var(--mf-surface-well, ${theme.surfaces.well})`;
+      input.style.border = `1px solid var(--mf-border, ${theme.surfaces.border})`;
       input.style.borderRadius = 'var(--mf-radius-control, 2px)';
-      input.style.color = 'var(--mf-text)';
+      input.style.color = `var(--mf-text, ${theme.ink.text})`;
       input.style.fontSize = '11px';
+      input.style.outline = 'none';
       input.addEventListener('input', () => {
         search = input.value;
         renderList();
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          drawerOpen = false;
+          render();
+        }
       });
 
       const cats = ['All', ...new Set(presets.map((p) => p.category))];
@@ -1181,24 +1201,34 @@ export function mountPresetBar(element, spec = {}) {
         for (const p of filtered) {
           const item = document.createElement('button');
           item.type = 'button';
+          item.style.width = '100%';
+          item.style.boxSizing = 'border-box';
           item.style.display = 'flex';
           item.style.justifyContent = 'space-between';
           item.style.alignItems = 'center';
-          item.style.padding = '4px 8px';
+          item.style.padding = '5px 8px';
           item.style.border = '1px solid transparent';
           item.style.borderRadius = 'var(--mf-radius-control, 2px)';
-          item.style.background = p.id === activeId ? 'var(--mf-control-active)' : 'transparent';
+          const isCurrent = p.id === activeId;
+          item.style.background = isCurrent ? 'var(--mf-control-active)' : 'transparent';
           item.style.color = 'var(--mf-text)';
           item.style.fontSize = '11px';
           item.style.cursor = 'pointer';
+          item.style.textAlign = 'left';
+          item.addEventListener('pointerenter', () => {
+            if (!isCurrent) item.style.background = 'var(--mf-control-hover)';
+          });
+          item.addEventListener('pointerleave', () => {
+            if (!isCurrent) item.style.background = 'transparent';
+          });
           const n = document.createElement('span');
           n.textContent = p.name;
-          n.style.fontWeight = p.id === activeId ? '700' : '500';
+          n.style.fontWeight = isCurrent ? '700' : '500';
           const tag = document.createElement('span');
           tag.textContent = p.category;
           tag.style.fontSize = '9.5px';
           tag.style.color = 'var(--mf-text-dim)';
-          tag.style.fontFamily = 'var(--mf-font-mono)';
+          tag.style.fontFamily = 'var(--mf-mono)';
           item.append(n, tag);
           item.addEventListener('click', () => {
             activeId = p.id;
@@ -1213,7 +1243,8 @@ export function mountPresetBar(element, spec = {}) {
 
       renderList();
       drawer.append(input, catRow, listEl);
-      root.append(drawer);
+      triggerWrap.append(drawer);
+      if (typeof queueMicrotask === 'function') queueMicrotask(() => input.focus?.());
     }
   }
 
