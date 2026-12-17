@@ -1,5 +1,5 @@
 // Reusable DSP visualizers and playable musical surfaces ported & generalized
-// from manifold-studio/web/src/widgets/* and my-plugin-experiment/manifold/ui/widgets/*.
+// DSP visual widgets: ADSR envelope editor, multi-band parametric EQ, and live LFO scope.
 // Zero dependencies, bound cleanly to any Manifold Device, and live-reactive to ThemeTokens.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import {
@@ -59,7 +59,7 @@ function getCtx(canvas, element, fallbackW, fallbackH) {
   return { ctx, w, h };
 }
 
-// ── ADSR Envelope Editor (generalized from manifold-studio main-adsr.js) ─────
+// ── ADSR Envelope Editor ───────────────────────────────────────────────────
 
 export function mountAdsr(element, spec = {}) {
   let state = {
@@ -254,7 +254,7 @@ export function mountAdsr(element, spec = {}) {
   );
 }
 
-// ── Multi-Band Parametric EQ (generalized from manifold-studio main-eq.js) ───
+// ── Multi-Band Parametric EQ ────────────────────────────────────────────────
 
 function bandDbAt(band, freq) {
   if (!band.enabled) return 0;
@@ -491,7 +491,7 @@ export function mountEq(element, spec = {}) {
   );
 }
 
-// ── Live LFO Scope (generalized from manifold-studio main-lfo.js) ────────────
+// ── Live LFO Scope ──────────────────────────────────────────────────────────
 
 const LFO_SHAPES = ['Sine', 'Triangle', 'Saw', 'Square', 'S&H', 'Noise'];
 
