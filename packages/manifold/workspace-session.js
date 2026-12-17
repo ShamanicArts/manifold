@@ -250,10 +250,11 @@ export class LiveGraphSession {
     });
   }
 
-  parameterPath(path, value) {
+  parameterPath(path, value, skipIf = null) {
     if (!this.#applyParameter)
       fail('parameter-unavailable', 'Prepared host has no parameter adapter');
     return this.#enqueue(() => {
+      if (skipIf?.()) return this.#graph.toProject();
       const endpoint = this.#graph.findParameter(path);
       if (!endpoint) fail('unknown-parameter-path', `Unknown project parameter: ${path}`);
       if (!Number.isFinite(value) || value < endpoint.min || value > endpoint.max) {

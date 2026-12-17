@@ -266,6 +266,27 @@ test('players read, write, batch and subscribe to controls by reference, name or
     assert.equal(await effect.setControl('pingPong', true), 1);
     assert.deepEqual(effect.values, { pingPong: 1 });
     await effect.close();
+
+    // Direct rapid unawaited setControl calls (e.g. raw React/HTML slider) never snap back.
+    const synth2 = playableSynth();
+    const player2 = await startInstrument(synth2, { context: ctx, output: ctx.destination });
+    const observed = [];
+    const unsub = player2.onControl((change) => {
+      if (change.name === 'cutoff') observed.push(change.value);
+    });
+    const pending = [];
+    for (let i = 1; i <= 20; i++) {
+      const target = 500 + i * 200;
+      pending.push(player2.setControl('cutoff', target));
+      assert.equal(player2.values.cutoff, target, 'player.values updates immediately for bidirectional UI');
+    }
+    await Promise.all(pending);
+    unsub();
+    for (let i = 1; i < observed.length; i++) {
+      assert.ok(observed[i] >= observed[i - 1], `player.onControl snapped back: ${observed[i - 1]} -> ${observed[i]}`);
+    }
+    assert.equal(player2.values.cutoff, 4500);
+    await player2.close();
   });
 });
 
