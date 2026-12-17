@@ -1,23 +1,46 @@
 export { mountProjectView, mountDeviceView } from './project-view.js';
 export { mountCompactSlider } from './compact-slider.js';
-export type { SliderSpec } from './compact-slider.js';
-export { mountControlPanel } from './control-panel.js';
+export type { SliderSpec, CompactSliderSpec, CompactSliderHandle } from './compact-slider.js';
+export { mountControlPanel, placeProjectedPanel } from './control-panel.js';
+export { mountFilterResponse } from './filter.js';
+export { imagePixelPoint, imagePixelRect, followTelemetry } from './diegetic.js';
+export {
+  THEME_PRESETS,
+  createTheme,
+  listThemes,
+  setDefaultTheme,
+  applyTheme,
+  resolveTheme,
+  onThemeChange,
+  resolvePalettePair,
+} from './theme.js';
+export type {
+  ThemeId,
+  PalettePair,
+  ThemeSurfaces,
+  ThemeInk,
+  ThemeRadii,
+  ThemeSpacing,
+  ThemeRenderers,
+  ManifoldTheme,
+  ThemeOverrides,
+} from './theme.js';
 export {
   MANIFOLD_PALETTE,
   mountDropdown,
   mountToggle,
   mountSegmented,
+  mountRadio,
   mountNumberBox,
   mountButton,
   mountKnob,
+  mountDonut,
   mountXYPad,
   mountMeter,
   mountSettingsPanel,
+  mountTabs,
 } from './widgets.js';
 export type {
-  PalettePair,
-  CompactSliderSpec,
-  CompactSliderHandle,
   DropdownOption,
   DropdownSpec,
   DropdownHandle,
@@ -25,12 +48,16 @@ export type {
   ToggleHandle,
   SegmentedSpec,
   SegmentedHandle,
+  RadioSpec,
+  RadioHandle,
   NumberBoxSpec,
   NumberBoxHandle,
   ButtonSpec,
   ButtonHandle,
   KnobSpec,
   KnobHandle,
+  DonutSpec,
+  DonutHandle,
   XYPadSpec,
   XYPadHandle,
   MeterSpec,
@@ -38,4 +65,34 @@ export type {
   SettingsPanelItem,
   SettingsPanelSpec,
   SettingsPanelHandle,
+  TabSpec,
+  TabsSpec,
+  TabsHandle,
 } from './widgets.js';
+export {
+  mountAdsr,
+  mountEq,
+  mountLfo,
+  mountWaveform,
+  mountCurve,
+  mountPadGrid,
+  mountStepGrid,
+} from './dsp-widgets.js';
+export type {
+  AdsrSpec,
+  AdsrHandle,
+  EqBand,
+  EqSpec,
+  EqHandle,
+  LfoSpec,
+  LfoHandle,
+  WaveformSpec,
+  WaveformHandle,
+  CurveSpec,
+  CurveHandle,
+  PadCellState,
+  PadGridSpec,
+  PadGridHandle,
+  StepGridSpec,
+  StepGridHandle,
+} from './dsp-widgets.js';

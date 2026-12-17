@@ -1,16 +1,42 @@
-// The device-facing kit. Composition and custom-view hosts have their own entry points.
+// The device-facing Manifold UI kit (zero acorn / bundler dependencies).
+// Composition and custom-view hosts also have dedicated entry points.
 export { mountProjectView, mountDeviceView } from './project-view.js';
 export { mountCompactSlider } from './compact-slider.js';
-export { mountControlPanel } from './control-panel.js';
+export { mountControlPanel, placeProjectedPanel } from './control-panel.js';
+export { mountFilterResponse } from './filter.js';
+export { mountKeyboard } from './keyboard.js';
+export { imagePixelPoint, imagePixelRect, followTelemetry } from './diegetic.js';
+export {
+  THEME_PRESETS,
+  createTheme,
+  listThemes,
+  setDefaultTheme,
+  applyTheme,
+  resolveTheme,
+  onThemeChange,
+  resolvePalettePair,
+} from './theme.js';
 export {
   MANIFOLD_PALETTE,
   mountDropdown,
   mountToggle,
   mountSegmented,
+  mountRadio,
   mountNumberBox,
   mountButton,
   mountKnob,
+  mountDonut,
   mountXYPad,
   mountMeter,
   mountSettingsPanel,
+  mountTabs,
 } from './widgets.js';
+export {
+  mountAdsr,
+  mountEq,
+  mountLfo,
+  mountWaveform,
+  mountCurve,
+  mountPadGrid,
+  mountStepGrid,
+} from './dsp-widgets.js';

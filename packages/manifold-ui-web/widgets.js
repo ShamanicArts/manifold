@@ -1,132 +1,222 @@
-// Authentic browser ports of Manifold's original widget primitives
-// (my-plugin-experiment/manifold/ui/widgets/*.lua), refined to crisp 4px
-// studio radii and zero external dependencies.
+// Core Manifold browser UI widgets — ported from manifold/ui/widgets/*.lua
+// and driven live by Manifold ThemeTokens + optional skin renderer hooks.
 import {
-  brighten,
-  darken,
   drawText,
   fillRoundedRect,
   mountCompactSlider,
-  rgba,
   strokeRoundedRect,
 } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
+import {
+  THEME_PRESETS,
+  mixHex,
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+  withAlpha,
+} from './theme.js';
 
-export { mountCompactSlider, mountDropdown };
+export { mountCompactSlider } from './compact-slider.js';
+export { mountDropdown } from './dropdown.js';
 
-/** Signed-off Manifold paired bright-fill / dark-tinted-track palette
- *  (from Main/ui/components/fx_slot.ui.lua and envelope.lua). */
-export const MANIFOLD_PALETTE = Object.freeze({
-  green: Object.freeze({ colour: '#4ade80', bg: '#102317' }),
-  cyan: Object.freeze({ colour: '#22d3ee', bg: '#08212a' }),
-  blue: Object.freeze({ colour: '#38bdf8', bg: '#0b1c2e' }),
-  violet: Object.freeze({ colour: '#a78bfa', bg: '#1e1b33' }),
-  pink: Object.freeze({ colour: '#f472b6', bg: '#2b1020' }),
-  amber: Object.freeze({ colour: '#fbbf24', bg: '#2b2008' }),
-  rose: Object.freeze({ colour: '#fda4af', bg: '#2b141b' }),
-});
+export const MANIFOLD_PALETTE = THEME_PRESETS['manifold-slate'].palette;
 
-const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
-const snapToStep = (value, step) => (step > 0 ? Math.round(value / step) * step : value);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-function contextFor(canvas, width, height) {
-  const ratio = Math.min(globalThis.devicePixelRatio || 1, 3);
-  const pixelWidth = Math.max(1, Math.round(width * ratio));
-  const pixelHeight = Math.max(1, Math.round(height * ratio));
-  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-    canvas.width = pixelWidth;
-    canvas.height = pixelHeight;
-  }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-  return ctx;
-}
-
-function observeResize(element, paint) {
-  if (typeof globalThis.ResizeObserver !== 'function') return null;
-  const obs = new globalThis.ResizeObserver(() => paint());
-  obs.observe(element);
-  return obs;
-}
-
-function normalizeOptions(options = []) {
-  return options.map((opt, index) =>
-    typeof opt === 'string' || typeof opt === 'number'
-      ? { label: String(opt), value: index, disabled: false }
-      : {
-          label: String(opt.label ?? opt.value ?? index),
-          value: opt.value ?? index,
-          disabled: Boolean(opt.disabled),
-        },
-  );
-}
-
-/** Port of manifold/ui/widgets/toggle.lua: full-fill rounded button (radius 4),
- *  brighten(bg, 40) border, hover +25 / press -20, centered label + 1px drop shadow. */
-export function mountToggle(element, spec = {}) {
-  element.classList?.add?.('mf-toggle');
+function setupCanvas(element, className, paintFn) {
+  if (className) element.classList?.add?.('mf-widget', className);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
   element.replaceChildren(canvas);
-  element.tabIndex = 0;
-  element.setAttribute('role', 'switch');
 
-  let value = Boolean(spec.value);
+  let resizeObserver = null;
+  const paint = () => paintFn(canvas);
+  if (typeof globalThis.ResizeObserver === 'function') {
+    resizeObserver = new globalThis.ResizeObserver(() => paint());
+    resizeObserver.observe(element);
+  }
+  const unsubTheme = onThemeChange(() => paint());
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    globalThis.requestAnimationFrame(() => paint());
+  }
+  return {
+    canvas,
+    paint,
+    cleanup() {
+      unsubTheme();
+      resizeObserver?.disconnect();
+      element.replaceChildren();
+    },
+  };
+}
+
+function getCtx(canvas, element, fallbackW, fallbackH) {
+  const w = element.clientWidth || fallbackW;
+  const h = element.clientHeight || fallbackH;
+  const rect = element.getBoundingClientRect?.();
+  const scale = rect && element.clientWidth ? rect.width / Math.max(1, element.clientWidth) : 1;
+  const ratio = Math.min((globalThis.devicePixelRatio || 1) * scale, 3);
+  const pw = Math.max(1, Math.round(w * ratio));
+  const ph = Math.max(1, Math.round(h * ratio));
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { ctx, w, h };
+}
+
+// ── Toggle (ported from toggle.lua — distinct LED / switch / fill modes) ─────
+
+export function mountToggle(element, spec = {}) {
+  let value = Boolean(spec.value ?? false);
   let label = spec.label ?? '';
-  let onLabel = spec.onLabel ?? label;
-  let offLabel = spec.offLabel ?? label;
-  let onColour = spec.onColour ?? spec.colour ?? '#0ea5e9';
-  let offColour = spec.offColour ?? '#334155';
-  let textColour = spec.textColour ?? '#f1f5f9';
-  const fontSize = spec.fontSize ?? 11.5;
-  const radius = spec.radius ?? 4;
-  let disabled = Boolean(spec.disabled);
+  const onLabel = spec.onLabel ?? label;
+  const offLabel = spec.offLabel ?? label;
+  let onColourOverride = spec.onColour ?? spec.accent ?? null;
+  const explicitStyle = spec.toggleStyle ?? null;
   let hovered = false;
   let pressed = false;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
-  function currentLabel() {
-    return value ? onLabel || label : offLabel || label;
-  }
+  element.tabIndex = 0;
+  element.setAttribute('role', 'switch');
+  element.setAttribute('aria-checked', String(value));
+  element.setAttribute('aria-label', label || 'Toggle');
 
-  function paint() {
-    const w = element.clientWidth || 120;
-    const h = element.clientHeight || 28;
-    const ctx = contextFor(canvas, w, h);
-    let bg = value ? onColour : offColour;
-    if (disabled) bg = darken(bg, 40);
-    else if (pressed) bg = darken(bg, 20);
-    else if (hovered) bg = brighten(bg, 22);
+  const { paint, cleanup } = setupCanvas(element, 'mf-toggle', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 140, 24);
+    const theme = resolveTheme(element);
+    const accent = onColourOverride ?? theme.accent;
+    const text = value ? onLabel || label : offLabel || label;
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, bg);
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, brighten(bg, 38), 1);
-
-    const text = currentLabel();
-    drawText(ctx, text, 1, 1, w, h, 0xb0000000, 'center', fontSize);
-    drawText(ctx, text, 0, 0, w, h, textColour, 'center', fontSize);
-  }
-
-  function syncAria() {
-    element.setAttribute('aria-checked', String(value));
-    element.setAttribute('aria-label', currentLabel() || 'Toggle');
-    element.dataset.value = value ? '1' : '0';
-  }
-
-  function setValue(next, emit = false) {
-    const bool = Boolean(next);
-    if (bool === value) {
-      paint();
+    if (typeof theme.renderers?.toggle === 'function' && explicitStyle !== 'fill') {
+      theme.renderers.toggle(ctx, {
+        width: w,
+        height: h,
+        value,
+        label: text,
+        accent,
+        hovered,
+        pressed,
+        theme,
+      });
       return;
     }
-    value = bool;
-    syncAria();
+
+    const r = theme.radii.control;
+    const mode = explicitStyle ?? theme.toggleStyle ?? 'led';
+    const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
+
+    if (mode === 'fill') {
+      const bg = value ? accent : hovered ? theme.surfaces.controlHover : theme.surfaces.control;
+      const border = value ? accent : hovered ? theme.surfaces.borderStrong : theme.surfaces.border;
+      fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
+      strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
+      drawText(
+        ctx,
+        text,
+        6,
+        0,
+        Math.max(0, w - 12),
+        h,
+        value ? theme.ink.accentInk : theme.ink.text,
+        'center',
+        fontSize,
+      );
+      return;
+    }
+
+    // Recessed matte control body for 'led' and 'switch' (clearly distinct from action buttons)
+    const bg = hovered
+      ? theme.surfaces.controlHover
+      : value
+        ? theme.surfaces.control
+        : theme.surfaces.well;
+    const border = value
+      ? mixHex(accent, theme.surfaces.borderStrong, 0.35)
+      : hovered
+        ? theme.surfaces.borderStrong
+        : theme.surfaces.border;
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
+    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
+
+    if (mode === 'switch') {
+      const swW = 20;
+      const swH = 11;
+      const sx = 6;
+      const sy = Math.round((h - swH) / 2);
+      fillRoundedRect(ctx, sx, sy, swW, swH, swH / 2, value ? accent : theme.surfaces.borderStrong);
+      const knobR = 3.5;
+      const kx = value ? sx + swW - knobR - 2 : sx + knobR + 2;
+      ctx.fillStyle = value ? theme.ink.accentInk : theme.surfaces.panel;
+      ctx.beginPath();
+      ctx.arc(kx, sy + swH / 2, knobR, 0, Math.PI * 2);
+      ctx.fill();
+      drawText(
+        ctx,
+        text,
+        sx + swW + 6,
+        0,
+        Math.max(0, w - (sx + swW + 10)),
+        h,
+        value ? theme.ink.text : theme.ink.muted,
+        'left',
+        fontSize,
+      );
+      return;
+    }
+
+    // 'led' mode: crisp indicator LED on left + left-aligned label
+    const ledX = 11;
+    const ledY = h / 2;
+    if (value) {
+      ctx.fillStyle = withAlpha(accent, 0.28);
+      ctx.beginPath();
+      ctx.arc(ledX, ledY, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = value ? accent : theme.surfaces.borderStrong;
+    ctx.beginPath();
+    ctx.arc(ledX, ledY, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    drawText(
+      ctx,
+      text,
+      21,
+      0,
+      Math.max(0, w - 27),
+      h,
+      value ? theme.ink.text : theme.ink.muted,
+      'left',
+      fontSize,
+    );
+  });
+
+  function setValue(next, emit = false) {
+    const b = Boolean(next);
+    if (b === value) return;
+    value = b;
+    element.setAttribute('aria-checked', String(value));
     paint();
     if (emit) onChange(value);
   }
 
+  const toggleNow = () => setValue(!value, true);
+  element.addEventListener('click', toggleNow);
+  element.addEventListener('pointerdown', () => {
+    pressed = true;
+    paint();
+  });
+  element.addEventListener('pointerup', () => {
+    pressed = false;
+    paint();
+  });
   element.addEventListener('pointerenter', () => {
     hovered = true;
     paint();
@@ -136,456 +226,550 @@ export function mountToggle(element, spec = {}) {
     pressed = false;
     paint();
   });
-  element.addEventListener('pointerdown', () => {
-    if (disabled) return;
-    pressed = true;
-    paint();
-  });
-  element.addEventListener('pointerup', () => {
-    pressed = false;
-    paint();
-  });
-  element.addEventListener('click', () => {
-    if (disabled) return;
-    setValue(!value, true);
-  });
   element.addEventListener('keydown', (e) => {
-    if (disabled) return;
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
-      setValue(!value, true);
+      toggleNow();
     }
   });
 
-  const obs = observeResize(element, paint);
-  syncAria();
   paint();
-
   return {
     element,
     paint,
     getValue: () => value,
     setValue,
     setLabel(next) {
-      const s = String(next ?? '');
-      if (onLabel === label) onLabel = s;
-      if (offLabel === label) offLabel = s;
-      label = s;
-      syncAria();
-      paint();
-    },
-    setStyle(next = {}) {
-      if (next.onColour) onColour = next.onColour;
-      if (next.offColour) offColour = next.offColour;
-      if (next.textColour) textColour = next.textColour;
-      paint();
-    },
-    setDisabled(next) {
-      disabled = Boolean(next);
+      label = String(next ?? '');
       paint();
     },
     onChange(cb) {
       onChange = typeof cb === 'function' ? cb : () => {};
     },
     destroy() {
-      obs?.disconnect();
-      element.replaceChildren();
+      cleanup();
     },
   };
 }
 
-/** Port of manifold/ui/widgets/segmented.lua: multi-segment selector bar
- *  (radius 4, bg #1e293b, selectedBg #38bdf8, brighten(bg, 20) border). */
+// ── Segmented Control (ported from segmented.lua) ────────────────────────────
+
+function normalizeOptions(options = []) {
+  return options.map((opt, idx) =>
+    typeof opt === 'string' || typeof opt === 'number'
+      ? { label: String(opt), value: idx, disabled: false }
+      : {
+          label: String(opt.label ?? opt.value ?? idx),
+          value: opt.value ?? idx,
+          disabled: Boolean(opt.disabled),
+        },
+  );
+}
+
 export function mountSegmented(element, spec = {}) {
-  let options = normalizeOptions(spec.options ?? spec.segments ?? []);
+  let options = normalizeOptions(spec.options ?? []);
   let selected = 0;
   if (spec.value !== undefined) {
-    const idx = options.findIndex(
-      (o) => o.value === spec.value || String(o.value) === String(spec.value),
-    );
+    const idx = options.findIndex((o) => o.value === spec.value);
     if (idx >= 0) selected = idx;
   } else if (spec.selected !== undefined) {
     selected = clamp(Math.floor(Number(spec.selected)), 0, Math.max(0, options.length - 1));
   }
-
-  let label = spec.label ?? '';
-  let bg = spec.bg ?? '#1e293b';
-  let selectedBg = spec.selectedBg ?? spec.colour ?? '#38bdf8';
-  const textColour = spec.textColour ?? '#e2e8f0';
-  const selectedTextColour = spec.selectedTextColour ?? '#081018';
-  const radius = spec.radius ?? 4;
-  let hoveredIdx = -1;
+  let hoverIdx = -1;
+  const selectedBgOverride = spec.selectedBg ?? null;
+  const selectedTextOverride = spec.selectedTextColour ?? null;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
-  const host = document.createElement('div');
-  host.className = label ? 'mf-labeled-row' : '';
-  let caption = null;
-  if (label) {
-    caption = document.createElement('span');
-    caption.className = 'mf-labeled-caption';
-    caption.textContent = label;
-    host.append(caption);
-  }
+  element.tabIndex = 0;
+  element.setAttribute('role', 'radiogroup');
+  if (spec.label) element.setAttribute('aria-label', spec.label);
 
-  const slot = document.createElement('div');
-  slot.className = 'mf-segmented';
-  slot.tabIndex = 0;
-  slot.setAttribute('role', 'radiogroup');
-  if (label) slot.setAttribute('aria-label', label);
-  const canvas = document.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = '100%';
-  canvas.style.height = '100%';
-  slot.append(canvas);
+  const { paint, cleanup } = setupCanvas(element, 'mf-segmented', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 200, 24);
+    const theme = resolveTheme(element);
+    const n = Math.max(1, options.length);
+    const r = theme.radii.control;
+    const segW = w / n;
+    const fontSize = Math.min(11, Math.max(9.5, Math.floor(h * 0.45)));
 
-  if (label) {
-    host.append(slot);
-    element.replaceChildren(host);
-  } else {
-    element.replaceChildren(slot);
-  }
-
-  function paint() {
-    const w = slot.clientWidth || 220;
-    const h = slot.clientHeight || 28;
-    const ctx = contextFor(canvas, w, h);
-    const count = Math.max(1, options.length);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(0.5, 0.5, w - 1, h - 1, radius);
-    ctx.clip();
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
 
     for (let i = 0; i < options.length; i++) {
-      const x = Math.floor((i * w) / count);
-      const nextX = i === count - 1 ? w : Math.floor(((i + 1) * w) / count);
-      const cellW = Math.max(0, nextX - x);
       const opt = options[i];
-      const isSelected = i === selected;
-      let cellBg = isSelected ? selectedBg : bg;
-      if (hoveredIdx === i && !isSelected && !opt.disabled) cellBg = brighten(bg, 14);
+      const x = Math.round(i * segW);
+      const nextX = Math.round((i + 1) * segW);
+      const sw = Math.max(1, nextX - x);
+      const isSel = i === selected;
+      const isHov = i === hoverIdx && !opt.disabled;
 
-      ctx.fillStyle = rgba(cellBg);
-      ctx.fillRect(x, 0, cellW, h);
-
-      if (i > 0) {
-        ctx.fillStyle = rgba(brighten(bg, 22));
-        ctx.fillRect(x, 2, 1, h - 4);
+      if (isSel) {
+        fillRoundedRect(
+          ctx,
+          x + 1,
+          1,
+          Math.max(1, sw - 2),
+          Math.max(1, h - 2),
+          Math.max(0, r - 0.5),
+          selectedBgOverride ?? theme.accent,
+        );
+      } else if (isHov) {
+        fillRoundedRect(
+          ctx,
+          x + 1,
+          1,
+          Math.max(1, sw - 2),
+          Math.max(1, h - 2),
+          Math.max(0, r - 0.5),
+          theme.surfaces.controlHover,
+        );
       }
-
-      const fg = opt.disabled ? '#475569' : isSelected ? selectedTextColour : textColour;
-      drawText(ctx, opt.label, x, 0, cellW, h, fg, 'center', 11.5);
+      if (i > 0) {
+        ctx.fillStyle = theme.surfaces.border;
+        ctx.fillRect(x, 3, 1, Math.max(1, h - 6));
+      }
+      const ink = opt.disabled
+        ? theme.ink.dim
+        : isSel
+          ? (selectedTextOverride ?? theme.ink.accentInk)
+          : theme.ink.muted;
+      drawText(ctx, opt.label, x + 2, 0, Math.max(0, sw - 4), h, ink, 'center', fontSize);
     }
-    ctx.restore();
-
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, brighten(bg, 24), 1);
-  }
-
-  function setSelected(index, emit = false) {
-    const next = clamp(Math.floor(Number(index)), 0, Math.max(0, options.length - 1));
-    if (!options[next] || options[next].disabled) return;
-    const changed = next !== selected;
-    selected = next;
-    slot.dataset.value = String(options[selected].value);
-    slot.setAttribute('aria-valuetext', options[selected].label);
-    paint();
-    if (emit && changed) onChange(options[selected].value, selected);
-  }
-
-  function setValue(nextVal, emit = false) {
-    const idx = options.findIndex(
-      (o) => o.value === nextVal || String(o.value) === String(nextVal),
-    );
-    if (idx >= 0) setSelected(idx, emit);
-  }
-
-  function indexFromEvent(event) {
-    const rect = slot.getBoundingClientRect?.() ?? { left: 0, width: slot.clientWidth || 220 };
-    const mx = (event.clientX ?? 0) - rect.left;
-    return clamp(
-      Math.floor((mx / Math.max(1, rect.width)) * options.length),
-      0,
-      options.length - 1,
-    );
-  }
-
-  slot.addEventListener('pointerdown', (e) => {
-    if (!options.length) return;
-    setSelected(indexFromEvent(e), true);
+    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.border, 1);
   });
-  slot.addEventListener('pointermove', (e) => {
-    if (!options.length) return;
-    const idx = indexFromEvent(e);
-    if (idx !== hoveredIdx) {
-      hoveredIdx = idx;
+
+  function selectIndex(idx, emit = false) {
+    if (idx < 0 || idx >= options.length || options[idx].disabled) return;
+    if (idx === selected) return;
+    selected = idx;
+    paint();
+    if (emit) onChange(options[selected].value, selected);
+  }
+
+  function setValue(val, emit = false) {
+    const idx = options.findIndex((o) => o.value === val || String(o.value) === String(val));
+    if (idx >= 0) selectIndex(idx, emit);
+  }
+
+  const indexAt = (e) => {
+    const rect = element.getBoundingClientRect();
+    const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+    return clamp(Math.floor(rx * options.length), 0, Math.max(0, options.length - 1));
+  };
+
+  element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    element.focus({ preventScroll: true });
+    selectIndex(indexAt(e), true);
+  });
+  element.addEventListener('pointermove', (e) => {
+    const idx = indexAt(e);
+    if (idx !== hoverIdx) {
+      hoverIdx = idx;
       paint();
     }
   });
-  slot.addEventListener('pointerleave', () => {
-    hoveredIdx = -1;
+  element.addEventListener('pointerleave', () => {
+    hoverIdx = -1;
     paint();
   });
-  slot.addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    const dir = e.key === 'ArrowRight' ? 1 : -1;
-    for (let step = 1; step <= options.length; step++) {
-      const idx = (selected + dir * step + options.length) % options.length;
-      if (!options[idx].disabled) {
-        e.preventDefault();
-        setSelected(idx, true);
-        return;
+  element.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      for (let step = 1; step <= options.length; step++) {
+        const next = (selected + step) % options.length;
+        if (!options[next].disabled) {
+          selectIndex(next, true);
+          break;
+        }
+      }
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      for (let step = 1; step <= options.length; step++) {
+        const prev = (selected - step + options.length) % options.length;
+        if (!options[prev].disabled) {
+          selectIndex(prev, true);
+          break;
+        }
       }
     }
   });
 
-  const obs = observeResize(slot, paint);
-  if (options[selected]) {
-    slot.dataset.value = String(options[selected].value);
-    slot.setAttribute('aria-valuetext', options[selected].label);
-  }
   paint();
-
   return {
-    element: slot,
+    element,
     paint,
     getValue: () => options[selected]?.value,
     getSelected: () => selected,
     setValue,
-    setSelected,
-    setLabel(next) {
-      label = String(next ?? '');
-      if (caption) caption.textContent = label;
-      if (label) slot.setAttribute('aria-label', label);
-    },
+    setSelected: selectIndex,
     setOptions(next) {
       options = normalizeOptions(next);
       selected = clamp(selected, 0, Math.max(0, options.length - 1));
       paint();
     },
-    setStyle(next = {}) {
-      if (next.bg) bg = next.bg;
-      if (next.selectedBg || next.colour) selectedBg = next.selectedBg ?? next.colour;
-      paint();
-    },
     onChange(cb) {
       onChange = typeof cb === 'function' ? cb : () => {};
     },
     destroy() {
-      obs?.disconnect();
-      element.replaceChildren();
+      cleanup();
     },
   };
 }
 
-/** Port of manifold/ui/widgets/numberbox.lua: rounded box with flanking −/+ buttons,
- *  vertical dividers, top 9px label + 13px colored value, vertical drag + double-click edit/reset. */
-export function mountNumberBox(element, spec = {}) {
-  element.classList?.add?.('mf-numberbox');
-  const canvas = document.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = '100%';
-  canvas.style.height = '100%';
-  element.replaceChildren(canvas);
-  element.tabIndex = 0;
-  element.setAttribute('role', 'spinbutton');
+// ── Radio Group (ported from radio.lua — radio dots + labels) ────────────────
 
-  const min = spec.min ?? 0;
-  const max = spec.max ?? 999;
-  const step = spec.step ?? 1;
-  const defaultValue = clamp(Number(spec.defaultValue ?? spec.value ?? min), min, max);
-  let value = clamp(Number(spec.value ?? defaultValue), min, max);
-  let label = spec.label ?? '';
-  const suffix = spec.suffix ?? (spec.unit ? ` ${spec.unit}` : '');
-  let colour = spec.colour ?? '#38bdf8';
-  let bg = spec.bg ?? '#1e293b';
-  const radius = spec.radius ?? 4;
-  let hoveredZone = null; // 'minus' | 'plus' | 'value' | null
-  let dragging = false;
-  let editing = false;
-  let startY = 0;
-  let startValue = value;
+export function mountRadio(element, spec = {}) {
+  let options = normalizeOptions(spec.options ?? []);
+  let selected = 0;
+  if (spec.value !== undefined) {
+    const idx = options.findIndex((o) => o.value === spec.value);
+    if (idx >= 0) selected = idx;
+  } else if (spec.selected !== undefined) {
+    selected = clamp(Math.floor(Number(spec.selected)), 0, Math.max(0, options.length - 1));
+  }
+  let hoverIdx = -1;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
-  if (Number.isFinite(min)) element.setAttribute('aria-valuemin', String(min));
-  if (Number.isFinite(max)) element.setAttribute('aria-valuemax', String(max));
+  element.tabIndex = 0;
+  element.setAttribute('role', 'radiogroup');
+  if (spec.label) element.setAttribute('aria-label', spec.label);
 
-  function formatVal(v) {
-    if (typeof spec.format === 'function') return spec.format(v);
-    const digits = step >= 1 ? 0 : Math.min(3, Math.ceil(-Math.log10(step)));
-    return `${v.toFixed(digits)}${suffix}`;
-  }
+  const { paint, cleanup } = setupCanvas(element, 'mf-radio', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 200, 24);
+    const theme = resolveTheme(element);
+    const n = Math.max(1, options.length);
+    const r = theme.radii.control;
+    const segW = w / n;
+    const fontSize = Math.min(11, Math.max(9.5, Math.floor(h * 0.45)));
 
-  function btnWidthOf(w) {
-    return Math.min(24, Math.max(18, Math.floor(w * 0.2)));
-  }
+    for (let i = 0; i < options.length; i++) {
+      const opt = options[i];
+      const x = Math.round(i * segW);
+      const sw = Math.max(1, Math.round((i + 1) * segW) - x - (i < n - 1 ? 4 : 0));
+      const isSel = i === selected;
+      const isHov = i === hoverIdx && !opt.disabled;
 
-  function paint() {
-    const w = element.clientWidth || 130;
-    const h = element.clientHeight || 34;
-    const ctx = contextFor(canvas, w, h);
-    const btnW = btnWidthOf(w);
+      fillRoundedRect(
+        ctx,
+        x + 0.5,
+        0.5,
+        sw - 1,
+        h - 1,
+        r,
+        isHov ? theme.surfaces.controlHover : isSel ? theme.surfaces.control : theme.surfaces.well,
+      );
+      strokeRoundedRect(
+        ctx,
+        x + 0.5,
+        0.5,
+        sw - 1,
+        h - 1,
+        r,
+        isSel ? theme.accent : theme.surfaces.border,
+        1,
+      );
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, bg);
-
-    // Minus button
-    if (hoveredZone === 'minus') {
-      fillRoundedRect(ctx, 1, 1, btnW - 1, h - 2, radius - 1, brighten(bg, 16));
-    }
-    drawText(
-      ctx,
-      '−',
-      0,
-      0,
-      btnW,
-      h,
-      hoveredZone === 'minus' ? 0xfff8fafc : 0xff94a3b8,
-      'center',
-      14,
-    );
-
-    // Plus button
-    if (hoveredZone === 'plus') {
-      fillRoundedRect(ctx, w - btnW, 1, btnW - 1, h - 2, radius - 1, brighten(bg, 16));
-    }
-    drawText(
-      ctx,
-      '+',
-      w - btnW,
-      0,
-      btnW,
-      h,
-      hoveredZone === 'plus' ? 0xfff8fafc : 0xff94a3b8,
-      'center',
-      14,
-    );
-
-    // Separator lines (brighten(bg, 30) from numberbox.lua)
-    ctx.fillStyle = rgba(brighten(bg, 30));
-    ctx.fillRect(btnW, 3, 1, h - 6);
-    ctx.fillRect(w - btnW - 1, 3, 1, h - 6);
-
-    // Label + value
-    const innerX = btnW + 2;
-    const innerW = Math.max(0, w - btnW * 2 - 4);
-    if (label) {
-      drawText(ctx, label, innerX, 1, innerW, Math.floor(h * 0.4), 0xff94a3b8, 'center', 9.5);
-    }
-    const valY = label ? Math.floor(h * 0.34) : 0;
-    const valH = label ? Math.floor(h * 0.66) : h;
-    const valCol = dragging ? brighten(colour, 28) : colour;
-    drawText(ctx, formatVal(value), innerX, valY, innerW, valH, valCol, 'center', 12.5);
-
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, dragging ? colour : brighten(bg, 22), 1);
-  }
-
-  function syncAria() {
-    element.setAttribute('aria-valuenow', String(value));
-    element.setAttribute('aria-valuetext', formatVal(value));
-    if (label) element.setAttribute('aria-label', label);
-    element.dataset.value = String(value);
-  }
-
-  function setValue(next, emit = false) {
-    const snapped = clamp(snapToStep(Number(next), step), min, max);
-    if (!Number.isFinite(snapped)) return;
-    const changed = snapped !== value;
-    value = snapped;
-    syncAria();
-    paint();
-    if (emit && changed) onChange(value);
-  }
-
-  function zoneAt(event) {
-    const rect = element.getBoundingClientRect?.() ?? {
-      left: 0,
-      width: element.clientWidth || 130,
-    };
-    const mx = (event.clientX ?? 0) - rect.left;
-    const btnW = btnWidthOf(rect.width);
-    if (mx < btnW) return 'minus';
-    if (mx > rect.width - btnW) return 'plus';
-    return 'value';
-  }
-
-  function startInlineEdit() {
-    if (editing) return;
-    editing = true;
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'mf-numberbox-input';
-    input.value = String(value);
-    element.append(input);
-    input.focus();
-    input.select?.();
-    const commit = (apply) => {
-      if (!editing) return;
-      editing = false;
-      const parsed = Number.parseFloat(input.value);
-      input.remove();
-      if (apply && Number.isFinite(parsed)) setValue(parsed, true);
-      else paint();
-    };
-    input.addEventListener('blur', () => commit(true));
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        commit(true);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        commit(false);
+      // Radio outer ring + inner filled dot
+      const cx = x + 11;
+      const cy = h / 2;
+      ctx.strokeStyle = isSel ? theme.accent : theme.surfaces.borderStrong;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+      if (isSel) {
+        ctx.fillStyle = theme.accent;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+        ctx.fill();
       }
-    });
-  }
-
-  element.addEventListener('pointerdown', (e) => {
-    if (editing) return;
-    const zone = zoneAt(e);
-    if (zone === 'minus') {
-      setValue(value - step * (e.shiftKey ? 10 : 1), true);
-      return;
+      drawText(
+        ctx,
+        opt.label,
+        x + 20,
+        0,
+        Math.max(0, sw - 24),
+        h,
+        opt.disabled ? theme.ink.dim : isSel ? theme.ink.text : theme.ink.muted,
+        'left',
+        fontSize,
+      );
     }
-    if (zone === 'plus') {
-      setValue(value + step * (e.shiftKey ? 10 : 1), true);
-      return;
-    }
-    dragging = true;
-    startY = e.clientY ?? 0;
-    startValue = value;
-    element.setPointerCapture?.(e.pointerId);
-    paint();
   });
 
+  function selectIndex(idx, emit = false) {
+    if (idx < 0 || idx >= options.length || options[idx].disabled || idx === selected) return;
+    selected = idx;
+    paint();
+    if (emit) onChange(options[selected].value, selected);
+  }
+
+  const indexAt = (e) => {
+    const rect = element.getBoundingClientRect();
+    const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+    return clamp(Math.floor(rx * options.length), 0, Math.max(0, options.length - 1));
+  };
+
+  element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    element.focus({ preventScroll: true });
+    selectIndex(indexAt(e), true);
+  });
   element.addEventListener('pointermove', (e) => {
-    if (dragging) {
-      const dy = startY - (e.clientY ?? startY);
-      const pxPerStep = e.shiftKey ? 20 : 6;
-      const deltaSteps = Math.round(dy / pxPerStep);
-      setValue(startValue + deltaSteps * step, true);
-      return;
-    }
-    const z = zoneAt(e);
-    if (z !== hoveredZone) {
-      hoveredZone = z;
+    const idx = indexAt(e);
+    if (idx !== hoverIdx) {
+      hoverIdx = idx;
       paint();
     }
   });
-
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    paint();
-  };
-  element.addEventListener('pointerup', endDrag);
-  element.addEventListener('pointercancel', endDrag);
   element.addEventListener('pointerleave', () => {
-    hoveredZone = null;
-    if (!dragging) paint();
-  });
-  element.addEventListener('dblclick', (e) => {
-    if (zoneAt(e) === 'value') startInlineEdit();
+    hoverIdx = -1;
+    paint();
   });
   element.addEventListener('keydown', (e) => {
-    if (editing) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      selectIndex((selected + 1) % options.length, true);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectIndex((selected - 1 + options.length) % options.length, true);
+    }
+  });
+
+  paint();
+  return {
+    element,
+    paint,
+    getValue: () => options[selected]?.value,
+    getSelected: () => selected,
+    setValue(val, emit = false) {
+      const idx = options.findIndex((o) => o.value === val || String(o.value) === String(val));
+      if (idx >= 0) selectIndex(idx, emit);
+    },
+    setSelected: selectIndex,
+    onChange(cb) {
+      onChange = typeof cb === 'function' ? cb : () => {};
+    },
+    destroy() {
+      cleanup();
+    },
+  };
+}
+
+// ── NumberBox (ported from numberbox.lua — flanking −/+, vertical drag) ──────
+
+export function mountNumberBox(element, spec = {}) {
+  const min = spec.min ?? 0;
+  const max = spec.max ?? 100;
+  const step = spec.step ?? 1;
+  const defaultValue = spec.value ?? min;
+  const unit = spec.unit ?? '';
+  const format = typeof spec.format === 'function' ? spec.format : null;
+  let value = clamp(Number(defaultValue), min, max);
+  let label = spec.label ?? '';
+  let hoveredPart = '';
+  let dragging = false;
+  let dragStartY = 0;
+  let dragStartVal = value;
+  let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+
+  element.tabIndex = 0;
+  element.setAttribute('role', 'spinbutton');
+  element.setAttribute('aria-valuemin', String(min));
+  element.setAttribute('aria-valuemax', String(max));
+  element.setAttribute('aria-valuenow', String(value));
+  element.setAttribute('aria-label', label || 'Number');
+  element.style.touchAction = 'none';
+
+  const fmtVal = () => {
+    if (format) return format(value);
+    const num = step >= 1 ? String(Math.round(value)) : value.toFixed(step < 0.1 ? 2 : 1);
+    return unit ? `${num} ${unit}` : num;
+  };
+
+  const { paint, cleanup } = setupCanvas(element, 'mf-numberbox', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 128, 24);
+    const theme = resolveTheme(element);
+    const r = theme.radii.control;
+    const btnW = Math.min(22, Math.max(16, Math.round(h * 0.85)));
+
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+
+    // Flanking − and + cells
+    fillRoundedRect(
+      ctx,
+      1,
+      1,
+      btnW - 1,
+      h - 2,
+      r,
+      hoveredPart === 'minus' ? theme.surfaces.controlHover : theme.surfaces.control,
+    );
+    fillRoundedRect(
+      ctx,
+      w - btnW,
+      1,
+      btnW - 1,
+      h - 2,
+      r,
+      hoveredPart === 'plus' ? theme.surfaces.controlHover : theme.surfaces.control,
+    );
+    ctx.fillStyle = theme.surfaces.border;
+    ctx.fillRect(btnW, 1, 1, h - 2);
+    ctx.fillRect(w - btnW - 1, 1, 1, h - 2);
+
+    drawText(ctx, '−', 1, 0, btnW - 1, h, theme.ink.muted, 'center', 12);
+    drawText(ctx, '+', w - btnW, 0, btnW - 1, h, theme.ink.muted, 'center', 12);
+
+    const centerX = btnW + 2;
+    const centerW = Math.max(10, w - btnW * 2 - 4);
+    if (label && centerW >= 62) {
+      drawText(
+        ctx,
+        label,
+        centerX + 2,
+        0,
+        Math.floor(centerW * 0.48),
+        h,
+        theme.ink.muted,
+        'left',
+        10,
+      );
+      drawText(
+        ctx,
+        fmtVal(),
+        centerX + Math.floor(centerW * 0.46),
+        0,
+        Math.ceil(centerW * 0.54) - 2,
+        h,
+        dragging ? theme.accent : theme.ink.text,
+        'right',
+        11,
+      );
+    } else if (label) {
+      drawText(
+        ctx,
+        label,
+        centerX,
+        1,
+        centerW,
+        Math.floor(h * 0.42),
+        theme.ink.muted,
+        'center',
+        8.5,
+      );
+      drawText(
+        ctx,
+        fmtVal(),
+        centerX,
+        Math.floor(h * 0.36),
+        centerW,
+        Math.ceil(h * 0.62),
+        dragging ? theme.accent : theme.ink.text,
+        'center',
+        10.5,
+      );
+    } else {
+      drawText(
+        ctx,
+        fmtVal(),
+        centerX,
+        0,
+        centerW,
+        h,
+        dragging ? theme.accent : theme.ink.text,
+        'center',
+        11,
+      );
+    }
+
+    strokeRoundedRect(
+      ctx,
+      0.5,
+      0.5,
+      w - 1,
+      h - 1,
+      r,
+      dragging ? theme.accent : hoveredPart ? theme.surfaces.borderStrong : theme.surfaces.border,
+      1,
+    );
+  });
+
+  function setValue(next, emit = false) {
+    const n = Number(next);
+    if (!Number.isFinite(n)) return;
+    const snapped = step > 0 ? Math.round((n - min) / step) * step + min : n;
+    const clamped = clamp(Number(snapped.toFixed(6)), min, max);
+    if (clamped === value) return;
+    value = clamped;
+    element.setAttribute('aria-valuenow', String(value));
+    paint();
+    if (emit) onChange(value);
+  }
+
+  const partAt = (e) => {
+    const rect = element.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const w = Math.max(1, rect.width);
+    const btnW = Math.min(22, Math.max(16, Math.round(rect.height * 0.85)));
+    if (x <= btnW) return 'minus';
+    if (x >= w - btnW) return 'plus';
+    return 'center';
+  };
+
+  element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    element.focus({ preventScroll: true });
+    const part = partAt(e);
+    const mult = e.shiftKey ? 10 : 1;
+    if (part === 'minus') {
+      setValue(value - step * mult, true);
+      return;
+    }
+    if (part === 'plus') {
+      setValue(value + step * mult, true);
+      return;
+    }
+    dragging = true;
+    dragStartY = e.clientY;
+    dragStartVal = value;
+    element.setPointerCapture?.(e.pointerId);
+    paint();
+  });
+  element.addEventListener('pointermove', (e) => {
+    if (dragging) {
+      const dy = dragStartY - e.clientY;
+      const scale = e.shiftKey ? 0.25 : 1;
+      const deltaSteps = Math.round((dy / 4) * scale);
+      setValue(dragStartVal + deltaSteps * step, true);
+      return;
+    }
+    const next = partAt(e);
+    if (next !== hoveredPart) {
+      hoveredPart = next;
+      paint();
+    }
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, () => {
+      if (dragging) {
+        dragging = false;
+        paint();
+      }
+    });
+  }
+  element.addEventListener('pointerleave', () => {
+    if (!dragging) {
+      hoveredPart = '';
+      paint();
+    }
+  });
+  element.addEventListener('dblclick', () => setValue(defaultValue, true));
+  element.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    setValue(value + (e.deltaY < 0 ? step : -step) * (e.shiftKey ? 10 : 1), true);
+  });
+  element.addEventListener('keydown', (e) => {
     const mult = e.shiftKey ? 10 : 1;
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
@@ -599,16 +783,10 @@ export function mountNumberBox(element, spec = {}) {
     } else if (e.key === 'End') {
       e.preventDefault();
       setValue(max, true);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      startInlineEdit();
     }
   });
 
-  const obs = observeResize(element, paint);
-  syncAria();
   paint();
-
   return {
     element,
     paint,
@@ -616,231 +794,285 @@ export function mountNumberBox(element, spec = {}) {
     setValue,
     setLabel(next) {
       label = String(next ?? '');
-      syncAria();
-      paint();
-    },
-    setStyle(next = {}) {
-      if (next.colour) colour = next.colour;
-      if (next.bg) bg = next.bg;
       paint();
     },
     onChange(cb) {
       onChange = typeof cb === 'function' ? cb : () => {};
     },
     destroy() {
-      obs?.disconnect();
-      element.replaceChildren();
+      cleanup();
     },
   };
 }
 
-/** Port of manifold/ui/widgets/button.lua: rounded studio button (radius 4),
- *  brighten(bg, 40) border, hover +25 / press -20, centered text + 1px shadow. */
-export function mountButton(element, spec = {}) {
-  element.classList?.add?.('mf-button');
-  const canvas = document.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = '100%';
-  canvas.style.height = '100%';
-  element.replaceChildren(canvas);
-  element.tabIndex = 0;
-  element.setAttribute('role', 'button');
+// ── Button (ported from button.lua — tactile action button) ──────────────────
 
-  const VARIANT_BG = {
-    default: '#334155',
-    primary: '#0284c7',
-    accent: '#7c3aed',
-    run: '#0f766e',
-    danger: '#b91c1c',
-  };
-  let label = spec.label ?? '';
-  let bg = spec.bg ?? VARIANT_BG[spec.variant ?? 'default'] ?? '#334155';
-  let textColour = spec.textColour ?? '#f8fafc';
-  const fontSize = spec.fontSize ?? 12;
-  const radius = spec.radius ?? 4;
-  let disabled = Boolean(spec.disabled);
-  let active = Boolean(spec.active);
+export function mountButton(element, spec = {}) {
+  let label = spec.label ?? 'Button';
+  const variant = spec.variant ?? 'default';
+  let bgOverride = spec.bg ?? null;
   let hovered = false;
   let pressed = false;
   let onClick = typeof spec.onClick === 'function' ? spec.onClick : () => {};
 
-  function paint() {
-    const w = element.clientWidth || 120;
-    const h = element.clientHeight || 28;
-    const ctx = contextFor(canvas, w, h);
-    let fill = active ? brighten(bg, 22) : bg;
-    if (disabled) fill = darken(fill, 40);
-    else if (pressed) fill = darken(fill, 20);
-    else if (hovered) fill = brighten(fill, 22);
+  element.tabIndex = 0;
+  element.setAttribute('role', 'button');
+  element.setAttribute('aria-label', label);
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, fill);
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, brighten(fill, 38), 1);
+  const { paint, cleanup } = setupCanvas(element, 'mf-button', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 96, 24);
+    const theme = resolveTheme(element);
+    const accent = bgOverride ?? (variant === 'danger' ? theme.status.err : theme.accent);
 
-    drawText(ctx, label, 1, 1, w, h, 0xb0000000, 'center', fontSize);
-    drawText(ctx, label, 0, 0, w, h, disabled ? '#94a3b8' : textColour, 'center', fontSize);
+    if (typeof theme.renderers?.button === 'function') {
+      theme.renderers.button(ctx, {
+        width: w,
+        height: h,
+        label,
+        accent,
+        variant,
+        hovered,
+        pressed,
+        theme,
+      });
+      return;
+    }
+
+    const r = theme.radii.control;
+    const isAccent = variant === 'accent' || variant === 'primary' || variant === 'danger';
+    let bg;
+    if (bgOverride) {
+      bg = pressed
+        ? mixHex(bgOverride, '#000000', 0.2)
+        : hovered
+          ? mixHex(bgOverride, '#ffffff', 0.1)
+          : bgOverride;
+    } else if (isAccent) {
+      bg = pressed
+        ? mixHex(accent, '#000000', 0.18)
+        : hovered
+          ? mixHex(accent, '#ffffff', 0.12)
+          : accent;
+    } else {
+      bg = pressed
+        ? theme.surfaces.controlActive
+        : hovered
+          ? theme.surfaces.controlHover
+          : theme.surfaces.control;
+    }
+    const border =
+      isAccent || bgOverride ? bg : hovered ? theme.surfaces.borderStrong : theme.surfaces.border;
+    const ink = isAccent || bgOverride ? theme.ink.accentInk : theme.ink.text;
+
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
+    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
+    const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
+    drawText(ctx, label, 6, pressed ? 0.5 : 0, Math.max(0, w - 12), h, ink, 'center', fontSize);
+  });
+
+  element.addEventListener('click', () => onClick());
+  element.addEventListener('pointerdown', () => {
+    pressed = true;
+    paint();
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) {
+    element.addEventListener(ev, () => {
+      if (ev === 'pointerleave') hovered = false;
+      pressed = false;
+      paint();
+    });
   }
-
-  element.setAttribute('aria-label', label || 'Button');
   element.addEventListener('pointerenter', () => {
     hovered = true;
     paint();
   });
-  element.addEventListener('pointerleave', () => {
-    hovered = false;
-    pressed = false;
-    paint();
-  });
-  element.addEventListener('pointerdown', () => {
-    if (disabled) return;
-    pressed = true;
-    paint();
-  });
-  element.addEventListener('pointerup', () => {
-    pressed = false;
-    paint();
-  });
-  element.addEventListener('click', (event) => {
-    if (!disabled) onClick(event);
-  });
   element.addEventListener('keydown', (e) => {
-    if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+    if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
-      onClick(e);
+      onClick();
     }
   });
 
-  const obs = observeResize(element, paint);
   paint();
-
   return {
     element,
     paint,
     setLabel(next) {
       label = String(next ?? '');
-      element.setAttribute('aria-label', label || 'Button');
-      paint();
-    },
-    setActive(next) {
-      active = Boolean(next);
-      paint();
-    },
-    setDisabled(next) {
-      disabled = Boolean(next);
+      element.setAttribute('aria-label', label);
       paint();
     },
     setBg(next) {
-      bg = next;
+      bgOverride = next ?? null;
       paint();
     },
     onClick(cb) {
       onClick = typeof cb === 'function' ? cb : () => {};
     },
     destroy() {
-      obs?.disconnect();
-      element.replaceChildren();
+      cleanup();
     },
   };
 }
 
-/** Port of manifold/ui/widgets/knob.lua: -135°..+135° rotary arc dial with pointer,
- *  vertical drag + Shift fine + double-click reset. */
-export function mountKnob(element, spec = {}) {
-  element.classList?.add?.('mf-knob');
-  const canvas = document.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = '100%';
-  canvas.style.height = '100%';
-  element.replaceChildren(canvas);
-  element.tabIndex = 0;
-  element.setAttribute('role', 'slider');
+// ── Knob (ported from knob.lua — 270° rotary arc or skin renderer) ───────────
 
+export function mountKnob(element, spec = {}) {
   const min = spec.min ?? 0;
   const max = spec.max ?? 1;
   const step = spec.step ?? 0;
-  const defaultValue = clamp(Number(spec.defaultValue ?? spec.value ?? min), min, max);
-  let value = clamp(Number(spec.value ?? defaultValue), min, max);
+  const defaultValue = spec.value ?? min;
+  const unit = spec.unit ?? '';
+  const format = typeof spec.format === 'function' ? spec.format : null;
+  const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
+  const colourOverride = spec.colour ?? spec.color ?? null;
+  let value = clamp(Number(defaultValue), min, max);
   let label = spec.label ?? '';
-  const suffix = spec.suffix ?? '';
-  let colour = spec.colour ?? '#22d3ee';
-  let bg = spec.bg ?? '#1e293b';
-  let dragging = false;
   let hovered = false;
-  let startY = 0;
-  let startValue = value;
+  let dragging = false;
+  let dragStartY = 0;
+  let dragStartNorm = 0;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
-  const START_RAD = ((-135 - 90) * Math.PI) / 180;
-  const END_RAD = ((135 - 90) * Math.PI) / 180;
+  element.tabIndex = 0;
+  element.setAttribute('role', 'slider');
+  element.setAttribute('aria-valuemin', String(min));
+  element.setAttribute('aria-valuemax', String(max));
+  element.setAttribute('aria-valuenow', String(value));
+  element.setAttribute('aria-label', label || 'Knob');
+  element.style.touchAction = 'none';
 
-  function formatVal(v) {
-    if (typeof spec.format === 'function') return spec.format(v);
-    if (step >= 1) return `${Math.round(v)}${suffix}`;
-    return `${v.toFixed(2)}${suffix}`;
-  }
+  const toNorm = (v) => clamp((v - min) / Math.max(1e-6, max - min), 0, 1);
+  const fmtVal = () => {
+    if (format) return format(value);
+    const num = step >= 1 ? String(Math.round(value)) : value.toFixed(2);
+    return unit ? `${num}${unit}` : num;
+  };
 
-  function paint() {
-    const w = element.clientWidth || 68;
-    const h = element.clientHeight || 76;
-    const ctx = contextFor(canvas, w, h);
+  const START_ANGLE = Math.PI * 0.75;
+  const SWEEP = Math.PI * 1.5;
+
+  const { paint, cleanup } = setupCanvas(element, 'mf-knob', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 66, 76);
+    const theme = resolveTheme(element);
+    const colour = paletteKey
+      ? resolvePalettePair(theme, paletteKey).colour
+      : (colourOverride ?? theme.accent);
+    const norm = toNorm(value);
+
+    if (typeof theme.renderers?.knob === 'function') {
+      theme.renderers.knob(ctx, {
+        width: w,
+        height: h,
+        unit: norm,
+        value,
+        min,
+        max,
+        colour,
+        label,
+        valueText: fmtVal(),
+        hovered,
+        dragging,
+        startAngle: START_ANGLE,
+        sweepAngle: SWEEP,
+        theme,
+      });
+      return;
+    }
+
     const cx = w / 2;
-    const cy = h * 0.4;
-    const r = Math.max(10, Math.min(w, h) * 0.32);
-    const t = clamp((value - min) / Math.max(1e-9, max - min), 0, 1);
-    const angle = START_RAD + t * (END_RAD - START_RAD);
+    const r = Math.max(12, Math.min(w * 0.36, (h - 24) * 0.44));
+    const cy = r + 6;
 
-    // Dial body
-    ctx.fillStyle = rgba(hovered ? brighten(bg, 10) : bg);
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = rgba(brighten(bg, 28));
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // Background track arc
-    ctx.strokeStyle = rgba(brighten(bg, 24));
-    ctx.lineWidth = 3;
+    // Background arc track
     ctx.lineCap = 'round';
+    ctx.strokeStyle = theme.surfaces.well;
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, START_RAD, END_RAD);
+    ctx.arc(cx, cy, r, START_ANGLE, START_ANGLE + SWEEP);
     ctx.stroke();
 
     // Active value arc
-    const activeCol = dragging ? brighten(colour, 22) : colour;
-    if (t > 0.002) {
-      ctx.strokeStyle = rgba(activeCol);
-      ctx.lineWidth = 3;
+    if (norm > 0.002) {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.arc(cx, cy, r, START_RAD, angle);
+      ctx.arc(cx, cy, r, START_ANGLE, START_ANGLE + norm * SWEEP);
       ctx.stroke();
     }
 
-    // Pointer line
-    ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 2;
+    // Center cap
+    ctx.fillStyle = dragging
+      ? theme.surfaces.controlActive
+      : hovered
+        ? theme.surfaces.controlHover
+        : theme.surfaces.control;
     ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * (r * 0.25), cy + Math.sin(angle) * (r * 0.25));
-    ctx.lineTo(cx + Math.cos(angle) * (r * 0.78), cy + Math.sin(angle) * (r * 0.78));
+    ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = dragging ? colour : theme.surfaces.border;
+    ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Value + label
-    drawText(ctx, formatVal(value), 0, Math.floor(h * 0.66), w, 14, 0xffe2e8f0, 'center', 10.5);
+    // Pointer indicator
+    const angle = START_ANGLE + norm * SWEEP;
+    ctx.strokeStyle = theme.ink.text;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * (r * 0.2), cy + Math.sin(angle) * (r * 0.2));
+    ctx.lineTo(cx + Math.cos(angle) * (r - 5), cy + Math.sin(angle) * (r - 5));
+    ctx.stroke();
+
+    // Value & label
+    ctx.font = `600 9.5px ${theme.typography.mono}`;
+    ctx.fillStyle = theme.ink.text;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(fmtVal(), cx, cy + r + 3);
     if (label) {
-      drawText(ctx, label, 0, Math.floor(h * 0.82), w, 13, 0xff94a3b8, 'center', 9.5);
+      ctx.font = `500 9.5px ${theme.typography.ui}`;
+      ctx.fillStyle = theme.ink.muted;
+      ctx.fillText(label, cx, Math.min(h - 11, cy + r + 15));
     }
-  }
+    ctx.textAlign = 'left';
+  });
 
   function setValue(next, emit = false) {
-    const snapped = clamp(snapToStep(Number(next), step), min, max);
-    if (!Number.isFinite(snapped)) return;
-    const changed = snapped !== value;
-    value = snapped;
+    const n = Number(next);
+    if (!Number.isFinite(n)) return;
+    const snapped = step > 0 ? Math.round((n - min) / step) * step + min : n;
+    const clamped = clamp(snapped, min, max);
+    if (clamped === value) return;
+    value = clamped;
     element.setAttribute('aria-valuenow', String(value));
-    element.setAttribute('aria-valuetext', formatVal(value));
     paint();
-    if (emit && changed) onChange(value);
+    if (emit) onChange(value);
   }
 
+  element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    element.focus({ preventScroll: true });
+    dragging = true;
+    dragStartY = e.clientY;
+    dragStartNorm = toNorm(value);
+    element.setPointerCapture?.(e.pointerId);
+    paint();
+  });
+  element.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const dy = dragStartY - e.clientY;
+    const sens = e.shiftKey ? 500 : 140;
+    const nextNorm = clamp(dragStartNorm + dy / sens, 0, 1);
+    setValue(min + nextNorm * (max - min), true);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, () => {
+      if (dragging) {
+        dragging = false;
+        paint();
+      }
+    });
+  }
   element.addEventListener('pointerenter', () => {
     hovered = true;
     paint();
@@ -849,158 +1081,277 @@ export function mountKnob(element, spec = {}) {
     hovered = false;
     paint();
   });
-  element.addEventListener('pointerdown', (e) => {
-    dragging = true;
-    startY = e.clientY ?? 0;
-    startValue = value;
-    element.setPointerCapture?.(e.pointerId);
-    paint();
-  });
-  element.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    const dy = startY - (e.clientY ?? startY);
-    const scale = e.shiftKey ? 500 : 150;
-    setValue(startValue + (dy / scale) * (max - min), true);
-  });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    paint();
-  };
-  element.addEventListener('pointerup', endDrag);
-  element.addEventListener('pointercancel', endDrag);
   element.addEventListener('dblclick', () => setValue(defaultValue, true));
+  element.addEventListener('keydown', (e) => {
+    const inc = (step || (max - min) / 50) * (e.shiftKey ? 0.2 : 1);
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      setValue(value + inc, true);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setValue(value - inc, true);
+    }
+  });
 
-  const obs = observeResize(element, paint);
-  element.setAttribute('aria-valuemin', String(min));
-  element.setAttribute('aria-valuemax', String(max));
-  if (label) element.setAttribute('aria-label', label);
   paint();
-
   return {
     element,
     paint,
     getValue: () => value,
     setValue,
-    setLabel(next) {
-      label = String(next ?? '');
-      paint();
-    },
     onChange(cb) {
       onChange = typeof cb === 'function' ? cb : () => {};
     },
     destroy() {
-      obs?.disconnect();
-      element.replaceChildren();
+      cleanup();
     },
   };
 }
 
-/** Port of manifold/ui/widgets/xypad.lua: #0d1420 pad, #1a1a3a 4x4 grid,
- *  crosshair, translucent quadrant fill, white/accent drag handle. */
-export function mountXYPad(element, spec = {}) {
-  element.classList?.add?.('mf-xypad');
-  const canvas = document.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = '100%';
-  canvas.style.height = '100%';
-  element.replaceChildren(canvas);
-  element.tabIndex = 0;
+// ── Donut (ported from donut.lua — circular looper ring + playhead) ──────────
 
+export function mountDonut(element, spec = {}) {
+  let playhead = clamp(Number(spec.playhead ?? 0.28), 0, 1);
+  let peaks = Array.isArray(spec.peaks) ? spec.peaks : null;
+  let label = spec.label ?? 'LOOP';
+  const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
+  const colourOverride = spec.ringColour ?? spec.colour ?? null;
+  let dragging = false;
+  let onSeek = typeof spec.onSeek === 'function' ? spec.onSeek : () => {};
+
+  if (!peaks) {
+    peaks = Array.from({ length: 64 }, (_, i) => {
+      const a = (i / 64) * Math.PI * 2;
+      return 0.25 + 0.6 * Math.abs(Math.sin(a * 3 + 0.4) * Math.cos(a * 2));
+    });
+  }
+
+  element.tabIndex = 0;
+  element.setAttribute('role', 'slider');
+  element.setAttribute('aria-label', label || 'Loop Donut');
+  element.style.touchAction = 'none';
+
+  const { paint, cleanup } = setupCanvas(element, 'mf-donut', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 82, 82);
+    const theme = resolveTheme(element);
+    const colour = paletteKey
+      ? resolvePalettePair(theme, paletteKey).colour
+      : (colourOverride ?? theme.accent);
+    const cx = w / 2;
+    const cy = h / 2;
+    const outerR = Math.min(w, h) * 0.44;
+    const innerR = outerR * 0.56;
+    const midR = (outerR + innerR) / 2;
+
+    // Base ring cavity
+    ctx.fillStyle = theme.surfaces.well;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Waveform radial bars around ring
+    const n = peaks.length;
+    for (let i = 0; i < n; i++) {
+      const t = i / n;
+      const a = t * Math.PI * 2 - Math.PI / 2;
+      const amp = clamp(peaks[i], 0.05, 1) * (outerR - innerR) * 0.46;
+      const r0 = midR - amp;
+      const r1 = midR + amp;
+      ctx.strokeStyle = t <= playhead ? colour : withAlpha(colour, 0.35);
+      ctx.lineWidth = Math.max(1.2, (Math.PI * 2 * midR) / (n * 1.7));
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.stroke();
+    }
+
+    // Center cutout
+    ctx.fillStyle = theme.surfaces.panel;
+    ctx.beginPath();
+    ctx.arc(cx, cy, innerR - 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Playhead needle
+    const pa = playhead * Math.PI * 2 - Math.PI / 2;
+    ctx.strokeStyle = theme.ink.text;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(pa) * innerR, cy + Math.sin(pa) * innerR);
+    ctx.lineTo(cx + Math.cos(pa) * outerR, cy + Math.sin(pa) * outerR);
+    ctx.stroke();
+
+    ctx.font = `600 9px ${theme.typography.mono}`;
+    ctx.fillStyle = theme.ink.text;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, cy - 4);
+    ctx.fillStyle = theme.ink.muted;
+    ctx.font = `500 8.5px ${theme.typography.mono}`;
+    ctx.fillText(`${Math.round(playhead * 100)}%`, cx, cy + 7);
+    ctx.textAlign = 'left';
+  });
+
+  const seekFromEvent = (e) => {
+    const rect = element.getBoundingClientRect();
+    const dx = e.clientX - (rect.left + rect.width / 2);
+    const dy = e.clientY - (rect.top + rect.height / 2);
+    let ang = Math.atan2(dy, dx) + Math.PI / 2;
+    if (ang < 0) ang += Math.PI * 2;
+    playhead = clamp(ang / (Math.PI * 2), 0, 1);
+    paint();
+    onSeek(playhead);
+  };
+
+  element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    dragging = true;
+    element.setPointerCapture?.(e.pointerId);
+    seekFromEvent(e);
+  });
+  element.addEventListener('pointermove', (e) => {
+    if (dragging) seekFromEvent(e);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, () => {
+      dragging = false;
+    });
+  }
+
+  paint();
+  return {
+    element,
+    paint,
+    getPlayhead: () => playhead,
+    setPlayhead(next) {
+      playhead = clamp(Number(next) || 0, 0, 1);
+      paint();
+    },
+    setPeaks(next) {
+      if (Array.isArray(next) && next.length) {
+        peaks = next;
+        paint();
+      }
+    },
+    onSeek(cb) {
+      onSeek = typeof cb === 'function' ? cb : () => {};
+    },
+    destroy() {
+      cleanup();
+    },
+  };
+}
+
+// ── XY Pad (ported from xypad.lua) ───────────────────────────────────────────
+
+export function mountXYPad(element, spec = {}) {
   let x = clamp(Number(spec.x ?? 0.5), 0, 1);
   let y = clamp(Number(spec.y ?? 0.5), 0, 1);
-  const title = spec.title ?? '';
+  const title = spec.title ?? 'XY';
   const xLabel = spec.xLabel ?? 'X';
   const yLabel = spec.yLabel ?? 'Y';
-  const handleColour = spec.handleColour ?? spec.colour ?? '#22d3ee';
-  const bgColour = spec.bgColour ?? '#0d1420';
-  const gridColour = spec.gridColour ?? '#1a1a3a';
-  const radius = spec.radius ?? 4;
+  const handleOverride = spec.handleColour ?? null;
   let dragging = false;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
-  function paint() {
-    const w = element.clientWidth || 226;
-    const h = element.clientHeight || 188;
-    const ctx = contextFor(canvas, w, h);
+  if (spec.height) element.style.height = `${spec.height}px`;
+  element.tabIndex = 0;
+  element.setAttribute('role', 'slider');
+  element.setAttribute('aria-label', `${title} ${xLabel}/${yLabel}`);
+  element.style.touchAction = 'none';
 
-    fillRoundedRect(ctx, 0, 0, w, h, radius, bgColour);
+  const { paint, cleanup } = setupCanvas(element, 'mf-xypad', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 180, 132);
+    const theme = resolveTheme(element);
+    const r = theme.radii.well;
+    const accent = handleOverride ?? theme.accent;
 
-    ctx.strokeStyle = rgba(gridColour);
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+
+    // 4×4 precision grid
+    ctx.strokeStyle = theme.surfaces.grid;
     ctx.lineWidth = 1;
     for (let i = 1; i < 4; i++) {
       const gx = Math.round((w * i) / 4) + 0.5;
       const gy = Math.round((h * i) / 4) + 0.5;
       ctx.beginPath();
-      ctx.moveTo(gx, 0);
-      ctx.lineTo(gx, h);
-      ctx.moveTo(0, gy);
-      ctx.lineTo(w, gy);
+      ctx.moveTo(gx, 1);
+      ctx.lineTo(gx, h - 1);
+      ctx.moveTo(1, gy);
+      ctx.lineTo(w - 1, gy);
       ctx.stroke();
     }
 
-    const px = x * w;
-    const py = (1 - y) * h;
+    const px = 6 + x * Math.max(1, w - 12);
+    const py = 6 + (1 - y) * Math.max(1, h - 12);
 
-    // Translucent quadrant fill
-    ctx.fillStyle = `${handleColour}22`;
-    ctx.fillRect(0, py, px, h - py);
+    // Subtle shaded active quadrant + crosshairs
+    ctx.fillStyle = withAlpha(accent, theme.mode === 'light' ? 0.14 : 0.12);
+    ctx.fillRect(1, py, Math.max(0, px - 1), Math.max(0, h - 1 - py));
 
-    // Active crosshair
-    ctx.strokeStyle = `${handleColour}88`;
+    ctx.strokeStyle = withAlpha(accent, 0.6);
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(px, 0);
-    ctx.lineTo(px, h);
-    ctx.moveTo(0, py);
-    ctx.lineTo(w, py);
+    ctx.moveTo(px, 1);
+    ctx.lineTo(px, h - 1);
+    ctx.moveTo(1, py);
+    ctx.lineTo(w - 1, py);
     ctx.stroke();
 
-    // Labels
-    if (title) drawText(ctx, title, 4, 4, w * 0.5, 14, handleColour, 'left', 11);
-    drawText(
-      ctx,
-      `${yLabel}: ${Math.round(y * 100)}%`,
-      w * 0.45,
-      4,
-      w * 0.55 - 4,
-      14,
-      `${handleColour}bb`,
-      'right',
-      9.5,
-    );
-    drawText(
-      ctx,
-      `${xLabel}: ${Math.round(x * 100)}%`,
-      4,
-      h - 16,
-      w * 0.6,
-      14,
-      `${handleColour}bb`,
-      'left',
-      9.5,
-    );
-
-    // Handle dot
-    ctx.fillStyle = dragging ? handleColour : '#ffffff';
+    // Puck
+    ctx.fillStyle = withAlpha(accent, 0.25);
     ctx.beginPath();
-    ctx.arc(px, py, dragging ? 7 : 5.5, 0, Math.PI * 2);
+    ctx.arc(px, py, dragging ? 10 : 8, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = theme.ink.text;
+    ctx.beginPath();
+    ctx.arc(px, py, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
 
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, radius, '#26314a', 1);
-  }
+    // Corner readouts
+    ctx.font = `600 9.5px ${theme.typography.mono}`;
+    ctx.fillStyle = accent;
+    ctx.textBaseline = 'top';
+    ctx.fillText(title, 6, 5);
+    ctx.fillStyle = theme.ink.muted;
+    ctx.textAlign = 'right';
+    ctx.fillText(`${yLabel}: ${Math.round(y * 100)}%`, w - 6, 5);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(`${xLabel}: ${Math.round(x * 100)}%`, 6, h - 4);
+    ctx.textBaseline = 'top';
 
-  function updateFromEvent(event) {
-    const rect = element.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 226, height: 188 };
-    const nx = clamp(((event.clientX ?? 0) - rect.left) / Math.max(1, rect.width), 0, 1);
-    const ny = clamp(1 - ((event.clientY ?? 0) - rect.top) / Math.max(1, rect.height), 0, 1);
-    if (nx === x && ny === y) return;
-    x = nx;
-    y = ny;
+    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, dragging ? accent : theme.surfaces.border, 1);
+  });
+
+  function setValues(nx, ny, emit = false) {
+    const cx = clamp(Number(nx), 0, 1);
+    const cy = clamp(Number(ny), 0, 1);
+    if (cx === x && cy === y) return;
+    x = cx;
+    y = cy;
     paint();
-    onChange(x, y);
+    if (emit) onChange(x, y);
   }
+
+  const updateFromEvent = (e) => {
+    const rect = element.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const ny = 1 - (e.clientY - rect.top) / Math.max(1, rect.height);
+    setValues(nx, ny, true);
+  };
 
   element.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    element.focus({ preventScroll: true });
     dragging = true;
     element.setPointerCapture?.(e.pointerId);
     updateFromEvent(e);
@@ -1008,112 +1359,105 @@ export function mountXYPad(element, spec = {}) {
   element.addEventListener('pointermove', (e) => {
     if (dragging) updateFromEvent(e);
   });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    paint();
-  };
-  element.addEventListener('pointerup', endDrag);
-  element.addEventListener('pointercancel', endDrag);
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, () => {
+      if (dragging) {
+        dragging = false;
+        paint();
+      }
+    });
+  }
 
-  const obs = observeResize(element, paint);
   paint();
-
   return {
     element,
     paint,
     getValues: () => ({ x, y }),
-    setValues(nx, ny, emit = false) {
-      x = clamp(Number(nx), 0, 1);
-      y = clamp(Number(ny), 0, 1);
-      paint();
-      if (emit) onChange(x, y);
-    },
+    setValues,
     onChange(cb) {
       onChange = typeof cb === 'function' ? cb : () => {};
     },
     destroy() {
-      obs?.disconnect();
-      element.replaceChildren();
+      cleanup();
     },
   };
 }
 
-/** Port of manifold/ui/widgets/meter.lua: level meter with peak hold tick. */
-export function mountMeter(element, spec = {}) {
-  const orientation = spec.orientation === 'vertical' ? 'vertical' : 'horizontal';
-  element.classList?.add?.('mf-meter');
-  if (orientation === 'vertical') element.classList?.add?.('vertical');
-  const canvas = document.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = '100%';
-  canvas.style.height = '100%';
-  element.replaceChildren(canvas);
+// ── Meter (ported from meter.lua — peak-hold LED bar) ────────────────────────
 
+export function mountMeter(element, spec = {}) {
   let value = clamp(Number(spec.value ?? 0), 0, 1);
   let peak = value;
-  const colour = spec.colour ?? '#22c55e';
-  const bg = spec.bg ?? '#1e293b';
+  const orientation = spec.orientation ?? 'horizontal';
+  const colourOverride = spec.colour ?? null;
   const showPeak = spec.showPeak !== false;
-  const decay = spec.decay ?? 0.92;
 
-  function paint() {
-    const w = element.clientWidth || (orientation === 'vertical' ? 14 : 180);
-    const h = element.clientHeight || (orientation === 'vertical' ? 120 : 12);
-    const ctx = contextFor(canvas, w, h);
-    fillRoundedRect(ctx, 0, 0, w, h, 3, bg);
+  const { paint, cleanup } = setupCanvas(element, 'mf-meter', (canvas) => {
+    const { ctx, w, h } = getCtx(canvas, element, 100, 12);
+    const theme = resolveTheme(element);
+    const r = theme.radii.control;
+    const fillCol = colourOverride ?? theme.status.live;
 
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
     if (orientation === 'vertical') {
-      const fillH = Math.round(h * value);
-      if (fillH > 0) fillRoundedRect(ctx, 0, h - fillH, w, fillH, 3, colour);
-      if (showPeak && peak > 0.01) {
-        const py = Math.max(0, Math.round(h * (1 - peak)) - 1);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(0, py, w, 2);
+      const fh = Math.round((h - 2) * value);
+      if (fh > 0) fillRoundedRect(ctx, 1, h - 1 - fh, w - 2, fh, r, fillCol);
+      if (showPeak && peak > 0.02) {
+        const py = Math.round(h - 2 - (h - 3) * peak);
+        ctx.fillStyle = peak > 0.88 ? theme.status.err : theme.status.warn;
+        ctx.fillRect(1, py, w - 2, 2);
       }
     } else {
-      const fillW = Math.round(w * value);
-      if (fillW > 0) fillRoundedRect(ctx, 0, 0, fillW, h, 3, colour);
-      if (showPeak && peak > 0.01) {
-        const px = Math.max(0, Math.round(w * peak) - 1);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(px, 0, 2, h);
+      const fw = Math.round((w - 2) * value);
+      if (fw > 0) {
+        const g = ctx.createLinearGradient(1, 0, w - 1, 0);
+        g.addColorStop(0, fillCol);
+        g.addColorStop(0.75, fillCol);
+        g.addColorStop(0.9, theme.status.warn);
+        g.addColorStop(1, theme.status.err);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.roundRect(1, 1, fw, h - 2, Math.min(r, fw / 2, (h - 2) / 2));
+        ctx.fill();
+      }
+      if (showPeak && peak > 0.02) {
+        const px = clamp(Math.round(1 + (w - 3) * peak), 1, w - 3);
+        ctx.fillStyle = peak > 0.88 ? theme.status.err : theme.status.warn;
+        ctx.fillRect(px, 1, 2, h - 2);
       }
     }
-  }
+    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.border, 1);
+  });
 
-  const obs = observeResize(element, paint);
   paint();
-
   return {
     element,
     paint,
     getValue: () => value,
     setValue(next) {
-      value = clamp(Number(next), 0, 1);
-      peak = value >= peak ? value : Math.max(value, peak * decay);
+      value = clamp(Number(next) || 0, 0, 1);
+      peak = Math.max(value, peak * (spec.decay ?? 0.96));
       paint();
     },
     destroy() {
-      obs?.disconnect();
-      element.replaceChildren();
+      cleanup();
     },
   };
 }
 
-/** Zero-boilerplate Manifold card panel for app-level controls (MIDI ports, sync,
- *  tempo, brightness, channels, actions) composed purely from real Manifold widgets. */
+// ── SettingsPanel (composes all real Manifold widgets) ───────────────────────
+
 export function mountSettingsPanel(element, spec = {}) {
-  const { title = '', meta = '', accent = '', columns = 2, items = [] } = spec;
+  const { title = '', meta = '', accent = '', columns = 2, bare = false, items = [] } = spec;
   const listeners = new Set();
   const controls = {};
   const values = {};
 
   const card = document.createElement('section');
-  card.className = 'mf-card';
+  card.className = bare ? 'mf-stack' : 'mf-card';
 
   let metaEl = null;
-  if (title || meta) {
+  if (!bare && (title || meta)) {
     const head = document.createElement('div');
     head.className = 'mf-card-head';
     const titleEl = document.createElement('h3');
@@ -1140,61 +1484,48 @@ export function mountSettingsPanel(element, spec = {}) {
 
   for (const item of items) {
     const slot = document.createElement('div');
-    if (item.span === 'full') slot.classList.add('mf-span-full');
+    if (item.span === 'full') slot.className = 'mf-span-full';
     body.append(slot);
+    let handle = null;
 
-    let handle;
     if (item.type === 'slider') {
       slot.classList.add('mf-slider');
-      const pair = item.palette ? MANIFOLD_PALETTE[item.palette] : null;
-      handle = mountCompactSlider(slot, {
-        ...item,
-        style: {
-          colour: item.colour ?? pair?.colour ?? (accent || MANIFOLD_PALETTE.blue.colour),
-          bg: item.bg ?? pair?.bg ?? MANIFOLD_PALETTE.blue.bg,
-          ...(item.style ?? {}),
-        },
-      });
+      handle = mountCompactSlider(slot, item);
       values[item.key] = handle.getValue();
       handle.onChange((val) => {
         item.onChange?.(val);
         emit(item.key, val);
       });
     } else if (item.type === 'dropdown' || item.type === 'select') {
-      handle = mountDropdown(slot, {
-        ...item,
-        colour: item.colour ?? (accent || '#38bdf8'),
-      });
+      handle = mountDropdown(slot, item);
       values[item.key] = handle.getValue();
-      handle.onChange((val) => {
-        item.onChange?.(val);
+      handle.onChange((val, idx) => {
+        item.onChange?.(val, idx);
         emit(item.key, val);
       });
     } else if (item.type === 'segmented') {
-      handle = mountSegmented(slot, {
-        ...item,
-        selectedBg: item.selectedBg ?? item.colour ?? (accent || '#38bdf8'),
-      });
+      handle = mountSegmented(slot, item);
       values[item.key] = handle.getValue();
-      handle.onChange((val) => {
-        item.onChange?.(val);
+      handle.onChange((val, idx) => {
+        item.onChange?.(val, idx);
+        emit(item.key, val);
+      });
+    } else if (item.type === 'radio') {
+      handle = mountRadio(slot, item);
+      values[item.key] = handle.getValue();
+      handle.onChange((val, idx) => {
+        item.onChange?.(val, idx);
         emit(item.key, val);
       });
     } else if (item.type === 'toggle') {
-      handle = mountToggle(slot, {
-        ...item,
-        onColour: item.onColour ?? item.colour ?? (accent || '#0ea5e9'),
-      });
+      handle = mountToggle(slot, item);
       values[item.key] = handle.getValue();
       handle.onChange((val) => {
         item.onChange?.(val);
         emit(item.key, val);
       });
     } else if (item.type === 'number') {
-      handle = mountNumberBox(slot, {
-        ...item,
-        colour: item.colour ?? (accent || '#38bdf8'),
-      });
+      handle = mountNumberBox(slot, item);
       values[item.key] = handle.getValue();
       handle.onChange((val) => {
         item.onChange?.(val);
@@ -1203,17 +1534,14 @@ export function mountSettingsPanel(element, spec = {}) {
     } else if (item.type === 'button') {
       handle = mountButton(slot, item);
     } else if (item.type === 'knob') {
-      handle = mountKnob(slot, { ...item, colour: item.colour ?? (accent || '#22d3ee') });
+      handle = mountKnob(slot, item);
       values[item.key] = handle.getValue();
       handle.onChange((val) => {
         item.onChange?.(val);
         emit(item.key, val);
       });
     } else if (item.type === 'xypad') {
-      handle = mountXYPad(slot, {
-        ...item,
-        handleColour: item.handleColour ?? (accent || '#22d3ee'),
-      });
+      handle = mountXYPad(slot, item);
       values[item.key] = handle.getValues();
       handle.onChange((xv, yv) => {
         item.onChange?.(xv, yv);
@@ -1275,6 +1603,78 @@ export function mountSettingsPanel(element, spec = {}) {
       listeners.clear();
       for (const ctrl of Object.values(controls)) ctrl.destroy?.();
       card.remove();
+    },
+  };
+}
+
+// ── Tabs (ported from tabhost.lua — compact bottom-underlined tab strip) ─────
+
+export function mountTabs(element, spec = {}) {
+  const tabs = (spec.tabs ?? []).map((tab) => ({
+    key: String(tab.key ?? tab.id ?? ''),
+    label: tab.label ?? String(tab.key ?? tab.id ?? ''),
+  }));
+  let activeKey = spec.active ?? spec.value ?? tabs[0]?.key ?? '';
+  let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+
+  const wrap = document.createElement('div');
+  wrap.className = 'mf-tabs-wrap';
+  const bar = document.createElement('div');
+  bar.className = 'mf-tabbar';
+  bar.setAttribute('role', 'tablist');
+  const panels = new Map();
+  const buttons = new Map();
+
+  for (const tab of tabs) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mf-tab-btn';
+    btn.setAttribute('role', 'tab');
+    btn.textContent = tab.label;
+    btn.addEventListener('click', () => setActive(tab.key, true));
+    bar.append(btn);
+    buttons.set(tab.key, btn);
+
+    const pane = document.createElement('div');
+    pane.className = 'mf-tab-pane';
+    pane.setAttribute('role', 'tabpanel');
+    panels.set(tab.key, pane);
+  }
+
+  wrap.append(bar, ...panels.values());
+
+  function sync() {
+    for (const [key, btn] of buttons) {
+      const on = key === activeKey;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+    }
+    for (const [key, pane] of panels) {
+      pane.hidden = key !== activeKey;
+    }
+  }
+
+  function setActive(key, emit = false) {
+    if (!panels.has(key) || key === activeKey) return;
+    activeKey = key;
+    sync();
+    if (emit) onChange(activeKey);
+  }
+
+  element.replaceChildren(wrap);
+  sync();
+
+  return {
+    element: wrap,
+    panels: Object.fromEntries(panels),
+    getPanel: (key) => panels.get(key) ?? null,
+    getActive: () => activeKey,
+    setActive,
+    onChange(cb) {
+      onChange = typeof cb === 'function' ? cb : () => {};
+    },
+    destroy() {
+      wrap.remove();
     },
   };
 }
