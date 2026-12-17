@@ -720,6 +720,10 @@ const NODE_PRESENTATION = {
       { id: 19, label: 'Add wave source', choices: ['Prepared partials', 'Original additive'] },
     ],
   },
+  'audio-tap': {
+    label: 'Audio tap',
+    parameters: [],
+  },
 };
 
 if (Object.keys(NODE_PRESENTATION).length !== Object.keys(PORT_CATALOG).length) {

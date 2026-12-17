@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 126] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 127] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -899,6 +899,13 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 126] = [
         b: 0.0,
         arg_count: 0,
     },
+    WorkspaceType {
+        id: "audio-tap",
+        code: 131,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -1317,6 +1324,7 @@ impl NodeKind {
             Self::SlewAudio { .. } => "slew-audio",
             Self::PhraseGain { .. } => "phrase-gain",
             Self::DcBlocker { .. } => "dc-blocker",
+            Self::AudioTap => "audio-tap",
             Self::Panner { .. } => "panner",
             Self::Delay { .. } => "delay",
             Self::AdEnvelope => "ad-envelope",
@@ -1430,6 +1438,7 @@ impl NodeKind {
             },
             109 => Self::MidiSwitch { select: a as u32 },
             110 => Self::DcBlocker { cutoff_hz: a },
+            131 => Self::AudioTap,
             111 => Self::Panner {
                 pan: a,
                 law: b as u32,

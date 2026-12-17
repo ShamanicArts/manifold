@@ -9,6 +9,7 @@ export const attenuverterBias: AuthorPrimitive<'attenuverter-bias'>;
 export const audioFm: AuthorPrimitive<'audio-fm'>;
 export const audioSwitch: AuthorPrimitive<'audio-switch'>;
 export const audioSync: AuthorPrimitive<'audio-sync'>;
+export const audioTap: AuthorPrimitive<'audio-tap'>;
 export const bitCrusher: AuthorPrimitive<'bit-crusher'>;
 export const chorus: AuthorPrimitive<'chorus'>;
 export const clock: AuthorPrimitive<'clock'>;

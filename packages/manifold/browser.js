@@ -81,6 +81,7 @@ function player(context, host, close, extra = {}) {
     getControl: (control) => host.getControl(control),
     onControl: (listener) => host.onControl(listener),
     readMeters: (processorOrKey, count) => host.readMeters(processorOrKey, count),
+    readTap: (processorOrKey, frames) => host.readTap(processorOrKey, frames),
     ...extra,
     close,
   });

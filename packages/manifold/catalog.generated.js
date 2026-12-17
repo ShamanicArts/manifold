@@ -541,6 +541,24 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "audio-tap": {
+    "args": {},
+    "code": 131,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": []
+  },
   "bit-crusher": {
     "args": {},
     "code": 44,

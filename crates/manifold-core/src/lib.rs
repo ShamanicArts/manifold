@@ -18,6 +18,7 @@ pub mod ad_envelope;
 pub mod audio_fm;
 pub mod audio_switch;
 pub mod audio_sync;
+pub mod audio_tap;
 pub mod control_math;
 pub mod cv_compare;
 pub mod cv_range;
