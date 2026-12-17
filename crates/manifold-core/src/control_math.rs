@@ -513,14 +513,19 @@ pub const CLOCK_DIVISIONS: [f32; 10] = [
 ];
 
 /// A tempo clock: a phase ramp per division cycle, a one-sample tick at each
-/// cycle start and a gate for the first part of the cycle.
+/// cycle start and a gate for the first part of the cycle. Supports optional
+/// classic odd-step swing and DAW host transport PPQ phase-lock.
 pub struct Clock {
     sample_rate: f32,
     tempo: f32,
     division: u32,
     running: bool,
     pulse_width: f32,
-    phase: f64,
+    swing: f32,
+    sync_host: bool,
+    /// Continuous 2-step pair phase in `[0.0, 2.0)` so even/odd swing stays beat-locked.
+    pair_phase: f64,
+    in_odd_step: bool,
     reset_high: bool,
     pending_tick: bool,
     last: ClockOutput,
@@ -538,7 +543,10 @@ impl Clock {
             division: division.min(CLOCK_DIVISIONS.len() as u32 - 1),
             running: true,
             pulse_width: 0.5,
-            phase: 0.0,
+            swing: 0.0,
+            sync_host: false,
+            pair_phase: 0.0,
+            in_odd_step: false,
             reset_high: false,
             pending_tick: true,
             last: ClockOutput::default(),
@@ -551,6 +559,8 @@ impl Clock {
             1 => Some(self.division as f32),
             2 => Some(f32::from(self.running)),
             3 => Some(self.pulse_width),
+            4 => Some(self.swing),
+            5 => Some(f32::from(self.sync_host)),
             _ => None,
         }
     }
@@ -566,13 +576,47 @@ impl Clock {
             }
             2 if value == 0.0 || value == 1.0 => self.running = value == 1.0,
             3 if (0.05..=0.95).contains(&value) => self.pulse_width = value,
+            4 if (0.0..=0.75).contains(&value) => self.swing = value,
+            5 if value == 0.0 || value == 1.0 => self.sync_host = value == 1.0,
             _ => return false,
         }
         true
     }
 
+    pub fn sync_host_enabled(&self) -> bool {
+        self.sync_host
+    }
+
+    /// Lock clock tempo and (while playing) 2-step phase to the DAW host transport.
+    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+        if !self.sync_host || !transport.valid {
+            return;
+        }
+        if transport.tempo_bpm.is_finite() && transport.tempo_bpm > 0.0 {
+            self.tempo = (transport.tempo_bpm as f32).clamp(20.0, 300.0);
+        }
+        if transport.playing && transport.ppq_position.is_finite() {
+            let beats = f64::from(CLOCK_DIVISIONS[self.division as usize]);
+            let next_pair = (transport.ppq_position / beats).rem_euclid(2.0);
+            let split = 1.0 + f64::from(self.swing) * 0.5;
+            let next_odd = next_pair >= split;
+            // Fire a tick if we landed right on a step boundary after a seek or start
+            let step_dist = if next_odd {
+                next_pair - split
+            } else {
+                next_pair
+            };
+            if step_dist < 1e-6 {
+                self.pending_tick = true;
+            }
+            self.pair_phase = next_pair;
+            self.in_odd_step = next_odd;
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.phase = 0.0;
+        self.pair_phase = 0.0;
+        self.in_odd_step = false;
         self.reset_high = false;
         self.pending_tick = true;
         self.last = ClockOutput::default();
@@ -585,7 +629,8 @@ impl Clock {
     pub fn process_sample(&mut self, reset: f32, tempo_in: f32) -> ClockOutput {
         let reset_high = high(finite(reset));
         if reset_high && !self.reset_high {
-            self.phase = 0.0;
+            self.pair_phase = 0.0;
+            self.in_odd_step = false;
             self.pending_tick = true;
         }
         self.reset_high = reset_high;
@@ -594,15 +639,26 @@ impl Clock {
         } else {
             self.tempo
         };
-        let phase = self.phase as f32;
+        // Split point of a 2-step pair: 1.0 when straight, up to 1.375 at 0.75 swing.
+        let split = 1.0 + f64::from(self.swing) * 0.5;
+        let local_phase = if self.pair_phase < split {
+            (self.pair_phase / split) as f32
+        } else {
+            ((self.pair_phase - split) / (2.0 - split)) as f32
+        };
+        let phase = local_phase.clamp(0.0, 1.0);
         let tick = self.running && self.pending_tick;
         let gate = self.running && phase < self.pulse_width;
         if self.running {
             self.pending_tick = false;
             let increment = 1.0 / (self.cycle_seconds(tempo) as f64 * self.sample_rate as f64);
-            self.phase += increment;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
+            self.pair_phase += increment;
+            if self.pair_phase >= 2.0 {
+                self.pair_phase -= 2.0;
+                self.in_odd_step = false;
+                self.pending_tick = true;
+            } else if !self.in_odd_step && self.pair_phase >= split {
+                self.in_odd_step = true;
                 self.pending_tick = true;
             }
         }
@@ -753,5 +809,37 @@ mod tests {
         clock.set_parameter(2, 0.0);
         let held = clock.process_sample(1.0, 0.0).phase;
         assert_eq!(clock.process_sample(1.0, 0.0).phase, held);
+    }
+
+    #[test]
+    fn clock_swing_delays_odd_steps_and_host_transport_locks_ppq_phase() {
+        // 120 BPM quarter notes at 1 kHz = 500 samples/step, 1000 samples per 2-step pair.
+        // With swing = 0.5, split = 1.25 => odd step fires at sample 625 instead of 500,
+        // and next even step returns dead-on at sample 1000.
+        let mut clock = Clock::new(1000.0, 120.0, 2);
+        assert!(clock.set_parameter(4, 0.5));
+        let mut tick_samples = Vec::new();
+        for i in 0..1050 {
+            if clock.process_sample(0.0, 0.0).tick > 0.5 {
+                tick_samples.push(i);
+            }
+        }
+        assert_eq!(tick_samples, vec![0, 625, 1000]);
+
+        // Host transport sync locks phase to ppq_position.
+        assert!(clock.set_parameter(4, 0.0));
+        assert!(clock.set_parameter(5, 1.0));
+        let tr = manifold_node::TransportState {
+            valid: true,
+            playing: true,
+            tempo_bpm: 150.0,
+            ppq_position: 2.5,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+        };
+        clock.apply_host_transport(tr);
+        let out = clock.process_sample(0.0, 0.0);
+        assert!((out.phase - 0.5).abs() < 1e-4, "expected 0.5 phase, got {}", out.phase);
     }
 }

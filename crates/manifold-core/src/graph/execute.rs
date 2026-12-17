@@ -404,6 +404,15 @@ impl ExecutionPlan {
         }
         self.validate_events(events, frames)?;
         self.midi_output_events.clear();
+        if self.transport.valid {
+            for node in &mut self.nodes {
+                if node.active {
+                    if let Kernel::MidiArpeggiator(arp) = &mut node.kernel {
+                        arp.apply_host_transport(self.transport);
+                    }
+                }
+            }
+        }
         let [left_in, right_in] = input;
         let [left_out, right_out] = output;
         let mut position = 0;
@@ -1019,6 +1028,12 @@ impl ExecutionPlan {
                     }
                 }
                 Kernel::Clock(node) => {
+                    if self.transport.valid
+                        && node.sync_host_enabled()
+                        && current.sources[1].is_none()
+                    {
+                        node.apply_host_transport(self.transport);
+                    }
                     let (reset, tempo) = (source(0, 0), source(1, 0));
                     let (tick, gate) = current.additional_outputs.split_at_mut(1);
                     let (tick_left, tick_right) = tick[0].split_at_mut(self.max_frames);
@@ -1265,7 +1280,7 @@ impl ExecutionPlan {
                             .iter()
                             .any(|&slot| current.parameter_ports[slot].0 == 4)
                     {
-                        lfo.apply_host_tempo(self.transport.tempo_bpm);
+                        lfo.apply_host_transport(self.transport);
                     }
                     let (inverted, unipolar) = current.additional_outputs.split_at_mut(1);
                     let (inv_left, inv_right) = inverted[0].split_at_mut(self.max_frames);

@@ -5,6 +5,20 @@ use crate::midi_note_router::{MAX_OUTPUT_EVENTS, VOICES};
 
 const MAX_SEQUENCE: usize = VOICES * 4;
 
+/// Musical beat divisions for tempo-synced arpeggiation:
+/// 0: 1/1, 1: 1/2, 2: 1/4, 3: 1/8, 4: 1/16, 5: 1/32, 6: 1/8d, 7: 1/8t, 8: 1/16t.
+const ARP_DIVISION_BEATS: [f64; 9] = [
+    4.0,
+    2.0,
+    1.0,
+    0.5,
+    0.25,
+    0.125,
+    0.75,
+    1.0 / 3.0,
+    1.0 / 6.0,
+];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Note {
     active: bool,
@@ -29,6 +43,11 @@ pub struct MidiArpeggiator {
     octaves: u8,
     gate: f32,
     hold: bool,
+    sync: bool,
+    division: usize,
+    tempo: f64,
+    swing: f32,
+    swing_odd: bool,
     pressed: [Note; VOICES],
     latched: [Note; VOICES],
     sequence: [Note; MAX_SEQUENCE],
@@ -52,6 +71,11 @@ impl MidiArpeggiator {
             octaves: 1,
             gate: 0.6,
             hold: false,
+            sync: false,
+            division: 4, // 1/16
+            tempo: 120.0,
+            swing: 0.0,
+            swing_odd: false,
             pressed: [Note::default(); VOICES],
             latched: [Note::default(); VOICES],
             sequence: [Note::default(); MAX_SEQUENCE],
@@ -77,10 +101,32 @@ impl MidiArpeggiator {
         self.next_lane = 0;
         self.step_index = 0;
         self.direction = 1;
+        self.swing_odd = false;
         self.next_step = None;
         self.capture_pending = false;
         self.stamp = 0;
         self.random_state = 0x9e37_79b9_7f4a_7c15;
+    }
+
+    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+        if self.sync
+            && transport.valid
+            && transport.tempo_bpm.is_finite()
+            && transport.tempo_bpm > 0.0
+        {
+            self.tempo = transport.tempo_bpm.clamp(20.0, 300.0);
+        }
+    }
+
+    #[inline]
+    fn base_step_frames(&self) -> f64 {
+        if self.sync {
+            let beats = ARP_DIVISION_BEATS[self.division.min(ARP_DIVISION_BEATS.len() - 1)];
+            let seconds = beats * 60.0 / self.tempo.clamp(20.0, 300.0);
+            (seconds * self.sample_rate).max(1.0)
+        } else {
+            (self.sample_rate / f64::from(self.rate)).max(1.0)
+        }
     }
 
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
@@ -90,6 +136,10 @@ impl MidiArpeggiator {
             2 => Some(self.octaves as f32),
             3 => Some(self.gate),
             4 => Some(f32::from(self.hold)),
+            5 => Some(f32::from(self.sync)),
+            6 => Some(self.division as f32),
+            7 => Some(self.tempo as f32),
+            8 => Some(self.swing),
             _ => None,
         }
     }
@@ -119,6 +169,10 @@ impl MidiArpeggiator {
                     self.latched.fill(Note::default());
                 }
             }
+            5 => self.sync = value.clamp(0.0, 1.0) >= 0.5,
+            6 => self.division = discrete(value, 0.0, 8.0) as usize,
+            7 => self.tempo = f64::from(value.clamp(20.0, 300.0)),
+            8 => self.swing = value.clamp(0.0, 0.75),
             _ => return None,
         }
         Some(self.refresh_sequence(now, out))
@@ -211,6 +265,15 @@ impl MidiArpeggiator {
                 .map(|offset| (self.next_lane + offset) % VOICES)
                 .find(|&index| !self.lanes[index].active)
                 .unwrap_or(self.next_lane);
+            let base_period = self.base_step_frames();
+            let swing_scale = if self.swing_odd {
+                1.0 - f64::from(self.swing) * 0.5
+            } else {
+                1.0 + f64::from(self.swing) * 0.5
+            };
+            let period = (base_period * swing_scale).max(1.0);
+            self.swing_odd = !self.swing_odd;
+            let gate_frames = (period * f64::from(self.gate)).round().max(1.0) as u64;
             let lane = &mut self.lanes[lane_index];
             if lane.active {
                 out[count] = EventKind::NoteOff {
@@ -219,8 +282,6 @@ impl MidiArpeggiator {
                 };
                 count += 1;
             }
-            let period = self.sample_rate / f64::from(self.rate);
-            let gate_frames = (period * f64::from(self.gate)).round().max(1.0) as u64;
             *lane = Lane {
                 active: true,
                 channel: entry.channel,
@@ -550,5 +611,41 @@ mod tests {
                 velocity: 100,
             }
         );
+    }
+
+    #[test]
+    fn tempo_sync_and_swing_follow_host_transport_with_exact_two_step_period() {
+        // 1 kHz sample rate, sync on, 1/4 note (div 2 = 1.0 beat), 120 BPM => 500 frames/step.
+        // With swing = 0.5: even step period = 625, odd step period = 375 => pair = 1000 exact.
+        let mut arp = MidiArpeggiator::new(1000.0, 8.0, 0.0);
+        let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
+        assert!(arp.set_parameter(5, 1.0, 0, &mut out).is_some()); // sync
+        assert!(arp.set_parameter(6, 2.0, 0, &mut out).is_some()); // 1/4 note
+        assert!(arp.set_parameter(8, 0.5, 0, &mut out).is_some()); // swing 0.5
+        arp.apply_host_transport(manifold_node::TransportState {
+            valid: true,
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+        });
+        arp.handle(
+            EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100,
+            },
+            0,
+            &mut out,
+        );
+        // First step fires after chord capture window at t0 -> next step at t0 + 625
+        let t0 = arp.next_deadline().expect("scheduled initial step");
+        assert_eq!(arp.fire_due(t0, &mut out), 1);
+        assert_eq!(arp.next_step.map(|t| t.round() as u64), Some(t0 + 625));
+        // Second (swung) step fires at t0 + 625 -> next even step lands dead-on at t0 + 1000
+        assert!(arp.fire_due(t0 + 625, &mut out) >= 1);
+        assert_eq!(arp.next_step.map(|t| t.round() as u64), Some(t0 + 1000));
     }
 }

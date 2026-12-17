@@ -333,6 +333,8 @@ export const PARAMETER_NAMES = {
     1: 'division',
     2: 'run',
     3: 'pulseWidth',
+    4: 'swing',
+    5: 'sync',
   },
   ramp: {
     0: 'durationMs',
@@ -700,6 +702,10 @@ export const PARAMETER_NAMES = {
     2: 'octaves',
     3: 'gate',
     4: 'hold',
+    5: 'sync',
+    6: 'division',
+    7: 'tempo',
+    8: 'swing',
   },
   constant: {
     0: 'value',
