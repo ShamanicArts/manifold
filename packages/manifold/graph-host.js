@@ -788,7 +788,7 @@ export class BrowserGraphHost {
 
   sendNodeCommand(nodeId, opcode, args = []) {
     if (this.#preparedRuntime) {
-      return Promise.reject(new Error('Generic node commands require worklet execution'));
+      return this.#preparedRuntime.sendNodeCommand(nodeId, opcode, args);
     }
     return this.#request('node-command', { nodeId, opcode, args: Array.from(args, Number) });
   }

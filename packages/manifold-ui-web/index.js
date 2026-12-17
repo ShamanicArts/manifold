@@ -61,3 +61,10 @@ export {
 export { createBindings } from './bind.js';
 export { resolvePushLayout, canPlaceStrict, mountGridSurface } from './grid.js';
 export { mountRack } from './rack.js';
+export {
+  mountTransportBar,
+  mountTimeline,
+  mountAutomationCurve,
+  mountClipLauncher,
+  mountChannelStrip,
+} from './daw-widgets.js';

@@ -814,6 +814,37 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             nodeId: data.nodeId,
             values,
           });
+        } else if (data.type === 'node-command') {
+          if (!this.active) throw new Error('Graph host is not ready');
+          const args = Array.isArray(data.args) ? data.args : [];
+          let accepted = false;
+          if (args.length > 0) {
+            const ptr = this.wasm.manifold_prepared_command_args(this.active.handle, args.length);
+            if (ptr) {
+              const view = new Float32Array(this.memory.buffer, ptr, args.length);
+              for (let i = 0; i < args.length; i++) view[i] = Number(args[i]) || 0;
+              accepted =
+                this.wasm.manifold_prepared_command(
+                  this.active.handle,
+                  data.nodeId,
+                  data.opcode | 0,
+                  args.length,
+                ) === 1;
+            }
+          } else {
+            accepted =
+              this.wasm.manifold_prepared_command(
+                this.active.handle,
+                data.nodeId,
+                data.opcode | 0,
+                0,
+              ) === 1;
+          }
+          this.port.postMessage({
+            type: 'node-command-result',
+            requestId: data.requestId,
+            accepted,
+          });
         } else if (data.type === 'midi-trace') {
           if (!this.active) throw new Error('Graph host is not ready');
           const count = this.wasm.manifold_prepared_midi_trace_count(this.active.handle);

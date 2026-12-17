@@ -63,6 +63,10 @@
       "types": "./generative-widgets.d.ts",
       "default": "./generative-widgets.js"
     },
+    "./daw-widgets": {
+      "types": "./daw-widgets.d.ts",
+      "default": "./daw-widgets.js"
+    },
     "./bind": {
       "types": "./bind.d.ts",
       "default": "./bind.js"
@@ -140,6 +144,8 @@
     "grid.d.ts",
     "rack.js",
     "rack.d.ts",
+    "daw-widgets.js",
+    "daw-widgets.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",

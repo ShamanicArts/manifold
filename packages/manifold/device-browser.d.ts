@@ -66,6 +66,12 @@ export class BrowserDeviceHost {
     processorOrKey: string | number | { readonly name: string },
     count?: number,
   ): Promise<readonly number[]>;
+  /** Apply a node-defined command (`CustomNode::apply_command`) between audio blocks. */
+  sendCommand(
+    processorOrKey: string | number | { readonly name: string },
+    opcode: number,
+    args?: readonly number[] | Float32Array,
+  ): Promise<boolean>;
   /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
   readTap(
     processorOrKey: string | number | { readonly name: string },
