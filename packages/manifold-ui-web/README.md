@@ -11,7 +11,7 @@ Full documentation and Rust/WASM engine live at [github.com/ShamanicArts/manifol
 | Import | Purpose |
 | --- | --- |
 | `@shamanicarts/manifold-ui-web` | Full zero-dependency House UI kit: `applyTheme`, `listThemes`, `mountDeviceView`, `mountProjectView`, `mountRack`, `mountGridSurface`, `createBindings`, `audioTap`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`, `mountOscilloscope`, `mountSpectrum`, `mountVectorscope`, `mountKeyboard`, and all DSP/analysis/mixing/synth/workflow/sampler/scope/generative widget crates |
-| `@shamanicarts/manifold-ui-web/theme` | 5 House themes (`manifold-slate`, `ableton-warm`, `eurorack`, `daylight-lab`, `phosphor`), `applyTheme`, `listThemes`, custom theme tokens |
+| `@shamanicarts/manifold-ui-web/theme` | 5 House themes (`manifold-slate`, `studio-charcoal`, `eurorack`, `daylight-lab`, `phosphor`), `applyTheme`, `listThemes`, custom theme tokens |
 | `@shamanicarts/manifold-ui-web/bind` | `createBindings(player)` + `audioTap` — zero-snapback bidirectional control & live audio binding |
 | `@shamanicarts/manifold-ui-web/rack` | `mountRack` — Strip, Euro Grid, and live Patchbay rack host |
 | `@shamanicarts/manifold-ui-web/grid` | `mountGridSurface` — draggable/resizable modular grid surface (`free`, `push`, `strict`) |
@@ -22,8 +22,8 @@ Full documentation and Rust/WASM engine live at [github.com/ShamanicArts/manifol
 | `@shamanicarts/manifold-ui-web/slider` | `mountCompactSlider(el, options)` — high-DPI filled canvas slider ported from `slider.lua` with Shift fine-drag, keyboard arrows, log scaling, and double-click reset |
 | `@shamanicarts/manifold-ui-web/dropdown` | `mountDropdown(el, options)` — canvas dropdown with floating listbox ported from `dropdown.lua` |
 | `@shamanicarts/manifold-ui-web/control-panel` | `mountControlPanel(el, api, options)` — positioned control panel bound to a Manifold custom view API |
+| `@shamanicarts/manifold-ui-web/chord-pads` | `mountChordPads`, `mountPerformanceDeck`, `buildScaleChordPads` — scale-aware color-coded chord pad grid & switchable Keyboard ↔ Chord Pads performance deck |
 | `@shamanicarts/manifold-ui-web/custom-view` | Host adapter for custom HTML/Canvas/Three.js instrument faces |
-| `@shamanicarts/manifold-ui-web/composition-view` | Multi-device composition view renderer |
 
 ## Example: Mount a Started Device's Face
 

@@ -67,6 +67,10 @@
       "types": "./daw-widgets.d.ts",
       "default": "./daw-widgets.js"
     },
+    "./chord-pads": {
+      "types": "./chord-pads.d.ts",
+      "default": "./chord-pads.js"
+    },
     "./bind": {
       "types": "./bind.d.ts",
       "default": "./bind.js"
@@ -100,10 +104,6 @@
     "./diegetic": {
       "types": "./diegetic.d.ts",
       "default": "./diegetic.js"
-    },
-    "./composition-view": {
-      "types": "./composition-view.d.ts",
-      "default": "./composition-view.js"
     },
     "./gesture-commits": {
       "default": "./gesture-commits.js"
@@ -146,11 +146,14 @@
     "rack.d.ts",
     "daw-widgets.js",
     "daw-widgets.d.ts",
+    "chord-pads.js",
+    "chord-pads.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",
     "project-view.css",
     "keyboard.js",
+    "keyboard.d.ts",
     "parameter-gesture.js",
     "parameter-gesture.d.ts",
     "gesture-commits.js",
@@ -160,14 +163,7 @@
     "control-panel.d.ts",
     "diegetic.js",
     "diegetic.d.ts",
-    "composition-view.js",
-    "composition-runtime.js",
-    "composition-view.d.ts",
     "presentation-controls.js",
-    "scene-object.js",
-    "node-previews.js",
-    "presentation-clock.js",
-    "image-renderer.js",
     "README.md",
     "LICENSE"
   ],
@@ -177,7 +173,7 @@
   "devDependencies": {
     "@shamanicarts/manifold": "file:../manifold"
   },
-  "description": "Reusable browser UI controls, sliders, keyboards, and composition views for Manifold audio devices.",
+  "description": "Reusable browser UI controls, sliders, keyboards, chord pads, scopes, racks, and DAW widgets for Manifold audio devices.",
   "repository": {
     "type": "git",
     "url": "https://github.com/ShamanicArts/manifold.git",

@@ -62,7 +62,7 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 | `crates/manifold-vst3` | Thin VST3 plug-in adapter (`Manifold.vst3`, Graph pair only). |
 | `crates/manifold-editor` | WebView editor host (`manifold-editor`) for authored web faces, creator mode and the Studio graph editor. |
 | `crates/manifold-ui` | Presentation-only `egui` client (`ProjectView`). The eframe app shell is the default `app` feature; hosts that draw it themselves use `default-features = false`. |
-| `crates/manifold-native-gui` | Zero-WebView native plug-in editor: `ProjectView` drawn into the DAW's window (X11 today) with a CPU rasterizer, speaking the shared editor protocol (`PluginFace` = Rust twin of `web/src/plugin-runtime.js`). |
+| `crates/manifold-native-gui` | Zero-WebView native plug-in editor: `ProjectView` drawn into the DAW's window (Linux X11, macOS `NSView`, Windows Win32 `HWND`) with a CPU rasterizer, speaking the shared editor protocol (`PluginFace` = Rust twin of `web/src/plugin-runtime.js`). |
 
 ### JavaScript / TypeScript (`packages/`, `web/`, `skills/`)
 | Path | Responsibility |
