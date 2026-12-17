@@ -165,11 +165,11 @@ export default fx;
     },
     dependencies: {
       '@shamanicarts/manifold':
-        'https://github.com/ShamanicArts/manifold/releases/download/v0.2.1/shamanicarts-manifold-0.2.1.tgz',
+        'https://github.com/ShamanicArts/manifold/releases/download/v0.2.2/shamanicarts-manifold-0.2.2.tgz',
       ...(withWeb
         ? {
             '@shamanicarts/manifold-ui-web':
-              'https://github.com/ShamanicArts/manifold/releases/download/v0.2.1/shamanicarts-manifold-ui-web-0.2.1.tgz',
+              'https://github.com/ShamanicArts/manifold/releases/download/v0.2.2/shamanicarts-manifold-ui-web-0.2.2.tgz',
           }
         : {}),
     },
