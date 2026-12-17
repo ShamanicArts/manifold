@@ -1,0 +1,294 @@
+//! A complete plug-in editor without a window: the shared editor protocol in,
+//! egui frames and protocol lines out. Platform presenters (X11 today) only
+//! feed it input events and blit its pixels; tests drive it directly.
+
+use std::time::Duration;
+
+use egui::{Color32, Event, Pos2, RawInput, Rect, Vec2};
+use manifold_ui::ProjectView;
+use serde_json::{Value, json};
+
+use crate::face::PluginFace;
+use crate::raster::Raster;
+
+/// What an inbound protocol line asked of the presenter.
+#[derive(Debug, PartialEq)]
+pub enum Inbound {
+    Redraw,
+    Show,
+    Hide,
+    Resize { width: usize, height: usize },
+    Scale(f32),
+    Quit,
+    Ignored,
+}
+
+/// Result of one frame.
+pub struct Frame {
+    /// Pixels changed and should be presented.
+    pub painted: bool,
+    /// When egui wants to run again without new input (`None`: only on input).
+    pub repaint_after: Option<Duration>,
+}
+
+pub struct PluginView {
+    context: egui::Context,
+    view: ProjectView,
+    face: Option<PluginFace>,
+    raster: Raster,
+    events: Vec<Event>,
+    outbound: Vec<String>,
+    dirty: bool,
+    pixels_per_point: f32,
+}
+
+impl PluginView {
+    /// A view of `width` x `height` physical pixels. Its first outbound line
+    /// is `editor-ready`, exactly like the WebView editor's.
+    pub fn new(width: usize, height: usize) -> Self {
+        let context = egui::Context::default();
+        context.set_theme(egui::Theme::Dark);
+        Self {
+            context,
+            view: ProjectView::default(),
+            face: None,
+            raster: Raster::new(width, height),
+            events: Vec::new(),
+            outbound: vec![json!({"version": 1, "kind": "editor-ready"}).to_string()],
+            dirty: true,
+            pixels_per_point: 1.0,
+        }
+    }
+
+    /// Apply one host-to-editor protocol line (`state`, `show`, `hide`,
+    /// `quit`; status and creator messages have no native surface).
+    pub fn receive_line(&mut self, line: &str) -> Inbound {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return Inbound::Ignored;
+        };
+        match message["kind"].as_str() {
+            Some("state") => {
+                let document = &message["document"];
+                if self.face.is_none() {
+                    match PluginFace::from_device(&document["device"]) {
+                        Ok(face) => self.face = Some(face),
+                        Err(_) => return Inbound::Ignored,
+                    }
+                }
+                let Some(face) = self.face.as_mut() else {
+                    return Inbound::Ignored;
+                };
+                let snapshot = face.snapshot(document);
+                if self.view.receive(&snapshot).is_err() {
+                    return Inbound::Ignored;
+                }
+                self.dirty = true;
+                Inbound::Redraw
+            }
+            Some("show") => {
+                self.dirty = true;
+                Inbound::Show
+            }
+            Some("hide") => Inbound::Hide,
+            Some("resize") => {
+                let width = message["width"]
+                    .as_u64()
+                    .map(|v| (v as usize).clamp(320, 4096));
+                let height = message["height"]
+                    .as_u64()
+                    .map(|v| (v as usize).clamp(160, 2560));
+                if let (Some(width), Some(height)) = (width, height) {
+                    self.resize(width, height);
+                    Inbound::Resize { width, height }
+                } else {
+                    Inbound::Ignored
+                }
+            }
+            Some("scale") => {
+                if let Some(scale) = message["pixelsPerPoint"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    let clamped = (scale as f32).clamp(0.5, 4.0);
+                    self.set_scale(clamped);
+                    Inbound::Scale(clamped)
+                } else {
+                    Inbound::Ignored
+                }
+            }
+            Some("quit") => Inbound::Quit,
+            _ => Inbound::Ignored,
+        }
+    }
+
+    /// Queue one input event (in points, top-left origin) for the next frame.
+    pub fn push_event(&mut self, event: Event) {
+        self.events.push(event);
+        self.dirty = true;
+    }
+
+    pub fn needs_frame(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.face.as_ref().map(PluginFace::name)
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.pixels_per_point
+    }
+
+    pub fn set_scale(&mut self, pixels_per_point: f32) {
+        let clamped = pixels_per_point.clamp(0.5, 4.0);
+        if (self.pixels_per_point - clamped).abs() > 1e-4 {
+            self.pixels_per_point = clamped;
+            self.context.set_pixels_per_point(clamped);
+            self.dirty = true;
+        }
+    }
+
+    pub fn resize(&mut self, width: usize, height: usize) {
+        let width = width.clamp(320, 4096);
+        let height = height.clamp(160, 2560);
+        if self.raster.size() != (width, height) {
+            self.raster.resize(width, height);
+            self.dirty = true;
+        }
+    }
+
+    /// Suggested logical `(width, height)` fitted to the device's authored face.
+    pub fn preferred_size(&self) -> Option<(u32, u32)> {
+        self.face.as_ref().map(|f| (560, f.preferred_height()))
+    }
+
+    /// Run egui once at `time` seconds, paint, and turn its commands into
+    /// outbound protocol lines.
+    pub fn frame(&mut self, time: f64) -> Frame {
+        self.dirty = false;
+        let (width, height) = self.raster.size();
+        self.context.set_pixels_per_point(self.pixels_per_point);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(width as f32, height as f32) / self.pixels_per_point,
+            )),
+            time: Some(time),
+            focused: true,
+            events: std::mem::take(&mut self.events),
+            ..Default::default()
+        };
+        let view = &mut self.view;
+        let face = &mut self.face;
+        let mut chosen_preset: Option<usize> = None;
+        let mut output = self.context.run_ui(input, |ui| {
+            ui.ctx().set_theme(egui::Theme::Dark);
+            ui.visuals_mut().clone_from(&egui::Visuals::dark());
+            ui.visuals_mut().override_text_color = Some(Color32::from_rgb(218, 225, 240));
+            if let Some(face) = face.as_ref()
+                && !face.presets().is_empty()
+            {
+                let bar_frame = egui::Frame::new()
+                    .fill(Color32::from_rgb(15, 23, 36))
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .stroke(egui::Stroke::new(1.0, Color32::from_rgb(32, 46, 70)));
+                egui::Panel::top("manifold_preset_bar")
+                    .frame(bar_frame)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(face.name());
+                            ui.separator();
+                            let current = face
+                                .selected_preset()
+                                .and_then(|idx| face.presets().get(idx))
+                                .map(|p| p.name.as_str())
+                                .unwrap_or("Presets");
+                            egui::ComboBox::from_id_salt("manifold_factory_presets")
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for (idx, preset) in face.presets().iter().enumerate() {
+                                        let selected = face.selected_preset() == Some(idx);
+                                        if ui.selectable_label(selected, &preset.name).clicked() {
+                                            chosen_preset = Some(idx);
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| view.frame(ui));
+            } else {
+                view.frame(ui);
+            }
+        });
+        if let Some(index) = chosen_preset
+            && let Some(face) = self.face.as_mut()
+        {
+            let gestures = face.apply_preset(index);
+            self.outbound.extend(gestures.iter().map(|g| g.line()));
+        }
+        let pointer_down = self.context.input(|input| input.pointer.any_down());
+        self.raster.update_textures(&output.textures_delta);
+        output.textures_delta.clear();
+        let primitives = self
+            .context
+            .tessellate(output.shapes, output.pixels_per_point);
+        self.raster.paint(
+            &primitives,
+            output.pixels_per_point,
+            Color32::from_rgb(11, 17, 27),
+        );
+        self.pixels_per_point = output.pixels_per_point;
+        self.drain(pointer_down);
+        let repaint_after = output
+            .viewport_output
+            .values()
+            .map(|viewport| viewport.repaint_delay)
+            .min()
+            .filter(|delay| *delay < Duration::from_secs(3600));
+        Frame {
+            painted: true,
+            repaint_after,
+        }
+    }
+
+    fn drain(&mut self, pointer_down: bool) {
+        let Some(face) = self.face.as_mut() else {
+            self.view.commands.clear();
+            return;
+        };
+        for command in std::mem::take(&mut self.view.commands) {
+            match face.translate(&command) {
+                Ok(gestures) => self.outbound.extend(gestures.iter().map(|g| g.line())),
+                // Refusals are reported the way the WebView editor's console
+                // would; nothing reaches the host.
+                Err(reason) => eprintln!("Manifold native editor: {reason}"),
+            }
+        }
+        if !pointer_down {
+            self.outbound
+                .extend(face.release().iter().map(|gesture| gesture.line()));
+        }
+    }
+
+    /// Editor-to-host protocol lines produced since the last call.
+    pub fn take_outbound(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.outbound)
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        self.raster.size()
+    }
+
+    /// The last painted frame as 8-bit premultiplied RGBA, row-major.
+    pub fn rgba(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
+        self.raster.rgba()
+    }
+
+    /// Screen rectangles of the parameter controls drawn last frame, keyed by
+    /// path, as `ProjectView` records them for hit-testing and agents.
+    pub fn control_geometry(&self) -> &[Value] {
+        &self.view.control_geometry
+    }
+}

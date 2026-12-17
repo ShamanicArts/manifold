@@ -67,6 +67,7 @@ export class GraphWorkspace {
   #instances = new Map();
   #assets = new Map();
   #targets = new Map();
+  #nodeResources = new Map();
   #sampleBindings = new Map();
   #generations = new Map();
   #revision = 0;
@@ -211,6 +212,8 @@ export class GraphWorkspace {
             'targets',
             'presets',
             'liveAuthoring',
+            'stateVersion',
+            'nodeResources',
           ].includes(key),
       ) ||
       ['format', 'schemaVersion', 'projectId', 'signal'].some(
@@ -218,7 +221,11 @@ export class GraphWorkspace {
       ) ||
       project.format !== 'manifold.project' ||
       project.schemaVersion !== 1 ||
-      project.projectId !== 'manifold.graph-workspace'
+      project.projectId !== 'manifold.graph-workspace' ||
+      (project.stateVersion !== undefined &&
+        (!Number.isInteger(project.stateVersion) ||
+          project.stateVersion < 1 ||
+          project.stateVersion > 1))
     ) {
       fail('unsupported-project', 'Expected a plain graph-workspace project version 1');
     }
@@ -396,6 +403,41 @@ export class GraphWorkspace {
         graph.#targets.set(key, validated);
       }
     }
+    if (project.nodeResources !== undefined) {
+      if (!Array.isArray(project.nodeResources))
+        fail('invalid-node-resources', 'Expected nodeResources array');
+      for (const entry of project.nodeResources) {
+        const node = graph.find(entry?.nodeId);
+        if (!node) fail('invalid-node-resource', 'Node resource needs a graph node');
+        const slot = entry.slot ?? 0;
+        const kind = entry.kind;
+        const meta = entry.meta ?? [];
+        const data = entry.data;
+        if (
+          !Number.isInteger(slot) ||
+          slot < 0 ||
+          !Number.isInteger(kind) ||
+          kind <= 0 ||
+          !Array.isArray(meta) ||
+          !Array.isArray(data) ||
+          meta.some((v) => typeof v !== 'number' || !Number.isFinite(v)) ||
+          data.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+        ) {
+          fail(
+            'invalid-node-resource',
+            'Node resource expects integer kind/slot and finite arrays',
+          );
+        }
+        const key = `${node.id}:${slot}:${kind}`;
+        graph.#nodeResources.set(key, {
+          nodeId: node.id,
+          slot,
+          kind,
+          meta: [...meta],
+          data: [...data],
+        });
+      }
+    }
     if (project.sampleBindings !== undefined) {
       if (!Array.isArray(project.sampleBindings)) {
         fail('invalid-sample-bindings', 'Expected sample bindings');
@@ -546,6 +588,7 @@ export class GraphWorkspace {
     next.#instances = new Map(this.#instances);
     next.#assets = new Map(this.#assets);
     next.#targets = new Map(this.#targets);
+    next.#nodeResources = new Map(this.#nodeResources);
     next.#sampleBindings = new Map(this.#sampleBindings);
     next.#presets = this.#presets.map(copy);
     next.#generations = new Map(this.#generations);
@@ -695,6 +738,42 @@ export class GraphWorkspace {
     return stable(
       [...this.#targets.values()]
         .sort((a, b) => a.nodeId - b.nodeId || a.target - b.target)
+        .map(copy),
+    );
+  }
+
+  resource(handle, { slot = 0, kind, meta = [], data }) {
+    this.assertHandle(handle);
+    if (
+      !Number.isInteger(slot) ||
+      slot < 0 ||
+      !Number.isInteger(kind) ||
+      kind <= 0 ||
+      !Array.isArray(meta) ||
+      !Array.isArray(data) ||
+      meta.some((v) => typeof v !== 'number' || !Number.isFinite(v)) ||
+      data.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+    ) {
+      fail(
+        'invalid-node-resource',
+        'resource expects { slot?, kind, meta?, data } with finite numbers',
+      );
+    }
+    this.#nodeResources.set(`${handle.id}:${slot}:${kind}`, {
+      nodeId: handle.id,
+      slot,
+      kind,
+      meta: [...meta],
+      data: [...data],
+    });
+    this.#revision++;
+    return this;
+  }
+
+  listNodeResources() {
+    return stable(
+      [...this.#nodeResources.values()]
+        .sort((a, b) => a.nodeId - b.nodeId || a.slot - b.slot || a.kind - b.kind)
         .map(copy),
     );
   }
@@ -917,6 +996,9 @@ export class GraphWorkspace {
     for (const key of this.#targets.keys()) {
       if (key.startsWith(`${handle.id}:`)) this.#targets.delete(key);
     }
+    for (const key of this.#nodeResources.keys()) {
+      if (key.startsWith(`${handle.id}:`)) this.#nodeResources.delete(key);
+    }
     for (const [target, source] of this.#sampleBindings) {
       if (source === handle.id || target === handle.id) this.#sampleBindings.delete(target);
     }
@@ -940,6 +1022,11 @@ export class GraphWorkspace {
     }
     this.#revision++;
     return this;
+  }
+
+  parameterValueOf(nodeId, id) {
+    const key = `${nodeId}:${id}`;
+    return this.#parameters.get(key)?.value;
   }
 
   setParameter(handle, id, value) {
@@ -1212,6 +1299,7 @@ export class GraphWorkspace {
       ...(graph.instances.length ? { instances: graph.instances.map(copy) } : {}),
       ...(this.#assets.size ? { assets: this.listSampleAssets() } : {}),
       ...(this.#targets.size ? { targets: this.listPartialTargets() } : {}),
+      ...(this.#nodeResources.size ? { nodeResources: this.listNodeResources() } : {}),
       ...(this.#sampleBindings.size ? { sampleBindings: this.listSampleBindings() } : {}),
       ...(this.#presets.length ? { presets: this.listPresets() } : {}),
     });

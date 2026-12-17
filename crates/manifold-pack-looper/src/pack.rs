@@ -149,6 +149,10 @@ impl CustomNode for LoopCapturePackNode {
         self.node.reset_processing();
     }
 
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
@@ -417,6 +421,10 @@ impl CustomNode for LoopLayerPackNode {
 
     fn reset(&mut self) {
         self.node.reset_processing();
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        None
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {

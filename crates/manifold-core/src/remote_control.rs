@@ -168,6 +168,24 @@ impl LinkClock {
         self.last
     }
 
+    /// Lock `LinkClock` to DAW host transport when explicit Link events have
+    /// not taken ownership.
+    pub fn apply_host_transport(&mut self, transport: crate::TransportState) {
+        if self.synced || !transport.valid {
+            return;
+        }
+        if transport.tempo_bpm.is_finite() && transport.tempo_bpm > 0.0 {
+            self.tempo = transport.tempo_bpm.clamp(20.0, 999.0);
+        }
+        if transport.ppq_position.is_finite() {
+            self.beat = transport.ppq_position;
+        }
+        self.playing = transport.playing;
+        if transport.time_sig_num > 0 {
+            self.quantum = f32::from(transport.time_sig_num).clamp(1.0, 16.0);
+        }
+    }
+
     pub fn event(&mut self, event: EventKind) {
         let EventKind::Control { index, value } = event else {
             return;

@@ -355,6 +355,9 @@ impl CustomNode for GranulatorNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
@@ -510,6 +513,9 @@ impl CustomNode for PhaseVocoderNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn latency_samples(&self) -> usize {
+        self.0.latency_samples()
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
             return false;
@@ -588,6 +594,9 @@ impl CustomNode for SineBankNode {
     }
     fn reset(&mut self) {
         self.bank.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        None
     }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != resource::PARTIAL_SET {
@@ -937,6 +946,9 @@ impl CustomNode for TemporalResynthNode {
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.inner.target_parameter(id)
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        None
     }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if kind != resource::PARTIAL_SET {

@@ -115,6 +115,43 @@ function loopTransfers(previous, next, identity, inherited, sampleRate) {
   });
 }
 
+function buildParamLookup(project) {
+  const names = new Map((project.instances ?? []).map((entry) => [entry.nodeId, entry.path]));
+  const endpoints = new Map((project.endpoints ?? []).map((ep) => [`${ep.nodeId}:${ep.id}`, ep]));
+  const lookup = new Map();
+  for (const node of project.signal.nodes) {
+    const path = names.get(node.id) ?? null;
+    for (const spec of configuredWorkspaceType(node).parameters ?? []) {
+      const key = `${node.id}:${spec.id}`;
+      lookup.set(key, {
+        kind: node.type,
+        path,
+        spec,
+        endpoint: endpoints.get(key) ?? null,
+      });
+    }
+  }
+  return lookup;
+}
+
+function validateParamEdit(entry, nodeId, id, value) {
+  if (!entry) throw new Error(`Invalid node parameter ${nodeId}:${id}`);
+  const { spec, endpoint } = entry;
+  if (
+    !Number.isFinite(value) ||
+    (spec.discrete && !Number.isInteger(value)) ||
+    (spec.choices
+      ? !Number.isInteger(value) ||
+        !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(value)
+      : value < spec.min || value > spec.max)
+  ) {
+    throw new Error(`Invalid ${entry.kind} parameter ${id}`);
+  }
+  if (endpoint && (value < endpoint.min || value > endpoint.max)) {
+    throw new Error(`Value exceeds published range for ${endpoint.path}`);
+  }
+}
+
 /** Internal device/scheduling adapter used by the public BrowserGraphHost. */
 const PREPARED_EVENT_TARGETS = new Set([
   'midi-input',
@@ -161,6 +198,7 @@ export class PreparedGraphRuntime {
     this.processorFailed = false;
     this.busSources = new Map();
     this.ioShape = null;
+    this.rollbackPool = new Map();
   }
   get diagnostics() {
     return {
@@ -266,24 +304,39 @@ export class PreparedGraphRuntime {
     for (const [key, source] of sources) {
       if (this.nodeModuleKeys.has(key)) continue;
       let module;
-      if (source instanceof WebAssembly.Module) module = source;
-      else if (source instanceof ArrayBuffer || ArrayBuffer.isView(source))
-        module = await WebAssembly.compile(source);
-      else {
+      let bytes = null;
+      if (source instanceof WebAssembly.Module) {
+        module = source;
+      } else if (source instanceof ArrayBuffer) {
+        bytes = source.slice(0);
+        module = await WebAssembly.compile(bytes);
+      } else if (ArrayBuffer.isView(source)) {
+        bytes = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+        module = await WebAssembly.compile(bytes);
+      } else {
         const response = await fetch(source);
         if (!response.ok)
           throw new Error(`Node module Wasm fetch failed (${source}): ${response.status}`);
-        module = await WebAssembly.compile(await response.arrayBuffer());
+        bytes = await response.arrayBuffer();
+        module = await WebAssembly.compile(bytes);
       }
       const index = this.nodeModules.length;
       this.nodeModules.push(module);
       this.nodeModuleKeys.set(key, index);
-      added.push({ index, module, user: key.startsWith('user:') });
+      added.push({ index, module, bytes, user: key.startsWith('user:') });
     }
     if (!added.length) return;
-    const modules = added.map(({ index, module }) => ({ index, module }));
-    const { manifests } = await this.send(this.compiler, { type: 'load-modules', modules });
-    await this.send(this.node.port, { type: 'load-modules', modules });
+    const compilerModules = added.map(({ index, module }) => ({ index, module }));
+    // Send raw Wasm bytes to AudioWorklet MessagePort when available: some Chromium/Electron
+    // builds refuse structured-cloning WebAssembly.Module across AudioWorklet MessagePorts.
+    const audioModules = added.map(({ index, module, bytes }) =>
+      bytes ? { index, bytes } : { index, module },
+    );
+    const { manifests } = await this.send(this.compiler, {
+      type: 'load-modules',
+      modules: compilerModules,
+    });
+    await this.send(this.node.port, { type: 'load-modules', modules: audioModules });
     for (const { index, manifest } of manifests) {
       for (const spec of manifest.nodes ?? []) this.externalTypes.add(spec.typeId);
       // User nodes join the authoring registry; official packs stay catalog types.
@@ -337,6 +390,11 @@ export class PreparedGraphRuntime {
         },
       });
       this.node.port.onmessage = ({ data }) => this.receive(data);
+      this.node.port.onmessageerror = () => {
+        this.processorFailed = true;
+        this.ready = false;
+        this.failRequests(new Error('Prepared graph AudioWorklet message deserialization failed'));
+      };
       this.node.onprocessorerror = () => {
         this.processorFailed = true;
         this.ready = false;
@@ -348,6 +406,10 @@ export class PreparedGraphRuntime {
         ? new Worker(this.compilerUrl, { type: 'module' })
         : new Worker(new URL('./prepared-compiler.js', import.meta.url), { type: 'module' });
       this.compiler.onmessage = ({ data }) => this.receive(data);
+      this.compiler.onmessageerror = () => {
+        this.compilerFailed = true;
+        this.failRequests(new Error('Prepared graph compiler message deserialization failed'));
+      };
       this.compiler.onerror = (event) => {
         event.preventDefault();
         this.compilerFailed = true;
@@ -463,6 +525,7 @@ export class PreparedGraphRuntime {
         ...candidate,
         project: structuredClone(project),
         parameters,
+        paramLookup: buildParamLookup(project),
         parameterControl: new Int32Array(parameterBank, 0, 1),
         parameterValues: new Float32Array(parameterBank, 4),
       };
@@ -533,21 +596,22 @@ export class PreparedGraphRuntime {
       new Set(submitted.map((p) => `${p.nodeId}:${p.id}`)).size !== submitted.length
     )
       throw new Error('Invalid or duplicate parameter batch');
-    const graph = GraphWorkspace.fromProject(current.project);
-    const names = new Map(
-      (current.project.instances ?? []).map((entry) => [entry.nodeId, entry.path]),
-    );
     const resolved = submitted.map((update) => {
-      const node = graph.find(update.nodeId);
-      graph.setParameter(node, update.id, update.value);
-      return { ...update, kind: node.type, path: names.get(update.nodeId) ?? null };
+      const entry = current.paramLookup.get(`${update.nodeId}:${update.id}`);
+      validateParamEdit(entry, update.nodeId, update.id, update.value);
+      return { ...update, kind: entry.kind, path: entry.path };
     });
     const operation = this.commandTail.then(async () => {
       if (this.closed) throw new Error('Graph host closed before parameter command');
+      let rollback = this.rollbackPool.get(resolved.length);
+      if (!rollback) {
+        rollback = new SharedArrayBuffer(resolved.length * Float32Array.BYTES_PER_ELEMENT);
+        this.rollbackPool.set(resolved.length, rollback);
+      }
       await this.send(this.node.port, {
         type: 'parameter-batch',
         updates: resolved,
-        rollback: new SharedArrayBuffer(resolved.length * Float32Array.BYTES_PER_ELEMENT),
+        rollback,
       });
       this.readPublishedParameters();
     });

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::events::EventKind;
-use crate::{GraphError, SignalKind};
+use crate::{GraphError, SignalKind, TransportState};
 
 /// Maximum number of signal input ports or output ports on a custom node.
 /// Bounded so [`CustomProcessCtx`] stays completely stack-allocated in `process`.
@@ -550,6 +550,10 @@ pub struct CustomProcessCtx<'a> {
     out0_left: &'a mut [f32],
     out0_right: &'a mut [f32],
     extra_outputs: &'a mut [Vec<f32>],
+    transport: TransportState,
+    param_audio_ids: [u32; MAX_CUSTOM_PORTS],
+    param_audio_bufs: [&'a [f32]; MAX_CUSTOM_PORTS],
+    param_audio_count: usize,
 }
 
 impl<'a> CustomProcessCtx<'a> {
@@ -581,7 +585,43 @@ impl<'a> CustomProcessCtx<'a> {
             out0_left,
             out0_right,
             extra_outputs,
+            transport: TransportState::inactive(),
+            param_audio_ids: [0; MAX_CUSTOM_PORTS],
+            param_audio_bufs: [&[]; MAX_CUSTOM_PORTS],
+            param_audio_count: 0,
         }
+    }
+
+    pub fn with_transport(mut self, transport: TransportState) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    pub fn transport(&self) -> TransportState {
+        self.transport
+    }
+
+    /// Attach a per-sample modulation buffer for parameter `param_id` so nodes
+    /// opting into audio-rate modulation can read all `frames` samples instead
+    /// of the sub-block scalar snapshot. Zero heap allocations.
+    pub fn push_param_audio(&mut self, param_id: u32, samples: &'a [f32]) {
+        if self.param_audio_count < MAX_CUSTOM_PORTS {
+            let slot = self.param_audio_count;
+            self.param_audio_ids[slot] = param_id;
+            self.param_audio_bufs[slot] = samples;
+            self.param_audio_count = slot + 1;
+        }
+    }
+
+    /// Opt-in audio-rate modulation buffer (`len == ctx.frames()`) for a
+    /// plugged parameter port, or `None` when that parameter is not modulated.
+    pub fn input_param_audio(&self, param_id: u32) -> Option<&[f32]> {
+        for slot in 0..self.param_audio_count {
+            if self.param_audio_ids[slot] == param_id {
+                return Some(&self.param_audio_bufs[slot][..self.frames]);
+            }
+        }
+        None
     }
 
     pub fn frames(&self) -> usize {
@@ -699,6 +739,21 @@ pub trait CustomNode: Send + Sync + 'static {
     }
 
     fn reset(&mut self) {}
+
+    /// Algorithmic processing latency in samples reported to hosts for Plugin
+    /// Delay Compensation (PDC) and internal parallel-branch alignment.
+    /// Must be deterministic and lock-free (never allocate). Default: `0`.
+    fn latency_samples(&self) -> usize {
+        0
+    }
+
+    /// Upper-bound tail length in samples after audio input ceases, reported to
+    /// hosts via CLAP `CLAP_EXT_TAIL` and VST3 `getTailSamples()`.
+    /// Return `None` for free-running generators, synths, loopers, samplers, or
+    /// infinite-tail processors; `Some(0)` for stateless/memoryless processors.
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.latency_samples().min(u32::MAX as usize - 1) as u32)
+    }
 
     /// Accept a typed resource (PCM, partial tables, wavetables, ...) between
     /// process blocks. Never called from `process`; implementations may

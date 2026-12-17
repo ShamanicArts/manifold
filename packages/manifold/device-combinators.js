@@ -4,8 +4,12 @@ import {
   controlValue,
   cvFeedback,
   cvMath,
+  feedbackReturn,
+  feedbackSend,
+  gain,
   linearBlend,
   mixer,
+  sum2,
   voiceAllocator,
 } from './primitives.js';
 import { resolveParameterValue } from './graph-workspace.js';
@@ -140,6 +144,103 @@ export function addWetDry(device, state, keyOrSource, sourceOrWet, wetOrOpts, ma
   device.connect(source, blend.inputs.a);
   device.chain(source, ...chainStages, blend.inputs.b);
   return blend;
+}
+
+/**
+ * DAG-safe sample-accurate audio feedback loop around an arbitrary inner FX
+ * subgraph. Lowers purely to `feedbackReturn` -> `gain` -> `sum2` -> `inner`
+ * -> `feedbackSend` + `linearBlend` (block-size invariant, zero audio-thread JS).
+ */
+export function addFeedbackLoop(
+  device,
+  state,
+  keyOrSource,
+  sourceOrOpts,
+  optsOrBuilder,
+  maybeBuilder,
+) {
+  const hasKey = typeof keyOrSource === 'string';
+  const key = hasKey ? named(keyOrSource) : autoKey(state, 'fb-loop');
+  const source = hasKey ? sourceOrOpts : keyOrSource;
+  let options = {};
+  let buildInner = null;
+  if (hasKey) {
+    if (typeof optsOrBuilder === 'function') {
+      buildInner = optsOrBuilder;
+    } else {
+      options = optsOrBuilder ?? {};
+      buildInner = maybeBuilder ?? null;
+    }
+  } else if (typeof sourceOrOpts === 'function') {
+    buildInner = sourceOrOpts;
+  } else {
+    options = sourceOrOpts ?? {};
+    buildInner = optsOrBuilder ?? null;
+  }
+  if (buildInner !== null && typeof buildInner !== 'function') {
+    fail('feedbackLoop inner builder must be a function (loopIn, device) => stage');
+  }
+  const busId = options.busId ?? (state.nextFeedbackBusId = (state.nextFeedbackBusId ?? 0) + 1) - 1;
+  const delayMs = options.delayMs ?? 250;
+  const delayRightMs = options.delayRightMs ?? 0;
+  const maxDelayMs = options.maxDelayMs ?? Math.max(2000, Math.max(delayMs, delayRightMs) + 50);
+  const feedback = options.feedback ?? 0.5;
+  const cross = options.cross ?? 0.0;
+  const drive = options.drive ?? 0.0;
+  const freeze = options.freeze ?? 0;
+  const dcBlock = options.dcBlock ?? 1;
+  const mix = options.mix ?? 0.5;
+
+  const ret = device.add(`${key}_ret`, feedbackReturn, {
+    config: { busId, maxDelayMs },
+    delayMs,
+    delayRightMs,
+    cross,
+    gain: 1,
+  });
+  const fbGain = device.add(`${key}_fb`, gain, { level: feedback });
+  const sum = device.add(`${key}_sum`, sum2);
+  const send = device.add(`${key}_send`, feedbackSend, {
+    config: { busId, maxDelayMs },
+    gain: 1,
+    drive,
+    freeze,
+    dcBlock,
+  });
+  const blend = device.add(`${key}_mix`, linearBlend, { mix });
+
+  device.connect(source, sum.inputs.a);
+  device.connect(ret, fbGain);
+  device.connect(fbGain, sum.inputs.b);
+
+  const innerOut = buildInner ? buildInner(sum, device) : sum;
+  if (!innerOut) {
+    fail(`feedbackLoop "${key}" builder must return an audio stage or output port`);
+  }
+  device.connect(innerOut, send);
+  device.connect(source, blend.inputs.a);
+  device.connect(ret, blend.inputs.b);
+
+  return Object.freeze({
+    busId,
+    output: blend.outputs.out,
+    wet: ret.outputs.out,
+    send,
+    ret,
+    fbGain,
+    sum,
+    blend,
+    parameters: Object.freeze({
+      delayMs: ret.parameters.delayMs,
+      delayRightMs: ret.parameters.delayRightMs,
+      cross: ret.parameters.cross,
+      feedback: fbGain.parameters.level,
+      drive: send.parameters.drive,
+      freeze: send.parameters.freeze,
+      dcBlock: send.parameters.dcBlock,
+      mix: blend.parameters.mix,
+    }),
+  });
 }
 
 /** Scale and bias a control signal into a modulation input. Optional key. */
@@ -476,7 +577,13 @@ export function validateDevice(device) {
   }
   const instanceById = new Map((project.instances ?? []).map((i) => [i.nodeId, i.path]));
   for (const node of project.signal.nodes) {
-    if (node.type === 'input.raw' || node.type === 'midi-input' || node.type === 'output') continue;
+    if (
+      node.type === 'input.raw' ||
+      node.type === 'midi-input' ||
+      node.type === 'midi-output' ||
+      node.type === 'output'
+    )
+      continue;
     if (!connectedIds.has(node.id)) {
       warnings.push({
         code: 'disconnected-node',

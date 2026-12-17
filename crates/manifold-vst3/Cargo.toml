@@ -8,14 +8,30 @@ build = "../../build/plugin-export.rs"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Official packs + optional PsychoScript JS runtime; see manifold-native.
+# `manifold export` builds pure-DSP devices with `--no-default-features` plus
+# only the packs (and optional `scripting`) the device uses.
+default = ["all-packs", "scripting", "native-gui"]
+all-packs = ["manifold-native/all-packs"]
+pack-fx = ["manifold-native/pack-fx"]
+pack-synth = ["manifold-native/pack-synth"]
+pack-spectral = ["manifold-native/pack-spectral"]
+pack-main = ["manifold-native/pack-main"]
+pack-sampler = ["manifold-native/pack-sampler"]
+pack-looper = ["manifold-native/pack-looper"]
+pack-tape = ["manifold-native/pack-tape"]
+scripting = ["manifold-plugin-host/scripting", "manifold-project-js/scripting"]
+native-gui = ["manifold-plugin-host/native-gui"]
+
 [dependencies]
 base64 = "0.23"
 crossbeam-queue = "0.3.14"
 libc = "0.2"
 manifold-core = { path = "../manifold-core" }
-manifold-native = { path = "../manifold-native" }
-manifold-plugin-host = { path = "../manifold-plugin-host" }
-manifold-project-js = { path = "../manifold-project-js" }
+manifold-native = { path = "../manifold-native", default-features = false }
+manifold-plugin-host = { path = "../manifold-plugin-host", default-features = false }
+manifold-project-js = { path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 vst3 = "=0.3.0"
 

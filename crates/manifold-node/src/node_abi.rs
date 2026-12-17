@@ -24,7 +24,7 @@ use crate::custom_node::{
     MAX_CUSTOM_PORTS, NodeRegistry,
 };
 use crate::events::EventKind;
-use crate::{PARTIALS_BLOCK_FLOATS, SignalKind};
+use crate::{PARTIALS_BLOCK_FLOATS, SignalKind, TransportState};
 
 /// ABI version exported by `manifold_node_abi_version`.
 pub const NODE_ABI_VERSION: u32 = 1;
@@ -55,6 +55,7 @@ pub struct ModuleHost {
     export_meta_len: usize,
     export_data_len: usize,
     transfer_meta: [f32; MAX_TRANSFER_META],
+    transport: TransportState,
 }
 
 impl Default for ModuleHost {
@@ -74,6 +75,7 @@ impl ModuleHost {
             export_meta_len: 0,
             export_data_len: 0,
             transfer_meta: [0.0; MAX_TRANSFER_META],
+            transport: TransportState::inactive(),
         }
     }
 
@@ -87,6 +89,7 @@ impl ModuleHost {
             export_meta_len: 0,
             export_data_len: 0,
             transfer_meta: [0.0; MAX_TRANSFER_META],
+            transport: TransportState::inactive(),
         }
     }
 
@@ -467,6 +470,7 @@ impl ModuleHost {
     }
 
     pub fn process(&mut self, handle: u32, frames: usize) -> u32 {
+        let transport = self.transport;
         let Some(slot) = self.slot_mut(handle) else {
             return 0;
         };
@@ -529,9 +533,56 @@ impl ModuleHost {
             &mut slot.out0_left[..out0_len],
             &mut slot.out0_right[..frames],
             &mut slot.extra_outputs,
-        );
+        )
+        .with_transport(transport);
         slot.node.process(&mut ctx);
         1
+    }
+
+    pub fn latency(&self, handle: u32) -> u32 {
+        self.slot(handle)
+            .map_or(0, |slot| slot.node.latency_samples() as u32)
+    }
+
+    /// Returns `u32::MAX` for infinite tail (`None`), otherwise finite tail samples.
+    pub fn tail(&self, handle: u32) -> u32 {
+        self.slot(handle)
+            .and_then(|slot| slot.node.tail_samples())
+            .unwrap_or(u32::MAX)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_transport(
+        &mut self,
+        playing: u32,
+        tempo_bpm: f64,
+        ppq_position: f64,
+        bar_start_ppq: f64,
+        time_sig_num: u32,
+        time_sig_den: u32,
+        valid: u32,
+    ) {
+        self.transport = TransportState {
+            playing: playing != 0,
+            tempo_bpm: if tempo_bpm.is_finite() && tempo_bpm > 0.0 {
+                tempo_bpm
+            } else {
+                120.0
+            },
+            ppq_position: if ppq_position.is_finite() {
+                ppq_position
+            } else {
+                0.0
+            },
+            bar_start_ppq: if bar_start_ppq.is_finite() {
+                bar_start_ppq
+            } else {
+                0.0
+            },
+            time_sig_num: time_sig_num.clamp(1, u16::MAX as u32) as u16,
+            time_sig_den: time_sig_den.clamp(1, u16::MAX as u32) as u16,
+            valid: valid != 0,
+        };
     }
 
     pub fn set_parameter(&mut self, handle: u32, id: u32, value: f32) -> u32 {
@@ -609,6 +660,32 @@ pub fn encode_event(event: EventKind) -> (u32, u32, u32, u32, f32) {
             0.0,
         ),
         EventKind::Control { index, value } => (5, u32::from(index), 0, 0, value),
+        EventKind::ChannelPressure { channel, pressure } => {
+            (6, u32::from(channel), u32::from(pressure), 0, 0.0)
+        }
+        EventKind::PolyPressure {
+            channel,
+            note,
+            pressure,
+        } => (
+            7,
+            u32::from(channel),
+            u32::from(note),
+            u32::from(pressure),
+            0.0,
+        ),
+        EventKind::NoteExpression {
+            channel,
+            note,
+            expression_id,
+            value,
+        } => (
+            8,
+            u32::from(channel),
+            u32::from(note),
+            expression_id,
+            value as f32,
+        ),
     }
 }
 
@@ -636,6 +713,21 @@ pub fn decode_event(kind: u32, a: u32, b: u32, c: u32, value: f32) -> Option<Eve
         5 if value.is_finite() => Some(EventKind::Control {
             index: u8::try_from(a).ok()?,
             value,
+        }),
+        6 => Some(EventKind::ChannelPressure {
+            channel: u8::try_from(a).ok()?,
+            pressure: u8::try_from(b).ok()?,
+        }),
+        7 => Some(EventKind::PolyPressure {
+            channel: u8::try_from(a).ok()?,
+            note: u8::try_from(b).ok()?,
+            pressure: u8::try_from(c).ok()?,
+        }),
+        8 if value.is_finite() => Some(EventKind::NoteExpression {
+            channel: u8::try_from(a).ok()?,
+            note: u8::try_from(b).ok()?,
+            expression_id: c,
+            value: f64::from(value),
         }),
         _ => None,
     }
@@ -782,6 +874,39 @@ macro_rules! export_node_module {
             #[unsafe(no_mangle)]
             pub extern "C" fn manifold_node_meter(handle: u32, band: usize) -> f32 {
                 with_host(&HOST, init, |host| host.meter(handle, band))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_latency(handle: u32) -> u32 {
+                with_host(&HOST, init, |host| host.latency(handle))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_tail(handle: u32) -> u32 {
+                with_host(&HOST, init, |host| host.tail(handle))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_set_transport(
+                playing: u32,
+                tempo_bpm: f64,
+                ppq_position: f64,
+                bar_start_ppq: f64,
+                time_sig_num: u32,
+                time_sig_den: u32,
+                valid: u32,
+            ) {
+                with_host(&HOST, init, |host| {
+                    host.set_transport(
+                        playing,
+                        tempo_bpm,
+                        ppq_position,
+                        bar_start_ppq,
+                        time_sig_num,
+                        time_sig_den,
+                        valid,
+                    )
+                })
             }
 
             #[unsafe(no_mangle)]

@@ -177,8 +177,17 @@ impl NativeProject {
                 "instances",
                 "presets",
                 "liveAuthoring",
+                "stateVersion",
+                "nodeResources",
             ],
         )?;
+        if let Some(sv) = doc.get("stateVersion") {
+            let version = sv.as_u64().ok_or(ProjectError::Invalid("stateVersion"))?;
+            if version == 0 || version > 1 {
+                return Err(ProjectError::Invalid("unsupported newer stateVersion"));
+            }
+        }
+        let mut parsed_presets = Vec::new();
         if let Some(raw_presets) = doc.get("presets") {
             let presets = raw_presets
                 .as_array()
@@ -196,11 +205,20 @@ impl NativeProject {
                 let values = required(entry, "values")
                     .as_object()
                     .ok_or(ProjectError::Invalid("preset values"))?;
+                let mut map = BTreeMap::new();
                 for (path, value) in values {
-                    if !path.starts_with('/') || !value.as_f64().is_some_and(f64::is_finite) {
+                    let Some(num) = value.as_f64().filter(|v| v.is_finite()) else {
+                        return Err(ProjectError::Invalid("preset value"));
+                    };
+                    if !path.starts_with('/') {
                         return Err(ProjectError::Invalid("preset value"));
                     }
+                    map.insert(path.clone(), num);
                 }
+                parsed_presets.push(super::ProjectPreset {
+                    name: name.to_owned(),
+                    values: map,
+                });
             }
         }
         if let Some(metadata) = doc.get("liveAuthoring") {
@@ -505,11 +523,6 @@ impl NativeProject {
         }
         if kinds.get(&1).map(String::as_str) != Some("input.raw")
             || kinds.get(&3).map(String::as_str) != Some("output")
-            || kinds
-                .values()
-                .filter(|v| v.as_str() == "midi-input")
-                .count()
-                > 1
         {
             return Err(ProjectError::Invalid("required nodes"));
         }
@@ -1211,6 +1224,51 @@ impl NativeProject {
                 recipe,
             });
         }
+        let mut node_resources = Vec::new();
+        if let Some(raw_resources) = doc.get("nodeResources") {
+            let entries = raw_resources
+                .as_array()
+                .ok_or(ProjectError::Invalid("nodeResources"))?;
+            for entry in entries {
+                let entry = object(entry, &["nodeId", "kind", "data"], &["slot", "meta"])?;
+                let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
+                if !kinds.contains_key(&node) {
+                    return Err(ProjectError::Invalid("nodeResource nodeId"));
+                }
+                let slot = match entry.get("slot") {
+                    Some(v) => uint(v, u64::from(u32::MAX))?,
+                    None => 0,
+                };
+                let kind = uint(required(entry, "kind"), u64::from(u32::MAX))?;
+                let meta = match entry.get("meta") {
+                    Some(v) => {
+                        let arr = v
+                            .as_array()
+                            .ok_or(ProjectError::Invalid("nodeResource meta"))?;
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            out.push(float(item, -f32::MAX, f32::MAX)?);
+                        }
+                        out
+                    }
+                    None => Vec::new(),
+                };
+                let data_arr = required(entry, "data")
+                    .as_array()
+                    .ok_or(ProjectError::Invalid("nodeResource data"))?;
+                let mut data = Vec::with_capacity(data_arr.len());
+                for item in data_arr {
+                    data.push(float(item, -f32::MAX, f32::MAX)?);
+                }
+                node_resources.push(GenericNodeResource {
+                    node,
+                    slot,
+                    kind,
+                    meta,
+                    data,
+                });
+            }
+        }
         let io = signal
             .get("io")
             .map(|value| {
@@ -1240,12 +1298,14 @@ impl NativeProject {
             endpoints,
             controls,
             instances,
+            presets: parsed_presets,
             host_parameters,
             host_bindings,
             assets,
             sample_bindings,
             targets,
             temporal,
+            node_resources,
         })
     }
 }

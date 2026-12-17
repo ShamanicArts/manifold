@@ -7,6 +7,7 @@
 pub mod custom_node;
 pub mod events;
 pub mod node_abi;
+pub mod oversample;
 
 /// Resource kinds accepted by [`CustomNode::receive_resource`] and
 /// [`CustomNode::export_resource`].
@@ -25,9 +26,51 @@ pub mod resource {
     pub const TEMPORAL_RAW_FRAMES: u32 = 4;
     /// Peak envelope bins (`0..1`) for waveforms or capture strips.
     pub const PEAKS: u32 = 5;
+    /// Custom stereo tap table for early-reflections / multi-tap geometry:
+    /// `data` = packed `[left_ms, right_ms, gain, ...]` (3 floats per tap).
+    pub const TAP_TABLE: u32 = 6;
+    /// Custom 2D wavetable bank: `meta` = `[frame_count, frame_size]`,
+    /// `data` = concatenated single-cycle waveforms (`frame_count * frame_size` floats).
+    pub const WAVETABLE: u32 = 7;
+    /// Custom physical modal resonator table:
+    /// `data` = packed `[freq_ratio, decay_mult, amp, ...]` (3 floats per mode, up to 16 modes).
+    pub const MODAL_TABLE: u32 = 8;
 }
 
 pub type NodeId = u64;
+
+/// Host transport snapshot delivered per block without allocation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransportState {
+    pub playing: bool,
+    pub tempo_bpm: f64,
+    pub ppq_position: f64,
+    pub bar_start_ppq: f64,
+    pub time_sig_num: u16,
+    pub time_sig_den: u16,
+    pub valid: bool,
+}
+
+impl TransportState {
+    pub const fn inactive() -> Self {
+        Self {
+            playing: false,
+            tempo_bpm: 120.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: false,
+        }
+    }
+}
+
+impl Default for TransportState {
+    fn default() -> Self {
+        Self::inactive()
+    }
+}
 
 /// Fixed block-rate wire payload for `SignalKind::Partials` ports:
 /// `[revision, count, fundamental_hz, freq0, amp0, phase0, decay0, ...]` (3 + 32 * 4 floats).
@@ -89,3 +132,4 @@ pub use custom_node::{
     MAX_CUSTOM_PORTS, NodeCapabilities, NodeRegistry,
 };
 pub use events::{EventError, EventKind, TimedEvent};
+pub use oversample::{Oversampler2x, Oversampler4x};

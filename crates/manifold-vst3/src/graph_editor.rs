@@ -1,17 +1,19 @@
-//! Linux graph view: the original browser widget renderers in an isolated
-//! companion, with host edits delivered on VST3's UI run-loop timer.
+//! VST3 editor view: the standard face drawn natively (Linux) or the web
+//! editor (authored web faces, creator mode, Studio graph editor), with host
+//! edits delivered on VST3's UI run-loop timer.
 
 use std::ffi::{CStr, c_char, c_void};
 #[cfg(target_os = "linux")]
 use std::io::BufReader;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_queue::ArrayQueue;
 use manifold_plugin_host::editor::{
-    CaptureLength, CreatorEdits, CreatorOutcome, EditorBundle, EditorLink, EditorRequest,
-    EditorSession, GestureKind, HEIGHT, WIDTH, creator_parameter_updates,
+    CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
+    EditorPreference, EditorRequest, EditorSession, GestureKind, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT,
+    MIN_WIDTH, creator_parameter_updates, preferred_size,
 };
 use vst3::{Class, ComWrapper, Steinberg::Vst::*, Steinberg::*};
 #[cfg(target_os = "linux")]
@@ -311,12 +313,20 @@ impl TimerRegistration {
 struct View {
     state: Arc<State>,
     timer: Mutex<Option<TimerRegistration>>,
+    width: AtomicU32,
+    height: AtomicU32,
+    scale_milli: AtomicU32,
 }
 impl View {
     fn new(shared: Arc<GraphShared>) -> Self {
+        let native = backend(shared.has_creator()) == EditorBackend::Native;
+        let (w, h) = preferred_size(crate::product::EDITOR, native);
         Self {
             state: State::new(shared),
             timer: Mutex::new(None),
+            width: AtomicU32::new(w),
+            height: AtomicU32::new(h),
+            scale_milli: AtomicU32::new(1000),
         }
     }
     fn stop_timer(&self) {
@@ -334,7 +344,27 @@ impl Drop for View {
     }
 }
 impl Class for View {
-    type Interfaces = (IPlugView,);
+    type Interfaces = (IPlugView, IPlugViewContentScaleSupport);
+}
+
+impl IPlugViewContentScaleSupportTrait for View {
+    unsafe fn setContentScaleFactor(
+        &self,
+        factor: IPlugViewContentScaleSupport_::ScaleFactor,
+    ) -> tresult {
+        if !factor.is_finite() || !(0.5..=4.0).contains(&factor) {
+            return kInvalidArgument;
+        }
+        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
+            return kResultFalse;
+        }
+        self.scale_milli
+            .store((factor * 1000.0).round() as u32, Ordering::Release);
+        if self.state.link.is_open() {
+            self.state.link.set_scale(factor);
+        }
+        kResultOk
+    }
 }
 
 impl IPlugViewTrait for View {
@@ -356,11 +386,11 @@ impl IPlugViewTrait for View {
         if self.state.link.is_open() {
             return kResultFalse;
         }
-        let Some(bundle) = bundle() else {
-            return kResultFalse;
-        };
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let (session, creator) = {
+            let Some(bundle) = bundle() else {
+                return kResultFalse;
+            };
             let creator = self.state.shared.has_creator();
             let state = Arc::downgrade(&self.state);
             let Some(session) = (unsafe {
@@ -378,11 +408,20 @@ impl IPlugViewTrait for View {
         let (session, creator) = {
             let creator = self.state.shared.has_creator();
             let state = self.state.clone();
-            let Some(session) =
-                EditorSession::spawn(&bundle, parent as usize, creator, move |stdout, running| {
+            let initial_size = (
+                self.width.load(Ordering::Acquire),
+                self.height.load(Ordering::Acquire),
+            );
+            let Some(session) = EditorSession::open(
+                backend(creator),
+                bundle().as_ref(),
+                parent as usize,
+                initial_size,
+                creator,
+                move |output, running| {
                     let live = || running.load(Ordering::Acquire);
                     manifold_plugin_host::editor::read_requests(
-                        BufReader::new(stdout),
+                        BufReader::new(output),
                         |request| {
                             if !live() {
                                 return false;
@@ -391,13 +430,17 @@ impl IPlugViewTrait for View {
                             true
                         },
                     );
-                })
-            else {
+                },
+            ) else {
                 return kResultFalse;
             };
             (session, creator)
         };
         if self.state.link.install(session, creator) {
+            let scale = self.scale_milli.load(Ordering::Acquire) as f32 / 1000.0;
+            if (scale - 1.0).abs() > 1e-3 {
+                self.state.link.set_scale(scale);
+            }
             kResultOk
         } else {
             kResultFalse
@@ -425,8 +468,8 @@ impl IPlugViewTrait for View {
             *size = ViewRect {
                 left: 0,
                 top: 0,
-                right: WIDTH as i32,
-                bottom: HEIGHT as i32,
+                right: self.width.load(Ordering::Acquire) as i32,
+                bottom: self.height.load(Ordering::Acquire) as i32,
             };
         }
         kResultOk
@@ -436,11 +479,25 @@ impl IPlugViewTrait for View {
             return kInvalidArgument;
         }
         let size = unsafe { &*size };
-        if size.right - size.left == WIDTH as i32 && size.bottom - size.top == HEIGHT as i32 {
-            kResultOk
-        } else {
-            kResultFalse
+        let w = (size.right - size.left).max(0) as u32;
+        let h = (size.bottom - size.top).max(0) as u32;
+        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
+            return if w == self.width.load(Ordering::Acquire)
+                && h == self.height.load(Ordering::Acquire)
+            {
+                kResultOk
+            } else {
+                kResultFalse
+            };
         }
+        let clamped_w = w.clamp(MIN_WIDTH, MAX_WIDTH);
+        let clamped_h = h.clamp(MIN_HEIGHT, MAX_HEIGHT);
+        self.width.store(clamped_w, Ordering::Release);
+        self.height.store(clamped_h, Ordering::Release);
+        if self.state.link.is_open() {
+            self.state.link.resize(clamped_w, clamped_h);
+        }
+        kResultOk
     }
     unsafe fn onFocus(&self, _state: TBool) -> tresult {
         kResultOk
@@ -478,17 +535,32 @@ impl IPlugViewTrait for View {
         }
     }
     unsafe fn canResize(&self) -> tresult {
-        kResultFalse
+        if backend(self.state.shared.has_creator()) == EditorBackend::Native {
+            kResultTrue
+        } else {
+            kResultFalse
+        }
     }
     unsafe fn checkSizeConstraint(&self, size: *mut ViewRect) -> tresult {
-        unsafe { self.getSize(size) }
+        if size.is_null() {
+            return kInvalidArgument;
+        }
+        if backend(self.state.shared.has_creator()) != EditorBackend::Native {
+            return unsafe { self.getSize(size) };
+        }
+        let rect = unsafe { &mut *size };
+        let w = (rect.right - rect.left).clamp(MIN_WIDTH as i32, MAX_WIDTH as i32);
+        let h = (rect.bottom - rect.top).clamp(MIN_HEIGHT as i32, MAX_HEIGHT as i32);
+        rect.right = rect.left + w;
+        rect.bottom = rect.top + h;
+        kResultOk
     }
 }
 
 pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut IPlugView {
     if name.is_null()
         || unsafe { CStr::from_ptr(name) }.to_bytes() != b"editor"
-        || bundle().is_none()
+        || !(backend(false) == EditorBackend::Native || bundle().is_some())
     {
         return null_mut();
     }
@@ -496,6 +568,16 @@ pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut
         .to_com_ptr::<IPlugView>()
         .unwrap()
         .into_raw()
+}
+
+/// Native egui for the standard face, WebView for authored web faces,
+/// creator mode and the Studio graph editor.
+fn backend(creator: bool) -> EditorBackend {
+    EditorBackend::select(
+        crate::product::EDITOR,
+        creator,
+        EditorPreference::parse(crate::product::EDITOR_BACKEND),
+    )
 }
 
 /// VST3 bundle: `Contents/<arch>/Plugin.so|.dylib|.vst3` beside

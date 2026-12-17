@@ -76,6 +76,7 @@ export class BrowserGraphHost {
   );
   readonly ready: boolean;
   readonly diagnostics: PreparedGraphDiagnostics | null;
+  readonly sharedControlRing: import('./sab-ring.js').SharedControlRingWriter | null;
   prepare(project: GraphWorkspaceProject, options?: { patchable?: boolean }): Promise<this>;
   connect(
     source: AudioNode | null,

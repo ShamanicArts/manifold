@@ -130,6 +130,27 @@ export const NODE_METADATA = {
     category: 'MIDI',
     description: 'Selects one of two MIDI inputs and releases held notes cleanly on switch.',
   },
+  'midi-output': {
+    category: 'MIDI',
+    description: 'Routes processed MIDI events back to the host MIDI output port.',
+  },
+  'midi-merge': {
+    category: 'MIDI',
+    description: 'Merges up to four MIDI inputs with reference-counted note tracking.',
+  },
+  'midi-channel-split': {
+    category: 'MIDI',
+    description: 'Splits one MIDI stream into a matching channel output and an other output.',
+  },
+  'midi-note-split': {
+    category: 'MIDI',
+    description: 'Splits a MIDI keyboard around a split note into low and high outputs.',
+  },
+  'feedback-zone': {
+    category: 'Filters & EQ',
+    description:
+      'Sample-stepped single-sample feedback loop (1-sample z^-1 to 4096-sample waveguide) with TPT damping and soft saturation.',
+  },
   comb: {
     category: 'Filters & EQ',
     description: 'Comb filter with feedforward and feedback delay paths.',
@@ -467,5 +488,60 @@ export const NODE_METADATA = {
     category: 'Shape & FX',
     description:
       'Stereo noise gate and expander with attack, hold, release, range floor, and sidechain key.',
+  },
+  'feedback-send': {
+    category: 'Time & Space',
+    description:
+      'DAG-safe sample-accurate audio feedback bus writer with DC blocker, soft drive, and freeze.',
+  },
+  'feedback-return': {
+    category: 'Time & Space',
+    description:
+      'DAG-safe cubic-Hermite audio feedback bus reader (block-size invariant, >=0.75 ms delay).',
+  },
+  'mod-delay': {
+    category: 'Time & Space',
+    description:
+      'Cubic-Hermite stereo modulated delay with Crossfade/Tape varispeed modes, host tempo sync, ping-pong, damping, saturation, and freeze.',
+  },
+  diffuser: {
+    category: 'Time & Space',
+    description:
+      '2-8 stage modulated 4-channel Hadamard scattering diffuser for transient smearing and lush reverb clouds.',
+  },
+  'early-reflections': {
+    category: 'Time & Space',
+    description:
+      '16-tap stereo geometric early reflections generator with 6 room models, pre-delay, wall damping, and stereo width.',
+  },
+  'fdn-tank': {
+    category: 'Time & Space',
+    description:
+      '8-channel Jot FDN reverb tank with Hadamard/Householder/Plate topologies, 3-band RT60 damping, 8-phase mod, freeze, and open stereo insert loop.',
+  },
+  'analog-filter': {
+    category: 'Filters & EQ',
+    description:
+      'Multi-topology zero-delay-feedback nonlinear analog filter (Ladder24, Diode303, SallenKey, SemMorph) with bass compensation, audio-rate FM, and optional 2x/4x oversampling.',
+  },
+  wavefolder: {
+    category: 'Shape & FX',
+    description:
+      'West-Coast multi-stage wavefolder (Buchla, Serge, Chebyshev, Asymmetric) with symmetry even/odd harmonic tilt, DC blocker, damping, and optional 2x/4x oversampling.',
+  },
+  'modal-bank': {
+    category: 'Time & Space',
+    description:
+      '16-mode physical-modeling resonator bank (String, Bar, Bell, Membrane, Plate, Tube, or custom modeTable) with nodal strike position and continuous inharmonicity morph.',
+  },
+  'wavetable-osc': {
+    category: 'Sources',
+    description:
+      'Bandlimited octave-mipmapped 2D wavetable oscillator with 8 built-in banks + custom wavetable upload, 7 phase warp modes, 8-voice stereo unison, and audio-rate PM.',
+  },
+  'fm-operator': {
+    category: 'Sources',
+    description:
+      'Composable thru-zero linear PM / Yamaha TX81Z FM operator with 8 waveforms, ratio/fixed tuning, DX7 2-sample averaged self-PM feedback, and hard sync.',
   },
 };

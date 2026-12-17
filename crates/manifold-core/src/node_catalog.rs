@@ -16,13 +16,13 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 110] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 126] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
-        a: 0.0,
+        a: 1.0,
         b: 0.0,
-        arg_count: 0,
+        arg_count: 1,
     },
     WorkspaceType {
         id: "adsr",
@@ -69,7 +69,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 110] = [
     WorkspaceType {
         id: "distortion",
         code: 17,
-        a: 4.0,
+        a: 1.0,
         b: 0.7,
         arg_count: 2,
     },
@@ -566,8 +566,8 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 110] = [
     WorkspaceType {
         id: "limiter",
         code: 25,
-        a: -1.0,
-        b: 60.0,
+        a: 0.0,
+        b: 0.0,
         arg_count: 2,
     },
     WorkspaceType {
@@ -787,6 +787,118 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 110] = [
         b: 0.0,
         arg_count: 0,
     },
+    WorkspaceType {
+        id: "midi-output",
+        code: 115,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-merge",
+        code: 116,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-channel-split",
+        code: 117,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "midi-note-split",
+        code: 118,
+        a: 60.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "feedback-zone",
+        code: 119,
+        a: 2048.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "feedback-send",
+        code: 120,
+        a: 0.0,
+        b: 2000.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "feedback-return",
+        code: 121,
+        a: 0.0,
+        b: 2000.0,
+        arg_count: 2,
+    },
+    WorkspaceType {
+        id: "mod-delay",
+        code: 122,
+        a: 5000.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "diffuser",
+        code: 123,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "early-reflections",
+        code: 124,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "fdn-tank",
+        code: 125,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "analog-filter",
+        code: 126,
+        a: 1.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "wavefolder",
+        code: 127,
+        a: 1.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "modal-bank",
+        code: 128,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "wavetable-osc",
+        code: 129,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "fm-operator",
+        code: 130,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -798,7 +910,9 @@ pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
 /// `PACK_CONSTRUCTOR_ARGS` in `packages/manifold/pack-manifest.js`.
 pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
-        "allpass" | "comb" => &["maxDelayMs"],
+        "allpass" | "comb" | "mod-delay" => &["maxDelayMs"],
+        "analog-filter" | "distortion" | "wave-shaper" | "wavefolder" => &["oversample"],
+        "limiter" => &["lookaheadMs", "truePeak"],
         "loop-capture" => &["capacitySeconds", "mix"],
         "loop-layer" | "retrospective-capture" => &["capacitySeconds"],
         "main-voice-bank" => &["fftOrder"],
@@ -926,6 +1040,58 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             min: 0.0,
             max: Some(1.0),
         }],
+        "midi-channel-split" => &[ConstructorField {
+            name: "channel",
+            argument: 0,
+            min: 0.0,
+            max: Some(15.0),
+        }],
+        "midi-note-split" => &[ConstructorField {
+            name: "splitNote",
+            argument: 0,
+            min: 0.0,
+            max: Some(127.0),
+        }],
+        "feedback-zone" => &[ConstructorField {
+            name: "maxDelaySamples",
+            argument: 0,
+            min: 1.0,
+            max: Some(crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES as f64),
+        }],
+        "feedback-send" | "feedback-return" => &[
+            ConstructorField {
+                name: "busId",
+                argument: 0,
+                min: 0.0,
+                max: Some(63.0),
+            },
+            ConstructorField {
+                name: "maxDelayMs",
+                argument: 1,
+                min: 10.0,
+                max: Some(5000.0),
+            },
+        ],
+        "analog-filter" | "distortion" | "wave-shaper" | "wavefolder" => &[ConstructorField {
+            name: "oversample",
+            argument: 0,
+            min: 1.0,
+            max: Some(4.0),
+        }],
+        "limiter" => &[
+            ConstructorField {
+                name: "lookaheadMs",
+                argument: 0,
+                min: 0.0,
+                max: Some(10.0),
+            },
+            ConstructorField {
+                name: "truePeak",
+                argument: 1,
+                min: 0.0,
+                max: Some(1.0),
+            },
+        ],
         "cv-convert" => &[ConstructorField {
             name: "mode",
             argument: 0,
@@ -985,6 +1151,12 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             argument: 0,
             min: 0.1,
             max: Some(2000.0_f64),
+        }],
+        "mod-delay" => &[ConstructorField {
+            name: "maxDelayMs",
+            argument: 0,
+            min: 10.0,
+            max: Some(5000.0_f64),
         }],
         "delay" => &[ConstructorField {
             name: "maxDelayMs",
@@ -1107,6 +1279,13 @@ impl NodeKind {
             Self::ControlInput { .. } => "control-input",
             Self::LinkClock { .. } => "link-clock",
             Self::MidiSwitch { .. } => "midi-switch",
+            Self::MidiOutput => "midi-output",
+            Self::MidiMerge => "midi-merge",
+            Self::MidiChannelSplit { .. } => "midi-channel-split",
+            Self::MidiNoteSplit { .. } => "midi-note-split",
+            Self::FeedbackZone { .. } => "feedback-zone",
+            Self::FeedbackSend { .. } => "feedback-send",
+            Self::FeedbackReturn { .. } => "feedback-return",
             Self::Oscillator { .. } => "oscillator",
             Self::ExtendedOscillator { .. } => "extended-oscillator",
             Self::PulseOscillator { .. } => "pulse-oscillator",
@@ -1257,6 +1436,28 @@ impl NodeKind {
             },
             112 => Self::Delay { max_delay_ms: a },
             113 => Self::AdEnvelope,
+            115 => Self::MidiOutput,
+            116 => Self::MidiMerge,
+            117 => Self::MidiChannelSplit {
+                channel: a.round().clamp(0.0, 15.0) as u8,
+            },
+            118 => Self::MidiNoteSplit {
+                split_note: a.round().clamp(0.0, 127.0) as u8,
+            },
+            119 => Self::FeedbackZone {
+                max_delay_samples: a
+                    .round()
+                    .clamp(1.0, crate::feedback_zone::MAX_FEEDBACK_DELAY_SAMPLES as f32)
+                    as usize,
+            },
+            120 => Self::FeedbackSend {
+                bus_id: a.round().clamp(0.0, 63.0) as u32,
+                max_delay_ms: b.clamp(10.0, 5000.0),
+            },
+            121 => Self::FeedbackReturn {
+                bus_id: a.round().clamp(0.0, 63.0) as u32,
+                max_delay_ms: b.clamp(10.0, 5000.0),
+            },
             67 => Self::FixedGain { gain: a },
             22 => Self::EnvelopeFollower {
                 attack_ms: a,

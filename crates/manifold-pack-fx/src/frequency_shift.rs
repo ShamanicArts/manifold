@@ -74,6 +74,10 @@ impl FrequencyShift {
         self.target.get(id as usize).copied()
     }
 
+    pub fn latency_samples(&self) -> usize {
+        DELAY
+    }
+
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         set_value(&mut self.target, id, value)
     }
@@ -123,10 +127,10 @@ impl FrequencyShift {
             };
             let (in_phase, quadrature) = self.analytic(channel, x);
             out[channel] = if transparent {
-                x
+                in_phase
             } else {
                 let shifted = in_phase * cos - quadrature * sin;
-                x * (1.0 - mix) + shifted * mix
+                in_phase * (1.0 - mix) + shifted * mix
             };
         }
         self.write = (self.write + 1) % TAPS;
@@ -180,9 +184,22 @@ mod tests {
     #[test]
     fn zero_shift_is_transparent() {
         let mut shifter = FrequencyShift::new(48_000.0, [0.0, 1.0]);
-        for n in 0..100 {
-            let x = (n as f32 * 0.1).sin();
-            assert_eq!(shifter.process_sample([x, -x]), [x, -x]);
+        let delay = shifter.latency_samples();
+        assert_eq!(delay, DELAY);
+        let inputs: Vec<f32> = (0..120).map(|n| (n as f32 * 0.1).sin()).collect();
+        let outputs: Vec<[f32; 2]> = inputs
+            .iter()
+            .map(|&x| shifter.process_sample([x, -x]))
+            .collect();
+        for n in delay..inputs.len() {
+            assert!(
+                (outputs[n][0] - inputs[n - delay]).abs() < 1e-6
+                    && (outputs[n][1] + inputs[n - delay]).abs() < 1e-6,
+                "frame {n}: expected ({}, {}), got {:?}",
+                inputs[n - delay],
+                -inputs[n - delay],
+                outputs[n]
+            );
         }
     }
 }

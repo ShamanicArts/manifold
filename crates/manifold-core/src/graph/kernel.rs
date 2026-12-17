@@ -2,6 +2,13 @@ use super::*;
 
 pub(super) enum Kernel {
     MidiInput,
+    MidiOutput,
+    MidiMerge(Box<MidiMerge>),
+    MidiChannelSplit(Box<MidiChannelSplit>),
+    MidiNoteSplit(Box<MidiNoteSplit>),
+    FeedbackZone(FeedbackZone),
+    FeedbackSend(FeedbackSendState),
+    FeedbackReturn(FeedbackReturnState),
     // Kernels with large fixed tables (MIDI note maps, the voice synth) are boxed so
     // they do not set the size of every compiled node. Kernels are built off the
     // audio thread, so the box costs nothing there.
@@ -98,6 +105,35 @@ pub(super) enum Kernel {
     Output,
 }
 
+pub(super) struct FeedbackSendState {
+    pub(super) bus_id: u32,
+    pub(super) bus_slot: usize,
+    pub(super) gain: f32,
+    pub(super) target_gain: f32,
+    pub(super) drive: f32,
+    pub(super) freeze: bool,
+    pub(super) dc_block: bool,
+    pub(super) smooth: f32,
+    pub(super) dc_x: [f32; 2],
+    pub(super) dc_y: [f32; 2],
+    pub(super) dc_r: f32,
+}
+
+pub(super) struct FeedbackReturnState {
+    pub(super) bus_id: u32,
+    pub(super) bus_slot: usize,
+    pub(super) max_delay_ms: f32,
+    pub(super) delay_ms: f32,
+    pub(super) target_delay_ms: f32,
+    pub(super) delay_right_ms: f32,
+    pub(super) target_delay_right_ms: f32,
+    pub(super) gain: f32,
+    pub(super) target_gain: f32,
+    pub(super) cross: f32,
+    pub(super) target_cross: f32,
+    pub(super) smooth: f32,
+}
+
 pub(super) struct CrossfaderState {
     pub(super) current: [f32; 3],
     pub(super) target: [f32; 3],
@@ -118,9 +154,24 @@ pub(super) struct MixerState {
 }
 
 impl Kernel {
+    pub(super) fn latency_samples(&self) -> usize {
+        match self {
+            Self::Custom { node, .. } => node.latency_samples(),
+            _ => 0,
+        }
+    }
+
+    pub(super) fn custom_tail_samples(&self) -> Option<u32> {
+        match self {
+            Self::Custom { node, .. } => node.tail_samples(),
+            _ => Some(0),
+        }
+    }
+
     pub(super) fn reset_processing(&mut self) {
         match self {
             Self::MidiInput
+            | Self::MidiOutput
             | Self::InputRaw
             | Self::InputSidechain
             | Self::InputMonitor { .. }
@@ -129,6 +180,25 @@ impl Kernel {
             | Self::LinearBlend { .. }
             | Self::Output => {}
             Self::MidiArpeggiator(node) => node.reset(),
+            Self::MidiMerge(node) => node.reset(),
+            Self::MidiChannelSplit(node) => node.reset(),
+            Self::MidiNoteSplit(node) => node.reset(),
+            Self::FeedbackZone(node) => node.reset(),
+            Self::FeedbackSend(state) => {
+                state.gain = state.target_gain;
+                state.dc_x = [0.0; 2];
+                state.dc_y = [0.0; 2];
+            }
+            Self::FeedbackReturn(state) => {
+                state.delay_ms = state.target_delay_ms;
+                state.delay_right_ms = if state.target_delay_right_ms > 0.0 {
+                    state.target_delay_right_ms
+                } else {
+                    state.target_delay_ms
+                };
+                state.gain = state.target_gain;
+                state.cross = state.target_cross;
+            }
             Self::MidiTranspose(node) => node.reset(),
             Self::MidiNoteFilter(node) => node.reset(),
             Self::MidiScaleQuantizer(node) => node.reset(),
@@ -229,6 +299,58 @@ impl Kernel {
     ) -> Result<Self, GraphError> {
         Ok(match kind {
             NodeKind::MidiInput => Self::MidiInput,
+            NodeKind::MidiOutput => Self::MidiOutput,
+            NodeKind::MidiMerge => Self::MidiMerge(Box::default()),
+            NodeKind::MidiChannelSplit { channel } => {
+                Self::MidiChannelSplit(Box::new(MidiChannelSplit::new(*channel)))
+            }
+            NodeKind::MidiNoteSplit { split_note } => {
+                Self::MidiNoteSplit(Box::new(MidiNoteSplit::new(*split_note)))
+            }
+            NodeKind::FeedbackZone { max_delay_samples } => {
+                Self::FeedbackZone(FeedbackZone::new(sample_rate, *max_delay_samples))
+            }
+            NodeKind::FeedbackSend { bus_id, .. } => {
+                let sr = sample_rate.max(1.0);
+                let smooth = (1.0 - (-1.0 / (0.01 * sr as f64)).exp() as f32).clamp(0.0001, 1.0);
+                let dc_r = (1.0 - (std::f64::consts::TAU * 5.0 / sr as f64)) as f32;
+                Self::FeedbackSend(FeedbackSendState {
+                    bus_id: *bus_id,
+                    bus_slot: 0,
+                    gain: 0.5,
+                    target_gain: 0.5,
+                    drive: 0.0,
+                    freeze: false,
+                    dc_block: true,
+                    smooth,
+                    dc_x: [0.0; 2],
+                    dc_y: [0.0; 2],
+                    dc_r: dc_r.clamp(0.9, 0.9999),
+                })
+            }
+            NodeKind::FeedbackReturn {
+                bus_id,
+                max_delay_ms,
+            } => {
+                let sr = sample_rate.max(1.0);
+                let smooth = (1.0 - (-1.0 / (0.01 * sr as f64)).exp() as f32).clamp(0.0001, 1.0);
+                let min_ms = 34.0 / sr * 1000.0;
+                let init_ms = 250.0_f32.clamp(min_ms, *max_delay_ms);
+                Self::FeedbackReturn(FeedbackReturnState {
+                    bus_id: *bus_id,
+                    bus_slot: 0,
+                    max_delay_ms: *max_delay_ms,
+                    delay_ms: init_ms,
+                    target_delay_ms: init_ms,
+                    delay_right_ms: init_ms,
+                    target_delay_right_ms: 0.0,
+                    gain: 1.0,
+                    target_gain: 1.0,
+                    cross: 0.0,
+                    target_cross: 0.0,
+                    smooth,
+                })
+            }
             NodeKind::MidiArpeggiator { rate, mode } => {
                 Self::MidiArpeggiator(Box::new(MidiArpeggiator::new(sample_rate, *rate, *mode)))
             }
@@ -578,6 +700,23 @@ impl Kernel {
             (Self::Panner(node), id) => return node.set_parameter(id, value),
             (Self::Delay(node), id) => return node.set_parameter(id, value),
             (Self::AdEnvelope(node), id) => return node.set_parameter(id, value),
+            (Self::FeedbackZone(node), id) => return node.set_parameter(id, value),
+            (Self::FeedbackSend(state), 0) => state.target_gain = value.clamp(0.0, 1.25),
+            (Self::FeedbackSend(state), 1) => state.drive = value.clamp(0.0, 1.0),
+            (Self::FeedbackSend(state), 2) => state.freeze = value >= 0.5,
+            (Self::FeedbackSend(state), 3) => state.dc_block = value >= 0.5,
+            (Self::FeedbackReturn(state), 0) => {
+                state.target_delay_ms = value.clamp(0.75, state.max_delay_ms);
+            }
+            (Self::FeedbackReturn(state), 1) => state.target_gain = value.clamp(0.0, 2.0),
+            (Self::FeedbackReturn(state), 2) => {
+                state.target_delay_right_ms = if value <= 0.0 {
+                    0.0
+                } else {
+                    value.clamp(0.75, state.max_delay_ms)
+                };
+            }
+            (Self::FeedbackReturn(state), 3) => state.target_cross = value.clamp(0.0, 1.0),
             (Self::Custom { node, .. }, id) => return node.set_parameter(id, value),
             _ => return false,
         }
@@ -617,6 +756,10 @@ impl Kernel {
     pub(super) fn accepts_events(&self) -> bool {
         match self {
             Self::MidiInput
+            | Self::MidiOutput
+            | Self::MidiMerge(_)
+            | Self::MidiChannelSplit(_)
+            | Self::MidiNoteSplit(_)
             | Self::MidiArpeggiator(_)
             | Self::MidiTranspose(_)
             | Self::MidiNoteFilter(_)
@@ -668,6 +811,17 @@ impl Kernel {
             (Kernel::CvSelect(node), id) => node.target_parameter(id),
             (Kernel::AudioSwitch(node), id) => node.target_parameter(id),
             (Kernel::MidiSwitch(node), id) => node.target_parameter(id),
+            (Kernel::MidiChannelSplit(node), id) => node.target_parameter(id),
+            (Kernel::MidiNoteSplit(node), id) => node.target_parameter(id),
+            (Kernel::FeedbackZone(node), id) => node.target_parameter(id),
+            (Kernel::FeedbackSend(state), 0) => Some(state.target_gain),
+            (Kernel::FeedbackSend(state), 1) => Some(state.drive),
+            (Kernel::FeedbackSend(state), 2) => Some(f32::from(u8::from(state.freeze))),
+            (Kernel::FeedbackSend(state), 3) => Some(f32::from(u8::from(state.dc_block))),
+            (Kernel::FeedbackReturn(state), 0) => Some(state.target_delay_ms),
+            (Kernel::FeedbackReturn(state), 1) => Some(state.target_gain),
+            (Kernel::FeedbackReturn(state), 2) => Some(state.target_delay_right_ms),
+            (Kernel::FeedbackReturn(state), 3) => Some(state.target_cross),
             (Kernel::CvConvert(node), id) => node.target_parameter(id),
             (Kernel::Clock(node), id) => node.target_parameter(id),
             (Kernel::Ramp(node), id) => node.target_parameter(id),

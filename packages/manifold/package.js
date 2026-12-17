@@ -19,7 +19,7 @@ const fail = (message) => {
   throw new TypeError(`Invalid Manifold package: ${message}`);
 };
 
-const PORTABLE_CONTROLLER_BUNDLE = `var ManifoldProject = (() => {
+export const PORTABLE_CONTROLLER_BUNDLE = `var ManifoldProject = (() => {
   function makeController(host, initial) {
     let doc = structuredClone(initial);
     return {
@@ -61,12 +61,12 @@ async function sha256Hex(text) {
 /** Package any Manifold Device (or validated project JSON) into a portable manifold.package v1 document. */
 export async function createDevicePackage(
   deviceOrProject,
-  { packageId, packageVersion = '0.1.0', bundle = PORTABLE_CONTROLLER_BUNDLE } = {},
+  { packageId, packageVersion = '0.1.0', bundle = PORTABLE_CONTROLLER_BUNDLE, previous } = {},
 ) {
   let state, presentation;
   let inferredId = 'device';
   if (isDevice(deviceOrProject)) {
-    const lowered = lowerDevice(deviceOrProject);
+    const lowered = lowerDevice(deviceOrProject, previous ? { previous } : undefined);
     state = lowered.project;
     presentation = { view: lowered.view, ...(lowered.webView ? { webView: lowered.webView } : {}) };
     inferredId = lowered.identity?.id ?? deviceOrProject.id ?? inferredId;
@@ -82,6 +82,9 @@ export async function createDevicePackage(
     fail('expected a Device or project object');
   }
 
+  if (state && typeof state === 'object' && !('stateVersion' in state)) {
+    state = { stateVersion: 1, ...state };
+  }
   const sanitizedId =
     String(packageId ?? `arts.shamanic.manifold.${inferredId}`)
       .replace(/[^A-Za-z0-9._-]+/g, '-')
@@ -111,6 +114,7 @@ export function createPluginExportManifest({
   pluginVersion = '0.1.0',
   category = 'Fx',
   package: packageFile = 'project.package.json',
+  editor = 'auto',
 }) {
   const checkLabel = (key, value) => {
     const str = String(value ?? '').trim();
@@ -135,6 +139,11 @@ export function createPluginExportManifest({
     );
   }
   const cleanPackage = checkLabel('package', packageFile);
+  if (!['auto', 'native', 'webview'].includes(editor)) {
+    throw new TypeError(
+      `Invalid plugin export editor "${editor}": expected auto, native or webview`,
+    );
+  }
   return {
     format: 'manifold.plugin-export',
     version: 1,
@@ -144,6 +153,8 @@ export function createPluginExportManifest({
     pluginVersion: cleanVersion,
     category: cleanCategory,
     package: cleanPackage,
+    // auto: native egui face unless the device authors a webView face.
+    ...(editor === 'auto' ? {} : { editor }),
   };
 }
 

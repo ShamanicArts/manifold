@@ -60,7 +60,11 @@ export function addInstance(device, state, key, definition, options = {}) {
   const canonical = getPrimitive(definition.type);
   if (canonical.customSpec ? definition !== canonical : definition.code !== canonical.code)
     fail('Expected a known rich processor definition');
-  if (['input.raw', 'input.sidechain', 'midi-input', 'output'].includes(definition.type))
+  if (
+    ['input.raw', 'input.sidechain', 'midi-input', 'midi-output', 'output'].includes(
+      definition.type,
+    )
+  )
     fail('Declare device boundaries with input/output');
   const config = constructorConfig ?? {};
   const described = new GraphWorkspace();
@@ -77,6 +81,7 @@ export function addInstance(device, state, key, definition, options = {}) {
         )
       : { ...(definition.defaults ?? {}) },
     partials: [],
+    resources: [],
     sample: null,
   };
   const parameters = Object.fromEntries(
@@ -154,6 +159,94 @@ export function addInstance(device, state, key, definition, options = {}) {
         fail('sample expects interleaved stereo Float32Array PCM and { rate, label }');
       node.sample = { pcm: new Float32Array(pcm), rate, label };
       return instance;
+    },
+    // Generic typed float resource delivered to CustomNode::receive_resource.
+    resource({ slot = 0, kind, meta = [], data }) {
+      if (
+        !Number.isInteger(slot) ||
+        slot < 0 ||
+        !Number.isInteger(kind) ||
+        kind <= 0 ||
+        (!Array.isArray(data) && !ArrayBuffer.isView(data))
+      ) {
+        fail('resource expects { slot?, kind, meta?, data }');
+      }
+      const metaNums = Array.from(meta ?? [], Number);
+      const dataNums = Array.from(data, Number);
+      if (metaNums.some((v) => !Number.isFinite(v)) || dataNums.some((v) => !Number.isFinite(v))) {
+        fail('resource meta and data must contain finite numbers');
+      }
+      node.resources = [
+        ...node.resources.filter((r) => !(r.slot === slot && r.kind === kind)),
+        { slot, kind, meta: metaNums, data: dataNums },
+      ];
+      return instance;
+    },
+    // Convenience helper for earlyReflections custom stereo tap geometry (NODE_RESOURCE.TAP_TABLE = 6).
+    tapTable(taps) {
+      if (!Array.isArray(taps) || taps.length === 0 || taps.length > 16) {
+        fail(
+          'tapTable expects an array of 1..16 taps ({ leftMs, rightMs, gain } or [leftMs, rightMs, gain])',
+        );
+      }
+      const packed = [];
+      for (const tap of taps) {
+        const [l, r, g] = Array.isArray(tap)
+          ? tap
+          : [tap?.leftMs ?? tap?.ms, tap?.rightMs ?? tap?.leftMs ?? tap?.ms, tap?.gain ?? 1];
+        if (![l, r, g].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          fail('Each tapTable entry must have finite leftMs, rightMs, and gain numbers');
+        }
+        packed.push(l, r, g);
+      }
+      return instance.resource({ slot: 0, kind: 6, meta: [], data: packed });
+    },
+    // Convenience helper for wavetableOsc custom 2D wavetables (NODE_RESOURCE.WAVETABLE = 7).
+    wavetable(frames) {
+      const list = Array.isArray(frames) ? frames : frames?.frames;
+      if (!Array.isArray(list) || list.length === 0 || list.length > 32) {
+        fail('wavetable expects 1..32 single-cycle frames (number[] or Float32Array[])');
+      }
+      const firstLen = list[0]?.length ?? 0;
+      if (!Number.isInteger(firstLen) || firstLen < 8) {
+        fail('Each wavetable frame must contain at least 8 samples');
+      }
+      const packed = [];
+      for (const frame of list) {
+        if ((!Array.isArray(frame) && !ArrayBuffer.isView(frame)) || frame.length !== firstLen) {
+          fail(`Every wavetable frame must have identical length (${firstLen})`);
+        }
+        for (let i = 0; i < firstLen; i++) {
+          const v = Number(frame[i]);
+          if (!Number.isFinite(v)) fail('wavetable samples must be finite numbers');
+          packed.push(v);
+        }
+      }
+      return instance.resource({
+        slot: 0,
+        kind: 7,
+        meta: [list.length, firstLen],
+        data: packed,
+      });
+    },
+    // Convenience helper for modalBank custom mode tables (NODE_RESOURCE.MODAL_TABLE = 8).
+    modeTable(modes) {
+      if (!Array.isArray(modes) || modes.length === 0 || modes.length > 16) {
+        fail(
+          'modeTable expects an array of 1..16 modes ({ ratio, decay?, amp? } or [ratio, decay, amp])',
+        );
+      }
+      const packed = [];
+      for (const mode of modes) {
+        const [ratio, decay, amp] = Array.isArray(mode)
+          ? [mode[0], mode[1] ?? 1, mode[2] ?? 1]
+          : [mode?.ratio, mode?.decay ?? mode?.decayMult ?? 1, mode?.amp ?? mode?.amplitude ?? 1];
+        if (![ratio, decay, amp].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          fail('Each modeTable entry must have finite ratio, decay, and amp numbers');
+        }
+        packed.push(ratio, decay, amp);
+      }
+      return instance.resource({ slot: 0, kind: 8, meta: [], data: packed });
     },
   });
   if (Object.keys(initial).length) instance.configure(initial);

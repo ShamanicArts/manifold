@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use manifold_native::parameters::{HOST_SLOT_BASE, HostParameterDisplay, host_parameter_displays};
@@ -10,7 +10,9 @@ use manifold_native::project::NativeProject;
 use manifold_project_js::package::ProjectPackage;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
-use crate::graph_contract::{DEFAULT_PROJECT, normalized_values, slot_descriptors};
+use crate::graph_contract::{
+    BYPASS_PARAM_ID, DEFAULT_PROJECT, PROGRAM_CHANGE_PARAM_ID, normalized_values, slot_descriptors,
+};
 use crate::util::{copy_wstring, read_project_stream, utf16_string};
 
 /// The controller shares the processor's process-wide custom node registry.
@@ -22,14 +24,35 @@ pub(crate) struct GraphController {
     pub(crate) shared: Arc<GraphShared>,
 }
 
+type ControllerPreset = (String, Vec<(usize, f64)>);
+
 pub(crate) struct GraphShared {
     parameters: Mutex<ControllerParameters>,
+    presets: Mutex<Vec<ControllerPreset>>,
     project: Mutex<Vec<u8>>,
     pub handler: Mutex<Option<ComPtr<IComponentHandler>>>,
     host: Mutex<Option<ComPtr<IHostApplication>>>,
     peer: Mutex<Option<ComPtr<IConnectionPoint>>>,
     presentation: Mutex<serde_json::Value>,
     version: AtomicU64,
+    bypassed: AtomicBool,
+    selected_program: AtomicU32,
+    midi_input_buses: AtomicI32,
+}
+
+fn count_midi_input_buses(bytes: &[u8]) -> i32 {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|doc| {
+            doc["signal"]["nodes"].as_array().map(|nodes| {
+                nodes
+                    .iter()
+                    .filter(|n| n["type"].as_str() == Some("midi-input"))
+                    .count()
+            })
+        })
+        .unwrap_or(1)
+        .max(1) as i32
 }
 
 struct ControllerParameters {
@@ -59,10 +82,31 @@ impl GraphShared {
             defaults: values.clone(),
             normalized: values,
         };
+        if let Ok(mut presets) = self.presets.lock() {
+            let surface =
+                manifold_native::parameters::HostSurface::for_product(crate::product::EXPORTED);
+            *presets = project
+                .presets()
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    (
+                        p.name.clone(),
+                        project.preset_host_values(i, surface).unwrap_or_default(),
+                    )
+                })
+                .collect();
+        }
         changed
     }
 
     pub fn has_parameter(&self, id: u32) -> bool {
+        if id == BYPASS_PARAM_ID {
+            return true;
+        }
+        if id == PROGRAM_CHANGE_PARAM_ID {
+            return self.presets.lock().is_ok_and(|p| !p.is_empty());
+        }
         GraphController::slot(id).is_some_and(|slot| {
             self.parameters
                 .lock()
@@ -76,6 +120,7 @@ impl GraphShared {
                 handler.restartComponent(
                     RestartFlags_::kParamValuesChanged
                         | RestartFlags_::kParamTitlesChanged
+                        | RestartFlags_::kLatencyChanged
                         | if changed {
                             RestartFlags_::kReloadComponent
                         } else {
@@ -151,6 +196,8 @@ impl GraphShared {
         *current = graph.clone();
         drop(current);
         *self.presentation.lock().ok()? = presentation(&graph, &project)?;
+        self.midi_input_buses
+            .store(count_midi_input_buses(&graph), Ordering::Release);
         let values = normalized_values(&slot_descriptors(&project));
         let changed = self.replace_parameters(values, &project);
         self.notify_parameters(changed, false);
@@ -421,6 +468,8 @@ impl GraphShared {
             unsafe { std::slice::from_raw_parts(project_data.cast::<u8>(), project_size as usize) };
         let project = parse_project(bytes).map_err(|_| "invalid captured project")?;
         let next = presentation(bytes, &project).ok_or("unsupported captured presentation")?;
+        self.midi_input_buses
+            .store(count_midi_input_buses(bytes), Ordering::Release);
         let values = normalized_values(&slot_descriptors(&project));
         *self
             .presentation
@@ -477,6 +526,8 @@ impl GraphShared {
         if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
             return Err("processor rejected project");
         }
+        self.midi_input_buses
+            .store(count_midi_input_buses(bytes), Ordering::Release);
         let values = normalized_values(&slot_descriptors(&project));
         let mut current = self
             .presentation
@@ -515,18 +566,66 @@ impl GraphShared {
     }
 
     pub fn value(&self, id: u32) -> f64 {
+        if id == BYPASS_PARAM_ID {
+            return if self.bypassed.load(Ordering::Acquire) {
+                1.0
+            } else {
+                0.0
+            };
+        }
+        if id == PROGRAM_CHANGE_PARAM_ID {
+            let count = self.presets.lock().map(|p| p.len()).unwrap_or(0);
+            if count <= 1 {
+                return 0.0;
+            }
+            let idx = (self.selected_program.load(Ordering::Acquire) as usize).min(count - 1);
+            return idx as f64 / (count - 1) as f64;
+        }
         GraphController::slot(id)
             .and_then(|slot| self.parameters.lock().ok()?.normalized.get(&slot).copied())
             .unwrap_or(0.0)
     }
 
     pub fn set_value(&self, id: u32, value: f64) -> bool {
-        let Some(slot) = GraphController::slot(id) else {
-            return false;
-        };
         if !value.is_finite() || !(0. ..=1.).contains(&value) {
             return false;
         }
+        if id == BYPASS_PARAM_ID {
+            self.bypassed.store(value >= 0.5, Ordering::Release);
+            self.version.fetch_add(1, Ordering::Release);
+            return true;
+        }
+        if id == PROGRAM_CHANGE_PARAM_ID {
+            let preset_opt = self.presets.lock().ok().and_then(|presets| {
+                if presets.is_empty() {
+                    return None;
+                }
+                let idx = if presets.len() == 1 {
+                    0
+                } else {
+                    (value * (presets.len() - 1) as f64)
+                        .round()
+                        .clamp(0.0, (presets.len() - 1) as f64) as usize
+                };
+                self.selected_program.store(idx as u32, Ordering::Release);
+                presets.get(idx).map(|(_, vals)| vals.clone())
+            });
+            let Some(slot_values) = preset_opt else {
+                return false;
+            };
+            if let Ok(mut parameters) = self.parameters.lock() {
+                for (slot, norm) in slot_values {
+                    if let Some(entry) = parameters.normalized.get_mut(&slot) {
+                        *entry = norm.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            self.version.fetch_add(1, Ordering::Release);
+            return true;
+        }
+        let Some(slot) = GraphController::slot(id) else {
+            return false;
+        };
         let Ok(mut parameters) = self.parameters.lock() else {
             return false;
         };
@@ -667,6 +766,22 @@ impl GraphController {
                     normalized: defaults.clone(),
                     defaults,
                 }),
+                presets: Mutex::new({
+                    let surface = manifold_native::parameters::HostSurface::for_product(
+                        crate::product::EXPORTED,
+                    );
+                    project
+                        .presets()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            (
+                                p.name.clone(),
+                                project.preset_host_values(i, surface).unwrap_or_default(),
+                            )
+                        })
+                        .collect()
+                }),
                 project: Mutex::new(DEFAULT_PROJECT.to_vec()),
                 handler: Mutex::new(None),
                 host: Mutex::new(None),
@@ -675,6 +790,9 @@ impl GraphController {
                     presentation(DEFAULT_PROJECT, &project).expect("authored graph presentation"),
                 ),
                 version: AtomicU64::new(0),
+                bypassed: AtomicBool::new(false),
+                selected_program: AtomicU32::new(0),
+                midi_input_buses: AtomicI32::new(count_midi_input_buses(DEFAULT_PROJECT)),
             }),
         }
     }
@@ -685,7 +803,275 @@ impl GraphController {
 }
 
 impl Class for GraphController {
-    type Interfaces = (IEditController, IConnectionPoint);
+    type Interfaces = (
+        IEditController,
+        IConnectionPoint,
+        IMidiMapping,
+        IUnitInfo,
+        INoteExpressionController,
+    );
+}
+
+const NOTE_EXPRESSIONS: &[(NoteExpressionTypeID, &str, &str, &str, bool)] = &[
+    (0, "Volume", "Vol", "", false),
+    (1, "Pan", "Pan", "", true),
+    (2, "Tuning", "Tune", "st", true),
+    (3, "Vibrato", "Vib", "", false),
+    (4, "Expression", "Expr", "", false),
+    (5, "Brightness", "Bright", "", false),
+];
+
+impl INoteExpressionControllerTrait for GraphController {
+    unsafe fn getNoteExpressionCount(&self, bus_index: int32, channel: int16) -> int32 {
+        let buses = self.shared.midi_input_buses.load(Ordering::Acquire);
+        if (0..buses).contains(&bus_index) && (0..16).contains(&channel) {
+            NOTE_EXPRESSIONS.len() as int32
+        } else {
+            0
+        }
+    }
+
+    unsafe fn getNoteExpressionInfo(
+        &self,
+        bus_index: int32,
+        channel: int16,
+        note_expression_index: int32,
+        info: *mut NoteExpressionTypeInfo,
+    ) -> tresult {
+        let buses = self.shared.midi_input_buses.load(Ordering::Acquire);
+        if info.is_null()
+            || !(0..buses).contains(&bus_index)
+            || !(0..16).contains(&channel)
+            || note_expression_index < 0
+        {
+            return kInvalidArgument;
+        }
+        let Some(&(type_id, title, short_title, units, bipolar)) =
+            NOTE_EXPRESSIONS.get(note_expression_index as usize)
+        else {
+            return kInvalidArgument;
+        };
+        let info = unsafe { &mut *info };
+        info.typeId = type_id;
+        copy_wstring(title, &mut info.title);
+        copy_wstring(short_title, &mut info.shortTitle);
+        copy_wstring(units, &mut info.units);
+        info.unitId = kRootUnitId;
+        info.valueDesc = NoteExpressionValueDescription {
+            defaultValue: if bipolar { 0.5 } else { 0.0 },
+            minimum: 0.0,
+            maximum: 1.0,
+            stepCount: 0,
+        };
+        info.associatedParameterId = kNoParamId;
+        info.flags = if bipolar {
+            NoteExpressionTypeInfo_::NoteExpressionTypeFlags_::kIsBipolar as i32
+        } else {
+            0
+        };
+        kResultOk
+    }
+
+    unsafe fn getNoteExpressionStringByValue(
+        &self,
+        _bus_index: int32,
+        _channel: int16,
+        id: NoteExpressionTypeID,
+        value_normalized: NoteExpressionValue,
+        string: *mut String128,
+    ) -> tresult {
+        if string.is_null() || !value_normalized.is_finite() {
+            return kInvalidArgument;
+        }
+        let text = match id {
+            2 => format!("{:+.2} st", (value_normalized - 0.5) * 240.0),
+            _ => format!("{:.2}", value_normalized),
+        };
+        copy_wstring(&text, unsafe { &mut *string });
+        kResultOk
+    }
+
+    unsafe fn getNoteExpressionValueByString(
+        &self,
+        _bus_index: int32,
+        _channel: int16,
+        id: NoteExpressionTypeID,
+        string: *const TChar,
+        value_normalized: *mut NoteExpressionValue,
+    ) -> tresult {
+        if value_normalized.is_null() {
+            return kInvalidArgument;
+        }
+        let Some(text) = (unsafe { utf16_string(string, 128) }) else {
+            return kInvalidArgument;
+        };
+        let trimmed = text.trim().trim_end_matches("st").trim();
+        let Ok(parsed) = trimmed.parse::<f64>() else {
+            return kInvalidArgument;
+        };
+        let norm = match id {
+            2 => (parsed / 240.0 + 0.5).clamp(0.0, 1.0),
+            _ => parsed.clamp(0.0, 1.0),
+        };
+        unsafe { *value_normalized = norm };
+        kResultOk
+    }
+}
+
+impl IUnitInfoTrait for GraphController {
+    unsafe fn getUnitCount(&self) -> int32 {
+        1
+    }
+
+    unsafe fn getUnitInfo(&self, unit_index: int32, info: *mut UnitInfo) -> tresult {
+        if unit_index != 0 || info.is_null() {
+            return kInvalidArgument;
+        }
+        let has_presets = self
+            .shared
+            .presets
+            .lock()
+            .is_ok_and(|presets| !presets.is_empty());
+        let info = unsafe { &mut *info };
+        info.id = kRootUnitId;
+        info.parentUnitId = kNoParentUnitId;
+        copy_wstring(crate::product::NAME, &mut info.name);
+        info.programListId = if has_presets { 0 } else { kNoProgramListId };
+        kResultOk
+    }
+
+    unsafe fn getProgramListCount(&self) -> int32 {
+        self.shared
+            .presets
+            .lock()
+            .map(|presets| i32::from(!presets.is_empty()))
+            .unwrap_or(0)
+    }
+
+    unsafe fn getProgramListInfo(&self, list_index: int32, info: *mut ProgramListInfo) -> tresult {
+        if list_index != 0 || info.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(presets) = self.shared.presets.lock() else {
+            return kResultFalse;
+        };
+        if presets.is_empty() {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        info.id = 0;
+        copy_wstring("Factory Presets", &mut info.name);
+        info.programCount = presets.len() as i32;
+        kResultOk
+    }
+
+    unsafe fn getProgramName(
+        &self,
+        list_id: ProgramListID,
+        program_index: int32,
+        name: *mut String128,
+    ) -> tresult {
+        if list_id != 0 || program_index < 0 || name.is_null() {
+            return kInvalidArgument;
+        }
+        let Ok(presets) = self.shared.presets.lock() else {
+            return kResultFalse;
+        };
+        let Some(preset) = presets.get(program_index as usize) else {
+            return kInvalidArgument;
+        };
+        copy_wstring(&preset.0, unsafe { &mut *name });
+        kResultOk
+    }
+
+    unsafe fn getProgramInfo(
+        &self,
+        _list_id: ProgramListID,
+        _program_index: int32,
+        _attribute_id: vst3::Steinberg::Vst::CString,
+        _attribute_value: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn hasProgramPitchNames(
+        &self,
+        _list_id: ProgramListID,
+        _program_index: int32,
+    ) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getProgramPitchName(
+        &self,
+        _list_id: ProgramListID,
+        _program_index: int32,
+        _midi_pitch: int16,
+        _name: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getSelectedUnit(&self) -> UnitID {
+        kRootUnitId
+    }
+
+    unsafe fn selectUnit(&self, unit_id: UnitID) -> tresult {
+        if unit_id == kRootUnitId {
+            kResultOk
+        } else {
+            kInvalidArgument
+        }
+    }
+
+    unsafe fn getUnitByBus(
+        &self,
+        _kind: MediaType,
+        _dir: BusDirection,
+        _bus_index: int32,
+        _channel: int32,
+        unit_id: *mut UnitID,
+    ) -> tresult {
+        if unit_id.is_null() {
+            return kInvalidArgument;
+        }
+        unsafe { *unit_id = kRootUnitId };
+        kResultOk
+    }
+
+    unsafe fn setUnitProgramData(
+        &self,
+        _list_or_unit_id: int32,
+        _program_index: int32,
+        _data: *mut IBStream,
+    ) -> tresult {
+        kNotImplemented
+    }
+}
+
+impl IMidiMappingTrait for GraphController {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        bus_index: i32,
+        channel: i16,
+        midi_controller_number: CtrlNumber,
+        id: *mut ParamID,
+    ) -> tresult {
+        if id.is_null() {
+            return kInvalidArgument;
+        }
+        let buses = self.shared.midi_input_buses.load(Ordering::Acquire);
+        if !(0..buses).contains(&bus_index) {
+            return kResultFalse;
+        }
+        let Some(param_id) =
+            crate::graph_contract::encode_midi_param(bus_index, channel, midi_controller_number)
+        else {
+            return kResultFalse;
+        };
+        unsafe { *id = param_id };
+        kResultOk
+    }
 }
 
 impl IPluginBaseTrait for GraphController {
@@ -725,7 +1111,20 @@ impl IConnectionPointTrait for GraphController {
         *peer = None;
         kResultOk
     }
-    unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
+    unsafe fn notify(&self, message: *mut IMessage) -> tresult {
+        let Some(message) = (unsafe { ComRef::from_raw(message) }) else {
+            return kInvalidArgument;
+        };
+        let id_ptr = unsafe { message.getMessageID() };
+        if id_ptr.is_null() {
+            return kResultFalse;
+        }
+        if unsafe { std::ffi::CStr::from_ptr(id_ptr) } == c"manifold.graph.latency.v1" {
+            if let Some(handler) = self.shared.handler.lock().ok().and_then(|h| h.clone()) {
+                unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged) };
+            }
+            return kResultOk;
+        }
         kResultFalse
     }
 }
@@ -768,6 +1167,16 @@ impl IEditControllerTrait for GraphController {
                     _ => true,
                 },
             );
+        let restored_bypass = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|doc| doc["vst3Bypass"].as_bool())
+            .unwrap_or(false);
+        self.shared
+            .bypassed
+            .store(restored_bypass, Ordering::Release);
+        self.shared
+            .midi_input_buses
+            .store(count_midi_input_buses(&bytes), Ordering::Release);
         let values = normalized_values(&slot_descriptors(&project));
         let Ok(mut current) = self.shared.presentation.lock() else {
             return kResultFalse;
@@ -793,11 +1202,18 @@ impl IEditControllerTrait for GraphController {
         kResultOk
     }
     unsafe fn getParameterCount(&self) -> i32 {
-        self.shared
+        let base = self
+            .shared
             .parameters
             .lock()
-            .map(|p| p.normalized.len() as i32)
-            .unwrap_or(0)
+            .map(|p| p.normalized.len() as i32 + 1)
+            .unwrap_or(1);
+        let has_presets = self
+            .shared
+            .presets
+            .lock()
+            .is_ok_and(|presets| !presets.is_empty());
+        base + i32::from(has_presets)
     }
 
     unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
@@ -807,6 +1223,39 @@ impl IEditControllerTrait for GraphController {
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
+        if index as usize == parameters.defaults.len() {
+            let info = unsafe { &mut *info };
+            info.id = BYPASS_PARAM_ID;
+            copy_wstring("Bypass", &mut info.title);
+            copy_wstring("Bypass", &mut info.shortTitle);
+            copy_wstring("", &mut info.units);
+            info.stepCount = 1;
+            info.defaultNormalizedValue = 0.0;
+            info.unitId = 0;
+            info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate
+                | ParameterInfo_::ParameterFlags_::kIsBypass;
+            return kResultOk;
+        }
+        if index as usize == parameters.defaults.len() + 1 {
+            let Ok(presets) = self.shared.presets.lock() else {
+                return kResultFalse;
+            };
+            if presets.is_empty() {
+                return kInvalidArgument;
+            }
+            let info = unsafe { &mut *info };
+            info.id = PROGRAM_CHANGE_PARAM_ID;
+            copy_wstring("Preset", &mut info.title);
+            copy_wstring("Preset", &mut info.shortTitle);
+            copy_wstring("", &mut info.units);
+            info.stepCount = presets.len().saturating_sub(1) as i32;
+            info.defaultNormalizedValue = 0.0;
+            info.unitId = kRootUnitId;
+            info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate
+                | ParameterInfo_::ParameterFlags_::kIsProgramChange
+                | ParameterInfo_::ParameterFlags_::kIsList;
+            return kResultOk;
+        }
         let Some((&slot, _)) = parameters.defaults.iter().nth(index as usize) else {
             return kInvalidArgument;
         };
@@ -853,6 +1302,29 @@ impl IEditControllerTrait for GraphController {
         {
             return kInvalidArgument;
         }
+        if id == BYPASS_PARAM_ID {
+            copy_wstring(if value >= 0.5 { "On" } else { "Off" }, unsafe {
+                &mut *result
+            });
+            return kResultOk;
+        }
+        if id == PROGRAM_CHANGE_PARAM_ID {
+            let Ok(presets) = self.shared.presets.lock() else {
+                return kResultFalse;
+            };
+            if presets.is_empty() {
+                return kInvalidArgument;
+            }
+            let idx = if presets.len() == 1 {
+                0
+            } else {
+                (value * (presets.len() - 1) as f64)
+                    .round()
+                    .clamp(0.0, (presets.len() - 1) as f64) as usize
+            };
+            copy_wstring(&presets[idx].0, unsafe { &mut *result });
+            return kResultOk;
+        }
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
@@ -871,6 +1343,41 @@ impl IEditControllerTrait for GraphController {
     ) -> tresult {
         if !self.shared.has_parameter(id) || result.is_null() {
             return kInvalidArgument;
+        }
+        if id == BYPASS_PARAM_ID {
+            let Some(text) = (unsafe { utf16_string(string, 128) }) else {
+                return kInvalidArgument;
+            };
+            let norm = match text.trim().to_ascii_lowercase().as_str() {
+                "on" | "1" | "true" | "bypass" | "bypassed" => 1.0,
+                "off" | "0" | "false" | "active" => 0.0,
+                _ => return kInvalidArgument,
+            };
+            unsafe { *result = norm };
+            return kResultOk;
+        }
+        if id == PROGRAM_CHANGE_PARAM_ID {
+            let Some(text) = (unsafe { utf16_string(string, 128) }) else {
+                return kInvalidArgument;
+            };
+            let needle = text.trim();
+            let Ok(presets) = self.shared.presets.lock() else {
+                return kResultFalse;
+            };
+            let Some(idx) = presets
+                .iter()
+                .position(|(name, _)| name.eq_ignore_ascii_case(needle))
+                .or_else(|| needle.parse::<usize>().ok().filter(|&i| i < presets.len()))
+            else {
+                return kInvalidArgument;
+            };
+            let norm = if presets.len() <= 1 {
+                0.0
+            } else {
+                idx as f64 / (presets.len() - 1) as f64
+            };
+            unsafe { *result = norm };
+            return kResultOk;
         }
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;

@@ -13,6 +13,10 @@ pub struct VoiceLane {
     pub channel: u8,
     pub note: u8,
     pub velocity: f32,
+    /// Per-note tuning offset in semitones from CLAP/VST3/MPE NoteExpression.
+    pub note_tuning_semitones: f64,
+    /// Per-note pressure (`0..=1`) from PolyPressure or NoteExpression.
+    pub note_pressure: f32,
     /// Latest fed-back envelope level, or `None` when the port is unplugged.
     pub level: Option<f32>,
     pub stamp: u64,
@@ -128,6 +132,8 @@ impl VoiceAllocator {
                     channel: channel & 15,
                     note,
                     velocity: f32::from(velocity) / 127.0,
+                    note_tuning_semitones: 0.0,
+                    note_pressure: 0.0,
                     level,
                     stamp: self.stamp,
                 };
@@ -157,7 +163,50 @@ impl VoiceAllocator {
                     }
                 }
             }
-            EventKind::ControlChange { .. } | EventKind::Control { .. } => {}
+            EventKind::PolyPressure {
+                channel,
+                note,
+                pressure,
+            } => {
+                let p = f32::from(pressure.min(127)) / 127.0;
+                for lane in &mut self.lanes {
+                    if lane.active && lane.channel == (channel & 15) && lane.note == note {
+                        lane.note_pressure = p;
+                    }
+                }
+            }
+            EventKind::NoteExpression {
+                channel,
+                note,
+                expression_id,
+                value,
+            } => {
+                if !value.is_finite() {
+                    return;
+                }
+                for lane in &mut self.lanes {
+                    if !lane.active {
+                        continue;
+                    }
+                    if (channel != 255 && lane.channel != (channel & 15))
+                        || (note != 255 && lane.note != note)
+                    {
+                        continue;
+                    }
+                    match expression_id {
+                        manifold_node::events::note_expression::TUNING => {
+                            lane.note_tuning_semitones = value.clamp(-120.0, 120.0);
+                        }
+                        manifold_node::events::note_expression::PRESSURE => {
+                            lane.note_pressure = (value as f32).clamp(0.0, 1.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            EventKind::ControlChange { .. }
+            | EventKind::ChannelPressure { .. }
+            | EventKind::Control { .. } => {}
         }
     }
 
@@ -167,7 +216,7 @@ impl VoiceAllocator {
     pub fn outputs(&self, index: usize) -> [f32; 4] {
         let lane = self.lanes[index];
         let pitch = 440.0
-            * 2f64.powf((f64::from(lane.note) - 69.0) / 12.0)
+            * 2f64.powf((f64::from(lane.note) + lane.note_tuning_semitones - 69.0) / 12.0)
             * self.bend_ratio[usize::from(lane.channel)];
         [
             if lane.gate { 1.0 } else { 0.0 },

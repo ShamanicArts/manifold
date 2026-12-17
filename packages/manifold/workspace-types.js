@@ -269,6 +269,33 @@ const NODE_PRESENTATION = {
     label: 'MIDI switch',
     parameters: [{ id: 0, label: 'Select', choices: ['In 1', 'In 2'] }],
   },
+  'midi-output': {
+    label: 'MIDI output',
+    parameters: [],
+  },
+  'midi-merge': {
+    label: 'MIDI merge',
+    parameters: [],
+  },
+  'midi-channel-split': {
+    label: 'MIDI channel split',
+    parameters: [{ id: 0, label: 'Channel', discrete: true }],
+  },
+  'midi-note-split': {
+    label: 'MIDI note split',
+    parameters: [{ id: 0, label: 'Split note', discrete: true }],
+  },
+  'feedback-zone': {
+    label: 'Feedback zone',
+    parameters: [
+      { id: 0, label: 'Delay samples' },
+      { id: 1, label: 'Feedback' },
+      { id: 2, label: 'Damping Hz' },
+      { id: 3, label: 'Drive' },
+      { id: 4, label: 'Mix' },
+      { id: 5, label: 'Invert', choices: ['Normal', 'Inverted'] },
+    ],
+  },
   'cv-convert': {
     label: 'CV convert',
     parameters: [

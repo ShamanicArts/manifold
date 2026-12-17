@@ -1,0 +1,602 @@
+//! Studio-grade stereo modulated fractional delay (`ModDelay`).
+//!
+//! Features:
+//! - 4-point cubic Hermite interpolation (no linear-interp high-frequency smearing)
+//! - Dual transition modes: Crossfade (de-zippered clean digital) and Tape (capstan varispeed slew)
+//! - Host transport tempo sync (`1/32`..`1/1`, dotted, triplet)
+//! - Quadrature stereo LFO modulation, ping-pong cross-feedback, TPT low-cut & high-cut damping,
+//!   tape soft-saturation, 5 Hz DC blocker, and click-free freeze.
+//! - Pre-allocated power-of-two rings: zero heap allocations in `process`.
+
+use std::f64::consts::TAU;
+
+pub const PARAM_COUNT: usize = 17;
+pub const MAX_DELAY_MS: f32 = 5000.0;
+
+/// Musical note divisions in beats (quarter notes).
+const DIVISIONS_BEATS: [f64; 12] = [
+    0.125,     // 0: 1/32
+    1.0 / 6.0, // 1: 1/16T
+    0.25,      // 2: 1/16
+    0.375,     // 3: 1/16D
+    1.0 / 3.0, // 4: 1/8T
+    0.5,       // 5: 1/8
+    0.75,      // 6: 1/8D
+    2.0 / 3.0, // 7: 1/4T
+    1.0,       // 8: 1/4
+    1.5,       // 9: 1/4D
+    2.0,       // 10: 1/2
+    4.0,       // 11: 1/1
+];
+
+pub const DEFAULTS: [f32; PARAM_COUNT] = [
+    250.0,  // 0: timeLeftMs
+    375.0,  // 1: timeRightMs
+    0.45,   // 2: feedback
+    0.0,    // 3: pingPong
+    1.0,    // 4: mode (0=Crossfade, 1=Tape)
+    0.6,    // 5: modRateHz
+    0.8,    // 6: modDepthMs
+    80.0,   // 7: lowCutHz
+    8000.0, // 8: highCutHz
+    0.15,   // 9: saturation
+    0.0,    // 10: sync
+    5.0,    // 11: divLeft (1/8)
+    6.0,    // 12: divRight (1/8D)
+    0.0,    // 13: freeze
+    0.4,    // 14: mix
+    0.0,    // 15: insertMix (0..1: external feedback insert port blend)
+    0.2,    // 16: drift (0..1: organic tape wow+flutter wander)
+];
+
+pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    let idx = id as usize;
+    if idx >= PARAM_COUNT {
+        return false;
+    }
+    params[idx] = match id {
+        0 | 1 => value.clamp(1.0, MAX_DELAY_MS),
+        2 => value.clamp(0.0, 1.15),
+        3 | 9 | 14 | 15 | 16 => value.clamp(0.0, 1.0),
+        4 | 10 | 13 => f32::from(value >= 0.5),
+        5 => value.clamp(0.05, 8.0),
+        6 => value.clamp(0.0, 12.0),
+        7 => value.clamp(20.0, 2000.0),
+        8 => value.clamp(800.0, 20_000.0),
+        11 | 12 => value.round().clamp(0.0, (DIVISIONS_BEATS.len() - 1) as f32),
+        _ => return false,
+    };
+    true
+}
+
+#[inline]
+fn read_cubic(buf: &[f32], mask: usize, pos: f64) -> f32 {
+    let cap = buf.len() as f64;
+    let wrapped = pos.rem_euclid(cap);
+    let i0 = wrapped.floor() as usize & mask;
+    let t = (wrapped - wrapped.floor()) as f32;
+    let im1 = i0.wrapping_sub(1) & mask;
+    let i1 = (i0 + 1) & mask;
+    let i2 = (i0 + 2) & mask;
+    let ym1 = buf[im1];
+    let y0 = buf[i0];
+    let y1 = buf[i1];
+    let y2 = buf[i2];
+    let c0 = y0;
+    let c1 = 0.5 * (y1 - ym1);
+    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
+    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
+pub struct ModDelay {
+    sample_rate: f32,
+    max_delay_ms: f32,
+    target: [f32; PARAM_COUNT],
+    // Smoothed controls
+    feedback: f32,
+    ping_pong: f32,
+    mod_depth_ms: f32,
+    saturation: f32,
+    mix: f32,
+    freeze_mix: f32,
+    insert_mix: f32,
+    drift: f32,
+    param_smooth: f32,
+    tape_smooth: f32,
+    // Tape-mode slewed delay times in samples
+    tape_delay_samples: [f64; 2],
+    // Crossfade-mode dual read heads per channel
+    xfade_from: [f64; 2],
+    xfade_to: [f64; 2],
+    xfade_pos: [f32; 2],
+    xfade_step: f32,
+    // Pre-allocated stereo delay rings
+    ring_l: Vec<f32>,
+    ring_r: Vec<f32>,
+    mask: usize,
+    write: usize,
+    // Quadrature LFO + organic tape wow/flutter drift
+    lfo_phase: f64,
+    flutter_phase: f64,
+    rng: [u32; 2],
+    wander1: [f32; 2],
+    wander2: [f32; 2],
+    wander_k: f32,
+    // TPT 1-pole low-cut & high-cut states inside feedback loop
+    hp_state: [f32; 2],
+    lp_state: [f32; 2],
+    dc_x: [f32; 2],
+    dc_y: [f32; 2],
+    dc_r: f32,
+    cached_hp_hz: f32,
+    cached_hp_g: f32,
+    cached_lp_hz: f32,
+    cached_lp_g: f32,
+    host_bpm: f64,
+}
+
+impl ModDelay {
+    pub fn new(sample_rate: f32, max_delay_ms: f32, values: [f32; PARAM_COUNT]) -> Self {
+        let sr = if sample_rate.is_finite() && sample_rate > 1.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
+        let max_ms = if max_delay_ms.is_finite() {
+            max_delay_ms.clamp(50.0, MAX_DELAY_MS)
+        } else {
+            MAX_DELAY_MS
+        };
+        let mut target = DEFAULTS;
+        for (id, value) in values.into_iter().enumerate() {
+            let _ = set_value(&mut target, id as u32, value);
+        }
+        target[0] = target[0].min(max_ms);
+        target[1] = target[1].min(max_ms);
+        let max_samples = ((f64::from(max_ms + 20.0) * 0.001 * f64::from(sr)).ceil() as usize) + 16;
+        let cap = max_samples.next_power_of_two().max(64);
+        let init_l = f64::from(target[0]) * 0.001 * f64::from(sr);
+        let init_r = f64::from(target[1]) * 0.001 * f64::from(sr);
+        let hp_g = Self::one_pole_g(target[7], sr);
+        let lp_g = Self::one_pole_g(target[8], sr);
+        Self {
+            sample_rate: sr,
+            max_delay_ms: max_ms,
+            feedback: target[2],
+            ping_pong: target[3],
+            mod_depth_ms: target[6],
+            saturation: target[9],
+            mix: target[14],
+            freeze_mix: target[13],
+            insert_mix: target[15],
+            drift: target[16],
+            param_smooth: (1.0 - (-1.0 / (0.015 * f64::from(sr))).exp() as f32).clamp(1e-5, 1.0),
+            tape_smooth: (1.0 - (-1.0 / (0.045 * f64::from(sr))).exp() as f32).clamp(1e-5, 1.0),
+            tape_delay_samples: [init_l, init_r],
+            xfade_from: [init_l, init_r],
+            xfade_to: [init_l, init_r],
+            xfade_pos: [1.0, 1.0],
+            xfade_step: 1.0 / (0.020 * sr).max(1.0),
+            ring_l: vec![0.0; cap],
+            ring_r: vec![0.0; cap],
+            mask: cap - 1,
+            write: 0,
+            lfo_phase: 0.0,
+            flutter_phase: 0.0,
+            rng: [0x1357_2468, 0x9BDF_ACE1],
+            wander1: [0.0; 2],
+            wander2: [0.0; 2],
+            wander_k: (TAU * 0.55 / f64::from(sr)).min(0.05) as f32,
+            hp_state: [0.0; 2],
+            lp_state: [0.0; 2],
+            dc_x: [0.0; 2],
+            dc_y: [0.0; 2],
+            dc_r: (1.0 - TAU * 5.0 / f64::from(sr)).clamp(0.9, 0.9999) as f32,
+            cached_hp_hz: target[7],
+            cached_hp_g: hp_g,
+            cached_lp_hz: target[8],
+            cached_lp_g: lp_g,
+            host_bpm: 120.0,
+            target,
+        }
+    }
+
+    #[inline]
+    fn one_pole_g(hz: f32, sr: f32) -> f32 {
+        let clamped = hz.clamp(10.0, sr * 0.45);
+        let g = (std::f32::consts::PI * clamped / sr).tan();
+        g / (1.0 + g)
+    }
+
+    pub fn set_host_bpm(&mut self, bpm: f64) {
+        if bpm.is_finite() && (20.0..=300.0).contains(&bpm) {
+            self.host_bpm = bpm;
+        }
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !set_value(&mut self.target, id, value) {
+            return false;
+        }
+        if id == 0 || id == 1 {
+            self.target[id as usize] = self.target[id as usize].min(self.max_delay_ms);
+        }
+        true
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        self.target.get(id as usize).copied()
+    }
+
+    pub fn reset(&mut self) {
+        self.ring_l.fill(0.0);
+        self.ring_r.fill(0.0);
+        self.write = 0;
+        self.lfo_phase = 0.0;
+        self.flutter_phase = 0.0;
+        self.wander1 = [0.0; 2];
+        self.wander2 = [0.0; 2];
+        self.hp_state = [0.0; 2];
+        self.lp_state = [0.0; 2];
+        self.dc_x = [0.0; 2];
+        self.dc_y = [0.0; 2];
+        let desired = self.desired_delay_samples();
+        self.tape_delay_samples = desired;
+        self.xfade_from = desired;
+        self.xfade_to = desired;
+        self.xfade_pos = [1.0, 1.0];
+        self.feedback = self.target[2];
+        self.ping_pong = self.target[3];
+        self.mod_depth_ms = self.target[6];
+        self.saturation = self.target[9];
+        self.mix = self.target[14];
+        self.freeze_mix = self.target[13];
+        self.insert_mix = self.target[15];
+        self.drift = self.target[16];
+    }
+
+    pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
+        if self.sample_rate != previous.sample_rate || self.ring_l.len() != previous.ring_l.len() {
+            return false;
+        }
+        self.ring_l.copy_from_slice(&previous.ring_l);
+        self.ring_r.copy_from_slice(&previous.ring_r);
+        self.write = previous.write;
+        self.lfo_phase = previous.lfo_phase;
+        self.flutter_phase = previous.flutter_phase;
+        self.rng = previous.rng;
+        self.wander1 = previous.wander1;
+        self.wander2 = previous.wander2;
+        self.tape_delay_samples = previous.tape_delay_samples;
+        self.xfade_from = previous.xfade_from;
+        self.xfade_to = previous.xfade_to;
+        self.xfade_pos = previous.xfade_pos;
+        self.hp_state = previous.hp_state;
+        self.lp_state = previous.lp_state;
+        self.dc_x = previous.dc_x;
+        self.dc_y = previous.dc_y;
+        self.feedback = previous.feedback;
+        self.ping_pong = previous.ping_pong;
+        self.mod_depth_ms = previous.mod_depth_ms;
+        self.saturation = previous.saturation;
+        self.mix = previous.mix;
+        self.freeze_mix = previous.freeze_mix;
+        self.insert_mix = previous.insert_mix;
+        self.drift = previous.drift;
+        true
+    }
+
+    #[inline]
+    fn desired_delay_samples(&self) -> [f64; 2] {
+        let sr = f64::from(self.sample_rate);
+        let max_s =
+            (f64::from(self.max_delay_ms) * 0.001 * sr).min((self.ring_l.len() - 16) as f64);
+        let (ms_l, ms_r) = if self.target[10] >= 0.5 {
+            let beat_ms = 60_000.0 / self.host_bpm.clamp(20.0, 300.0);
+            let dl = DIVISIONS_BEATS[self.target[11] as usize] * beat_ms;
+            let dr = DIVISIONS_BEATS[self.target[12] as usize] * beat_ms;
+            (dl, dr)
+        } else {
+            (f64::from(self.target[0]), f64::from(self.target[1]))
+        };
+        [
+            (ms_l * 0.001 * sr).clamp(2.0, max_s),
+            (ms_r * 0.001 * sr).clamp(2.0, max_s),
+        ]
+    }
+
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        insert: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        mut send: Option<[&mut [f32]; 2]>,
+    ) {
+        let frames = input[0]
+            .len()
+            .min(input[1].len())
+            .min(output[0].len())
+            .min(output[1].len());
+        if frames == 0 {
+            return;
+        }
+        if (self.target[7] - self.cached_hp_hz).abs() > 1e-3 {
+            self.cached_hp_hz = self.target[7];
+            self.cached_hp_g = Self::one_pole_g(self.cached_hp_hz, self.sample_rate);
+        }
+        if (self.target[8] - self.cached_lp_hz).abs() > 1e-3 {
+            self.cached_lp_hz = self.target[8];
+            self.cached_lp_g = Self::one_pole_g(self.cached_lp_hz, self.sample_rate);
+        }
+        let hp_g = self.cached_hp_g;
+        let lp_g = self.cached_lp_g;
+        let tape_mode = self.target[4] >= 0.5;
+        let desired = self.desired_delay_samples();
+        let lfo_inc = TAU * f64::from(self.target[5]) / f64::from(self.sample_rate);
+        let flutter_inc = TAU * 5.7 / f64::from(self.sample_rate);
+        let sr_ms = f64::from(self.sample_rate) * 0.001;
+        let max_s = (self.ring_l.len() - 8) as f64;
+        let mask = self.mask;
+        let wk = self.wander_k;
+
+        let next_noise = |s: &mut u32| -> f32 {
+            let mut x = *s;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *s = x;
+            (x as f32) * (2.0 / u32::MAX as f32) - 1.0
+        };
+
+        for i in 0..frames {
+            self.feedback += (self.target[2] - self.feedback) * self.param_smooth;
+            self.ping_pong += (self.target[3] - self.ping_pong) * self.param_smooth;
+            self.mod_depth_ms += (self.target[6] - self.mod_depth_ms) * self.param_smooth;
+            self.saturation += (self.target[9] - self.saturation) * self.param_smooth;
+            self.mix += (self.target[14] - self.mix) * self.param_smooth;
+            self.freeze_mix += (self.target[13] - self.freeze_mix) * self.param_smooth;
+            self.insert_mix += (self.target[15] - self.insert_mix) * self.param_smooth;
+            self.drift += (self.target[16] - self.drift) * self.param_smooth;
+
+            let drift_f = f64::from(self.drift);
+            let mut lfo_l = self.lfo_phase.sin();
+            let mut lfo_r = self.lfo_phase.cos();
+            if drift_f > 1e-4 {
+                for ch in 0..2 {
+                    let n = next_noise(&mut self.rng[ch]);
+                    self.wander1[ch] += (n - self.wander1[ch]) * wk;
+                    self.wander2[ch] += (self.wander1[ch] - self.wander2[ch]) * wk;
+                }
+                let wl = f64::from((self.wander2[0] * 18.0).clamp(-1.0, 1.0));
+                let wr = f64::from((self.wander2[1] * 18.0).clamp(-1.0, 1.0));
+                let flut_l = self.flutter_phase.sin() * 0.18;
+                let flut_r = self.flutter_phase.cos() * 0.18;
+                lfo_l = (lfo_l * (1.0 - 0.45 * drift_f) + (wl + flut_l) * drift_f).clamp(-1.2, 1.2);
+                lfo_r = (lfo_r * (1.0 - 0.45 * drift_f) + (wr + flut_r) * drift_f).clamp(-1.2, 1.2);
+            }
+            let mod_l = lfo_l * f64::from(self.mod_depth_ms) * sr_ms;
+            let mod_r = lfo_r * f64::from(self.mod_depth_ms) * sr_ms;
+            self.lfo_phase += lfo_inc;
+            if self.lfo_phase >= TAU {
+                self.lfo_phase -= TAU;
+            }
+            self.flutter_phase += flutter_inc;
+            if self.flutter_phase >= TAU {
+                self.flutter_phase -= TAU;
+            }
+
+            let w = self.write as f64;
+            let (wet_l, wet_r) = if tape_mode {
+                self.tape_delay_samples[0] +=
+                    (desired[0] - self.tape_delay_samples[0]) * f64::from(self.tape_smooth);
+                self.tape_delay_samples[1] +=
+                    (desired[1] - self.tape_delay_samples[1]) * f64::from(self.tape_smooth);
+                let dl = (self.tape_delay_samples[0] + mod_l).clamp(2.0, max_s);
+                let dr = (self.tape_delay_samples[1] + mod_r).clamp(2.0, max_s);
+                (
+                    read_cubic(&self.ring_l, mask, w - dl),
+                    read_cubic(&self.ring_r, mask, w - dr),
+                )
+            } else {
+                // De-zippered crossfade mode: smoothly crossfade to new tap without pitch sweep.
+                for (ch, &target_delay) in desired.iter().enumerate() {
+                    if self.xfade_pos[ch] >= 1.0 && (target_delay - self.xfade_to[ch]).abs() > 0.25
+                    {
+                        self.xfade_from[ch] = self.xfade_to[ch];
+                        self.xfade_to[ch] = target_delay;
+                        self.xfade_pos[ch] = 0.0;
+                    } else if self.xfade_pos[ch] < 1.0 {
+                        self.xfade_pos[ch] = (self.xfade_pos[ch] + self.xfade_step).min(1.0);
+                    }
+                }
+                let t_l = self.xfade_pos[0];
+                let t_r = self.xfade_pos[1];
+                let read_l = if t_l < 1.0 {
+                    let a = read_cubic(
+                        &self.ring_l,
+                        mask,
+                        w - (self.xfade_from[0] + mod_l).clamp(2.0, max_s),
+                    );
+                    let b = read_cubic(
+                        &self.ring_l,
+                        mask,
+                        w - (self.xfade_to[0] + mod_l).clamp(2.0, max_s),
+                    );
+                    a + (b - a) * t_l
+                } else {
+                    read_cubic(
+                        &self.ring_l,
+                        mask,
+                        w - (self.xfade_to[0] + mod_l).clamp(2.0, max_s),
+                    )
+                };
+                let read_r = if t_r < 1.0 {
+                    let a = read_cubic(
+                        &self.ring_r,
+                        mask,
+                        w - (self.xfade_from[1] + mod_r).clamp(2.0, max_s),
+                    );
+                    let b = read_cubic(
+                        &self.ring_r,
+                        mask,
+                        w - (self.xfade_to[1] + mod_r).clamp(2.0, max_s),
+                    );
+                    a + (b - a) * t_r
+                } else {
+                    read_cubic(
+                        &self.ring_r,
+                        mask,
+                        w - (self.xfade_to[1] + mod_r).clamp(2.0, max_s),
+                    )
+                };
+                (read_l, read_r)
+            };
+
+            // Export 100%-wet delay tap to optional `send` port (for external feedback FX insert!)
+            if let Some(ref mut send_bus) = send {
+                if i < send_bus[0].len() {
+                    send_bus[0][i] = wet_l;
+                }
+                if i < send_bus[1].len() {
+                    send_bus[1][i] = wet_r;
+                }
+            }
+
+            // Optional blend with external stereo feedback `insert` port BEFORE tone/sat/ping-pong
+            let (tap_l, tap_r) = if self.insert_mix > 1e-5
+                && let Some([ins_l, ins_r]) = insert
+            {
+                let il = ins_l.get(i).copied().unwrap_or(0.0);
+                let ir = ins_r.get(i).copied().unwrap_or(0.0);
+                let im = self.insert_mix;
+                (wet_l * (1.0 - im) + il * im, wet_r * (1.0 - im) + ir * im)
+            } else {
+                (wet_l, wet_r)
+            };
+
+            // TPT 1-pole low-cut + high-cut tone shaping inside feedback path.
+            let hp_v_l = (tap_l - self.hp_state[0]) * hp_g;
+            let hp_l = tap_l - (hp_v_l + self.hp_state[0]);
+            self.hp_state[0] = hp_v_l + (hp_v_l + self.hp_state[0]);
+
+            let hp_v_r = (tap_r - self.hp_state[1]) * hp_g;
+            let hp_r = tap_r - (hp_v_r + self.hp_state[1]);
+            self.hp_state[1] = hp_v_r + (hp_v_r + self.hp_state[1]);
+
+            let lp_v_l = (hp_l - self.lp_state[0]) * lp_g;
+            let mut fb_l = lp_v_l + self.lp_state[0];
+            self.lp_state[0] = lp_v_l + fb_l;
+
+            let lp_v_r = (hp_r - self.lp_state[1]) * lp_g;
+            let mut fb_r = lp_v_r + self.lp_state[1];
+            self.lp_state[1] = lp_v_r + fb_r;
+
+            // Optional tape saturation inside the feedback path.
+            if self.saturation > 1e-4 {
+                let drive = 1.0 + self.saturation * 3.5;
+                let norm = 1.0 / drive.tanh();
+                fb_l = (fb_l * drive).tanh() * norm;
+                fb_r = (fb_r * drive).tanh() * norm;
+            }
+
+            // Cross-feedback (ping-pong) matrix.
+            let pp = self.ping_pong;
+            let routed_l = fb_l * (1.0 - pp) + fb_r * pp;
+            let routed_r = fb_r * (1.0 - pp) + fb_l * pp;
+
+            let in_l = input[0][i];
+            let in_r = input[1][i];
+            let fz = self.freeze_mix;
+            let eff_fb = self.feedback * (1.0 - fz) + fz;
+            let eff_in = 1.0 - fz;
+
+            let raw_l = in_l * eff_in + routed_l * eff_fb;
+            let raw_r = in_r * eff_in + routed_r * eff_fb;
+
+            // 5 Hz DC blocker keeps runaway offset out of self-oscillating dub echoes.
+            let dc_l = raw_l - self.dc_x[0] + self.dc_r * self.dc_y[0];
+            let dc_r = raw_r - self.dc_x[1] + self.dc_r * self.dc_y[1];
+            self.dc_x = [raw_l, raw_r];
+            self.dc_y = [dc_l, dc_r];
+
+            self.ring_l[self.write] = if dc_l.is_finite() { dc_l } else { 0.0 };
+            self.ring_r[self.write] = if dc_r.is_finite() { dc_r } else { 0.0 };
+            self.write = (self.write + 1) & mask;
+
+            let m = self.mix;
+            output[0][i] = in_l * (1.0 - m) + wet_l * m;
+            output[1][i] = in_r * (1.0 - m) + wet_r * m;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cubic_mod_delay_hits_exact_delay_and_tempo_syncs() {
+        let mut d = ModDelay::new(48_000.0, 1000.0, DEFAULTS);
+        assert!(d.set_parameter(0, 10.0)); // 480 samples
+        assert!(d.set_parameter(1, 10.0));
+        assert!(d.set_parameter(2, 0.5)); // feedback
+        assert!(d.set_parameter(6, 0.0)); // no mod
+        assert!(d.set_parameter(9, 0.0)); // no sat
+        assert!(d.set_parameter(14, 1.0)); // 100% wet
+        d.reset();
+
+        let mut in_l = vec![0.0f32; 1024];
+        let in_r = vec![0.0f32; 1024];
+        in_l[0] = 1.0;
+        let mut out_l = vec![0.0f32; 1024];
+        let mut out_r = vec![0.0f32; 1024];
+        d.process_planar([&in_l, &in_r], None, [&mut out_l, &mut out_r], None);
+
+        assert!(
+            out_l[480] > 0.9,
+            "expected impulse at exact 10ms (480 samples), got {}",
+            out_l[480]
+        );
+
+        // Verify tempo sync: 120 BPM, 1/8 note (div 5) = 250 ms = 12,000 samples.
+        d.set_host_bpm(120.0);
+        assert!(d.set_parameter(10, 1.0));
+        assert!(d.set_parameter(11, 5.0));
+        assert!((d.desired_delay_samples()[0] - 12_000.0).abs() < 1.0);
+
+        // Verify external send/insert port loop injects processed return into repeats
+        let mut di = ModDelay::new(48_000.0, 1000.0, DEFAULTS);
+        assert!(di.set_parameter(0, 5.0)); // 240 samples
+        assert!(di.set_parameter(1, 5.0));
+        assert!(di.set_parameter(2, 0.7));
+        assert!(di.set_parameter(6, 0.0));
+        assert!(di.set_parameter(9, 0.0));
+        assert!(di.set_parameter(14, 1.0));
+        assert!(di.set_parameter(15, 1.0)); // 100% external insert in feedback path
+        di.reset();
+        let mut send_l = vec![0.0f32; 1024];
+        let mut send_r = vec![0.0f32; 1024];
+        let mut ins_l = vec![0.0f32; 1024];
+        let ins_r = vec![0.0f32; 1024];
+        ins_l[100] = -0.8; // distinctive negative pulse injected on insert port
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+        di.process_planar(
+            [&in_l, &in_r],
+            Some([&ins_l, &ins_r]),
+            [&mut out_l, &mut out_r],
+            Some([&mut send_l, &mut send_r]),
+        );
+        // The injected negative pulse at sample 100 passes through feedback LP + gain (0.7) and arrives at sample 340!
+        assert!(
+            out_l[340] < -0.15 && send_l[240] > 0.9,
+            "send/insert ports must route wet tap out and external insert back into delay: send[240]={}, out[340]={}",
+            send_l[240],
+            out_l[340]
+        );
+    }
+}
