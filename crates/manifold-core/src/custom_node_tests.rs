@@ -437,4 +437,207 @@ mod tests {
             GraphError::UnknownCustomNode("shamanic/soft-clip".into())
         );
     }
+
+    #[test]
+    fn ambisonics_four_channel_wire_carries_wyzx_and_rejects_audio_mismatch() {
+        struct FoaEncode;
+        impl CustomNode for FoaEncode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let Some([l, _]) = ctx.input_audio(0) else {
+                    return;
+                };
+                let Some([w, y, z, x]) = ctx.output_ambisonics(0) else {
+                    return;
+                };
+                for i in 0..frames {
+                    w[i] = l[i] * 0.707;
+                    y[i] = l[i] * 0.25;
+                    z[i] = l[i] * -0.5;
+                    x[i] = l[i] * 0.866;
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {}
+        }
+
+        struct FoaEncodeFactory(CustomNodeSpec);
+        impl CustomNodeFactory for FoaEncodeFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaEncode))
+            }
+        }
+
+        struct FoaDecode;
+        impl CustomNode for FoaDecode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let Some([w, y, z, x]) = ctx.input_ambisonics(0) else {
+                    return;
+                };
+                let Some([l, r]) = ctx.output_audio(0) else {
+                    return;
+                };
+                for i in 0..frames {
+                    l[i] = w[i] + y[i];
+                    r[i] = z[i] + x[i];
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {}
+        }
+
+        struct FoaDecodeFactory(CustomNodeSpec);
+        impl CustomNodeFactory for FoaDecodeFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaDecode))
+            }
+        }
+
+        let enc_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-enc".into(),
+            display_name: "FOA Enc".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::ambisonics("foa")],
+            parameters: vec![],
+        });
+        let dec_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-dec".into(),
+            display_name: "FOA Dec".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::ambisonics("foa")],
+            outputs: vec![CustomPortSpec::audio("audio")],
+            parameters: vec![],
+        });
+
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(FoaEncodeFactory((*enc_spec).clone()))
+            .unwrap();
+        registry
+            .register(FoaDecodeFactory((*dec_spec).clone()))
+            .unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: enc_spec.clone(),
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: dec_spec.clone(),
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 64, false, None, &registry)
+            .unwrap();
+        let inp = [1.0f32; 64];
+        let mut out_l = [0.0f32; 64];
+        let mut out_r = [0.0f32; 64];
+        plan.process([&inp, &inp], [&mut out_l, &mut out_r]);
+        assert!((out_l[31] - (0.707 + 0.25)).abs() < 1e-5);
+        assert!((out_r[31] - (-0.5 + 0.866)).abs() < 1e-5);
+
+        // Connecting Ambisonics output directly into stereo Output must fail type check.
+        let bad = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: enc_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+            ],
+        };
+        assert!(
+            bad.compile_with_registry(48_000.0, 64, false, None, &registry)
+                .is_err()
+        );
+    }
 }

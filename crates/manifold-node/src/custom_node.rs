@@ -74,6 +74,13 @@ impl CustomPortSpec {
         }
     }
 
+    pub fn ambisonics(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            signal: SignalKind::Ambisonics,
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "name": self.name,
@@ -94,6 +101,7 @@ impl CustomPortSpec {
             Some("control") => SignalKind::Control,
             Some("midi") => SignalKind::Midi,
             Some("partials") => SignalKind::Partials,
+            Some("ambisonics") => SignalKind::Ambisonics,
             _ => return Err("custom port spec has invalid `signal`".to_string()),
         };
         Ok(Self {
@@ -678,6 +686,24 @@ impl<'a> CustomProcessCtx<'a> {
         }
     }
 
+    /// Four planar First-Order Ambisonics slices `[W, Y, Z, X]` (ACN/SN3D, each length `frames`)
+    /// for an `Ambisonics` input port.
+    pub fn input_ambisonics(&self, port: usize) -> Option<[&'a [f32]; crate::FOA_CHANNELS]> {
+        if port < self.input_count && self.input_signals[port] == SignalKind::Ambisonics {
+            let f = self.frames;
+            let buf = self.input_left[port];
+            if buf.len() >= f * crate::FOA_CHANNELS {
+                return Some([
+                    &buf[..f],
+                    &buf[f..f * 2],
+                    &buf[f * 2..f * 3],
+                    &buf[f * 3..f * 4],
+                ]);
+            }
+        }
+        None
+    }
+
     /// Mutable stereo planar slices `[left, right]` for an audio output port.
     pub fn output_audio(&mut self, port: usize) -> Option<[&mut [f32]; 2]> {
         if port >= self.output_count || self.output_signals[port] != SignalKind::Audio {
@@ -716,6 +742,32 @@ impl<'a> CustomProcessCtx<'a> {
             let buf = self.extra_outputs.get_mut(port - 1)?;
             Some(&mut buf[..crate::PARTIALS_BLOCK_FLOATS])
         }
+    }
+
+    /// Mutable four planar First-Order Ambisonics slices `[W, Y, Z, X]` (ACN/SN3D, each length `frames`)
+    /// for an `Ambisonics` output port.
+    pub fn output_ambisonics(&mut self, port: usize) -> Option<[&mut [f32]; crate::FOA_CHANNELS]> {
+        if port >= self.output_count || self.output_signals[port] != SignalKind::Ambisonics {
+            return None;
+        }
+        let f = self.frames;
+        let total = f * crate::FOA_CHANNELS;
+        let slab: &mut [f32] = if port == 0 {
+            if self.out0_left.len() < total {
+                return None;
+            }
+            &mut self.out0_left[..total]
+        } else {
+            let buf = self.extra_outputs.get_mut(port - 1)?;
+            if buf.len() < total {
+                return None;
+            }
+            &mut buf[..total]
+        };
+        let (w, rest) = slab.split_at_mut(f);
+        let (y, rest) = rest.split_at_mut(f);
+        let (z, x) = rest.split_at_mut(f);
+        Some([w, y, z, x])
     }
 }
 

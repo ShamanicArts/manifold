@@ -562,7 +562,7 @@ impl ExecutionPlan {
                 }
             }
             matched[index] = node.input_signals.iter().enumerate().all(|(port, signal)| {
-                if *signal != SignalKind::Audio {
+                if !matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics) {
                     return true;
                 }
                 match (node.sources[port], old.sources.get(port).copied().flatten()) {

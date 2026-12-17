@@ -130,7 +130,8 @@ class PreparedNodeModules {
         }
       return indices;
     };
-    const partials = (signals) => Uint8Array.from(signals, (s) => (s === 'partials' ? 1 : 0));
+    const signalKind = (signals) =>
+      Uint8Array.from(signals, (s) => (s === 'partials' ? 1 : s === 'ambisonics' ? 2 : 0));
     this.slots.set(record.handle, {
       entry,
       mod,
@@ -140,8 +141,8 @@ class PreparedNodeModules {
       outputs: record.outputs.length,
       inIdx: ports(record.inputs, mod.manifold_node_input_ptr),
       outIdx: ports(record.outputs, mod.manifold_node_output_ptr),
-      inPartials: partials(record.inputs),
-      outPartials: partials(record.outputs),
+      inKind: signalKind(record.inputs),
+      outKind: signalKind(record.outputs),
     });
   }
   release(handle) {
@@ -168,7 +169,8 @@ class PreparedNodeModules {
           for (let index = 0; index < inCount * 2; index++) {
             const source = addresses[inBase + index];
             const target = slot.inIdx[index];
-            const len = (index & 1) === 0 && slot.inPartials[index >> 1] ? 131 : frames;
+            const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
+            const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
             if (source && target >= 0) copier.c01(target << 2, source, len << 2);
           }
           slot.mod.manifold_node_process(slot.local, frames);
@@ -177,7 +179,8 @@ class PreparedNodeModules {
           for (let index = 0; index < outCount * 2; index++) {
             const target = outAddresses[outBase + index];
             const source = slot.outIdx[index];
-            const len = (index & 1) === 0 && slot.outPartials[index >> 1] ? 131 : frames;
+            const kind = (index & 1) === 0 ? slot.outKind[index >> 1] : 0;
+            const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
             if (target && source >= 0) copier.c10(target, source << 2, len << 2);
           }
           return;
@@ -188,7 +191,8 @@ class PreparedNodeModules {
         for (let index = 0; index < inCount * 2; index++) {
           const source = addresses[inBase + index] >>> 2;
           const target = slot.inIdx[index];
-          const len = (index & 1) === 0 && slot.inPartials[index >> 1] ? 131 : frames;
+          const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
+          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
           if (source && target >= 0)
             for (let frame = 0; frame < len; frame++) local[target + frame] = core[source + frame];
         }
@@ -197,7 +201,8 @@ class PreparedNodeModules {
         for (let index = 0; index < outCount * 2; index++) {
           const target = addresses[outBase + index] >>> 2;
           const source = slot.outIdx[index];
-          const len = (index & 1) === 0 && slot.outPartials[index >> 1] ? 131 : frames;
+          const kind = (index & 1) === 0 ? slot.outKind[index >> 1] : 0;
+          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
           if (target && source >= 0)
             for (let frame = 0; frame < len; frame++) core[target + frame] = after[source + frame];
         }

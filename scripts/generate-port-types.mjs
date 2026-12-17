@@ -25,6 +25,6 @@ for (const id of ids) {
 }
 console.log('};');
 console.log('export type PrimitiveType = keyof typeof PORT_CATALOG;');
-console.log('export type SignalType = "audio" | "control" | "midi" | "partials";');
+console.log('export type SignalType = "audio" | "control" | "midi" | "partials" | "ambisonics";');
 console.log('export interface PortDescription { readonly name: string; readonly signal: SignalType; readonly parameter?: number; }');
 console.log('export type PrimitiveDescription = typeof PORT_CATALOG[PrimitiveType];');
