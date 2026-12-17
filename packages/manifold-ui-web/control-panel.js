@@ -1,5 +1,5 @@
 import { mountCompactSlider } from './compact-slider.js';
-import { WORKSPACE_TYPES } from '@shamanicarts/manifold/presentation';
+import { WORKSPACE_TYPES } from '@shamanicarts/manifold/graph';
 
 /** Keep real, accessible kit controls on a renderer's projected physical panel.
  * Corners are CSS pixels in clockwise order: top-left, top-right, bottom-right,
