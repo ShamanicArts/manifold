@@ -172,6 +172,17 @@ impl ExecutionPlan {
                     is_split = true;
                     0
                 }
+                Kernel::Custom { node, spec, .. } => {
+                    node.send_event(event);
+                    if spec.outputs.iter().any(|p| p.signal == SignalKind::Midi) {
+                        let mut custom_buf = [(0usize, EventKind::AllNotesOff); 32];
+                        let emitted = node.drain_midi_output(&mut custom_buf);
+                        for &(port, ev) in &custom_buf[..emitted] {
+                            self.push_midi_children(index, port, &[ev]);
+                        }
+                    }
+                    0
+                }
                 kernel => {
                     kernel.send_event(event);
                     0
@@ -1401,6 +1412,8 @@ impl ExecutionPlan {
                         current.ambisonics_output[..foa_len].fill(0.0);
                     }
                     let mut partials_scratch = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
+                    let mut custom_midi = [(0usize, EventKind::AllNotesOff); 32];
+                    let mut custom_midi_count = 0usize;
                     {
                         let out0_left: &mut [f32] = if out0_is_partials {
                             &mut partials_scratch
@@ -1430,6 +1443,9 @@ impl ExecutionPlan {
                             ctx.push_param_audio(param_id, mod_buf);
                         }
                         node.process(&mut ctx);
+                        if output_signals[..out_count].contains(&SignalKind::Midi) {
+                            custom_midi_count = node.drain_midi_output(&mut custom_midi);
+                        }
                     }
                     if out0_is_partials
                         && (partials_scratch[1..] != current.partial_output[1..]
@@ -1452,6 +1468,14 @@ impl ExecutionPlan {
                             cr[..frames].copy_from_slice(&cl[..frames]);
                         }
                     }
+                    self.scratch_pool[current_slot] = current_scratch;
+                    if custom_midi_count > 0 {
+                        for &(port, ev) in &custom_midi[..custom_midi_count] {
+                            self.push_midi_children(index, port, &[ev]);
+                        }
+                        self.drain_midi_stack(0);
+                    }
+                    continue;
                 }
                 Kernel::Output => {
                     left.copy_from_slice(source(0, 0));
