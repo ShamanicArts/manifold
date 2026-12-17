@@ -1,7 +1,10 @@
-//! Unified Manifold ThemeTokens for native `egui` plug-in faces, matching
-//! `@shamanicarts/manifold-ui-web/theme.js` and `manifold/ui/imgui/Theme.h`.
+//! Unified Manifold ThemeTokens for native `egui` plug-in faces.
+//! Preset tokens, palette pairs, aliases, and layout metrics are generated from
+//! `packages/manifold/ui-spec.json` (`spec_generated.rs`) so Web and Native stay 1:1.
 
 use egui::Color32;
+
+use crate::spec_generated::{canonical_palette_name, theme_preset};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeId {
@@ -69,6 +72,7 @@ pub struct Theme {
     pub light: bool,
     pub canvas: Color32,
     pub panel: Color32,
+    pub panel_alt: Color32,
     pub well: Color32,
     pub control: Color32,
     pub control_hover: Color32,
@@ -87,6 +91,9 @@ pub struct Theme {
     pub err: Color32,
     pub card_radius: f32,
     pub control_radius: f32,
+    pub well_radius: f32,
+    pub card_pad: f32,
+    pub control_gap: f32,
     pub control_height: f32,
     pub gutter: f32,
     pub track_style: TrackStyle,
@@ -100,302 +107,28 @@ impl Default for Theme {
     }
 }
 
-const BASE_STUDIO_PALETTE: Palette = Palette {
-    blue: PalettePair {
-        colour: Color32::from_rgb(0x5b, 0x8e, 0xc9),
-        bg: Color32::from_rgb(0x19, 0x2a, 0x3d),
-    },
-    cyan: PalettePair {
-        colour: Color32::from_rgb(0x3f, 0xa7, 0xb8),
-        bg: Color32::from_rgb(0x12, 0x2c, 0x33),
-    },
-    violet: PalettePair {
-        colour: Color32::from_rgb(0x8f, 0x6c, 0xe0),
-        bg: Color32::from_rgb(0x23, 0x1b, 0x38),
-    },
-    pink: PalettePair {
-        colour: Color32::from_rgb(0xc9, 0x5c, 0x82),
-        bg: Color32::from_rgb(0x33, 0x19, 0x26),
-    },
-    amber: PalettePair {
-        colour: Color32::from_rgb(0xd9, 0x9a, 0x32),
-        bg: Color32::from_rgb(0x30, 0x23, 0x10),
-    },
-    green: PalettePair {
-        colour: Color32::from_rgb(0x52, 0xa6, 0x66),
-        bg: Color32::from_rgb(0x15, 0x2e, 0x1d),
-    },
-    red: PalettePair {
-        colour: Color32::from_rgb(0xd9, 0x57, 0x57),
-        bg: Color32::from_rgb(0x33, 0x16, 0x18),
-    },
-};
+pub fn parse_hex_color(value: &str) -> Option<Color32> {
+    let s = value.trim().strip_prefix('#')?;
+    if s.len() == 3 {
+        let r = u8::from_str_radix(&s[0..1], 16).ok()? * 17;
+        let g = u8::from_str_radix(&s[1..2], 16).ok()? * 17;
+        let b = u8::from_str_radix(&s[2..3], 16).ok()? * 17;
+        return Some(Color32::from_rgb(r, g, b));
+    }
+    if s.len() == 6 {
+        let rgb = u32::from_str_radix(s, 16).ok()?;
+        return Some(Color32::from_rgb(
+            ((rgb >> 16) & 0xff) as u8,
+            ((rgb >> 8) & 0xff) as u8,
+            (rgb & 0xff) as u8,
+        ));
+    }
+    None
+}
 
 impl Theme {
     pub fn preset(id: ThemeId) -> Self {
-        match id {
-            ThemeId::ManifoldSlate => Self {
-                id,
-                light: false,
-                canvas: Color32::from_rgb(13, 18, 28),
-                panel: Color32::from_rgb(20, 27, 40),
-                well: Color32::from_rgb(10, 15, 24),
-                control: Color32::from_rgb(28, 37, 54),
-                control_hover: Color32::from_rgb(36, 48, 71),
-                control_active: Color32::from_rgb(44, 59, 86),
-                border: Color32::from_rgb(37, 50, 71),
-                border_strong: Color32::from_rgb(54, 72, 102),
-                grid: Color32::from_rgb(28, 38, 56),
-                text: Color32::from_rgb(230, 237, 246),
-                text_muted: Color32::from_rgb(142, 160, 184),
-                text_dim: Color32::from_rgb(94, 112, 137),
-                accent: Color32::from_rgb(56, 189, 248),
-                accent_alt: Color32::from_rgb(167, 139, 250),
-                accent_ink: Color32::from_rgb(9, 17, 26),
-                live: Color32::from_rgb(74, 222, 128),
-                warn: Color32::from_rgb(251, 191, 36),
-                err: Color32::from_rgb(248, 113, 113),
-                card_radius: 3.0,
-                control_radius: 2.0,
-                control_height: 24.0,
-                gutter: 8.0,
-                track_style: TrackStyle::Tinted,
-                toggle_style: ToggleStyle::Led,
-                palette: Palette {
-                    blue: PalettePair {
-                        colour: Color32::from_rgb(0x38, 0xbd, 0xf8),
-                        bg: Color32::from_rgb(0x17, 0x30, 0x47),
-                    },
-                    cyan: PalettePair {
-                        colour: Color32::from_rgb(0x22, 0xd3, 0xee),
-                        bg: Color32::from_rgb(0x10, 0x31, 0x3b),
-                    },
-                    violet: PalettePair {
-                        colour: Color32::from_rgb(0xa7, 0x8b, 0xfa),
-                        bg: Color32::from_rgb(0x26, 0x1e, 0x40),
-                    },
-                    pink: PalettePair {
-                        colour: Color32::from_rgb(0xf4, 0x72, 0xb6),
-                        bg: Color32::from_rgb(0x38, 0x19, 0x2c),
-                    },
-                    amber: PalettePair {
-                        colour: Color32::from_rgb(0xfb, 0xbf, 0x24),
-                        bg: Color32::from_rgb(0x36, 0x27, 0x0e),
-                    },
-                    green: PalettePair {
-                        colour: Color32::from_rgb(0x4a, 0xde, 0x80),
-                        bg: Color32::from_rgb(0x14, 0x33, 0x22),
-                    },
-                    red: PalettePair {
-                        colour: Color32::from_rgb(0xf8, 0x71, 0x71),
-                        bg: Color32::from_rgb(0x38, 0x18, 0x1b),
-                    },
-                },
-            },
-            ThemeId::StudioCharcoal => Self {
-                id,
-                light: false,
-                canvas: Color32::from_rgb(25, 25, 27),
-                panel: Color32::from_rgb(35, 35, 38),
-                well: Color32::from_rgb(18, 18, 20),
-                control: Color32::from_rgb(46, 46, 51),
-                control_hover: Color32::from_rgb(56, 56, 63),
-                control_active: Color32::from_rgb(66, 66, 74),
-                border: Color32::from_rgb(52, 52, 58),
-                border_strong: Color32::from_rgb(74, 74, 82),
-                grid: Color32::from_rgb(40, 40, 45),
-                text: Color32::from_rgb(240, 240, 243),
-                text_muted: Color32::from_rgb(155, 155, 164),
-                text_dim: Color32::from_rgb(108, 108, 117),
-                accent: Color32::from_rgb(245, 158, 11),
-                accent_alt: Color32::from_rgb(91, 142, 201),
-                accent_ink: Color32::from_rgb(18, 18, 20),
-                live: Color32::from_rgb(82, 166, 102),
-                warn: Color32::from_rgb(245, 158, 11),
-                err: Color32::from_rgb(217, 87, 87),
-                card_radius: 3.0,
-                control_radius: 2.0,
-                control_height: 24.0,
-                gutter: 6.0,
-                track_style: TrackStyle::Recessed,
-                toggle_style: ToggleStyle::Led,
-                palette: Palette {
-                    blue: PalettePair {
-                        colour: Color32::from_rgb(0x5b, 0x8e, 0xc9),
-                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
-                    },
-                    cyan: PalettePair {
-                        colour: Color32::from_rgb(0x47, 0xa3, 0xa3),
-                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
-                    },
-                    violet: PalettePair {
-                        colour: Color32::from_rgb(0x8f, 0x6c, 0xe0),
-                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
-                    },
-                    pink: PalettePair {
-                        colour: Color32::from_rgb(0xbf, 0x5e, 0x7e),
-                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
-                    },
-                    amber: PalettePair {
-                        colour: Color32::from_rgb(0xd9, 0x9a, 0x32),
-                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
-                    },
-                    green: PalettePair {
-                        colour: Color32::from_rgb(0x5a, 0xa6, 0x5b),
-                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
-                    },
-                    red: PalettePair {
-                        colour: Color32::from_rgb(0xd9, 0x57, 0x57),
-                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
-                    },
-                },
-            },
-            ThemeId::Eurorack => Self {
-                id,
-                light: false,
-                canvas: Color32::from_rgb(26, 28, 32),
-                panel: Color32::from_rgb(40, 44, 51),
-                well: Color32::from_rgb(18, 20, 24),
-                control: Color32::from_rgb(54, 59, 69),
-                control_hover: Color32::from_rgb(67, 73, 86),
-                control_active: Color32::from_rgb(42, 46, 54),
-                border: Color32::from_rgb(73, 80, 94),
-                border_strong: Color32::from_rgb(100, 109, 126),
-                grid: Color32::from_rgb(33, 37, 43),
-                text: Color32::from_rgb(238, 241, 246),
-                text_muted: Color32::from_rgb(164, 173, 185),
-                text_dim: Color32::from_rgb(115, 124, 137),
-                accent: Color32::from_rgb(255, 138, 42),
-                accent_alt: Color32::from_rgb(62, 199, 184),
-                accent_ink: Color32::from_rgb(18, 20, 23),
-                live: Color32::from_rgb(76, 217, 100),
-                warn: Color32::from_rgb(255, 174, 42),
-                err: Color32::from_rgb(255, 77, 79),
-                card_radius: 2.0,
-                control_radius: 2.0,
-                control_height: 26.0,
-                gutter: 6.0,
-                track_style: TrackStyle::Grooved,
-                toggle_style: ToggleStyle::Led,
-                palette: BASE_STUDIO_PALETTE,
-            },
-            ThemeId::DaylightLab => Self {
-                id,
-                light: true,
-                canvas: Color32::from_rgb(227, 223, 214),
-                panel: Color32::from_rgb(244, 241, 234),
-                well: Color32::from_rgb(219, 214, 202),
-                control: Color32::from_rgb(230, 226, 216),
-                control_hover: Color32::from_rgb(220, 215, 203),
-                control_active: Color32::from_rgb(207, 201, 188),
-                border: Color32::from_rgb(196, 190, 176),
-                border_strong: Color32::from_rgb(159, 152, 137),
-                grid: Color32::from_rgb(211, 206, 194),
-                text: Color32::from_rgb(26, 28, 32),
-                text_muted: Color32::from_rgb(87, 91, 99),
-                text_dim: Color32::from_rgb(127, 131, 139),
-                accent: Color32::from_rgb(217, 72, 38),
-                accent_alt: Color32::from_rgb(36, 99, 166),
-                accent_ink: Color32::WHITE,
-                live: Color32::from_rgb(38, 122, 72),
-                warn: Color32::from_rgb(192, 122, 16),
-                err: Color32::from_rgb(198, 54, 44),
-                card_radius: 3.0,
-                control_radius: 2.0,
-                control_height: 24.0,
-                gutter: 7.0,
-                track_style: TrackStyle::Tinted,
-                toggle_style: ToggleStyle::Switch,
-                palette: Palette {
-                    blue: PalettePair {
-                        colour: Color32::from_rgb(0x66, 0x9c, 0xd4),
-                        bg: Color32::from_rgb(0xd6, 0xe1, 0xec),
-                    },
-                    cyan: PalettePair {
-                        colour: Color32::from_rgb(0x4f, 0xa8, 0xa5),
-                        bg: Color32::from_rgb(0xd3, 0xe5, 0xe4),
-                    },
-                    violet: PalettePair {
-                        colour: Color32::from_rgb(0x99, 0x77, 0xc7),
-                        bg: Color32::from_rgb(0xe1, 0xda, 0xeb),
-                    },
-                    pink: PalettePair {
-                        colour: Color32::from_rgb(0xd4, 0x6c, 0x8e),
-                        bg: Color32::from_rgb(0xec, 0xd8, 0xdf),
-                    },
-                    amber: PalettePair {
-                        colour: Color32::from_rgb(0xdf, 0xa2, 0x38),
-                        bg: Color32::from_rgb(0xee, 0xe3, 0xcd),
-                    },
-                    green: PalettePair {
-                        colour: Color32::from_rgb(0x55, 0xab, 0x76),
-                        bg: Color32::from_rgb(0xd4, 0xe6, 0xdb),
-                    },
-                    red: PalettePair {
-                        colour: Color32::from_rgb(0xdb, 0x65, 0x58),
-                        bg: Color32::from_rgb(0xee, 0xd8, 0xd5),
-                    },
-                },
-            },
-            ThemeId::Phosphor => Self {
-                id,
-                light: false,
-                canvas: Color32::from_rgb(8, 9, 10),
-                panel: Color32::from_rgb(14, 16, 18),
-                well: Color32::from_rgb(4, 5, 6),
-                control: Color32::from_rgb(21, 25, 29),
-                control_hover: Color32::from_rgb(29, 35, 41),
-                control_active: Color32::from_rgb(38, 46, 54),
-                border: Color32::from_rgb(36, 44, 48),
-                border_strong: Color32::from_rgb(60, 74, 82),
-                grid: Color32::from_rgb(23, 29, 32),
-                text: Color32::from_rgb(232, 240, 236),
-                text_muted: Color32::from_rgb(127, 147, 144),
-                text_dim: Color32::from_rgb(77, 93, 91),
-                accent: Color32::from_rgb(255, 176, 0),
-                accent_alt: Color32::from_rgb(30, 230, 194),
-                accent_ink: Color32::from_rgb(6, 8, 8),
-                live: Color32::from_rgb(46, 230, 122),
-                warn: Color32::from_rgb(255, 176, 0),
-                err: Color32::from_rgb(255, 73, 92),
-                card_radius: 0.0,
-                control_radius: 0.0,
-                control_height: 23.0,
-                gutter: 5.0,
-                track_style: TrackStyle::Recessed,
-                toggle_style: ToggleStyle::Led,
-                palette: Palette {
-                    blue: PalettePair {
-                        colour: Color32::from_rgb(0x26, 0xc6, 0xff),
-                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
-                    },
-                    cyan: PalettePair {
-                        colour: Color32::from_rgb(0x1e, 0xe6, 0xc2),
-                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
-                    },
-                    violet: PalettePair {
-                        colour: Color32::from_rgb(0xb4, 0x7c, 0xff),
-                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
-                    },
-                    pink: PalettePair {
-                        colour: Color32::from_rgb(0xff, 0x52, 0x94),
-                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
-                    },
-                    amber: PalettePair {
-                        colour: Color32::from_rgb(0xff, 0xb0, 0x00),
-                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
-                    },
-                    green: PalettePair {
-                        colour: Color32::from_rgb(0x2e, 0xe6, 0x7a),
-                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
-                    },
-                    red: PalettePair {
-                        colour: Color32::from_rgb(0xff, 0x49, 0x5c),
-                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
-                    },
-                },
-            },
-        }
+        theme_preset(id)
     }
 
     pub fn palette_pair(&self, key: &str) -> Option<PalettePair> {
@@ -403,23 +136,18 @@ impl Theme {
         if k.is_empty() {
             return None;
         }
-        match k.as_str() {
-            "blue" | "sky" | "indigo" => Some(self.palette.blue),
-            "cyan" | "teal" | "aqua" => Some(self.palette.cyan),
-            "violet" | "purple" | "lavender" => Some(self.palette.violet),
-            "pink" | "magenta" | "rose" | "fuchsia" => Some(self.palette.pink),
-            "amber" | "orange" | "gold" | "yellow" => Some(self.palette.amber),
-            "green" | "emerald" | "mint" | "lime" => Some(self.palette.green),
-            "red" | "crimson" | "coral" => Some(self.palette.red),
-            _ if k.len() == 7 && k.starts_with('#') => {
-                u32::from_str_radix(&k[1..], 16)
-                    .ok()
-                    .map(|rgb| PalettePair {
-                        colour: Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
-                        bg: self.well,
-                    })
-            }
-            _ => None,
+        match canonical_palette_name(&k) {
+            "blue" => Some(self.palette.blue),
+            "cyan" => Some(self.palette.cyan),
+            "violet" => Some(self.palette.violet),
+            "pink" => Some(self.palette.pink),
+            "amber" => Some(self.palette.amber),
+            "green" => Some(self.palette.green),
+            "red" => Some(self.palette.red),
+            _ => parse_hex_color(&k).map(|colour| PalettePair {
+                colour,
+                bg: self.well,
+            }),
         }
     }
 
@@ -443,6 +171,195 @@ impl Theme {
             "phosphor" | "terminal" => Self::preset(ThemeId::Phosphor),
             _ => Self::preset(ThemeId::ManifoldSlate),
         }
+    }
+
+    /// Resolve a theme from either a preset string (`"daylight-lab"`) or a
+    /// custom token override object (`{ base, canvas, panel, accent, radii, palette, ... }`),
+    /// matching `createTheme()` in `@shamanicarts/manifold-ui-web/theme.js` 1:1.
+    pub fn from_json(value: &serde_json::Value) -> Self {
+        if let Some(name) = value.as_str() {
+            return Self::from_name(name);
+        }
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let base_name = obj
+            .get("base")
+            .or_else(|| obj.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("manifold-slate");
+        let mut t = Self::from_name(base_name);
+
+        if let Some(mode) = obj.get("mode").and_then(|v| v.as_str()) {
+            t.light = mode.eq_ignore_ascii_case("light");
+        } else if let Some(light) = obj.get("light").and_then(|v| v.as_bool()) {
+            t.light = light;
+        }
+
+        let pick_color = |root: &serde_json::Map<String, serde_json::Value>,
+                          nested: Option<&str>,
+                          key: &str|
+         -> Option<Color32> {
+            let nested_val = nested
+                .and_then(|n| root.get(n))
+                .and_then(|v| v.as_object())
+                .and_then(|m| m.get(key))
+                .and_then(|v| v.as_str())
+                .and_then(parse_hex_color);
+            nested_val.or_else(|| {
+                root.get(key)
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_hex_color)
+            })
+        };
+
+        if let Some(c) = pick_color(obj, Some("surfaces"), "canvas") {
+            t.canvas = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "panel") {
+            t.panel = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "panelAlt") {
+            t.panel_alt = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "well") {
+            t.well = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "control") {
+            t.control = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "controlHover") {
+            t.control_hover = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "controlActive") {
+            t.control_active = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "border") {
+            t.border = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "borderStrong") {
+            t.border_strong = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "grid") {
+            t.grid = c;
+        }
+        if let Some(c) = pick_color(obj, Some("ink"), "text") {
+            t.text = c;
+        }
+        if let Some(c) =
+            pick_color(obj, Some("ink"), "muted").or_else(|| pick_color(obj, None, "textMuted"))
+        {
+            t.text_muted = c;
+        }
+        if let Some(c) =
+            pick_color(obj, Some("ink"), "dim").or_else(|| pick_color(obj, None, "textDim"))
+        {
+            t.text_dim = c;
+        }
+        if let Some(c) = pick_color(obj, Some("ink"), "accentInk") {
+            t.accent_ink = c;
+        }
+        if let Some(c) = pick_color(obj, None, "accent") {
+            t.accent = c;
+        }
+        if let Some(c) = pick_color(obj, None, "accentAlt") {
+            t.accent_alt = c;
+        }
+        if let Some(c) = pick_color(obj, Some("status"), "live") {
+            t.live = c;
+        }
+        if let Some(c) = pick_color(obj, Some("status"), "warn") {
+            t.warn = c;
+        }
+        if let Some(c) = pick_color(obj, Some("status"), "err") {
+            t.err = c;
+        }
+
+        if let Some(r) = obj.get("radius").and_then(|v| v.as_f64()) {
+            let r = r.clamp(0.0, 24.0) as f32;
+            t.card_radius = r;
+            t.control_radius = (r - 1.0).max(0.0);
+            t.well_radius = (r - 1.0).max(0.0);
+        }
+        let pick_num = |nested: Option<&str>, key: &str, flat_key: &str| -> Option<f32> {
+            nested
+                .and_then(|n| obj.get(n))
+                .and_then(|v| v.as_object())
+                .and_then(|m| m.get(key))
+                .and_then(|v| v.as_f64())
+                .or_else(|| obj.get(flat_key).and_then(|v| v.as_f64()))
+                .map(|v| v as f32)
+        };
+        if let Some(v) = pick_num(Some("radii"), "card", "cardRadius") {
+            t.card_radius = v.clamp(0.0, 24.0);
+        }
+        if let Some(v) = pick_num(Some("radii"), "control", "controlRadius") {
+            t.control_radius = v.clamp(0.0, 24.0);
+        }
+        if let Some(v) = pick_num(Some("radii"), "well", "wellRadius") {
+            t.well_radius = v.clamp(0.0, 24.0);
+        }
+        if let Some(v) = pick_num(Some("spacing"), "gutter", "gutter") {
+            t.gutter = v.clamp(0.0, 32.0);
+        }
+        if let Some(v) = pick_num(Some("spacing"), "cardPad", "cardPad") {
+            t.card_pad = v.clamp(0.0, 32.0);
+        }
+        if let Some(v) = pick_num(Some("spacing"), "controlGap", "controlGap") {
+            t.control_gap = v.clamp(0.0, 24.0);
+        }
+        if let Some(v) = pick_num(Some("spacing"), "controlHeight", "controlHeight") {
+            t.control_height = v.clamp(16.0, 48.0);
+        }
+        if let Some(ts) = obj.get("trackStyle").and_then(|v| v.as_str()) {
+            t.track_style = match ts {
+                "recessed" => TrackStyle::Recessed,
+                "grooved" => TrackStyle::Grooved,
+                _ => TrackStyle::Tinted,
+            };
+        }
+        if let Some(ts) = obj.get("toggleStyle").and_then(|v| v.as_str()) {
+            t.toggle_style = match ts {
+                "switch" => ToggleStyle::Switch,
+                "fill" => ToggleStyle::Fill,
+                _ => ToggleStyle::Led,
+            };
+        }
+        if let Some(pal) = obj.get("palette").and_then(|v| v.as_object()) {
+            let apply_pair = |dst: &mut PalettePair, key: &str, well: Color32| {
+                if let Some(entry) = pal.get(key) {
+                    if let Some(hex) = entry.as_str().and_then(parse_hex_color) {
+                        dst.colour = hex;
+                        dst.bg = well;
+                    } else if let Some(m) = entry.as_object() {
+                        if let Some(hex) = m
+                            .get("colour")
+                            .or_else(|| m.get("color"))
+                            .and_then(|v| v.as_str())
+                            .and_then(parse_hex_color)
+                        {
+                            dst.colour = hex;
+                        }
+                        if let Some(bg) = m
+                            .get("bg")
+                            .and_then(|v| v.as_str())
+                            .and_then(parse_hex_color)
+                        {
+                            dst.bg = bg;
+                        }
+                    }
+                }
+            };
+            let well = t.well;
+            apply_pair(&mut t.palette.blue, "blue", well);
+            apply_pair(&mut t.palette.cyan, "cyan", well);
+            apply_pair(&mut t.palette.violet, "violet", well);
+            apply_pair(&mut t.palette.pink, "pink", well);
+            apply_pair(&mut t.palette.amber, "amber", well);
+            apply_pair(&mut t.palette.green, "green", well);
+            apply_pair(&mut t.palette.red, "red", well);
+        }
+        t
     }
 
     pub fn apply_visuals(&self, ctx: &egui::Context) {

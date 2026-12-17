@@ -166,22 +166,31 @@ impl OutputFft {
 
 pub struct OutputSpectrum {
     fft: Box<OutputFft>,
+    scope_l: [f32; SCOPE_SAMPLES],
+    scope_r: [f32; SCOPE_SAMPLES],
+    scope_write: usize,
     sample_rate: f32,
 }
 impl OutputSpectrum {
     pub fn prepare(sample_rate: f32) -> Self {
         Self {
             fft: Box::new(OutputFft::new(sample_rate, 0.65, -72.0)),
+            scope_l: [0.0; SCOPE_SAMPLES],
+            scope_r: [0.0; SCOPE_SAMPLES],
+            scope_write: 0,
             sample_rate,
         }
     }
     pub fn process(&mut self, channels: [&[f32]; 2], mailbox: &SpectrumMailbox) {
         let mut peak = 0.0f32;
-        for (left, right) in channels[0].iter().zip(channels[1]) {
-            let mono = (left + right) * 0.5;
-            if mono.is_finite() {
-                peak = peak.max(mono.abs());
-            }
+        for (&left, &right) in channels[0].iter().zip(channels[1]) {
+            let l = if left.is_finite() { left } else { 0.0 };
+            let r = if right.is_finite() { right } else { 0.0 };
+            let mono = (l + r) * 0.5;
+            peak = peak.max(l.abs()).max(r.abs());
+            self.scope_l[self.scope_write] = l;
+            self.scope_r[self.scope_write] = r;
+            self.scope_write = (self.scope_write + 1) % SCOPE_SAMPLES;
             self.fft.push_sample(mono);
         }
         mailbox.sequence.fetch_add(1, Ordering::SeqCst);
@@ -191,10 +200,10 @@ impl OutputSpectrum {
                 Ordering::SeqCst,
             );
         }
-        let start = (self.fft.write + FFT_SIZE - SCOPE_SAMPLES) % FFT_SIZE;
-        for (i, slot) in mailbox.waveform.iter().enumerate() {
-            let sample = self.fft.ring[(start + i) % FFT_SIZE];
-            slot.store(sample.to_bits(), Ordering::SeqCst);
+        for i in 0..SCOPE_SAMPLES {
+            let idx = (self.scope_write + i) % SCOPE_SAMPLES;
+            mailbox.waveform[i].store(self.scope_l[idx].to_bits(), Ordering::SeqCst);
+            mailbox.waveform_r[i].store(self.scope_r[idx].to_bits(), Ordering::SeqCst);
         }
         mailbox.peak.store(peak.to_bits(), Ordering::SeqCst);
         mailbox
@@ -208,12 +217,14 @@ pub struct SpectrumMailbox {
     sequence: AtomicU32,
     values: [AtomicU32; FFT_BANDS + 1],
     waveform: [AtomicU32; SCOPE_SAMPLES],
+    waveform_r: [AtomicU32; SCOPE_SAMPLES],
     peak: AtomicU32,
     sample_rate: AtomicU32,
 }
 pub struct SpectrumSnapshot {
     pub bands: [f32; FFT_BANDS],
     pub waveform: [f32; SCOPE_SAMPLES],
+    pub waveform_r: [f32; SCOPE_SAMPLES],
     pub peak: f32,
     pub peak_hz: f32,
     pub sample_rate: f32,
@@ -224,6 +235,7 @@ impl SpectrumMailbox {
             sequence: AtomicU32::new(0),
             values: std::array::from_fn(|_| AtomicU32::new(0)),
             waveform: std::array::from_fn(|_| AtomicU32::new(0)),
+            waveform_r: std::array::from_fn(|_| AtomicU32::new(0)),
             peak: AtomicU32::new(0),
             sample_rate: AtomicU32::new(0),
         }
@@ -239,6 +251,8 @@ impl SpectrumMailbox {
                 std::array::from_fn(|i| f32::from_bits(self.values[i].load(Ordering::SeqCst)));
             let waveform =
                 std::array::from_fn(|i| f32::from_bits(self.waveform[i].load(Ordering::SeqCst)));
+            let waveform_r =
+                std::array::from_fn(|i| f32::from_bits(self.waveform_r[i].load(Ordering::SeqCst)));
             let peak = f32::from_bits(self.peak.load(Ordering::SeqCst));
             let peak_hz = f32::from_bits(self.values[FFT_BANDS].load(Ordering::SeqCst));
             let sample_rate = f32::from_bits(self.sample_rate.load(Ordering::SeqCst));
@@ -246,6 +260,7 @@ impl SpectrumMailbox {
                 return Some(SpectrumSnapshot {
                     bands,
                     waveform,
+                    waveform_r,
                     peak,
                     peak_hz,
                     sample_rate,

@@ -71,8 +71,9 @@ impl PluginView {
             Some("state") => {
                 let document = &message["document"];
                 if self.face.is_none() {
-                    if let Some(theme_name) = document["device"]["presentation"]["theme"].as_str() {
-                        self.view.set_theme(Theme::from_name(theme_name));
+                    let theme_val = &document["device"]["presentation"]["theme"];
+                    if !theme_val.is_null() {
+                        self.view.set_theme(Theme::from_json(theme_val));
                     }
                     match PluginFace::from_device(&document["device"]) {
                         Ok(face) => self.face = Some(face),
@@ -121,8 +122,8 @@ impl PluginView {
                 }
             }
             Some("theme") => {
-                if let Some(name) = message["theme"].as_str() {
-                    self.set_theme(Theme::from_name(name));
+                if !message["theme"].is_null() {
+                    self.set_theme(Theme::from_json(&message["theme"]));
                     Inbound::Redraw
                 } else {
                     Inbound::Ignored

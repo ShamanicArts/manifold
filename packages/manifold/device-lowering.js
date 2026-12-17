@@ -505,7 +505,7 @@ export function lowerDevice(device, { previous } = {}) {
     network: state.network ? structuredClone(state.network) : null,
     ...(state.onNetwork ? { onNetwork: networkHandler(device, state.onNetwork, view) } : {}),
     ...(paintFn ? { paint: paintFn } : {}),
-    ...(state.theme ? { theme: state.theme } : {}),
+    ...(state.theme ? { theme: structuredClone(state.theme) } : {}),
     ...(state.webView ? { webView: structuredClone(state.webView) } : {}),
     identity: Object.freeze({ id: state.id, name: state.name }),
   };

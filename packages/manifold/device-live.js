@@ -1,5 +1,17 @@
 import { parameterValue } from './graph-workspace.js';
 import { devices, fail, references } from './device-ports.js';
+import {
+  composeChannelStrip,
+  composeChordPads,
+  composeDrumPads,
+  composeLfoView,
+  composeMacroBar,
+  composeModMatrix,
+  composePerformanceDeck,
+  composeTransferPlot,
+  composeTransportBar,
+  normalizeScaleId,
+} from './ui-compose.js';
 
 // Host adapters resolve an actual authored reference, never a lookalike object.
 export function deviceControlPath(device, control) {
@@ -29,97 +41,215 @@ function resolveMaybePath(device, controlOrPath) {
   return deviceControlPath(device, controlOrPath);
 }
 
-// The drawing surface for present(): controls by reference, House widgets,
-// envelopes, scopes/spectra, chord pads, and scale-aware keyboards.
+// Build a scoped drawing surface backed by any component collector (top-level or nested container).
+function buildSurface(device, view, ui, drawn) {
+  const emitControl = (control, options = {}) => {
+    const path = deviceControlPath(device, control);
+    const declared = view.find((component) => component.path === path) ?? {};
+    drawn.add(path);
+    ui.parameter(path, { ...declared, ...options });
+  };
+
+  const collectNested = (buildFn) => {
+    const children = [];
+    if (typeof buildFn === 'function') {
+      const childCollector = createViewCollector(children);
+      const childSurface = buildSurface(device, view, childCollector, drawn);
+      buildFn(childSurface);
+    }
+    return children;
+  };
+
+  const surface = Object.freeze({
+    // ── Compositional layout containers ────────────────────────────────────
+    group(label, buildFn, options = {}) {
+      const children = collectNested(buildFn);
+      ui.group({ ...options, label: String(label ?? ''), children });
+    },
+    row(buildFn, options = {}) {
+      const children = collectNested(buildFn);
+      ui.row({ ...options, children });
+    },
+    column(buildFn, options = {}) {
+      const children = collectNested(buildFn);
+      ui.column({ ...options, children });
+    },
+    grid(buildFn, options = {}) {
+      const children = collectNested(buildFn);
+      ui.grid({ ...options, children });
+    },
+    tabs(tabSpecs = [], options = {}) {
+      const tabs = tabSpecs.map((tab, idx) => ({
+        id: tab.id ?? `tab-${idx}`,
+        label: String(tab.label ?? `Tab ${idx + 1}`),
+        children: collectNested(tab.build),
+      }));
+      ui.tabs({ ...options, tabs });
+    },
+
+    // ── Leaf value controls ────────────────────────────────────────────────
+    control: emitControl,
+    slider: (control, options = {}) => emitControl(control, { ...options, widget: 'slider' }),
+    knob: (control, options = {}) => emitControl(control, { ...options, widget: 'knob' }),
+    fader: (control, options = {}) => emitControl(control, { ...options, widget: 'fader' }),
+    donut: (control, options = {}) => emitControl(control, { ...options, widget: 'donut' }),
+    toggle: (control, options = {}) => emitControl(control, { ...options, widget: 'toggle' }),
+    segmented: (control, options = {}) => emitControl(control, { ...options, widget: 'segmented' }),
+    numberbox: (control, options = {}) => emitControl(control, { ...options, widget: 'numberbox' }),
+    dropdown: (control, options = {}) => emitControl(control, { ...options, widget: 'dropdown' }),
+
+    xypad(xControl, yControl, options = {}) {
+      const xPath = resolveMaybePath(device, xControl);
+      const yPath = resolveMaybePath(device, yControl);
+      if (xPath) drawn.add(xPath);
+      if (yPath) drawn.add(yPath);
+      const xDecl = view.find((c) => c.path === xPath);
+      const yDecl = view.find((c) => c.path === yPath);
+      ui.xypad({
+        ...options,
+        xPath,
+        yPath,
+        xLabel: options.xLabel ?? xDecl?.label ?? 'X',
+        yLabel: options.yLabel ?? yDecl?.label ?? 'Y',
+      });
+    },
+
+    // ── Leaf DSP / playable / telemetry primitives ─────────────────────────
+    adsr(aOrOpts, decay, sustain, release, options = {}) {
+      const isObj =
+        aOrOpts &&
+        typeof aOrOpts === 'object' &&
+        !('path' in aOrOpts) &&
+        ('attack' in aOrOpts || 'decay' in aOrOpts || 'sustain' in aOrOpts || 'release' in aOrOpts);
+      const {
+        attack: aCtrl,
+        decay: dCtrl,
+        sustain: sCtrl,
+        release: rCtrl,
+        ...rest
+      } = isObj ? aOrOpts : { attack: aOrOpts, decay, sustain, release, ...options };
+      const attackPath = resolveMaybePath(device, aCtrl);
+      const decayPath = resolveMaybePath(device, dCtrl);
+      const sustainPath = resolveMaybePath(device, sCtrl);
+      const releasePath = resolveMaybePath(device, rCtrl);
+      for (const p of [attackPath, decayPath, sustainPath, releasePath]) if (p) drawn.add(p);
+      ui.adsr({
+        ...rest,
+        attackPath,
+        decayPath,
+        sustainPath,
+        releasePath,
+      });
+    },
+
+    eq(options = {}) {
+      const bands = (options.bands ?? []).map((band, idx) => {
+        const freqPath = resolveMaybePath(device, band.freq ?? band.freqPath);
+        const gainPath = resolveMaybePath(device, band.gain ?? band.gainPath);
+        const qPath = resolveMaybePath(device, band.q ?? band.qPath);
+        const typePath = resolveMaybePath(device, band.type ?? band.typePath);
+        const enabledPath = resolveMaybePath(device, band.enabled ?? band.enabledPath);
+        for (const p of [freqPath, gainPath, qPath, typePath, enabledPath]) if (p) drawn.add(p);
+        return {
+          id: band.id ?? `b${idx + 1}`,
+          label: band.label ?? `${idx + 1}`,
+          bandType: band.bandType ?? 'bell',
+          palette: band.palette ?? '',
+          freqPath,
+          gainPath,
+          qPath,
+          typePath,
+          enabledPath,
+          freq: band.freqValue,
+          gain: band.gainValue,
+          q: band.qValue,
+        };
+      });
+      ui.eq({ ...options, bands });
+    },
+
+    spatialPanner(options = {}) {
+      const azimuthPath = resolveMaybePath(device, options.azimuth ?? options.azimuthPath);
+      const elevationPath = resolveMaybePath(device, options.elevation ?? options.elevationPath);
+      const distancePath = resolveMaybePath(device, options.distance ?? options.distancePath);
+      const spreadPath = resolveMaybePath(device, options.spread ?? options.spreadPath);
+      for (const p of [azimuthPath, elevationPath, distancePath, spreadPath]) if (p) drawn.add(p);
+      ui.spatialPanner({
+        ...options,
+        azimuthPath,
+        elevationPath,
+        distancePath,
+        spreadPath,
+      });
+    },
+
+    stepGrid(options = {}) {
+      const stepPaths = (options.controls ?? []).map((c) => {
+        const p = resolveMaybePath(device, c);
+        if (p) drawn.add(p);
+        return p;
+      });
+      ui.stepGrid({
+        ...options,
+        ...(stepPaths.length ? { stepPaths } : {}),
+      });
+    },
+
+    scope: (options = {}) => ui.scope(options),
+    spectrum: (options = {}) => ui.spectrum(options),
+    vectorscope: (options = {}) => ui.vectorscope(options),
+    loudness: (options = {}) => ui.loudness(options),
+    meter: (options = {}) => {
+      const path = options.control
+        ? resolveMaybePath(device, options.control)
+        : (options.path ?? '');
+      ui.meter({ ...options, ...(path ? { path } : {}) });
+    },
+    button: (options = {}) => {
+      const path = options.control
+        ? resolveMaybePath(device, options.control)
+        : (options.path ?? '');
+      if (path && options.markDrawn) drawn.add(path);
+      ui.button({ ...options, ...(path ? { path } : {}) });
+    },
+    label(text, options = {}) {
+      if (typeof options === 'string') {
+        fail(
+          `ui.label(text, options?) takes text first and an optional { id, group, fontSize, style } object — did you mean ui.label(${JSON.stringify(options)}, { id: ${JSON.stringify(text)} })?`,
+        );
+      }
+      const { id, ...rest } = options ?? {};
+      return ui.label(text, id, rest);
+    },
+    curve: (options) => ui.curve(options),
+    keyboard: (options = {}) =>
+      ui.keyboard({
+        ...options,
+        ...(options.scale ? { scale: normalizeScaleId(options.scale) } : {}),
+      }),
+    filterResponse: (id = 'response') => ui.filterResponse('', id),
+
+    // ── Composed House widgets (100% derived from the leaf primitives above) ──
+    chordPads: (options = {}) => composeChordPads(surface, options),
+    performanceDeck: (options = {}) => composePerformanceDeck(surface, options),
+    channelStrip: (options = {}) => composeChannelStrip(surface, options),
+    transportBar: (options = {}) => composeTransportBar(surface, options),
+    macroBar: (controls, options = {}) => composeMacroBar(surface, controls, options),
+    drumPads: (pads, options = {}) => composeDrumPads(surface, pads, options),
+    lfoView: (options = {}) => composeLfoView(surface, options),
+    transferPlot: (options = {}) => composeTransferPlot(surface, options),
+    modMatrix: (rows, options = {}) => composeModMatrix(surface, rows, options),
+  });
+
+  return surface;
+}
+
+// The drawing surface for present(): controls by reference, compositional containers,
+// leaf DSP/playable primitives, and composed House widgets.
 export function presenter(device, paint, view) {
   return (ui, snapshot) => {
     const drawn = new Set();
-    const emitControl = (control, options = {}) => {
-      const path = deviceControlPath(device, control);
-      const declared = view.find((component) => component.path === path) ?? {};
-      drawn.add(path);
-      ui.parameter(path, { ...declared, ...options });
-    };
-    const surface = Object.freeze({
-      control: emitControl,
-      knob: (control, options = {}) => emitControl(control, { ...options, widget: 'knob' }),
-      toggle: (control, options = {}) => emitControl(control, { ...options, widget: 'toggle' }),
-      segmented: (control, options = {}) =>
-        emitControl(control, { ...options, widget: 'segmented' }),
-      numberbox: (control, options = {}) =>
-        emitControl(control, { ...options, widget: 'numberbox' }),
-      xypad(xControl, yControl, options = {}) {
-        const xPath = resolveMaybePath(device, xControl);
-        const yPath = resolveMaybePath(device, yControl);
-        if (xPath) drawn.add(xPath);
-        if (yPath) drawn.add(yPath);
-        const xDecl = view.find((c) => c.path === xPath);
-        const yDecl = view.find((c) => c.path === yPath);
-        ui.xypad({
-          ...options,
-          xPath,
-          yPath,
-          xLabel: options.xLabel ?? xDecl?.label ?? 'X',
-          yLabel: options.yLabel ?? yDecl?.label ?? 'Y',
-        });
-      },
-      adsr(aOrOpts, decay, sustain, release, options = {}) {
-        const isObj =
-          aOrOpts &&
-          typeof aOrOpts === 'object' &&
-          !('path' in aOrOpts) &&
-          ('attack' in aOrOpts ||
-            'decay' in aOrOpts ||
-            'sustain' in aOrOpts ||
-            'release' in aOrOpts);
-        const {
-          attack: aCtrl,
-          decay: dCtrl,
-          sustain: sCtrl,
-          release: rCtrl,
-          ...rest
-        } = isObj ? aOrOpts : { attack: aOrOpts, decay, sustain, release, ...options };
-        const attackPath = resolveMaybePath(device, aCtrl);
-        const decayPath = resolveMaybePath(device, dCtrl);
-        const sustainPath = resolveMaybePath(device, sCtrl);
-        const releasePath = resolveMaybePath(device, rCtrl);
-        for (const p of [attackPath, decayPath, sustainPath, releasePath]) if (p) drawn.add(p);
-        ui.adsr({
-          ...rest,
-          attackPath,
-          decayPath,
-          sustainPath,
-          releasePath,
-        });
-      },
-      scope: (options = {}) => ui.scope(options),
-      spectrum: (options = {}) => ui.spectrum(options),
-      loudness: (options = {}) => ui.loudness(options),
-      meter: (options = {}) =>
-        ui.meter({
-          ...options,
-          ...(options.control ? { path: resolveMaybePath(device, options.control) } : {}),
-        }),
-      button: (options = {}) =>
-        ui.button({
-          ...options,
-          ...(options.control ? { path: resolveMaybePath(device, options.control) } : {}),
-        }),
-      chordPads: (options = {}) => ui.chordPads(options),
-      label(text, options = {}) {
-        if (typeof options === 'string') {
-          fail(
-            `ui.label(text, options?) takes text first and an optional { id, group, fontSize, style } object — did you mean ui.label(${JSON.stringify(options)}, { id: ${JSON.stringify(text)} })?`,
-          );
-        }
-        const { id, ...rest } = options ?? {};
-        return ui.label(text, id, rest);
-      },
-      curve: (options) => ui.curve(options),
-      keyboard: (options = {}) => ui.keyboard(options),
-      // The response of a filter whose controls are named type, cutoff and resonance.
-      filterResponse: (id = 'response') => ui.filterResponse('', id),
-    });
+    const surface = buildSurface(device, view, ui, drawn);
     const result = paint(surface, liveValues(device, view, snapshot));
     // Controls the presenter does not place (one exposed later in Studio, say)
     // still appear, after the drawn face.
@@ -133,6 +263,15 @@ export function presenter(device, paint, view) {
 export function createViewCollector(out) {
   const add = (component) => out.push(component);
   return Object.freeze({
+    group: (options = {}) =>
+      add({ ...options, id: options.id ?? `group-${out.length}`, type: 'group' }),
+    row: (options = {}) => add({ ...options, id: options.id ?? `row-${out.length}`, type: 'row' }),
+    column: (options = {}) =>
+      add({ ...options, id: options.id ?? `column-${out.length}`, type: 'column' }),
+    grid: (options = {}) =>
+      add({ ...options, id: options.id ?? `grid-${out.length}`, type: 'grid' }),
+    tabs: (options = {}) =>
+      add({ ...options, id: options.id ?? `tabs-${out.length}`, type: 'tabs' }),
     parameter: (path, options = {}) =>
       add({ ...options, id: options.id ?? path, type: 'parameter', path }),
     control: (path, options = {}) =>
@@ -140,16 +279,21 @@ export function createViewCollector(out) {
     label: (text, id = `label-${out.length}`, options = {}) =>
       add({ ...options, id, type: 'label', label: String(text) }),
     keyboard: (options = {}) => add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
-    chordPads: (options = {}) =>
-      add({ ...options, id: options.id ?? `chord-pads-${out.length}`, type: 'chord-pads' }),
     xypad: (options = {}) =>
       add({ ...options, id: options.id ?? `xypad-${out.length}`, type: 'xypad' }),
     adsr: (options = {}) =>
       add({ ...options, id: options.id ?? `adsr-${out.length}`, type: 'adsr' }),
+    eq: (options = {}) => add({ ...options, id: options.id ?? `eq-${out.length}`, type: 'eq' }),
+    spatialPanner: (options = {}) =>
+      add({ ...options, id: options.id ?? `spatial-panner-${out.length}`, type: 'spatial-panner' }),
+    stepGrid: (options = {}) =>
+      add({ ...options, id: options.id ?? `step-grid-${out.length}`, type: 'step-grid' }),
     scope: (options = {}) =>
       add({ ...options, id: options.id ?? `scope-${out.length}`, type: 'scope' }),
     spectrum: (options = {}) =>
       add({ ...options, id: options.id ?? `spectrum-${out.length}`, type: 'spectrum' }),
+    vectorscope: (options = {}) =>
+      add({ ...options, id: options.id ?? `vectorscope-${out.length}`, type: 'vectorscope' }),
     loudness: (options = {}) =>
       add({ ...options, id: options.id ?? `loudness-${out.length}`, type: 'loudness' }),
     meter: (options = {}) =>

@@ -536,30 +536,34 @@ export function mountSpatialPanner(element, spec = {}) {
     ctx.font = `600 9.5px ${theme.typography.mono}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = theme.accent;
-    ctx.fillText(`SPACE · ${roomName.toUpperCase()}`, 7, 5);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
-    ctx.fillText(
-      `SIZE ${Math.round(roomSize * 100)}% · DAMP ${Math.round(damping * 100)}%`,
-      w - 7,
-      5,
-    );
+    ctx.fillStyle = active ? resolvePalettePair(theme, active.palette).colour : theme.accent;
+    ctx.fillText(w < 260 ? roomName.toUpperCase() : `SPACE · ${roomName.toUpperCase()}`, 7, 5);
+    if (w >= 260) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = theme.ink.muted;
+      ctx.fillText(
+        `SIZE ${Math.round(roomSize * 100)}% · DAMP ${Math.round(damping * 100)}%`,
+        w - 7,
+        5,
+      );
+    }
 
     if (active) {
-      const azDeg = Math.round((Math.atan2(active.x, active.y) * 180) / Math.PI);
-      const distM = (Math.hypot(active.x, active.y) * (2.5 + roomSize * 9.5)).toFixed(1);
+      const azDeg = Math.round((-Math.atan2(active.x, active.y) * 180) / Math.PI);
+      const distM = (Math.hypot(active.x, active.y) * 10.0).toFixed(1);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       ctx.fillStyle = resolvePalettePair(theme, active.palette).colour;
-      ctx.fillText(
-        `${active.label}: Az ${azDeg >= 0 ? '+' : ''}${azDeg}° · ${distM} m · Spread ${Math.round(active.spread * 100)}%`,
-        7,
-        h - 4,
-      );
-      ctx.textAlign = 'right';
-      ctx.fillStyle = theme.ink.dim;
-      ctx.fillText('Drag source · Scroll = spread', w - 7, h - 4);
+      const summary =
+        w < 260
+          ? `AZ ${azDeg >= 0 ? '+' : ''}${azDeg}° · ${distM}m`
+          : `${active.label}: Az ${azDeg >= 0 ? '+' : ''}${azDeg}° · ${distM} m · Spread ${Math.round(active.spread * 100)}%`;
+      ctx.fillText(summary, 7, h - 4);
+      if (w >= 340) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = theme.ink.dim;
+        ctx.fillText('Drag source · Scroll = spread', w - 7, h - 4);
+      }
     }
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
@@ -651,6 +655,18 @@ export function mountSpatialPanner(element, spec = {}) {
           y: clamp(Number(patch.y ?? sources[idx].y), -1, 1),
           spread: clamp(Number(patch.spread ?? sources[idx].spread), 0, 1),
         };
+        paint();
+      },
+      setSources(next) {
+        if (!Array.isArray(next)) return;
+        sources = next.map((s, idx) => ({
+          id: s.id ?? `src-${idx + 1}`,
+          label: s.label ?? `S${idx + 1}`,
+          x: clamp(Number(s.x ?? 0), -1, 1),
+          y: clamp(Number(s.y ?? 0.4), -1, 1),
+          spread: clamp(Number(s.spread ?? 0.3), 0, 1),
+          palette: s.palette ?? ['cyan', 'violet', 'amber', 'pink', 'green'][idx % 5],
+        }));
         paint();
       },
       setRoom({ name, size, damping: nextDamp } = {}) {

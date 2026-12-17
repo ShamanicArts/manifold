@@ -1214,6 +1214,8 @@ export function mountDonut(element, spec = {}) {
   let playhead = clamp(Number(spec.playhead ?? 0.28), 0, 1);
   let peaks = Array.isArray(spec.peaks) ? spec.peaks : null;
   let label = spec.label ?? 'LOOP';
+  let valueText = typeof spec.valueText === 'string' ? spec.valueText : null;
+  const format = typeof spec.format === 'function' ? spec.format : null;
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
   const colourOverride = spec.ringColour ?? spec.colour ?? null;
   let dragging = false;
@@ -1293,7 +1295,8 @@ export function mountDonut(element, spec = {}) {
     ctx.fillText(label, cx, cy - 4);
     ctx.fillStyle = theme.ink.muted;
     ctx.font = `500 8.5px ${theme.typography.mono}`;
-    ctx.fillText(`${Math.round(playhead * 100)}%`, cx, cy + 7);
+    const readout = valueText ?? (format ? format(playhead) : `${Math.round(playhead * 100)}%`);
+    ctx.fillText(readout, cx, cy + 7);
     ctx.textAlign = 'left';
   });
 
@@ -1329,8 +1332,9 @@ export function mountDonut(element, spec = {}) {
       element,
       paint,
       getPlayhead: () => playhead,
-      setPlayhead(next) {
+      setPlayhead(next, nextText) {
         playhead = clamp(Number(next) || 0, 0, 1);
+        if (nextText !== undefined) valueText = nextText;
         paint();
       },
       setPeaks(next) {

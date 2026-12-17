@@ -5,6 +5,7 @@ import * as primitives from './primitives.js';
 import * as creative from './creative.js';
 import * as creativeGraph from './creative-graph.js';
 import { isDevice, lowerDevice } from './device.js';
+import { createViewCollector } from './device-live.js';
 import { devicePresentation } from './device-presentation.js';
 import { evaluateSource } from './project-source.js';
 import { defineNetwork, unpackNetwork } from './network-definition.js';
@@ -96,148 +97,169 @@ function refreshCustomCatalog() {
   frameCatalog = freezePresentationMetadata(copy(publicCatalog));
 }
 
+const PORTABLE_COMPONENT_TYPES = new Set([
+  'group',
+  'row',
+  'column',
+  'grid',
+  'tabs',
+  'parameter',
+  'control',
+  'label',
+  'filter-response',
+  'keyboard',
+  'chord-pads',
+  'xypad',
+  'adsr',
+  'eq',
+  'spatial-panner',
+  'step-grid',
+  'scope',
+  'spectrum',
+  'vectorscope',
+  'loudness',
+  'meter',
+  'button',
+  'curve',
+]);
+
+const STYLE_COLOR_KEYS = new Set(['accent', 'background', 'text', 'border']);
+const STYLE_NUM_KEYS = new Set([
+  'radius',
+  'padding',
+  'gap',
+  'height',
+  'minHeight',
+  'width',
+  'fontSize',
+  'opacity',
+]);
+const STYLE_STR_KEYS = new Set(['fontWeight', 'align']);
+
+function validateComponentStyle(style) {
+  if (!style || typeof style !== 'object' || Array.isArray(style)) return false;
+  for (const [key, value] of Object.entries(style)) {
+    if (STYLE_COLOR_KEYS.has(key)) {
+      if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) return false;
+    } else if (STYLE_NUM_KEYS.has(key)) {
+      if (!Number.isFinite(value)) return false;
+    } else if (STYLE_STR_KEYS.has(key)) {
+      if (typeof value !== 'string') return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 function validateView(view, project) {
   if (!Array.isArray(view)) failure('invalid-view', 'Expected presentation components');
   const paths = new Set(project.endpoints?.map((entry) => entry.path));
   const ids = new Set();
   const controls = new Set(project.controls?.map((entry) => entry.path));
-  for (const component of view) {
-    if (!component || typeof component.id !== 'string' || !component.id || ids.has(component.id))
-      failure('invalid-view', 'Component IDs must be unique strings');
-    ids.add(component.id);
-    if (
-      component.style !== undefined &&
-      (![
-        'parameter',
-        'control',
-        'label',
-        'curve',
-        'xypad',
-        'adsr',
-        'scope',
-        'spectrum',
-        'loudness',
-        'meter',
-        'button',
-      ].includes(component.type) ||
-        !component.style ||
-        typeof component.style !== 'object' ||
-        Array.isArray(component.style) ||
-        Object.entries(component.style).some(
-          ([key, value]) =>
-            !['accent', 'background', 'text'].includes(key) ||
-            typeof value !== 'string' ||
-            !/^#[0-9a-f]{6}$/i.test(value),
-        ))
-    )
-      failure('invalid-view', 'Style accepts accent, background and text as six-digit hex colors');
-    if (
-      component.height !== undefined &&
-      (!['curve', 'xypad', 'adsr', 'scope', 'spectrum', 'loudness', 'meter'].includes(
-        component.type,
-      ) ||
-        !Number.isFinite(component.height) ||
-        component.height < 48 ||
-        component.height > 400)
-    )
-      failure('invalid-view', 'Component height must be 48–400 pixels');
-    if (
-      component.fontSize !== undefined &&
-      (component.type !== 'label' ||
-        !Number.isFinite(component.fontSize) ||
-        component.fontSize < 10 ||
-        component.fontSize > 32)
-    )
-      failure('invalid-view', 'Label fontSize must be 10–32 pixels');
-    for (const field of ['label', 'path', 'base', 'unit', 'group', 'widget', 'palette'])
-      if (component[field] !== undefined && typeof component[field] !== 'string')
-        failure('invalid-view', `${field} must be a string`);
-    if (
-      ![
-        'parameter',
-        'control',
-        'label',
-        'filter-response',
-        'keyboard',
-        'chord-pads',
-        'xypad',
-        'adsr',
-        'scope',
-        'spectrum',
-        'loudness',
-        'meter',
-        'button',
-        'curve',
-      ].includes(component.type)
-    )
-      failure('invalid-view', `Unknown component ${component.type}`);
-    if (
-      component.type === 'curve' &&
-      (!Array.isArray(component.points) ||
-        component.points.some(
-          (p) =>
-            !Array.isArray(p) ||
-            p.length !== 2 ||
-            p.some((v) => !Number.isFinite(v) || v < 0 || v > 1),
-        ) ||
-        !/^#[0-9a-f]{6}$/i.test(component.color ?? '#a78bfa'))
-    )
-      failure('invalid-view', 'Curve requires up to 1024 normalized points and a hex color');
-    if (component.type === 'control' && !controls.has(component.path))
-      failure('invalid-view', `Missing control ${component.path}`);
-    if (component.type === 'parameter' && !paths.has(component.path))
-      failure('invalid-view', `Missing endpoint ${component.path}`);
-    if (
-      component.type === 'filter-response' &&
-      !['type', 'cutoff', 'resonance'].every((name) =>
-        paths.has(`${component.base ?? '/plugin/params'}/${name}`),
-      )
-    )
-      failure('invalid-view', 'Filter response requires mode, cutoff and resonance endpoints');
-    if (
-      component.type === 'keyboard' &&
-      (!Number.isInteger(component.firstNote ?? 48) ||
-        (component.firstNote ?? 48) < 0 ||
-        !Number.isInteger(component.noteCount ?? 25) ||
-        (component.noteCount ?? 25) < 1 ||
-        (component.noteCount ?? 25) > 49 ||
-        (component.firstNote ?? 48) + (component.noteCount ?? 25) > 128)
-    )
-      failure('invalid-view', 'Keyboard range must contain 1–49 valid MIDI notes');
-    if (
-      component.choices !== undefined &&
-      (!Array.isArray(component.choices) ||
-        component.choices.some((choice) => typeof choice !== 'string'))
-    )
-      failure('invalid-view', 'Choices must be strings');
-    // Older hand-authored views copied the catalog's choice labels without its
-    // numeric mapping. Resolve matching labels from their actual bound parameter;
-    // explicitly authored mappings and custom label sets retain their meaning.
-    if (
-      component.type === 'parameter' &&
-      component.choices &&
-      component.choiceValues === undefined
-    ) {
-      const endpoint = project.endpoints?.find((entry) => entry.path === component.path);
-      const node = project.signal.nodes.find((entry) => entry.id === endpoint?.nodeId);
-      const parameter = publicCatalog[node?.type]?.parameters.find(
-        (entry) => entry.id === endpoint?.id,
-      );
+
+  function walk(list) {
+    if (!Array.isArray(list)) failure('invalid-view', 'Expected presentation components');
+    for (const component of list) {
+      if (!component || typeof component.id !== 'string' || !component.id || ids.has(component.id))
+        failure('invalid-view', 'Component IDs must be unique strings');
+      ids.add(component.id);
+      if (component.style !== undefined && !validateComponentStyle(component.style))
+        failure(
+          'invalid-view',
+          'Style accepts accent, background, text, border (#rrggbb) and finite layout metrics',
+        );
       if (
-        parameter?.choiceValues &&
-        JSON.stringify(component.choices) === JSON.stringify(parameter.choices)
+        component.height !== undefined &&
+        (!Number.isFinite(component.height) || component.height < 20 || component.height > 600)
       )
-        component.choiceValues = [...parameter.choiceValues];
+        failure('invalid-view', 'Component height must be 20–600 pixels');
+      if (
+        component.fontSize !== undefined &&
+        (component.type !== 'label' ||
+          !Number.isFinite(component.fontSize) ||
+          component.fontSize < 10 ||
+          component.fontSize > 32)
+      )
+        failure('invalid-view', 'Label fontSize must be 10–32 pixels');
+      for (const field of ['label', 'path', 'base', 'unit', 'group', 'widget', 'palette'])
+        if (component[field] !== undefined && typeof component[field] !== 'string')
+          failure('invalid-view', `${field} must be a string`);
+      if (!PORTABLE_COMPONENT_TYPES.has(component.type))
+        failure('invalid-view', `Unknown component ${component.type}`);
+      if (
+        component.type === 'curve' &&
+        (!Array.isArray(component.points) ||
+          component.points.some(
+            (p) =>
+              !Array.isArray(p) ||
+              p.length !== 2 ||
+              p.some((v) => !Number.isFinite(v) || v < 0 || v > 1),
+          ) ||
+          !/^#[0-9a-f]{6}$/i.test(component.color ?? '#a78bfa'))
+      )
+        failure('invalid-view', 'Curve requires up to 1024 normalized points and a hex color');
+      if (component.type === 'control' && !controls.has(component.path))
+        failure('invalid-view', `Missing control ${component.path}`);
+      if (component.type === 'parameter' && !paths.has(component.path))
+        failure('invalid-view', `Missing endpoint ${component.path}`);
+      if (
+        component.type === 'filter-response' &&
+        !['type', 'cutoff', 'resonance'].every((name) =>
+          paths.has(`${component.base ?? '/plugin/params'}/${name}`),
+        )
+      )
+        failure('invalid-view', 'Filter response requires mode, cutoff and resonance endpoints');
+      if (
+        component.type === 'keyboard' &&
+        (!Number.isInteger(component.firstNote ?? 48) ||
+          (component.firstNote ?? 48) < 0 ||
+          !Number.isInteger(component.noteCount ?? 25) ||
+          (component.noteCount ?? 25) < 1 ||
+          (component.noteCount ?? 25) > 49 ||
+          (component.firstNote ?? 48) + (component.noteCount ?? 25) > 128)
+      )
+        failure('invalid-view', 'Keyboard range must contain 1–49 valid MIDI notes');
+      if (
+        component.choices !== undefined &&
+        (!Array.isArray(component.choices) ||
+          component.choices.some((choice) => typeof choice !== 'string'))
+      )
+        failure('invalid-view', 'Choices must be strings');
+      if (
+        component.type === 'parameter' &&
+        component.choices &&
+        component.choiceValues === undefined
+      ) {
+        const endpoint = project.endpoints?.find((entry) => entry.path === component.path);
+        const node = project.signal.nodes.find((entry) => entry.id === endpoint?.nodeId);
+        const parameter = publicCatalog[node?.type]?.parameters.find(
+          (entry) => entry.id === endpoint?.id,
+        );
+        if (
+          parameter?.choiceValues &&
+          JSON.stringify(component.choices) === JSON.stringify(parameter.choices)
+        )
+          component.choiceValues = [...parameter.choiceValues];
+      }
+      if (
+        component.choiceValues !== undefined &&
+        (!Array.isArray(component.choiceValues) ||
+          component.choiceValues.length !== component.choices?.length ||
+          component.choiceValues.some((value) => !Number.isFinite(value)) ||
+          new Set(component.choiceValues).size !== component.choiceValues.length)
+      )
+        failure('invalid-view', 'Choice values must be distinct numbers matching the labels');
+      if (Array.isArray(component.children)) walk(component.children);
+      if (Array.isArray(component.tabs)) {
+        for (const tab of component.tabs) {
+          if (Array.isArray(tab.children)) walk(tab.children);
+        }
+      }
     }
-    if (
-      component.choiceValues !== undefined &&
-      (!Array.isArray(component.choiceValues) ||
-        component.choiceValues.length !== component.choices?.length ||
-        component.choiceValues.some((value) => !Number.isFinite(value)) ||
-        new Set(component.choiceValues).size !== component.choiceValues.length)
-    )
-      failure('invalid-view', 'Choice values must be distinct numbers matching the labels');
   }
+
+  walk(view);
   return view;
 }
 
@@ -350,11 +372,40 @@ function reconcileProject(result, previous) {
 function withHeldNotes(frame, snapshot) {
   const held = (snapshot?.heldNotes ?? []).map((item) => item.note);
   if (!held.length) return frame;
-  return frame.map((component) =>
-    component.type === 'keyboard'
-      ? { ...component, activeNotes: [...new Set([...(component.activeNotes ?? []), ...held])] }
-      : component,
-  );
+  const annotate = (component) => {
+    if (component.type === 'keyboard') {
+      return {
+        ...component,
+        activeNotes: [...new Set([...(component.activeNotes ?? []), ...held])],
+      };
+    }
+    if (Array.isArray(component.children)) {
+      return { ...component, children: component.children.map(annotate) };
+    }
+    if (Array.isArray(component.tabs)) {
+      return {
+        ...component,
+        tabs: component.tabs.map((tab) => ({
+          ...tab,
+          children: (tab.children ?? []).map(annotate),
+        })),
+      };
+    }
+    return component;
+  };
+  return frame.map(annotate);
+}
+function hasComponentPath(list, path) {
+  for (const item of list) {
+    if (item.path === path) return true;
+    if (Array.isArray(item.children) && hasComponentPath(item.children, path)) return true;
+    if (
+      Array.isArray(item.tabs) &&
+      item.tabs.some((tab) => Array.isArray(tab.children) && hasComponentPath(tab.children, path))
+    )
+      return true;
+  }
+  return false;
 }
 function paintFrame(paint, snapshot, view) {
   return withHeldNotes(paintComponents(paint, snapshot, view), snapshot);
@@ -362,47 +413,12 @@ function paintFrame(paint, snapshot, view) {
 function paintComponents(paint, snapshot, view) {
   if (!paint) return copy(view);
   const frame = [];
-  const add = (component) => frame.push(component);
-  const result = paint(
-    Object.freeze({
-      parameter: (path, options = {}) =>
-        add({ ...options, id: options.id ?? path, type: 'parameter', path }),
-      control: (path, options = {}) =>
-        add({ ...options, id: options.id ?? path, type: 'control', path }),
-      label: (text, id = `label-${frame.length}`, options = {}) =>
-        add({ ...options, id, type: 'label', label: String(text) }),
-      keyboard: (options = {}) =>
-        add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
-      chordPads: (options = {}) =>
-        add({ ...options, id: options.id ?? `chord-pads-${frame.length}`, type: 'chord-pads' }),
-      xypad: (options = {}) =>
-        add({ ...options, id: options.id ?? `xypad-${frame.length}`, type: 'xypad' }),
-      adsr: (options = {}) =>
-        add({ ...options, id: options.id ?? `adsr-${frame.length}`, type: 'adsr' }),
-      scope: (options = {}) =>
-        add({ ...options, id: options.id ?? `scope-${frame.length}`, type: 'scope' }),
-      spectrum: (options = {}) =>
-        add({ ...options, id: options.id ?? `spectrum-${frame.length}`, type: 'spectrum' }),
-      loudness: (options = {}) =>
-        add({ ...options, id: options.id ?? `loudness-${frame.length}`, type: 'loudness' }),
-      meter: (options = {}) =>
-        add({ ...options, id: options.id ?? `meter-${frame.length}`, type: 'meter' }),
-      button: (options = {}) =>
-        add({ ...options, id: options.id ?? `button-${frame.length}`, type: 'button' }),
-      curve: (options) => add({ ...options, type: 'curve' }),
-      filterResponse: (base = '/plugin/params', id = 'response') =>
-        add({ id, type: 'filter-response', base }),
-    }),
-    snapshot,
-  );
+  const result = paint(createViewCollector(frame), snapshot);
   if (result?.then) failure('invalid-view', 'Immediate paint must be synchronous');
   // Module controls belong to the authored graph and remain available in the
   // inspector even when a project supplies its own immediate-mode paint.
   for (const component of view) {
-    if (
-      component.group?.startsWith('Module · ') &&
-      !frame.some((item) => item.path === component.path)
-    )
+    if (component.group?.startsWith('Module · ') && !hasComponentPath(frame, component.path))
       frame.push(component);
   }
   return validateView(frame, snapshot.graph);

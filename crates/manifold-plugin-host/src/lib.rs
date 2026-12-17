@@ -319,6 +319,7 @@ impl<E> GraphHost<E> {
                 "peak": spectrum.peak,
                 "bands": spectrum.bands.as_slice(),
                 "waveform": spectrum.waveform.as_slice(),
+                "waveformR": spectrum.waveform_r.as_slice(),
                 "peakHz": spectrum.peak_hz,
                 "sampleRate": spectrum.sample_rate
             })

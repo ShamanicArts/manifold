@@ -1,5 +1,6 @@
 import { mountCustomView } from '@shamanicarts/manifold-ui-web/custom-view';
 import { mountProjectView } from '@shamanicarts/manifold-ui-web/project-view';
+import { applyTheme } from '@shamanicarts/manifold-ui-web/theme';
 import '@shamanicarts/manifold-ui-web/project-view.css';
 import { pluginRuntime } from './plugin-runtime.js';
 import { editorModules } from '../editor-modules.js';
@@ -15,6 +16,9 @@ let runtime,
   disposed = false;
 async function mount(device) {
   const webView = device.presentation?.webView;
+  if (device.presentation?.theme) {
+    applyTheme(document.documentElement, device.presentation.theme);
+  }
   document.title = device.name;
   if (webView?.role !== 'instrument') {
     document.querySelector('h1').textContent = device.name;

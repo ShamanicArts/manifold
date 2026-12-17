@@ -416,8 +416,9 @@ export function mountVectorscope(element, spec = {}) {
   const maxPoints = Math.max(64, Math.min(1024, Math.floor(spec.points ?? 256)));
   const leftBuf = new Float32Array(maxPoints);
   const rightBuf = new Float32Array(maxPoints);
-  let correlation = clamp(Number(spec.correlation ?? 0.68), -1, 1);
-  let widthPct = clamp(Number(spec.widthPct ?? 54), 0, 100);
+  let correlation = spec.empty ? 0 : clamp(Number(spec.correlation ?? 0.68), -1, 1);
+  let widthPct = spec.empty ? 0 : clamp(Number(spec.widthPct ?? 54), 0, 100);
+  let hasSignal = !spec.empty;
   const title = spec.title ?? 'VECTORSCOPE';
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : 'green';
 
@@ -520,15 +521,17 @@ export function mountVectorscope(element, spec = {}) {
         : correlation < 0.25
           ? theme.status.warn
           : theme.status.live;
-    fillRoundedRect(
-      ctx,
-      Math.min(midX, corrX),
-      barY + 1,
-      Math.max(2, Math.abs(corrX - midX)),
-      barH - 2,
-      1,
-      corrCol,
-    );
+    if (hasSignal) {
+      fillRoundedRect(
+        ctx,
+        Math.min(midX, corrX),
+        barY + 1,
+        Math.max(2, Math.abs(corrX - midX)),
+        barH - 2,
+        1,
+        corrCol,
+      );
+    }
     ctx.fillStyle = theme.ink.dim;
     ctx.fillRect(Math.round(midX), barY - 1, 1, barH + 2);
 
@@ -538,9 +541,9 @@ export function mountVectorscope(element, spec = {}) {
     ctx.textAlign = 'left';
     ctx.fillText('-1', barX, barY + barH + 1);
     ctx.textAlign = 'center';
-    ctx.fillStyle = corrCol;
+    ctx.fillStyle = hasSignal ? corrCol : theme.ink.dim;
     ctx.fillText(
-      `Φ ${correlation >= 0 ? '+' : ''}${correlation.toFixed(2)}`,
+      hasSignal ? `Φ ${correlation >= 0 ? '+' : ''}${correlation.toFixed(2)}` : 'Φ 0.00',
       midX,
       barY + barH + 1,
     );
@@ -556,7 +559,7 @@ export function mountVectorscope(element, spec = {}) {
     ctx.fillText(title, 6, 4);
     ctx.textAlign = 'right';
     ctx.fillStyle = theme.ink.muted;
-    ctx.fillText(`W ${Math.round(widthPct)}%`, w - 6, 4);
+    ctx.fillText(hasSignal ? `W ${Math.round(widthPct)}%` : 'IDLE', w - 6, 4);
     ctx.textAlign = 'left';
 
     strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.border, 1);
@@ -593,6 +596,7 @@ export function mountVectorscope(element, spec = {}) {
       correlation = correlation * 0.7 + nextCorr * 0.3;
     }
     const totalEnergy = sumMid + sumSide;
+    hasSignal = totalEnergy > 1e-8;
     if (totalEnergy > 1e-9) {
       widthPct = widthPct * 0.7 + clamp((sumSide / totalEnergy) * 140, 0, 100) * 0.3;
     }

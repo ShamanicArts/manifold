@@ -5,9 +5,47 @@ pub use egui;
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde::Deserialize;
 pub mod gesture;
+pub mod spec_generated;
 pub mod theme;
 pub mod widgets;
+pub mod widgets_pro;
 pub mod widgets_rich;
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TabItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub children: Vec<Component>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct EqBandSpec {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, rename = "bandType")]
+    pub band_type: String,
+    #[serde(default)]
+    pub palette: String,
+    #[serde(default, rename = "freqPath")]
+    pub freq_path: String,
+    #[serde(default, rename = "gainPath")]
+    pub gain_path: String,
+    #[serde(default, rename = "qPath")]
+    pub q_path: String,
+    #[serde(default, rename = "enabledPath")]
+    pub enabled_path: String,
+    #[serde(default)]
+    pub freq: Option<f64>,
+    #[serde(default)]
+    pub gain: Option<f64>,
+    #[serde(default)]
+    pub q: Option<f64>,
+}
 
 #[derive(Clone, Default, Deserialize)]
 pub struct Component {
@@ -18,6 +56,12 @@ pub struct Component {
     pub path: String,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub sublabel: String,
+    #[serde(default)]
+    pub badge: String,
+    #[serde(default)]
+    pub hint: String,
     #[serde(default)]
     pub base: String,
     #[serde(default)]
@@ -36,6 +80,10 @@ pub struct Component {
     pub note_count: Option<u8>,
     #[serde(default, rename = "activeNotes")]
     pub active_notes: Vec<u8>,
+    #[serde(default)]
+    pub notes: Vec<u8>,
+    #[serde(default)]
+    pub velocity: Option<u8>,
     #[serde(default)]
     pub points: Vec<[f32; 2]>,
     #[serde(default)]
@@ -84,9 +132,45 @@ pub struct Component {
     pub orientation: String,
     #[serde(default)]
     pub value: Option<f64>,
+    #[serde(default)]
+    pub children: Vec<Component>,
+    #[serde(default)]
+    pub tabs: Vec<TabItem>,
+    #[serde(default, rename = "defaultTab")]
+    pub default_tab: String,
+    #[serde(default)]
+    pub span: serde_json::Value,
+    #[serde(default)]
+    pub columns: Option<usize>,
+    #[serde(default)]
+    pub gap: Option<f32>,
+    #[serde(default)]
+    pub align: String,
+    #[serde(default)]
+    pub weights: Vec<f32>,
+    #[serde(default)]
+    pub bands: Vec<EqBandSpec>,
+    #[serde(default, rename = "azimuthPath")]
+    pub azimuth_path: String,
+    #[serde(default, rename = "elevationPath")]
+    pub elevation_path: String,
+    #[serde(default, rename = "distancePath")]
+    pub distance_path: String,
+    #[serde(default, rename = "spreadPath")]
+    pub spread_path: String,
+    #[serde(default)]
+    pub steps: Option<usize>,
+    #[serde(default)]
+    pub rows: Vec<String>,
+    #[serde(default)]
+    pub pattern: Vec<Vec<bool>>,
+    #[serde(default, rename = "stepPaths")]
+    pub step_paths: Vec<String>,
+    #[serde(default, rename = "showMeter")]
+    pub show_meter: Option<bool>,
 }
 
-/// Portable presentation colors. These are consumed only on the UI thread.
+/// Portable presentation styles consumed identically by Web and Native `egui`.
 #[derive(Clone, Default, Deserialize)]
 pub struct ComponentStyle {
     #[serde(default)]
@@ -95,6 +179,28 @@ pub struct ComponentStyle {
     pub background: String,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub border: String,
+    #[serde(default)]
+    pub radius: Option<f32>,
+    #[serde(default)]
+    pub padding: Option<f32>,
+    #[serde(default)]
+    pub gap: Option<f32>,
+    #[serde(default)]
+    pub height: Option<f32>,
+    #[serde(default, rename = "minHeight")]
+    pub min_height: Option<f32>,
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default, rename = "fontSize")]
+    pub font_size: Option<f32>,
+    #[serde(default, rename = "fontWeight")]
+    pub font_weight: String,
+    #[serde(default)]
+    pub align: String,
+    #[serde(default)]
+    pub opacity: Option<f32>,
 }
 fn color(value: &str, fallback: Color32) -> Color32 {
     if value.len() != 7 || !value.starts_with('#') {
@@ -130,6 +236,8 @@ fn heading_color(
 pub struct ViewAnalysis {
     #[serde(default)]
     pub waveform: Vec<f32>,
+    #[serde(default, rename = "waveformR")]
+    pub waveform_r: Vec<f32>,
     #[serde(default)]
     pub bands: Vec<f32>,
     #[serde(default)]
@@ -184,9 +292,12 @@ pub struct ProjectView {
     pub control_geometry: Vec<serde_json::Value>,
     keyboard_held: std::collections::BTreeMap<(String, u8), ()>,
     chord_pad_states: std::collections::BTreeMap<String, widgets_rich::ChordPadState>,
+    active_tabs: std::collections::BTreeMap<String, String>,
+    step_grid_states: std::collections::BTreeMap<String, Vec<Vec<bool>>>,
+    midi_pad_held: std::collections::BTreeMap<String, bool>,
     /// Active group palette name (`cyan`, `amber`, `violet`, ...) propagated to
     /// children that do not specify an explicit `palette` or `style.accent`.
-    current_group_palette_name: Option<&'static str>,
+    current_group_palette_name: Option<String>,
     /// The computer keyboard plays on-screen keyboards unless the user turns it off.
     pub computer_keys_off: bool,
     /// Controls moved by the gesture in progress, with the value each had when
@@ -203,18 +314,33 @@ impl ProjectView {
             ctx.request_repaint();
         }
     }
+    fn tree_has_keyboard_owner(components: &[Component], owner: &str) -> bool {
+        for c in components {
+            if c.kind == "keyboard" && owner.starts_with(&format!("egui:{}:", c.id)) {
+                return true;
+            }
+            if c.kind == "button" && !c.notes.is_empty() && owner == format!("egui:pad:{}", c.id) {
+                return true;
+            }
+            if Self::tree_has_keyboard_owner(&c.children, owner) {
+                return true;
+            }
+            for t in &c.tabs {
+                if Self::tree_has_keyboard_owner(&t.children, owner) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
     pub fn receive(&mut self, json: &str) -> Result<(), serde_json::Error> {
         let next: ViewSnapshot = serde_json::from_str(json)?;
-        let removed: Vec<_> =
-            self.keyboard_held
-                .keys()
-                .filter(|(owner, _)| {
-                    !next.components.iter().any(|c| {
-                        c.kind == "keyboard" && owner.starts_with(&format!("egui:{}:", c.id))
-                    })
-                })
-                .cloned()
-                .collect();
+        let removed: Vec<_> = self
+            .keyboard_held
+            .keys()
+            .filter(|(owner, _)| !Self::tree_has_keyboard_owner(&next.components, owner))
+            .cloned()
+            .collect();
         for (owner, note) in removed {
             self.note(&owner, note, false);
         }
@@ -418,10 +544,23 @@ impl ProjectView {
     }
 
     pub fn draw(&mut self, ui: &mut egui::Ui) {
-        const GROUP_PALETTES: [&str; 7] =
-            ["cyan", "amber", "violet", "green", "pink", "blue", "red"];
-        let is_monitor = |kind: &str| matches!(kind, "curve" | "scope" | "spectrum" | "loudness");
+        let is_monitor = |kind: &str| {
+            matches!(
+                kind,
+                "curve" | "scope" | "spectrum" | "vectorscope" | "loudness"
+            )
+        };
         let is_deck = |kind: &str| matches!(kind, "keyboard" | "chord-pads");
+        let is_container =
+            |kind: &str| matches!(kind, "group" | "row" | "column" | "grid" | "tabs");
+        let is_full_span = |c: &Component| {
+            c.span.as_str() == Some("full")
+                || c.span.as_u64() == Some(2)
+                || matches!(
+                    c.kind.as_str(),
+                    "row" | "column" | "grid" | "tabs" | "keyboard" | "chord-pads"
+                )
+        };
 
         self.settle(ui);
         let components = self.state.components.clone();
@@ -435,7 +574,7 @@ impl ProjectView {
                 .fill(self.theme.panel)
                 .stroke(Stroke::new(1., self.theme.border))
                 .corner_radius(self.theme.card_radius)
-                .inner_margin(10.)
+                .inner_margin(self.theme.card_pad)
                 .show(ui, |ui| {
                     ui.columns(2, |columns| {
                         for component in &components {
@@ -443,6 +582,69 @@ impl ProjectView {
                             self.draw_component(&mut columns[index], component);
                         }
                     });
+                });
+            return;
+        }
+
+        // Compositional tree mode: whenever any top-level container (`group`, `row`,
+        // `column`, `grid`, `tabs`) is authored, walk top-level components in exact
+        // declaration order, pairing consecutive non-full `group` cards into 2-column
+        // rows matching `.manifold-controls.has-groups` in `project-view.css` 1:1.
+        if components.iter().any(|c| is_container(&c.kind)) {
+            egui::Frame::new()
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(self.theme.card_pad.min(8.0))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(self.theme.gutter, self.theme.gutter);
+                    let mut idx = 0usize;
+                    let mut g_idx = 0usize;
+                    while idx < components.len() {
+                        let cur = &components[idx];
+                        if cur.kind == "group" && !is_full_span(cur) {
+                            let mut pair_end = idx + 1;
+                            if pair_end < components.len()
+                                && components[pair_end].kind == "group"
+                                && !is_full_span(&components[pair_end])
+                            {
+                                pair_end += 1;
+                            }
+                            let count = pair_end - idx;
+                            if count == 2
+                                && ui.available_width()
+                                    >= spec_generated::metrics::TWO_COLUMN_BREAKPOINT
+                            {
+                                ui.columns(2, |cols| {
+                                    for c_i in 0..2 {
+                                        let pal_name = spec_generated::GROUP_PALETTES
+                                            [g_idx % spec_generated::GROUP_PALETTES.len()];
+                                        g_idx += 1;
+                                        self.current_group_palette_name = Some(pal_name.to_owned());
+                                        self.draw_component(&mut cols[c_i], &components[idx + c_i]);
+                                    }
+                                });
+                            } else {
+                                for c_i in 0..count {
+                                    let pal_name = spec_generated::GROUP_PALETTES
+                                        [g_idx % spec_generated::GROUP_PALETTES.len()];
+                                    g_idx += 1;
+                                    self.current_group_palette_name = Some(pal_name.to_owned());
+                                    self.draw_component(ui, &components[idx + c_i]);
+                                }
+                            }
+                            self.current_group_palette_name = None;
+                            idx = pair_end;
+                        } else {
+                            if cur.kind == "group" {
+                                let pal_name = spec_generated::GROUP_PALETTES
+                                    [g_idx % spec_generated::GROUP_PALETTES.len()];
+                                g_idx += 1;
+                                self.current_group_palette_name = Some(pal_name.to_owned());
+                            }
+                            self.draw_component(ui, cur);
+                            self.current_group_palette_name = None;
+                            idx += 1;
+                        }
+                    }
                 });
             return;
         }
@@ -456,7 +658,7 @@ impl ProjectView {
                 .fill(self.theme.panel)
                 .stroke(Stroke::new(1., self.theme.border))
                 .corner_radius(self.theme.card_radius)
-                .inner_margin(10.)
+                .inner_margin(self.theme.card_pad)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(self.theme.gutter, self.theme.gutter);
                     let refs: Vec<&Component> = components.iter().collect();
@@ -476,14 +678,17 @@ impl ProjectView {
                     components.iter().filter(|c| is_monitor(&c.kind)).collect();
                 if !monitors.is_empty() {
                     if monitors.len() == 1 {
-                        self.current_group_palette_name = Some("cyan");
+                        self.current_group_palette_name = Some("cyan".to_owned());
                         self.draw_component(ui, monitors[0]);
                     } else {
                         for row in monitors.chunks(2) {
                             ui.columns(row.len(), |columns| {
                                 for (i, mon) in row.iter().enumerate() {
-                                    self.current_group_palette_name =
-                                        Some(GROUP_PALETTES[i % GROUP_PALETTES.len()]);
+                                    self.current_group_palette_name = Some(
+                                        spec_generated::GROUP_PALETTES
+                                            [i % spec_generated::GROUP_PALETTES.len()]
+                                        .to_owned(),
+                                    );
                                     self.draw_component(&mut columns[i], mon);
                                 }
                             });
@@ -503,7 +708,8 @@ impl ProjectView {
                     if row.len() == 1 && groups.len() == 1 {
                         let group = &row[0];
                         let g_idx = row_idx * 2;
-                        let pal_name = GROUP_PALETTES[g_idx % GROUP_PALETTES.len()];
+                        let pal_name = spec_generated::GROUP_PALETTES
+                            [g_idx % spec_generated::GROUP_PALETTES.len()];
                         let fallback = self.theme.group_palette(g_idx).colour;
                         let items: Vec<&Component> = components
                             .iter()
@@ -515,9 +721,10 @@ impl ProjectView {
                             .fill(self.theme.panel)
                             .stroke(Stroke::new(1.0, self.theme.border))
                             .corner_radius(self.theme.card_radius)
-                            .inner_margin(8.0)
+                            .inner_margin(self.theme.card_pad)
                             .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                ui.spacing_mut().item_spacing =
+                                    Vec2::new(6.0, self.theme.control_gap);
                                 if !group.is_empty() {
                                     ui.label(
                                         egui::RichText::new(group.to_ascii_uppercase())
@@ -531,7 +738,7 @@ impl ProjectView {
                                             )),
                                     );
                                 }
-                                self.current_group_palette_name = Some(pal_name);
+                                self.current_group_palette_name = Some(pal_name.to_owned());
                                 self.draw_group_items(ui, &items);
                                 self.current_group_palette_name = None;
                             });
@@ -539,7 +746,8 @@ impl ProjectView {
                         ui.columns(2, |columns| {
                             for (col_idx, group) in row.iter().enumerate() {
                                 let g_idx = row_idx * 2 + col_idx;
-                                let pal_name = GROUP_PALETTES[g_idx % GROUP_PALETTES.len()];
+                                let pal_name = spec_generated::GROUP_PALETTES
+                                    [g_idx % spec_generated::GROUP_PALETTES.len()];
                                 let fallback = self.theme.group_palette(g_idx).colour;
                                 let items: Vec<&Component> = components
                                     .iter()
@@ -553,9 +761,10 @@ impl ProjectView {
                                     .fill(self.theme.panel)
                                     .stroke(Stroke::new(1.0, self.theme.border))
                                     .corner_radius(self.theme.card_radius)
-                                    .inner_margin(8.0)
+                                    .inner_margin(self.theme.card_pad)
                                     .show(&mut columns[col_idx], |ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                        ui.spacing_mut().item_spacing =
+                                            Vec2::new(6.0, self.theme.control_gap);
                                         if !group.is_empty() {
                                             ui.label(
                                                 egui::RichText::new(group.to_ascii_uppercase())
@@ -569,7 +778,7 @@ impl ProjectView {
                                                     )),
                                             );
                                         }
-                                        self.current_group_palette_name = Some(pal_name);
+                                        self.current_group_palette_name = Some(pal_name.to_owned());
                                         self.draw_group_items(ui, &items);
                                         self.current_group_palette_name = None;
                                     });
@@ -867,10 +1076,11 @@ impl ProjectView {
         self.settle(ui);
         let group_pair = self
             .current_group_palette_name
+            .as_deref()
             .and_then(|name| self.theme.palette_pair(name));
         let owned_effective: Option<Component> =
             if component.palette.is_empty() && component.style.accent.is_empty() {
-                self.current_group_palette_name.map(|name| {
+                self.current_group_palette_name.as_deref().map(|name| {
                     let mut c = component.clone();
                     c.palette = name.to_owned();
                     c
@@ -880,16 +1090,291 @@ impl ProjectView {
             };
         let component = owned_effective.as_ref().unwrap_or(component);
         ui.push_id(&component.id, |ui| ui.scope(|ui| match component.kind.as_str() {
+            "group" => {
+                let prev_pal = self.current_group_palette_name.clone();
+                if !component.palette.is_empty() {
+                    self.current_group_palette_name = Some(component.palette.clone());
+                }
+                let pair = widgets::resolve_palette(component, &self.theme, group_pair);
+                let fill = color(&component.style.background, self.theme.panel);
+                let border = color(&component.style.border, self.theme.border);
+                let radius = component.style.radius.unwrap_or(self.theme.card_radius);
+                let pad = component.style.padding.unwrap_or(self.theme.card_pad);
+                let gap = component.gap.or(component.style.gap).unwrap_or(self.theme.control_gap);
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(radius)
+                    .inner_margin(pad)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                        if !component.label.is_empty() {
+                            let head_col = color(&component.style.accent, pair.colour);
+                            ui.label(
+                                egui::RichText::new(component.label.to_ascii_uppercase())
+                                    .size(10.5)
+                                    .strong()
+                                    .color(head_col),
+                            );
+                        }
+                        if let Some(cols) = component.columns && cols > 1 && !component.children.is_empty() {
+                            for chunk in component.children.chunks(cols) {
+                                ui.columns(cols, |columns| {
+                                    for (i, child) in chunk.iter().enumerate() {
+                                        self.draw_component(&mut columns[i], child);
+                                    }
+                                });
+                            }
+                        } else {
+                            let refs: Vec<&Component> = component.children.iter().collect();
+                            self.draw_group_items(ui, &refs);
+                        }
+                    });
+                self.current_group_palette_name = prev_pal;
+            }
+            "row" => {
+                let gap = component.gap.or(component.style.gap).unwrap_or(self.theme.control_gap);
+                let bg = color(&component.style.background, Color32::TRANSPARENT);
+                let pad = component.style.padding.unwrap_or(0.0);
+                egui::Frame::new()
+                    .fill(bg)
+                    .corner_radius(component.style.radius.unwrap_or(0.0))
+                    .inner_margin(pad)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                        let count = component.children.len();
+                        if count == 0 {
+                            return;
+                        }
+                        if !component.weights.is_empty() && component.weights.len() == count {
+                            let total_w: f32 = component.weights.iter().map(|w| w.max(0.05)).sum();
+                            let avail = (ui.available_width() - gap * (count as f32 - 1.0)).max(20.0);
+                            ui.horizontal(|ui| {
+                                for (child, w) in component.children.iter().zip(component.weights.iter()) {
+                                    let col_w = avail * (w.max(0.05) / total_w);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(col_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(col_w);
+                                            self.draw_component(ui, child);
+                                        },
+                                    );
+                                }
+                            });
+                        } else if component.children.iter().all(|c| {
+                            matches!(c.widget.as_str(), "fader" | "knob" | "donut")
+                                || (c.kind == "meter" && c.orientation == "vertical")
+                        }) {
+                            ui.horizontal(|ui| {
+                                for child in &component.children {
+                                    self.draw_component(ui, child);
+                                }
+                            });
+                        } else {
+                            ui.columns(count, |columns| {
+                                for (i, child) in component.children.iter().enumerate() {
+                                    self.draw_component(&mut columns[i], child);
+                                }
+                            });
+                        }
+                    });
+            }
+            "column" => {
+                let gap = component.gap.or(component.style.gap).unwrap_or(self.theme.control_gap);
+                let bg = color(&component.style.background, Color32::TRANSPARENT);
+                let pad = component.style.padding.unwrap_or(0.0);
+                egui::Frame::new()
+                    .fill(bg)
+                    .corner_radius(component.style.radius.unwrap_or(0.0))
+                    .inner_margin(pad)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                        let refs: Vec<&Component> = component.children.iter().collect();
+                        self.draw_group_items(ui, &refs);
+                    });
+            }
+            "grid" => {
+                let cols = component.columns.unwrap_or(2).max(1);
+                let gap = component.gap.or(component.style.gap).unwrap_or(self.theme.control_gap);
+                let bg = color(&component.style.background, Color32::TRANSPARENT);
+                let pad = component.style.padding.unwrap_or(0.0);
+                egui::Frame::new()
+                    .fill(bg)
+                    .corner_radius(component.style.radius.unwrap_or(0.0))
+                    .inner_margin(pad)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                        for chunk in component.children.chunks(cols) {
+                            ui.columns(cols, |columns| {
+                                for (i, child) in chunk.iter().enumerate() {
+                                    self.draw_component(&mut columns[i], child);
+                                }
+                            });
+                        }
+                    });
+            }
+            "tabs" => {
+                if component.tabs.is_empty() {
+                    return;
+                }
+                let default_id = if !component.default_tab.is_empty()
+                    && component.tabs.iter().any(|t| t.id == component.default_tab)
+                {
+                    component.default_tab.clone()
+                } else {
+                    component.tabs[0].id.clone()
+                };
+                let active_id = self
+                    .active_tabs
+                    .entry(component.id.clone())
+                    .or_insert(default_id)
+                    .clone();
+                let mut next_active = active_id.clone();
+                let pair = widgets::resolve_palette(component, &self.theme, group_pair);
+                let accent = color(&component.style.accent, pair.colour);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for tab in &component.tabs {
+                        let selected = tab.id == active_id;
+                        let btn = egui::Button::new(
+                            egui::RichText::new(&tab.label).size(11.0).strong().color(
+                                if selected {
+                                    self.theme.accent_ink
+                                } else {
+                                    self.theme.text_muted
+                                },
+                            ),
+                        )
+                        .fill(if selected { accent } else { self.theme.control })
+                        .stroke(Stroke::new(
+                            1.0,
+                            if selected { accent } else { self.theme.border },
+                        ))
+                        .corner_radius(self.theme.control_radius);
+                        if ui.add_sized(Vec2::new(0.0, 24.0), btn).clicked() {
+                            next_active = tab.id.clone();
+                        }
+                    }
+                });
+                if next_active != active_id {
+                    self.active_tabs.insert(component.id.clone(), next_active.clone());
+                }
+                ui.separator();
+                if let Some(tab) = component
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == next_active)
+                    .or_else(|| component.tabs.first())
+                {
+                    for child in &tab.children {
+                        self.draw_component(ui, child);
+                    }
+                }
+            }
             "curve" => {
-                let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),component.height.unwrap_or(112.).clamp(64.,320.)),Sense::hover());
-                let painter=ui.painter_at(rect);painter.rect_filled(rect,self.theme.control_radius,color(&component.style.background, self.theme.well));
+                let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),component.height.unwrap_or(108.).clamp(48.,320.)),Sense::hover());
+                let painter=ui.painter_at(rect);painter.rect_filled(rect,component.style.radius.unwrap_or(self.theme.well_radius),color(&component.style.background, self.theme.well));
                 for i in 1..4{let y=rect.top()+rect.height()*i as f32/4.;painter.line_segment([Pos2::new(rect.left(),y),Pos2::new(rect.right(),y)],Stroke::new(1.,self.theme.grid));}
                 let pair = widgets::resolve_palette(component, &self.theme, group_pair);
                 let accent=color(&component.color, pair.colour);
-                let points=component.points.iter().take(1024).map(|p|Pos2::new(rect.left()+p[0]*rect.width(),rect.top()+p[1]*rect.height())).collect();
-                painter.add(egui::Shape::line(points,Stroke::new(1.5,accent)));
-                painter.text(rect.left_top()+Vec2::new(6.,4.),egui::Align2::LEFT_TOP,&component.label,egui::FontId::proportional(10.5),color(&component.style.text, accent));
-                painter.rect_stroke(rect, self.theme.control_radius, Stroke::new(1.0, self.theme.border), egui::StrokeKind::Inside);
+                let points=component.points.iter().take(1024).map(|p|Pos2::new(rect.left()+p[0]*rect.width(),rect.top()+(1.0-p[1])*rect.height())).collect();
+                painter.add(egui::Shape::line(points,Stroke::new(1.75,accent)));
+                if !component.label.is_empty() {
+                    painter.text(rect.left_top()+Vec2::new(6.,4.),egui::Align2::LEFT_TOP,&component.label,egui::FontId::proportional(10.5),color(&component.style.text, accent));
+                }
+                painter.rect_stroke(rect, component.style.radius.unwrap_or(self.theme.well_radius), Stroke::new(1.0, color(&component.style.border, self.theme.border)), egui::StrokeKind::Inside);
+            }
+            "vectorscope" => {
+                let rect = widgets_pro::draw_vectorscope_themed(ui, component, &self.state.analysis, &self.theme, group_pair);
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "vectorscope",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "eq" => {
+                let bands_live: Vec<(EqBandSpec, f64, f64, f64, bool)> = component
+                    .bands
+                    .iter()
+                    .map(|b| {
+                        let f = if !b.freq_path.is_empty() {
+                            self.parameter(&b.freq_path).map(|p| p.value).unwrap_or(b.freq.unwrap_or(1000.0))
+                        } else {
+                            b.freq.unwrap_or(1000.0)
+                        };
+                        let g = if !b.gain_path.is_empty() {
+                            self.parameter(&b.gain_path).map(|p| p.value).unwrap_or(b.gain.unwrap_or(0.0))
+                        } else {
+                            b.gain.unwrap_or(0.0)
+                        };
+                        let q = if !b.q_path.is_empty() {
+                            self.parameter(&b.q_path).map(|p| p.value).unwrap_or(b.q.unwrap_or(1.0))
+                        } else {
+                            b.q.unwrap_or(1.0)
+                        };
+                        let en = if !b.enabled_path.is_empty() {
+                            self.parameter(&b.enabled_path).map(|p| p.value >= 0.5).unwrap_or(true)
+                        } else {
+                            true
+                        };
+                        (b.clone(), f, g, q, en)
+                    })
+                    .collect();
+                let (rect, edits) = widgets_pro::draw_eq_themed(ui, component, &bands_live, &self.theme);
+                for (path, val) in edits {
+                    if let Some(p) = self.parameter(&path) {
+                        self.change(&path, val.clamp(p.min, p.max));
+                    }
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "eq",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "spatial-panner" => {
+                let az = self.parameter(&component.azimuth_path).map(|p| p.value).unwrap_or(0.0);
+                let dist_p = self.parameter(&component.distance_path);
+                let dist = dist_p.as_ref().map(|p| p.value).unwrap_or(2.5);
+                let dist_range = dist_p.as_ref().map(|p| (p.min, p.max)).unwrap_or((0.5, 10.0));
+                let spread = self.parameter(&component.spread_path).map(|p| p.value).unwrap_or(15.0);
+                let (rect, edits) = widgets_pro::draw_spatial_panner_themed(
+                    ui,
+                    component,
+                    az,
+                    dist,
+                    dist_range,
+                    spread,
+                    &self.theme,
+                    group_pair,
+                );
+                for (path, val) in edits {
+                    if let Some(p) = self.parameter(&path) {
+                        self.change(&path, val.clamp(p.min, p.max));
+                    }
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "spatial-panner",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "step-grid" => {
+                let mut grid = self
+                    .step_grid_states
+                    .remove(&component.id)
+                    .unwrap_or_default();
+                let (rect, edits) = widgets_pro::draw_step_grid_themed(ui, component, &mut grid, &self.theme);
+                self.step_grid_states.insert(component.id.clone(), grid);
+                for (path, val) in edits {
+                    self.change(&path, val);
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "step-grid",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
             }
             "scope" => {
                 let rect = widgets_rich::draw_scope_themed(ui, component, &self.state.analysis, &self.theme, group_pair);
@@ -1019,15 +1504,41 @@ impl ProjectView {
                 widgets::draw_meter_themed(ui, component, level, &self.theme);
             }
             "button" => {
-                let (rect, clicked) = widgets::draw_button_themed(ui, component, &self.theme);
-                if clicked && !component.path.is_empty() {
-                    self.change(&component.path, component.value.unwrap_or(1.0));
+                if !component.notes.is_empty() {
+                    let mut held = self
+                        .midi_pad_held
+                        .get(&component.id)
+                        .copied()
+                        .unwrap_or(false);
+                    let (rect, note_events) = widgets_pro::draw_midi_pad_themed(
+                        ui,
+                        component,
+                        &mut held,
+                        &self.theme,
+                        group_pair,
+                    );
+                    self.midi_pad_held.insert(component.id.clone(), held);
+                    let owner = format!("egui:pad:{}", component.id);
+                    for (note, on) in note_events {
+                        self.note(&owner, note, on);
+                    }
+                    self.control_geometry.push(serde_json::json!({
+                        "kind": "button",
+                        "id": component.id,
+                        "notes": component.notes,
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                    }));
+                } else {
+                    let (rect, clicked) = widgets::draw_button_themed(ui, component, &self.theme);
+                    if clicked && !component.path.is_empty() {
+                        self.change(&component.path, component.value.unwrap_or(1.0));
+                    }
+                    self.control_geometry.push(serde_json::json!({
+                        "kind": "button",
+                        "path": component.path,
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                    }));
                 }
-                self.control_geometry.push(serde_json::json!({
-                    "kind": "button",
-                    "path": component.path,
-                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
-                }));
             }
             "parameter" | "control" => {
                 let Some(parameter) = self.parameter(&component.path) else {
@@ -1120,6 +1631,37 @@ impl ProjectView {
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
                         "kind": "numberbox",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if component.widget == "fader" {
+                    let rect = widgets_pro::draw_fader_themed(
+                        ui,
+                        component,
+                        &parameter,
+                        &mut value,
+                        self.state.analysis.rms,
+                        &self.theme,
+                        group_pair,
+                    );
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "fader",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if component.widget == "donut" {
+                    let rect = widgets_pro::draw_donut_themed(
+                        ui,
+                        component,
+                        &parameter,
+                        &mut value,
+                        &self.theme,
+                        group_pair,
+                    );
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "donut",
                         "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                         "value": value
                     }));
@@ -1716,5 +2258,106 @@ mod interaction_tests {
         assert_eq!(commits.len(), 1, "one entry per gesture");
         assert_eq!(commits[0]["from"], 0.5);
         assert!((commits[0]["value"].as_f64().unwrap() - 0.7).abs() < 0.00001);
+    }
+
+    #[test]
+    fn compositional_tree_and_custom_theme_override_render_and_fire_midi_pads() {
+        let theme = theme::Theme::from_json(&serde_json::json!({
+            "base": "daylight-lab",
+            "accent": "#ff5500",
+            "cardRadius": 8.0,
+            "palette": { "cyan": "#0099aa" }
+        }));
+        assert!(theme.light);
+        assert_eq!(theme.accent, Color32::from_rgb(0xff, 0x55, 0x00));
+        assert_eq!(theme.card_radius, 8.0);
+        assert_eq!(
+            theme.palette_pair("cyan").unwrap().colour,
+            Color32::from_rgb(0x00, 0x99, 0xaa)
+        );
+
+        let context = egui::Context::default();
+        let mut view = ProjectView::default();
+        view.set_theme(theme);
+        let snap = serde_json::json!({
+            "revision": 1,
+            "parameters": [
+                { "path": "/gain", "min": -48.0, "max": 6.0, "value": -6.0, "default": -6.0 },
+                { "path": "/az", "min": -180.0, "max": 180.0, "value": 25.0, "default": 0.0 },
+                { "path": "/dist", "min": 0.5, "max": 10.0, "value": 2.5, "default": 2.5 }
+            ],
+            "components": [
+                {
+                    "id": "g1",
+                    "type": "group",
+                    "label": "Console",
+                    "span": "full",
+                    "style": { "border": "#334455", "radius": 6.0 },
+                    "children": [
+                        {
+                            "id": "r1",
+                            "type": "row",
+                            "children": [
+                                { "id": "f1", "type": "parameter", "path": "/gain", "widget": "fader", "label": "OUT" },
+                                { "id": "d1", "type": "parameter", "path": "/gain", "widget": "donut", "label": "MACRO" },
+                                { "id": "sp1", "type": "spatial-panner", "label": "FOA", "azimuthPath": "/az", "distancePath": "/dist" },
+                                { "id": "vs1", "type": "vectorscope", "label": "STEREO" }
+                            ]
+                        },
+                        {
+                            "id": "t1",
+                            "type": "tabs",
+                            "defaultTab": "chords",
+                            "tabs": [
+                                {
+                                    "id": "chords",
+                                    "label": "Chord Pads",
+                                    "children": [
+                                        {
+                                            "id": "pad0",
+                                            "type": "button",
+                                            "label": "Cm9",
+                                            "sublabel": "i",
+                                            "badge": "Q",
+                                            "palette": "cyan",
+                                            "notes": [48, 51, 55, 58, 62],
+                                            "height": 56
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+        view.receive(&snap.to_string()).unwrap();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(820., 640.))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| view.frame(ui));
+            },
+        );
+        output.textures_delta.clear();
+        assert!(view.control_geometry.iter().any(|g| g["kind"] == "fader"));
+        assert!(view.control_geometry.iter().any(|g| g["kind"] == "donut"));
+        assert!(
+            view.control_geometry
+                .iter()
+                .any(|g| g["kind"] == "spatial-panner")
+        );
+        assert!(
+            view.control_geometry
+                .iter()
+                .any(|g| g["kind"] == "vectorscope")
+        );
+        assert!(
+            view.control_geometry
+                .iter()
+                .any(|g| g["kind"] == "button" && g["id"] == "pad0")
+        );
     }
 }

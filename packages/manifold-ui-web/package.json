@@ -105,6 +105,10 @@
       "types": "./diegetic.d.ts",
       "default": "./diegetic.js"
     },
+    "./composition-view": {
+      "types": "./composition-view.d.ts",
+      "default": "./composition-view.js"
+    },
     "./gesture-commits": {
       "default": "./gesture-commits.js"
     }
@@ -122,6 +126,7 @@
     "widgets.d.ts",
     "theme.js",
     "theme.d.ts",
+    "ui-spec.generated.js",
     "dsp-widgets.js",
     "dsp-widgets.d.ts",
     "analysis-widgets.js",
@@ -163,7 +168,14 @@
     "control-panel.d.ts",
     "diegetic.js",
     "diegetic.d.ts",
+    "composition-view.js",
+    "composition-runtime.js",
+    "composition-view.d.ts",
     "presentation-controls.js",
+    "scene-object.js",
+    "node-previews.js",
+    "presentation-clock.js",
+    "image-renderer.js",
     "README.md",
     "LICENSE"
   ],

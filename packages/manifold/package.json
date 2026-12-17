@@ -173,6 +173,8 @@
     "device-controls.js",
     "device-lowering.js",
     "device-live.js",
+    "ui-compose.js",
+    "ui-spec.json",
     "device-primitives.js",
     "device-primitives.d.ts",
     "device-source.js",

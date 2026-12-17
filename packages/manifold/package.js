@@ -189,11 +189,11 @@ export async function readProjectPackage(input) {
     const custom = Object.hasOwn(face, 'webView');
     const themed = Object.hasOwn(face, 'theme');
     const allowed = ['view', ...(themed ? ['theme'] : []), ...(custom ? ['webView'] : [])];
-    if (
-      !exactKeys(face, allowed) ||
-      (themed && (typeof face.theme !== 'string' || !face.theme.trim())) ||
-      (custom && !validateWebView(face.webView))
-    )
+    const validTheme =
+      !themed ||
+      (typeof face.theme === 'string' && face.theme.trim().length > 0) ||
+      (face.theme && typeof face.theme === 'object' && !Array.isArray(face.theme));
+    if (!exactKeys(face, allowed) || !validTheme || (custom && !validateWebView(face.webView)))
       fail('presentation');
   }
   const control = value.control;
