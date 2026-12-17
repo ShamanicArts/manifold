@@ -81,12 +81,12 @@ fn color(value: &str, fallback: Color32) -> Color32 {
         .map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
         .unwrap_or(fallback)
 }
-fn heading_color(components: &[Component], group: &str) -> Color32 {
+fn heading_color(components: &[Component], group: &str, fallback: Color32) -> Color32 {
     components
         .iter()
         .find(|c| c.group == group)
-        .map(|c| color(&c.style.accent, Color32::from_rgb(187, 162, 232)))
-        .unwrap_or(Color32::from_rgb(187, 162, 232))
+        .map(|c| color(&c.style.accent, fallback))
+        .unwrap_or(fallback)
 }
 
 #[derive(Clone, Default, Deserialize, serde::Serialize)]
@@ -330,12 +330,12 @@ impl ProjectView {
         self.settle(ui);
         let components = self.state.components.clone();
         egui::Frame::new()
-            .fill(Color32::from_rgb(20, 24, 43))
-            .stroke(Stroke::new(1., Color32::from_rgb(53, 67, 94)))
-            .corner_radius(8.)
-            .inner_margin(12.)
+            .fill(self.theme.panel)
+            .stroke(Stroke::new(1., self.theme.border))
+            .corner_radius(self.theme.card_radius)
+            .inner_margin(10.)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(12., 12.);
+                ui.spacing_mut().item_spacing = Vec2::new(self.theme.gutter, self.theme.gutter);
                 if components
                     .iter()
                     .any(|component| component.kind == "filter-response")
@@ -359,9 +359,11 @@ impl ProjectView {
                             .filter(|c| &c.group == *group)
                             .all(|c| c.kind == "curve")
                     }) {
-                        ui.label(
-                            egui::RichText::new(group).color(heading_color(&components, group)),
-                        );
+                        ui.label(egui::RichText::new(group).color(heading_color(
+                            &components,
+                            group,
+                            self.theme.text_muted,
+                        )));
                         let curves: Vec<_> =
                             components.iter().filter(|c| &c.group == group).collect();
                         if curves.len() == 1 {
@@ -392,10 +394,9 @@ impl ProjectView {
                     for row in regular.chunks(2) {
                         ui.columns(2, |columns| {
                             for (index, group) in row.iter().enumerate() {
-                                columns[index].label(
-                                    egui::RichText::new(*group)
-                                        .color(heading_color(&components, group)),
-                                );
+                                columns[index].label(egui::RichText::new(*group).color(
+                                    heading_color(&components, group, self.theme.text_muted),
+                                ));
                                 for c in components.iter().filter(|c| &c.group == *group) {
                                     self.draw_component(&mut columns[index], c);
                                 }
@@ -404,10 +405,11 @@ impl ProjectView {
                         ui.add_space(12.);
                     }
                     for c in components.iter().filter(|c| c.kind == "keyboard") {
-                        ui.label(
-                            egui::RichText::new(&c.group)
-                                .color(heading_color(&components, &c.group)),
-                        );
+                        ui.label(egui::RichText::new(&c.group).color(heading_color(
+                            &components,
+                            &c.group,
+                            self.theme.text_muted,
+                        )));
                         self.draw_component(ui, c);
                     }
                 } else {
@@ -693,7 +695,8 @@ impl ProjectView {
                     .as_ref()
                     .map(|p| ((p.value - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0))
                     .unwrap_or(0.5);
-                let (rect, changed) = widgets::draw_xypad(ui, component, &mut x_norm, &mut y_norm);
+                let (rect, changed) =
+                    widgets::draw_xypad_themed(ui, component, &mut x_norm, &mut y_norm, &self.theme);
                 if changed {
                     if let Some(xp) = x_param {
                         self.change(&component.x_path, xp.min + x_norm * (xp.max - xp.min));
@@ -715,10 +718,10 @@ impl ProjectView {
                 } else {
                     component.value.unwrap_or(0.0)
                 };
-                widgets::draw_meter(ui, component, level);
+                widgets::draw_meter_themed(ui, component, level, &self.theme);
             }
             "button" => {
-                let (rect, clicked) = widgets::draw_button(ui, component);
+                let (rect, clicked) = widgets::draw_button_themed(ui, component, &self.theme);
                 if clicked && !component.path.is_empty() {
                     self.change(&component.path, component.value.unwrap_or(1.0));
                 }
@@ -734,7 +737,7 @@ impl ProjectView {
                 };
                 let mut value = parameter.value;
                 if !component.choices.is_empty() && component.widget == "segmented" {
-                    let rect = widgets::draw_segmented(ui, component, &mut value);
+                    let rect = widgets::draw_segmented_themed(ui, component, &mut value, &self.theme);
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
                         "kind": "segmented",
@@ -799,7 +802,7 @@ impl ProjectView {
                         && parameter.min == 0.0
                         && parameter.max == 1.0)
                 {
-                    let rect = widgets::draw_toggle(ui, component, &mut value);
+                    let rect = widgets::draw_toggle_themed(ui, component, &mut value, &self.theme);
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
                         "kind": "toggle",
@@ -807,7 +810,13 @@ impl ProjectView {
                         "value": value
                     }));
                 } else if component.widget == "numberbox" {
-                    let rect = widgets::draw_numberbox(ui, component, &parameter, &mut value);
+                    let rect = widgets::draw_numberbox_themed(
+                        ui,
+                        component,
+                        &parameter,
+                        &mut value,
+                        &self.theme,
+                    );
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
                         "kind": "numberbox",
@@ -815,7 +824,13 @@ impl ProjectView {
                         "value": value
                     }));
                 } else if component.widget == "knob" {
-                    let rect = widgets::draw_knob(ui, component, &parameter, &mut value);
+                    let rect = widgets::draw_knob_themed(
+                        ui,
+                        component,
+                        &parameter,
+                        &mut value,
+                        &self.theme,
+                    );
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
                         "kind": "knob",
@@ -824,9 +839,9 @@ impl ProjectView {
                     }));
                 } else {
                     // Port of the kit's compact slider: linear horizontal
-                    // mapping, full-width fill and separate label/value.
+                    // mapping, theme-reactive fill/groove, and separate label/value.
                     let (rect, response) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 24.0),
+                        Vec2::new(ui.available_width(), self.theme.control_height),
                         Sense::click_and_drag(),
                     );
                     if (response.is_pointer_button_down_on() || response.dragged() || response.drag_stopped() || response.clicked())
@@ -862,34 +877,92 @@ impl ProjectView {
                     }
                     value = value.clamp(parameter.min, parameter.max);
                     let painter = ui.painter();
-                    painter.rect_filled(rect, 2.0, color(&component.style.background, Color32::from_rgb(30, 27, 51)));
+                    let r = self.theme.control_radius;
+                    let track_bg = color(&component.style.background, self.theme.well);
+                    let fill_col = color(&component.style.accent, self.theme.accent);
+                    let text_color = color(&component.style.text, self.theme.text);
+                    painter.rect_filled(rect, r, track_bg);
                     let t =
                         ((value - parameter.min) / (parameter.max - parameter.min)).clamp(0.0, 1.0);
-                    let fill = egui::Rect::from_min_size(
-                        rect.min,
-                        Vec2::new(rect.width() * t as f32, rect.height()),
+                    if self.theme.track_style == theme::TrackStyle::Grooved {
+                        // Eurorack recessed bottom groove + illuminated LED strip + metallic cap
+                        let groove_y = rect.bottom() - 6.0;
+                        let track_w = (rect.width() - 12.0).max(1.0);
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                Pos2::new(rect.left() + 6.0, groove_y),
+                                Vec2::new(track_w, 3.0),
+                            ),
+                            1.0,
+                            self.theme.canvas,
+                        );
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                Pos2::new(rect.left() + 6.0, groove_y),
+                                Vec2::new(track_w * t as f32, 3.0),
+                            ),
+                            1.0,
+                            fill_col,
+                        );
+                        let cap_w = 10.0;
+                        let cap_x = rect.left() + 6.0 + ((track_w - cap_w).max(0.0) * t as f32);
+                        let cap_rect = egui::Rect::from_min_size(
+                            Pos2::new(cap_x, groove_y - 2.0),
+                            Vec2::new(cap_w, 7.0),
+                        );
+                        painter.rect_filled(cap_rect, 1.5, Color32::from_rgb(138, 147, 160));
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                Pos2::new(cap_rect.center().x - 0.75, cap_rect.top() + 1.0),
+                                Vec2::new(1.5, cap_rect.height() - 2.0),
+                            ),
+                            0.0,
+                            fill_col,
+                        );
+                    } else {
+                        let fill = egui::Rect::from_min_size(
+                            rect.min,
+                            Vec2::new(rect.width() * t as f32, rect.height()),
+                        );
+                        painter.rect_filled(fill, r, fill_col);
+                    }
+                    painter.rect_stroke(
+                        rect,
+                        r,
+                        Stroke::new(
+                            1.0,
+                            if response.hovered() || response.dragged() {
+                                self.theme.border_strong
+                            } else {
+                                self.theme.border
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
                     );
-                    painter.rect_filled(fill, 2.0, color(&component.style.accent, Color32::from_rgb(125, 97, 186)));
                     let formatted = if parameter.max > 100.0 {
                         format!("{value:.0}")
                     } else {
                         format!("{value:.2}")
                     };
-                    let text_color = color(&component.style.text, Color32::WHITE);
-                    let font = egui::FontId::proportional(12.0);
+                    let font = egui::FontId::proportional(11.5);
                     let value_width = painter.layout_no_wrap(formatted.clone(), font.clone(), text_color).size().x;
-                    let mut label = egui::text::LayoutJob::simple_singleline(component.label.clone(), font, text_color);
+                    let mut label = egui::text::LayoutJob::simple_singleline(component.label.clone(), font.clone(), text_color);
                     label.wrap.max_width = (rect.width() - value_width - 20.).max(0.);
                     label.wrap.max_rows = 1;
                     label.wrap.break_anywhere = true;
                     let label = painter.layout_job(label);
-                    painter.galley(rect.left_center() + Vec2::new(6., -label.size().y / 2.), label, text_color);
+                    let text_y = if self.theme.track_style == theme::TrackStyle::Grooved {
+                        rect.top() + (rect.height() - 7.0) * 0.5
+                    } else {
+                        rect.center().y
+                    };
+                    painter.galley(Pos2::new(rect.left() + 6., text_y - label.size().y / 2.), label, text_color);
                     painter.text(
-                        rect.right_center() - Vec2::new(6.0, 0.0),
+                        Pos2::new(rect.right() - 6.0, text_y),
                         egui::Align2::RIGHT_CENTER,
                         formatted,
-                        egui::FontId::proportional(12.0),
-                        color(&component.style.text, Color32::WHITE),
+                        font,
+                        text_color,
                     );
                     self.control_geometry.push(serde_json::json!({"path":component.path,
                         "rect":[rect.min.x,rect.min.y,rect.width(),rect.height()],"value":value}));

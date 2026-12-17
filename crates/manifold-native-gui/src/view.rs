@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-use egui::{Color32, Event, Pos2, RawInput, Rect, Vec2};
+use egui::{Event, Pos2, RawInput, Rect, Vec2};
 use manifold_ui::ProjectView;
+use manifold_ui::theme::{Theme, ThemeId};
 use serde_json::{Value, json};
 
 use crate::face::PluginFace;
@@ -70,6 +71,9 @@ impl PluginView {
             Some("state") => {
                 let document = &message["document"];
                 if self.face.is_none() {
+                    if let Some(theme_name) = document["device"]["presentation"]["theme"].as_str() {
+                        self.view.set_theme(Theme::from_name(theme_name));
+                    }
                     match PluginFace::from_device(&document["device"]) {
                         Ok(face) => self.face = Some(face),
                         Err(_) => return Inbound::Ignored,
@@ -116,6 +120,14 @@ impl PluginView {
                     Inbound::Ignored
                 }
             }
+            Some("theme") => {
+                if let Some(name) = message["theme"].as_str() {
+                    self.set_theme(Theme::from_name(name));
+                    Inbound::Redraw
+                } else {
+                    Inbound::Ignored
+                }
+            }
             Some("quit") => Inbound::Quit,
             _ => Inbound::Ignored,
         }
@@ -137,6 +149,15 @@ impl PluginView {
 
     pub fn scale(&self) -> f32 {
         self.pixels_per_point
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.view.set_theme(theme);
+        self.dirty = true;
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.view.theme
     }
 
     pub fn set_scale(&mut self, pixels_per_point: f32) {
@@ -181,47 +202,75 @@ impl PluginView {
         let view = &mut self.view;
         let face = &mut self.face;
         let mut chosen_preset: Option<usize> = None;
+        let mut chosen_theme: Option<ThemeId> = None;
         let mut output = self.context.run_ui(input, |ui| {
-            ui.ctx().set_theme(egui::Theme::Dark);
-            ui.visuals_mut().clone_from(&egui::Visuals::dark());
-            ui.visuals_mut().override_text_color = Some(Color32::from_rgb(218, 225, 240));
-            if let Some(face) = face.as_ref()
-                && !face.presets().is_empty()
-            {
+            ui.ctx().set_theme(if view.theme.light {
+                egui::Theme::Light
+            } else {
+                egui::Theme::Dark
+            });
+            view.theme.apply_visuals(ui.ctx());
+            if let Some(face) = face.as_ref() {
                 let bar_frame = egui::Frame::new()
-                    .fill(Color32::from_rgb(15, 23, 36))
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .stroke(egui::Stroke::new(1.0, Color32::from_rgb(32, 46, 70)));
+                    .fill(view.theme.panel)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .stroke(egui::Stroke::new(1.0, view.theme.border));
                 egui::Panel::top("manifold_preset_bar")
                     .frame(bar_frame)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.strong(face.name());
-                            ui.separator();
-                            let current = face
-                                .selected_preset()
-                                .and_then(|idx| face.presets().get(idx))
-                                .map(|p| p.name.as_str())
-                                .unwrap_or("Presets");
-                            egui::ComboBox::from_id_salt("manifold_factory_presets")
-                                .selected_text(current)
-                                .show_ui(ui, |ui| {
-                                    for (idx, preset) in face.presets().iter().enumerate() {
-                                        let selected = face.selected_preset() == Some(idx);
-                                        if ui.selectable_label(selected, &preset.name).clicked() {
-                                            chosen_preset = Some(idx);
+                            if !face.presets().is_empty() {
+                                ui.separator();
+                                let current = face
+                                    .selected_preset()
+                                    .and_then(|idx| face.presets().get(idx))
+                                    .map(|p| p.name.as_str())
+                                    .unwrap_or("Presets");
+                                egui::ComboBox::from_id_salt("manifold_factory_presets")
+                                    .selected_text(current)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, preset) in face.presets().iter().enumerate() {
+                                            let selected = face.selected_preset() == Some(idx);
+                                            if ui.selectable_label(selected, &preset.name).clicked()
+                                            {
+                                                chosen_preset = Some(idx);
+                                            }
                                         }
-                                    }
-                                });
+                                    });
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    egui::ComboBox::from_id_salt("manifold_theme_picker")
+                                        .selected_text(view.theme.id.label())
+                                        .width(126.0)
+                                        .show_ui(ui, |ui| {
+                                            for id in ThemeId::ALL {
+                                                let selected = view.theme.id == id;
+                                                if ui
+                                                    .selectable_label(selected, id.label())
+                                                    .clicked()
+                                                {
+                                                    chosen_theme = Some(id);
+                                                }
+                                            }
+                                        });
+                                },
+                            );
                         });
                     });
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
+                    .frame(egui::Frame::new().fill(view.theme.canvas))
                     .show(ui, |ui| view.frame(ui));
             } else {
                 view.frame(ui);
             }
         });
+        if let Some(theme_id) = chosen_theme {
+            self.view.set_theme(Theme::preset(theme_id));
+            self.dirty = true;
+        }
         if let Some(index) = chosen_preset
             && let Some(face) = self.face.as_mut()
         {
@@ -234,11 +283,8 @@ impl PluginView {
         let primitives = self
             .context
             .tessellate(output.shapes, output.pixels_per_point);
-        self.raster.paint(
-            &primitives,
-            output.pixels_per_point,
-            Color32::from_rgb(11, 17, 27),
-        );
+        self.raster
+            .paint(&primitives, output.pixels_per_point, self.view.theme.canvas);
         self.pixels_per_point = output.pixels_per_point;
         self.drain(pointer_down);
         let repaint_after = output
