@@ -107,3 +107,11 @@ export type {
   DynamicsFrame,
   DynamicsHistoryHandle,
 } from './analysis-widgets.js';
+export { dbToFaderNorm, faderNormToDb, mountFader, mountSpatialPanner } from './mixing-widgets.js';
+export type {
+  FaderSpec,
+  FaderHandle,
+  SpatialSource,
+  SpatialPannerSpec,
+  SpatialPannerHandle,
+} from './mixing-widgets.js';

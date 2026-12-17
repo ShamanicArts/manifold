@@ -42,6 +42,12 @@ import {
   mountSpectrum,
   mountVectorscope,
 } from '../../packages/manifold-ui-web/analysis-widgets.js';
+import {
+  dbToFaderNorm,
+  faderNormToDb,
+  mountFader,
+  mountSpatialPanner,
+} from '../../packages/manifold-ui-web/mixing-widgets.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -480,6 +486,28 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     dyn.setThreshold(-16);
     dyn.resetPeaks();
     dyn.destroy();
+
+    // Pass 2: Vertical console fader & 2D spatial panner
+    assert.ok(Math.abs(faderNormToDb(dbToFaderNorm(-12)) - -12) < 1e-4);
+    assert.ok(Math.abs(faderNormToDb(dbToFaderNorm(0)) - 0) < 1e-4);
+    const faderEvents = [];
+    const faderSlot = dom.createElement('div');
+    const fader = mountFader(faderSlot, {
+      label: 'BUS',
+      value: 0,
+      onChange: (db) => faderEvents.push(db),
+    });
+    faderSlot.dispatch('keydown', { key: 'ArrowDown' });
+    assert.equal(fader.getValue(), -1);
+    assert.deepEqual(faderEvents, [-1]);
+    fader.setLevel(0.7, 0.65);
+    fader.destroy();
+
+    const sp = mountSpatialPanner(dom.createElement('div'), { roomName: 'Chamber' });
+    sp.setSource(0, { x: 0.5, y: 0.25, spread: 0.6 });
+    assert.equal(sp.getSources()[0].x, 0.5);
+    sp.setRoom({ name: 'Hall', size: 0.9, damping: 0.2 });
+    sp.destroy();
   } finally {
     dom.restore();
   }
@@ -517,6 +545,7 @@ test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn import
   await walk(join(uiRoot, 'widgets.js'));
   await walk(join(uiRoot, 'dsp-widgets.js'));
   await walk(join(uiRoot, 'analysis-widgets.js'));
+  await walk(join(uiRoot, 'mixing-widgets.js'));
   assert.equal(
     external.has('acorn'),
     false,
