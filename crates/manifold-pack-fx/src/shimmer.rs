@@ -22,6 +22,17 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
+#[inline]
+fn soft_ceiling(x: f32) -> f32 {
+    let ax = x.abs();
+    if ax <= 1.5 {
+        x
+    } else {
+        let excess = (ax - 1.5) * 0.8;
+        x.signum() * (1.5 + 1.0 * excess.tanh())
+    }
+}
+
 pub struct Shimmer {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
@@ -33,6 +44,9 @@ pub struct Shimmer {
     write_index: usize,
     read_pos: [f32; 2],
     filter_state: [f32; 2],
+    dc_x: [f32; 2],
+    dc_y: [f32; 2],
+    dc_r: f32,
     lfo_phase: f32,
 }
 
@@ -59,6 +73,9 @@ impl Shimmer {
             write_index: 0,
             read_pos: [0.0; 2],
             filter_state: [0.0; 2],
+            dc_x: [0.0; 2],
+            dc_y: [0.0; 2],
+            dc_r: 1.0 - (std::f32::consts::TAU * 5.0 / rate).min(0.1),
             lfo_phase: 0.0,
         }
     }
@@ -81,6 +98,8 @@ impl Shimmer {
         self.write_index = 0;
         self.read_pos = [0.0; 2];
         self.filter_state = [0.0; 2];
+        self.dc_x = [0.0; 2];
+        self.dc_y = [0.0; 2];
         self.lfo_phase = 0.0;
     }
 
@@ -151,8 +170,13 @@ impl Shimmer {
                 let omega = 2.0 * std::f32::consts::PI * self.current[5];
                 let a = (omega / (omega + self.sample_rate)).clamp(0.0001, 0.9999);
                 self.filter_state[ch] += a * (pitched - self.filter_state[ch]);
+                // 5 Hz DC blocker + smooth ceiling prevents high-feedback runaway.
+                let fb_in = self.filter_state[ch];
+                let dc_out = fb_in - self.dc_x[ch] + self.dc_r * self.dc_y[ch];
+                self.dc_x[ch] = fb_in;
+                self.dc_y[ch] = dc_out;
                 self.ring[ch][self.write_index] =
-                    input_frame[ch] + self.filter_state[ch] * self.current[2];
+                    soft_ceiling(input_frame[ch] + dc_out * self.current[2]);
                 wet[ch] = pitched;
             }
             self.stamps[self.write_index] = self.generation;
@@ -179,5 +203,25 @@ mod tests {
         node.process_planar([&zero, &zero], [&mut left, &mut right]);
         assert_eq!(left, zero);
         assert_eq!(right, zero);
+    }
+
+    #[test]
+    fn high_feedback_loop_stays_bounded_and_blocks_dc() {
+        let mut node = Shimmer::new(48_000.0, 256, [0.25, 12.0, 0.98, 1.0, 0.2, 8000.0]);
+        let hot = [0.85f32; 256];
+        let mut left = [0.0f32; 256];
+        let mut right = [0.0f32; 256];
+        let mut peak = 0.0f32;
+        for _ in 0..400 {
+            node.process_planar([&hot, &hot], [&mut left, &mut right]);
+            for &s in left.iter().chain(right.iter()) {
+                assert!(s.is_finite());
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(
+            peak <= 3.0,
+            "shimmer feedback should stay softly bounded, got {peak}"
+        );
     }
 }

@@ -486,9 +486,18 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             const endpoint = active.endpoints.find(
               (entry) => entry.nodeId === node.id && entry.id === update.id,
             );
-            if (endpoint && (update.value < endpoint.min || update.value > endpoint.max))
+            let nextValue = update.value;
+            if (endpoint && Number.isFinite(nextValue)) {
+              const lowTol = Math.max(1e-6, Math.abs(endpoint.min) * 1e-6);
+              const highTol = Math.max(1e-6, Math.abs(endpoint.max) * 1e-6);
+              if (nextValue < endpoint.min && endpoint.min - nextValue <= lowTol)
+                nextValue = endpoint.min;
+              if (nextValue > endpoint.max && nextValue - endpoint.max <= highTol)
+                nextValue = endpoint.max;
+            }
+            if (endpoint && (nextValue < endpoint.min || nextValue > endpoint.max))
               throw new Error('Value exceeds published parameter range');
-            return { ...update, nodeId: node.id };
+            return { ...update, value: nextValue, nodeId: node.id };
           });
           for (let index = 0; index < resolved.length; index++) {
             const update = resolved[index];
