@@ -96,3 +96,14 @@ export type {
   StepGridSpec,
   StepGridHandle,
 } from './dsp-widgets.js';
+export { mountSpectrum, mountVectorscope, mountDynamicsHistory } from './analysis-widgets.js';
+export type {
+  SpectrumMode,
+  SpectrumSpec,
+  SpectrumHandle,
+  VectorscopeSpec,
+  VectorscopeHandle,
+  DynamicsHistorySpec,
+  DynamicsFrame,
+  DynamicsHistoryHandle,
+} from './analysis-widgets.js';

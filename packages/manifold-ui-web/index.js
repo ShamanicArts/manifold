@@ -40,3 +40,4 @@ export {
   mountPadGrid,
   mountStepGrid,
 } from './dsp-widgets.js';
+export { mountSpectrum, mountVectorscope, mountDynamicsHistory } from './analysis-widgets.js';
