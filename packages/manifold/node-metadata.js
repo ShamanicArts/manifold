@@ -559,4 +559,39 @@ export const NODE_METADATA = {
     description:
       'Multi-segment envelope and host-transport-synced custom curve LFO (up to 16 curved breakpoints with sustain hold, loop points, built-in presets, and runtime breakpoint uploads).',
   },
+  'foa-encoder': {
+    category: 'Spatial & Ambisonics',
+    description:
+      'First-Order Ambisonics (ACN/SN3D) 3D encoder with azimuth, elevation, stereo spread, inverse-distance rolloff, air absorption, and smooth Doppler delay.',
+  },
+  'foa-rotator': {
+    category: 'Spatial & Ambisonics',
+    description:
+      'Energy-preserving 3D Euler soundfield rotator (yaw, pitch, roll) on First-Order Ambisonics buses for head-tracking, VR cameras, and spatial motion.',
+  },
+  'foa-binaural': {
+    category: 'Spatial & Ambisonics',
+    description:
+      'Dual-band max-rE First-Order Ambisonics headphone binaural decoder with Woodworth spherical-head ITD, contralateral head-shadowing ILD, and elevation/front-back pinna cues.',
+  },
+  'foa-decoder': {
+    category: 'Spatial & Ambisonics',
+    description:
+      'Dual-band max-rE First-Order Ambisonics speaker & virtual-microphone decoder (Stereo Cardioid, Blumlein, Mid-Side, Quad, and 5.1 Surround).',
+  },
+  'foa-mixer': {
+    category: 'Spatial & Ambisonics',
+    description:
+      'Cascadeable 4-bus First-Order Ambisonics soundfield mixer with smoothed per-bus gains and master trim.',
+  },
+  'foa-reverb': {
+    category: 'Spatial & Ambisonics',
+    description:
+      'True 3D First-Order Ambisonics 8-line Jot-RT60 FDN reverb with cube-vertex directional early reflections, Walsh-Hadamard mixing, damping, and optional tail swirl.',
+  },
+  'spatial-panner': {
+    category: 'Spatial & Ambisonics',
+    description:
+      'All-in-one 3D stereo/binaural object panner with azimuth, elevation, distance attenuation, air absorption, acoustic occlusion lowpass, and Doppler delay.',
+  },
 };

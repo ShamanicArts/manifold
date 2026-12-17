@@ -14,6 +14,7 @@ fn official_registry() -> NodeRegistry {
     let mut registry = NodeRegistry::new();
     manifold_pack_fx::pack::register_all(&mut registry).expect("fx pack");
     manifold_pack_synth::pack::register_all(&mut registry).expect("synth pack");
+    manifold_pack_spatial::pack::register_all(&mut registry).expect("spatial pack");
     manifold_pack_spectral::pack::register_all(&mut registry).expect("spectral pack");
     manifold_pack_sampler::pack::register_all(&mut registry).expect("sampler pack");
     manifold_pack_looper::pack::register_all(&mut registry).expect("looper pack");

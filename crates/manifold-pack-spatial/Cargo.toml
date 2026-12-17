@@ -1,0 +1,22 @@
+[package]
+name = "manifold-pack-spatial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Spatial audio and First-Order Ambisonics (ACN/SN3D) DSP pack for Manifold — FOA encoder, 3D rotator, binaural HRTF decoder, speaker decoder, 4-bus FOA mixer, 3D FDN Ambisonic reverb, and 3D object panner."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "wasm", "ambisonics", "spatial", "binaural", "manifold"]
+categories = ["multimedia::audio", "wasm"]
+
+[lib]
+name = "manifold_pack_spatial"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+manifold-node = { version = "0.1.6", path = "../manifold-node" }
+
+[features]
+default = ["module"]
+# Export the manifold-node-v1 module ABI (manifold-spatial.wasm). Crates that link
+# this pack as an rlib turn default features off so symbols never collide.
+module = []
