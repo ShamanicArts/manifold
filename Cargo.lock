@@ -2111,6 +2111,7 @@ dependencies = [
 name = "manifold-native-gui"
 version = "0.1.5"
 dependencies = [
+ "cc",
  "egui",
  "manifold-ui",
  "serde_json",

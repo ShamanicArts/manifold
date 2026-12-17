@@ -398,7 +398,10 @@ impl EditorBackend {
 }
 
 /// Whether this build has a native presenter for the host's window API.
-pub const NATIVE_PRESENTER: bool = cfg!(all(target_os = "linux", feature = "native-gui"));
+pub const NATIVE_PRESENTER: bool = cfg!(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "native-gui"
+));
 
 /// Path of the shared library this code is linked into (the plug-in binary),
 /// for formats whose entry point does not hand the path over.
@@ -627,12 +630,61 @@ impl EditorSession {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+enum EmbeddedBackend {
+    #[cfg(all(target_os = "macos", feature = "native-gui"))]
+    Native(manifold_native_gui::macos::MacosEditor),
+    WebView(manifold_editor::NativeView),
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub struct EditorSession {
-    view: manifold_editor::NativeView,
+    backend: EmbeddedBackend,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl EditorSession {
+    /// Open `backend` in NSView/HWND `parent` at logical `size`.
+    /// On macOS, `EditorBackend::Native` draws zero-WebView egui directly into
+    /// a child `NSView` with no bundled web assets needed.
+    ///
+    /// # Safety
+    /// `parent` is a live NSView/HWND on this thread, valid until `stop`.
+    pub unsafe fn open_embedded(
+        backend: EditorBackend,
+        bundle: Option<&EditorBundle>,
+        parent: usize,
+        size: (u32, u32),
+        creator: bool,
+        on_tick: impl Fn() + 'static,
+    ) -> Option<Self> {
+        match backend {
+            #[cfg(all(target_os = "macos", feature = "native-gui"))]
+            EditorBackend::Native => {
+                let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
+                let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
+                match unsafe {
+                    manifold_native_gui::macos::MacosEditor::open(parent, width, height, on_tick)
+                } {
+                    Ok(editor) => Some(Self {
+                        backend: EmbeddedBackend::Native(editor),
+                    }),
+                    Err(error) => {
+                        eprintln!("Manifold native editor: {error}");
+                        None
+                    }
+                }
+            }
+            #[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+            EditorBackend::Native => {
+                let _ = (bundle, parent, size, creator, on_tick);
+                None
+            }
+            EditorBackend::WebView => unsafe {
+                Self::embed(parent, bundle?.assets.clone(), creator, on_tick)
+            },
+        }
+    }
+
     /// # Safety
     /// `parent` is a live NSView/HWND on this thread, valid until `stop`.
     pub unsafe fn embed(
@@ -644,7 +696,9 @@ impl EditorSession {
         match unsafe {
             manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, creator, on_tick)
         } {
-            Ok(view) => Some(Self { view }),
+            Ok(view) => Some(Self {
+                backend: EmbeddedBackend::WebView(view),
+            }),
             Err(error) => {
                 eprintln!("Manifold native editor: {error}");
                 None
@@ -653,15 +707,27 @@ impl EditorSession {
     }
 
     pub fn send(&mut self, value: &str) -> bool {
-        self.view.send(value)
+        match &mut self.backend {
+            #[cfg(all(target_os = "macos", feature = "native-gui"))]
+            EmbeddedBackend::Native(editor) => editor.send(value),
+            EmbeddedBackend::WebView(view) => view.send(value),
+        }
     }
 
     pub fn poll(&self) -> Vec<String> {
-        self.view.poll()
+        match &self.backend {
+            #[cfg(all(target_os = "macos", feature = "native-gui"))]
+            EmbeddedBackend::Native(editor) => editor.poll(),
+            EmbeddedBackend::WebView(view) => view.poll(),
+        }
     }
 
     pub fn stop(self) {
-        self.view.stop();
+        match self.backend {
+            #[cfg(all(target_os = "macos", feature = "native-gui"))]
+            EmbeddedBackend::Native(editor) => editor.stop(),
+            EmbeddedBackend::WebView(view) => view.stop(),
+        }
     }
 }
 

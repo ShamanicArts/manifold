@@ -388,17 +388,25 @@ impl IPlugViewTrait for View {
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let (session, creator) = {
-            let Some(bundle) = bundle() else {
-                return kResultFalse;
-            };
             let creator = self.state.shared.has_creator();
+            let initial_size = (
+                self.width.load(Ordering::Acquire),
+                self.height.load(Ordering::Acquire),
+            );
             let state = Arc::downgrade(&self.state);
             let Some(session) = (unsafe {
-                EditorSession::embed(parent as usize, bundle.assets, creator, move || {
-                    if let Some(state) = state.upgrade() {
-                        state.tick();
-                    }
-                })
+                EditorSession::open_embedded(
+                    backend(creator),
+                    bundle().as_ref(),
+                    parent as usize,
+                    initial_size,
+                    creator,
+                    move || {
+                        if let Some(state) = state.upgrade() {
+                            state.tick();
+                        }
+                    },
+                )
             }) else {
                 return kResultFalse;
             };
