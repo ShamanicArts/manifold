@@ -46,6 +46,23 @@ pub enum TrackStyle {
     Grooved,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PalettePair {
+    pub colour: Color32,
+    pub bg: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub blue: PalettePair,
+    pub cyan: PalettePair,
+    pub violet: PalettePair,
+    pub pink: PalettePair,
+    pub amber: PalettePair,
+    pub green: PalettePair,
+    pub red: PalettePair,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub id: ThemeId,
@@ -74,6 +91,7 @@ pub struct Theme {
     pub gutter: f32,
     pub track_style: TrackStyle,
     pub toggle_style: ToggleStyle,
+    pub palette: Palette,
 }
 
 impl Default for Theme {
@@ -81,6 +99,37 @@ impl Default for Theme {
         Self::preset(ThemeId::ManifoldSlate)
     }
 }
+
+const BASE_STUDIO_PALETTE: Palette = Palette {
+    blue: PalettePair {
+        colour: Color32::from_rgb(0x5b, 0x8e, 0xc9),
+        bg: Color32::from_rgb(0x19, 0x2a, 0x3d),
+    },
+    cyan: PalettePair {
+        colour: Color32::from_rgb(0x3f, 0xa7, 0xb8),
+        bg: Color32::from_rgb(0x12, 0x2c, 0x33),
+    },
+    violet: PalettePair {
+        colour: Color32::from_rgb(0x8f, 0x6c, 0xe0),
+        bg: Color32::from_rgb(0x23, 0x1b, 0x38),
+    },
+    pink: PalettePair {
+        colour: Color32::from_rgb(0xc9, 0x5c, 0x82),
+        bg: Color32::from_rgb(0x33, 0x19, 0x26),
+    },
+    amber: PalettePair {
+        colour: Color32::from_rgb(0xd9, 0x9a, 0x32),
+        bg: Color32::from_rgb(0x30, 0x23, 0x10),
+    },
+    green: PalettePair {
+        colour: Color32::from_rgb(0x52, 0xa6, 0x66),
+        bg: Color32::from_rgb(0x15, 0x2e, 0x1d),
+    },
+    red: PalettePair {
+        colour: Color32::from_rgb(0xd9, 0x57, 0x57),
+        bg: Color32::from_rgb(0x33, 0x16, 0x18),
+    },
+};
 
 impl Theme {
     pub fn preset(id: ThemeId) -> Self {
@@ -112,6 +161,36 @@ impl Theme {
                 gutter: 8.0,
                 track_style: TrackStyle::Tinted,
                 toggle_style: ToggleStyle::Led,
+                palette: Palette {
+                    blue: PalettePair {
+                        colour: Color32::from_rgb(0x38, 0xbd, 0xf8),
+                        bg: Color32::from_rgb(0x17, 0x30, 0x47),
+                    },
+                    cyan: PalettePair {
+                        colour: Color32::from_rgb(0x22, 0xd3, 0xee),
+                        bg: Color32::from_rgb(0x10, 0x31, 0x3b),
+                    },
+                    violet: PalettePair {
+                        colour: Color32::from_rgb(0xa7, 0x8b, 0xfa),
+                        bg: Color32::from_rgb(0x26, 0x1e, 0x40),
+                    },
+                    pink: PalettePair {
+                        colour: Color32::from_rgb(0xf4, 0x72, 0xb6),
+                        bg: Color32::from_rgb(0x38, 0x19, 0x2c),
+                    },
+                    amber: PalettePair {
+                        colour: Color32::from_rgb(0xfb, 0xbf, 0x24),
+                        bg: Color32::from_rgb(0x36, 0x27, 0x0e),
+                    },
+                    green: PalettePair {
+                        colour: Color32::from_rgb(0x4a, 0xde, 0x80),
+                        bg: Color32::from_rgb(0x14, 0x33, 0x22),
+                    },
+                    red: PalettePair {
+                        colour: Color32::from_rgb(0xf8, 0x71, 0x71),
+                        bg: Color32::from_rgb(0x38, 0x18, 0x1b),
+                    },
+                },
             },
             ThemeId::StudioCharcoal => Self {
                 id,
@@ -140,6 +219,36 @@ impl Theme {
                 gutter: 6.0,
                 track_style: TrackStyle::Recessed,
                 toggle_style: ToggleStyle::Led,
+                palette: Palette {
+                    blue: PalettePair {
+                        colour: Color32::from_rgb(0x5b, 0x8e, 0xc9),
+                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
+                    },
+                    cyan: PalettePair {
+                        colour: Color32::from_rgb(0x47, 0xa3, 0xa3),
+                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
+                    },
+                    violet: PalettePair {
+                        colour: Color32::from_rgb(0x8f, 0x6c, 0xe0),
+                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
+                    },
+                    pink: PalettePair {
+                        colour: Color32::from_rgb(0xbf, 0x5e, 0x7e),
+                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
+                    },
+                    amber: PalettePair {
+                        colour: Color32::from_rgb(0xd9, 0x9a, 0x32),
+                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
+                    },
+                    green: PalettePair {
+                        colour: Color32::from_rgb(0x5a, 0xa6, 0x5b),
+                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
+                    },
+                    red: PalettePair {
+                        colour: Color32::from_rgb(0xd9, 0x57, 0x57),
+                        bg: Color32::from_rgb(0x12, 0x12, 0x14),
+                    },
+                },
             },
             ThemeId::Eurorack => Self {
                 id,
@@ -168,6 +277,7 @@ impl Theme {
                 gutter: 6.0,
                 track_style: TrackStyle::Grooved,
                 toggle_style: ToggleStyle::Led,
+                palette: BASE_STUDIO_PALETTE,
             },
             ThemeId::DaylightLab => Self {
                 id,
@@ -196,6 +306,36 @@ impl Theme {
                 gutter: 7.0,
                 track_style: TrackStyle::Tinted,
                 toggle_style: ToggleStyle::Switch,
+                palette: Palette {
+                    blue: PalettePair {
+                        colour: Color32::from_rgb(0x66, 0x9c, 0xd4),
+                        bg: Color32::from_rgb(0xd6, 0xe1, 0xec),
+                    },
+                    cyan: PalettePair {
+                        colour: Color32::from_rgb(0x4f, 0xa8, 0xa5),
+                        bg: Color32::from_rgb(0xd3, 0xe5, 0xe4),
+                    },
+                    violet: PalettePair {
+                        colour: Color32::from_rgb(0x99, 0x77, 0xc7),
+                        bg: Color32::from_rgb(0xe1, 0xda, 0xeb),
+                    },
+                    pink: PalettePair {
+                        colour: Color32::from_rgb(0xd4, 0x6c, 0x8e),
+                        bg: Color32::from_rgb(0xec, 0xd8, 0xdf),
+                    },
+                    amber: PalettePair {
+                        colour: Color32::from_rgb(0xdf, 0xa2, 0x38),
+                        bg: Color32::from_rgb(0xee, 0xe3, 0xcd),
+                    },
+                    green: PalettePair {
+                        colour: Color32::from_rgb(0x55, 0xab, 0x76),
+                        bg: Color32::from_rgb(0xd4, 0xe6, 0xdb),
+                    },
+                    red: PalettePair {
+                        colour: Color32::from_rgb(0xdb, 0x65, 0x58),
+                        bg: Color32::from_rgb(0xee, 0xd8, 0xd5),
+                    },
+                },
             },
             ThemeId::Phosphor => Self {
                 id,
@@ -224,7 +364,74 @@ impl Theme {
                 gutter: 5.0,
                 track_style: TrackStyle::Recessed,
                 toggle_style: ToggleStyle::Led,
+                palette: Palette {
+                    blue: PalettePair {
+                        colour: Color32::from_rgb(0x26, 0xc6, 0xff),
+                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
+                    },
+                    cyan: PalettePair {
+                        colour: Color32::from_rgb(0x1e, 0xe6, 0xc2),
+                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
+                    },
+                    violet: PalettePair {
+                        colour: Color32::from_rgb(0xb4, 0x7c, 0xff),
+                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
+                    },
+                    pink: PalettePair {
+                        colour: Color32::from_rgb(0xff, 0x52, 0x94),
+                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
+                    },
+                    amber: PalettePair {
+                        colour: Color32::from_rgb(0xff, 0xb0, 0x00),
+                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
+                    },
+                    green: PalettePair {
+                        colour: Color32::from_rgb(0x2e, 0xe6, 0x7a),
+                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
+                    },
+                    red: PalettePair {
+                        colour: Color32::from_rgb(0xff, 0x49, 0x5c),
+                        bg: Color32::from_rgb(0x05, 0x06, 0x07),
+                    },
+                },
             },
+        }
+    }
+
+    pub fn palette_pair(&self, key: &str) -> Option<PalettePair> {
+        let k = key.trim().to_ascii_lowercase();
+        if k.is_empty() {
+            return None;
+        }
+        match k.as_str() {
+            "blue" | "sky" | "indigo" => Some(self.palette.blue),
+            "cyan" | "teal" | "aqua" => Some(self.palette.cyan),
+            "violet" | "purple" | "lavender" => Some(self.palette.violet),
+            "pink" | "magenta" | "rose" | "fuchsia" => Some(self.palette.pink),
+            "amber" | "orange" | "gold" | "yellow" => Some(self.palette.amber),
+            "green" | "emerald" | "mint" | "lime" => Some(self.palette.green),
+            "red" | "crimson" | "coral" => Some(self.palette.red),
+            _ if k.len() == 7 && k.starts_with('#') => {
+                u32::from_str_radix(&k[1..], 16)
+                    .ok()
+                    .map(|rgb| PalettePair {
+                        colour: Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+                        bg: self.well,
+                    })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn group_palette(&self, index: usize) -> PalettePair {
+        match index % 7 {
+            0 => self.palette.cyan,
+            1 => self.palette.amber,
+            2 => self.palette.violet,
+            3 => self.palette.green,
+            4 => self.palette.pink,
+            5 => self.palette.blue,
+            _ => self.palette.red,
         }
     }
 

@@ -36,6 +36,107 @@ pub const MIN_HEIGHT: u32 = 160;
 pub const MAX_WIDTH: u32 = 2560;
 pub const MAX_HEIGHT: u32 = 1600;
 
+/// Estimate logical `(width, height)` for a `presentation.view` array laid out
+/// by `manifold_ui::ProjectView::draw` (top monitors, 2-column group cards,
+/// bottom performance deck).
+pub fn estimate_view_size(view: &[Value], has_header: bool) -> (u32, u32) {
+    let header: u32 = if has_header { 42 } else { 24 };
+    let is_monitor = |k: &str| matches!(k, "curve" | "scope" | "spectrum" | "loudness");
+    let is_deck = |k: &str| matches!(k, "keyboard" | "chord-pads");
+
+    let monitors: Vec<&Value> = view
+        .iter()
+        .filter(|item| is_monitor(item["type"].as_str().unwrap_or("")))
+        .collect();
+    let decks: Vec<&Value> = view
+        .iter()
+        .filter(|item| is_deck(item["type"].as_str().unwrap_or("")))
+        .collect();
+
+    let mut groups = Vec::<String>::new();
+    for item in view {
+        let k = item["type"].as_str().unwrap_or("");
+        if !is_monitor(k) && !is_deck(k) {
+            let g = item["group"].as_str().unwrap_or("").to_owned();
+            if !groups.contains(&g) {
+                groups.push(g);
+            }
+        }
+    }
+
+    let item_height = |item: &Value| -> u32 {
+        let k = item["type"].as_str().unwrap_or("");
+        let w = item["widget"].as_str().unwrap_or("");
+        match k {
+            "filter-response" | "filterResponse" => 200,
+            "adsr" => item["height"].as_u64().unwrap_or(114) as u32 + 6,
+            "xypad" => item["height"].as_u64().unwrap_or(188) as u32 + 6,
+            "meter" => 22,
+            "label" => 26,
+            _ if w == "numberbox" => 40,
+            _ => 30,
+        }
+    };
+
+    let group_height = |group: &str| -> u32 {
+        let items: Vec<&Value> = view
+            .iter()
+            .filter(|item| {
+                let k = item["type"].as_str().unwrap_or("");
+                !is_monitor(k) && !is_deck(k) && item["group"].as_str().unwrap_or("") == group
+            })
+            .collect();
+        let mut h: u32 = if group.is_empty() { 16 } else { 38 };
+        let mut i = 0;
+        while i < items.len() {
+            if items[i]["widget"].as_str() == Some("knob") {
+                let start = i;
+                while i < items.len() && items[i]["widget"].as_str() == Some("knob") {
+                    i += 1;
+                }
+                let knob_rows = ((i - start) as u32).div_ceil(4);
+                h += knob_rows * 82;
+            } else {
+                h += item_height(items[i]);
+                i += 1;
+            }
+        }
+        h
+    };
+
+    let mut total: u32 = header + 16;
+    if !monitors.is_empty() {
+        let mon_rows = (monitors.len() as u32).div_ceil(2);
+        let mon_h = monitors
+            .iter()
+            .filter_map(|m| m["height"].as_u64())
+            .max()
+            .unwrap_or(108) as u32;
+        total += mon_rows * (mon_h + 10);
+    }
+    if groups.len() <= 1 {
+        if let Some(g) = groups.first() {
+            total += group_height(g) + 8;
+        }
+    } else {
+        for pair in groups.chunks(2) {
+            let row_h = pair.iter().map(|g| group_height(g)).max().unwrap_or(0);
+            total += row_h + 10;
+        }
+    }
+    for deck in &decks {
+        total += match deck["type"].as_str().unwrap_or("") {
+            "chord-pads" => 122,
+            "keyboard" => 176,
+            _ => 110,
+        };
+    }
+
+    let wide = groups.len() >= 2 || monitors.len() >= 2 || !decks.is_empty();
+    let width = if wide { 780 } else { 560 };
+    (width, total.clamp(220, 960))
+}
+
 /// Compute a content-fitted initial logical `(width, height)` for an exported
 /// native egui face, or `(WIDTH, HEIGHT)` for Studio / WebView faces.
 pub fn preferred_size(editor_json: &[u8], native: bool) -> (u32, u32) {
@@ -45,26 +146,14 @@ pub fn preferred_size(editor_json: &[u8], native: bool) -> (u32, u32) {
     let Ok(device) = serde_json::from_slice::<Value>(editor_json) else {
         return (WIDTH, HEIGHT);
     };
-    let has_presets = device["presets"]
+    if let Some(view) = device["presentation"]["view"].as_array() {
+        return estimate_view_size(view, true);
+    }
+    let count = device["endpoints"]
         .as_array()
-        .is_some_and(|list| !list.is_empty());
-    let header: u32 = if has_presets { 58 } else { 24 };
-    let rows: u32 = if let Some(view) = device["presentation"]["view"].as_array() {
-        view.iter()
-            .filter(|item| item["type"] != "keyboard")
-            .map(|item| match item["type"].as_str().unwrap_or("") {
-                "filterResponse" | "waveform" | "spectrum" | "meter" => 150,
-                "section" | "group" => 36,
-                _ => 42,
-            })
-            .sum()
-    } else {
-        device["endpoints"]
-            .as_array()
-            .map(|eps| eps.len() as u32 * 42)
-            .unwrap_or(240)
-    };
-    (560, (header + rows + 24).clamp(180, 680))
+        .map(|eps| eps.len() as u32)
+        .unwrap_or(6);
+    (560, (66 + count * 30 + 24).clamp(220, 720))
 }
 /// Linux companion executable, installed next to the plug-in module.
 pub const CHILD_EDITOR_BINARY: &str = "manifold-editor";
@@ -141,6 +230,14 @@ pub enum EditorRequest {
         id: u32,
         value: f64,
     },
+    /// On-screen keyboard or chord-pad MIDI note from the editor.
+    MidiNote {
+        on: bool,
+        note: u8,
+        velocity: u8,
+    },
+    /// Release all held notes from the editor.
+    MidiPanic,
 }
 
 struct Assembly {
@@ -303,6 +400,20 @@ impl EditorInbox {
                 };
                 Some(EditorRequest::Gesture { kind, id, value })
             }
+            "midi-note" => {
+                let on = message["on"].as_bool()?;
+                let note = message["note"]
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .filter(|n| *n <= 127)?;
+                let velocity = message["velocity"]
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .map(|v| v.min(127))
+                    .unwrap_or(100);
+                Some(EditorRequest::MidiNote { on, note, velocity })
+            }
+            "midi-panic" => Some(EditorRequest::MidiPanic),
             _ => None,
         }
     }

@@ -641,10 +641,44 @@ impl GraphShared {
         self.version.load(Ordering::Acquire)
     }
 
+    pub fn send_gui_midi(&self, event: manifold_plugin_host::GuiMidiEvent) {
+        let Ok((message, peer)) = self.capture_message(c"manifold.graph.midi.v1") else {
+            return;
+        };
+        let Some(attributes) = (unsafe { ComRef::from_raw(message.getAttributes()) }) else {
+            return;
+        };
+        let payload: [u8; 3] = match event {
+            manifold_plugin_host::GuiMidiEvent::NoteOn { note, velocity } => [0, note, velocity],
+            manifold_plugin_host::GuiMidiEvent::NoteOff { note } => [1, note, 0],
+            manifold_plugin_host::GuiMidiEvent::Panic => [2, 0, 0],
+        };
+        if unsafe {
+            attributes.setBinary(
+                c"midi".as_ptr(),
+                payload.as_ptr().cast(),
+                payload.len() as u32,
+            )
+        } == kResultOk
+        {
+            let _ = unsafe { peer.notify(message.as_ptr()) };
+        }
+    }
+
+    pub fn fetch_analysis(&self) -> Option<serde_json::Value> {
+        let bytes = self
+            .script_message(c"manifold.graph.analysis.v1", c"unused", &[], c"analysis")
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
     pub fn snapshot(&self) -> Option<serde_json::Value> {
         let mut presentation = self.presentation.lock().ok()?.clone();
         for item in presentation["controls"].as_array_mut()? {
             item["normalized"] = serde_json::Value::from(self.value(item["id"].as_u64()? as u32));
+        }
+        if let Some(analysis) = self.fetch_analysis() {
+            presentation["analysis"] = analysis;
         }
         Some(presentation)
     }

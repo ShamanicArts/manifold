@@ -1,6 +1,11 @@
 import { mountKeyboard } from './keyboard.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFilterResponse } from './filter.js';
+import { mountAdsr } from './dsp-widgets.js';
+import { mountSpectrum } from './analysis-widgets.js';
+import { mountOscilloscope, mountLoudnessMeter } from './scope-widgets.js';
+import { mountChordPads } from './chord-pads.js';
+import { applyTheme, onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
 import {
   mountButton,
   mountDropdown,
@@ -13,6 +18,8 @@ import {
 } from './widgets.js';
 import { createParameterGesture, PARAMETER_GESTURE } from './parameter-gesture.js';
 import { lowerDevice } from '@shamanicarts/manifold/graph';
+
+const GROUP_PALETTES = ['cyan', 'amber', 'violet', 'green', 'pink', 'blue', 'red'];
 
 /** Retained kit projection of the same component/endpoint model used by egui. */
 export function mountProjectView(
@@ -86,6 +93,21 @@ export function mountProjectView(
         state.view.some((c) => c.type === 'filter-response'),
       );
       const groups = new Map();
+      const groupPalettes = new Map();
+      const resolveCompPalette = (comp) => {
+        if (comp.palette) return comp.palette;
+        if (comp.group && groupPalettes.has(comp.group)) return groupPalettes.get(comp.group);
+        return 'blue';
+      };
+      const resolveColors = (comp) => {
+        const theme = resolveTheme(element);
+        const pair = resolvePalettePair(theme, resolveCompPalette(comp));
+        return {
+          accent: comp.style?.accent ?? pair.colour,
+          bg: comp.style?.background ?? pair.bg,
+          text: comp.style?.text,
+        };
+      };
       controls.classList.toggle(
         'has-groups',
         state.view.some((c) => c.group),
@@ -94,6 +116,11 @@ export function mountProjectView(
         let container = controls;
         if (component.group) {
           if (!groups.has(component.group)) {
+            const gIdx = groups.size;
+            const gPal =
+              state.view.find((c) => c.group === component.group && c.palette)?.palette ??
+              GROUP_PALETTES[gIdx % GROUP_PALETTES.length];
+            groupPalettes.set(component.group, gPal);
             let entry = groupElements.get(component.group);
             if (!entry) {
               const group = document.createElement('section'),
@@ -103,19 +130,31 @@ export function mountProjectView(
               groupElements.set(component.group, entry);
             }
             const { group, heading } = entry;
+            const groupMembers = state.view.filter((c) => c.group === component.group);
             group.classList.toggle(
               'curves-only',
-              state.view
-                .filter((c) => c.group === component.group)
-                .every((c) => c.type === 'curve'),
+              groupMembers.every((c) => c.type === 'curve'),
+            );
+            group.classList.toggle(
+              'full-width',
+              groupMembers.every((c) => ['curve', 'keyboard', 'chord-pads'].includes(c.type)),
+            );
+            group.classList.toggle(
+              'knobs-only',
+              groupMembers.length > 0 &&
+                groupMembers.every(
+                  (c) => ['parameter', 'control'].includes(c.type) && c.widget === 'knob',
+                ),
             );
             groups.set(component.group, group);
             controlChildren.push(group);
             desired.set(group, [heading]);
             bindings.push({
               sync: (state) => {
+                const first = state.view.find((c) => c.group === component.group);
+                const theme = resolveTheme(element);
                 heading.style.color =
-                  state.view.find((c) => c.group === component.group)?.style?.accent ?? '';
+                  first?.style?.accent ?? resolvePalettePair(theme, gPal).colour;
               },
             });
           }
@@ -169,6 +208,47 @@ export function mountProjectView(
           ).find((e) => e.path === component.path);
           const operation = component.type === 'control' ? 'control.set' : 'parameter.set';
           if (
+            component.widget === 'toggle' ||
+            (!component.widget &&
+              !component.choices?.length &&
+              endpoint.discrete &&
+              endpoint.min === 0 &&
+              endpoint.max === 1)
+          ) {
+            const row = document.createElement('div');
+            row.className = 'manifold-toggle';
+            row.dataset.parameterPath = component.path;
+            node = row;
+            const toggle = mountToggle(row, {
+              label: component.label ?? component.path.slice(1),
+              value: Number(endpoint.default) >= 0.5,
+              palette: component.style?.accent ? undefined : resolveCompPalette(component),
+              ...(component.style?.accent
+                ? {
+                    onColour: component.style.accent,
+                    offColour: component.style.background ?? '#334155',
+                    textColour: component.style.text,
+                  }
+                : {}),
+              onChange: (next) => send(component.path, next ? 1 : 0, operation),
+            });
+            bindings.push({
+              paint: toggle.paint,
+              destroy: toggle.destroy,
+              sync: (state) => {
+                const current = state.view.find((c) => c.id === component.id);
+                toggle.setLabel(current.label ?? current.path.slice(1));
+                if (current.style?.accent) {
+                  toggle.setStyle({
+                    onColour: current.style.accent,
+                    offColour: current.style.background ?? '#334155',
+                    textColour: current.style.text,
+                  });
+                }
+                toggle.setValue(Number(value(state, component.path)) >= 0.5, false);
+              },
+            });
+          } else if (
             component.choices?.length &&
             (component.widget === 'segmented' || component.inlineChoices)
           ) {
@@ -265,36 +345,6 @@ export function mountProjectView(
                 select.style.borderColor = current.style?.accent ?? '';
               },
             });
-          } else if (
-            component.widget === 'toggle' ||
-            (!component.widget && endpoint.discrete && endpoint.min === 0 && endpoint.max === 1)
-          ) {
-            const row = document.createElement('div');
-            row.className = 'manifold-toggle';
-            row.dataset.parameterPath = component.path;
-            node = row;
-            const toggle = mountToggle(row, {
-              label: component.label ?? component.path.slice(1),
-              value: Number(endpoint.default) >= 0.5,
-              onColour: component.style?.accent ?? '#0ea5e9',
-              offColour: component.style?.background ?? '#334155',
-              textColour: component.style?.text,
-              onChange: (next) => send(component.path, next ? 1 : 0, operation),
-            });
-            bindings.push({
-              paint: toggle.paint,
-              destroy: toggle.destroy,
-              sync: (state) => {
-                const current = state.view.find((c) => c.id === component.id);
-                toggle.setLabel(current.label ?? current.path.slice(1));
-                toggle.setStyle({
-                  onColour: current.style?.accent ?? '#0ea5e9',
-                  offColour: current.style?.background ?? '#334155',
-                  textColour: current.style?.text,
-                });
-                toggle.setValue(Number(value(state, component.path)) >= 0.5, false);
-              },
-            });
           } else if (component.widget === 'numberbox') {
             const row = document.createElement('div');
             row.className = 'manifold-numberbox';
@@ -307,8 +357,10 @@ export function mountProjectView(
               value: endpoint.default,
               step: endpoint.discrete ? 1 : 0.1,
               unit: component.unit ?? '',
-              colour: component.style?.accent ?? '#38bdf8',
-              bg: component.style?.background ?? '#1e293b',
+              palette: component.style?.accent ? undefined : resolveCompPalette(component),
+              ...(component.style?.accent
+                ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
+                : {}),
               onChange: (next) => send(component.path, next, operation),
             });
             bindings.push({
@@ -331,8 +383,10 @@ export function mountProjectView(
               max: endpoint.max,
               value: endpoint.default,
               step: endpoint.discrete ? 1 : 0,
-              colour: component.style?.accent ?? '#22d3ee',
-              bg: component.style?.background ?? '#1e293b',
+              palette: component.style?.accent ? undefined : resolveCompPalette(component),
+              ...(component.style?.accent
+                ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
+                : {}),
               onChange: (next) => send(component.path, next, operation),
             });
             bindings.push({
@@ -349,6 +403,7 @@ export function mountProjectView(
             row.className = 'manifold-slider';
             row.dataset.parameterPath = component.path;
             node = row;
+            const palKey = resolveCompPalette(component);
             const slider = mountCompactSlider(row, {
               label: component.label ?? component.path,
               min: endpoint.min,
@@ -356,7 +411,16 @@ export function mountProjectView(
               value: endpoint.default,
               step: endpoint.discrete ? 1 : 0,
               scale: component.scale ?? 'linear',
-              style: { colour: '#a78bfa', bg: '#1e1b33' },
+              palette: component.style?.accent ? undefined : palKey,
+              ...(component.style?.accent
+                ? {
+                    style: {
+                      colour: component.style.accent,
+                      bg: component.style.background ?? '#1e1b33',
+                      text: component.style.text,
+                    },
+                  }
+                : {}),
             });
             slider.onChange((next) => send(component.path, next, operation));
             bindings.push({
@@ -364,11 +428,13 @@ export function mountProjectView(
               sync: (state) => {
                 const current = state.view.find((c) => c.id === component.id);
                 slider.setLabel(current.label ?? current.path);
-                slider.setStyle({
-                  colour: current.style?.accent ?? '#a78bfa',
-                  bg: current.style?.background ?? '#1e1b33',
-                  text: current.style?.text,
-                });
+                if (current.style?.accent) {
+                  slider.setStyle({
+                    colour: current.style.accent,
+                    bg: current.style.background ?? '#1e1b33',
+                    text: current.style.text,
+                  });
+                }
                 slider.setValue(value(state, component.path));
               },
             });
@@ -385,8 +451,13 @@ export function mountProjectView(
             title: component.label ?? '',
             xLabel: component.xLabel ?? 'X',
             yLabel: component.yLabel ?? 'Y',
-            handleColour: component.style?.accent ?? '#22d3ee',
-            bgColour: component.style?.background ?? '#0d1420',
+            palette: component.style?.accent ? undefined : resolveCompPalette(component),
+            ...(component.style?.accent
+              ? {
+                  handleColour: component.style.accent,
+                  bgColour: component.style.background ?? '#0d1420',
+                }
+              : {}),
             onChange: (nx, ny) => {
               const edits = [];
               if (component.xPath) edits.push({ path: component.xPath, value: denorm(nx, xEp) });
@@ -485,6 +556,120 @@ export function mountProjectView(
               canvas.setAttribute('aria-label', current.label);
             },
           });
+        } else if (component.type === 'adsr') {
+          const adsrEl = document.createElement('div');
+          adsrEl.dataset.componentId = component.id;
+          adsrEl.style.height = `${component.height ?? 128}px`;
+          node = adsrEl;
+          const findEp = (p) => (p ? state.graph.endpoints.find((e) => e.path === p) : null);
+          const aEp = findEp(component.attackPath);
+          const dEp = findEp(component.decayPath);
+          const sEp = findEp(component.sustainPath);
+          const rEp = findEp(component.releasePath);
+          const norm = (v, ep, fb) =>
+            ep && ep.max > ep.min ? Math.max(0, Math.min(1, (v - ep.min) / (ep.max - ep.min))) : fb;
+          const denorm = (t, ep) =>
+            ep ? ep.min + Math.max(0, Math.min(1, t)) * (ep.max - ep.min) : t;
+          const adsrHandle = mountAdsr(adsrEl, {
+            title: component.label ?? 'ENVELOPE',
+            palette: resolveCompPalette(component),
+            attack: norm(value(state, component.attackPath), aEp, 0.05),
+            decay: norm(value(state, component.decayPath), dEp, 0.3),
+            sustain: norm(value(state, component.sustainPath), sEp, 0.6),
+            release: norm(value(state, component.releasePath), rEp, 0.4),
+            onChange: (next) => {
+              const edits = [];
+              if (component.attackPath && aEp)
+                edits.push({ path: component.attackPath, value: denorm(next.attack, aEp) });
+              if (component.decayPath && dEp)
+                edits.push({ path: component.decayPath, value: denorm(next.decay, dEp) });
+              if (component.sustainPath && sEp)
+                edits.push({ path: component.sustainPath, value: denorm(next.sustain, sEp) });
+              if (component.releasePath && rEp)
+                edits.push({ path: component.releasePath, value: denorm(next.release, rEp) });
+              if (edits.length) sendBatch(edits);
+            },
+          });
+          bindings.push({
+            destroy: adsrHandle.destroy,
+            sync: (st) => {
+              adsrHandle.setValues(
+                {
+                  attack: norm(value(st, component.attackPath), aEp, 0.05),
+                  decay: norm(value(st, component.decayPath), dEp, 0.3),
+                  sustain: norm(value(st, component.sustainPath), sEp, 0.6),
+                  release: norm(value(st, component.releasePath), rEp, 0.4),
+                },
+                false,
+              );
+            },
+          });
+        } else if (component.type === 'scope') {
+          const scopeEl = document.createElement('div');
+          scopeEl.dataset.componentId = component.id;
+          scopeEl.style.height = `${component.height ?? 140}px`;
+          node = scopeEl;
+          const scope = mountOscilloscope(scopeEl, {
+            title: component.label ?? 'OUTPUT SCOPE',
+            palette: resolveCompPalette(component),
+            compareSamples: null,
+          });
+          bindings.push({
+            destroy: scope.destroy,
+            pushSamples: (s) => scope.pushSamples(s, null),
+            sync: (st) => {
+              const wf = st.analysis?.waveform;
+              if (wf && wf.length) scope.pushSamples(wf, null);
+            },
+          });
+        } else if (component.type === 'spectrum') {
+          const specEl = document.createElement('div');
+          specEl.dataset.componentId = component.id;
+          specEl.style.height = `${component.height ?? 140}px`;
+          node = specEl;
+          const spec = mountSpectrum(specEl, {
+            title: component.label ?? 'FFT SPECTRUM',
+            palette: resolveCompPalette(component),
+          });
+          bindings.push({
+            destroy: spec.destroy,
+            pushBins: (b) => spec.pushBins(b),
+            sync: (st) => {
+              const bins = st.analysis?.spectrum;
+              if (bins && bins.length) spec.pushBins(bins);
+            },
+          });
+        } else if (component.type === 'loudness') {
+          const loudEl = document.createElement('div');
+          loudEl.dataset.componentId = component.id;
+          loudEl.style.height = `${component.height ?? 120}px`;
+          node = loudEl;
+          const loud = mountLoudnessMeter(loudEl, {
+            targetLufs: component.targetLufs ?? -14,
+          });
+          bindings.push({
+            destroy: loud.destroy,
+            sync: (st) => {
+              const m = st.analysis?.loudness;
+              if (m) loud.pushMetrics(m);
+            },
+          });
+        } else if (component.type === 'chord-pads') {
+          const padsEl = document.createElement('div');
+          padsEl.dataset.componentId = component.id;
+          node = padsEl;
+          const pads = mountChordPads(padsEl, {
+            root: component.root ?? 0,
+            scale: component.scale ?? 'minor',
+            chordSet: component.chordSet ?? 'dub9',
+            octave: component.octave ?? 3,
+            showToolbar: component.showToolbar !== false,
+            request,
+          });
+          bindings.push({
+            destroy: pads.destroy,
+            sync: () => {},
+          });
         } else if (component.type === 'keyboard') {
           const keyboard = document.createElement('div');
           // The keyboard owns sibling panic/help controls. Give it a parent
@@ -532,6 +717,7 @@ export function mountProjectView(
     }
   }
   const unsubscribe = gesture.subscribe(display);
+  const stopTheme = onThemeChange(() => display(gesture.snapshot()));
   const observer = new ResizeObserver(() => {
     for (const binding of bindings) binding.paint?.();
   });
@@ -541,6 +727,7 @@ export function mountProjectView(
     paint: () => display(gesture.snapshot()),
     destroy() {
       unsubscribe();
+      stopTheme();
       if (ownedGesture) gesture.destroy();
       observer.disconnect();
       for (const binding of bindings) binding.destroy?.();
@@ -559,7 +746,7 @@ export function mountDeviceView(
   element,
   device,
   player,
-  { onError = (error) => console.error(error) } = {},
+  { onError = (error) => console.error(error), theme: explicitTheme } = {},
 ) {
   if (
     !player ||
@@ -568,7 +755,12 @@ export function mountDeviceView(
     !player.values
   )
     throw new TypeError('mountDeviceView expects a player from startInstrument or startEffect');
-  const { project, view, paint } = lowerDevice(device);
+  const { project, view, paint, theme } = lowerDevice(device);
+  const hasAncestorTheme =
+    Boolean(element?.closest?.('[data-mf-theme]')) ||
+    Boolean(globalThis.document?.documentElement?.hasAttribute?.('data-mf-theme'));
+  if (explicitTheme) applyTheme(element, explicitTheme);
+  else if (theme && !hasAncestorTheme) applyTheme(element, theme);
   const endpoints = project.endpoints ?? [];
   const held = new Set();
   // The lowered project with the player's accepted values in place.
@@ -604,6 +796,34 @@ export function mountDeviceView(
             add({ ...options, id, type: 'label', label: String(text) }),
           keyboard: (options = {}) =>
             add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
+          chordPads: (options = {}) =>
+            add({
+              ...options,
+              id: options.id ?? `chord-pads-${components.length}`,
+              type: 'chord-pads',
+            }),
+          xypad: (options = {}) =>
+            add({ ...options, id: options.id ?? `xypad-${components.length}`, type: 'xypad' }),
+          adsr: (options = {}) =>
+            add({ ...options, id: options.id ?? `adsr-${components.length}`, type: 'adsr' }),
+          scope: (options = {}) =>
+            add({ ...options, id: options.id ?? `scope-${components.length}`, type: 'scope' }),
+          spectrum: (options = {}) =>
+            add({
+              ...options,
+              id: options.id ?? `spectrum-${components.length}`,
+              type: 'spectrum',
+            }),
+          loudness: (options = {}) =>
+            add({
+              ...options,
+              id: options.id ?? `loudness-${components.length}`,
+              type: 'loudness',
+            }),
+          meter: (options = {}) =>
+            add({ ...options, id: options.id ?? `meter-${components.length}`, type: 'meter' }),
+          button: (options = {}) =>
+            add({ ...options, id: options.id ?? `button-${components.length}`, type: 'button' }),
           curve: (options) => add({ ...options, type: 'curve' }),
           filterResponse: (base = '', id = 'response') =>
             add({ id, type: 'filter-response', base }),

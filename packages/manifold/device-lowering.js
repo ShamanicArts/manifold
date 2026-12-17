@@ -10,7 +10,7 @@ import {
   ordered,
   references,
 } from './device-ports.js';
-import { networkHandler, presenter } from './device-live.js';
+import { createViewCollector, networkHandler, presenter } from './device-live.js';
 
 /** Containers are authoring structure; the existing flat GraphWorkspace owns execution. */
 export function lowerDevice(device, { previous } = {}) {
@@ -400,6 +400,8 @@ export function lowerDevice(device, { previous } = {}) {
         ...(control.unit ? { unit: control.unit } : {}),
         ...(control.group ? { group: control.group } : {}),
         ...(control.scale && control.scale !== 'linear' ? { scale: control.scale } : {}),
+        ...(control.widget ? { widget: control.widget } : {}),
+        ...(control.palette ? { palette: control.palette } : {}),
         ...(control.style ? { style: { ...control.style } } : {}),
       });
     }
@@ -472,13 +474,23 @@ export function lowerDevice(device, { previous } = {}) {
   }));
   // A device with a MIDI input is playable from Studio's on-screen keyboard;
   // its notes reach the device's midi-input node through event.send.
-  if ([...root.state.inputs.values()].some((ref) => ref.signal === 'midi')) {
+  if (!state.paint && [...root.state.inputs.values()].some((ref) => ref.signal === 'midi')) {
     view.push({ id: 'keyboard', type: 'keyboard', firstNote: 48, noteCount: 25, group: 'Play' });
+  }
+  const paintFn = state.paint ? presenter(device, state.paint, view) : null;
+  let authoredView = view;
+  if (paintFn) {
+    // Evaluate device.present(ui, live) against initial parameters so static
+    // consumers (toPresentation, manifold package, manifold export, native egui)
+    // render the exact same authored face as live browser mountDeviceView.
+    const collected = [];
+    paintFn(createViewCollector(collected), { graph: project });
+    authoredView = collected;
   }
   return {
     graph,
     project,
-    view,
+    view: authoredView,
     editorGraph: {
       deviceHierarchy: hierarchy,
       layout,
@@ -492,7 +504,8 @@ export function lowerDevice(device, { previous } = {}) {
     },
     network: state.network ? structuredClone(state.network) : null,
     ...(state.onNetwork ? { onNetwork: networkHandler(device, state.onNetwork, view) } : {}),
-    ...(state.paint ? { paint: presenter(device, state.paint, view) } : {}),
+    ...(paintFn ? { paint: paintFn } : {}),
+    ...(state.theme ? { theme: state.theme } : {}),
     ...(state.webView ? { webView: structuredClone(state.webView) } : {}),
     identity: Object.freeze({ id: state.id, name: state.name }),
   };

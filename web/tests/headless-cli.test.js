@@ -37,9 +37,8 @@ test('GraphContractError is exported from root and ui.label hints when given (id
   fx.present((ui) => {
     ui.label('title', 'Wrong Arg Order');
   });
-  const lowered = lowerDevice(fx);
   assert.throws(
-    () => lowered.paint({ label() {}, parameter() {}, curve() {}, keyboard() {}, filterResponse() {} }, { graph: lowered.project }),
+    () => lowerDevice(fx),
     /takes text first.*did you mean ui\.label\("Wrong Arg Order", \{ id: "title" \}\)/,
   );
 });

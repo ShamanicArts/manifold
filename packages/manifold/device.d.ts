@@ -169,6 +169,8 @@ export interface DeviceControlOptions {
   readonly unit?: string;
   readonly group?: string;
   readonly scale?: ControlScale;
+  readonly widget?: 'slider' | 'knob' | 'toggle' | 'segmented' | 'numberbox';
+  readonly palette?: string;
   readonly style?: {
     readonly accent?: string;
     readonly background?: string;
@@ -504,6 +506,8 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   ): this;
   /** A face drawn every frame from accepted values. */
   present(paint: (ui: DeviceSurface, live: LiveValues) => void): this;
+  /** Default House UI theme applied identically by browser and native renderers. */
+  theme(themeId: string): this;
   /** A custom web face: a module whose default export creates the view. */
   webView(view: {
     readonly source: string;
@@ -531,6 +535,32 @@ export interface LiveValues {
 }
 export interface DeviceSurface {
   control(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  knob(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  toggle(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  segmented(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  numberbox(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  xypad(
+    xControl: DeviceControl | string,
+    yControl: DeviceControl | string,
+    options?: Readonly<Record<string, unknown>>,
+  ): void;
+  adsr(options: {
+    readonly attack?: DeviceControl | string;
+    readonly decay?: DeviceControl | string;
+    readonly sustain?: DeviceControl | string;
+    readonly release?: DeviceControl | string;
+    readonly id?: string;
+    readonly label?: string;
+    readonly group?: string;
+    readonly palette?: string;
+    readonly height?: number;
+  }): void;
+  scope(options?: Readonly<Record<string, unknown>>): void;
+  spectrum(options?: Readonly<Record<string, unknown>>): void;
+  loudness(options?: Readonly<Record<string, unknown>>): void;
+  meter(options?: Readonly<Record<string, unknown>>): void;
+  button(options?: Readonly<Record<string, unknown>>): void;
+  chordPads(options?: Readonly<Record<string, unknown>>): void;
   label(
     text: string,
     options?: {

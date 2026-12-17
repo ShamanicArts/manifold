@@ -107,7 +107,19 @@ function validateView(view, project) {
     ids.add(component.id);
     if (
       component.style !== undefined &&
-      (!['parameter', 'control', 'label', 'curve'].includes(component.type) ||
+      (![
+        'parameter',
+        'control',
+        'label',
+        'curve',
+        'xypad',
+        'adsr',
+        'scope',
+        'spectrum',
+        'loudness',
+        'meter',
+        'button',
+      ].includes(component.type) ||
         !component.style ||
         typeof component.style !== 'object' ||
         Array.isArray(component.style) ||
@@ -121,12 +133,14 @@ function validateView(view, project) {
       failure('invalid-view', 'Style accepts accent, background and text as six-digit hex colors');
     if (
       component.height !== undefined &&
-      (component.type !== 'curve' ||
+      (!['curve', 'xypad', 'adsr', 'scope', 'spectrum', 'loudness', 'meter'].includes(
+        component.type,
+      ) ||
         !Number.isFinite(component.height) ||
-        component.height < 64 ||
-        component.height > 320)
+        component.height < 48 ||
+        component.height > 400)
     )
-      failure('invalid-view', 'Curve height must be 64–320 pixels');
+      failure('invalid-view', 'Component height must be 48–400 pixels');
     if (
       component.fontSize !== undefined &&
       (component.type !== 'label' ||
@@ -135,13 +149,26 @@ function validateView(view, project) {
         component.fontSize > 32)
     )
       failure('invalid-view', 'Label fontSize must be 10–32 pixels');
-    for (const field of ['label', 'path', 'base', 'unit', 'group'])
+    for (const field of ['label', 'path', 'base', 'unit', 'group', 'widget', 'palette'])
       if (component[field] !== undefined && typeof component[field] !== 'string')
         failure('invalid-view', `${field} must be a string`);
     if (
-      !['parameter', 'control', 'label', 'filter-response', 'keyboard', 'curve'].includes(
-        component.type,
-      )
+      ![
+        'parameter',
+        'control',
+        'label',
+        'filter-response',
+        'keyboard',
+        'chord-pads',
+        'xypad',
+        'adsr',
+        'scope',
+        'spectrum',
+        'loudness',
+        'meter',
+        'button',
+        'curve',
+      ].includes(component.type)
     )
       failure('invalid-view', `Unknown component ${component.type}`);
     if (
@@ -346,6 +373,22 @@ function paintComponents(paint, snapshot, view) {
         add({ ...options, id, type: 'label', label: String(text) }),
       keyboard: (options = {}) =>
         add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
+      chordPads: (options = {}) =>
+        add({ ...options, id: options.id ?? `chord-pads-${frame.length}`, type: 'chord-pads' }),
+      xypad: (options = {}) =>
+        add({ ...options, id: options.id ?? `xypad-${frame.length}`, type: 'xypad' }),
+      adsr: (options = {}) =>
+        add({ ...options, id: options.id ?? `adsr-${frame.length}`, type: 'adsr' }),
+      scope: (options = {}) =>
+        add({ ...options, id: options.id ?? `scope-${frame.length}`, type: 'scope' }),
+      spectrum: (options = {}) =>
+        add({ ...options, id: options.id ?? `spectrum-${frame.length}`, type: 'spectrum' }),
+      loudness: (options = {}) =>
+        add({ ...options, id: options.id ?? `loudness-${frame.length}`, type: 'loudness' }),
+      meter: (options = {}) =>
+        add({ ...options, id: options.id ?? `meter-${frame.length}`, type: 'meter' }),
+      button: (options = {}) =>
+        add({ ...options, id: options.id ?? `button-${frame.length}`, type: 'button' }),
       curve: (options) => add({ ...options, type: 'curve' }),
       filterResponse: (base = '/plugin/params', id = 'response') =>
         add({ id, type: 'filter-response', base }),

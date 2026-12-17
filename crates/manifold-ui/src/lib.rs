@@ -7,6 +7,7 @@ use serde::Deserialize;
 pub mod gesture;
 pub mod theme;
 pub mod widgets;
+pub mod widgets_rich;
 
 #[derive(Clone, Default, Deserialize)]
 pub struct Component {
@@ -40,6 +41,8 @@ pub struct Component {
     #[serde(default)]
     pub color: String,
     #[serde(default)]
+    pub palette: String,
+    #[serde(default)]
     pub style: ComponentStyle,
     #[serde(default)]
     pub height: Option<f32>,
@@ -57,6 +60,26 @@ pub struct Component {
     pub x_label: String,
     #[serde(default, rename = "yLabel")]
     pub y_label: String,
+    #[serde(default, rename = "attackPath")]
+    pub attack_path: String,
+    #[serde(default, rename = "decayPath")]
+    pub decay_path: String,
+    #[serde(default, rename = "sustainPath")]
+    pub sustain_path: String,
+    #[serde(default, rename = "releasePath")]
+    pub release_path: String,
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub scale: String,
+    #[serde(default, rename = "scaleMode")]
+    pub scale_mode: String,
+    #[serde(default, rename = "chordSet")]
+    pub chord_set: String,
+    #[serde(default)]
+    pub octave: Option<u8>,
+    #[serde(default, rename = "targetLufs")]
+    pub target_lufs: Option<f64>,
     #[serde(default)]
     pub orientation: String,
     #[serde(default)]
@@ -81,12 +104,50 @@ fn color(value: &str, fallback: Color32) -> Color32 {
         .map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
         .unwrap_or(fallback)
 }
-fn heading_color(components: &[Component], group: &str, fallback: Color32) -> Color32 {
+fn heading_color(
+    components: &[Component],
+    group: &str,
+    theme: &theme::Theme,
+    fallback: Color32,
+) -> Color32 {
     components
         .iter()
-        .find(|c| c.group == group)
-        .map(|c| color(&c.style.accent, fallback))
+        .find(|c| c.group == group && (!c.style.accent.is_empty() || !c.palette.is_empty()))
+        .map(|c| {
+            if !c.style.accent.is_empty() {
+                color(&c.style.accent, fallback)
+            } else {
+                theme
+                    .palette_pair(&c.palette)
+                    .map(|p| p.colour)
+                    .unwrap_or(fallback)
+            }
+        })
         .unwrap_or(fallback)
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct ViewAnalysis {
+    #[serde(default)]
+    pub waveform: Vec<f32>,
+    #[serde(default)]
+    pub bands: Vec<f32>,
+    #[serde(default)]
+    pub rms: f32,
+    #[serde(default)]
+    pub peak: f32,
+    #[serde(default, rename = "peakHz")]
+    pub peak_hz: f32,
+    #[serde(default, rename = "sampleRate")]
+    pub sample_rate: f32,
+    #[serde(default, rename = "lufsM")]
+    pub lufs_m: Option<f32>,
+    #[serde(default, rename = "lufsS")]
+    pub lufs_s: Option<f32>,
+    #[serde(default, rename = "lufsI")]
+    pub lufs_i: Option<f32>,
+    #[serde(default, rename = "truePeak")]
+    pub true_peak: Option<f32>,
 }
 
 #[derive(Clone, Default, Deserialize, serde::Serialize)]
@@ -111,6 +172,8 @@ pub struct ViewSnapshot {
     pub components: Vec<Component>,
     #[serde(default)]
     pub parameters: Vec<Parameter>,
+    #[serde(default)]
+    pub analysis: ViewAnalysis,
 }
 
 #[derive(Default)]
@@ -120,6 +183,10 @@ pub struct ProjectView {
     repaint: Option<egui::Context>,
     pub control_geometry: Vec<serde_json::Value>,
     keyboard_held: std::collections::BTreeMap<(String, u8), ()>,
+    chord_pad_states: std::collections::BTreeMap<String, widgets_rich::ChordPadState>,
+    /// Active group palette name (`cyan`, `amber`, `violet`, ...) propagated to
+    /// children that do not specify an explicit `palette` or `style.accent`.
+    current_group_palette_name: Option<&'static str>,
     /// The computer keyboard plays on-screen keyboards unless the user turns it off.
     pub computer_keys_off: bool,
     /// Controls moved by the gesture in progress, with the value each had when
@@ -326,96 +393,215 @@ impl ProjectView {
             }
         }
     }
+    fn draw_group_items(&mut self, ui: &mut egui::Ui, items: &[&Component]) {
+        let mut idx = 0;
+        while idx < items.len() {
+            if items[idx].kind == "parameter" && items[idx].widget == "knob" {
+                let start = idx;
+                while idx < items.len()
+                    && items[idx].kind == "parameter"
+                    && items[idx].widget == "knob"
+                {
+                    idx += 1;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for c in &items[start..idx] {
+                        self.draw_component(ui, c);
+                    }
+                });
+            } else {
+                self.draw_component(ui, items[idx]);
+                idx += 1;
+            }
+        }
+    }
+
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        const GROUP_PALETTES: [&str; 7] =
+            ["cyan", "amber", "violet", "green", "pink", "blue", "red"];
+        let is_monitor = |kind: &str| matches!(kind, "curve" | "scope" | "spectrum" | "loudness");
+        let is_deck = |kind: &str| matches!(kind, "keyboard" | "chord-pads");
+
         self.settle(ui);
         let components = self.state.components.clone();
-        egui::Frame::new()
-            .fill(self.theme.panel)
-            .stroke(Stroke::new(1., self.theme.border))
-            .corner_radius(self.theme.card_radius)
-            .inner_margin(10.)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(self.theme.gutter, self.theme.gutter);
-                if components
-                    .iter()
-                    .any(|component| component.kind == "filter-response")
-                {
+        ui.spacing_mut().item_spacing = Vec2::new(self.theme.gutter, self.theme.gutter);
+
+        if components
+            .iter()
+            .any(|component| component.kind == "filter-response")
+        {
+            egui::Frame::new()
+                .fill(self.theme.panel)
+                .stroke(Stroke::new(1., self.theme.border))
+                .corner_radius(self.theme.card_radius)
+                .inner_margin(10.)
+                .show(ui, |ui| {
                     ui.columns(2, |columns| {
                         for component in &components {
                             let index = usize::from(component.kind != "filter-response");
                             self.draw_component(&mut columns[index], component);
                         }
                     });
-                } else if components.iter().any(|c| !c.group.is_empty()) {
-                    let mut groups = Vec::<String>::new();
-                    for c in &components {
-                        if !groups.contains(&c.group) {
-                            groups.push(c.group.clone());
-                        }
-                    }
-                    for group in groups.iter().filter(|group| {
-                        components
-                            .iter()
-                            .filter(|c| &c.group == *group)
-                            .all(|c| c.kind == "curve")
-                    }) {
-                        ui.label(egui::RichText::new(group).color(heading_color(
-                            &components,
-                            group,
-                            self.theme.text_muted,
-                        )));
-                        let curves: Vec<_> =
-                            components.iter().filter(|c| &c.group == group).collect();
-                        if curves.len() == 1 {
-                            self.draw_component(ui, curves[0]);
-                        } else {
-                            for row in curves.chunks(2) {
-                                ui.columns(2, |columns| {
-                                    for (index, curve) in row.iter().enumerate() {
-                                        self.draw_component(&mut columns[index], curve);
-                                    }
-                                });
-                            }
-                        }
-                        ui.add_space(12.);
-                    }
-                    let regular: Vec<_> = groups
-                        .iter()
-                        .filter(|group| {
-                            !components
-                                .iter()
-                                .any(|c| &c.group == *group && c.kind == "keyboard")
-                                && !components
-                                    .iter()
-                                    .filter(|c| &c.group == *group)
-                                    .all(|c| c.kind == "curve")
-                        })
-                        .collect();
-                    for row in regular.chunks(2) {
-                        ui.columns(2, |columns| {
-                            for (index, group) in row.iter().enumerate() {
-                                columns[index].label(egui::RichText::new(*group).color(
-                                    heading_color(&components, group, self.theme.text_muted),
-                                ));
-                                for c in components.iter().filter(|c| &c.group == *group) {
-                                    self.draw_component(&mut columns[index], c);
+                });
+            return;
+        }
+
+        let has_groups = components.iter().any(|c| !c.group.is_empty());
+        let has_monitors = components.iter().any(|c| is_monitor(&c.kind));
+        let has_deck = components.iter().any(|c| is_deck(&c.kind));
+
+        if !has_groups && !has_monitors && !has_deck {
+            egui::Frame::new()
+                .fill(self.theme.panel)
+                .stroke(Stroke::new(1., self.theme.border))
+                .corner_radius(self.theme.card_radius)
+                .inner_margin(10.)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(self.theme.gutter, self.theme.gutter);
+                    let refs: Vec<&Component> = components.iter().collect();
+                    self.draw_group_items(ui, &refs);
+                });
+            return;
+        }
+
+        egui::Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(self.theme.gutter, self.theme.gutter);
+
+                // 1. Top visual monitor row (scope, spectrum, loudness, curve)
+                let monitors: Vec<&Component> =
+                    components.iter().filter(|c| is_monitor(&c.kind)).collect();
+                if !monitors.is_empty() {
+                    if monitors.len() == 1 {
+                        self.current_group_palette_name = Some("cyan");
+                        self.draw_component(ui, monitors[0]);
+                    } else {
+                        for row in monitors.chunks(2) {
+                            ui.columns(row.len(), |columns| {
+                                for (i, mon) in row.iter().enumerate() {
+                                    self.current_group_palette_name =
+                                        Some(GROUP_PALETTES[i % GROUP_PALETTES.len()]);
+                                    self.draw_component(&mut columns[i], mon);
                                 }
+                            });
+                        }
+                    }
+                    self.current_group_palette_name = None;
+                }
+
+                // 2. Regular control groups in crisp 2-column House cards
+                let mut groups = Vec::<String>::new();
+                for c in &components {
+                    if !is_monitor(&c.kind) && !is_deck(&c.kind) && !groups.contains(&c.group) {
+                        groups.push(c.group.clone());
+                    }
+                }
+                for (row_idx, row) in groups.chunks(2).enumerate() {
+                    if row.len() == 1 && groups.len() == 1 {
+                        let group = &row[0];
+                        let g_idx = row_idx * 2;
+                        let pal_name = GROUP_PALETTES[g_idx % GROUP_PALETTES.len()];
+                        let fallback = self.theme.group_palette(g_idx).colour;
+                        let items: Vec<&Component> = components
+                            .iter()
+                            .filter(|c| {
+                                &c.group == group && !is_monitor(&c.kind) && !is_deck(&c.kind)
+                            })
+                            .collect();
+                        egui::Frame::new()
+                            .fill(self.theme.panel)
+                            .stroke(Stroke::new(1.0, self.theme.border))
+                            .corner_radius(self.theme.card_radius)
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                if !group.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(group.to_ascii_uppercase())
+                                            .size(10.5)
+                                            .strong()
+                                            .color(heading_color(
+                                                &components,
+                                                group,
+                                                &self.theme,
+                                                fallback,
+                                            )),
+                                    );
+                                }
+                                self.current_group_palette_name = Some(pal_name);
+                                self.draw_group_items(ui, &items);
+                                self.current_group_palette_name = None;
+                            });
+                    } else {
+                        ui.columns(2, |columns| {
+                            for (col_idx, group) in row.iter().enumerate() {
+                                let g_idx = row_idx * 2 + col_idx;
+                                let pal_name = GROUP_PALETTES[g_idx % GROUP_PALETTES.len()];
+                                let fallback = self.theme.group_palette(g_idx).colour;
+                                let items: Vec<&Component> = components
+                                    .iter()
+                                    .filter(|c| {
+                                        &c.group == group
+                                            && !is_monitor(&c.kind)
+                                            && !is_deck(&c.kind)
+                                    })
+                                    .collect();
+                                egui::Frame::new()
+                                    .fill(self.theme.panel)
+                                    .stroke(Stroke::new(1.0, self.theme.border))
+                                    .corner_radius(self.theme.card_radius)
+                                    .inner_margin(8.0)
+                                    .show(&mut columns[col_idx], |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                        if !group.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(group.to_ascii_uppercase())
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .color(heading_color(
+                                                        &components,
+                                                        group,
+                                                        &self.theme,
+                                                        fallback,
+                                                    )),
+                                            );
+                                        }
+                                        self.current_group_palette_name = Some(pal_name);
+                                        self.draw_group_items(ui, &items);
+                                        self.current_group_palette_name = None;
+                                    });
                             }
                         });
-                        ui.add_space(12.);
                     }
-                    for c in components.iter().filter(|c| c.kind == "keyboard") {
-                        ui.label(egui::RichText::new(&c.group).color(heading_color(
-                            &components,
-                            &c.group,
-                            self.theme.text_muted,
-                        )));
-                        self.draw_component(ui, c);
-                    }
-                } else {
-                    for component in &components {
-                        self.draw_component(ui, component);
-                    }
+                }
+
+                // 3. Bottom full-width performance deck (chord-pads, keyboard)
+                for c in components.iter().filter(|c| is_deck(&c.kind)) {
+                    egui::Frame::new()
+                        .fill(self.theme.panel)
+                        .stroke(Stroke::new(1.0, self.theme.border))
+                        .corner_radius(self.theme.card_radius)
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                            if !c.group.is_empty() && c.kind == "keyboard" {
+                                ui.label(
+                                    egui::RichText::new(c.group.to_ascii_uppercase())
+                                        .size(10.5)
+                                        .strong()
+                                        .color(heading_color(
+                                            &components,
+                                            &c.group,
+                                            &self.theme,
+                                            self.theme.accent,
+                                        )),
+                                );
+                            }
+                            self.draw_component(ui, c);
+                        });
                 }
             });
     }
@@ -586,22 +772,28 @@ impl ProjectView {
                     .any(|(o, n)| *n == note && o.starts_with(&shared))
         };
         let painter = ui.painter_at(rect.expand(2.));
-        let active = Color32::from_rgb(167, 139, 250);
+        let active = self.theme.accent;
+        let has_scale = !component.scale.is_empty() && component.scale != "chromatic";
+        let root_pc = widgets_rich::parse_root_pc(&component.root);
+        let in_scale =
+            |note: u8| !has_scale || widgets_rich::note_in_scale(note, root_pc, &component.scale);
         let label = |index: usize| (focused && index < KEYS.len()).then(|| KEYS[index].1);
         for (index, (note, key)) in keys
             .iter()
             .enumerate()
             .filter(|(_, (note, _))| !sharp(*note))
         {
-            painter.rect_filled(
-                *key,
-                2.,
-                if held(*note) {
-                    active
-                } else {
-                    Color32::from_rgb(222, 227, 236)
-                },
-            );
+            let fill = if held(*note) {
+                active
+            } else if has_scale && !in_scale(*note) {
+                Color32::from_rgb(164, 170, 182)
+            } else {
+                Color32::from_rgb(226, 231, 240)
+            };
+            painter.rect_filled(*key, 2., fill);
+            if has_scale && (*note % 12) == root_pc && !held(*note) {
+                painter.circle_filled(Pos2::new(key.center().x, key.bottom() - 15.0), 2.6, active);
+            }
             if let Some(letter) = label(index) {
                 painter.text(
                     key.center_bottom() - Vec2::new(0., 22.),
@@ -626,21 +818,30 @@ impl ProjectView {
             .enumerate()
             .filter(|(_, (note, _))| sharp(*note))
         {
-            painter.rect_filled(
-                *key,
-                2.,
-                if held(*note) {
-                    active
-                } else {
-                    Color32::from_rgb(18, 20, 26)
-                },
-            );
+            let fill = if held(*note) {
+                active
+            } else if has_scale && !in_scale(*note) {
+                Color32::from_rgb(36, 40, 48)
+            } else {
+                Color32::from_rgb(18, 20, 26)
+            };
+            painter.rect_filled(*key, 2., fill);
             painter.rect_stroke(
                 *key,
                 2.,
-                Stroke::new(1., Color32::from_rgb(70, 76, 90)),
+                Stroke::new(
+                    1.,
+                    if has_scale && in_scale(*note) {
+                        Color32::from_rgba_unmultiplied(active.r(), active.g(), active.b(), 140)
+                    } else {
+                        Color32::from_rgb(70, 76, 90)
+                    },
+                ),
                 egui::StrokeKind::Inside,
             );
+            if has_scale && (*note % 12) == root_pc && !held(*note) {
+                painter.circle_filled(Pos2::new(key.center().x, key.bottom() - 12.0), 2.3, active);
+            }
             if let Some(letter) = label(index) {
                 painter.text(
                     key.center_bottom() - Vec2::new(0., 6.),
@@ -664,15 +865,112 @@ impl ProjectView {
     /// around the shared controls, such as Studio, call this per component.
     pub fn draw_component(&mut self, ui: &mut egui::Ui, component: &Component) {
         self.settle(ui);
+        let group_pair = self
+            .current_group_palette_name
+            .and_then(|name| self.theme.palette_pair(name));
+        let owned_effective: Option<Component> =
+            if component.palette.is_empty() && component.style.accent.is_empty() {
+                self.current_group_palette_name.map(|name| {
+                    let mut c = component.clone();
+                    c.palette = name.to_owned();
+                    c
+                })
+            } else {
+                None
+            };
+        let component = owned_effective.as_ref().unwrap_or(component);
         ui.push_id(&component.id, |ui| ui.scope(|ui| match component.kind.as_str() {
             "curve" => {
-                let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),component.height.unwrap_or(132.).clamp(64.,320.)),Sense::hover());
-                let painter=ui.painter_at(rect);painter.rect_filled(rect,6.,color(&component.style.background, Color32::from_rgb(13,20,32)));
-                for i in 1..4{let y=rect.top()+rect.height()*i as f32/4.;painter.line_segment([Pos2::new(rect.left(),y),Pos2::new(rect.right(),y)],Stroke::new(1.,Color32::from_rgb(26,26,58)));}
-                let accent=color(&component.color, color(&component.style.accent, Color32::from_rgb(167,139,250)));
+                let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),component.height.unwrap_or(112.).clamp(64.,320.)),Sense::hover());
+                let painter=ui.painter_at(rect);painter.rect_filled(rect,self.theme.control_radius,color(&component.style.background, self.theme.well));
+                for i in 1..4{let y=rect.top()+rect.height()*i as f32/4.;painter.line_segment([Pos2::new(rect.left(),y),Pos2::new(rect.right(),y)],Stroke::new(1.,self.theme.grid));}
+                let pair = widgets::resolve_palette(component, &self.theme, group_pair);
+                let accent=color(&component.color, pair.colour);
                 let points=component.points.iter().take(1024).map(|p|Pos2::new(rect.left()+p[0]*rect.width(),rect.top()+p[1]*rect.height())).collect();
-                painter.add(egui::Shape::line(points,Stroke::new(1.,accent)));
-                painter.text(rect.left_top()+Vec2::new(4.,2.),egui::Align2::LEFT_TOP,&component.label,egui::FontId::proportional(11.),color(&component.style.text, accent));
+                painter.add(egui::Shape::line(points,Stroke::new(1.5,accent)));
+                painter.text(rect.left_top()+Vec2::new(6.,4.),egui::Align2::LEFT_TOP,&component.label,egui::FontId::proportional(10.5),color(&component.style.text, accent));
+                painter.rect_stroke(rect, self.theme.control_radius, Stroke::new(1.0, self.theme.border), egui::StrokeKind::Inside);
+            }
+            "scope" => {
+                let rect = widgets_rich::draw_scope_themed(ui, component, &self.state.analysis, &self.theme, group_pair);
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "scope",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "spectrum" => {
+                let rect = widgets_rich::draw_spectrum_themed(ui, component, &self.state.analysis, &self.theme, group_pair);
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "spectrum",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "loudness" => {
+                let rect = widgets_rich::draw_loudness_themed(ui, component, &self.state.analysis, &self.theme, group_pair);
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "loudness",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "adsr" => {
+                let a_p = self.parameter(&component.attack_path);
+                let d_p = self.parameter(&component.decay_path);
+                let s_p = self.parameter(&component.sustain_path);
+                let r_p = self.parameter(&component.release_path);
+                let mut a = a_p.as_ref().map(|p| (p, p.value));
+                let mut d = d_p.as_ref().map(|p| (p, p.value));
+                let mut s = s_p.as_ref().map(|p| (p, p.value));
+                let mut r = r_p.as_ref().map(|p| (p, p.value));
+                let (rect, changed) = widgets_rich::draw_adsr_themed(
+                    ui,
+                    component,
+                    &mut a,
+                    &mut d,
+                    &mut s,
+                    &mut r,
+                    &self.theme,
+                    group_pair,
+                );
+                if changed {
+                    if let Some((p, v)) = a && v != p.value {
+                        self.change(&component.attack_path, v);
+                    }
+                    if let Some((p, v)) = d && v != p.value {
+                        self.change(&component.decay_path, v);
+                    }
+                    if let Some((p, v)) = s && v != p.value {
+                        self.change(&component.sustain_path, v);
+                    }
+                    if let Some((p, v)) = r && v != p.value {
+                        self.change(&component.release_path, v);
+                    }
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "adsr",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "chord-pads" => {
+                let mut state = self
+                    .chord_pad_states
+                    .remove(&component.id)
+                    .unwrap_or_else(|| widgets_rich::ChordPadState::from_component(component));
+                let (rect, note_events) =
+                    widgets_rich::draw_chord_pads_themed(ui, component, &mut state, &self.theme);
+                self.chord_pad_states.insert(component.id.clone(), state);
+                let owner = format!("egui:pads:{}", component.id);
+                for (note, on) in note_events {
+                    self.note(&owner, note, on);
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "chord-pads",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
             }
             "label" => {
                 egui::Frame::new().fill(color(&component.style.background, Color32::TRANSPARENT)).show(ui, |ui| {
@@ -736,7 +1034,21 @@ impl ProjectView {
                     return;
                 };
                 let mut value = parameter.value;
-                if !component.choices.is_empty() && component.widget == "segmented" {
+                if component.widget == "toggle"
+                    || (component.widget.is_empty()
+                        && component.choices.is_empty()
+                        && parameter.discrete
+                        && parameter.min == 0.0
+                        && parameter.max == 1.0)
+                {
+                    let rect = widgets::draw_toggle_themed(ui, component, &mut value, &self.theme);
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "toggle",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if !component.choices.is_empty() && component.widget == "segmented" {
                     let rect = widgets::draw_segmented_themed(ui, component, &mut value, &self.theme);
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
@@ -746,11 +1058,12 @@ impl ProjectView {
                     }));
                 } else if !component.choices.is_empty() {
                     let visuals = ui.visuals_mut();
-                    visuals.override_text_color = Some(color(&component.style.text, Color32::from_rgb(218,225,240)));
-                    visuals.widgets.inactive.bg_fill = color(&component.style.background, visuals.widgets.inactive.bg_fill);
-                    visuals.widgets.inactive.weak_bg_fill = color(&component.style.background, visuals.widgets.inactive.weak_bg_fill);
-                    visuals.widgets.inactive.bg_stroke.color = color(&component.style.accent, visuals.widgets.inactive.bg_stroke.color);
-                    visuals.selection.bg_fill = color(&component.style.accent, visuals.selection.bg_fill);
+                    let pair = widgets::resolve_palette(component, &self.theme, group_pair);
+                    visuals.override_text_color = Some(color(&component.style.text, self.theme.text));
+                    visuals.widgets.inactive.bg_fill = color(&component.style.background, self.theme.control);
+                    visuals.widgets.inactive.weak_bg_fill = color(&component.style.background, self.theme.control);
+                    visuals.widgets.inactive.bg_stroke.color = pair.colour;
+                    visuals.selection.bg_fill = pair.colour;
                     let choice_value = |index: usize| component.choice_values.get(index).copied().unwrap_or(index as f64);
                     let choices = |ui: &mut egui::Ui, value: &mut f64| {
                             for (index, choice) in component.choices.iter().enumerate() {
@@ -767,7 +1080,7 @@ impl ProjectView {
                     };
                     // A choice names its control, like a slider: two "Off"
                     // menus must not be indistinguishable.
-                    let muted = color(&component.style.text, Color32::from_rgb(218,225,240)).gamma_multiply(0.65);
+                    let muted = color(&component.style.text, self.theme.text_muted);
                     if component.inline_choices {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.;
@@ -796,19 +1109,6 @@ impl ProjectView {
                             "kind":"choice","rect":[rect.min.x,rect.min.y,rect.width(),rect.height()],
                             "value":value,"choices":component.choices,"choiceValues":component.choice_values}));
                     }
-                } else if component.widget == "toggle"
-                    || (component.widget.is_empty()
-                        && parameter.discrete
-                        && parameter.min == 0.0
-                        && parameter.max == 1.0)
-                {
-                    let rect = widgets::draw_toggle_themed(ui, component, &mut value, &self.theme);
-                    self.control_geometry.push(serde_json::json!({
-                        "path": component.path,
-                        "kind": "toggle",
-                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
-                        "value": value
-                    }));
                 } else if component.widget == "numberbox" {
                     let rect = widgets::draw_numberbox_themed(
                         ui,
@@ -878,8 +1178,14 @@ impl ProjectView {
                     value = value.clamp(parameter.min, parameter.max);
                     let painter = ui.painter();
                     let r = self.theme.control_radius;
-                    let track_bg = color(&component.style.background, self.theme.well);
-                    let fill_col = color(&component.style.accent, self.theme.accent);
+                    let pair = widgets::resolve_palette(component, &self.theme, group_pair);
+                    let default_track = if self.theme.track_style == theme::TrackStyle::Tinted {
+                        pair.bg
+                    } else {
+                        self.theme.well
+                    };
+                    let track_bg = color(&component.style.background, default_track);
+                    let fill_col = pair.colour;
                     let text_color = color(&component.style.text, self.theme.text);
                     painter.rect_filled(rect, r, track_bg);
                     let t =

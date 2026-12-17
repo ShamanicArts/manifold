@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crossbeam_queue::ArrayQueue;
 use manifold_core::custom_node::NodeRegistry;
-use manifold_core::events::TimedEvent;
+use manifold_core::events::{EventKind, TimedEvent};
 use manifold_native::capture_mailbox::{AudioCaptureWorker, CaptureMailbox, CapturedWindow};
 use manifold_native::host_buffers::{HostBuffers, IoHostBuffers};
 use manifold_native::host_transport::{CaptureWindow, HostBarClock};
@@ -145,6 +145,15 @@ pub struct InstalledScript {
     pub call_generation: Option<u64>,
 }
 
+/// Bounded, lock-free MIDI event pushed from an editor's on-screen keyboard
+/// or chord pads and drained on the audio thread with zero allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuiMidiEvent {
+    NoteOn { note: u8, velocity: u8 },
+    NoteOff { note: u8 },
+    Panic,
+}
+
 pub struct GraphHost<E> {
     pub product: ProductMeta,
     pub current: AtomicPtr<GraphRuntime<E>>,
@@ -155,6 +164,7 @@ pub struct GraphHost<E> {
     pub live_routes: RouteMailbox,
     pub live_parameters: ParameterMailbox,
     pub live_events: EventMailbox,
+    pub gui_midi: ArrayQueue<GuiMidiEvent>,
     pub retired: ArrayQueue<usize>,
     pub active: AtomicBool,
     pub processing: AtomicBool,
@@ -226,6 +236,7 @@ impl<E> GraphHost<E> {
             live_routes: RouteMailbox::new(),
             live_parameters: ParameterMailbox::new(),
             live_events: EventMailbox::new(),
+            gui_midi: ArrayQueue::new(128),
             retired: ArrayQueue::new(retire_capacity.max(1)),
             active: AtomicBool::new(false),
             processing: AtomicBool::new(false),
@@ -249,6 +260,71 @@ impl<E> GraphHost<E> {
 
     pub fn registry(&self) -> &Arc<NodeRegistry> {
         &self.registry
+    }
+
+    /// Push one editor MIDI event into the lock-free audio queue.
+    pub fn push_gui_midi(&self, event: GuiMidiEvent) -> bool {
+        self.gui_midi.push(event).is_ok()
+    }
+
+    /// Drain queued editor MIDI events onto `runtime.events` on the audio
+    /// thread with zero locks and zero heap allocations.
+    pub fn drain_gui_midi(&self, runtime: &mut GraphRuntime<E>) {
+        if runtime.midi_nodes.is_empty() && runtime.midi_node.is_none() {
+            while self.gui_midi.pop().is_some() {}
+            return;
+        }
+        while let Some(ev) = self.gui_midi.pop() {
+            let kind = match ev {
+                GuiMidiEvent::NoteOn { note, velocity } => EventKind::NoteOn {
+                    channel: 0,
+                    note: note.min(127),
+                    velocity: velocity.clamp(1, 127),
+                },
+                GuiMidiEvent::NoteOff { note } => EventKind::NoteOff {
+                    channel: 0,
+                    note: note.min(127),
+                },
+                GuiMidiEvent::Panic => EventKind::AllNotesOff,
+            };
+            if !runtime.midi_nodes.is_empty() {
+                for &node in &runtime.midi_nodes {
+                    if runtime.events.len() < runtime.events.capacity() {
+                        runtime.events.push(TimedEvent {
+                            node,
+                            offset: 0,
+                            kind,
+                        });
+                    }
+                }
+            } else if let Some(node) = runtime.midi_node
+                && runtime.events.len() < runtime.events.capacity()
+            {
+                runtime.events.push(TimedEvent {
+                    node,
+                    offset: 0,
+                    kind,
+                });
+            }
+        }
+    }
+
+    /// Snapshot live audio analysis (`rms`, `peak`, `bands`, `waveform`, `peakHz`)
+    /// from the lock-free mailboxes for editor scopes, FFTs, and meters.
+    pub fn analysis_json(&self) -> serde_json::Value {
+        let rms = f32::from_bits(self.output_rms.load(Ordering::Relaxed));
+        if let Some(spectrum) = self.output_spectrum.snapshot() {
+            serde_json::json!({
+                "rms": rms,
+                "peak": spectrum.peak,
+                "bands": spectrum.bands.as_slice(),
+                "waveform": spectrum.waveform.as_slice(),
+                "peakHz": spectrum.peak_hz,
+                "sampleRate": spectrum.sample_rate
+            })
+        } else {
+            serde_json::json!({ "rms": rms })
+        }
     }
 
     /// Record the active runtime's latency in samples; flags `latency_changed`

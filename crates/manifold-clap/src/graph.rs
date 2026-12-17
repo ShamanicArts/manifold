@@ -209,6 +209,7 @@ impl Instance {
             let slot = id.checked_sub(HOST_SLOT_BASE)? as usize;
             control["normalized"] = serde_json::Value::from(*values.get(&slot)?);
         }
+        document["analysis"] = self.core.analysis_json();
         Some(document)
     }
 
@@ -2011,6 +2012,7 @@ unsafe extern "C" fn process(
     } else {
         None
     };
+    instance.core.drain_gui_midi(runtime);
     let scripted_event = instance.live_events.merge(
         &runtime.prepared.processor,
         &mut runtime.events,

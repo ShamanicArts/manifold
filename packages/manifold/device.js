@@ -75,6 +75,7 @@ export function createDevice({ id, name } = {}) {
     face: [],
     paint: null,
     webView: null,
+    theme: null,
   };
   const boundary = (direction, key, kind, options = {}) => {
     named(key);
@@ -192,8 +193,12 @@ export function createDevice({ id, name } = {}) {
     input: (key, kind, options) => boundary('inputs', key, kind, options),
     output: (key, kind, options) => boundary('outputs', key, kind, options),
     toPresentation() {
-      const { view, webView } = lowerDevice(device);
-      return webView ? { view, webView } : { view };
+      const { view, webView, theme } = lowerDevice(device);
+      return {
+        view,
+        ...(theme ? { theme } : {}),
+        ...(webView ? { webView } : {}),
+      };
     },
     toProjectJson() {
       return JSON.stringify(lowerDevice(device).project);
@@ -320,6 +325,12 @@ export function createDevice({ id, name } = {}) {
     present(paint) {
       if (typeof paint !== 'function') fail('present expects a paint function');
       state.paint = paint;
+      return device;
+    },
+    // Default House UI theme applied identically by browser and native renderers.
+    theme(themeId) {
+      if (typeof themeId !== 'string' || !themeId.trim()) fail('theme expects a theme ID');
+      state.theme = themeId.trim();
       return device;
     },
     // A custom web face: a module with a default createView export, its exact

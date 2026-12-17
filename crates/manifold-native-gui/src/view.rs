@@ -180,7 +180,7 @@ impl PluginView {
 
     /// Suggested logical `(width, height)` fitted to the device's authored face.
     pub fn preferred_size(&self) -> Option<(u32, u32)> {
-        self.face.as_ref().map(|f| (560, f.preferred_height()))
+        self.face.as_ref().map(PluginFace::preferred_size)
     }
 
     /// Run egui once at `time` seconds, paint, and turn its commands into
@@ -203,6 +203,8 @@ impl PluginView {
         let face = &mut self.face;
         let mut chosen_preset: Option<usize> = None;
         let mut chosen_theme: Option<ThemeId> = None;
+        let mut chosen_ab: Option<bool> = None;
+        let mut copy_ab = false;
         let mut output = self.context.run_ui(input, |ui| {
             ui.ctx().set_theme(if view.theme.light {
                 egui::Theme::Light
@@ -239,6 +241,23 @@ impl PluginView {
                                         }
                                     });
                             }
+                            ui.separator();
+                            let is_b = face.is_slot_b();
+                            if ui.selectable_label(!is_b, "A").clicked() {
+                                chosen_ab = Some(false);
+                            }
+                            if ui.selectable_label(is_b, "B").clicked() {
+                                chosen_ab = Some(true);
+                            }
+                            if ui
+                                .small_button(if is_b { "B>A" } else { "A>B" })
+                                .on_hover_text(
+                                    "Copy active parameter state to the other compare slot",
+                                )
+                                .clicked()
+                            {
+                                copy_ab = true;
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -270,6 +289,16 @@ impl PluginView {
         if let Some(theme_id) = chosen_theme {
             self.view.set_theme(Theme::preset(theme_id));
             self.dirty = true;
+        }
+        if let Some(to_b) = chosen_ab
+            && let Some(face) = self.face.as_mut()
+        {
+            let gestures = face.select_ab(to_b);
+            self.outbound.extend(gestures.iter().map(|g| g.line()));
+            self.dirty = true;
+        }
+        if copy_ab && let Some(face) = self.face.as_mut() {
+            face.copy_ab();
         }
         if let Some(index) = chosen_preset
             && let Some(face) = self.face.as_mut()
