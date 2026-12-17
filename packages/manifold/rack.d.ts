@@ -63,6 +63,7 @@ export interface Rack {
   ): Rack;
   remove(key: string): Rack;
   move(key: string, toIndex: number): Rack;
+  reorder(keys: readonly string[]): Rack;
   bypass(key: string, bypassed: boolean): Rack;
   setLayout(key: string, rect: Partial<RackModuleLayout>): Rack;
   patch(
