@@ -759,10 +759,22 @@ export class PreparedGraphRuntime {
   }
   /// Presentation meters of one node after the latest block (NaN where a band
   /// does not exist); the meaning of each band belongs to the node kind.
-  readNodeMeters(nodeId, count = 8) {
+  async readNodeMeters(nodeId, count = 8) {
     if (!this.ready || this.closed || !Number.isInteger(nodeId))
       throw new Error('Prepared graph host is not ready');
-    return this.send(this.node.port, { type: 'node-meters', nodeId, count });
+    const res = await this.send(this.node.port, { type: 'node-meters', nodeId, count });
+    return Float32Array.from(res?.values ?? []);
+  }
+  async sendNodeCommand(nodeId, opcode, args = []) {
+    if (!this.ready || this.closed || !Number.isInteger(nodeId))
+      throw new Error('Prepared graph host is not ready');
+    const res = await this.send(this.node.port, {
+      type: 'node-command',
+      nodeId,
+      opcode: opcode | 0,
+      args: Array.from(args, Number),
+    });
+    return Boolean(res?.accepted);
   }
   async snapshotLoop(nodeId) {
     if (!this.ready || this.closed || !Number.isInteger(nodeId))

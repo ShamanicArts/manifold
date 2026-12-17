@@ -52,6 +52,7 @@ export interface StartedDevice
     | 'getControl'
     | 'onControl'
     | 'readMeters'
+    | 'sendCommand'
     | 'readTap'
     | 'close'
   > {

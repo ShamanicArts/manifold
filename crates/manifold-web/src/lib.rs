@@ -390,7 +390,7 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
             resource_export: vec![0.0; capacity * 2 + 16],
             resource_export_meta_len: 0,
             resource_export_data_len: 0,
-            command_args: vec![0.0; 64],
+            command_args: vec![0.0; 1024],
         });
     });
     1

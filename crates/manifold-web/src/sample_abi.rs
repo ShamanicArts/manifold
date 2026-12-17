@@ -4,7 +4,7 @@ use super::*;
 /// 48 kHz stereo. Larger assets must be streamed by the node's own protocol.
 const MAX_RESOURCE_FLOATS: usize = 48_000 * 600 * 2;
 /// Maximum f32 arguments for one node command.
-const MAX_COMMAND_ARGS: usize = 64;
+const MAX_COMMAND_ARGS: usize = 1024;
 
 /// Stage a typed resource (`manifold_node::resource` kind) for a pack/custom
 /// node. Returns a pointer to `meta_len + data_len` floats (meta first), or null.

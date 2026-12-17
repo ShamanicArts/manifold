@@ -198,3 +198,27 @@ export type {
 } from './grid.js';
 export { mountRack } from './rack.js';
 export type { RackHostSpec, RackHostHandle } from './rack.js';
+export {
+  mountTransportBar,
+  mountTimeline,
+  mountAutomationCurve,
+  mountClipLauncher,
+  mountChannelStrip,
+} from './daw-widgets.js';
+export type {
+  TransportBarSpec,
+  TransportBarHandle,
+  TimelineClip,
+  TimelineTrack,
+  TimelineSpec,
+  TimelineHandle,
+  AutomationPoint,
+  AutomationCurveSpec,
+  AutomationCurveHandle,
+  LauncherClip,
+  LauncherScene,
+  ClipLauncherSpec,
+  ClipLauncherHandle,
+  ChannelStripSpec,
+  ChannelStripHandle,
+} from './daw-widgets.js';

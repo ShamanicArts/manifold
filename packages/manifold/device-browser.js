@@ -406,6 +406,13 @@ export class BrowserDeviceHost {
     return this.#host.readNodeMeters(nodeId, count);
   }
 
+  /** Apply a bounded node-defined command (`CustomNode::apply_command`, e.g. updating `midiClip` notes or `automationLane` breakpoints live). */
+  async sendCommand(processorOrKey, opcode, args = []) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'sendCommand');
+    return this.#host.sendNodeCommand(nodeId, opcode, args);
+  }
+
   /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
   async readTap(processorOrKey, frames = 512) {
     this.#requireReady();
