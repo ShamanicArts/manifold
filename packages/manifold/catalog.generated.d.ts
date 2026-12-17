@@ -351,6 +351,54 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
     readonly capabilities: { readonly transfersLiveState: true };
   };
+  readonly "foa-binaural": {
+    readonly code: 136;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }];
+    readonly outputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "foa-decoder": {
+    readonly code: 137;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }];
+    readonly outputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "rear"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "foa-encoder": {
+    readonly code: 134;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];
+    readonly outputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "foa-mixer": {
+    readonly code: 138;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "a"; readonly signal: "ambisonics" }, { readonly name: "b"; readonly signal: "ambisonics" }, { readonly name: "c"; readonly signal: "ambisonics" }, { readonly name: "d"; readonly signal: "ambisonics" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }];
+    readonly outputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "foa-reverb": {
+    readonly code: 139;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }];
+    readonly outputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "foa-rotator": {
+    readonly code: 135;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }];
+    readonly outputs: readonly [{ readonly name: "foa"; readonly signal: "ambisonics" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "formant-filter": {
     readonly code: 46;
     readonly args: {  };
@@ -927,6 +975,14 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "spatial-panner": {
+    readonly code: 140;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];
+    readonly outputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "spectrum-analyzer": {
     readonly code: 21;
     readonly args: { readonly a: 1; readonly b: 0.85; };
@@ -1064,6 +1120,6 @@ export declare const PORT_CATALOG: {
   };
 };
 export type PrimitiveType = keyof typeof PORT_CATALOG;
-export type SignalType = "audio" | "control" | "midi" | "partials";
+export type SignalType = "audio" | "control" | "midi" | "partials" | "ambisonics";
 export interface PortDescription { readonly name: string; readonly signal: SignalType; readonly parameter?: number; }
 export type PrimitiveDescription = typeof PORT_CATALOG[PrimitiveType];

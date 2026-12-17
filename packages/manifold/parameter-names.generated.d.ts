@@ -234,4 +234,18 @@ export interface NamedParameters {
   'plucked-string': 'freqHz' | 'decay' | 'brightness' | 'pickPosition' | 'stiffness' | 'bowPressure' | 'stereoWidth' | 'level' | 'trigger';
   /** mode [int 0..2, def 0], rateHz [0.05..20, def 1], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], preset [int 0..4, def 0], bipolar [int 0..1, def 0], smoothMs [0..50, def 1.5] */
   'mseg': 'mode' | 'rateHz' | 'sync' | 'division' | 'tempo' | 'preset' | 'bipolar' | 'smoothMs';
+  /** azimuth [-180..180, def 0], elevation [-90..90, def 0], distance [0.25..50, def 1], spread [0..180, def 0], rolloff [0..2, def 1], airAbsorption [0..1, def 0.35], doppler [0..1, def 0], orderWeight [0..1, def 1] */
+  'foa-encoder': 'azimuth' | 'elevation' | 'distance' | 'spread' | 'rolloff' | 'airAbsorption' | 'doppler' | 'orderWeight';
+  /** yaw [-180..180, def 0], pitch [-90..90, def 0], roll [-180..180, def 0], smoothingMs [0..100, def 8] */
+  'foa-rotator': 'yaw' | 'pitch' | 'roll' | 'smoothingMs';
+  /** headWidth [0.5..1.5, def 1], pinnaDepth [0..1, def 0.7], nearField [0..1, def 0.5], mix [0..1, def 1] */
+  'foa-binaural': 'headWidth' | 'pinnaDepth' | 'nearField' | 'mix';
+  /** layout [int 0..4, def 0], width [0..2, def 1], maxRe [0..1, def 0.75], gainDb [-24..12, def 0] */
+  'foa-decoder': 'layout' | 'width' | 'maxRe' | 'gainDb';
+  /** gainA [0..2, def 1], gainB [0..2, def 1], gainC [0..2, def 1], gainD [0..2, def 1], master [0..2, def 1] */
+  'foa-mixer': 'gainA' | 'gainB' | 'gainC' | 'gainD' | 'master';
+  /** decay [0.2..20, def 2.8], size [0.3..3, def 1], damping [600..18000, def 6500], diffusion [0..1, def 0.65], earlyLevel [0..1, def 0.45], tailSwirl [-180..180, def 0], mix [0..1, def 0.4] */
+  'foa-reverb': 'decay' | 'size' | 'damping' | 'diffusion' | 'earlyLevel' | 'tailSwirl' | 'mix';
+  /** azimuth [-180..180, def 0], elevation [-90..90, def 0], distance [0.25..50, def 1], rolloff [0..2, def 1], airAbsorption [0..1, def 0.35], occlusion [0..1, def 0], doppler [0..1, def 0], binaural [0..1, def 1] */
+  'spatial-panner': 'azimuth' | 'elevation' | 'distance' | 'rolloff' | 'airAbsorption' | 'occlusion' | 'doppler' | 'binaural';
 }

@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 129] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 136] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -916,6 +916,55 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 129] = [
     WorkspaceType {
         id: "mseg",
         code: 133,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "foa-encoder",
+        code: 134,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "foa-rotator",
+        code: 135,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "foa-binaural",
+        code: 136,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "foa-decoder",
+        code: 137,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "foa-mixer",
+        code: 138,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "foa-reverb",
+        code: 139,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "spatial-panner",
+        code: 140,
         a: 0.0,
         b: 0.0,
         arg_count: 0,

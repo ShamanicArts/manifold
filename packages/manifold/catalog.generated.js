@@ -3766,6 +3766,520 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "foa-binaural": {
+    "args": {},
+    "code": 136,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 1.5,
+        "min": 0.5
+      },
+      {
+        "default": 0.7,
+        "discrete": false,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.5,
+        "discrete": false,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "foa-decoder": {
+    "args": {},
+    "code": 137,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "rear",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 4.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 1,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.75,
+        "discrete": false,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 12.0,
+        "min": -24.0
+      }
+    ]
+  },
+  "foa-encoder": {
+    "args": {},
+    "code": 134,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 0,
+        "max": 180.0,
+        "min": -180.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 90.0,
+        "min": -90.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 50.0,
+        "min": 0.25
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 180.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 4,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.35,
+        "discrete": false,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 7,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "foa-mixer": {
+    "args": {},
+    "code": 138,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "a",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "b",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "c",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "d",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 1,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 3,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 4,
+        "max": 2.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "foa-reverb": {
+    "args": {},
+    "code": 139,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 2.8,
+        "discrete": false,
+        "id": 0,
+        "max": 20.0,
+        "min": 0.2
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 1,
+        "max": 3.0,
+        "min": 0.3
+      },
+      {
+        "default": 6500.0,
+        "discrete": false,
+        "id": 2,
+        "max": 18000.0,
+        "min": 600.0
+      },
+      {
+        "default": 0.65,
+        "discrete": false,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.45,
+        "discrete": false,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 5,
+        "max": 180.0,
+        "min": -180.0
+      },
+      {
+        "default": 0.4,
+        "discrete": false,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "foa-rotator": {
+    "args": {},
+    "code": 135,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "foa",
+        "signal": "ambisonics"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 0,
+        "max": 180.0,
+        "min": -180.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 90.0,
+        "min": -90.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 2,
+        "max": 180.0,
+        "min": -180.0
+      },
+      {
+        "default": 8.0,
+        "discrete": false,
+        "id": 3,
+        "max": 100.0,
+        "min": 0.0
+      }
+    ]
+  },
   "formant-filter": {
     "args": {},
     "code": 46,
@@ -9970,6 +10484,121 @@ export const PORT_CATALOG = {
         "id": 1,
         "max": 1024.0,
         "min": 1.0
+      }
+    ]
+  },
+  "spatial-panner": {
+    "args": {},
+    "code": 140,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 0,
+        "max": 180.0,
+        "min": -180.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 90.0,
+        "min": -90.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 50.0,
+        "min": 0.25
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 3,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.35,
+        "discrete": false,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 7,
+        "max": 1.0,
+        "min": 0.0
       }
     ]
   },

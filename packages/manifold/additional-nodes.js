@@ -691,4 +691,83 @@ export const ADDITIONAL_NODES = {
       { id: 7, label: 'Smooth', unit: 'ms' },
     ],
   },
+  'foa-encoder': {
+    label: 'FOA encoder',
+    parameters: [
+      { id: 0, label: 'Azimuth', unit: 'deg' },
+      { id: 1, label: 'Elevation', unit: 'deg' },
+      { id: 2, label: 'Distance', unit: 'm' },
+      { id: 3, label: 'Spread', unit: 'deg' },
+      { id: 4, label: 'Rolloff' },
+      { id: 5, label: 'Air absorption' },
+      { id: 6, label: 'Doppler' },
+      { id: 7, label: 'Directivity' },
+    ],
+  },
+  'foa-rotator': {
+    label: 'FOA rotator',
+    parameters: [
+      { id: 0, label: 'Yaw', unit: 'deg' },
+      { id: 1, label: 'Pitch', unit: 'deg' },
+      { id: 2, label: 'Roll', unit: 'deg' },
+      { id: 3, label: 'Smoothing', unit: 'ms' },
+    ],
+  },
+  'foa-binaural': {
+    label: 'FOA binaural',
+    parameters: [
+      { id: 0, label: 'Head width', unit: 'x' },
+      { id: 1, label: 'Pinna depth' },
+      { id: 2, label: 'Near field' },
+      { id: 3, label: 'Binaural mix' },
+    ],
+  },
+  'foa-decoder': {
+    label: 'FOA decoder',
+    parameters: [
+      {
+        id: 0,
+        label: 'Layout',
+        choices: ['Cardioid', 'Blumlein', 'MidSide', 'Quad', 'Surround51'],
+      },
+      { id: 1, label: 'Width' },
+      { id: 2, label: 'Max-rE' },
+      { id: 3, label: 'Gain', unit: 'dB' },
+    ],
+  },
+  'foa-mixer': {
+    label: 'FOA mixer',
+    parameters: [
+      { id: 0, label: 'Bus A' },
+      { id: 1, label: 'Bus B' },
+      { id: 2, label: 'Bus C' },
+      { id: 3, label: 'Bus D' },
+      { id: 4, label: 'Master' },
+    ],
+  },
+  'foa-reverb': {
+    label: 'FOA reverb',
+    parameters: [
+      { id: 0, label: 'Decay', unit: 's' },
+      { id: 1, label: 'Size', unit: 'x' },
+      { id: 2, label: 'Damping', unit: 'Hz' },
+      { id: 3, label: 'Diffusion' },
+      { id: 4, label: 'Early' },
+      { id: 5, label: 'Tail swirl', unit: 'deg/s' },
+      { id: 6, label: 'Mix' },
+    ],
+  },
+  'spatial-panner': {
+    label: 'Spatial panner',
+    parameters: [
+      { id: 0, label: 'Azimuth', unit: 'deg' },
+      { id: 1, label: 'Elevation', unit: 'deg' },
+      { id: 2, label: 'Distance', unit: 'm' },
+      { id: 3, label: 'Rolloff' },
+      { id: 4, label: 'Air absorption' },
+      { id: 5, label: 'Occlusion' },
+      { id: 6, label: 'Doppler' },
+      { id: 7, label: 'Binaural' },
+    ],
+  },
 };

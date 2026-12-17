@@ -39,6 +39,17 @@ const FX_TYPES = Object.freeze([
 // Modern synthesis generators served by `packs/manifold-synth.wasm` over `manifold-node-v1`.
 const SYNTH_TYPES = Object.freeze(['fm-operator', 'mseg', 'plucked-string', 'wavetable-osc']);
 
+// Spatial & First-Order Ambisonics (ACN/SN3D) nodes served by `packs/manifold-spatial.wasm`.
+const SPATIAL_TYPES = Object.freeze([
+  'foa-binaural',
+  'foa-decoder',
+  'foa-encoder',
+  'foa-mixer',
+  'foa-reverb',
+  'foa-rotator',
+  'spatial-panner',
+]);
+
 // Spectral, phase-vocoder, granular, and additive/partial nodes served by
 // `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).
 const SPECTRAL_TYPES = Object.freeze([
@@ -114,6 +125,11 @@ export const PACK_MANIFEST = Object.freeze({
     id: 'manifold-synth',
     url: new URL('./runtime/packs/manifold-synth.wasm', import.meta.url),
     types: packTypes(SYNTH_TYPES),
+  }),
+  'manifold-spatial': Object.freeze({
+    id: 'manifold-spatial',
+    url: new URL('./runtime/packs/manifold-spatial.wasm', import.meta.url),
+    types: packTypes(SPATIAL_TYPES),
   }),
   'manifold-spectral': Object.freeze({
     id: 'manifold-spectral',
