@@ -12,6 +12,26 @@ pub enum ThemeId {
     Phosphor,
 }
 
+impl ThemeId {
+    pub const ALL: [ThemeId; 5] = [
+        ThemeId::ManifoldSlate,
+        ThemeId::StudioCharcoal,
+        ThemeId::Eurorack,
+        ThemeId::DaylightLab,
+        ThemeId::Phosphor,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ThemeId::ManifoldSlate => "Manifold Slate",
+            ThemeId::StudioCharcoal => "Studio Charcoal",
+            ThemeId::Eurorack => "Eurorack",
+            ThemeId::DaylightLab => "Daylight Lab",
+            ThemeId::Phosphor => "Phosphor",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToggleStyle {
     Led,

@@ -130,11 +130,22 @@ pub fn draw_toggle_themed(
     rect
 }
 
-/// Port of `segmented.lua`: rounded multi-segment selector bar (radius 4).
+/// Port of `segmented.lua`: multi-segment selector bar using active Manifold `Theme`.
 pub fn draw_segmented(ui: &mut egui::Ui, component: &Component, value: &mut f64) -> Rect {
+    draw_segmented_themed(ui, component, value, &Theme::default())
+}
+
+pub fn draw_segmented_themed(
+    ui: &mut egui::Ui,
+    component: &Component,
+    value: &mut f64,
+    theme: &Theme,
+) -> Rect {
     let count = component.choices.len().max(1);
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), theme.control_height),
+        Sense::click(),
+    );
     let choice_value = |index: usize| {
         component
             .choice_values
@@ -152,11 +163,12 @@ pub fn draw_segmented(ui: &mut egui::Ui, component: &Component, value: &mut f64)
             *value = choice_value(idx);
         }
     }
-    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
-    let selected_bg = parse_hex(&component.style.accent, Color32::from_rgb(56, 189, 248));
-    let text_col = parse_hex(&component.style.text, Color32::from_rgb(226, 232, 240));
+    let bg = parse_hex(&component.style.background, theme.well);
+    let selected_bg = parse_hex(&component.style.accent, theme.accent);
+    let text_col = parse_hex(&component.style.text, theme.text_muted);
+    let r = theme.control_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_filled(rect, r, bg);
 
     let cell_w = rect.width() / count as f32;
     for (index, label) in component.choices.iter().enumerate() {
@@ -167,7 +179,7 @@ pub fn draw_segmented(ui: &mut egui::Ui, component: &Component, value: &mut f64)
         let active = (*value - choice_value(index)).abs() < 1e-6;
         let disabled = component.disabled_choices.contains(&index);
         if active {
-            painter.rect_filled(cell.shrink(1.0), 3.0, selected_bg);
+            painter.rect_filled(cell.shrink(1.0), (r - 0.5).max(0.0), selected_bg);
         }
         if index > 0 {
             painter.line_segment(
@@ -175,13 +187,13 @@ pub fn draw_segmented(ui: &mut egui::Ui, component: &Component, value: &mut f64)
                     Pos2::new(cell.left(), rect.top() + 2.0),
                     Pos2::new(cell.left(), rect.bottom() - 2.0),
                 ],
-                Stroke::new(1.0, brighten(bg, 22)),
+                Stroke::new(1.0, theme.border),
             );
         }
         let fg = if disabled {
-            Color32::from_rgb(71, 85, 105)
+            theme.text_dim
         } else if active {
-            Color32::from_rgb(8, 16, 24)
+            theme.accent_ink
         } else {
             text_col
         };
@@ -189,26 +201,31 @@ pub fn draw_segmented(ui: &mut egui::Ui, component: &Component, value: &mut f64)
             cell.center(),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(11.5),
+            FontId::proportional(11.0),
             fg,
         );
     }
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, brighten(bg, 24)),
-        StrokeKind::Inside,
-    );
+    painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
     rect
 }
 
-/// Port of `numberbox.lua`: rounded box with flanking `−`/`+` buttons,
+/// Port of `numberbox.lua`: box with flanking `−`/`+` buttons,
 /// vertical divider lines, top 9.5px label + 12.5px colored value, vertical drag & dblclick reset.
 pub fn draw_numberbox(
     ui: &mut egui::Ui,
     component: &Component,
     parameter: &Parameter,
     value: &mut f64,
+) -> Rect {
+    draw_numberbox_themed(ui, component, parameter, value, &Theme::default())
+}
+
+pub fn draw_numberbox_themed(
+    ui: &mut egui::Ui,
+    component: &Component,
+    parameter: &Parameter,
+    value: &mut f64,
+    theme: &Theme,
 ) -> Rect {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), 34.0),
@@ -241,25 +258,26 @@ pub fn draw_numberbox(
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
 
-    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
-    let accent = parse_hex(&component.style.accent, Color32::from_rgb(56, 189, 248));
+    let bg = parse_hex(&component.style.background, theme.well);
+    let accent = parse_hex(&component.style.accent, theme.accent);
+    let r = theme.control_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_filled(rect, r, bg);
     painter.line_segment(
         [
             Pos2::new(rect.left() + btn_w, rect.top() + 3.0),
             Pos2::new(rect.left() + btn_w, rect.bottom() - 3.0),
         ],
-        Stroke::new(1.0, brighten(bg, 30)),
+        Stroke::new(1.0, theme.border),
     );
     painter.line_segment(
         [
             Pos2::new(rect.right() - btn_w, rect.top() + 3.0),
             Pos2::new(rect.right() - btn_w, rect.bottom() - 3.0),
         ],
-        Stroke::new(1.0, brighten(bg, 30)),
+        Stroke::new(1.0, theme.border),
     );
-    let muted = Color32::from_rgb(148, 163, 184);
+    let muted = theme.text_muted;
     painter.text(
         Pos2::new(rect.left() + btn_w * 0.5, rect.center().y),
         Align2::CENTER_CENTER,
@@ -304,20 +322,20 @@ pub fn draw_numberbox(
         text,
         FontId::proportional(12.5),
         if response.dragged() {
-            brighten(accent, 28)
+            brighten(accent, 22)
         } else {
             accent
         },
     );
     painter.rect_stroke(
         rect,
-        4.0,
+        r,
         Stroke::new(
             1.0,
             if response.dragged() {
                 accent
             } else {
-                brighten(bg, 22)
+                theme.border
             },
         ),
         StrokeKind::Inside,
@@ -332,6 +350,16 @@ pub fn draw_knob(
     parameter: &Parameter,
     value: &mut f64,
 ) -> Rect {
+    draw_knob_themed(ui, component, parameter, value, &Theme::default())
+}
+
+pub fn draw_knob_themed(
+    ui: &mut egui::Ui,
+    component: &Component,
+    parameter: &Parameter,
+    value: &mut f64,
+    theme: &Theme,
+) -> Rect {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(68.0, 76.0), Sense::click_and_drag());
     if response.dragged() {
         let dy = -response.drag_delta().y as f64;
@@ -345,8 +373,8 @@ pub fn draw_knob(
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
 
-    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
-    let accent = parse_hex(&component.style.accent, Color32::from_rgb(34, 211, 238));
+    let bg = parse_hex(&component.style.background, theme.control);
+    let accent = parse_hex(&component.style.accent, theme.accent);
     let cx = rect.center().x;
     let cy = rect.top() + rect.height() * 0.4;
     let r = (rect.width().min(rect.height()) * 0.32).max(10.0);
@@ -362,7 +390,7 @@ pub fn draw_knob(
         Pos2::new(cx, cy),
         r - 3.0,
         if response.hovered() {
-            brighten(bg, 10)
+            theme.control_hover
         } else {
             bg
         },
@@ -370,7 +398,7 @@ pub fn draw_knob(
     painter.circle_stroke(
         Pos2::new(cx, cy),
         r - 3.0,
-        Stroke::new(1.0, brighten(bg, 28)),
+        Stroke::new(1.0, theme.border_strong),
     );
 
     let arc_points = |from: f32, to: f32, steps: usize| -> Vec<Pos2> {
@@ -383,7 +411,7 @@ pub fn draw_knob(
     };
     painter.add(Shape::line(
         arc_points(start_rad, end_rad, 36),
-        Stroke::new(3.0, brighten(bg, 24)),
+        Stroke::new(3.0, theme.border),
     ));
     if t > 0.002 {
         painter.add(Shape::line(
@@ -391,7 +419,7 @@ pub fn draw_knob(
             Stroke::new(
                 3.0,
                 if response.dragged() {
-                    brighten(accent, 22)
+                    brighten(accent, 18)
                 } else {
                     accent
                 },
@@ -403,7 +431,7 @@ pub fn draw_knob(
             Pos2::new(cx + angle.cos() * (r * 0.25), cy + angle.sin() * (r * 0.25)),
             Pos2::new(cx + angle.cos() * (r * 0.78), cy + angle.sin() * (r * 0.78)),
         ],
-        Stroke::new(2.0, Color32::from_rgb(248, 250, 252)),
+        Stroke::new(2.0, theme.text),
     );
     let formatted = if parameter.discrete {
         format!("{:.0}", *value)
@@ -415,7 +443,7 @@ pub fn draw_knob(
         Align2::CENTER_CENTER,
         formatted,
         FontId::proportional(10.5),
-        Color32::from_rgb(226, 232, 240),
+        theme.text,
     );
     if !component.label.is_empty() {
         painter.text(
@@ -423,19 +451,29 @@ pub fn draw_knob(
             Align2::CENTER_CENTER,
             &component.label,
             FontId::proportional(9.5),
-            Color32::from_rgb(148, 163, 184),
+            theme.text_muted,
         );
     }
     rect
 }
 
-/// Port of `xypad.lua`: `#0d1420` pad with `#1a1a3a` 4×4 grid, translucent quadrant fill,
-/// crosshair, and white/accent drag handle.
+/// Port of `xypad.lua`: theme-reactive pad with 4×4 grid, translucent quadrant fill,
+/// crosshair, and drag handle.
 pub fn draw_xypad(
     ui: &mut egui::Ui,
     component: &Component,
     x_norm: &mut f64,
     y_norm: &mut f64,
+) -> (Rect, bool) {
+    draw_xypad_themed(ui, component, x_norm, y_norm, &Theme::default())
+}
+
+pub fn draw_xypad_themed(
+    ui: &mut egui::Ui,
+    component: &Component,
+    x_norm: &mut f64,
+    y_norm: &mut f64,
+    theme: &Theme,
 ) -> (Rect, bool) {
     let height = component.height.unwrap_or(188.0).clamp(96.0, 320.0);
     let (rect, response) = ui.allocate_exact_size(
@@ -451,22 +489,22 @@ pub fn draw_xypad(
         changed = true;
     }
 
-    let bg = parse_hex(&component.style.background, Color32::from_rgb(13, 20, 32));
-    let accent = parse_hex(&component.style.accent, Color32::from_rgb(34, 211, 238));
-    let grid = Color32::from_rgb(26, 26, 58);
+    let bg = parse_hex(&component.style.background, theme.well);
+    let accent = parse_hex(&component.style.accent, theme.accent);
+    let r = theme.control_radius;
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_filled(rect, r, bg);
 
     for i in 1..4 {
         let gx = rect.left() + rect.width() * i as f32 / 4.0;
         let gy = rect.top() + rect.height() * i as f32 / 4.0;
         painter.line_segment(
             [Pos2::new(gx, rect.top()), Pos2::new(gx, rect.bottom())],
-            Stroke::new(1.0, grid),
+            Stroke::new(1.0, theme.grid),
         );
         painter.line_segment(
             [Pos2::new(rect.left(), gy), Pos2::new(rect.right(), gy)],
-            Stroke::new(1.0, grid),
+            Stroke::new(1.0, theme.grid),
         );
     }
 
@@ -499,24 +537,28 @@ pub fn draw_xypad(
     let handle_col = if response.dragged() {
         accent
     } else {
-        Color32::WHITE
+        theme.text
     };
     painter.circle_filled(
         Pos2::new(px, py),
         if response.dragged() { 7.0 } else { 5.5 },
         handle_col,
     );
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, Color32::from_rgb(38, 49, 74)),
-        StrokeKind::Inside,
-    );
+    painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
     (rect, changed)
 }
 
-/// Port of `meter.lua`: horizontal or vertical rounded meter bar (`radius: 3`).
+/// Port of `meter.lua`: horizontal or vertical theme-reactive meter bar.
 pub fn draw_meter(ui: &mut egui::Ui, component: &Component, level: f64) -> Rect {
+    draw_meter_themed(ui, component, level, &Theme::default())
+}
+
+pub fn draw_meter_themed(
+    ui: &mut egui::Ui,
+    component: &Component,
+    level: f64,
+    theme: &Theme,
+) -> Rect {
     let vertical = component.orientation == "vertical";
     let size = if vertical {
         Vec2::new(14.0, component.height.unwrap_or(120.0))
@@ -524,11 +566,12 @@ pub fn draw_meter(ui: &mut egui::Ui, component: &Component, level: f64) -> Rect 
         Vec2::new(ui.available_width(), component.height.unwrap_or(12.0))
     };
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
-    let fg = parse_hex(&component.style.accent, Color32::from_rgb(34, 197, 94));
+    let bg = parse_hex(&component.style.background, theme.well);
+    let fg = parse_hex(&component.style.accent, theme.live);
     let t = level.clamp(0.0, 1.0) as f32;
+    let r = theme.control_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, 3.0, bg);
+    painter.rect_filled(rect, r, bg);
     if vertical {
         let fill_h = rect.height() * t;
         if fill_h > 0.5 {
@@ -537,7 +580,7 @@ pub fn draw_meter(ui: &mut egui::Ui, component: &Component, level: f64) -> Rect 
                     Pos2::new(rect.left(), rect.bottom() - fill_h),
                     Vec2::new(rect.width(), fill_h),
                 ),
-                3.0,
+                r,
                 fg,
             );
         }
@@ -546,33 +589,47 @@ pub fn draw_meter(ui: &mut egui::Ui, component: &Component, level: f64) -> Rect 
         if fill_w > 0.5 {
             painter.rect_filled(
                 Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height())),
-                3.0,
+                r,
                 fg,
             );
         }
     }
+    painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
     rect
 }
 
-/// Port of `button.lua`: rounded studio button (`radius: 4`), `brighten(bg, 38)` stroke,
-/// centered label + 1px drop shadow.
+/// Port of `button.lua`: theme-reactive studio action button.
 pub fn draw_button(ui: &mut egui::Ui, component: &Component) -> (Rect, bool) {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
-    let base = parse_hex(&component.style.background, Color32::from_rgb(51, 65, 85));
+    draw_button_themed(ui, component, &Theme::default())
+}
+
+pub fn draw_button_themed(ui: &mut egui::Ui, component: &Component, theme: &Theme) -> (Rect, bool) {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), theme.control_height),
+        Sense::click(),
+    );
+    let base = parse_hex(&component.style.background, theme.control);
     let bg = if response.is_pointer_button_down_on() {
-        brighten(base, -20)
+        theme.control_active
     } else if response.hovered() {
-        brighten(base, 22)
+        theme.control_hover
     } else {
         base
     };
+    let r = theme.control_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_filled(rect, r, bg);
     painter.rect_stroke(
         rect,
-        4.0,
-        Stroke::new(1.0, brighten(bg, 38)),
+        r,
+        Stroke::new(
+            1.0,
+            if response.hovered() {
+                theme.border_strong
+            } else {
+                theme.border
+            },
+        ),
         StrokeKind::Inside,
     );
     let label = if component.label.is_empty() {
@@ -580,15 +637,8 @@ pub fn draw_button(ui: &mut egui::Ui, component: &Component) -> (Rect, bool) {
     } else {
         &component.label
     };
-    let font = FontId::proportional(12.0);
-    let fg = parse_hex(&component.style.text, Color32::from_rgb(248, 250, 252));
-    painter.text(
-        rect.center() + Vec2::new(1.0, 1.0),
-        Align2::CENTER_CENTER,
-        label,
-        font.clone(),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 176),
-    );
+    let font = FontId::proportional(11.5);
+    let fg = parse_hex(&component.style.text, theme.text);
     painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
     (rect, response.clicked())
 }
