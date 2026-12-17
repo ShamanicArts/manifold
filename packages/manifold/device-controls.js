@@ -15,7 +15,18 @@ export function declareControl(device, state, key, parameter, options) {
     fail('Reuse the existing control reference for this parameter');
   if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)))
     fail('Control options must be an object');
-  const allowedKeys = ['label', 'min', 'max', 'default', 'unit', 'group', 'style', 'scale'];
+  const allowedKeys = [
+    'label',
+    'min',
+    'max',
+    'default',
+    'unit',
+    'group',
+    'style',
+    'scale',
+    'widget',
+    'palette',
+  ];
   if (options && Object.keys(options).some((k) => !allowedKeys.includes(k)))
     fail('Unknown control option');
   const refData = references.get(parameter);
@@ -68,6 +79,16 @@ export function declareControl(device, state, key, parameter, options) {
     fail('Control units must be text');
   if (merged.group !== undefined && (typeof merged.group !== 'string' || !merged.group.trim()))
     fail('Control groups must be non-empty text');
+  if (
+    merged.widget !== undefined &&
+    !['slider', 'knob', 'toggle', 'segmented', 'numberbox'].includes(merged.widget)
+  )
+    fail('Control widget must be "slider", "knob", "toggle", "segmented" or "numberbox"');
+  if (
+    merged.palette !== undefined &&
+    (typeof merged.palette !== 'string' || !merged.palette.trim())
+  )
+    fail('Control palette must be a non-empty palette name');
   if (
     merged.style !== undefined &&
     (!merged.style ||

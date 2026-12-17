@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_queue::ArrayQueue;
+use manifold_plugin_host::GuiMidiEvent;
 use manifold_plugin_host::editor::{
     CaptureLength, CreatorEdits, CreatorOutcome, EditorBackend, EditorBundle, EditorLink,
     EditorPreference, EditorRequest, EditorSession, GestureKind, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT,
@@ -43,6 +44,7 @@ struct Message {
 struct State {
     shared: Arc<GraphShared>,
     messages: ArrayQueue<Message>,
+    midi_events: ArrayQueue<GuiMidiEvent>,
     /// Non-gesture requests, applied on the UI run-loop tick.
     actions: ArrayQueue<EditorRequest>,
     link: EditorLink,
@@ -59,6 +61,7 @@ impl State {
         Arc::new(Self {
             shared,
             messages: ArrayQueue::new(MAX_MESSAGES),
+            midi_events: ArrayQueue::new(128),
             actions: ArrayQueue::new(2),
             link: EditorLink::new(),
             last_sent: AtomicU64::new(u64::MAX),
@@ -85,6 +88,17 @@ impl State {
                 while self.messages.push(message).is_err() && retry() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
+            }
+            EditorRequest::MidiNote { on, note, velocity } => {
+                let ev = if on {
+                    GuiMidiEvent::NoteOn { note, velocity }
+                } else {
+                    GuiMidiEvent::NoteOff { note }
+                };
+                let _ = self.midi_events.push(ev);
+            }
+            EditorRequest::MidiPanic => {
+                let _ = self.midi_events.push(GuiMidiEvent::Panic);
             }
             mut action => {
                 while let Err(rejected) = self.actions.push(action) {
@@ -168,6 +182,8 @@ impl State {
             },
             EditorRequest::Ready
             | EditorRequest::Gesture { .. }
+            | EditorRequest::MidiNote { .. }
+            | EditorRequest::MidiPanic
             | EditorRequest::CaptureStart { length: None, .. } => None,
         });
         let outcome = self.creator.poll(
@@ -179,6 +195,9 @@ impl State {
         );
         if let Some(outcome) = outcome {
             self.creator_result(outcome);
+        }
+        while let Some(ev) = self.midi_events.pop() {
+            self.shared.send_gui_midi(ev);
         }
         let handler = self
             .shared
@@ -273,6 +292,7 @@ impl State {
         self.last_sent.store(u64::MAX, Ordering::Release);
         self.link.close();
         while self.messages.pop().is_some() {}
+        while self.midi_events.pop().is_some() {}
         while self.actions.pop().is_some() {}
     }
 }

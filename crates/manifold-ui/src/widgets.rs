@@ -2,7 +2,7 @@
 //! (`my-plugin-experiment/manifold/ui/widgets/*.lua`), matching
 //! `@shamanicarts/manifold-ui-web/widgets.js` 1:1.
 
-use crate::theme::{Theme, ToggleStyle};
+use crate::theme::{PalettePair, Theme, ToggleStyle};
 use crate::{Component, Parameter};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
@@ -18,6 +18,34 @@ pub fn parse_hex(value: &str, fallback: Color32) -> Color32 {
     u32::from_str_radix(&value[1..], 16)
         .map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
         .unwrap_or(fallback)
+}
+
+/// Resolve a component's effective `(accent, tinted_track_bg)` pair:
+/// `component.style.accent` > `component.palette` > group palette > `theme.accent`.
+pub fn resolve_palette(
+    component: &Component,
+    theme: &Theme,
+    group_pair: Option<PalettePair>,
+) -> PalettePair {
+    if !component.style.accent.is_empty() {
+        let colour = parse_hex(&component.style.accent, theme.accent);
+        let bg = if !component.style.background.is_empty() {
+            parse_hex(&component.style.background, theme.well)
+        } else {
+            theme.well
+        };
+        return PalettePair { colour, bg };
+    }
+    if let Some(pair) = theme.palette_pair(&component.palette) {
+        return pair;
+    }
+    if let Some(pair) = group_pair {
+        return pair;
+    }
+    PalettePair {
+        colour: theme.accent,
+        bg: theme.well,
+    }
 }
 
 /// Port of `toggle.lua` with clear LED / switch / fill visual semantics
@@ -40,7 +68,7 @@ pub fn draw_toggle_themed(
         *value = if *value >= 0.5 { 0.0 } else { 1.0 };
     }
     let on = *value >= 0.5;
-    let accent = parse_hex(&component.style.accent, theme.accent);
+    let accent = resolve_palette(component, theme, None).colour;
     let r = theme.control_radius;
     let painter = ui.painter();
     let label = if component.label.is_empty() {
@@ -164,7 +192,7 @@ pub fn draw_segmented_themed(
         }
     }
     let bg = parse_hex(&component.style.background, theme.well);
-    let selected_bg = parse_hex(&component.style.accent, theme.accent);
+    let selected_bg = resolve_palette(component, theme, None).colour;
     let text_col = parse_hex(&component.style.text, theme.text_muted);
     let r = theme.control_radius;
     let painter = ui.painter();
@@ -259,7 +287,7 @@ pub fn draw_numberbox_themed(
     }
 
     let bg = parse_hex(&component.style.background, theme.well);
-    let accent = parse_hex(&component.style.accent, theme.accent);
+    let accent = resolve_palette(component, theme, None).colour;
     let r = theme.control_radius;
     let painter = ui.painter();
     painter.rect_filled(rect, r, bg);
@@ -374,7 +402,7 @@ pub fn draw_knob_themed(
     }
 
     let bg = parse_hex(&component.style.background, theme.control);
-    let accent = parse_hex(&component.style.accent, theme.accent);
+    let accent = resolve_palette(component, theme, None).colour;
     let cx = rect.center().x;
     let cy = rect.top() + rect.height() * 0.4;
     let r = (rect.width().min(rect.height()) * 0.32).max(10.0);
@@ -490,7 +518,7 @@ pub fn draw_xypad_themed(
     }
 
     let bg = parse_hex(&component.style.background, theme.well);
-    let accent = parse_hex(&component.style.accent, theme.accent);
+    let accent = resolve_palette(component, theme, None).colour;
     let r = theme.control_radius;
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, r, bg);
@@ -567,7 +595,11 @@ pub fn draw_meter_themed(
     };
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let bg = parse_hex(&component.style.background, theme.well);
-    let fg = parse_hex(&component.style.accent, theme.live);
+    let fg = if component.style.accent.is_empty() && component.palette.is_empty() {
+        theme.live
+    } else {
+        resolve_palette(component, theme, None).colour
+    };
     let t = level.clamp(0.0, 1.0) as f32;
     let r = theme.control_radius;
     let painter = ui.painter();

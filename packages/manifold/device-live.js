@@ -23,18 +23,89 @@ function liveValues(device, view, snapshot) {
   });
 }
 
-// The drawing surface for present(): controls by reference, plus labels,
-// curves and the keyboard.
+function resolveMaybePath(device, controlOrPath) {
+  if (!controlOrPath) return '';
+  if (typeof controlOrPath === 'string') return controlOrPath;
+  return deviceControlPath(device, controlOrPath);
+}
+
+// The drawing surface for present(): controls by reference, House widgets,
+// envelopes, scopes/spectra, chord pads, and scale-aware keyboards.
 export function presenter(device, paint, view) {
   return (ui, snapshot) => {
     const drawn = new Set();
+    const emitControl = (control, options = {}) => {
+      const path = deviceControlPath(device, control);
+      const declared = view.find((component) => component.path === path) ?? {};
+      drawn.add(path);
+      ui.parameter(path, { ...declared, ...options });
+    };
     const surface = Object.freeze({
-      control(control, options = {}) {
-        const path = deviceControlPath(device, control);
-        const declared = view.find((component) => component.path === path) ?? {};
-        drawn.add(path);
-        ui.parameter(path, { ...declared, ...options });
+      control: emitControl,
+      knob: (control, options = {}) => emitControl(control, { ...options, widget: 'knob' }),
+      toggle: (control, options = {}) => emitControl(control, { ...options, widget: 'toggle' }),
+      segmented: (control, options = {}) =>
+        emitControl(control, { ...options, widget: 'segmented' }),
+      numberbox: (control, options = {}) =>
+        emitControl(control, { ...options, widget: 'numberbox' }),
+      xypad(xControl, yControl, options = {}) {
+        const xPath = resolveMaybePath(device, xControl);
+        const yPath = resolveMaybePath(device, yControl);
+        if (xPath) drawn.add(xPath);
+        if (yPath) drawn.add(yPath);
+        const xDecl = view.find((c) => c.path === xPath);
+        const yDecl = view.find((c) => c.path === yPath);
+        ui.xypad({
+          ...options,
+          xPath,
+          yPath,
+          xLabel: options.xLabel ?? xDecl?.label ?? 'X',
+          yLabel: options.yLabel ?? yDecl?.label ?? 'Y',
+        });
       },
+      adsr(aOrOpts, decay, sustain, release, options = {}) {
+        const isObj =
+          aOrOpts &&
+          typeof aOrOpts === 'object' &&
+          !('path' in aOrOpts) &&
+          ('attack' in aOrOpts ||
+            'decay' in aOrOpts ||
+            'sustain' in aOrOpts ||
+            'release' in aOrOpts);
+        const {
+          attack: aCtrl,
+          decay: dCtrl,
+          sustain: sCtrl,
+          release: rCtrl,
+          ...rest
+        } = isObj ? aOrOpts : { attack: aOrOpts, decay, sustain, release, ...options };
+        const attackPath = resolveMaybePath(device, aCtrl);
+        const decayPath = resolveMaybePath(device, dCtrl);
+        const sustainPath = resolveMaybePath(device, sCtrl);
+        const releasePath = resolveMaybePath(device, rCtrl);
+        for (const p of [attackPath, decayPath, sustainPath, releasePath]) if (p) drawn.add(p);
+        ui.adsr({
+          ...rest,
+          attackPath,
+          decayPath,
+          sustainPath,
+          releasePath,
+        });
+      },
+      scope: (options = {}) => ui.scope(options),
+      spectrum: (options = {}) => ui.spectrum(options),
+      loudness: (options = {}) => ui.loudness(options),
+      meter: (options = {}) =>
+        ui.meter({
+          ...options,
+          ...(options.control ? { path: resolveMaybePath(device, options.control) } : {}),
+        }),
+      button: (options = {}) =>
+        ui.button({
+          ...options,
+          ...(options.control ? { path: resolveMaybePath(device, options.control) } : {}),
+        }),
+      chordPads: (options = {}) => ui.chordPads(options),
       label(text, options = {}) {
         if (typeof options === 'string') {
           fail(
@@ -57,6 +128,37 @@ export function presenter(device, paint, view) {
         ui.parameter(component.path, component);
     return result;
   };
+}
+
+export function createViewCollector(out) {
+  const add = (component) => out.push(component);
+  return Object.freeze({
+    parameter: (path, options = {}) =>
+      add({ ...options, id: options.id ?? path, type: 'parameter', path }),
+    control: (path, options = {}) =>
+      add({ ...options, id: options.id ?? path, type: 'control', path }),
+    label: (text, id = `label-${out.length}`, options = {}) =>
+      add({ ...options, id, type: 'label', label: String(text) }),
+    keyboard: (options = {}) => add({ ...options, id: options.id ?? 'keyboard', type: 'keyboard' }),
+    chordPads: (options = {}) =>
+      add({ ...options, id: options.id ?? `chord-pads-${out.length}`, type: 'chord-pads' }),
+    xypad: (options = {}) =>
+      add({ ...options, id: options.id ?? `xypad-${out.length}`, type: 'xypad' }),
+    adsr: (options = {}) =>
+      add({ ...options, id: options.id ?? `adsr-${out.length}`, type: 'adsr' }),
+    scope: (options = {}) =>
+      add({ ...options, id: options.id ?? `scope-${out.length}`, type: 'scope' }),
+    spectrum: (options = {}) =>
+      add({ ...options, id: options.id ?? `spectrum-${out.length}`, type: 'spectrum' }),
+    loudness: (options = {}) =>
+      add({ ...options, id: options.id ?? `loudness-${out.length}`, type: 'loudness' }),
+    meter: (options = {}) =>
+      add({ ...options, id: options.id ?? `meter-${out.length}`, type: 'meter' }),
+    button: (options = {}) =>
+      add({ ...options, id: options.id ?? `button-${out.length}`, type: 'button' }),
+    curve: (options) => add({ ...options, id: options.id ?? `curve-${out.length}`, type: 'curve' }),
+    filterResponse: (base = '', id = 'response') => add({ id, type: 'filter-response', base }),
+  });
 }
 
 export function networkHandler(device, handler, view) {

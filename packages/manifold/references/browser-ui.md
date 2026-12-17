@@ -148,11 +148,21 @@ Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`,
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
-## 4. Building Your UI — UI-Agnostic Core, Themeable Batteries-Included Kit & Diegetic Faces
+## 4. Single-View Architecture — Portable House Faces (`device.present`) & Bundled Custom Faces (`device.webView`)
 
-**Manifold is UI-agnostic.** The only architectural boundary Manifold forces is the lock-free Rust/WASM audio graph and monotonic parameter sync (`player.setControl`, `player.onControl`, `player.values`). If the user gives you a visual brief, brand identity, or asks for bespoke hardware/WebGL/React/Solid UI, follow their creative direction completely.
+**Manifold is UI-agnostic, AND single-source.** The only architectural boundary Manifold forces is the lock-free Rust/WASM audio graph and monotonic parameter sync (`player.setControl`, `player.onControl`, `player.values`). If the user gives you a visual brief, brand identity, or asks for bespoke hardware/WebGL/React/Solid UI, follow their creative direction completely.
 
-**When the user does NOT specify a custom visual style**, default to the **Manifold UI Kit** (`@shamanicarts/manifold-ui-web/project-view.css` + `@shamanicarts/manifold-ui-web`) for **every control on the page** — both DSP parameters AND app-level settings (MIDI ports, sync clock, tempo, brightness, toggles, actions, visualizers, and playable grids). Never mix unstyled browser `<input type="range">`, raw radios/checkboxes, raw `<input type="number">`, or unstyled `<select>` elements alongside Manifold widgets.
+**Always author the primary plug-in face inside `device.js` so Browser AND Native DAW plug-ins (CLAP / VST3 / AUv3) stay 1:1:**
+
+1. **Portable House UI (`device.theme(...)` + `device.present(ui, live)`):**
+   - Renders identically in Browser (`mountDeviceView(el, device, player)`) AND Zero-WebView Native Rust `egui` (`manifold export device.js --editor native`).
+   - Full portable widget surface on `ui`: `ui.scope(...)`, `ui.spectrum(...)`, `ui.loudness(...)`, `ui.adsr(a, d, s, r, opts)`, `ui.control(ctrl, { group, widget, palette })`, `ui.knob(ctrl, opts)`, `ui.toggle(ctrl, opts)`, `ui.segmented(ctrl, opts)`, `ui.numberbox(ctrl, opts)`, `ui.xypad(x, y, opts)`, `ui.meter(ctrl, opts)`, `ui.button(ctrl, opts)`, `ui.chordPads({ root, scale, chordSet, octave })`, `ui.keyboard({ firstNote, noteCount, root, scale, scaleMode })`, `ui.filterResponse(node)`, `ui.curve(...)`, `ui.label(text, opts)`.
+   - Both Browser and Native plug-ins support live presets, A/B compare, live theme switching, real-time audio scope/FFT telemetry, and playable MIDI from `chordPads` and `keyboard` into the audio thread.
+2. **Custom Web / Canvas / 3D Face (`device.webView({ role, height, dependencies, layout, source })`):**
+   - Use when building a bespoke HTML/Canvas/WebGL/diegetic face (e.g., `packages/manifold/examples/orbit.js`) that should ALSO ship inside exported CLAP/VST3/AUv3 plug-ins (`manifold export device.js --editor auto`).
+   - All `@shamanicarts/manifold-ui-web` subpaths (`/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/daw-widgets`, `/chord-pads`, `/grid`, `/rack`, `/bind`, `/control-panel`, `/diegetic`) and `three` are resolved offline through `web/editor-modules.js` and bundled into the plug-in.
+3. **Standalone browser apps (`index.html`):**
+   - If you are building a standalone browser page that is NOT exported as a native plug-in (or wrapping an app-level MIDI/sync shell around `mountDeviceView`), default to the **Manifold UI Kit** (`@shamanicarts/manifold-ui-web/project-view.css` + `@shamanicarts/manifold-ui-web`) for **every control on the page**. Never mix unstyled browser `<input type="range">`, raw radios/checkboxes, raw `<input type="number">`, or unstyled `<select>` elements alongside Manifold widgets.
 
 ### Unified ThemeTokens & Skin Packs (`theme.js` / Rust `manifold_ui::theme`)
 

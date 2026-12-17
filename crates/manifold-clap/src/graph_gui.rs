@@ -406,6 +406,17 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
+        EditorRequest::MidiNote { on, note, velocity } => {
+            let ev = if on {
+                manifold_plugin_host::GuiMidiEvent::NoteOn { note, velocity }
+            } else {
+                manifold_plugin_host::GuiMidiEvent::NoteOff { note }
+            };
+            instance.push_gui_midi(ev);
+        }
+        EditorRequest::MidiPanic => {
+            instance.push_gui_midi(manifold_plugin_host::GuiMidiEvent::Panic);
+        }
         action @ (EditorRequest::Creator { .. }
         | EditorRequest::Import(_)
         | EditorRequest::Assign { .. }

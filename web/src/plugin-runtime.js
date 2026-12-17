@@ -3,10 +3,9 @@
 export function pluginRuntime(device, send) {
   const listeners = new Set();
   const endpoints = device.endpoints ?? [];
-  const view = (
+  const view =
     device.presentation?.view ??
-    endpoints.map(({ path }) => ({ id: path, type: 'parameter', label: path, path }))
-  ).filter((item) => item.type !== 'keyboard');
+    endpoints.map(({ path }) => ({ id: path, type: 'parameter', label: path, path }));
   const key = (node, id) => node + ':' + id;
   let state;
   let byPath = new Map();
@@ -40,6 +39,22 @@ export function pluginRuntime(device, send) {
     for (const listener of listeners) listener(state);
   }
   async function request(command) {
+    if (command.operation === 'event.send') {
+      const ev = command.event ?? {};
+      if (ev.type === 'note-on') {
+        send({ kind: 'midi-note', on: true, note: ev.note, velocity: ev.velocity ?? 100 });
+        return;
+      }
+      if (ev.type === 'note-off') {
+        send({ kind: 'midi-note', on: false, note: ev.note, velocity: 0 });
+        return;
+      }
+      if (ev.type === 'panic') {
+        send({ kind: 'midi-panic' });
+        return;
+      }
+      throw new Error('Unsupported native editor event: ' + ev.type);
+    }
     if (command.operation !== 'parameter.set' && command.operation !== 'parameter.batch')
       throw new Error('Unsupported native editor operation: ' + command.operation);
     const edits = command.operation === 'parameter.batch' ? command.edits : [command];

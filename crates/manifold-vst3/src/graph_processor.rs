@@ -914,6 +914,46 @@ impl IConnectionPointTrait for GraphProcessor {
         let Some(attributes) = (unsafe { ComRef::from_raw(message.getAttributes()) }) else {
             return kResultFalse;
         };
+        if kind == b"manifold.graph.midi.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"midi".as_ptr(), &mut data, &mut size) } != kResultOk
+                || data.is_null()
+                || size != 3
+            {
+                return kResultFalse;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), 3) };
+            let ev = match bytes[0] {
+                0 => manifold_plugin_host::GuiMidiEvent::NoteOn {
+                    note: bytes[1].min(127),
+                    velocity: bytes[2].clamp(1, 127),
+                },
+                1 => manifold_plugin_host::GuiMidiEvent::NoteOff {
+                    note: bytes[1].min(127),
+                },
+                _ => manifold_plugin_host::GuiMidiEvent::Panic,
+            };
+            self.core.push_gui_midi(ev);
+            return kResultOk;
+        }
+        if kind == b"manifold.graph.analysis.v1" {
+            let Ok(bytes) = serde_json::to_vec(&self.core.analysis_json()) else {
+                return kResultFalse;
+            };
+            return if unsafe {
+                attributes.setBinary(
+                    c"analysis".as_ptr(),
+                    bytes.as_ptr().cast(),
+                    bytes.len() as u32,
+                )
+            } == kResultOk
+            {
+                kResultOk
+            } else {
+                kResultFalse
+            };
+        }
         if kind == b"manifold.graph.capture.start.v1" || kind == b"manifold.graph.capture.bars.v1" {
             let mut data: *const std::ffi::c_void = std::ptr::null();
             let mut size = 0;
@@ -1474,6 +1514,7 @@ impl IAudioProcessorTrait for GraphProcessor {
             unsafe { passthrough_bypass_audio(data, frames) };
             return kResultOk;
         }
+        self.core.drain_gui_midi(runtime);
         let scripted_event =
             self.live_events
                 .merge(&runtime.prepared.processor, &mut runtime.events, frames);

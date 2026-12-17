@@ -143,19 +143,26 @@ fx.connect(mod.outputs.out, filter.inputs.cv);
 fx.connect(fx.inputs.audio, blend.inputs.a);
 fx.connect(blend, fx.outputs.audio);
 
-// Immediate face (text first, optional { id, group, fontSize, style }):
+// Single-view portable face (renders 1:1 identically in Browser mountDeviceView
+// AND Zero-WebView Native CLAP/VST3/AUv3 plug-ins!):
+fx.theme('manifold-slate');
 fx.present((ui, live) => {
-  ui.label('Filter', { group: 'Filter' });
-  ui.control(cutoff);
-  ui.control(resonance);
-  ui.label(`${Math.round(live.value(cutoff))} Hz`, { group: 'Filter' });
-  ui.control(drive);
-  ui.control(wobbleRate);
-  ui.control(mix);
+  ui.scope({ label: 'Output Scope', palette: 'cyan' });
+  ui.spectrum({ label: 'Spectrum', palette: 'violet' });
+  ui.control(cutoff, { group: 'Filter', palette: 'cyan' });
+  ui.control(resonance, { group: 'Filter', palette: 'cyan' });
+  ui.knob(drive, { group: 'Drive & Mix', palette: 'amber' });
+  ui.knob(wobbleRate, { group: 'Drive & Mix', palette: 'amber' });
+  ui.control(mix, { group: 'Drive & Mix', palette: 'green' });
 });
 
 export default fx;
 ```
+
+**Single-View Plug-in UI Rule (CRITICAL — never sidestep `device.js`):**
+- **Portable House UI (default):** declare the face **inside `device.js`** using `device.theme(...)` + `device.present(ui, live)` (`ui.scope`, `ui.spectrum`, `ui.loudness`, `ui.adsr`, `ui.control` with `{ group, widget, palette }`, `ui.knob`, `ui.toggle`, `ui.segmented`, `ui.numberbox`, `ui.xypad`, `ui.chordPads`, `ui.keyboard`). `mountDeviceView(el, device, player)` in the browser AND Rust `egui` in exported native CLAP/VST3/AUv3 plug-ins render that exact same `presentation.view` 1:1.
+- **Custom Web / 3D / Canvas Face:** declare it **inside `device.js`** via `device.webView({ role, height, dependencies, layout, source })` (all `@shamanicarts/manifold-ui-web/*` subpaths and `three` are bundled offline by `manifold export --editor auto`).
+- **Never** leave the primary plug-in UI in a separate disconnected `index.html` — a standalone `index.html` only runs on the web and is NOT included when exporting a CLAP/VST3/AUv3 plug-in. Keep `index.html` as a thin 5-line shell calling `mountDeviceView(root, device, player)` (or use `npx manifold preview device.js`).
 
 ## 5. Available Primitives (151 Rust/WASM Nodes: 66 Core + 85 Across 11 On-Demand Packs)
 
@@ -163,7 +170,7 @@ Run `npx manifold describe <name>` for exact ports, ranges, defaults, and choice
 - **Exposing a UI control:** pass `node.parameters.<paramName>` to `device.control(...)` / `device.expose(...)` / `voice.expose(...)`.
 - **CV-modulating a parameter:** connect a control output to **`node.inputs.<paramName>`** (NOT `node.parameters.<paramName>`). Parameters take engineering units (e.g., Hz for cutoff/freq, `0..1` for mix/resonance/pressure); use `device.modulate(src, node.inputs.<param>, { amount, bias })` to scale/bias `0..1` or `-1..1` modulation cleanly.
 - **Polyphonic & MPE voices:** `device.poly(voices, (v) => { ... }, { mpeMode: 1, mpeBendRange: 48 })` exposes `v.inputs.{ gate, note, pitch, velocity, pressure, slide }` and `v.outputs.audio`.
-- **House UI defaults & visual targets:** unless the user asks for a custom visual style, load `manifold-ui.css` + `project-view.css`, call `applyTheme(document.documentElement, 'manifold-slate' | 'eurorack' | 'daylight-lab' | 'phosphor' | 'studio-charcoal')`, use `createBindings(player)` + House widgets (`mountCompactSlider`, `mountKnob`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountOscilloscope`, `mountRack`, etc.), and never fall back to unstyled native `<input type="range">` or `<select>`. Visual reference PNGs live in `references/house-reference.png`, `references/house-eurorack.png`, and `references/house-daylight.png`.
+- **House UI defaults & visual targets:** author your primary face **inside `device.js`** via `device.theme('manifold-slate' | 'eurorack' | 'daylight-lab' | 'phosphor' | 'studio-charcoal')` + `device.present(ui, live)` (portable 1:1 Browser + Native CLAP/VST3/AUv3) or `device.webView(...)` (offline-bundled custom WebView face for CLAP/VST3/AUv3). For standalone web shells, load `manifold-ui.css` + `project-view.css` and call `mountDeviceView(el, device, player)` (or `createBindings(player)` + House widgets — never fall back to unstyled native `<input type="range">` or `<select>`). Visual reference PNGs live in `references/house-reference.png`, `references/house-eurorack.png`, and `references/house-daylight.png`.
 
 Manifold ships both **atomic building blocks** (bandlimited wavetable & TX81Z FM oscillators, digital waveguide plucked/bowed string, ZDF analog filters, West-Coast wavefolders, 16-mode physical-modeling resonator banks, 16-point curved MSEG envelope/LFO, short CV delay, DC blocker, panner, AD envelope, combs, allpasses, single-sample `feedbackZone`, DAG-safe audio feedback buses `feedbackSend`/`feedbackReturn` + `device.feedbackLoop(...)`, modulated stereo delay `modDelay`, Hadamard `diffuser`, geometric `earlyReflections`, 8-channel Jot `fdnTank` with open stereo `send`/`insert` loop, pitch shifters, voice allocators, CV math, switches, multi-MIDI merge/split — compose your own custom polyphonic voices, shimmers, and FX networks freely!) and **composable engines** (`createReverbEngine`, `createDelayEngine`, `createWavetableSynth`, `createFmSynth`, `createModalSynth`) plus **high-level convenience macros** (like `voiceSynth` or `shimmer`).
 

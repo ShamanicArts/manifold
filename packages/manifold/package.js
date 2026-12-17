@@ -68,7 +68,11 @@ export async function createDevicePackage(
   if (isDevice(deviceOrProject)) {
     const lowered = lowerDevice(deviceOrProject, previous ? { previous } : undefined);
     state = lowered.project;
-    presentation = { view: lowered.view, ...(lowered.webView ? { webView: lowered.webView } : {}) };
+    presentation = {
+      view: lowered.view,
+      ...(lowered.theme ? { theme: lowered.theme } : {}),
+      ...(lowered.webView ? { webView: lowered.webView } : {}),
+    };
     inferredId = lowered.identity?.id ?? deviceOrProject.id ?? inferredId;
   } else if (deviceOrProject && typeof deviceOrProject.toProjectJson === 'function') {
     state = JSON.parse(deviceOrProject.toProjectJson());
@@ -183,8 +187,11 @@ export async function readProjectPackage(input) {
     const face = value.presentation;
     if (!Array.isArray(face?.view)) fail('presentation');
     const custom = Object.hasOwn(face, 'webView');
+    const themed = Object.hasOwn(face, 'theme');
+    const allowed = ['view', ...(themed ? ['theme'] : []), ...(custom ? ['webView'] : [])];
     if (
-      !exactKeys(face, custom ? ['view', 'webView'] : ['view']) ||
+      !exactKeys(face, allowed) ||
+      (themed && (typeof face.theme !== 'string' || !face.theme.trim())) ||
       (custom && !validateWebView(face.webView))
     )
       fail('presentation');

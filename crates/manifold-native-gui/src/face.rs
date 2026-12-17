@@ -23,6 +23,8 @@ pub enum HostGesture {
     Begin { id: u32 },
     Value { id: u32, normalized: f64 },
     End { id: u32 },
+    MidiNote { on: bool, note: u8, velocity: u8 },
+    MidiPanic,
 }
 
 impl HostGesture {
@@ -34,6 +36,10 @@ impl HostGesture {
                 json!({"version": 1, "kind": "parameter", "id": id, "value": normalized})
             }
             Self::End { id } => json!({"version": 1, "kind": "gesture-end", "id": id}),
+            Self::MidiNote { on, note, velocity } => json!({
+                "version": 1, "kind": "midi-note", "on": on, "note": note, "velocity": velocity
+            }),
+            Self::MidiPanic => json!({"version": 1, "kind": "midi-panic"}),
         }
         .to_string()
     }
@@ -56,6 +62,11 @@ pub struct PluginFace {
     presets: Vec<FacePreset>,
     selected_preset: Option<usize>,
     by_path: BTreeMap<String, HostControl>,
+    /// Latest normalized value per host slot (for instant A/B compare snapshots).
+    current_normalized: BTreeMap<u32, f64>,
+    ab_slot_b: bool,
+    ab_store_a: BTreeMap<u32, f64>,
+    ab_store_b: BTreeMap<u32, f64>,
     /// Host slots inside an open begin/end gesture, mapped to their latest sent
     /// normalized value so stale async host state echoes never snap back a drag.
     active: BTreeMap<u32, f64>,
@@ -74,21 +85,15 @@ impl PluginFace {
             .cloned()
             .ok_or("device definition has no endpoints")?;
         let authored = device["presentation"]["view"].as_array().cloned();
-        let view = authored
-            .unwrap_or_else(|| {
-                endpoints
-                    .iter()
-                    .map(|endpoint| {
-                        json!({"id": endpoint["path"], "type": "parameter",
-                            "label": endpoint["path"], "path": endpoint["path"]})
-                    })
-                    .collect()
-            })
-            .into_iter()
-            // The DAW owns MIDI input; an on-screen keyboard has nowhere to
-            // send notes in a plug-in.
-            .filter(|item| item["type"] != "keyboard")
-            .collect();
+        let view = authored.unwrap_or_else(|| {
+            endpoints
+                .iter()
+                .map(|endpoint| {
+                    json!({"id": endpoint["path"], "type": "parameter",
+                        "label": endpoint["path"], "path": endpoint["path"]})
+                })
+                .collect()
+        });
         let initial = device["initialParameters"]
             .as_array()
             .map(|parameters| {
@@ -123,9 +128,58 @@ impl PluginFace {
             presets,
             selected_preset: None,
             by_path: BTreeMap::new(),
+            current_normalized: BTreeMap::new(),
+            ab_slot_b: false,
+            ab_store_a: BTreeMap::new(),
+            ab_store_b: BTreeMap::new(),
             active: BTreeMap::new(),
             revision: 0,
         })
+    }
+
+    pub fn is_slot_b(&self) -> bool {
+        self.ab_slot_b
+    }
+
+    /// Switch active A/B compare bank, preserving the current bank and emitting
+    /// host gestures for the target bank (cloning current values on first switch).
+    pub fn select_ab(&mut self, to_b: bool) -> Vec<HostGesture> {
+        if self.ab_slot_b == to_b {
+            return Vec::new();
+        }
+        if self.ab_slot_b {
+            self.ab_store_b = self.current_normalized.clone();
+        } else {
+            self.ab_store_a = self.current_normalized.clone();
+        }
+        self.ab_slot_b = to_b;
+        let target = if to_b {
+            if self.ab_store_b.is_empty() {
+                self.ab_store_b = self.current_normalized.clone();
+            }
+            self.ab_store_b.clone()
+        } else {
+            if self.ab_store_a.is_empty() {
+                self.ab_store_a = self.current_normalized.clone();
+            }
+            self.ab_store_a.clone()
+        };
+        let mut gestures = Vec::with_capacity(target.len() * 3);
+        for (id, normalized) in target {
+            gestures.push(HostGesture::Begin { id });
+            gestures.push(HostGesture::Value { id, normalized });
+            gestures.push(HostGesture::End { id });
+        }
+        gestures
+    }
+
+    /// Copy current slot values into the inactive A/B slot.
+    pub fn copy_ab(&mut self) {
+        if self.ab_slot_b {
+            self.ab_store_a = self.current_normalized.clone();
+        } else {
+            self.ab_store_b = self.current_normalized.clone();
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -140,20 +194,104 @@ impl PluginFace {
         self.selected_preset
     }
 
+    /// Suggested compact default logical `(width, height)` based on authored
+    /// view items (2-column groups + top monitors + bottom performance deck).
+    pub fn preferred_size(&self) -> (u32, u32) {
+        let is_monitor = |k: &str| matches!(k, "curve" | "scope" | "spectrum" | "loudness");
+        let is_deck = |k: &str| matches!(k, "keyboard" | "chord-pads");
+        let monitors = self
+            .view
+            .iter()
+            .filter(|item| is_monitor(item["type"].as_str().unwrap_or("")))
+            .count();
+        let decks = self
+            .view
+            .iter()
+            .filter(|item| is_deck(item["type"].as_str().unwrap_or("")))
+            .count();
+        let mut groups = Vec::<String>::new();
+        for item in &self.view {
+            let k = item["type"].as_str().unwrap_or("");
+            if !is_monitor(k) && !is_deck(k) {
+                let g = item["group"].as_str().unwrap_or("").to_owned();
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+        let width = if groups.len() >= 2 || monitors >= 2 || decks > 0 {
+            780
+        } else {
+            560
+        };
+        (width, self.preferred_height())
+    }
+
     /// Suggested compact default logical height in points based on authored
     /// view items (avoids empty void below short control strips).
     pub fn preferred_height(&self) -> u32 {
-        let header = if self.presets.is_empty() { 24 } else { 58 };
-        let rows: u32 = self
+        let is_monitor = |k: &str| matches!(k, "curve" | "scope" | "spectrum" | "loudness");
+        let is_deck = |k: &str| matches!(k, "keyboard" | "chord-pads");
+        let mut total: u32 = 58;
+        let monitors: Vec<&Value> = self
             .view
             .iter()
-            .map(|item| match item["type"].as_str().unwrap_or("") {
-                "filterResponse" | "waveform" | "spectrum" | "meter" => 150,
-                "section" | "group" => 36,
-                _ => 42,
-            })
-            .sum();
-        (header + rows + 24).clamp(180, 680)
+            .filter(|item| is_monitor(item["type"].as_str().unwrap_or("")))
+            .collect();
+        if !monitors.is_empty() {
+            let rows = (monitors.len() as u32).div_ceil(2);
+            total += rows * 118;
+        }
+        let mut groups = Vec::<String>::new();
+        for item in &self.view {
+            let k = item["type"].as_str().unwrap_or("");
+            if !is_monitor(k) && !is_deck(k) {
+                let g = item["group"].as_str().unwrap_or("").to_owned();
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+        let group_h = |group: &str| -> u32 {
+            let items: Vec<&Value> = self
+                .view
+                .iter()
+                .filter(|item| {
+                    let k = item["type"].as_str().unwrap_or("");
+                    !is_monitor(k) && !is_deck(k) && item["group"].as_str().unwrap_or("") == group
+                })
+                .collect();
+            let mut h: u32 = if group.is_empty() { 16 } else { 38 };
+            for item in items {
+                h += match item["type"].as_str().unwrap_or("") {
+                    "filter-response" | "filterResponse" => 200,
+                    "adsr" => 120,
+                    "xypad" => 194,
+                    "meter" => 22,
+                    _ if item["widget"].as_str() == Some("numberbox") => 40,
+                    _ if item["widget"].as_str() == Some("knob") => 44,
+                    _ => 30,
+                };
+            }
+            h
+        };
+        if groups.len() <= 1 {
+            if let Some(g) = groups.first() {
+                total += group_h(g) + 8;
+            }
+        } else {
+            for pair in groups.chunks(2) {
+                total += pair.iter().map(|g| group_h(g)).max().unwrap_or(0) + 10;
+            }
+        }
+        for item in &self.view {
+            total += match item["type"].as_str().unwrap_or("") {
+                "chord-pads" => 122,
+                "keyboard" => 176,
+                _ => 0,
+            };
+        }
+        total.clamp(220, 960)
     }
 
     /// Emit host gestures applying factory preset `index`.
@@ -227,12 +365,22 @@ impl PluginFace {
                 .unwrap_or(value);
             parameters.push(json!({"path": path, "min": min, "max": max, "value": value,
                 "default": default, "discrete": discrete, "operation": "parameter.set"}));
+            self.current_normalized.insert(id, normalized);
             self.by_path
                 .insert(path.to_owned(), HostControl { id, min, max });
         }
         self.revision += 1;
-        json!({"revision": self.revision, "components": self.view, "parameters": parameters})
-            .to_string()
+        let analysis = document
+            .get("analysis")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        json!({
+            "revision": self.revision,
+            "components": self.view,
+            "parameters": parameters,
+            "analysis": analysis
+        })
+        .to_string()
     }
 
     /// Translate one egui command into host gestures. The first move of a
@@ -241,6 +389,42 @@ impl PluginFace {
     /// refused with the reason.
     pub fn translate(&mut self, command: &Value) -> Result<Vec<HostGesture>, String> {
         let operation = command["operation"].as_str().unwrap_or_default();
+        if operation == "event.send" {
+            let ev = &command["event"];
+            return match ev["type"].as_str().unwrap_or_default() {
+                "note-on" => {
+                    let note = ev["note"]
+                        .as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|n| *n <= 127)
+                        .ok_or_else(|| "Invalid MIDI note-on".to_owned())?;
+                    let velocity = ev["velocity"]
+                        .as_u64()
+                        .and_then(|v| u8::try_from(v).ok())
+                        .map(|v| v.clamp(1, 127))
+                        .unwrap_or(100);
+                    Ok(vec![HostGesture::MidiNote {
+                        on: true,
+                        note,
+                        velocity,
+                    }])
+                }
+                "note-off" => {
+                    let note = ev["note"]
+                        .as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|n| *n <= 127)
+                        .ok_or_else(|| "Invalid MIDI note-off".to_owned())?;
+                    Ok(vec![HostGesture::MidiNote {
+                        on: false,
+                        note,
+                        velocity: 0,
+                    }])
+                }
+                "panic" => Ok(vec![HostGesture::MidiPanic]),
+                other => Err(format!("Unsupported native editor event: {other}")),
+            };
+        }
         let edits: Vec<&Value> = match operation {
             // egui's release commit is Studio history; in a plug-in the DAW
             // owns undo and the gesture ends with the pointer (`release`).
@@ -310,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn host_state_projects_to_physical_values_without_a_keyboard() {
+    fn host_state_projects_to_physical_values_and_preserves_keyboard() {
         let mut face = face();
         let snapshot: Value = serde_json::from_str(&face.snapshot(&json!({"controls": [
             {"id": 1_000_001, "nodeId": 4, "parameterId": 0, "min": 0, "max": 2,
@@ -318,7 +502,7 @@ mod tests {
         ]})))
         .unwrap();
         assert_eq!(snapshot["parameters"][0]["value"], 0.5);
-        assert_eq!(snapshot["components"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["components"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -349,6 +533,17 @@ mod tests {
         assert_eq!(face.release(), vec![HostGesture::End { id: 1_000_001 }]);
         assert!(face.release().is_empty());
         assert!(face.translate(&moved(3.0)).is_err());
+        assert_eq!(
+            face.translate(
+                &json!({"operation": "event.send", "event": {"type": "note-on", "note": 60, "velocity": 96}})
+            )
+            .unwrap(),
+            vec![HostGesture::MidiNote {
+                on: true,
+                note: 60,
+                velocity: 96
+            }]
+        );
         assert!(
             face.translate(&json!({"operation": "event.send", "event": {"type": "note-on"}}))
                 .is_err()
