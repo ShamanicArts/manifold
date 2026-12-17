@@ -82,24 +82,28 @@ pub fn host_parameter_displays(
 }
 
 impl HostParameterDisplay {
-    pub fn text(&self, normalized: f64) -> String {
+    pub fn text_from_physical(&self, physical: f64) -> String {
         let Some(parameter) = self.parameter else {
-            return format!("{normalized:.3}");
+            return format!("{physical:.3}");
         };
-        let physical = parameter
-            .from_normalized(normalized as f32)
-            .unwrap_or(parameter.initial);
+        let min = f64::from(parameter.min);
+        let max = f64::from(parameter.max);
+        let clamped = if parameter.discrete {
+            physical.round().clamp(min, max)
+        } else {
+            physical.clamp(min, max)
+        };
         if let Some((_, label)) = self
             .choices
             .iter()
-            .find(|(value, _)| *value == physical as f64)
+            .find(|(value, _)| (*value - clamped).abs() < 1e-6)
         {
             return label.clone();
         }
         let value = if parameter.discrete {
-            format!("{physical:.0}")
+            format!("{clamped:.0}")
         } else {
-            format!("{physical:.3}")
+            format!("{clamped:.3}")
         };
         if self.unit.is_empty() {
             value
@@ -107,17 +111,51 @@ impl HostParameterDisplay {
             format!("{value} {}", self.unit)
         }
     }
+    pub fn physical(&self, text: &str) -> Option<f64> {
+        let Some(parameter) = self.parameter else {
+            return text.parse().ok();
+        };
+        let min = f64::from(parameter.min);
+        let max = f64::from(parameter.max);
+        let raw = self
+            .choices
+            .iter()
+            .find(|(_, label)| label == text)
+            .map(|(value, _)| *value)
+            .or_else(|| {
+                text.trim()
+                    .trim_end_matches(&self.unit)
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })?;
+        if !raw.is_finite() {
+            return None;
+        }
+        let snapped = if parameter.discrete { raw.round() } else { raw };
+        // `f64::from(0.001_f32)` is `0.001000000047...`, so decimal-formatted endpoints
+        // can sit ~1e-7 outside `[min, max]` in f64; snap boundary rounding back inside.
+        let tol = 1e-4 * (max - min).abs().max(1.0);
+        if snapped < min - tol || snapped > max + tol {
+            return None;
+        }
+        Some(snapped.clamp(min, max))
+    }
+    pub fn text(&self, normalized: f64) -> String {
+        let Some(parameter) = self.parameter else {
+            return format!("{normalized:.3}");
+        };
+        let physical = parameter
+            .from_normalized(normalized as f32)
+            .unwrap_or(parameter.initial);
+        self.text_from_physical(f64::from(physical))
+    }
     pub fn normalized(&self, text: &str) -> Option<f64> {
         let Some(parameter) = self.parameter else {
             return text.parse().ok();
         };
-        let physical = self
-            .choices
-            .iter()
-            .find(|(_, label)| label == text)
-            .map(|(value, _)| *value as f32)
-            .or_else(|| text.trim().trim_end_matches(&self.unit).trim().parse().ok())?;
-        parameter.to_normalized(physical).map(f64::from)
+        let physical = self.physical(text)?;
+        parameter.to_normalized(physical as f32).map(f64::from)
     }
 }
 
