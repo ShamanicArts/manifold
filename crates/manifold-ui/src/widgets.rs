@@ -20,6 +20,95 @@ pub fn parse_hex(value: &str, fallback: Color32) -> Color32 {
         .unwrap_or(fallback)
 }
 
+/// Map physical parameter value to normalized `0..=1`, honoring `scale == "log"`.
+pub fn value_to_norm(value: f64, min: f64, max: f64, scale: &str) -> f64 {
+    if scale.eq_ignore_ascii_case("log") && min > 0.0 && max > min {
+        let clamped = value.clamp(min, max);
+        ((clamped / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
+    } else if max > min {
+        ((value - min) / (max - min)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Map normalized `0..=1` back to physical value, honoring `scale == "log"`.
+pub fn norm_to_value(t: f64, min: f64, max: f64, scale: &str) -> f64 {
+    let k = t.clamp(0.0, 1.0);
+    if scale.eq_ignore_ascii_case("log") && min > 0.0 && max > min {
+        (min * (max / min).powf(k)).clamp(min, max)
+    } else {
+        (min + k * (max - min)).clamp(min, max)
+    }
+}
+
+/// Shared unit-aware value formatter mirrored 1:1 in JS `widgets.js::formatControlValue`.
+pub fn format_value(value: f64, parameter: &Parameter, unit: &str) -> String {
+    if !value.is_finite() {
+        return "—".to_owned();
+    }
+    let u = unit.trim();
+    if u == "Hz" {
+        if value.abs() >= 1000.0 {
+            return format!("{:.2} kHz", value / 1000.0);
+        }
+        if value.abs() >= 100.0 {
+            return format!("{:.0} Hz", value);
+        }
+        return format!("{:.1} Hz", value);
+    }
+    if u == "s" {
+        if value.abs() < 1.0 {
+            let ms = value * 1000.0;
+            return if ms >= 10.0 {
+                format!("{:.0} ms", ms)
+            } else {
+                format!("{:.1} ms", ms)
+            };
+        }
+        return format!("{:.2} s", value);
+    }
+    if u == "BPM" {
+        return if (value - value.round()).abs() < 0.05 {
+            format!("{:.0} BPM", value)
+        } else {
+            format!("{:.1} BPM", value)
+        };
+    }
+    if u == "ct" {
+        return if (value - value.round()).abs() < 0.05 {
+            format!("{:.0} ct", value)
+        } else {
+            format!("{:.1} ct", value)
+        };
+    }
+    if u == "%" || u == "dB" {
+        let num = if parameter.discrete {
+            format!("{:.0}", value)
+        } else {
+            format!("{:.1}", value)
+        };
+        return if u == "%" {
+            format!("{num}%")
+        } else {
+            format!("{num} dB")
+        };
+    }
+    let span = (parameter.max - parameter.min).abs();
+    let num = if parameter.discrete || span >= 100.0 || value.abs() >= 100.0 {
+        format!("{:.0}", value)
+    } else if value.abs() > 0.0 && value.abs() < 0.1 {
+        format!("{:.3}", value)
+    } else {
+        format!("{:.2}", value)
+    };
+    if u.is_empty() {
+        num
+    } else {
+        format!("{num} {u}")
+    }
+}
+
 /// Resolve a component's effective `(accent, tinted_track_bg)` pair:
 /// `component.style.accent` > `component.palette` > group palette > `theme.accent`.
 pub fn resolve_palette(
@@ -329,16 +418,7 @@ pub fn draw_numberbox_themed(
             muted,
         );
     }
-    let formatted = if parameter.discrete {
-        format!("{:.0}", *value)
-    } else {
-        format!("{:.2}", *value)
-    };
-    let text = if component.unit.is_empty() {
-        formatted
-    } else {
-        format!("{formatted} {}", component.unit)
-    };
+    let text = format_value(*value, parameter, &component.unit);
     let val_y = if component.label.is_empty() {
         rect.center().y
     } else {
@@ -391,8 +471,9 @@ pub fn draw_knob_themed(
     let (rect, response) = ui.allocate_exact_size(Vec2::new(68.0, 76.0), Sense::click_and_drag());
     if response.dragged() {
         let dy = -response.drag_delta().y as f64;
-        let range = (parameter.max - parameter.min).max(1e-6);
-        *value = (*value + (dy / 150.0) * range).clamp(parameter.min, parameter.max);
+        let cur_t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+        let next_t = (cur_t + dy / 150.0).clamp(0.0, 1.0);
+        *value = norm_to_value(next_t, parameter.min, parameter.max, &component.scale);
         if parameter.discrete {
             *value = value.round();
         }
@@ -406,8 +487,7 @@ pub fn draw_knob_themed(
     let cx = rect.center().x;
     let cy = rect.top() + rect.height() * 0.4;
     let r = (rect.width().min(rect.height()) * 0.32).max(10.0);
-    let t = ((*value - parameter.min) / (parameter.max - parameter.min).max(1e-6)).clamp(0.0, 1.0)
-        as f32;
+    let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale) as f32;
 
     let start_rad = (-135.0_f32 - 90.0).to_radians();
     let end_rad = (135.0_f32 - 90.0).to_radians();
@@ -461,11 +541,7 @@ pub fn draw_knob_themed(
         ],
         Stroke::new(2.0, theme.text),
     );
-    let formatted = if parameter.discrete {
-        format!("{:.0}", *value)
-    } else {
-        format!("{:.2}", *value)
-    };
+    let formatted = format_value(*value, parameter, &component.unit);
     painter.text(
         Pos2::new(cx, rect.top() + rect.height() * 0.72),
         Align2::CENTER_CENTER,

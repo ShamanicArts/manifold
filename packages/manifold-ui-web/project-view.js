@@ -7,6 +7,7 @@ import { mountOscilloscope, mountLoudnessMeter } from './scope-widgets.js';
 import { mountChordPads } from './chord-pads.js';
 import { applyTheme, onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
 import {
+  formatControlValue,
   mountButton,
   mountDropdown,
   mountKnob,
@@ -357,6 +358,13 @@ export function mountProjectView(
               value: endpoint.default,
               step: endpoint.discrete ? 1 : 0.1,
               unit: component.unit ?? '',
+              format: (v) =>
+                formatControlValue(v, {
+                  min: endpoint.min,
+                  max: endpoint.max,
+                  discrete: endpoint.discrete,
+                  unit: component.unit ?? '',
+                }),
               palette: component.style?.accent ? undefined : resolveCompPalette(component),
               ...(component.style?.accent
                 ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
@@ -383,6 +391,15 @@ export function mountProjectView(
               max: endpoint.max,
               value: endpoint.default,
               step: endpoint.discrete ? 1 : 0,
+              scale: component.scale ?? 'linear',
+              unit: component.unit ?? '',
+              format: (v) =>
+                formatControlValue(v, {
+                  min: endpoint.min,
+                  max: endpoint.max,
+                  discrete: endpoint.discrete,
+                  unit: component.unit ?? '',
+                }),
               palette: component.style?.accent ? undefined : resolveCompPalette(component),
               ...(component.style?.accent
                 ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
@@ -411,6 +428,13 @@ export function mountProjectView(
               value: endpoint.default,
               step: endpoint.discrete ? 1 : 0,
               scale: component.scale ?? 'linear',
+              format: (v) =>
+                formatControlValue(v, {
+                  min: endpoint.min,
+                  max: endpoint.max,
+                  discrete: endpoint.discrete,
+                  unit: component.unit ?? '',
+                }),
               palette: component.style?.accent ? undefined : palKey,
               ...(component.style?.accent
                 ? {
@@ -559,34 +583,36 @@ export function mountProjectView(
         } else if (component.type === 'adsr') {
           const adsrEl = document.createElement('div');
           adsrEl.dataset.componentId = component.id;
-          adsrEl.style.height = `${component.height ?? 128}px`;
+          adsrEl.style.height = `${component.height ?? 114}px`;
           node = adsrEl;
           const findEp = (p) => (p ? state.graph.endpoints.find((e) => e.path === p) : null);
           const aEp = findEp(component.attackPath);
           const dEp = findEp(component.decayPath);
           const sEp = findEp(component.sustainPath);
           const rEp = findEp(component.releasePath);
-          const norm = (v, ep, fb) =>
-            ep && ep.max > ep.min ? Math.max(0, Math.min(1, (v - ep.min) / (ep.max - ep.min))) : fb;
-          const denorm = (t, ep) =>
-            ep ? ep.min + Math.max(0, Math.min(1, t)) * (ep.max - ep.min) : t;
+          const clampEp = (v, ep) => (ep ? Math.max(ep.min, Math.min(ep.max, v)) : v);
+          const readVal = (st, path, fb) => {
+            const v = path ? value(st, path) : undefined;
+            return Number.isFinite(v) ? v : fb;
+          };
           const adsrHandle = mountAdsr(adsrEl, {
             title: component.label ?? 'ENVELOPE',
             palette: resolveCompPalette(component),
-            attack: norm(value(state, component.attackPath), aEp, 0.05),
-            decay: norm(value(state, component.decayPath), dEp, 0.3),
-            sustain: norm(value(state, component.sustainPath), sEp, 0.6),
-            release: norm(value(state, component.releasePath), rEp, 0.4),
+            height: component.height ?? 114,
+            attack: readVal(state, component.attackPath, 0.02),
+            decay: readVal(state, component.decayPath, 0.25),
+            sustain: readVal(state, component.sustainPath, 0.65),
+            release: readVal(state, component.releasePath, 0.45),
             onChange: (next) => {
               const edits = [];
               if (component.attackPath && aEp)
-                edits.push({ path: component.attackPath, value: denorm(next.attack, aEp) });
+                edits.push({ path: component.attackPath, value: clampEp(next.attack, aEp) });
               if (component.decayPath && dEp)
-                edits.push({ path: component.decayPath, value: denorm(next.decay, dEp) });
+                edits.push({ path: component.decayPath, value: clampEp(next.decay, dEp) });
               if (component.sustainPath && sEp)
-                edits.push({ path: component.sustainPath, value: denorm(next.sustain, sEp) });
+                edits.push({ path: component.sustainPath, value: clampEp(next.sustain, sEp) });
               if (component.releasePath && rEp)
-                edits.push({ path: component.releasePath, value: denorm(next.release, rEp) });
+                edits.push({ path: component.releasePath, value: clampEp(next.release, rEp) });
               if (edits.length) sendBatch(edits);
             },
           });
@@ -595,10 +621,10 @@ export function mountProjectView(
             sync: (st) => {
               adsrHandle.setValues(
                 {
-                  attack: norm(value(st, component.attackPath), aEp, 0.05),
-                  decay: norm(value(st, component.decayPath), dEp, 0.3),
-                  sustain: norm(value(st, component.sustainPath), sEp, 0.6),
-                  release: norm(value(st, component.releasePath), rEp, 0.4),
+                  attack: readVal(st, component.attackPath, 0.02),
+                  decay: readVal(st, component.decayPath, 0.25),
+                  sustain: readVal(st, component.sustainPath, 0.65),
+                  release: readVal(st, component.releasePath, 0.45),
                 },
                 false,
               );
@@ -607,11 +633,13 @@ export function mountProjectView(
         } else if (component.type === 'scope') {
           const scopeEl = document.createElement('div');
           scopeEl.dataset.componentId = component.id;
-          scopeEl.style.height = `${component.height ?? 140}px`;
+          scopeEl.style.height = `${component.height ?? 108}px`;
           node = scopeEl;
           const scope = mountOscilloscope(scopeEl, {
             title: component.label ?? 'OUTPUT SCOPE',
             palette: resolveCompPalette(component),
+            height: component.height ?? 108,
+            empty: true,
             compareSamples: null,
           });
           bindings.push({
@@ -625,11 +653,13 @@ export function mountProjectView(
         } else if (component.type === 'spectrum') {
           const specEl = document.createElement('div');
           specEl.dataset.componentId = component.id;
-          specEl.style.height = `${component.height ?? 140}px`;
+          specEl.style.height = `${component.height ?? 108}px`;
           node = specEl;
           const spec = mountSpectrum(specEl, {
             title: component.label ?? 'FFT SPECTRUM',
             palette: resolveCompPalette(component),
+            height: component.height ?? 108,
+            empty: true,
           });
           bindings.push({
             destroy: spec.destroy,

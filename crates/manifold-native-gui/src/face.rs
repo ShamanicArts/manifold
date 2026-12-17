@@ -370,6 +370,29 @@ impl PluginFace {
                 .insert(path.to_owned(), HostControl { id, min, max });
         }
         self.revision += 1;
+        if !self.presets.is_empty() {
+            let mut matched = None;
+            for (idx, preset) in self.presets.iter().enumerate() {
+                if preset.values.is_empty() {
+                    continue;
+                }
+                let ok = preset.values.iter().all(|(path, want)| {
+                    let Some(ctrl) = self.by_path.get(path) else {
+                        return true;
+                    };
+                    let Some(&norm) = self.current_normalized.get(&ctrl.id) else {
+                        return false;
+                    };
+                    let actual = ctrl.min + norm * (ctrl.max - ctrl.min);
+                    (actual - want).abs() <= 1e-3 * want.abs().max(1.0)
+                });
+                if ok {
+                    matched = Some(idx);
+                    break;
+                }
+            }
+            self.selected_preset = matched;
+        }
         let analysis = document
             .get("analysis")
             .cloned()

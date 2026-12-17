@@ -15,6 +15,25 @@ const SCALE_INTERVALS = Object.freeze({
   hirajoshi: [0, 2, 3, 7, 8],
 });
 
+const SCALE_ALIASES = Object.freeze({
+  'natural-minor': 'minor',
+  aeolian: 'minor',
+  'harmonic-minor': 'harmonicMinor',
+  'melodic-minor': 'melodicMinor',
+  'minor-pentatonic': 'minorPentatonic',
+  pentatonic: 'minorPentatonic',
+  ionian: 'major',
+});
+
+function resolveScaleKey(scale) {
+  if (!scale || typeof scale !== 'string') return 'chromatic';
+  const trimmed = scale.trim();
+  if (SCALE_INTERVALS[trimmed]) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (SCALE_INTERVALS[lower]) return lower;
+  return SCALE_ALIASES[lower] ?? 'chromatic';
+}
+
 const NOTE_LABELS = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
 
 function normalizeRoot(root) {
@@ -84,12 +103,11 @@ export function mountKeyboard(element, component = {}, request, onError = consol
   let buttons = [];
   let playableNotes = [];
 
+  const resolvedScale = resolveScaleKey(component.scale);
   const scaleState = {
     root: normalizeRoot(component.root ?? 0),
-    scale: component.scale && SCALE_INTERVALS[component.scale] ? component.scale : 'chromatic',
-    scaleMode:
-      component.scaleMode ??
-      (component.scale && component.scale !== 'chromatic' ? 'highlight' : 'off'),
+    scale: resolvedScale,
+    scaleMode: component.scaleMode ?? (resolvedScale !== 'chromatic' ? 'highlight' : 'off'),
   };
 
   const send = makeSender(request ?? component.player, onError);

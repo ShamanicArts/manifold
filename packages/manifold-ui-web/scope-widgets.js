@@ -60,9 +60,14 @@ function defaultScopeBuffer(len = 512, phaseOffset = 0, harmonic = 0.35) {
 export function mountOscilloscope(element, spec = {}) {
   const { canvas, measure } = setupCanvas(element, spec.width ?? 480, spec.height ?? 186);
   const title = spec.title ?? 'TRIGGERED OSCILLOSCOPE';
-  let samples = spec.samples ?? defaultScopeBuffer(512, 0.25, 0.32);
-  let compareSamples =
-    spec.compareSamples === undefined ? defaultScopeBuffer(512, 0.25, 0.08) : spec.compareSamples;
+  let samples = spec.empty
+    ? new Float32Array(0)
+    : (spec.samples ?? defaultScopeBuffer(512, 0.25, 0.32));
+  let compareSamples = spec.empty
+    ? null
+    : spec.compareSamples === undefined
+      ? defaultScopeBuffer(512, 0.25, 0.08)
+      : spec.compareSamples;
   let triggerLevel = clamp(Number(spec.triggerLevel ?? 0), -0.9, 0.9);
   let zoom = clamp(Number(spec.zoom ?? 2), 1, 6);
   let frozen = Boolean(spec.frozen);
@@ -201,12 +206,21 @@ export function mountOscilloscope(element, spec = {}) {
     };
 
     if (compareSamples) drawTrace(compareSamples, colB, 1.25, 0.55, false);
-    const trigIdx = drawTrace(samples, colA, 2, 1, true);
-
-    // Measure peak & estimated pitch
+    const hasSignal = samples && samples.length >= 4;
     let peak = 0;
-    for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
-    const hz = estimateFreq(samples, trigIdx);
+    if (hasSignal) {
+      for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+    }
+    const trigIdx = hasSignal && peak > 1e-4 ? drawTrace(samples, colA, 2, 1, true) : 0;
+    if (!hasSignal || peak <= 1e-4) {
+      ctx.strokeStyle = withAlpha(colA, 0.6);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, padT + gh / 2);
+      ctx.lineTo(padL + gw, padT + gh / 2);
+      ctx.stroke();
+    }
+    const hz = hasSignal && peak > 1e-4 ? estimateFreq(samples, trigIdx) : 0;
 
     // Header overlay
     ctx.font = `700 9.5px ${theme.typography.mono}`;
@@ -215,7 +229,9 @@ export function mountOscilloscope(element, spec = {}) {
     ctx.textAlign = 'right';
     ctx.fillStyle = theme.ink.muted;
     const hzText = hz > 15 ? `${hz.toFixed(0)} Hz · ` : '';
-    ctx.fillText(`${hzText}PK ${peak.toFixed(2)} · ${zoom.toFixed(1)}×`, w - 8, 12);
+    const rightText =
+      hasSignal && peak > 1e-4 ? `${hzText}PK ${peak.toFixed(2)} · ${zoom.toFixed(1)}×` : 'IDLE';
+    ctx.fillText(rightText, w - 8, 12);
     ctx.textAlign = 'left';
 
     ctx.strokeStyle = theme.surfaces.border;

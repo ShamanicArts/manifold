@@ -131,6 +131,40 @@ function classifyChord(rootPc, notes, chordSetKey) {
   return { quality, isMinorLike, isDim: hasMin3 && hasDim5 };
 }
 
+const SCALE_ALIASES = Object.freeze({
+  'natural-minor': 'minor',
+  aeolian: 'minor',
+  'harmonic-minor': 'harmonicMinor',
+  'melodic-minor': 'melodicMinor',
+  'minor-pentatonic': 'minorPentatonic',
+  pentatonic: 'minorPentatonic',
+  ionian: 'major',
+});
+
+const CHORD_SET_ALIASES = Object.freeze({
+  'dub-9ths': 'dub9',
+  'classic-7ths': 'sevenths',
+  '7ths': 'sevenths',
+  'extended-11ths': 'elevenths',
+  '11ths': 'elevenths',
+});
+
+function resolveScaleKey(scale) {
+  if (!scale || typeof scale !== 'string') return 'minor';
+  const t = scale.trim();
+  if (MUSIC_SCALES[t]) return t;
+  const lower = t.toLowerCase();
+  return MUSIC_SCALES[lower] ? lower : (SCALE_ALIASES[lower] ?? 'minor');
+}
+
+function resolveChordSetKey(chordSet) {
+  if (!chordSet || typeof chordSet !== 'string') return 'dub9';
+  const t = chordSet.trim();
+  if (CHORD_SETS[t]) return t;
+  const lower = t.toLowerCase();
+  return CHORD_SETS[lower] ? lower : (CHORD_SET_ALIASES[lower] ?? 'dub9');
+}
+
 export function buildScaleChordPads({
   root = 0,
   scale = 'minor',
@@ -138,8 +172,10 @@ export function buildScaleChordPads({
   octave = 3,
 } = {}) {
   const rootPc = parseRootNote(root);
-  const scaleObj = MUSIC_SCALES[scale] ?? MUSIC_SCALES.minor;
-  const setObj = CHORD_SETS[chordSet] ?? CHORD_SETS.dub9;
+  const scaleKey = resolveScaleKey(scale);
+  const chordSetKey = resolveChordSetKey(chordSet);
+  const scaleObj = MUSIC_SCALES[scaleKey] ?? MUSIC_SCALES.minor;
+  const setObj = CHORD_SETS[chordSetKey] ?? CHORD_SETS.dub9;
   const intervals = scaleObj.intervals;
   const len = intervals.length;
   const baseMidi = 12 * (Math.max(1, Math.min(6, Math.round(octave))) + 1) + rootPc;
@@ -212,8 +248,8 @@ function makeMidiEmitter(spec) {
 export function mountChordPads(element, spec = {}) {
   const state = {
     root: parseRootNote(spec.root ?? 0),
-    scale: spec.scale && MUSIC_SCALES[spec.scale] ? spec.scale : 'minor',
-    chordSet: spec.chordSet && CHORD_SETS[spec.chordSet] ? spec.chordSet : 'dub9',
+    scale: resolveScaleKey(spec.scale),
+    chordSet: resolveChordSetKey(spec.chordSet),
     octave: Math.max(1, Math.min(5, Math.round(spec.octave ?? 3))),
     velocity: Math.max(1, Math.min(127, Math.round(spec.velocity ?? 104))),
     globalKeys: spec.globalKeys !== false,
