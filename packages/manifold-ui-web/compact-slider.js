@@ -11,8 +11,12 @@ export function rgba(argb) {
 
 export function brighten(hex, amount) {
   const value = Number.parseInt(hex.slice(1), 16);
-  const channels = [16, 8, 0].map((shift) => Math.min(255, ((value >>> shift) & 255) + amount));
+  const channels = [16, 8, 0].map((shift) => clamp(((value >>> shift) & 255) + amount, 0, 255));
   return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export function darken(hex, amount) {
+  return brighten(hex, -amount);
 }
 
 export function fillRoundedRect(ctx, x, y, width, height, radius, color) {
@@ -21,6 +25,15 @@ export function fillRoundedRect(ctx, x, y, width, height, radius, color) {
   ctx.beginPath();
   ctx.roundRect(x, y, width, height, Math.min(radius, width / 2, height / 2));
   ctx.fill();
+}
+
+export function strokeRoundedRect(ctx, x, y, width, height, radius, color, thickness = 1) {
+  if (width <= 0 || height <= 0 || thickness <= 0) return;
+  ctx.strokeStyle = rgba(color);
+  ctx.lineWidth = thickness;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, Math.min(radius, width / 2, height / 2));
+  ctx.stroke();
 }
 
 export function drawText(ctx, text, x, y, width, height, color, align, fontSize) {

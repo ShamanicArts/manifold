@@ -1,6 +1,6 @@
 # @shamanicarts/manifold-ui-web
 
-MIT-licensed, zero-dependency browser UI kit for Manifold audio devices — live Device faces for a started player (`mountDeviceView`) or a live project (`mountProjectView`), two-tone canvas sliders (`mountCompactSlider`), playable keyboards (`mountKeyboard`), and positioned control panels (`mountControlPanel`).
+MIT-licensed, zero-dependency browser UI kit for Manifold audio devices — live Device faces (`mountDeviceView`, `mountProjectView`) and authentic browser ports of Manifold's studio widget primitives (`mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`, `mountSettingsPanel`, `mountKeyboard`, `mountControlPanel`).
 
 Presentation reads the Manifold project model and dispatches edits back through the same named endpoints used by scripts and host automation. It never runs on the audio thread.
 
@@ -10,10 +10,13 @@ Full documentation and Rust/WASM engine live at [github.com/ShamanicArts/manifol
 
 | Import | Purpose |
 | --- | --- |
-| `@shamanicarts/manifold-ui-web` | `mountDeviceView`, `mountProjectView`, `mountCompactSlider`, `mountControlPanel` |
+| `@shamanicarts/manifold-ui-web` | `mountDeviceView`, `mountProjectView`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountNumberBox`, `mountButton`, `mountKnob`, `mountXYPad`, `mountMeter`, `mountSettingsPanel`, `MANIFOLD_PALETTE`, `mountControlPanel` |
+| `@shamanicarts/manifold-ui-web/widgets` | Standalone zero-dependency Manifold widget primitives (no `@shamanicarts/manifold` imports) |
+| `@shamanicarts/manifold-ui-web/manifold-ui.css` | Manifold House Style slate-navy card and widget stylesheet (`#0b1120` / `#14182b`, `#35435e` borders, `4px` studio widget radii) |
 | `@shamanicarts/manifold-ui-web/project-view` | `mountDeviceView(el, device, player)` — a started device's live face with no `LiveProjectRuntime`; `mountProjectView(el, runtime, { request })` — renders the full grouped control surface, live readouts, reactive curves, filter responses, and keyboard declared by `device.present(...)` |
-| `@shamanicarts/manifold-ui-web/project-view.css` | Base styles for `mountProjectView` |
-| `@shamanicarts/manifold-ui-web/slider` | `mountCompactSlider(el, options)` — high-DPI filled canvas slider with Shift fine-drag, keyboard arrows, log scaling, and double-click reset (call `.paint()` after mount/resize) |
+| `@shamanicarts/manifold-ui-web/project-view.css` | Base styles for `mountProjectView` and `mountDeviceView` (imports `manifold-ui.css`) |
+| `@shamanicarts/manifold-ui-web/slider` | `mountCompactSlider(el, options)` — high-DPI filled canvas slider ported from `slider.lua` with Shift fine-drag, keyboard arrows, log scaling, and double-click reset |
+| `@shamanicarts/manifold-ui-web/dropdown` | `mountDropdown(el, options)` — canvas dropdown with floating listbox ported from `dropdown.lua` |
 | `@shamanicarts/manifold-ui-web/control-panel` | `mountControlPanel(el, api, options)` — positioned control panel bound to a Manifold custom view API |
 | `@shamanicarts/manifold-ui-web/custom-view` | Host adapter for custom HTML/Canvas/Three.js instrument faces |
 | `@shamanicarts/manifold-ui-web/composition-view` | Multi-device composition view renderer |
