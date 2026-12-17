@@ -15,8 +15,10 @@ pub struct VoiceLane {
     pub velocity: f32,
     /// Per-note tuning offset in semitones from CLAP/VST3/MPE NoteExpression.
     pub note_tuning_semitones: f64,
-    /// Per-note pressure (`0..=1`) from PolyPressure or NoteExpression.
+    /// Per-note pressure (`0..=1`) from PolyPressure, MPE ChannelPressure, or NoteExpression.
     pub note_pressure: f32,
+    /// Per-note timbre / Y-axis slide (`0..=1`) from MPE CC74 or NoteExpression::BRIGHTNESS.
+    pub note_slide: f32,
     /// Latest fed-back envelope level, or `None` when the port is unplugged.
     pub level: Option<f32>,
     pub stamp: u64,
@@ -31,7 +33,14 @@ impl VoiceLane {
 pub struct VoiceAllocator {
     lanes: Vec<VoiceLane>,
     bend_ratio: [f64; 16],
+    channel_slide: [f32; 16],
+    channel_pressure: [f32; 16],
     bend_range: f32,
+    /// 0 = Off (standard MIDI), 1 = MPE Lower Zone (master ch 0, members 1..=15),
+    /// 2 = MPE Upper Zone (master ch 15, members 0..=14).
+    mpe_mode: u8,
+    /// Per-note member channel bend range in semitones when `mpe_mode != 0`.
+    mpe_bend_range: f32,
     stamp: u64,
 }
 
@@ -40,8 +49,21 @@ impl VoiceAllocator {
         Self {
             lanes: vec![VoiceLane::default(); voices.max(1)],
             bend_ratio: [1.0; 16],
+            channel_slide: [0.0; 16],
+            channel_pressure: [0.0; 16],
             bend_range: 2.0,
+            mpe_mode: 0,
+            mpe_bend_range: 48.0,
             stamp: 0,
+        }
+    }
+
+    #[inline]
+    fn master_channel(&self) -> Option<u8> {
+        match self.mpe_mode {
+            1 => Some(0),
+            2 => Some(15),
+            _ => None,
         }
     }
 
@@ -56,6 +78,8 @@ impl VoiceAllocator {
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
         match id {
             0 => Some(self.bend_range),
+            1 => Some(f32::from(self.mpe_mode)),
+            2 => Some(self.mpe_bend_range),
             _ => None,
         }
     }
@@ -66,6 +90,8 @@ impl VoiceAllocator {
         }
         match id {
             0 => self.bend_range = value.clamp(0.0, 48.0),
+            1 => self.mpe_mode = value.round().clamp(0.0, 2.0) as u8,
+            2 => self.mpe_bend_range = value.clamp(0.0, 96.0),
             _ => return false,
         }
         true
@@ -74,6 +100,8 @@ impl VoiceAllocator {
     pub fn reset(&mut self) {
         self.lanes.fill(VoiceLane::default());
         self.bend_ratio = [1.0; 16];
+        self.channel_slide = [0.0; 16];
+        self.channel_pressure = [0.0; 16];
         self.stamp = 0;
     }
 
@@ -126,14 +154,22 @@ impl VoiceAllocator {
                 let index = self.choose();
                 self.stamp = self.stamp.wrapping_add(1);
                 let level = self.lanes[index].level;
+                let ch = channel & 15;
+                let ch_idx = usize::from(ch);
+                let init_pressure = if self.mpe_mode != 0 {
+                    self.channel_pressure[ch_idx]
+                } else {
+                    0.0
+                };
                 self.lanes[index] = VoiceLane {
                     active: true,
                     gate: true,
-                    channel: channel & 15,
+                    channel: ch,
                     note,
                     velocity: f32::from(velocity) / 127.0,
                     note_tuning_semitones: 0.0,
-                    note_pressure: 0.0,
+                    note_pressure: init_pressure,
+                    note_slide: self.channel_slide[ch_idx],
                     level,
                     stamp: self.stamp,
                 };
@@ -150,10 +186,16 @@ impl VoiceAllocator {
                 }
             }
             EventKind::PitchBend { channel, value } => {
-                // 14-bit bend, 8192 at rest.
+                // 14-bit bend, 8192 at rest. In MPE mode, member channels use
+                // `mpe_bend_range` while the master channel uses `bend_range`.
+                let ch = channel & 15;
                 let bend = (f64::from(value.min(16383)) - 8192.0) / 8192.0;
-                let semitones = bend * f64::from(self.bend_range);
-                self.bend_ratio[usize::from(channel & 15)] = 2f64.powf(semitones / 12.0);
+                let range = match self.master_channel() {
+                    Some(master) if ch != master => self.mpe_bend_range,
+                    _ => self.bend_range,
+                };
+                let semitones = bend * f64::from(range);
+                self.bend_ratio[usize::from(ch)] = 2f64.powf(semitones / 12.0);
             }
             EventKind::AllNotesOff => {
                 for lane in &mut self.lanes {
@@ -172,6 +214,32 @@ impl VoiceAllocator {
                 for lane in &mut self.lanes {
                     if lane.active && lane.channel == (channel & 15) && lane.note == note {
                         lane.note_pressure = p;
+                    }
+                }
+            }
+            EventKind::ChannelPressure { channel, pressure } => {
+                let ch = channel & 15;
+                let p = f32::from(pressure.min(127)) / 127.0;
+                self.channel_pressure[usize::from(ch)] = p;
+                let is_master = self.master_channel() == Some(ch);
+                for lane in &mut self.lanes {
+                    if lane.active && (is_master || lane.channel == ch) {
+                        lane.note_pressure = p;
+                    }
+                }
+            }
+            EventKind::ControlChange {
+                channel,
+                controller: 74,
+                value,
+            } => {
+                let ch = channel & 15;
+                let slide = f32::from(value.min(127)) / 127.0;
+                self.channel_slide[usize::from(ch)] = slide;
+                let is_master = self.master_channel() == Some(ch);
+                for lane in &mut self.lanes {
+                    if lane.active && (is_master || lane.channel == ch) {
+                        lane.note_slide = slide;
                     }
                 }
             }
@@ -200,30 +268,43 @@ impl VoiceAllocator {
                         manifold_node::events::note_expression::PRESSURE => {
                             lane.note_pressure = (value as f32).clamp(0.0, 1.0);
                         }
+                        manifold_node::events::note_expression::BRIGHTNESS => {
+                            lane.note_slide = (value as f32).clamp(0.0, 1.0);
+                        }
                         _ => {}
                     }
                 }
             }
-            EventKind::ControlChange { .. }
-            | EventKind::ChannelPressure { .. }
-            | EventKind::Control { .. } => {}
+            EventKind::ControlChange { .. } | EventKind::Control { .. } => {}
         }
     }
 
     /// Current control values of one lane: gate, MIDI note, pitch in Hz with
-    /// the channel's bend applied, and velocity 0–1. A free lane holds its
-    /// last note so a releasing envelope keeps its pitch.
+    /// the channel's (and in MPE mode, master channel's) bend applied, and
+    /// velocity 0–1. A free lane holds its last note so a releasing envelope
+    /// keeps its pitch.
     pub fn outputs(&self, index: usize) -> [f32; 4] {
         let lane = self.lanes[index];
+        let master_ratio = match self.master_channel() {
+            Some(master) if lane.channel != master => self.bend_ratio[usize::from(master)],
+            _ => 1.0,
+        };
         let pitch = 440.0
             * 2f64.powf((f64::from(lane.note) + lane.note_tuning_semitones - 69.0) / 12.0)
-            * self.bend_ratio[usize::from(lane.channel)];
+            * self.bend_ratio[usize::from(lane.channel)]
+            * master_ratio;
         [
             if lane.gate { 1.0 } else { 0.0 },
             f32::from(lane.note),
             pitch as f32,
             lane.velocity,
         ]
+    }
+
+    /// Per-voice expression lanes: `[pressure, slide]` (`0..=1`).
+    pub fn expression_outputs(&self, index: usize) -> [f32; 2] {
+        let lane = self.lanes[index];
+        [lane.note_pressure, lane.note_slide]
     }
 }
 

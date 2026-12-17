@@ -36,6 +36,8 @@ use crate::voice_allocator::VoiceAllocator;
 
 /// Per-voice control lanes of a voice allocator, repeated per voice.
 pub const VOICE_LANE_NAMES: [&str; 4] = ["gate", "note", "pitch", "velocity"];
+/// Appended MPE / per-note expression control lanes (`pressure-k`, `slide-k`).
+pub const VOICE_EXPRESSION_LANE_NAMES: [&str; 2] = ["pressure", "slide"];
 use crate::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeSpec, CustomProcessCtx, MAX_CUSTOM_PORTS,
     NodeCapabilities, NodeRegistry,
@@ -426,10 +428,15 @@ impl NodeKind {
         match self {
             Self::Lfo { .. } => Some(["out", "inv", "uni"][port]),
             Self::AdsrEnvelope | Self::AdEnvelope => Some(["out", "level"][port]),
-            Self::VoiceAllocator { .. } => {
-                // Owned static names for the lane outputs are produced by
-                // voice_lane_name; this table only serves fixed kinds.
-                Some(VOICE_LANE_NAMES[port % 4])
+            Self::VoiceAllocator { voices } => {
+                // Base 4 lanes per voice occupy `0..4*voices`; MPE expression
+                // lanes (`pressure`, `slide`) occupy `4*voices..6*voices`.
+                let base_end = 4 * *voices;
+                if port < base_end {
+                    Some(VOICE_LANE_NAMES[port % 4])
+                } else {
+                    Some(VOICE_EXPRESSION_LANE_NAMES[(port - base_end) % 2])
+                }
             }
             Self::CvCompare => Some(["gate", "trig"][port]),
             Self::Keytrack { .. } => Some(["frequency", "ratio", "semitones"][port]),
@@ -456,9 +463,19 @@ impl NodeKind {
         if let Self::Custom { spec, .. } = self {
             return spec.outputs.get(port).map(|p| p.name.clone());
         }
-        if let Self::VoiceAllocator { .. } = self {
+        if let Self::VoiceAllocator { voices } = self {
             self.output_port_signal(port)?;
-            return Some(format!("{}-{}", VOICE_LANE_NAMES[port % 4], port / 4 + 1));
+            let base_end = 4 * *voices;
+            return if port < base_end {
+                Some(format!("{}-{}", VOICE_LANE_NAMES[port % 4], port / 4 + 1))
+            } else {
+                let rel = port - base_end;
+                Some(format!(
+                    "{}-{}",
+                    VOICE_EXPRESSION_LANE_NAMES[rel % 2],
+                    rel / 2 + 1
+                ))
+            };
         }
         self.output_port_name(port).map(str::to_string)
     }
@@ -588,7 +605,7 @@ impl NodeKind {
             Self::MidiChannelSplit { .. } | Self::MidiNoteSplit { .. } => 2,
             Self::Lfo { .. } => 3,                      // OUT, INV, UNI
             Self::AdsrEnvelope | Self::AdEnvelope => 2, // audio out, envelope level
-            Self::VoiceAllocator { voices } => 4 * *voices,
+            Self::VoiceAllocator { voices } => 6 * *voices,
             Self::CvCompare => 2,
             // audio, playhead position, playing gate
             Self::Keytrack { .. } => 3,

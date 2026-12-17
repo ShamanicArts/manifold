@@ -424,6 +424,8 @@ export function addPoly(
   const alloc = poly.add('allocator', voiceAllocator, {
     config: { voices: voiceCount },
     ...(options.bendRange !== undefined ? { bendRange: options.bendRange } : {}),
+    ...(options.mpeMode !== undefined ? { mpeMode: options.mpeMode } : {}),
+    ...(options.mpeBendRange !== undefined ? { mpeBendRange: options.mpeBendRange } : {}),
   });
   poly.connect(poly.inputs.midi, alloc.inputs.midi);
 
@@ -448,6 +450,8 @@ export function addPoly(
         note: alloc.outputs[`note-${i}`],
         pitch: alloc.outputs[`pitch-${i}`],
         velocity: alloc.outputs[`velocity-${i}`],
+        pressure: alloc.outputs[`pressure-${i}`],
+        slide: alloc.outputs[`slide-${i}`],
       }),
       outputs: Object.freeze({
         audio: bus.inputs[`in-${i}`],

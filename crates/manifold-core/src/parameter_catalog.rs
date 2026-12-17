@@ -232,7 +232,11 @@ const SIGNAL_ANALYSIS: [ParameterSpec; 4] = [
     p(2, 20.0, 5000.0, 60.0, false),
     p(3, 20.0, 8000.0, 2000.0, false),
 ];
-const VOICE_ALLOCATOR: [ParameterSpec; 1] = [p(0, 0.0, 48.0, 2.0, false)];
+const VOICE_ALLOCATOR: [ParameterSpec; 3] = [
+    p(0, 0.0, 48.0, 2.0, false),
+    p(1, 0.0, 2.0, 0.0, true),
+    p(2, 0.0, 96.0, 48.0, false),
+];
 const KEYTRACK: [ParameterSpec; 3] = [
     p(0, 0.0, 127.0, 60.0, false),
     p(1, -24.0, 24.0, 0.0, false),
