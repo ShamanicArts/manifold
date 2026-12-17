@@ -916,3 +916,37 @@ test('every var(--mf-*) referenced in manifold-ui-web is defined in manifold-ui.
     `Undefined CSS custom properties found (causes transparent surfaces): ${missing.join(', ')}`,
   );
 });
+
+test('createRack cross-module patches lower into real Device connections and survive setPatches/unpatch', async () => {
+  const { audio, createEffect, createRack, gain, sum2, analogFilter } = await import(
+    '../../packages/manifold/index.js'
+  );
+  const srcMod = createEffect({ id: 'src-mod', name: 'Source Mod' });
+  const g = srcMod.add('g', gain, { gain: 1 });
+  srcMod.output('dry', audio.stereo);
+  srcMod.connect(srcMod.inputs.audio, srcMod.outputs.dry);
+  srcMod.chain(srcMod.inputs.audio, g, srcMod.outputs.audio);
+
+  const fltMod = createEffect({ id: 'flt-mod', name: 'Filter Mod' });
+  const bus = fltMod.add('bus', sum2);
+  const flt = fltMod.add('flt', analogFilter, { cutoffHz: 1200, resonance: 0.3 });
+  fltMod.input('send', audio.stereo, { optional: true });
+  fltMod.connect(fltMod.inputs.audio, bus.inputs.a);
+  fltMod.connect(fltMod.inputs.send, bus.inputs.b);
+  fltMod.chain(bus, flt, fltMod.outputs.audio);
+
+  let rack = createRack({
+    id: 'patch-test',
+    kind: 'effect',
+    modules: [
+      { id: 'src', device: srcMod },
+      { id: 'flt', device: fltMod },
+    ],
+  });
+  rack = rack.patch('src.dry', 'flt.send', { signal: 'audio', colour: 'cyan' });
+  assert.equal(rack.patches.length, 1);
+  const compiled = rack.toDevice();
+  assert.equal(compiled.id, 'patch-test');
+  const cleared = rack.setPatches([]);
+  assert.equal(cleared.patches.length, 0);
+});

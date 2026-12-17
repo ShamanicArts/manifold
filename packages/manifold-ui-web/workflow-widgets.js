@@ -17,6 +17,9 @@ function noteLabel(midi) {
 }
 
 function setupCanvas(element, widthHint, heightHint) {
+  if (heightHint && !element.style.height) {
+    element.style.height = `${heightHint}px`;
+  }
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
@@ -758,7 +761,8 @@ export function mountPatchbay(element, spec = {}) {
         dragCable && dragCable.fromJack.direction !== j.direction && dragCable.fromJack.id !== j.id;
 
       // Eurorack convention: filled badge behind outputs, outlined behind inputs
-      const badgeW = 46;
+      ctx.font = `700 8px ${theme.typography.mono}`;
+      const badgeW = Math.max(46, Math.ceil(ctx.measureText(j.label).width) + 10);
       const badgeH = 14;
       const by = j.direction === 'out' ? j.py - 28 : j.py + 16;
       if (j.direction === 'out') {

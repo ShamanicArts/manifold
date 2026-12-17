@@ -438,8 +438,60 @@ export function mountRack(element, spec = {}) {
       activeCleanups.push(gridHandle);
     }
 
-    // 3. Optional Collapsible Modular Patchbay Drawer
+    // 3. Optional Collapsible Modular Patchbay Drawer (wired directly to real rack module ports & rack.patches)
     if (showPatchbay) {
+      const inferSignal = (portKey, portObj) => {
+        const name = String(portKey ?? '').toLowerCase();
+        const sig = String(portObj?.signal ?? portObj?.kind ?? '').toLowerCase();
+        if (sig === 'midi' || name === 'midi') return 'gate';
+        if (name.includes('clk') || name.includes('clock')) return 'clock';
+        if (name.includes('gate') || name.includes('trig')) return 'gate';
+        if (
+          name.includes('cv') ||
+          name.includes('mod') ||
+          name.includes('lfo') ||
+          name.includes('env') ||
+          portObj?.channels === 1
+        ) {
+          return 'cv';
+        }
+        return 'audio';
+      };
+      const jacks = [];
+      const jackSignal = new Map();
+      const stripDir = (id) => String(id ?? '').replace(/^(out|in):/, '');
+      for (const entry of rack.modules) {
+        const group = (entry.module.name ?? entry.key).toUpperCase();
+        const shortTag = entry.key.slice(0, 6).toUpperCase();
+        const dev = entry.module.device;
+        for (const [portName, portObj] of Object.entries(dev?.outputs ?? {})) {
+          const endpoint = `${entry.key}.${portName}`;
+          const id = `out:${endpoint}`;
+          const signal = inferSignal(portName, portObj);
+          jackSignal.set(endpoint, signal);
+          jacks.push({
+            id,
+            label: `${shortTag} ${portName.toUpperCase()}`,
+            group,
+            direction: 'out',
+            signal,
+          });
+        }
+        for (const [portName, portObj] of Object.entries(dev?.inputs ?? {})) {
+          const endpoint = `${entry.key}.${portName}`;
+          const id = `in:${endpoint}`;
+          const signal = inferSignal(portName, portObj);
+          jackSignal.set(endpoint, signal);
+          jacks.push({
+            id,
+            label: `${shortTag} ${portName.toUpperCase()}`,
+            group,
+            direction: 'in',
+            signal,
+          });
+        }
+      }
+
       const pbCard = document.createElement('section');
       pbCard.className = 'mf-card';
       const pbHead = document.createElement('div');
@@ -447,11 +499,42 @@ export function mountRack(element, spec = {}) {
       const pbTitle = document.createElement('h3');
       pbTitle.className = 'mf-card-title';
       pbTitle.textContent = 'Rack CV & Audio Patchbay';
-      pbHead.append(pbTitle);
+      const pbMeta = document.createElement('span');
+      pbMeta.className = 'mf-card-meta';
+      const updatePatchMeta = (count) => {
+        pbMeta.textContent = `${count} ${count === 1 ? 'CABLE' : 'CABLES'} · DRAG OUT→IN · CLICK IN TO UNPATCH`;
+      };
+      updatePatchMeta(rack.patches.length);
+      pbHead.append(pbTitle, pbMeta);
       const pbSlot = document.createElement('div');
       pbCard.append(pbHead, pbSlot);
       root.append(pbCard);
-      activeCleanups.push(mountPatchbay(pbSlot, { height: 196 }));
+      activeCleanups.push(
+        mountPatchbay(pbSlot, {
+          height: 196,
+          jacks: jacks.length ? jacks : undefined,
+          connections: rack.patches.map((p) => ({
+            from: `out:${p.from}`,
+            to: `in:${p.to}`,
+            colour: p.colour,
+          })),
+          onChange: (conns) => {
+            const mapped = conns.map((c) => {
+              const from = stripDir(c.from);
+              const to = stripDir(c.to);
+              return {
+                from,
+                to,
+                signal: jackSignal.get(from) ?? 'cv',
+                ...(c.colour ? { colour: c.colour } : {}),
+              };
+            });
+            rack = rack.setPatches(mapped);
+            updatePatchMeta(rack.patches.length);
+            onRackChange(rack);
+          },
+        }),
+      );
     }
   }
 

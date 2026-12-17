@@ -72,6 +72,7 @@ export interface Rack {
     options?: { signal?: RackPatch['signal']; colour?: string },
   ): Rack;
   unpatch(to: string): Rack;
+  setPatches(patches: readonly Partial<RackPatch>[]): Rack;
   toDevice(): Device;
   toJSON(): Record<string, unknown>;
 }

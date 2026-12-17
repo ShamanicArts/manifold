@@ -193,6 +193,22 @@ export function createRack(spec = {}) {
       );
     },
 
+    setPatches(nextList) {
+      const cleaned = [];
+      const seenTo = new Set();
+      for (const p of nextList ?? []) {
+        if (!p?.from || !p?.to || p.from === p.to || seenTo.has(p.to)) continue;
+        seenTo.add(p.to);
+        cleaned.push({
+          from: String(p.from),
+          to: String(p.to),
+          signal: p.signal ?? 'cv',
+          ...(p.colour ? { colour: p.colour } : {}),
+        });
+      }
+      return rebuild(entries, cleaned);
+    },
+
     /** Compile the entire Rack into a flat portable Manifold Device with optional inter-stage `audioTap` probes. */
     toDevice() {
       const dev =
@@ -203,9 +219,11 @@ export function createRack(spec = {}) {
             : createDevice({ id, name });
 
       const activeStages = [];
+      const instances = new Map();
       for (const entry of entries) {
         // Nested Devices automatically publish their controls at `${entry.key}/${ctrl}` when lowered.
         const inst = dev.add(entry.key, entry.module.device);
+        instances.set(entry.key, inst);
         // Wire rack MIDI input into any module exposing a MIDI input
         if (kind === 'instrument' && inst.inputs?.midi && dev.inputs?.midi) {
           dev.connect(dev.inputs.midi, inst.inputs.midi);
@@ -217,6 +235,7 @@ export function createRack(spec = {}) {
 
       // Wire active audio chain + zero-latency audioTap probe after each stage
       let cursor = kind === 'effect' ? dev.inputs.audio : null;
+      const connectedPairs = new Set();
       for (const { key, inst } of activeStages) {
         const hasAudioIn = Boolean(inst.inputs?.audio);
         const hasAudioOut = Boolean(inst.outputs?.audio);
@@ -238,14 +257,20 @@ export function createRack(spec = {}) {
         dev.connect(cursor, dev.outputs.audio);
       }
 
-      // Connect explicit cross-module patches (e.g. `lfo.out` -> `filter.cv`)
-      const instances = new Map(entries.map((e) => [e.key, dev.processors?.[e.key]]));
+      // Connect explicit cross-module patches (e.g. `lfo.cv` -> `filter.cv`)
       for (const p of patches) {
+        const pairKey = `${p.from}->${p.to}`;
+        if (connectedPairs.has(pairKey)) continue;
         const [fromKey, fromPort] = String(p.from).split('.');
         const [toKey, toPort] = String(p.to).split('.');
-        const src = instances.get(fromKey)?.outputs?.[fromPort];
-        const dst = instances.get(toKey)?.inputs?.[toPort];
-        if (src && dst) dev.connect(src, dst);
+        const src =
+          fromKey === 'rack' ? dev.inputs?.[fromPort] : instances.get(fromKey)?.outputs?.[fromPort];
+        const dst =
+          toKey === 'rack' ? dev.outputs?.[toPort] : instances.get(toKey)?.inputs?.[toPort];
+        if (src && dst) {
+          connectedPairs.add(pairKey);
+          dev.connect(src, dst);
+        }
       }
 
       return dev;
