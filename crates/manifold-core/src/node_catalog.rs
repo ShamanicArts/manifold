@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 136] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 143] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -965,6 +965,55 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 136] = [
     WorkspaceType {
         id: "spatial-panner",
         code: 140,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "channel-strip",
+        code: 141,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "bus-mixer",
+        code: 142,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "clip-player",
+        code: 143,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "midi-clip",
+        code: 144,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "automation-lane",
+        code: 145,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "loudness-meter",
+        code: 146,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "crossfade-router",
+        code: 147,
         a: 0.0,
         b: 0.0,
         arg_count: 0,

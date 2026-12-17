@@ -1,0 +1,269 @@
+//! Host-PPQ synced breakpoint automation lane outputting smooth `SignalKind::Control`.
+//!
+//! Runtime editing via `apply_command(opcode = 1, args)`:
+//! `args` is a packed slice of 3-float tuples `[beat, norm_value_0_to_1, curve_kind, ...]`
+//! (up to 64 points, where `curve_kind`: `0=linear, 1=exp, 2=S-curve, 3=step`).
+//! Built-in presets (`preset = 1..5`) work immediately with zero setup.
+
+use manifold_node::TransportState;
+
+pub const PARAM_LENGTH_BEATS: u32 = 0;
+pub const PARAM_MIN_OUT: u32 = 1;
+pub const PARAM_MAX_OUT: u32 = 2;
+pub const PARAM_TEMPO: u32 = 3;
+pub const PARAM_SMOOTH_MS: u32 = 4;
+pub const PARAM_LOOP: u32 = 5;
+pub const PARAM_PRESET: u32 = 6; // 0=Custom, 1=Rise, 2=Fall, 3=FilterPump, 4=SidechainDuck, 5=Staircase
+
+pub const CMD_SET_POINTS: u32 = 1;
+const MAX_POINTS: usize = 64;
+
+#[derive(Clone, Copy, Default)]
+struct Point {
+    beat: f32,
+    value: f32,
+    curve: u8, // 0=linear, 1=exp, 2=scurve, 3=step
+}
+
+pub struct AutomationLane {
+    sample_rate: f32,
+    length_beats: f32,
+    min_out: f32,
+    max_out: f32,
+    tempo_bpm: f32,
+    smooth_ms: f32,
+    loop_enabled: bool,
+    preset: u32,
+
+    points: [Point; MAX_POINTS],
+    count: usize,
+    beat_phase: f64,
+    cur_val: f32,
+    smooth_coeff: f32,
+}
+
+impl AutomationLane {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(8_000.0);
+        let mut s = Self {
+            sample_rate: sr,
+            length_beats: 4.0,
+            min_out: 0.0,
+            max_out: 1.0,
+            tempo_bpm: 120.0,
+            smooth_ms: 4.0,
+            loop_enabled: true,
+            preset: 3,
+            points: [Point::default(); MAX_POINTS],
+            count: 0,
+            beat_phase: 0.0,
+            cur_val: 0.0,
+            smooth_coeff: 1.0,
+        };
+        s.update_smoothing();
+        s.load_preset(3);
+        s
+    }
+
+    fn update_smoothing(&mut self) {
+        if self.smooth_ms <= 0.05 {
+            self.smooth_coeff = 1.0;
+        } else {
+            let tau = (self.smooth_ms * 0.001) * self.sample_rate;
+            self.smooth_coeff = 1.0 - (-1.0 / tau.max(1.0)).exp();
+        }
+    }
+
+    pub fn load_preset(&mut self, preset: u32) {
+        self.count = 0;
+        let pts: &[(f32, f32, u8)] = match preset {
+            // 1: Smooth build-up rise (S-curve)
+            1 => &[(0.0, 0.0, 2), (4.0, 1.0, 0)],
+            // 2: Exponential decay fall
+            2 => &[(0.0, 1.0, 1), (4.0, 0.0, 0)],
+            // 3: Classic filter swell & drop across 4 beats
+            3 => &[
+                (0.0, 0.15, 2),
+                (1.5, 0.95, 1),
+                (2.5, 0.3, 2),
+                (3.5, 1.0, 1),
+                (4.0, 0.15, 0),
+            ],
+            // 4: Quarter-note sidechain pump (ducks every beat)
+            4 => &[
+                (0.0, 0.05, 1),
+                (0.85, 1.0, 0),
+                (1.0, 0.05, 1),
+                (1.85, 1.0, 0),
+                (2.0, 0.05, 1),
+                (2.85, 1.0, 0),
+                (3.0, 0.05, 1),
+                (3.85, 1.0, 0),
+                (4.0, 0.05, 0),
+            ],
+            // 5: 4-step quantized staircase
+            5 => &[
+                (0.0, 0.2, 3),
+                (1.0, 0.5, 3),
+                (2.0, 0.85, 3),
+                (3.0, 0.4, 3),
+                (4.0, 0.2, 3),
+            ],
+            _ => &[(0.0, 0.5, 0), (4.0, 0.5, 0)],
+        };
+        for &(beat, value, curve) in pts.iter().take(MAX_POINTS) {
+            self.points[self.count] = Point { beat, value, curve };
+            self.count += 1;
+        }
+    }
+
+    pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        if opcode != CMD_SET_POINTS || !args.len().is_multiple_of(3) || args.is_empty() {
+            return false;
+        }
+        self.preset = 0;
+        self.count = 0;
+        for chunk in args.as_chunks::<3>().0.iter().take(MAX_POINTS) {
+            if !chunk.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            self.points[self.count] = Point {
+                beat: chunk[0].max(0.0),
+                value: chunk[1].clamp(0.0, 1.0),
+                curve: chunk[2].round().clamp(0.0, 3.0) as u8,
+            };
+            self.count += 1;
+        }
+        // Sort ascending by beat (fixed insertion sort, zero alloc)
+        for i in 1..self.count {
+            let key = self.points[i];
+            let mut j = i;
+            while j > 0 && self.points[j - 1].beat > key.beat {
+                self.points[j] = self.points[j - 1];
+                j -= 1;
+            }
+            self.points[j] = key;
+        }
+        self.count > 0
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 32.0),
+            PARAM_MIN_OUT => self.min_out = value.clamp(-20_000.0, 20_000.0),
+            PARAM_MAX_OUT => self.max_out = value.clamp(-20_000.0, 20_000.0),
+            PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
+            PARAM_SMOOTH_MS => {
+                self.smooth_ms = value.clamp(0.0, 100.0);
+                self.update_smoothing();
+            }
+            PARAM_LOOP => self.loop_enabled = value >= 0.5,
+            PARAM_PRESET => {
+                let p = value.round().clamp(0.0, 5.0) as u32;
+                if p != self.preset {
+                    self.preset = p;
+                    if p > 0 {
+                        self.load_preset(p);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        Some(match id {
+            PARAM_LENGTH_BEATS => self.length_beats,
+            PARAM_MIN_OUT => self.min_out,
+            PARAM_MAX_OUT => self.max_out,
+            PARAM_TEMPO => self.tempo_bpm,
+            PARAM_SMOOTH_MS => self.smooth_ms,
+            PARAM_LOOP => f32::from(self.loop_enabled),
+            PARAM_PRESET => self.preset as f32,
+            _ => return None,
+        })
+    }
+
+    pub fn reset(&mut self) {
+        self.beat_phase = 0.0;
+        self.cur_val = self.eval_at(0.0);
+    }
+
+    fn eval_norm(&self, beat: f32) -> f32 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        if self.count == 1 || beat <= self.points[0].beat {
+            return self.points[0].value;
+        }
+        let last = self.count - 1;
+        if beat >= self.points[last].beat {
+            return self.points[last].value;
+        }
+        for i in 0..last {
+            let a = self.points[i];
+            let b = self.points[i + 1];
+            if beat >= a.beat && beat <= b.beat {
+                let span = (b.beat - a.beat).max(1e-6);
+                let t = ((beat - a.beat) / span).clamp(0.0, 1.0);
+                let shaped = match a.curve {
+                    1 => t * t,                   // exp ease-in
+                    2 => t * t * (3.0 - 2.0 * t), // smoothstep S-curve
+                    3 => 0.0,                     // step hold
+                    _ => t,                       // linear
+                };
+                return a.value + (b.value - a.value) * shaped;
+            }
+        }
+        self.points[last].value
+    }
+
+    #[inline]
+    fn eval_at(&self, beat: f32) -> f32 {
+        let norm = self.eval_norm(beat);
+        self.min_out + (self.max_out - self.min_out) * norm
+    }
+
+    pub fn process_control(&mut self, transport: TransportState, out: &mut [f32]) {
+        let frames = out.len();
+        let len = (self.length_beats as f64).max(0.5);
+        let bpm = if transport.valid && transport.tempo_bpm > 1.0 {
+            transport.tempo_bpm
+        } else {
+            self.tempo_bpm as f64
+        };
+        let beats_per_sample = (bpm / 60.0) / (self.sample_rate as f64);
+        let start_beat = if transport.valid && transport.playing {
+            if self.loop_enabled {
+                transport.ppq_position.rem_euclid(len)
+            } else {
+                transport.ppq_position.clamp(0.0, len)
+            }
+        } else {
+            self.beat_phase
+        };
+        let c = self.smooth_coeff;
+
+        for (i, sample) in out.iter_mut().enumerate().take(frames) {
+            let raw_b = start_beat + beats_per_sample * i as f64;
+            let b = if self.loop_enabled {
+                raw_b.rem_euclid(len)
+            } else {
+                raw_b.clamp(0.0, len)
+            };
+            let target = self.eval_at(b as f32);
+            self.cur_val += (target - self.cur_val) * c;
+            *sample = self.cur_val;
+        }
+        let end_b = start_beat + beats_per_sample * frames as f64;
+        self.beat_phase = if self.loop_enabled {
+            end_b.rem_euclid(len)
+        } else {
+            end_b.clamp(0.0, len)
+        };
+    }
+}

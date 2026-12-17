@@ -50,6 +50,17 @@ const SPATIAL_TYPES = Object.freeze([
   'spatial-panner',
 ]);
 
+// DAW, timeline, mixing & R128 metering nodes served by `packs/manifold-daw.wasm`.
+const DAW_TYPES = Object.freeze([
+  'automation-lane',
+  'bus-mixer',
+  'channel-strip',
+  'clip-player',
+  'crossfade-router',
+  'loudness-meter',
+  'midi-clip',
+]);
+
 // Spectral, phase-vocoder, granular, and additive/partial nodes served by
 // `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).
 const SPECTRAL_TYPES = Object.freeze([
@@ -130,6 +141,11 @@ export const PACK_MANIFEST = Object.freeze({
     id: 'manifold-spatial',
     url: new URL('./runtime/packs/manifold-spatial.wasm', import.meta.url),
     types: packTypes(SPATIAL_TYPES),
+  }),
+  'manifold-daw': Object.freeze({
+    id: 'manifold-daw',
+    url: new URL('./runtime/packs/manifold-daw.wasm', import.meta.url),
+    types: packTypes(DAW_TYPES),
   }),
   'manifold-spectral': Object.freeze({
     id: 'manifold-spectral',
