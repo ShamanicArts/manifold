@@ -77,6 +77,7 @@ unsafe extern "C" {
         meta_ptr: *const f32,
         meta_len: usize,
     ) -> u32;
+    fn ext_drain_midi(handle: u32, out_words: *mut u32, max_events: usize) -> usize;
 }
 
 // Native fallback bridge (allows full native unit tests via ModuleHost).
@@ -194,6 +195,26 @@ mod native_bridge {
         NATIVE_HOST.with_borrow_mut(|h| {
             h.send_event(handle, kind, a, b, c, value);
         });
+    }
+
+    pub(super) unsafe fn ext_drain_midi(
+        handle: u32,
+        out_words: *mut u32,
+        max_events: usize,
+    ) -> usize {
+        NATIVE_HOST.with_borrow_mut(|h| {
+            let count = h.drain_midi(handle, max_events);
+            if count > 0 && !out_words.is_null() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        h.midi_out_ptr(),
+                        out_words,
+                        count * manifold_core::node_abi::MIDI_OUT_WORDS_PER_EVENT,
+                    );
+                }
+            }
+            count
+        })
     }
 
     pub(super) unsafe fn ext_reset(handle: u32) {
@@ -327,8 +348,8 @@ mod native_bridge {
 
 #[cfg(not(target_arch = "wasm32"))]
 use native_bridge::{
-    ext_apply_command, ext_create, ext_destroy, ext_export_resource, ext_latency, ext_meter,
-    ext_parameter_target, ext_process, ext_receive_resource, ext_reset, ext_send_event,
+    ext_apply_command, ext_create, ext_destroy, ext_drain_midi, ext_export_resource, ext_latency,
+    ext_meter, ext_parameter_target, ext_process, ext_receive_resource, ext_reset, ext_send_event,
     ext_set_parameter, ext_set_transport, ext_transfer_state,
 };
 
@@ -452,6 +473,32 @@ impl CustomNode for DynamicWasmNode {
     fn send_event(&mut self, event: EventKind) {
         let (kind, a, b, c, value) = encode_event(event);
         unsafe { ext_send_event(self.handle, kind, a, b, c, value) };
+    }
+
+    fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+        let cap = out.len().min(manifold_core::node_abi::MAX_MIDI_OUT_EVENTS);
+        if cap == 0 {
+            return 0;
+        }
+        let mut words = [0u32;
+            manifold_core::node_abi::MAX_MIDI_OUT_EVENTS
+                * manifold_core::node_abi::MIDI_OUT_WORDS_PER_EVENT];
+        let count = unsafe { ext_drain_midi(self.handle, words.as_mut_ptr(), cap) }.min(cap);
+        let mut written = 0usize;
+        for i in 0..count {
+            let base = i * manifold_core::node_abi::MIDI_OUT_WORDS_PER_EVENT;
+            let port = words[base] as usize;
+            let kind = words[base + 1];
+            let a = words[base + 2];
+            let b = words[base + 3];
+            let c = words[base + 4];
+            let value = f32::from_bits(words[base + 5]);
+            if let Some(ev) = manifold_core::node_abi::decode_event(kind, a, b, c, value) {
+                out[written] = (port, ev);
+                written += 1;
+            }
+        }
+        written
     }
 
     fn meter(&self, band: usize) -> Option<f32> {

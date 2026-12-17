@@ -786,6 +786,13 @@ pub trait CustomNode: Send + Sync + 'static {
 
     fn send_event(&mut self, _event: EventKind) {}
 
+    /// Drain MIDI events emitted by this node (after `send_event` or `process`).
+    /// Writes `(output_port, event)` pairs into `out` and returns the count.
+    /// Must never allocate or lock. Default: emits nothing (`0`).
+    fn drain_midi_output(&mut self, _out: &mut [(usize, EventKind)]) -> usize {
+        0
+    }
+
     fn meter(&self, _band: usize) -> Option<f32> {
         None
     }

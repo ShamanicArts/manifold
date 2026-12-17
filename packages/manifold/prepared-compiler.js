@@ -106,6 +106,9 @@ const extImports = {
     entry.mod.manifold_node_send_event(entry.local, kind, a, b, c, value);
     entry.record.ops.push([2, kind, a, b, c, value]);
   },
+  ext_drain_midi() {
+    return 0;
+  },
   ext_reset(handle) {
     const entry = extRecords.get(handle);
     if (!entry) return;

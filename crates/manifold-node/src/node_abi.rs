@@ -45,6 +45,10 @@ struct NodeSlot {
 /// Fixed inline staging for zero-alloc audio-thread `transfer_state_from` metadata.
 pub const MAX_TRANSFER_META: usize = 16;
 
+/// Max MIDI output events drained per `manifold_node_drain_midi` call (6 u32 words each).
+pub const MAX_MIDI_OUT_EVENTS: usize = 32;
+pub const MIDI_OUT_WORDS_PER_EVENT: usize = 6;
+
 /// Thread-local runtime backing a dynamically loaded `manifold-node-v1` module.
 pub struct ModuleHost {
     registry: NodeRegistry,
@@ -55,6 +59,7 @@ pub struct ModuleHost {
     export_meta_len: usize,
     export_data_len: usize,
     transfer_meta: [f32; MAX_TRANSFER_META],
+    midi_out_words: [u32; MAX_MIDI_OUT_EVENTS * MIDI_OUT_WORDS_PER_EVENT],
     transport: TransportState,
 }
 
@@ -75,6 +80,7 @@ impl ModuleHost {
             export_meta_len: 0,
             export_data_len: 0,
             transfer_meta: [0.0; MAX_TRANSFER_META],
+            midi_out_words: [0; MAX_MIDI_OUT_EVENTS * MIDI_OUT_WORDS_PER_EVENT],
             transport: TransportState::inactive(),
         }
     }
@@ -89,6 +95,7 @@ impl ModuleHost {
             export_meta_len: 0,
             export_data_len: 0,
             transfer_meta: [0.0; MAX_TRANSFER_META],
+            midi_out_words: [0; MAX_MIDI_OUT_EVENTS * MIDI_OUT_WORDS_PER_EVENT],
             transport: TransportState::inactive(),
         }
     }
@@ -632,6 +639,38 @@ impl ModuleHost {
         1
     }
 
+    /// Drain MIDI events emitted by `handle` into the inline `midi_out_words` staging buffer.
+    /// Returns the number of events written (6 u32 words per event: `[port, kind, a, b, c, value_bits]`).
+    pub fn drain_midi(&mut self, handle: u32, max_events: usize) -> usize {
+        let cap = max_events.min(MAX_MIDI_OUT_EVENTS);
+        if cap == 0 {
+            return 0;
+        }
+        let Some(index) = handle.checked_sub(1).map(|i| i as usize) else {
+            return 0;
+        };
+        let Some(Some(slot)) = self.slots.get_mut(index) else {
+            return 0;
+        };
+        let mut events = [(0usize, EventKind::AllNotesOff); MAX_MIDI_OUT_EVENTS];
+        let count = slot.node.drain_midi_output(&mut events[..cap]).min(cap);
+        for (i, &(port, ev)) in events[..count].iter().enumerate() {
+            let (kind, a, b, c, value) = encode_event(ev);
+            let base = i * MIDI_OUT_WORDS_PER_EVENT;
+            self.midi_out_words[base] = port as u32;
+            self.midi_out_words[base + 1] = kind;
+            self.midi_out_words[base + 2] = a;
+            self.midi_out_words[base + 3] = b;
+            self.midi_out_words[base + 4] = c;
+            self.midi_out_words[base + 5] = value.to_bits();
+        }
+        count
+    }
+
+    pub fn midi_out_ptr(&self) -> *const u32 {
+        self.midi_out_words.as_ptr()
+    }
+
     pub fn reset(&mut self, handle: u32) {
         if let Some(slot) = self.slot_mut(handle) {
             slot.node.reset();
@@ -899,6 +938,16 @@ macro_rules! export_node_module {
             #[unsafe(no_mangle)]
             pub extern "C" fn manifold_node_tail(handle: u32) -> u32 {
                 with_host(&HOST, init, |host| host.tail(handle))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_drain_midi(handle: u32, max_events: usize) -> usize {
+                with_host(&HOST, init, |host| host.drain_midi(handle, max_events))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_midi_out_ptr() -> *const u32 {
+                with_host(&HOST, init, |host| host.midi_out_ptr())
             }
 
             #[unsafe(no_mangle)]

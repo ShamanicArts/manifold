@@ -231,6 +231,19 @@ function createExternalNodeBridge() {
         const s = slots[handle];
         if (s) s.mod.manifold_node_send_event(s.modHandle, kind, a, b, c, value);
       },
+      ext_drain_midi(handle, outPtr, maxEvents) {
+        const s = slots[handle];
+        if (!s || !core || typeof s.mod.manifold_node_drain_midi !== 'function') return 0;
+        const count = s.mod.manifold_node_drain_midi(s.modHandle, maxEvents) >>> 0;
+        if (!count) return 0;
+        syncCore();
+        const modU32 = new Uint32Array(s.mod.memory.buffer);
+        const src = s.mod.manifold_node_midi_out_ptr() >>> 2;
+        const dst = outPtr >>> 2;
+        const words = count * 6;
+        for (let i = 0; i < words; i++) coreU32[dst + i] = modU32[src + i];
+        return count;
+      },
       ext_reset(handle) {
         const s = slots[handle];
         if (s) s.mod.manifold_node_reset(s.modHandle);
