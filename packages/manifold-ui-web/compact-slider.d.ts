@@ -12,6 +12,8 @@ export interface SliderSpec {
   scale?: 'linear' | 'log' | 'exp';
   palette?: string;
   preserveBg?: boolean;
+  modDepth?: number;
+  modColour?: string;
   format?: (value: number) => string;
   onChange?: (value: number) => void;
   style?: { colour?: string; color?: string; bg?: string; text?: string };
@@ -22,6 +24,7 @@ export interface CompactSliderHandle {
   setValue(value: number, emit?: boolean): void;
   setLabel(label: string): void;
   setStyle(style: NonNullable<SliderSpec['style']> | null): void;
+  setModulation(depth: number, colour?: string | null): void;
   onChange(callback: (value: number) => void): void;
   paint(): void;
   destroy(): void;

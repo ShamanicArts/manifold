@@ -928,6 +928,8 @@ export function mountKnob(element, spec = {}) {
   const colourOverride = spec.colour ?? spec.color ?? null;
   let value = clamp(Number(defaultValue), min, max);
   let label = spec.label ?? '';
+  let modDepth = clamp(Number(spec.modDepth ?? 0), -1, 1);
+  let modColour = spec.modColour ?? null;
   let hovered = false;
   let dragging = false;
   let dragStartY = 0;
@@ -975,8 +977,22 @@ export function mountKnob(element, spec = {}) {
         dragging,
         startAngle: START_ANGLE,
         sweepAngle: SWEEP,
+        modDepth,
+        modColour: modColour ?? theme.accentAlt ?? theme.accent,
         theme,
       });
+      if (Math.abs(modDepth) > 0.005) {
+        const cx = w / 2;
+        const cy = Math.min(w, h - 20) * 0.48 + 3;
+        const r = Math.max(12, Math.min(w * 0.34, (h - 24) * 0.42)) + 7.5;
+        const a0 = START_ANGLE + norm * SWEEP;
+        const a1 = START_ANGLE + clamp(norm + modDepth, 0, 1) * SWEEP;
+        ctx.strokeStyle = modColour ?? theme.accentAlt ?? theme.accent;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, Math.min(a0, a1), Math.max(a0, a1));
+        ctx.stroke();
+      }
       return;
     }
 
@@ -998,6 +1014,17 @@ export function mountKnob(element, spec = {}) {
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.arc(cx, cy, r, START_ANGLE, START_ANGLE + norm * SWEEP);
+      ctx.stroke();
+    }
+
+    // Optional outer Serum/Vital modulation range ring
+    if (Math.abs(modDepth) > 0.005) {
+      const a0 = START_ANGLE + norm * SWEEP;
+      const a1 = START_ANGLE + clamp(norm + modDepth, 0, 1) * SWEEP;
+      ctx.strokeStyle = modColour ?? theme.accentAlt ?? theme.accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 3.8, Math.min(a0, a1), Math.max(a0, a1));
       ctx.stroke();
     }
 
@@ -1099,6 +1126,11 @@ export function mountKnob(element, spec = {}) {
     paint,
     getValue: () => value,
     setValue,
+    setModulation(depth, colour = null) {
+      modDepth = clamp(Number(depth) || 0, -1, 1);
+      if (colour !== undefined) modColour = colour;
+      paint();
+    },
     onChange(cb) {
       onChange = typeof cb === 'function' ? cb : () => {};
     },

@@ -43,6 +43,10 @@
       "types": "./mixing-widgets.d.ts",
       "default": "./mixing-widgets.js"
     },
+    "./synth-widgets": {
+      "types": "./synth-widgets.d.ts",
+      "default": "./synth-widgets.js"
+    },
     "./manifold-ui.css": "./manifold-ui.css",
     "./project-view": {
       "types": "./project-view.d.ts",
@@ -92,6 +96,8 @@
     "analysis-widgets.d.ts",
     "mixing-widgets.js",
     "mixing-widgets.d.ts",
+    "synth-widgets.js",
+    "synth-widgets.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",
