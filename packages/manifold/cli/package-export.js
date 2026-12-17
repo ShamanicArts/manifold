@@ -271,10 +271,12 @@ export async function cmdExport(positionals, flags) {
       .filter(Boolean),
   );
   for (const fmt of formats) {
-    if (fmt !== 'clap' && fmt !== 'vst3')
-      throw new Error(`Unsupported export format "${fmt}". Expected clap or vst3.`);
+    if (fmt !== 'clap' && fmt !== 'vst3' && fmt !== 'auv2' && fmt !== 'auv3')
+      throw new Error(`Unsupported export format "${fmt}". Expected clap, vst3, auv2, or auv3.`);
   }
-  const wantClap = formats.has('clap');
+  const wantAuv2 = formats.has('auv2');
+  const wantAuv3 = formats.has('auv3');
+  const wantClap = formats.has('clap') || wantAuv2;
   const wantVst3 = formats.has('vst3');
 
   const rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
@@ -288,10 +290,15 @@ export async function cmdExport(positionals, flags) {
     throw new Error(`Unsupported Rust target "${target}" for plug-in bundle layout`);
   }
 
+  if ((wantAuv2 || wantAuv3) && !isApple) {
+    throw new Error(
+      `Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) requires a macOS host with Xcode.`,
+    );
+  }
   const features = packFeatures(flags.packs, pkg.state?.signal);
   const includeScripting = needsScripting(flags.scripting, pkg);
-  const webEditor = needsWebEditor(manifest, pkg, isLinux);
-  const includeNativeGui = !webEditor && !flags['no-editor'] && isLinux;
+  const webEditor = needsWebEditor(manifest, pkg, isLinux || isApple);
+  const includeNativeGui = !webEditor && !flags['no-editor'] && (isLinux || isApple);
   const includeEditor =
     webEditor &&
     !flags['no-editor'] &&
@@ -495,6 +502,25 @@ export async function cmdExport(positionals, flags) {
     if (wantClap) await copyFile(loader, join(outDir, 'WebView2Loader.dll'));
     if (wantVst3)
       await copyFile(loader, join(artifacts.vst3, 'Contents', 'x86_64-win', 'WebView2Loader.dll'));
+  }
+
+  if (wantAuv2 && isApple) {
+    const auv2Script = join(repoRoot, 'scripts', 'build-auv2.sh');
+    const auv2Out = join(outDir, 'auv2');
+    execFileSync('bash', [auv2Script, manifestPath, '--out', auv2Out], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    });
+    artifacts.auv2 = auv2Out;
+  }
+  if (wantAuv3 && isApple) {
+    const auv3Script = join(repoRoot, 'scripts', 'build-auv3.sh');
+    const auv3Out = join(outDir, 'auv3');
+    execFileSync('bash', [auv3Script, manifestPath, '--out', auv3Out], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    });
+    artifacts.auv3 = auv3Out;
   }
 
   const linuxArchDir = target.startsWith('aarch64') ? 'aarch64-linux' : 'x86_64-linux';
