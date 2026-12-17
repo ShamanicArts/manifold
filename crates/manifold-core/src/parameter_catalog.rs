@@ -212,11 +212,13 @@ const FEEDBACK_RETURN: [ParameterSpec; 4] = [
     p(3, 0.0, 1.0, 0.0, false),
 ];
 const CV_CONVERT: [ParameterSpec; 1] = [p(0, 0.0, 9.0, 0.0, true)];
-const CLOCK: [ParameterSpec; 4] = [
+const CLOCK: [ParameterSpec; 6] = [
     p(0, 20.0, 300.0, 120.0, false),
     p(1, 0.0, 9.0, 2.0, true),
     p(2, 0.0, 1.0, 1.0, true),
     p(3, 0.05, 0.95, 0.5, false),
+    p(4, 0.0, 0.75, 0.0, false),
+    p(5, 0.0, 1.0, 0.0, true),
 ];
 const RAMP: [ParameterSpec; 2] = [
     p(0, 1.0, 600_000.0, 1000.0, false),
@@ -298,12 +300,16 @@ const MIDI_VELOCITY_MAPPER: [ParameterSpec; 3] = [
     p(1, 0.0, 2.0, 0.0, true),
     p(2, -1.0, 1.0, 0.0, false),
 ];
-const MIDI_ARPEGGIATOR: [ParameterSpec; 5] = [
+const MIDI_ARPEGGIATOR: [ParameterSpec; 9] = [
     p(0, 0.25, 20.0, 8.0, false),
     p(1, 0.0, 3.0, 0.0, true),
     p(2, 1.0, 4.0, 1.0, true),
     p(3, 0.05, 1.0, 0.6, false),
     p(4, 0.0, 1.0, 0.0, true),
+    p(5, 0.0, 1.0, 0.0, true),
+    p(6, 0.0, 8.0, 4.0, true),
+    p(7, 20.0, 300.0, 120.0, false),
+    p(8, 0.0, 0.75, 0.0, false),
 ];
 const CONSTANT: [ParameterSpec; 1] = [p(0, -1.0, 1.0, 0.0, false)];
 const LINEAR_BLEND: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.5, false)];

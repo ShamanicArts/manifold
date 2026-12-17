@@ -87,6 +87,21 @@ impl Lfo {
         }
     }
 
+    /// Lock synced LFO tempo and (while host transport is playing) beat-grid
+    /// phase directly to the DAW playhead `ppq_position`.
+    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+        if !self.sync || !transport.valid {
+            return;
+        }
+        if transport.tempo_bpm.is_finite() && transport.tempo_bpm > 0.0 {
+            self.tempo = transport.tempo_bpm.clamp(20.0, 300.0);
+        }
+        if transport.playing && transport.ppq_position.is_finite() {
+            let beats = DIVISION_BEATS[self.division];
+            self.phase = (transport.ppq_position / beats).rem_euclid(1.0);
+        }
+    }
+
     #[inline]
     fn effective_rate(&self) -> f64 {
         if self.sync {
@@ -175,5 +190,35 @@ mod tests {
         assert_eq!(lfo.process_sample_with_reset(0.0), -1.0);
         // Rising edge resets phase back to 0 (+1.0 on square wave).
         assert_eq!(lfo.process_sample_with_reset(1.0), 1.0);
+    }
+
+    #[test]
+    fn host_transport_locks_phase_to_ppq_playhead_across_seeks() {
+        let mut lfo = Lfo::new(48_000.0, 0, 1.0);
+        assert!(lfo.set_parameter(2, 1.0)); // sync on
+        assert!(lfo.set_parameter(3, 4.0)); // 1/4 note = 1.0 beat
+        let transport = manifold_node::TransportState {
+            valid: true,
+            playing: true,
+            tempo_bpm: 128.0,
+            ppq_position: 3.25,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+        };
+        lfo.apply_host_transport(transport);
+        let sample = lfo.process_sample();
+        assert!(
+            (sample - 1.0).abs() < 1e-5,
+            "expected +1.0 at quarter-cycle, got {sample}"
+        );
+        let mut seeked = transport;
+        seeked.ppq_position = 7.75;
+        lfo.apply_host_transport(seeked);
+        let sample2 = lfo.process_sample();
+        assert!(
+            (sample2 + 1.0).abs() < 1e-5,
+            "expected -1.0 at 3/4-cycle, got {sample2}"
+        );
     }
 }
