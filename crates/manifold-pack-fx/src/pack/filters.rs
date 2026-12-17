@@ -1,0 +1,326 @@
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
+    CustomProcessCtx, GraphError, NodeCapabilities,
+};
+
+use super::{LIVE_STATE_CAPABILITIES, OversampleStage, param, sibling, tail_for_seconds};
+
+struct FormantFilterNode(crate::formant_filter::FormantFilter);
+impl CustomNode for FormantFilterNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct FormantFilterFactory(CustomNodeSpec);
+impl CustomNodeFactory for FormantFilterFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(FormantFilterNode(
+            crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
+        )))
+    }
+}
+
+pub fn formant_filter_factory() -> FormantFilterFactory {
+    FormantFilterFactory(CustomNodeSpec {
+        type_id: "manifold/formant-filter".into(),
+        display_name: "Formant Filter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "vowel", 0.0_f32, 4.0_f32, 0.0_f32, false),
+            param(1, "shiftSemitones", -12.0_f32, 12.0_f32, 0.0_f32, false),
+            param(2, "resonance", 1.0_f32, 20.0_f32, 6.0_f32, false),
+            param(3, "drive", 0.5_f32, 8.0_f32, 1.2_f32, false),
+            param(4, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct ResonatorNode(crate::resonator::Resonator, u32);
+impl CustomNode for ResonatorNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        let _ = frames;
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
+}
+
+pub struct ResonatorFactory(CustomNodeSpec);
+impl CustomNodeFactory for ResonatorFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(ResonatorNode(
+            crate::resonator::Resonator::new(sr, crate::resonator::DEFAULTS),
+            tail_for_seconds(sr, 8.0),
+        )))
+    }
+}
+
+pub fn resonator_factory() -> ResonatorFactory {
+    ResonatorFactory(CustomNodeSpec {
+        type_id: "manifold/resonator".into(),
+        display_name: "Resonator".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "gain", 0.0_f32, 4.0_f32, 1.0_f32, false),
+            param(1, "frequencyHz", 20.0_f32, 20000.0_f32, 1000.0_f32, false),
+            param(2, "q", 0.01_f32, 500.0_f32, 10.0_f32, false),
+        ],
+    })
+}
+
+struct AnalogFilterNode {
+    inner: crate::analog_filter::AnalogFilter,
+    oversample: OversampleStage,
+    tail: u32,
+}
+
+impl CustomNode for AnalogFilterNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let fm = ctx.input_audio(1);
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        match &mut self.oversample {
+            OversampleStage::Off => self.inner.process_planar(input, fm, output),
+            OversampleStage::X2(os) => {
+                let mut step = 0usize;
+                os.process_block(input, output, |l, r| {
+                    let idx = step >> 1;
+                    step += 1;
+                    let (fl, fr) = match fm {
+                        Some([a, b]) => (
+                            a.get(idx).copied().unwrap_or(0.0),
+                            b.get(idx).copied().unwrap_or(0.0),
+                        ),
+                        None => (0.0, 0.0),
+                    };
+                    self.inner.process_frame(l, r, fl, fr)
+                });
+            }
+            OversampleStage::X4(os) => {
+                let mut step = 0usize;
+                os.process_block(input, output, |l, r| {
+                    let idx = step >> 2;
+                    step += 1;
+                    let (fl, fr) = match fm {
+                        Some([a, b]) => (
+                            a.get(idx).copied().unwrap_or(0.0),
+                            b.get(idx).copied().unwrap_or(0.0),
+                        ),
+                        None => (0.0, 0.0),
+                    };
+                    self.inner.process_frame(l, r, fl, fr)
+                });
+            }
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.inner.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
+    fn latency_samples(&self) -> usize {
+        self.oversample.latency_samples()
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.tail)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.oversample.reset();
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.oversample.transfer_state_from(&prev.oversample) {
+            return false;
+        }
+        self.inner.transfer_state_from(&prev.inner)
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct AnalogFilterFactory(CustomNodeSpec);
+impl CustomNodeFactory for AnalogFilterFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = max_frames;
+        let oversample = OversampleStage::from_config(config);
+        let eff_sr = sr * oversample.rate_multiplier();
+        Ok(Box::new(AnalogFilterNode {
+            inner: crate::analog_filter::AnalogFilter::new(eff_sr, crate::analog_filter::DEFAULTS),
+            oversample,
+            tail: tail_for_seconds(sr, 0.5),
+        }))
+    }
+}
+
+pub fn analog_filter_factory() -> AnalogFilterFactory {
+    AnalogFilterFactory(CustomNodeSpec {
+        type_id: "manifold/analog-filter".into(),
+        display_name: "Analog Filter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio"), CustomPortSpec::audio("fm")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "topology", 0.0_f32, 3.0_f32, 0.0_f32, true),
+            param(1, "cutoffHz", 20.0_f32, 20000.0_f32, 1200.0_f32, false),
+            param(2, "resonance", 0.0_f32, 1.05_f32, 0.35_f32, false),
+            param(3, "driveDb", 0.0_f32, 24.0_f32, 0.0_f32, false),
+            param(4, "bassComp", 0.0_f32, 1.0_f32, 0.35_f32, false),
+            param(5, "morph", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(6, "fmDepth", -1.0_f32, 1.0_f32, 0.0_f32, false),
+            param(7, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct ModalBankNode(crate::modal_bank::ModalBank, u32);
+impl CustomNode for ModalBankNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
+    fn receive_resource(&mut self, slot: u32, kind: u32, _meta: &[f32], data: &[f32]) -> bool {
+        slot == 0 && kind == manifold_node::resource::MODAL_TABLE && self.0.set_custom_modes(data)
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct ModalBankFactory(CustomNodeSpec);
+impl CustomNodeFactory for ModalBankFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(ModalBankNode(
+            crate::modal_bank::ModalBank::new(sr, crate::modal_bank::DEFAULTS),
+            tail_for_seconds(sr, 6.0),
+        )))
+    }
+}
+
+pub fn modal_bank_factory() -> ModalBankFactory {
+    ModalBankFactory(CustomNodeSpec {
+        type_id: "manifold/modal-bank".into(),
+        display_name: "Modal Bank".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "geometry", 0.0_f32, 6.0_f32, 0.0_f32, true),
+            param(1, "freqHz", 25.0_f32, 4000.0_f32, 220.0_f32, false),
+            param(2, "structure", -1.0_f32, 1.0_f32, 0.0_f32, false),
+            param(3, "brightness", 0.0_f32, 1.0_f32, 0.65_f32, false),
+            param(4, "dampingSec", 0.05_f32, 15.0_f32, 2.0_f32, false),
+            param(5, "position", 0.0_f32, 1.0_f32, 0.22_f32, false),
+            param(6, "stereoSpread", 0.0_f32, 1.0_f32, 0.7_f32, false),
+            param(7, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
