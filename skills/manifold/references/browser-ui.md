@@ -221,7 +221,7 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 
 ### Diegetic Artwork, Projected 3D Panels & Visual Compositions (Already Built-In)
 
-When an artist wants a **bespoke painted, skeuomorphic, or 3D instrument face** (like Manifold's Nacre or Orbit examples), `@shamanicarts/manifold-ui-web` ships the renderer-neutral bridge:
+When an artist wants a **bespoke painted, skeuomorphic, or 3D instrument face** (like the bundled Orbit example), `@shamanicarts/manifold-ui-web` ships the renderer-neutral bridge:
 - **`@shamanicarts/manifold-ui-web/diegetic`:** `imagePixelPoint(x, y, imgW, imgH, worldW, worldH)`, `imagePixelRect(...)`, and `followTelemetry(current, target, dt, response)` map painted artwork pixel anchors onto world-space interactive controls bound to graph parameters.
 - **`@shamanicarts/manifold-ui-web/control-panel`:** `mountControlPanel` + `placeProjectedPanel(el, corners, { width, height })` project live accessible Manifold controls onto an angled 3D/artwork panel via CSS `matrix3d` homography.
 - **`@shamanicarts/manifold-ui-web/composition-view`:** `mountCompositionView` runs authored `PresentationScript` / `SceneObject` / `Field2D` visual compositions driven by live audio analysis without ever owning a second DSP value.
