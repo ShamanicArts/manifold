@@ -760,10 +760,36 @@ export function onThemeChange(fn) {
   return () => themeListeners.delete(fn);
 }
 
+const PALETTE_ALIASES = Object.freeze({
+  emerald: 'green',
+  mint: 'green',
+  lime: 'green',
+  teal: 'cyan',
+  aqua: 'cyan',
+  sky: 'blue',
+  indigo: 'blue',
+  purple: 'violet',
+  lavender: 'violet',
+  magenta: 'pink',
+  rose: 'pink',
+  fuchsia: 'pink',
+  orange: 'amber',
+  gold: 'amber',
+  yellow: 'amber',
+  crimson: 'red',
+  coral: 'red',
+});
+
 export function resolvePalettePair(theme, key) {
   const pal = theme?.palette ?? THEME_PRESETS['manifold-slate'].palette;
   if (!key) return pal.blue;
-  if (typeof key === 'string') return pal[key] ?? { colour: key, bg: theme.surfaces.well };
+  if (typeof key === 'string') {
+    const k = key.trim().toLowerCase();
+    const mapped = pal[k] ?? pal[PALETTE_ALIASES[k]];
+    if (mapped) return mapped;
+    if (/^(#|rgb|hsl|oklch)/i.test(k)) return { colour: key, bg: theme.surfaces.well };
+    return pal.blue;
+  }
   return {
     colour: key.colour ?? key.color ?? pal.blue.colour,
     bg: key.bg ?? theme.surfaces.well,

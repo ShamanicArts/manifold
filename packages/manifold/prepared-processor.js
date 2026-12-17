@@ -814,6 +814,45 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             nodeId: data.nodeId,
             values,
           });
+        } else if (data.type === 'node-resource-export') {
+          if (!this.active) throw new Error('Graph host is not ready');
+          const handle = this.active.handle;
+          const ok =
+            this.wasm.manifold_prepared_resource_export(
+              handle,
+              data.nodeId | 0,
+              data.slot | 0,
+              data.kind | 0,
+              Math.max(0, data.offset | 0),
+              Math.max(0, data.maxMeta | 0),
+              Math.max(0, data.maxData | 0),
+            ) === 1;
+          if (!ok) {
+            this.port.postMessage({
+              type: 'node-resource-export',
+              requestId: data.requestId,
+              ok: false,
+              meta: new Float32Array(0),
+              data: new Float32Array(0),
+            });
+          } else {
+            const ptr = this.wasm.manifold_prepared_resource_export_ptr(handle) >>> 2;
+            const metaLen = this.wasm.manifold_prepared_resource_export_meta_len(handle) >>> 0;
+            const dataLen = this.wasm.manifold_prepared_resource_export_data_len(handle) >>> 0;
+            const mem = new Float32Array(this.memory.buffer);
+            const meta = mem.slice(ptr, ptr + metaLen);
+            const out = mem.slice(ptr + metaLen, ptr + metaLen + dataLen);
+            this.port.postMessage(
+              {
+                type: 'node-resource-export',
+                requestId: data.requestId,
+                ok: true,
+                meta,
+                data: out,
+              },
+              [meta.buffer, out.buffer],
+            );
+          }
         } else if (data.type === 'node-command') {
           if (!this.active) throw new Error('Graph host is not ready');
           const args = Array.isArray(data.args) ? data.args : [];

@@ -6,7 +6,14 @@
 // - mountChannelStrip    : Full DAW mixer strip (header, insert slots, Pan/HPF/Aux sliders, M/S/R/Ø, vertical stereo-metered fader)
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
+import {
+  mixHex,
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFader } from './mixing-widgets.js';
 
@@ -14,8 +21,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function resolveColor(theme, key, fallback) {
   if (!key) return fallback;
-  if (key.startsWith('#') || key.startsWith('rgb')) return key;
-  return theme.palette?.[key]?.colour ?? fallback;
+  return resolvePalettePair(theme, key)?.colour ?? fallback;
 }
 
 function observeResize(element, fn) {
@@ -387,13 +393,23 @@ export function mountTimeline(element, spec = {}) {
       ctx.fillStyle = col;
       ctx.fillRect(0, y, 4, lay.laneH);
 
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(8, y, HEADER_W - 14, 21);
+      ctx.clip();
       ctx.fillStyle = text;
       ctx.font = '600 11px Inter, system-ui, sans-serif';
       ctx.fillText(tr.name || `Track ${ti + 1}`, 12, y + 17);
+      ctx.restore();
 
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(8, y + 20, HEADER_W - 72, lay.laneH - 20);
+      ctx.clip();
       ctx.fillStyle = muted;
       ctx.font = '500 9px ui-monospace, monospace';
       ctx.fillText(tr.subtitle || (tr.kind === 'audio' ? 'AUDIO' : 'MIDI'), 12, y + 30);
+      ctx.restore();
 
       // M / S / R mini badges on header right
       const badges = [
