@@ -430,6 +430,8 @@ body.mf-app {
 
 .manifold-keyboard:has(> .white-key) {
   position: relative;
+  container-type: inline-size;
+  --mf-black-w: clamp(18px, calc(100cqi / var(--mf-white-keys, 15) * 0.6), 44px);
   display: flex;
   flex-direction: row;
   align-items: stretch;
@@ -461,10 +463,10 @@ body.mf-app {
 }
 
 .manifold-keyboard:has(> .white-key) > button.black-key {
-  flex: 0 0 18px;
-  width: 18px;
-  margin: 0 -10px;
-  height: 60%;
+  flex: 0 0 var(--mf-black-w);
+  width: var(--mf-black-w);
+  margin: 0 calc(var(--mf-black-w) * -0.5 - 1px);
+  height: 62%;
   border: 1px solid #090c12;
   border-radius: 0 0 3px 3px;
   background: linear-gradient(180deg, #272f3d 0%, #0f131b 100%);
