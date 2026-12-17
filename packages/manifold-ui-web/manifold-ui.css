@@ -479,6 +479,34 @@ body.mf-app {
   color: var(--mf-accent-ink);
 }
 
+.keyboard-panic {
+  appearance: none;
+  margin-top: 6px;
+  height: var(--mf-control-h);
+  padding: 0 10px;
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-border);
+  background: var(--mf-control);
+  color: var(--mf-text);
+  font-family: var(--mf-font);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.keyboard-panic:hover {
+  background: var(--mf-control-hover);
+  border-color: var(--mf-accent);
+}
+
+.keyboard-panic + small {
+  display: block;
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--mf-text-muted);
+  font-family: var(--mf-mono);
+}
+
 @media (max-width: 820px) {
   .mf-grid-2,
   .mf-grid-3 {

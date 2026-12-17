@@ -61,6 +61,7 @@ export function drawText(ctx, text, x, y, width, height, color, align, fontSize)
 }
 
 export function mountCompactSlider(element, spec = {}) {
+  element.classList?.add('mf-slider');
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
   let explicitStyle = spec.style ? { ...spec.style } : null;
   const canvas = document.createElement('canvas');
