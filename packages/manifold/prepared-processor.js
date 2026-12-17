@@ -353,6 +353,11 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.processDeallocations = 0;
     this.memory = options.processorOptions.memory;
     this.control = new Int32Array(options.processorOptions.control);
+    const ringBuf = options.processorOptions.controlRing;
+    this.ringWords = ringBuf ? new Int32Array(ringBuf) : null;
+    this.ringMask = this.ringWords ? (this.ringWords[2] | 0) - 1 : 0;
+    this.ringScratchF32 = new Float32Array(1);
+    this.ringScratchI32 = new Int32Array(this.ringScratchF32.buffer);
     this.eventCapacity = 256;
     this.eventCount = 0;
     this.renderQuantum = 128;
@@ -940,6 +945,118 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       }
       let admitted = 0;
       let lastOffset = 0;
+      if (this.ringWords && !invalidIo) {
+        const words = this.ringWords;
+        const mask = this.ringMask;
+        let r = Atomics.load(words, 1);
+        const w = Atomics.load(words, 0);
+        let ringProcessed = 0;
+        let ringAdmitted = 0;
+        let ringParamChanged = false;
+        while (r !== w) {
+          const base = 16 + (r & mask) * 4;
+          const cmd = words[base];
+          const nodeId = words[base + 1];
+          const arg1 = words[base + 2];
+          const arg2 = words[base + 3];
+          let ok = 0;
+          if (cmd === 2) {
+            // NOTE_ON
+            ok = this.wasm.manifold_prepared_event_push(
+              active.handle,
+              nodeId,
+              0,
+              0,
+              (arg1 >> 8) & 0x0f,
+              arg1 & 0x7f,
+              arg2 & 0x7f,
+              0,
+              frames,
+            );
+          } else if (cmd === 3) {
+            // NOTE_OFF
+            ok = this.wasm.manifold_prepared_event_push(
+              active.handle,
+              nodeId,
+              0,
+              1,
+              (arg1 >> 8) & 0x0f,
+              arg1 & 0x7f,
+              0,
+              0,
+              frames,
+            );
+          } else if (cmd === 4) {
+            // CONTROL_CHANGE
+            ok = this.wasm.manifold_prepared_event_push(
+              active.handle,
+              nodeId,
+              0,
+              4,
+              (arg1 >> 8) & 0x0f,
+              arg1 & 0x7f,
+              arg2 & 0x7f,
+              0,
+              frames,
+            );
+          } else if (cmd === 5) {
+            // PITCH_BEND
+            ok = this.wasm.manifold_prepared_event_push(
+              active.handle,
+              nodeId,
+              0,
+              3,
+              arg1 & 0x0f,
+              arg2 & 0x7f,
+              (arg2 >> 7) & 0x7f,
+              0,
+              frames,
+            );
+          } else if (cmd === 6) {
+            // ALL_NOTES_OFF
+            ok = this.wasm.manifold_prepared_event_push(
+              active.handle,
+              nodeId,
+              0,
+              2,
+              0,
+              0,
+              0,
+              0,
+              frames,
+            );
+          } else if (cmd === 1) {
+            // SET_PARAM
+            this.ringScratchI32[0] = arg2;
+            if (
+              this.wasm.manifold_prepared_parameter(
+                active.handle,
+                nodeId,
+                arg1,
+                this.ringScratchF32[0],
+              ) === 1
+            ) {
+              ringParamChanged = true;
+            }
+          }
+          if (cmd >= 2 && cmd <= 6) {
+            if (ok === 1) {
+              admitted++;
+              ringAdmitted++;
+            } else {
+              Atomics.add(this.control, 13, 1);
+            }
+          }
+          r = (r + 1) | 0;
+          ringProcessed++;
+        }
+        if (ringProcessed > 0) {
+          Atomics.store(words, 1, r);
+          Atomics.add(words, 4, ringProcessed);
+          if (ringAdmitted > 0) Atomics.add(this.control, 11, ringAdmitted);
+          if (ringParamChanged) this.publishParameters(active);
+        }
+      }
       for (let index = 0; index < this.eventCount; index++) {
         const identity = this.eventNodes[index];
         let node = null;

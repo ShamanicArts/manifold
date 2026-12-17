@@ -698,14 +698,20 @@ export class BrowserGraphHost {
   }
 
   get sharedControlRing() {
-    return this.#sharedControlRing;
+    return this.#preparedRuntime?.controlRing ?? this.#sharedControlRing;
   }
 
   sendEvent({ nodeId, kind, channel = 0, note = 0, velocity = 0, offset = 0, value = 0 }) {
     if (this.#preparedRuntime)
-      return this.#preparedRuntime.sendEventBatch([
-        { nodeId, kind, channel, note, velocity, offset, value },
-      ]);
+      return this.#preparedRuntime.sendEventFast({
+        nodeId,
+        kind,
+        channel,
+        note,
+        velocity,
+        offset,
+        value,
+      });
     if (!this.#ready) throw new Error('Prepare the graph before sending an event');
     if (
       ![nodeId, kind, channel, note, velocity, offset].every(Number.isInteger) ||

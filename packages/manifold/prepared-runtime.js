@@ -4,6 +4,7 @@ import { nodeCapabilities } from './workspace-validation.js';
 import { WORKSPACE_TYPES, configuredWorkspaceType } from './workspace-types.js';
 import { resourceTransfers } from './resource-history.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
+import { createSharedControlRing } from './sab-ring.js';
 // The caller owns its source and may already have disconnected this exact route.
 function disconnectOwnedRoute(source, destination, ...ports) {
   try {
@@ -134,6 +135,26 @@ function buildParamLookup(project) {
   return lookup;
 }
 
+export function buildEventLookup(project) {
+  const names = new Map((project.instances ?? []).map((entry) => [entry.nodeId, entry.path]));
+  const lookup = new Map();
+  for (const node of project.signal.nodes) {
+    const acceptsMidi =
+      PREPARED_EVENT_TARGETS.has(node.type) ||
+      Boolean(
+        configuredWorkspaceType(node).customSpec?.inputs?.some((port) => port.signal === 'midi'),
+      );
+    if (acceptsMidi) {
+      lookup.set(node.id, {
+        nodeId: node.id,
+        targetType: node.type,
+        path: names.get(node.id) ?? null,
+      });
+    }
+  }
+  return lookup;
+}
+
 function validateParamEdit(entry, nodeId, id, value) {
   if (!entry) throw new Error(`Invalid node parameter ${nodeId}:${id}`);
   const { spec, endpoint } = entry;
@@ -193,6 +214,7 @@ export class PreparedGraphRuntime {
     this.pendingPublication = null;
     this.commandTail = Promise.resolve();
     this.control = new Int32Array(new SharedArrayBuffer(18 * 4));
+    this.controlRing = createSharedControlRing(512);
     this.closePromise = null;
     this.compilerFailed = false;
     this.processorFailed = false;
@@ -387,6 +409,7 @@ export class PreparedGraphRuntime {
           module: this.module,
           memory: this.memory,
           control: this.control.buffer,
+          controlRing: this.controlRing?.buffer ?? null,
         },
       });
       this.node.port.onmessage = ({ data }) => this.receive(data);
@@ -526,6 +549,7 @@ export class PreparedGraphRuntime {
         project: structuredClone(project),
         parameters,
         paramLookup: buildParamLookup(project),
+        eventLookup: buildEventLookup(project),
         parameterControl: new Int32Array(parameterBank, 0, 1),
         parameterValues: new Float32Array(parameterBank, 4),
       };
@@ -621,14 +645,56 @@ export class PreparedGraphRuntime {
   setParameter(edit) {
     return this.setParameterBatch([edit]);
   }
+  sendEventFast({ nodeId, kind, channel = 0, note = 0, velocity = 0, offset = 0, value = 0 }) {
+    if (!this.ready || this.closed) throw new Error('Prepared graph host is not ready');
+    const current = this.adoptPublished();
+    if (!current) throw new Error('Prepared graph has not published');
+    const quantum = this.diagnostics.renderQuantum;
+    if (
+      ![nodeId, kind, channel, note, velocity, offset].every(Number.isInteger) ||
+      !Number.isFinite(value) ||
+      nodeId < 1 ||
+      kind < 0 ||
+      kind > 5 ||
+      channel < 0 ||
+      channel > 15 ||
+      note < 0 ||
+      note > 127 ||
+      velocity < 0 ||
+      velocity > 127 ||
+      offset < 0 ||
+      offset >= quantum
+    )
+      throw new RangeError('Invalid next-block event');
+    const target = current.eventLookup.get(nodeId);
+    if (!target) throw new RangeError('Graph node does not accept prepared events');
+
+    const ring = this.controlRing;
+    if (ring && offset === 0 && kind >= 0 && kind <= 4 && !this.busy) {
+      let pushed = false;
+      if (kind === 0) pushed = ring.noteOn(nodeId, channel, note, velocity);
+      else if (kind === 1) pushed = ring.noteOff(nodeId, channel, note);
+      else if (kind === 2) pushed = ring.allNotesOff(nodeId);
+      else if (kind === 3)
+        pushed = ring.pitchBend(nodeId, channel, ((velocity & 0x7f) << 7) | (note & 0x7f));
+      else if (kind === 4) pushed = ring.controlChange(nodeId, channel, note, velocity);
+      if (pushed) {
+        return Promise.resolve({
+          type: 'events-admitted',
+          admittedEvents: 1,
+          pendingEvents: 1,
+          publicationId: current.requestId,
+        });
+      }
+    }
+    return this.sendEventBatch([{ nodeId, kind, channel, note, velocity, offset, value }]);
+  }
   sendEventBatch(events) {
     if (!Array.isArray(events) || !events.length || events.length > 256)
       throw new RangeError('Event batch requires 1–256 events');
-    this.readPublishedParameters();
-    const graph = GraphWorkspace.fromProject(this.current.project);
-    const names = new Map(
-      (this.current.project.instances ?? []).map((entry) => [entry.nodeId, entry.path]),
-    );
+    if (!this.ready || this.closed) throw new Error('Prepared graph host is not ready');
+    const current = this.adoptPublished();
+    if (!current) throw new Error('Prepared graph has not published');
     const quantum = this.diagnostics.renderQuantum;
     const submitted = events.map(
       ({ nodeId, kind, channel = 0, note = 0, velocity = 0, offset = 0, value = 0 }) => {
@@ -648,12 +714,8 @@ export class PreparedGraphRuntime {
           offset >= quantum
         )
           throw new RangeError('Invalid next-block event');
-        const node = graph.find(nodeId);
-        if (
-          !PREPARED_EVENT_TARGETS.has(node.type) &&
-          !graph.describeNode(node).customSpec?.inputs.some((port) => port.signal === 'midi')
-        )
-          throw new RangeError('Graph node does not accept prepared events');
+        const target = current.eventLookup.get(nodeId);
+        if (!target) throw new RangeError('Graph node does not accept prepared events');
         return {
           nodeId,
           kind,
@@ -662,8 +724,8 @@ export class PreparedGraphRuntime {
           velocity,
           offset,
           value,
-          targetType: node.type,
-          path: names.get(nodeId) ?? null,
+          targetType: target.targetType,
+          path: target.path,
         };
       },
     );
