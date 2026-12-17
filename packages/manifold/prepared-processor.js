@@ -53,9 +53,11 @@ class PreparedNodeModules {
       this.coreF32 = new Float32Array(buffer);
     }
   }
-  load(index, module) {
+  async load(index, { module, bytes }) {
     if (this.modules[index]) return;
-    const exports = new WebAssembly.Instance(module, {}).exports;
+    const mod = module ?? (await WebAssembly.compile(bytes));
+    const inst = await WebAssembly.instantiate(mod, {});
+    const exports = (inst.instance ?? inst).exports;
     if (exports.manifold_node_abi_version?.() !== 1)
       throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
     this.modules[index] = { exports, buffer: null, f32: null, u8: null };
@@ -391,11 +393,11 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     const stack = this.wasm.manifold_prepared_allocate(1048576, 16);
     if (!stack) throw new Error('Audio stack allocation failed');
     this.wasm.__stack_pointer.value = stack + 1048576;
-    this.port.onmessage = ({ data }) => {
+    this.port.onmessage = async ({ data }) => {
       try {
         if (this.closed && data.type !== 'close') throw new Error('Prepared audio owner is closed');
         if (data.type === 'load-modules') {
-          for (const { index, module } of data.modules) this.nodeModules.load(index, module);
+          for (const entry of data.modules) await this.nodeModules.load(entry.index, entry);
           this.port.postMessage({ type: 'modules-loaded', requestId: data.requestId });
         } else if (data.type === 'release-nodes') {
           for (const handle of data.handles) this.nodeModules.release(handle);
