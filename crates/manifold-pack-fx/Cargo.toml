@@ -13,7 +13,7 @@ name = "manifold_pack_fx"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { version = "0.1.3", path = "../manifold-node" }
+manifold-node = { version = "0.1.5", path = "../manifold-node" }
 
 [features]
 default = ["module"]

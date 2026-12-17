@@ -2,9 +2,9 @@
 
 MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/native host runtime.
 
-- **Lean Rust/WASM core (`manifold.wasm`, 39 generic exports) + 8 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 122 real-time-safe DSP processors loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `npx manifold packs` to inspect every module.
-- **One declarative JS/TS Device file** describes DSP graph, parameters, controls, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
-- **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT CLAP / VST3 plug-in.
+- **Lean Rust/WASM core (`manifold.wasm`, 39 generic exports) + 8 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 125 real-time-safe DSP processors loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `npx manifold packs` to inspect every module.
+- **One declarative JS/TS Device file** describes DSP graph, parameters, controls, MPE polyphony (`poly`), modular racks (`createRack`), presets, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
+- **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT **CLAP, VST3, AUv2, and macOS AUv3** plug-in.
 - **Agent-ready:** ships with [`SKILL.md`](SKILL.md) bundled directly inside the package (`@shamanicarts/manifold/SKILL.md`).
 
 Full documentation, Rust crates (`manifold-core`, `manifold-web`, `manifold-native`, `manifold-services`), and plug-in export scripts live at [github.com/ShamanicArts/manifold](https://github.com/ShamanicArts/manifold).
@@ -110,11 +110,14 @@ Use `createDevicePackage(player)` to carry accepted browser edits and the author
 
 | Import | Purpose |
 | --- | --- |
-| `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, and all 101 DSP processor definitions |
-| `@shamanicarts/manifold/browser` | `startInstrument`, `startEffect` (rich players with `toProjectJson`, `setControl`, `setControls`, `getControl`, `values`, `controls`, `onControl`, `allNotesOff`), `loadSample`, `BrowserDeviceHost` and `BrowserGraphHost` |
+| `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, `createRack`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, and all 125 DSP processor definitions |
+| `@shamanicarts/manifold/browser` | `startInstrument`, `startEffect` (rich players with `toProjectJson`, `setControl`, `setControls`, `loadPreset`, `getControl`, `values`, `controls`, `presets`, `onControl`, `readMeters`, `readTap`, `replaceDevice`, `allNotesOff`), `loadSample`, `createSharedControlRing`, `BrowserDeviceHost` and `BrowserGraphHost` |
+| `@shamanicarts/manifold/engines` | High-level `createReverbEngine`, `createDelayEngine`, and Layer-2 synth engine helpers |
+| `@shamanicarts/manifold/rack` | `createRack` — modular multi-device strip / Euro-grid / patchbay builder |
 | `@shamanicarts/manifold/headless` | `renderDevice`, `analyzeAudio`, `analyzePitches`, `compareAudio`, `encodeWav`, `decodeWav` — real Rust/WASM DSP in Node |
+| `@shamanicarts/manifold/confined` | Sandboxed PsychoScript evaluation of untrusted/AI-generated Device `.js` / erasable `.ts` modules |
 | `@shamanicarts/manifold/wasm-bridge` | `instantiateManifoldEngine`, `uploadNodeResource`, `exportNodeResource`, `sendNodeCommand`, `NODE_RESOURCE` |
-| `@shamanicarts/manifold/pack-manifest` | `PACK_MANIFEST`, `resolveRequiredPackUrls` — inspect or resolve the 7 modular DSP packs |
+| `@shamanicarts/manifold/pack-manifest` | `PACK_MANIFEST`, `resolveRequiredPackUrls` — inspect or resolve the 8 modular DSP packs |
 | `@shamanicarts/manifold/live-project` | Live source evaluation, accepted edits, rollback, and portable live-project runtime |
 | `@shamanicarts/manifold/graph` | Low-level graph inspection, transformations, and detached Device lowering |
 | `@shamanicarts/manifold/analysis` | Offline/worker spectral & waveform analysis utilities |
