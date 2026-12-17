@@ -1,0 +1,673 @@
+// Precision Time-Domain, Mastering Loudness & Transfer Inspection Widgets:
+// - mountOscilloscope  : Zero-crossing pitch-locked triggered scope with A/B trace & freeze
+// - mountLoudnessMeter : Broadcast LUFS (M/S/I/LRA/dBTP) bars + scrolling target history
+// - mountTransferPlot  : Log-frequency Bode Magnitude+Phase OR 3-Band Reverb RT60 Decay plot
+// Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
+
+import { mixHex, onThemeChange, resolveTheme, withAlpha } from './theme.js';
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function setupCanvas(element, widthHint, heightHint) {
+  if (!element.style.height) element.style.height = `${heightHint}px`;
+  const canvas = document.createElement('canvas');
+  canvas.style.display = 'block';
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  canvas.style.userSelect = 'none';
+  canvas.style.touchAction = 'none';
+  element.replaceChildren(canvas);
+  const measure = () => {
+    const rect = canvas.getBoundingClientRect?.() ?? { width: 0, height: 0 };
+    return {
+      width: Math.max(140, Math.round(rect.width || element.clientWidth || widthHint)),
+      height: Math.max(90, Math.round(rect.height || element.clientHeight || heightHint)),
+    };
+  };
+  return { canvas, measure };
+}
+
+function observeResize(element, fn) {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  const ro = new ResizeObserver(fn);
+  ro.observe(element);
+  return () => ro.disconnect();
+}
+
+function resolvePalette(theme, key, fallback) {
+  if (!key) return fallback;
+  if (key.startsWith('#') || key.startsWith('rgb')) return key;
+  return theme.palette?.[key]?.colour ?? fallback;
+}
+
+function defaultScopeBuffer(len = 512, phaseOffset = 0, harmonic = 0.35) {
+  const out = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const t = (i / len) * Math.PI * 6 + phaseOffset;
+    out[i] = clamp(
+      Math.sin(t) * 0.68 +
+        Math.sin(t * 2 + 0.4) * harmonic +
+        Math.sin(t * 3 - 0.3) * (harmonic * 0.45),
+      -0.98,
+      0.98,
+    );
+  }
+  return out;
+}
+
+// ── 1. Zero-Crossing Triggered Oscilloscope ──────────────────────────────────
+
+export function mountOscilloscope(element, spec = {}) {
+  const { canvas, measure } = setupCanvas(element, spec.width ?? 480, spec.height ?? 186);
+  const title = spec.title ?? 'TRIGGERED OSCILLOSCOPE';
+  let samples = spec.samples ?? defaultScopeBuffer(512, 0.25, 0.32);
+  let compareSamples = spec.compareSamples ?? defaultScopeBuffer(512, 0.25, 0.08);
+  let triggerLevel = clamp(Number(spec.triggerLevel ?? 0), -0.9, 0.9);
+  let zoom = clamp(Number(spec.zoom ?? 2), 1, 6);
+  let frozen = Boolean(spec.frozen);
+  let sampleRate = Number(spec.sampleRate ?? 48000);
+
+  function findRisingTrigger(buf, level) {
+    const searchLimit = Math.max(1, Math.floor(buf.length * 0.45));
+    for (let i = 1; i < searchLimit; i++) {
+      if (buf[i - 1] < level && buf[i] >= level) {
+        const denom = Math.max(1e-6, buf[i] - buf[i - 1]);
+        return i - 1 + (level - buf[i - 1]) / denom;
+      }
+    }
+    return 0;
+  }
+
+  function estimateFreq(buf, startIdx) {
+    const s0 = Math.floor(startIdx);
+    let crossings = [];
+    for (let i = s0 + 2; i < buf.length - 1 && crossings.length < 4; i++) {
+      if (buf[i - 1] < 0 && buf[i] >= 0) crossings.push(i);
+    }
+    if (crossings.length >= 2) {
+      const period = crossings[1] - crossings[0];
+      if (period > 2) return sampleRate / period;
+    }
+    return 0;
+  }
+
+  function draw() {
+    const theme = resolveTheme(element);
+    const { width: w, height: h } = measure();
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const isLight = theme.mode === 'light';
+    const colA = resolvePalette(theme, spec.palette ?? 'cyan', theme.accent);
+    const colB = resolvePalette(theme, spec.comparePalette ?? 'amber', theme.accentAlt);
+    const padL = 34;
+    const padR = 10;
+    const padT = 22;
+    const padB = 12;
+    const gw = Math.max(60, w - padL - padR);
+    const gh = Math.max(40, h - padT - padB);
+
+    ctx.fillStyle = theme.surfaces.well;
+    ctx.fillRect(0, 0, w, h);
+
+    // Graticule grid (8 x 4 divisions)
+    ctx.strokeStyle = withAlpha(theme.surfaces.grid, 0.85);
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 8; i++) {
+      const x = Math.round(padL + (i / 8) * gw) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, padT + gh);
+      ctx.stroke();
+    }
+    for (let j = 0; j <= 4; j++) {
+      const y = Math.round(padT + (j / 4) * gh) + 0.5;
+      ctx.strokeStyle =
+        j === 2
+          ? withAlpha(theme.surfaces.borderStrong, 0.9)
+          : withAlpha(theme.surfaces.grid, 0.85);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + gw, y);
+      ctx.stroke();
+    }
+
+    // Y-axis amplitude labels (+1, 0, -1)
+    ctx.font = `600 8px ${theme.typography.mono}`;
+    ctx.fillStyle = theme.ink.dim;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('+1.0', padL - 4, padT + 4);
+    ctx.fillText(' 0.0', padL - 4, padT + gh / 2);
+    ctx.fillText('-1.0', padL - 4, padT + gh - 4);
+    ctx.textAlign = 'left';
+
+    // Trigger threshold guide line
+    const trigY = padT + (0.5 - triggerLevel * 0.45) * gh;
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = withAlpha(theme.status.warn, 0.65);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, trigY);
+    ctx.lineTo(padL + gw, trigY);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = theme.status.warn;
+    ctx.beginPath();
+    ctx.moveTo(padL - 1, trigY);
+    ctx.lineTo(padL + 5, trigY - 3.5);
+    ctx.lineTo(padL + 5, trigY + 3.5);
+    ctx.closePath();
+    ctx.fill();
+
+    const drawTrace = (buf, colour, lineW, alpha, filled) => {
+      if (!buf || buf.length < 4) return 0;
+      const trig = findRisingTrigger(buf, triggerLevel);
+      const visible = Math.max(32, Math.floor((buf.length - trig) / zoom));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, gw, gh);
+      ctx.clip();
+
+      ctx.beginPath();
+      for (let i = 0; i < visible; i++) {
+        const idx = Math.min(buf.length - 1, Math.floor(trig + i));
+        const x = padL + (i / Math.max(1, visible - 1)) * gw;
+        const y = padT + (0.5 - clamp(buf[idx], -1.1, 1.1) * 0.45) * gh;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = withAlpha(colour, alpha);
+      ctx.lineWidth = lineW;
+      ctx.stroke();
+
+      if (filled) {
+        ctx.lineTo(padL + gw, padT + gh / 2);
+        ctx.lineTo(padL, padT + gh / 2);
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(colour, isLight ? 0.12 : 0.14);
+        ctx.fill();
+      }
+      ctx.restore();
+      return trig;
+    };
+
+    if (compareSamples) drawTrace(compareSamples, colB, 1.25, 0.55, false);
+    const trigIdx = drawTrace(samples, colA, 2, 1, true);
+
+    // Measure peak & estimated pitch
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+    const hz = estimateFreq(samples, trigIdx);
+
+    // Header overlay
+    ctx.font = `700 9.5px ${theme.typography.mono}`;
+    ctx.fillStyle = colA;
+    ctx.fillText(frozen ? `${title} · HOLD` : title, 8, 12);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = theme.ink.muted;
+    const hzText = hz > 15 ? `${hz.toFixed(0)} Hz · ` : '';
+    ctx.fillText(`${hzText}PK ${peak.toFixed(2)} · ${zoom.toFixed(1)}×`, w - 8, 12);
+    ctx.textAlign = 'left';
+
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+  }
+
+  canvas.addEventListener('click', () => {
+    frozen = !frozen;
+    draw();
+  });
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      zoom = clamp(zoom + (e.deltaY > 0 ? -0.5 : 0.5), 1, 6);
+      draw();
+    },
+    { passive: false },
+  );
+
+  const unsub = onThemeChange(draw);
+  const stopResize = observeResize(element, draw);
+  draw();
+
+  return {
+    pushSamples(next, compare) {
+      if (frozen) return;
+      if (next) samples = next;
+      if (compare !== undefined) compareSamples = compare;
+      draw();
+    },
+    setTrigger(level) {
+      triggerLevel = clamp(Number(level), -0.9, 0.9);
+      draw();
+    },
+    setZoom(next) {
+      zoom = clamp(Number(next), 1, 6);
+      draw();
+    },
+    setFrozen(next) {
+      frozen = Boolean(next);
+      draw();
+    },
+    paint: draw,
+    destroy() {
+      unsub();
+      stopResize();
+    },
+  };
+}
+
+// ── 2. Broadcast LUFS Loudness & True-Peak Meter ─────────────────────────────
+
+export function mountLoudnessMeter(element, spec = {}) {
+  const { canvas, measure } = setupCanvas(element, spec.width ?? 480, spec.height ?? 186);
+  const title = spec.title ?? 'LOUDNESS · ITU-R BS.1770';
+  let targetLufs = Number(spec.targetLufs ?? -14);
+  let momentary = Number(spec.momentary ?? -12.4);
+  let shortTerm = Number(spec.shortTerm ?? -13.6);
+  let integrated = Number(spec.integrated ?? -14.1);
+  let truePeak = Number(spec.truePeak ?? -0.8);
+  let lra = Number(spec.lra ?? 5.4);
+  const historyLen = 96;
+  const history = new Float32Array(historyLen);
+  for (let i = 0; i < historyLen; i++) {
+    history[i] = -15.5 + Math.sin(i * 0.14) * 2.4 + Math.cos(i * 0.05) * 1.4;
+  }
+
+  function dbToUnit(db) {
+    return clamp((db + 48) / 48, 0, 1);
+  }
+
+  function draw() {
+    const theme = resolveTheme(element);
+    const { width: w, height: h } = measure();
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const isLight = theme.mode === 'light';
+    const colLive = theme.status.live;
+    const colWarn = theme.status.warn;
+    const colErr = theme.status.err;
+    const colAccent = theme.accent;
+
+    ctx.fillStyle = theme.surfaces.well;
+    ctx.fillRect(0, 0, w, h);
+
+    // Header
+    ctx.font = `700 9.5px ${theme.typography.mono}`;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = colAccent;
+    ctx.fillText(title, 8, 12);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = theme.ink.dim;
+    ctx.fillText(`TARGET ${targetLufs.toFixed(0)} LUFS · LRA ${lra.toFixed(1)} LU`, w - 8, 12);
+    ctx.textAlign = 'left';
+
+    const topY = 24;
+    const botY = h - 22;
+    const meterH = Math.max(50, botY - topY);
+
+    // Left section: 3 vertical LUFS bars (M, S, I) + True Peak
+    const bars = [
+      { key: 'M', val: momentary, col: colAccent },
+      { key: 'S', val: shortTerm, col: colLive },
+      { key: 'I', val: integrated, col: theme.accentAlt },
+      { key: 'TP', val: truePeak, col: truePeak > -1 ? colErr : colWarn },
+    ];
+    const barW = 18;
+    const barGap = 8;
+    const barsLeft = 10;
+    bars.forEach((b, idx) => {
+      const bx = barsLeft + idx * (barW + barGap);
+      ctx.fillStyle = isLight ? mixHex(theme.surfaces.well, '#000000', 0.08) : '#080b10';
+      ctx.fillRect(bx, topY, barW, meterH);
+
+      const u = dbToUnit(b.val);
+      const fh = Math.round(u * meterH);
+      const fy = topY + meterH - fh;
+      const g = ctx.createLinearGradient(0, topY + meterH, 0, topY);
+      g.addColorStop(0, withAlpha(b.col, 0.72));
+      g.addColorStop(0.76, b.col);
+      g.addColorStop(0.92, colWarn);
+      g.addColorStop(1, colErr);
+      ctx.fillStyle = g;
+      ctx.fillRect(bx + 1, fy, barW - 2, fh);
+
+      // Target tick on LUFS bars
+      if (b.key !== 'TP') {
+        const ty = topY + meterH - dbToUnit(targetLufs) * meterH;
+        ctx.fillStyle = isLight ? '#111827' : '#ffffff';
+        ctx.fillRect(bx - 1, ty - 0.75, barW + 2, 1.5);
+      }
+
+      ctx.strokeStyle = theme.surfaces.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, topY + 0.5, barW - 1, meterH - 1);
+
+      ctx.fillStyle = theme.ink.muted;
+      ctx.font = `700 8.5px ${theme.typography.mono}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(b.key, bx + barW / 2, botY + 11);
+    });
+    ctx.textAlign = 'left';
+
+    // Middle-right: scrolling Short-Term loudness history graph + numeric readout pills
+    const graphX = barsLeft + bars.length * (barW + barGap) + 12;
+    const readoutW = 108;
+    const graphW = Math.max(70, w - graphX - readoutW - 12);
+
+    ctx.fillStyle = isLight ? mixHex(theme.surfaces.well, '#000000', 0.04) : '#070a0f';
+    ctx.fillRect(graphX, topY, graphW, meterH);
+
+    // dB gridlines
+    for (const db of [-6, -14, -24, -36]) {
+      const y = topY + (1 - dbToUnit(db)) * meterH;
+      const isTarget = Math.abs(db - targetLufs) < 1;
+      ctx.strokeStyle = isTarget ? withAlpha(colWarn, 0.85) : withAlpha(theme.surfaces.grid, 0.75);
+      ctx.lineWidth = isTarget ? 1.25 : 1;
+      ctx.beginPath();
+      ctx.moveTo(graphX, Math.round(y) + 0.5);
+      ctx.lineTo(graphX + graphW, Math.round(y) + 0.5);
+      ctx.stroke();
+    }
+
+    // History filled curve
+    ctx.beginPath();
+    for (let i = 0; i < historyLen; i++) {
+      const x = graphX + (i / (historyLen - 1)) * graphW;
+      const y = topY + (1 - dbToUnit(history[i])) * meterH;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = colLive;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.lineTo(graphX + graphW, topY + meterH);
+    ctx.lineTo(graphX, topY + meterH);
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(colLive, 0.16);
+    ctx.fill();
+
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.strokeRect(graphX + 0.5, topY + 0.5, graphW - 1, meterH - 1);
+
+    // Numeric LUFS readout column on right
+    const rx = graphX + graphW + 8;
+    const rows = [
+      { label: 'INT LUFS', val: integrated.toFixed(1), col: theme.accentAlt },
+      { label: 'SHORT', val: shortTerm.toFixed(1), col: colLive },
+      { label: 'MOMENT', val: momentary.toFixed(1), col: colAccent },
+      { label: 'TRUE PK', val: `${truePeak.toFixed(1)}`, col: truePeak > -1 ? colErr : colWarn },
+    ];
+    const rowH = (meterH - 9) / rows.length;
+    rows.forEach((row, idx) => {
+      const ry = topY + idx * (rowH + 3);
+      ctx.fillStyle = theme.surfaces.panel;
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, readoutW, rowH, 2);
+      ctx.fill();
+      ctx.strokeStyle = theme.surfaces.border;
+      ctx.stroke();
+
+      ctx.font = `700 7.5px ${theme.typography.mono}`;
+      ctx.fillStyle = theme.ink.dim;
+      ctx.fillText(row.label, rx + 5, ry + rowH * 0.36);
+
+      ctx.font = `700 12px ${theme.typography.mono}`;
+      ctx.fillStyle = row.col;
+      ctx.textAlign = 'right';
+      ctx.fillText(row.val, rx + readoutW - 5, ry + rowH * 0.62);
+      ctx.textAlign = 'left';
+    });
+
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+  }
+
+  const unsub = onThemeChange(draw);
+  const stopResize = observeResize(element, draw);
+  draw();
+
+  return {
+    pushMetrics(m) {
+      if (m.momentary !== undefined) momentary = Number(m.momentary);
+      if (m.shortTerm !== undefined) {
+        shortTerm = Number(m.shortTerm);
+        history.copyWithin(0, 1);
+        history[historyLen - 1] = shortTerm;
+      }
+      if (m.integrated !== undefined) integrated = Number(m.integrated);
+      if (m.truePeak !== undefined) truePeak = Number(m.truePeak);
+      if (m.lra !== undefined) lra = Number(m.lra);
+      draw();
+    },
+    setTarget(lufs) {
+      targetLufs = clamp(Number(lufs), -30, -4);
+      draw();
+    },
+    paint: draw,
+    destroy() {
+      unsub();
+      stopResize();
+    },
+  };
+}
+
+// ── 3. Log-Frequency Bode Transfer / 3-Band Reverb RT60 Decay Plot ───────────
+
+export function mountTransferPlot(element, spec = {}) {
+  const { canvas, measure } = setupCanvas(element, spec.width ?? 480, spec.height ?? 186);
+  let mode = spec.mode === 'rt60' ? 'rt60' : 'bode';
+  let cutoffHz = Number(spec.cutoffHz ?? 1600);
+  let resonance = Number(spec.resonance ?? 0.58);
+  let rt60Low = Number(spec.rt60Low ?? 4.2);
+  let rt60Mid = Number(spec.rt60Mid ?? 3.1);
+  let rt60High = Number(spec.rt60High ?? 1.4);
+  const title = spec.title ?? 'TRANSFER · BODE / RT60';
+
+  function freqToX(hz, x0, gw) {
+    const t = Math.log10(clamp(hz, 20, 20000) / 20) / Math.log10(20000 / 20);
+    return x0 + t * gw;
+  }
+
+  function draw() {
+    const theme = resolveTheme(element);
+    const { width: w, height: h } = measure();
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const isLight = theme.mode === 'light';
+    const colMag = resolvePalette(theme, spec.palette ?? 'cyan', theme.accent);
+    const colPhase = resolvePalette(theme, 'amber', theme.status.warn);
+    const padL = 36;
+    const padR = 10;
+    const padT = 22;
+    const padB = 20;
+    const gw = Math.max(60, w - padL - padR);
+    const gh = Math.max(40, h - padT - padB);
+
+    ctx.fillStyle = theme.surfaces.well;
+    ctx.fillRect(0, 0, w, h);
+
+    // Log frequency gridlines
+    const freqs = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
+    ctx.font = `600 8px ${theme.typography.mono}`;
+    ctx.textBaseline = 'middle';
+    for (const f of freqs) {
+      const x = Math.round(freqToX(f, padL, gw)) + 0.5;
+      ctx.strokeStyle = withAlpha(theme.surfaces.grid, 0.85);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, padT + gh);
+      ctx.stroke();
+
+      if ([20, 100, 500, 1000, 5000, 20000].includes(f)) {
+        ctx.fillStyle = theme.ink.dim;
+        ctx.textAlign = 'center';
+        ctx.fillText(f >= 1000 ? `${f / 1000}k` : String(f), x, padT + gh + 10);
+      }
+    }
+    ctx.textAlign = 'left';
+
+    // Horizontal gridlines
+    for (let j = 0; j <= 4; j++) {
+      const y = Math.round(padT + (j / 4) * gh) + 0.5;
+      ctx.strokeStyle = withAlpha(theme.surfaces.grid, 0.8);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + gw, y);
+      ctx.stroke();
+    }
+
+    const steps = 128;
+    if (mode === 'bode') {
+      // Y-axis dB labels (+18, 0, -36 dB)
+      ctx.fillStyle = theme.ink.dim;
+      ctx.textAlign = 'right';
+      ctx.fillText('+18', padL - 4, padT + 4);
+      ctx.fillText('  0', padL - 4, padT + gh * 0.35);
+      ctx.fillText('-36', padL - 4, padT + gh - 4);
+      ctx.textAlign = 'left';
+
+      const q = 0.5 + resonance * 7.5;
+      // Phase trace (dashed)
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const hz = 20 * Math.pow(1000, i / steps);
+        const r = hz / Math.max(40, cutoffHz);
+        const phase = -Math.atan2(r / q, 1 - r * r); // 0..-pi
+        const x = padL + (i / steps) * gw;
+        const y = padT + clamp(-phase / Math.PI, 0, 1) * gh;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = withAlpha(colPhase, 0.85);
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.restore();
+
+      // Magnitude trace (2-pole resonant lowpass)
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const hz = 20 * Math.pow(1000, i / steps);
+        const r = hz / Math.max(40, cutoffHz);
+        const denom = Math.hypot(1 - r * r, r / q);
+        const db = 20 * Math.log10(1 / Math.max(1e-4, denom));
+        const x = padL + (i / steps) * gw;
+        const y = padT + clamp((18 - db) / 54, 0, 1) * gh;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = colMag;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineTo(padL + gw, padT + gh);
+      ctx.lineTo(padL, padT + gh);
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(colMag, isLight ? 0.14 : 0.18);
+      ctx.fill();
+    } else {
+      // 3-band FDN RT60 decay seconds vs frequency
+      const maxSec = Math.max(6, Math.ceil(Math.max(rt60Low, rt60Mid, rt60High) + 1));
+      ctx.fillStyle = theme.ink.dim;
+      ctx.textAlign = 'right';
+      ctx.fillText(`${maxSec}s`, padL - 4, padT + 4);
+      ctx.fillText(`${(maxSec / 2).toFixed(1)}s`, padL - 4, padT + gh / 2);
+      ctx.fillText('0s', padL - 4, padT + gh - 4);
+      ctx.textAlign = 'left';
+
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const hz = 20 * Math.pow(1000, i / steps);
+        const lowW = 1 / (1 + Math.pow(hz / 240, 2));
+        const highW = 1 / (1 + Math.pow(3600 / hz, 2));
+        const midW = Math.max(0, 1 - lowW - highW);
+        const sec = lowW * rt60Low + midW * rt60Mid + highW * rt60High;
+        const x = padL + (i / steps) * gw;
+        const y = padT + (1 - clamp(sec / maxSec, 0, 1)) * gh;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = theme.accentAlt;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineTo(padL + gw, padT + gh);
+      ctx.lineTo(padL, padT + gh);
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(theme.accentAlt, 0.2);
+      ctx.fill();
+    }
+
+    // Header
+    ctx.font = `700 9.5px ${theme.typography.mono}`;
+    ctx.fillStyle = mode === 'bode' ? colMag : theme.accentAlt;
+    ctx.fillText(title, 8, 12);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = theme.ink.muted;
+    ctx.fillText(
+      mode === 'bode'
+        ? `MAG + PHASE · FC ${Math.round(cutoffHz)} Hz · Q ${(0.5 + resonance * 7.5).toFixed(1)}`
+        : `RT60 · LO ${rt60Low.toFixed(1)}s · MID ${rt60Mid.toFixed(1)}s · HI ${rt60High.toFixed(1)}s`,
+      w - 8,
+      12,
+    );
+    ctx.textAlign = 'left';
+
+    ctx.strokeStyle = theme.surfaces.border;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+  }
+
+  const unsub = onThemeChange(draw);
+  const stopResize = observeResize(element, draw);
+  draw();
+
+  return {
+    setMode(next) {
+      mode = next === 'rt60' ? 'rt60' : 'bode';
+      draw();
+    },
+    setBode({ cutoffHz: fc, resonance: res }) {
+      if (fc !== undefined) cutoffHz = clamp(Number(fc), 20, 20000);
+      if (res !== undefined) resonance = clamp(Number(res), 0, 1);
+      draw();
+    },
+    setRt60({ low, mid, high }) {
+      if (low !== undefined) rt60Low = clamp(Number(low), 0.1, 20);
+      if (mid !== undefined) rt60Mid = clamp(Number(mid), 0.1, 20);
+      if (high !== undefined) rt60High = clamp(Number(high), 0.1, 20);
+      draw();
+    },
+    paint: draw,
+    destroy() {
+      unsub();
+      stopResize();
+    },
+  };
+}
