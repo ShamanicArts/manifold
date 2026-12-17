@@ -1224,10 +1224,19 @@ unsafe extern "C" fn to_text(
     let Some(display) = displays.get(&(slot as usize)) else {
         return false;
     };
-    let Some(normalized) = normalized_value(display.parameter, value) else {
-        return false;
+    let text = if crate::product::EXPORTED
+        && let Some(p) = display.parameter
+    {
+        if !value.is_finite() || value < f64::from(p.min) || value > f64::from(p.max) {
+            return false;
+        }
+        display.text_from_physical(value)
+    } else {
+        let Some(normalized) = normalized_value(display.parameter, value) else {
+            return false;
+        };
+        display.text(normalized as f64)
     };
-    let text = display.text(normalized as f64);
     if text.len() + 1 > capacity as usize {
         return false;
     }
@@ -1261,6 +1270,15 @@ unsafe extern "C" fn from_text(
     let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else {
         return false;
     };
+    if crate::product::EXPORTED && display.parameter.is_some() {
+        let Some(physical) = display.physical(text) else {
+            return false;
+        };
+        unsafe {
+            *output = physical;
+        }
+        return true;
+    }
     let Some(normalized) = display
         .normalized(text)
         .filter(|v| v.is_finite() && (0. ..=1.).contains(v))
