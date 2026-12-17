@@ -5,6 +5,7 @@ pub use egui;
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde::Deserialize;
 pub mod gesture;
+pub mod widgets;
 
 #[derive(Clone, Default, Deserialize)]
 pub struct Component {
@@ -43,6 +44,22 @@ pub struct Component {
     pub height: Option<f32>,
     #[serde(default, rename = "fontSize")]
     pub font_size: Option<f32>,
+    #[serde(default)]
+    pub widget: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default, rename = "xPath")]
+    pub x_path: String,
+    #[serde(default, rename = "yPath")]
+    pub y_path: String,
+    #[serde(default, rename = "xLabel")]
+    pub x_label: String,
+    #[serde(default, rename = "yLabel")]
+    pub y_label: String,
+    #[serde(default)]
+    pub orientation: String,
+    #[serde(default)]
+    pub value: Option<f64>,
 }
 
 /// Portable presentation colors. These are consumed only on the UI thread.
@@ -656,12 +673,66 @@ impl ProjectView {
             }
             "filter-response" => self.response(ui, &component.base),
             "keyboard" => self.keyboard(ui, component),
+            "xypad" => {
+                let x_param = self.parameter(&component.x_path);
+                let y_param = self.parameter(&component.y_path);
+                let mut x_norm = x_param
+                    .as_ref()
+                    .map(|p| ((p.value - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0))
+                    .unwrap_or(0.5);
+                let mut y_norm = y_param
+                    .as_ref()
+                    .map(|p| ((p.value - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0))
+                    .unwrap_or(0.5);
+                let (rect, changed) = widgets::draw_xypad(ui, component, &mut x_norm, &mut y_norm);
+                if changed {
+                    if let Some(xp) = x_param {
+                        self.change(&component.x_path, xp.min + x_norm * (xp.max - xp.min));
+                    }
+                    if let Some(yp) = y_param {
+                        self.change(&component.y_path, yp.min + y_norm * (yp.max - yp.min));
+                    }
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "xypad",
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                    "x": x_norm,
+                    "y": y_norm
+                }));
+            }
+            "meter" => {
+                let level = if !component.path.is_empty() {
+                    self.parameter(&component.path).map(|p| p.value).unwrap_or(0.0)
+                } else {
+                    component.value.unwrap_or(0.0)
+                };
+                widgets::draw_meter(ui, component, level);
+            }
+            "button" => {
+                let (rect, clicked) = widgets::draw_button(ui, component);
+                if clicked && !component.path.is_empty() {
+                    self.change(&component.path, component.value.unwrap_or(1.0));
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "button",
+                    "path": component.path,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
             "parameter" | "control" => {
                 let Some(parameter) = self.parameter(&component.path) else {
                     return;
                 };
                 let mut value = parameter.value;
-                if !component.choices.is_empty() {
+                if !component.choices.is_empty() && component.widget == "segmented" {
+                    let rect = widgets::draw_segmented(ui, component, &mut value);
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "segmented",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if !component.choices.is_empty() {
                     let visuals = ui.visuals_mut();
                     visuals.override_text_color = Some(color(&component.style.text, Color32::from_rgb(218,225,240)));
                     visuals.widgets.inactive.bg_fill = color(&component.style.background, visuals.widgets.inactive.bg_fill);
@@ -713,6 +784,35 @@ impl ProjectView {
                             "kind":"choice","rect":[rect.min.x,rect.min.y,rect.width(),rect.height()],
                             "value":value,"choices":component.choices,"choiceValues":component.choice_values}));
                     }
+                } else if component.widget == "toggle"
+                    || (component.widget.is_empty()
+                        && parameter.discrete
+                        && parameter.min == 0.0
+                        && parameter.max == 1.0)
+                {
+                    let rect = widgets::draw_toggle(ui, component, &mut value);
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "toggle",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if component.widget == "numberbox" {
+                    let rect = widgets::draw_numberbox(ui, component, &parameter, &mut value);
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "numberbox",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if component.widget == "knob" {
+                    let rect = widgets::draw_knob(ui, component, &parameter, &mut value);
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "knob",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
                 } else {
                     // Port of the kit's compact slider: linear horizontal
                     // mapping, full-width fill and separate label/value.

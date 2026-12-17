@@ -1,0 +1,634 @@
+//! Native egui ports of Manifold's original widget primitives
+//! (`my-plugin-experiment/manifold/ui/widgets/*.lua`), matching
+//! `@shamanicarts/manifold-ui-web/widgets.js` 1:1.
+
+use crate::{Component, Parameter};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+
+pub fn brighten(c: Color32, delta: i16) -> Color32 {
+    let shift = |v: u8| (i16::from(v) + delta).clamp(0, 255) as u8;
+    Color32::from_rgba_unmultiplied(shift(c.r()), shift(c.g()), shift(c.b()), c.a())
+}
+
+pub fn parse_hex(value: &str, fallback: Color32) -> Color32 {
+    if value.len() != 7 || !value.starts_with('#') {
+        return fallback;
+    }
+    u32::from_str_radix(&value[1..], 16)
+        .map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
+        .unwrap_or(fallback)
+}
+
+/// Port of `toggle.lua`: full-fill rounded button (radius 4), `brighten(bg, 38)` border,
+/// centered label with 1px dark drop shadow.
+pub fn draw_toggle(ui: &mut egui::Ui, component: &Component, value: &mut f64) -> Rect {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    if response.clicked() {
+        *value = if *value >= 0.5 { 0.0 } else { 1.0 };
+    }
+    let on = *value >= 0.5;
+    let base = if on {
+        parse_hex(&component.style.accent, Color32::from_rgb(14, 165, 233))
+    } else {
+        parse_hex(&component.style.background, Color32::from_rgb(51, 65, 85))
+    };
+    let bg = if response.is_pointer_button_down_on() {
+        brighten(base, -20)
+    } else if response.hovered() {
+        brighten(base, 22)
+    } else {
+        base
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, brighten(bg, 38)),
+        StrokeKind::Inside,
+    );
+    let label = if component.label.is_empty() {
+        if on { "ON" } else { "OFF" }
+    } else {
+        &component.label
+    };
+    let font = FontId::proportional(11.5);
+    let fg = parse_hex(&component.style.text, Color32::from_rgb(241, 245, 249));
+    painter.text(
+        rect.center() + Vec2::new(1.0, 1.0),
+        Align2::CENTER_CENTER,
+        label,
+        font.clone(),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 176),
+    );
+    painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    rect
+}
+
+/// Port of `segmented.lua`: rounded multi-segment selector bar (radius 4).
+pub fn draw_segmented(ui: &mut egui::Ui, component: &Component, value: &mut f64) -> Rect {
+    let count = component.choices.len().max(1);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    let choice_value = |index: usize| {
+        component
+            .choice_values
+            .get(index)
+            .copied()
+            .unwrap_or(index as f64)
+    };
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let idx = (((pos.x - rect.left()) / rect.width().max(1.0)) * count as f32)
+            .floor()
+            .clamp(0.0, (count - 1) as f32) as usize;
+        if !component.disabled_choices.contains(&idx) {
+            *value = choice_value(idx);
+        }
+    }
+    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
+    let selected_bg = parse_hex(&component.style.accent, Color32::from_rgb(56, 189, 248));
+    let text_col = parse_hex(&component.style.text, Color32::from_rgb(226, 232, 240));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, bg);
+
+    let cell_w = rect.width() / count as f32;
+    for (index, label) in component.choices.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(rect.left() + cell_w * index as f32, rect.top()),
+            Vec2::new(cell_w, rect.height()),
+        );
+        let active = (*value - choice_value(index)).abs() < 1e-6;
+        let disabled = component.disabled_choices.contains(&index);
+        if active {
+            painter.rect_filled(cell.shrink(1.0), 3.0, selected_bg);
+        }
+        if index > 0 {
+            painter.line_segment(
+                [
+                    Pos2::new(cell.left(), rect.top() + 2.0),
+                    Pos2::new(cell.left(), rect.bottom() - 2.0),
+                ],
+                Stroke::new(1.0, brighten(bg, 22)),
+            );
+        }
+        let fg = if disabled {
+            Color32::from_rgb(71, 85, 105)
+        } else if active {
+            Color32::from_rgb(8, 16, 24)
+        } else {
+            text_col
+        };
+        painter.text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.5),
+            fg,
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, brighten(bg, 24)),
+        StrokeKind::Inside,
+    );
+    rect
+}
+
+/// Port of `numberbox.lua`: rounded box with flanking `−`/`+` buttons,
+/// vertical divider lines, top 9.5px label + 12.5px colored value, vertical drag & dblclick reset.
+pub fn draw_numberbox(
+    ui: &mut egui::Ui,
+    component: &Component,
+    parameter: &Parameter,
+    value: &mut f64,
+) -> Rect {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 34.0),
+        Sense::click_and_drag(),
+    );
+    let btn_w = (rect.width() * 0.2).clamp(18.0, 24.0);
+    let step = if parameter.discrete {
+        1.0
+    } else {
+        ((parameter.max - parameter.min) / 100.0).max(0.01)
+    };
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        if pos.x < rect.left() + btn_w {
+            *value = (*value - step).clamp(parameter.min, parameter.max);
+        } else if pos.x > rect.right() - btn_w {
+            *value = (*value + step).clamp(parameter.min, parameter.max);
+        }
+    }
+    if response.dragged() {
+        let dy = -response.drag_delta().y as f64;
+        let range = (parameter.max - parameter.min).max(1e-6);
+        *value = (*value + (dy / 140.0) * range).clamp(parameter.min, parameter.max);
+        if parameter.discrete {
+            *value = value.round();
+        }
+    }
+    if response.double_clicked() {
+        *value = parameter.default.clamp(parameter.min, parameter.max);
+    }
+
+    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
+    let accent = parse_hex(&component.style.accent, Color32::from_rgb(56, 189, 248));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, bg);
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + btn_w, rect.top() + 3.0),
+            Pos2::new(rect.left() + btn_w, rect.bottom() - 3.0),
+        ],
+        Stroke::new(1.0, brighten(bg, 30)),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.right() - btn_w, rect.top() + 3.0),
+            Pos2::new(rect.right() - btn_w, rect.bottom() - 3.0),
+        ],
+        Stroke::new(1.0, brighten(bg, 30)),
+    );
+    let muted = Color32::from_rgb(148, 163, 184);
+    painter.text(
+        Pos2::new(rect.left() + btn_w * 0.5, rect.center().y),
+        Align2::CENTER_CENTER,
+        "−",
+        FontId::proportional(14.0),
+        muted,
+    );
+    painter.text(
+        Pos2::new(rect.right() - btn_w * 0.5, rect.center().y),
+        Align2::CENTER_CENTER,
+        "+",
+        FontId::proportional(14.0),
+        muted,
+    );
+    if !component.label.is_empty() {
+        painter.text(
+            Pos2::new(rect.center().x, rect.top() + 8.0),
+            Align2::CENTER_CENTER,
+            &component.label,
+            FontId::proportional(9.5),
+            muted,
+        );
+    }
+    let formatted = if parameter.discrete {
+        format!("{:.0}", *value)
+    } else {
+        format!("{:.2}", *value)
+    };
+    let text = if component.unit.is_empty() {
+        formatted
+    } else {
+        format!("{formatted} {}", component.unit)
+    };
+    let val_y = if component.label.is_empty() {
+        rect.center().y
+    } else {
+        rect.top() + rect.height() * 0.68
+    };
+    painter.text(
+        Pos2::new(rect.center().x, val_y),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(12.5),
+        if response.dragged() {
+            brighten(accent, 28)
+        } else {
+            accent
+        },
+    );
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(
+            1.0,
+            if response.dragged() {
+                accent
+            } else {
+                brighten(bg, 22)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    rect
+}
+
+/// Port of `knob.lua`: `-135°..+135°` rotary arc dial with pointer line, vertical drag & dblclick reset.
+pub fn draw_knob(
+    ui: &mut egui::Ui,
+    component: &Component,
+    parameter: &Parameter,
+    value: &mut f64,
+) -> Rect {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(68.0, 76.0), Sense::click_and_drag());
+    if response.dragged() {
+        let dy = -response.drag_delta().y as f64;
+        let range = (parameter.max - parameter.min).max(1e-6);
+        *value = (*value + (dy / 150.0) * range).clamp(parameter.min, parameter.max);
+        if parameter.discrete {
+            *value = value.round();
+        }
+    }
+    if response.double_clicked() {
+        *value = parameter.default.clamp(parameter.min, parameter.max);
+    }
+
+    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
+    let accent = parse_hex(&component.style.accent, Color32::from_rgb(34, 211, 238));
+    let cx = rect.center().x;
+    let cy = rect.top() + rect.height() * 0.4;
+    let r = (rect.width().min(rect.height()) * 0.32).max(10.0);
+    let t = ((*value - parameter.min) / (parameter.max - parameter.min).max(1e-6)).clamp(0.0, 1.0)
+        as f32;
+
+    let start_rad = (-135.0_f32 - 90.0).to_radians();
+    let end_rad = (135.0_f32 - 90.0).to_radians();
+    let angle = start_rad + t * (end_rad - start_rad);
+
+    let painter = ui.painter();
+    painter.circle_filled(
+        Pos2::new(cx, cy),
+        r - 3.0,
+        if response.hovered() {
+            brighten(bg, 10)
+        } else {
+            bg
+        },
+    );
+    painter.circle_stroke(
+        Pos2::new(cx, cy),
+        r - 3.0,
+        Stroke::new(1.0, brighten(bg, 28)),
+    );
+
+    let arc_points = |from: f32, to: f32, steps: usize| -> Vec<Pos2> {
+        (0..=steps)
+            .map(|i| {
+                let a = from + (i as f32 / steps as f32) * (to - from);
+                Pos2::new(cx + a.cos() * r, cy + a.sin() * r)
+            })
+            .collect()
+    };
+    painter.add(Shape::line(
+        arc_points(start_rad, end_rad, 36),
+        Stroke::new(3.0, brighten(bg, 24)),
+    ));
+    if t > 0.002 {
+        painter.add(Shape::line(
+            arc_points(start_rad, angle, 36),
+            Stroke::new(
+                3.0,
+                if response.dragged() {
+                    brighten(accent, 22)
+                } else {
+                    accent
+                },
+            ),
+        ));
+    }
+    painter.line_segment(
+        [
+            Pos2::new(cx + angle.cos() * (r * 0.25), cy + angle.sin() * (r * 0.25)),
+            Pos2::new(cx + angle.cos() * (r * 0.78), cy + angle.sin() * (r * 0.78)),
+        ],
+        Stroke::new(2.0, Color32::from_rgb(248, 250, 252)),
+    );
+    let formatted = if parameter.discrete {
+        format!("{:.0}", *value)
+    } else {
+        format!("{:.2}", *value)
+    };
+    painter.text(
+        Pos2::new(cx, rect.top() + rect.height() * 0.72),
+        Align2::CENTER_CENTER,
+        formatted,
+        FontId::proportional(10.5),
+        Color32::from_rgb(226, 232, 240),
+    );
+    if !component.label.is_empty() {
+        painter.text(
+            Pos2::new(cx, rect.top() + rect.height() * 0.9),
+            Align2::CENTER_CENTER,
+            &component.label,
+            FontId::proportional(9.5),
+            Color32::from_rgb(148, 163, 184),
+        );
+    }
+    rect
+}
+
+/// Port of `xypad.lua`: `#0d1420` pad with `#1a1a3a` 4×4 grid, translucent quadrant fill,
+/// crosshair, and white/accent drag handle.
+pub fn draw_xypad(
+    ui: &mut egui::Ui,
+    component: &Component,
+    x_norm: &mut f64,
+    y_norm: &mut f64,
+) -> (Rect, bool) {
+    let height = component.height.unwrap_or(188.0).clamp(96.0, 320.0);
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), height),
+        Sense::click_and_drag(),
+    );
+    let mut changed = false;
+    if (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        *x_norm = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64;
+        *y_norm = (1.0 - (pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0) as f64;
+        changed = true;
+    }
+
+    let bg = parse_hex(&component.style.background, Color32::from_rgb(13, 20, 32));
+    let accent = parse_hex(&component.style.accent, Color32::from_rgb(34, 211, 238));
+    let grid = Color32::from_rgb(26, 26, 58);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, bg);
+
+    for i in 1..4 {
+        let gx = rect.left() + rect.width() * i as f32 / 4.0;
+        let gy = rect.top() + rect.height() * i as f32 / 4.0;
+        painter.line_segment(
+            [Pos2::new(gx, rect.top()), Pos2::new(gx, rect.bottom())],
+            Stroke::new(1.0, grid),
+        );
+        painter.line_segment(
+            [Pos2::new(rect.left(), gy), Pos2::new(rect.right(), gy)],
+            Stroke::new(1.0, grid),
+        );
+    }
+
+    let px = rect.left() + (*x_norm as f32) * rect.width();
+    let py = rect.top() + (1.0 - *y_norm as f32) * rect.height();
+    let quad = Rect::from_min_max(Pos2::new(rect.left(), py), Pos2::new(px, rect.bottom()));
+    painter.rect_filled(
+        quad,
+        0.0,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34),
+    );
+    let cross = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 136);
+    painter.line_segment(
+        [Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())],
+        Stroke::new(1.0, cross),
+    );
+    painter.line_segment(
+        [Pos2::new(rect.left(), py), Pos2::new(rect.right(), py)],
+        Stroke::new(1.0, cross),
+    );
+    if !component.label.is_empty() {
+        painter.text(
+            rect.left_top() + Vec2::new(6.0, 4.0),
+            Align2::LEFT_TOP,
+            &component.label,
+            FontId::proportional(11.0),
+            accent,
+        );
+    }
+    let handle_col = if response.dragged() {
+        accent
+    } else {
+        Color32::WHITE
+    };
+    painter.circle_filled(
+        Pos2::new(px, py),
+        if response.dragged() { 7.0 } else { 5.5 },
+        handle_col,
+    );
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, Color32::from_rgb(38, 49, 74)),
+        StrokeKind::Inside,
+    );
+    (rect, changed)
+}
+
+/// Port of `meter.lua`: horizontal or vertical rounded meter bar (`radius: 3`).
+pub fn draw_meter(ui: &mut egui::Ui, component: &Component, level: f64) -> Rect {
+    let vertical = component.orientation == "vertical";
+    let size = if vertical {
+        Vec2::new(14.0, component.height.unwrap_or(120.0))
+    } else {
+        Vec2::new(ui.available_width(), component.height.unwrap_or(12.0))
+    };
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let bg = parse_hex(&component.style.background, Color32::from_rgb(30, 41, 59));
+    let fg = parse_hex(&component.style.accent, Color32::from_rgb(34, 197, 94));
+    let t = level.clamp(0.0, 1.0) as f32;
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, bg);
+    if vertical {
+        let fill_h = rect.height() * t;
+        if fill_h > 0.5 {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left(), rect.bottom() - fill_h),
+                    Vec2::new(rect.width(), fill_h),
+                ),
+                3.0,
+                fg,
+            );
+        }
+    } else {
+        let fill_w = rect.width() * t;
+        if fill_w > 0.5 {
+            painter.rect_filled(
+                Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height())),
+                3.0,
+                fg,
+            );
+        }
+    }
+    rect
+}
+
+/// Port of `button.lua`: rounded studio button (`radius: 4`), `brighten(bg, 38)` stroke,
+/// centered label + 1px drop shadow.
+pub fn draw_button(ui: &mut egui::Ui, component: &Component) -> (Rect, bool) {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    let base = parse_hex(&component.style.background, Color32::from_rgb(51, 65, 85));
+    let bg = if response.is_pointer_button_down_on() {
+        brighten(base, -20)
+    } else if response.hovered() {
+        brighten(base, 22)
+    } else {
+        base
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, brighten(bg, 38)),
+        StrokeKind::Inside,
+    );
+    let label = if component.label.is_empty() {
+        "Action"
+    } else {
+        &component.label
+    };
+    let font = FontId::proportional(12.0);
+    let fg = parse_hex(&component.style.text, Color32::from_rgb(248, 250, 252));
+    painter.text(
+        rect.center() + Vec2::new(1.0, 1.0),
+        Align2::CENTER_CENTER,
+        label,
+        font.clone(),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 176),
+    );
+    painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    (rect, response.clicked())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ProjectView;
+
+    fn run_frame(ctx: &egui::Context, view: &mut ProjectView, events: Vec<egui::Event>) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| view.frame(ui));
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn draws_and_interacts_with_ported_primitives() {
+        let ctx = egui::Context::default();
+        let mut view = ProjectView::default();
+        let snapshot = serde_json::json!({
+            "revision": 1,
+            "parameters": [
+                { "path": "/hold", "min": 0.0, "max": 1.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/sync", "min": 0.0, "max": 2.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/bpm", "min": 40.0, "max": 240.0, "value": 120.0, "default": 120.0, "discrete": true },
+                { "path": "/drive", "min": 0.0, "max": 1.0, "value": 0.5, "default": 0.5 },
+                { "path": "/x", "min": 0.0, "max": 1.0, "value": 0.25, "default": 0.5 },
+                { "path": "/y", "min": 0.0, "max": 1.0, "value": 0.75, "default": 0.5 }
+            ],
+            "components": [
+                { "id": "hold", "type": "parameter", "path": "/hold", "label": "Hold", "widget": "toggle" },
+                { "id": "sync", "type": "parameter", "path": "/sync", "label": "Sync", "widget": "segmented", "choices": ["Int", "MIDI", "Link"] },
+                { "id": "bpm", "type": "parameter", "path": "/bpm", "label": "Tempo", "widget": "numberbox", "unit": "BPM" },
+                { "id": "drive", "type": "parameter", "path": "/drive", "label": "Drive", "widget": "knob" },
+                { "id": "xy", "type": "xypad", "xPath": "/x", "yPath": "/y", "label": "Morph" },
+                { "id": "lvl", "type": "meter", "value": 0.6 },
+                { "id": "act", "type": "button", "path": "/hold", "label": "Reset", "value": 0.0 }
+            ]
+        });
+        view.receive(&snapshot.to_string()).unwrap();
+        run_frame(&ctx, &mut view, vec![]);
+
+        let kinds: Vec<&str> = view
+            .control_geometry
+            .iter()
+            .filter_map(|entry| entry.get("kind").and_then(|v| v.as_str()))
+            .collect();
+        assert!(kinds.contains(&"toggle"));
+        assert!(kinds.contains(&"segmented"));
+        assert!(kinds.contains(&"numberbox"));
+        assert!(kinds.contains(&"knob"));
+        assert!(kinds.contains(&"xypad"));
+        assert!(kinds.contains(&"button"));
+
+        // Click the toggle center and verify it flips /hold to 1.0
+        let toggle_rect = view
+            .control_geometry
+            .iter()
+            .find(|e| e.get("kind").and_then(|v| v.as_str()) == Some("toggle"))
+            .unwrap()["rect"]
+            .as_array()
+            .unwrap();
+        let center = Pos2::new(
+            toggle_rect[0].as_f64().unwrap() as f32 + toggle_rect[2].as_f64().unwrap() as f32 * 0.5,
+            toggle_rect[1].as_f64().unwrap() as f32 + toggle_rect[3].as_f64().unwrap() as f32 * 0.5,
+        );
+        run_frame(
+            &ctx,
+            &mut view,
+            vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            &ctx,
+            &mut view,
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/hold" && c["value"] == 1.0),
+            "expected toggle click to emit /hold = 1.0, got {:?}",
+            view.commands
+        );
+    }
+}
