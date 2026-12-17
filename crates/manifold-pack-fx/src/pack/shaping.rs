@@ -1,0 +1,370 @@
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
+    CustomProcessCtx, GraphError, NodeCapabilities,
+};
+
+use super::{LIVE_STATE_CAPABILITIES, OversampleStage, param, sibling};
+
+struct BitCrusherNode(crate::bitcrusher::BitCrusher);
+impl CustomNode for BitCrusherNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let bus_b = ctx.input_audio(1);
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        let _ = frames;
+        self.0.process_planar(input, bus_b, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct BitCrusherFactory(CustomNodeSpec);
+impl CustomNodeFactory for BitCrusherFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = (config, max_frames);
+        Ok(Box::new(BitCrusherNode(
+            crate::bitcrusher::BitCrusher::new(sr, crate::bitcrusher::DEFAULTS),
+        )))
+    }
+}
+
+pub fn bit_crusher_factory() -> BitCrusherFactory {
+    BitCrusherFactory(CustomNodeSpec {
+        type_id: "manifold/bit-crusher".into(),
+        display_name: "Bit Crusher".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::audio("sidechain"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "bits", 2.0_f32, 16.0_f32, 8.0_f32, false),
+            param(1, "rateReduction", 1.0_f32, 64.0_f32, 4.0_f32, false),
+            param(2, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(3, "output", 0.0_f32, 2.0_f32, 0.8_f32, false),
+            param(4, "logic", 0.0_f32, 2.0_f32, 0.0_f32, true),
+        ],
+    })
+}
+
+struct DistortionNode {
+    inner: crate::distortion::Distortion,
+    oversample: OversampleStage,
+}
+impl CustomNode for DistortionNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some([in_l, in_r]) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some([out_l, out_r]) = ctx.output_audio(0) else {
+            return;
+        };
+        match &mut self.oversample {
+            OversampleStage::Off => {
+                for i in 0..frames {
+                    let [l, r] = self.inner.process_sample([in_l[i], in_r[i]]);
+                    out_l[i] = l;
+                    out_r[i] = r;
+                }
+            }
+            OversampleStage::X2(os) => {
+                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
+            OversampleStage::X4(os) => {
+                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.inner.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
+    fn latency_samples(&self) -> usize {
+        self.oversample.latency_samples()
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.oversample.reset();
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.oversample.transfer_state_from(&prev.oversample) {
+            return false;
+        }
+        self.inner.transfer_processing_state_from(&prev.inner);
+        true
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct DistortionFactory(CustomNodeSpec);
+impl CustomNodeFactory for DistortionFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = max_frames;
+        let oversample = OversampleStage::from_config(config);
+        let eff_sr = sr * oversample.rate_multiplier();
+        Ok(Box::new(DistortionNode {
+            inner: crate::distortion::Distortion::new(eff_sr, 4.0, 0.7, 0.8),
+            oversample,
+        }))
+    }
+}
+
+pub fn distortion_factory() -> DistortionFactory {
+    DistortionFactory(CustomNodeSpec {
+        type_id: "manifold/distortion".into(),
+        display_name: "Distortion".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "drive", 1.0_f32, 30.0_f32, 4.0_f32, false),
+            param(1, "wetMix", 0.0_f32, 1.0_f32, 0.7_f32, false),
+            param(2, "output", 0.0_f32, 2.0_f32, 0.8_f32, false),
+        ],
+    })
+}
+
+struct WaveShaperNode {
+    inner: crate::waveshaper::WaveShaper,
+    oversample: OversampleStage,
+}
+impl CustomNode for WaveShaperNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        match &mut self.oversample {
+            OversampleStage::Off => self.inner.process_planar(input, output),
+            OversampleStage::X2(os) => {
+                os.process_block(input, output, |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
+            OversampleStage::X4(os) => {
+                os.process_block(input, output, |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.inner.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
+    fn latency_samples(&self) -> usize {
+        self.oversample.latency_samples()
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.oversample.reset();
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.oversample.transfer_state_from(&prev.oversample) {
+            return false;
+        }
+        self.inner.transfer_processing_state_from(&prev.inner)
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct WaveShaperFactory(CustomNodeSpec);
+impl CustomNodeFactory for WaveShaperFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = max_frames;
+        let oversample = OversampleStage::from_config(config);
+        let eff_sr = sr * oversample.rate_multiplier();
+        Ok(Box::new(WaveShaperNode {
+            inner: crate::waveshaper::WaveShaper::new(eff_sr, crate::waveshaper::DEFAULTS),
+            oversample,
+        }))
+    }
+}
+
+pub fn wave_shaper_factory() -> WaveShaperFactory {
+    WaveShaperFactory(CustomNodeSpec {
+        type_id: "manifold/wave-shaper".into(),
+        display_name: "Wave Shaper".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "curve", 0.0_f32, 6.0_f32, 0.0_f32, true),
+            param(1, "driveDb", 0.0_f32, 40.0_f32, 12.0_f32, false),
+            param(2, "outputDb", -20.0_f32, 20.0_f32, 0.0_f32, false),
+            param(3, "preFilterHz", 0.0_f32, 20000.0_f32, 0.0_f32, false),
+            param(4, "postFilterHz", 0.0_f32, 20000.0_f32, 0.0_f32, false),
+            param(5, "bias", -1.0_f32, 1.0_f32, 0.0_f32, false),
+            param(6, "wetMix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct WavefolderNode {
+    inner: crate::wavefolder::Wavefolder,
+    oversample: OversampleStage,
+}
+
+impl CustomNode for WavefolderNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        if self.inner.is_bypassed() {
+            let n = output[0]
+                .len()
+                .min(output[1].len())
+                .min(input[0].len())
+                .min(input[1].len());
+            output[0][..n].copy_from_slice(&input[0][..n]);
+            output[1][..n].copy_from_slice(&input[1][..n]);
+            return;
+        }
+        match &mut self.oversample {
+            OversampleStage::Off => self.inner.process_planar(input, output),
+            OversampleStage::X2(os) => {
+                os.process_block(input, output, |l, r| self.inner.process_frame(l, r));
+            }
+            OversampleStage::X4(os) => {
+                os.process_block(input, output, |l, r| self.inner.process_frame(l, r));
+            }
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.inner.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.target_parameter(id)
+    }
+    fn latency_samples(&self) -> usize {
+        self.oversample.latency_samples()
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.oversample.reset();
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.oversample.transfer_state_from(&prev.oversample) {
+            return false;
+        }
+        self.inner.transfer_state_from(&prev.inner)
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct WavefolderFactory(CustomNodeSpec);
+impl CustomNodeFactory for WavefolderFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let _ = max_frames;
+        let oversample = OversampleStage::from_config(config);
+        let eff_sr = sr * oversample.rate_multiplier();
+        Ok(Box::new(WavefolderNode {
+            inner: crate::wavefolder::Wavefolder::new(eff_sr, crate::wavefolder::DEFAULTS),
+            oversample,
+        }))
+    }
+}
+
+pub fn wavefolder_factory() -> WavefolderFactory {
+    WavefolderFactory(CustomNodeSpec {
+        type_id: "manifold/wavefolder".into(),
+        display_name: "Wavefolder".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "topology", 0.0_f32, 3.0_f32, 0.0_f32, true),
+            param(1, "folds", 1.0_f32, 8.0_f32, 2.5_f32, false),
+            param(2, "symmetry", -1.0_f32, 1.0_f32, 0.0_f32, false),
+            param(3, "dampHz", 1000.0_f32, 20000.0_f32, 14000.0_f32, false),
+            param(4, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
