@@ -890,6 +890,24 @@ test('manifold init --instrument --web scaffolds a Manifold House UI index.html 
   }
 });
 
+test('manifold init --rack scaffolds a runnable modular Rack + House UI shell', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'manifold-init-rack-'));
+  try {
+    const cli = join(REPO_ROOT, 'packages/manifold/cli.js');
+    await execFileAsync(process.execPath, [cli, 'init', dir, '--rack']);
+    assert.ok(existsSync(join(dir, 'rack.js')));
+    assert.ok(existsSync(join(dir, 'index.html')));
+    assert.ok(existsSync(join(dir, 'package.json')));
+    const html = await readFile(join(dir, 'index.html'), 'utf8');
+    assert.ok(html.includes('manifold-ui.css'));
+    assert.ok(html.includes('mountRack'));
+    assert.ok(html.includes('createBindings'));
+    assert.ok(html.includes('applyTheme'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('every var(--mf-*) referenced in manifold-ui-web is defined in manifold-ui.css and theme.js', async () => {
   const { readdir } = await import('node:fs/promises');
   const uiRoot = join(REPO_ROOT, 'packages/manifold-ui-web');

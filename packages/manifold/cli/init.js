@@ -6,22 +6,86 @@ import { basename, join, resolve } from 'node:path';
 export async function cmdInit(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
-      'Usage: manifold init <dir> [--effect | --instrument] [--web]\n  Scaffold a minimal Manifold Device project ready for inspect, render, and preview.\n  Pass --web to include a Manifold House UI index.html shell.',
+      'Usage: manifold init <dir> [--effect | --instrument | --rack] [--web]\n  Scaffold a minimal Manifold Device or modular Rack project ready for inspect, render, and preview.\n  Pass --web (automatic for --rack) to include a Manifold House UI index.html shell.',
     );
     return positionals[0] ? 0 : 2;
   }
   const dir = resolve(positionals[0]);
-  const isInst = Boolean(flags.instrument);
-  const withWeb = Boolean(flags.web);
+  const isRack = Boolean(flags.rack);
+  const isInst = Boolean(flags.instrument) && !isRack;
+  const withWeb = Boolean(flags.web) || isRack;
   const name =
     basename(dir)
       .replace(/[^A-Za-z0-9_-]/g, '-')
       .toLowerCase() || 'manifold-device';
   await mkdir(dir, { recursive: true });
 
-  const deviceFile = isInst ? 'instrument.js' : 'effect.js';
-  const deviceCode = isInst
-    ? `import { createInstrument, voiceSynth, lowPassFilter, stereoDelay } from '@shamanicarts/manifold';
+  const deviceFile = isRack ? 'rack.js' : isInst ? 'instrument.js' : 'effect.js';
+  const rackCode = `import {
+  analogFilter,
+  createEffect,
+  createRack,
+  fdnTank,
+  modDelay,
+  wavefolder,
+} from '@shamanicarts/manifold';
+
+const foldMod = createEffect({ id: '${name}-fold', name: 'Buchla Fold' });
+const wf = foldMod.add('wf', wavefolder, { folds: 2.6, symmetry: 0.15, mix: 0.65 });
+foldMod.expose('Fold', {
+  drive: wf.parameters.folds,
+  symmetry: wf.parameters.symmetry,
+  mix: wf.parameters.mix,
+});
+foldMod.chain(foldMod.inputs.audio, wf, foldMod.outputs.audio);
+
+const filterMod = createEffect({ id: '${name}-filter', name: 'Ladder 24' });
+const flt = filterMod.add('flt', analogFilter, { cutoffHz: 1850, resonance: 0.42, driveDb: 2.5 });
+filterMod.expose('Filter', {
+  cutoff: flt.parameters.cutoffHz,
+  resonance: flt.parameters.resonance,
+  drive: flt.parameters.driveDb,
+});
+filterMod.chain(filterMod.inputs.audio, flt, filterMod.outputs.audio);
+
+const delayMod = createEffect({ id: '${name}-delay', name: 'Mod Delay' });
+const dly = delayMod.add('dly', modDelay, { timeLeftMs: 320, feedback: 0.42, mix: 0.34 });
+delayMod.expose('Delay', {
+  time: dly.parameters.timeLeftMs,
+  feedback: dly.parameters.feedback,
+  mix: dly.parameters.mix,
+});
+delayMod.chain(delayMod.inputs.audio, dly, delayMod.outputs.audio);
+
+const spaceMod = createEffect({ id: '${name}-space', name: 'Jot FDN Tank' });
+const fdn = spaceMod.add('fdn', fdnTank, { decaySec: 3.4, highDampHz: 5500, mix: 0.4 });
+spaceMod.expose('Space', {
+  decay: fdn.parameters.decaySec,
+  damping: fdn.parameters.highDampHz,
+  mix: fdn.parameters.mix,
+});
+spaceMod.chain(spaceMod.inputs.audio, fdn, spaceMod.outputs.audio);
+
+export const rack = createRack({
+  id: '${name}',
+  name: '${name}',
+  kind: 'effect',
+  probed: true,
+  cols: 12,
+  modules: [
+    { id: 'fold', name: 'Buchla Fold', kind: 'SHAPER', palette: 'amber', device: foldMod, layout: { col: 0, row: 0, colSpan: 4, rowSpan: 3 } },
+    { id: 'filter', name: 'Ladder 24', kind: 'FILTER', palette: 'blue', device: filterMod, layout: { col: 4, row: 0, colSpan: 4, rowSpan: 3 } },
+    { id: 'delay', name: 'Mod Delay', kind: 'TIME', palette: 'violet', device: delayMod, layout: { col: 8, row: 0, colSpan: 4, rowSpan: 3 } },
+    { id: 'space', name: 'Jot FDN Tank', kind: 'SPACE', palette: 'green', device: spaceMod, layout: { col: 6, row: 3, colSpan: 6, rowSpan: 3 } },
+  ],
+});
+
+export default rack.toDevice();
+`;
+  const deviceCode = isRack
+    ? rackCode
+    : isInst
+      ? `import { createInstrument, voiceSynth, lowPassFilter, stereoDelay } from '@shamanicarts/manifold';
 
 const synth = createInstrument({ id: '${name}', name: '${name}' });
 const voice = synth.add('voice', voiceSynth);
@@ -57,7 +121,7 @@ synth.present((ui, live) => {
 
 export default synth;
 `
-    : `import { createEffect, distortion, modulatedSvf, lfo, crossfader } from '@shamanicarts/manifold';
+      : `import { createEffect, distortion, modulatedSvf, lfo, crossfader } from '@shamanicarts/manifold';
 
 const fx = createEffect({ id: '${name}', name: '${name}' });
 const driveNode = fx.add('drive', distortion).configure({ drive: 3.5, wetMix: 1, output: 0.85 });
@@ -100,10 +164,144 @@ export default fx;
       preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
     },
     dependencies: {
-      '@shamanicarts/manifold': '^0.1.1',
-      ...(withWeb ? { '@shamanicarts/manifold-ui-web': '^0.1.1' } : {}),
+      '@shamanicarts/manifold': '^0.1.5',
+      ...(withWeb ? { '@shamanicarts/manifold-ui-web': '^0.1.5' } : {}),
     },
   };
+
+  const importMapJson = `{
+  "imports": {
+    "@shamanicarts/manifold": "/node_modules/@shamanicarts/manifold/index.js",
+    "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
+    "@shamanicarts/manifold/rack": "/node_modules/@shamanicarts/manifold/rack.js",
+    "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
+    "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
+    "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
+    "@shamanicarts/manifold-ui-web/theme": "/node_modules/@shamanicarts/manifold-ui-web/theme.js",
+    "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
+    "@shamanicarts/manifold-ui-web/bind": "/node_modules/@shamanicarts/manifold-ui-web/bind.js",
+    "@shamanicarts/manifold-ui-web/grid": "/node_modules/@shamanicarts/manifold-ui-web/grid.js",
+    "@shamanicarts/manifold-ui-web/rack": "/node_modules/@shamanicarts/manifold-ui-web/rack.js",
+    "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
+    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
+    "@shamanicarts/manifold-ui-web/scope-widgets": "/node_modules/@shamanicarts/manifold-ui-web/scope-widgets.js"
+  }
+}`;
+
+  const rackHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${name} — Manifold Modular Rack</title>
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/manifold-ui.css">
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
+<script type="importmap">
+${importMapJson}
+</script>
+</head>
+<body class="mf-app">
+  <header class="mf-header">
+    <div class="mf-brand">
+      <span class="mf-brand-wordmark">MANIFOLD</span>
+      <strong>${name}</strong>
+      <span class="mf-sub">Modular Rack</span>
+    </div>
+    <span class="mf-status" id="status">Idle</span>
+    <span class="mf-spacer"></span>
+    <div id="themeSlot" style="width: 152px;"></div>
+    <div id="startSlot" style="width: 112px;"></div>
+  </header>
+
+  <main class="mf-main">
+    <div id="rackSlot"></div>
+  </main>
+
+<script type="module">
+import { rack as initialRack } from './rack.js';
+import { startEffect } from '@shamanicarts/manifold/browser';
+import {
+  applyTheme,
+  createBindings,
+  listThemes,
+  mountButton,
+  mountDropdown,
+  mountRack,
+} from '@shamanicarts/manifold-ui-web';
+
+applyTheme(document.documentElement, 'manifold-slate');
+const themes = listThemes();
+mountDropdown(document.getElementById('themeSlot'), {
+  label: 'Theme',
+  options: themes.map((t) => ({ label: t.name, value: t.id })),
+  value: 'manifold-slate',
+  onChange: (id) => applyTheme(document.documentElement, String(id)),
+});
+
+const statusEl = document.getElementById('status');
+const rackSlot = document.getElementById('rackSlot');
+let currentRack = initialRack;
+let ctx = null, player = null, bindings = null, stopSrc = null;
+
+function mountLiveRack() {
+  bindings?.destroy();
+  bindings = player ? createBindings(player) : null;
+  mountRack(rackSlot, {
+    rack: currentRack,
+    player,
+    bindings,
+    view: 'grid',
+    packing: 'strict',
+    onRackChange: async (nextRack) => {
+      const orderChanged =
+        nextRack.modules.map((m) => m.key + ':' + m.bypassed).join(',') !==
+        currentRack.modules.map((m) => m.key + ':' + m.bypassed).join(',');
+      currentRack = nextRack;
+      if (player && orderChanged && typeof player.replaceDevice === 'function') {
+        await player.replaceDevice(currentRack.toDevice());
+      }
+    },
+  });
+}
+mountLiveRack();
+
+const startBtn = mountButton(document.getElementById('startSlot'), {
+  label: 'Start audio',
+  variant: 'run',
+  onClick: async () => {
+    if (player) {
+      stopSrc?.(); stopSrc = null;
+      await player.close(); player = null;
+      await ctx.close(); ctx = null;
+      startBtn.setLabel('Start audio');
+      statusEl.textContent = 'Stopped';
+      statusEl.className = 'mf-status';
+      mountLiveRack();
+      return;
+    }
+    try {
+      ctx = new AudioContext();
+      const bus = ctx.createGain();
+      bus.gain.value = 0.14;
+      const oscs = [110.0, 164.81, 220.0, 277.18].map((f) => {
+        const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.connect(bus); o.start(); return o;
+      });
+      stopSrc = () => oscs.forEach((o) => { try { o.stop(); } catch {} });
+      player = await startEffect(currentRack.toDevice(), { context: ctx, input: bus, output: ctx.destination });
+      startBtn.setLabel('Stop audio');
+      statusEl.textContent = 'Running · ' + ctx.sampleRate + ' Hz';
+      statusEl.className = 'mf-status live';
+      mountLiveRack();
+    } catch (err) {
+      statusEl.textContent = 'Error: ' + err.message;
+      statusEl.className = 'mf-status err';
+    }
+  },
+});
+</script>
+</body>
+</html>
+`;
 
   const webHtml = `<!doctype html>
 <html lang="en">
@@ -111,20 +309,10 @@ export default fx;
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${name} — Manifold</title>
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/manifold-ui.css">
 <link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
 <script type="importmap">
-{
-  "imports": {
-    "@shamanicarts/manifold": "/node_modules/@shamanicarts/manifold/index.js",
-    "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
-    "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
-    "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
-    "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
-    "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
-    "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
-    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js"
-  }
-}
+${importMapJson}
 </script>
 </head>
 <body class="mf-app">
@@ -137,16 +325,17 @@ export default fx;
     <span class="mf-status" id="status">Idle</span>
     <span class="mf-spacer"></span>
     <span class="mf-card-meta" id="mode"></span>
+    <div id="themeSlot" style="width: 152px;"></div>
     <div id="startSlot" style="width: 112px;"></div>
   </header>
 
   <main class="mf-main">
     <section class="mf-card">
       <div class="mf-card-head">
-        <h3 class="mf-card-title" style="color: var(--mf-cyan);">Output Scope</h3>
+        <h3 class="mf-card-title">Output Scope</h3>
         <span class="mf-card-meta">Real-time Rust/WASM AudioWorklet</span>
       </div>
-      <canvas class="mf-scope" id="scope" width="960" height="112"></canvas>
+      <div id="scopeSlot"></div>
     </section>
 
     <div id="sessionSettings"></div>
@@ -161,16 +350,28 @@ import device from './${deviceFile}';
 import { ${isInst ? 'startInstrument' : 'startEffect'} } from '@shamanicarts/manifold/browser';
 import {
   MANIFOLD_PALETTE,
+  applyTheme,
+  listThemes,
   mountButton,
   mountDeviceView,
+  mountDropdown,
+  mountOscilloscope,
   mountSettingsPanel,
 } from '@shamanicarts/manifold-ui-web';
+
+applyTheme(document.documentElement, 'manifold-slate');
+const themes = listThemes();
+mountDropdown(document.getElementById('themeSlot'), {
+  label: 'Theme',
+  options: themes.map((t) => ({ label: t.name, value: t.id })),
+  value: 'manifold-slate',
+  onChange: (id) => applyTheme(document.documentElement, String(id)),
+});
 
 const statusEl = document.getElementById('status');
 const modeEl = document.getElementById('mode');
 const faceEl = document.getElementById('deviceFace');
-const scopeCanvas = document.getElementById('scope');
-const scopeCtx = scopeCanvas.getContext('2d');
+const scopeWidget = mountOscilloscope(document.getElementById('scopeSlot'), { height: 118, palette: 'cyan' });
 modeEl.textContent = window.crossOriginIsolated ? 'prepared · SAB' : 'worklet';
 
 const sessionSettings = mountSettingsPanel(document.getElementById('sessionSettings'), {
@@ -186,33 +387,17 @@ const sessionSettings = mountSettingsPanel(document.getElementById('sessionSetti
 
 let ctx = null, player = null, view = null, analyser = null, stopSrc = null;
 
-function drawScope() {
-  const w = scopeCanvas.width, h = scopeCanvas.height;
-  scopeCtx.fillStyle = '#0d1420';
-  scopeCtx.fillRect(0, 0, w, h);
-  scopeCtx.strokeStyle = '#1a1a3a';
-  scopeCtx.lineWidth = 1;
-  scopeCtx.beginPath();
-  scopeCtx.moveTo(0, h / 2);
-  scopeCtx.lineTo(w, h / 2);
-  scopeCtx.stroke();
+function tickScope() {
   if (analyser && sessionSettings.get('scopeMode') !== 1) {
     const data = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(data);
     const scale = Number(sessionSettings.get('scopeGain') ?? 1.4);
-    scopeCtx.strokeStyle = '#22d3ee';
-    scopeCtx.lineWidth = 1.75;
-    scopeCtx.beginPath();
-    for (let i = 0; i < data.length; i++) {
-      const x = (i / (data.length - 1)) * w;
-      const y = (0.5 - Math.max(-1, Math.min(1, data[i] * scale)) * 0.45) * h;
-      i === 0 ? scopeCtx.moveTo(x, y) : scopeCtx.lineTo(x, y);
-    }
-    scopeCtx.stroke();
+    for (let i = 0; i < data.length; i++) data[i] *= scale;
+    scopeWidget.setSamples(data);
   }
-  requestAnimationFrame(drawScope);
+  requestAnimationFrame(tickScope);
 }
-drawScope();
+tickScope();
 
 const startBtn = mountButton(document.getElementById('startSlot'), {
   label: 'Start audio',
@@ -266,17 +451,19 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
 
   await writeFile(join(dir, deviceFile), deviceCode);
   if (withWeb) {
-    await writeFile(join(dir, 'index.html'), webHtml);
+    await writeFile(join(dir, 'index.html'), isRack ? rackHtml : webHtml);
   }
   if (!existsSync(join(dir, 'package.json'))) {
     await writeFile(join(dir, 'package.json'), JSON.stringify(pkgJson, null, 2) + '\n');
   }
-  console.log(`Scaffolded ${isInst ? 'instrument' : 'effect'} in ${dir}:`);
+  console.log(
+    `Scaffolded ${isRack ? 'modular rack' : isInst ? 'instrument' : 'effect'} in ${dir}:`,
+  );
   console.log(`  - ${deviceFile}`);
-  if (withWeb) console.log(`  - index.html (Manifold House UI)`);
+  if (withWeb) console.log(`  - index.html (Manifold House UI${isRack ? ' + Rack' : ''})`);
   console.log(`  - package.json`);
   console.log(
-    `\nNext:\n  npx manifold inspect ${join(dir, deviceFile)}\n  npx manifold render ${join(dir, deviceFile)} --compare cutoff=300:8000\n  npx manifold preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
+    `\nNext:\n  npx manifold inspect ${join(dir, deviceFile)}\n  npx manifold render ${join(dir, deviceFile)}\n  npx manifold preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
   );
   return 0;
 }
