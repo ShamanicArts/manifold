@@ -22,12 +22,38 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
     imports: {
       '@shamanicarts/manifold': '/__manifold/index.js',
       '@shamanicarts/manifold/browser': '/__manifold/browser.js',
+      '@shamanicarts/manifold/graph': '/__manifold/graph.js',
       '@shamanicarts/manifold/catalog': '/__manifold/catalog.generated.js',
       ...(hasUiWeb
-        ? { '@shamanicarts/manifold-ui-web/slider': '/__manifold_ui/compact-slider.js' }
+        ? {
+            '@shamanicarts/manifold-ui-web': '/__manifold_ui/index.js',
+            '@shamanicarts/manifold-ui-web/widgets': '/__manifold_ui/widgets.js',
+            '@shamanicarts/manifold-ui-web/slider': '/__manifold_ui/compact-slider.js',
+            '@shamanicarts/manifold-ui-web/dropdown': '/__manifold_ui/dropdown.js',
+          }
         : {}),
     },
   };
+  const uiHead = hasUiWeb
+    ? `<link rel="stylesheet" href="/__manifold_ui/project-view.css">`
+    : `<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: #0b1120; color: #dae1f0; }
+  .mf-header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #0f1525; border-bottom: 1px solid #26314a; }
+  .mf-brand-wordmark { font-size: 11px; font-weight: 700; letter-spacing: 0.16em; color: #a78bfa; margin-right: 6px; }
+  .mf-spacer { flex: 1; }
+  .mf-main { max-width: 960px; margin: 0 auto; padding: 14px 16px; display: grid; gap: 14px; }
+  .mf-card { background: #14182b; border: 1px solid #35435e; border-radius: 6px; padding: 12px; display: grid; gap: 10px; }
+  .mf-scope { width: 100%; height: 112px; display: block; background: #0d1420; border: 1px solid #1a1a3a; border-radius: 4px; }
+  button.fallback-btn { background: #0f766e; color: #f8fafc; border: 1px solid #2dd4bf; border-radius: 4px; padding: 6px 14px; font-weight: 600; cursor: pointer; }
+  button.fallback-btn.on { background: #b91c1c; border-color: #f87171; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .slot { height: 24px; border-radius: 2px; overflow: hidden; background: #1e1b33; position: relative; cursor: ew-resize; user-select: none; touch-action: none; }
+  .fill { position: absolute; inset: 0 auto 0 0; background: #a78bfa; pointer-events: none; }
+  .row { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; height: 100%; padding: 0 8px; font: 600 11px system-ui, sans-serif; pointer-events: none; }
+  .keys { display: flex; gap: 6px; flex-wrap: wrap; }
+  .key { background: #1e293b; color: #e2e8f0; border: 1px solid #35435e; padding: 8px 12px; border-radius: 4px; cursor: pointer; }
+</style>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -35,96 +61,90 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${device.name} — Manifold Preview</title>
 <script type="importmap">${JSON.stringify(importMap)}</script>
-<style>
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; background: #0b0e14; color: #e2e8f0; padding: 20px; }
-  main { max-width: 760px; margin: 0 auto; display: grid; gap: 14px; }
-  header { display: flex; justify-content: space-between; align-items: center; }
-  h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
-  .badge { font: 11px ui-monospace, monospace; color: #94a3b8; border: 1px solid #1e293b; padding: 4px 8px; border-radius: 999px; }
-  .bar { display: flex; gap: 10px; align-items: center; }
-  button { background: #38bdf8; color: #081018; border: 0; border-radius: 8px; padding: 8px 16px; font-weight: 700; cursor: pointer; }
-  button.on { background: #f87171; color: #fff; }
-  canvas#scope { width: 100%; height: 120px; display: block; background: #111622; border: 1px solid #1e293b; border-radius: 10px; }
-  .grid { display: grid; gap: 8px; }
-  .slot { height: 34px; border-radius: 6px; overflow: hidden; background: #141a26; position: relative; cursor: ew-resize; user-select: none; touch-action: none; }
-  .fill { position: absolute; inset: 0 auto 0 0; background: #6366f1; opacity: 0.72; pointer-events: none; }
-  .row { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; height: 100%; padding: 0 10px; font: 600 12px ui-monospace, monospace; pointer-events: none; }
-  .keys { display: flex; gap: 6px; flex-wrap: wrap; }
-  .key { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 10px 14px; border-radius: 6px; }
-  .key:active { background: #38bdf8; color: #081018; }
-</style>
+${uiHead}
 </head>
-<body>
-<main>
-  <header>
-    <h1>${device.name}</h1>
-    <span class="badge" id="status">Idle · ${isInst ? 'Instrument' : 'Effect'}</span>
+<body class="mf-app">
+  <header class="mf-header">
+    <div class="mf-brand">
+      <span class="mf-brand-wordmark">MANIFOLD</span>
+      <strong>${device.name}</strong>
+      <span class="mf-sub">${isInst ? 'Instrument' : 'Effect'}</span>
+    </div>
+    <span class="mf-status" id="status">Idle</span>
+    <span class="mf-spacer"></span>
+    <span class="mf-card-meta" id="mode"></span>
+    ${hasUiWeb ? '<div id="toggleSlot" style="width: 112px;"></div>' : '<button class="fallback-btn" id="toggle">Start audio</button>'}
   </header>
-  <div class="bar">
-    <button id="toggle">Start</button>
-    <span class="badge" id="mode"></span>
-  </div>
-  <canvas id="scope" width="760" height="120"></canvas>
-  ${isInst ? '<div class="keys" id="keys"></div>' : ''}
-  <div class="grid" id="controls"></div>
-</main>
+  <main class="mf-main">
+    <section class="mf-card">
+      <canvas class="mf-scope" id="scope" width="960" height="112"></canvas>
+    </section>
+    ${!hasUiWeb && isInst ? '<div class="keys" id="keys"></div>' : ''}
+    <div id="controls" class="${hasUiWeb ? 'mf-card' : 'mf-card grid'}"></div>
+  </main>
 <script type="module">
 import mod from ${JSON.stringify(moduleRelUrl)};
 import { startEffect, startInstrument } from '@shamanicarts/manifold/browser';
+${hasUiWeb ? "import { mountButton, mountDeviceView } from '@shamanicarts/manifold-ui-web';" : ''}
 const device = mod;
 const specs = ${JSON.stringify(controls)};
 const isInst = ${JSON.stringify(isInst)};
-document.getElementById('mode').textContent = window.crossOriginIsolated ? 'prepared (SAB)' : 'worklet (no COOP/COEP)';
-let ctx = null, player = null, analyser = null, stopSrc = null, raf = 0;
+const hasUiWeb = ${JSON.stringify(hasUiWeb)};
+document.getElementById('mode').textContent = window.crossOriginIsolated ? 'prepared · SAB' : 'worklet';
+let ctx = null, player = null, view = null, analyser = null, stopSrc = null;
 const state = Object.fromEntries(specs.map(s => [s.key, s.default]));
 const controlsEl = document.getElementById('controls');
 
-for (const s of specs) {
-  const slot = document.createElement('div');
-  slot.className = 'slot';
-  const fill = document.createElement('div'); fill.className = 'fill';
-  const row = document.createElement('div'); row.className = 'row';
-  const name = document.createElement('span'); name.textContent = s.label;
-  const val = document.createElement('span');
-  row.append(name, val); slot.append(fill, row); controlsEl.append(slot);
-  const paint = (v) => {
-    const t = (v - s.min) / Math.max(1e-9, s.max - s.min);
-    fill.style.width = (Math.max(0, Math.min(1, t)) * 100).toFixed(1) + '%';
-    val.textContent = (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2)) + (s.unit ? ' ' + s.unit : '');
-  };
-  paint(s.default);
-  const setFrom = (e) => {
-    const r = slot.getBoundingClientRect();
-    const t = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
-    const v = s.min + t * (s.max - s.min);
-    state[s.key] = v; paint(v);
-    const ref = device.controls?.[s.key];
-    if (player && ref) player.setControl(ref, v).catch(() => {});
-  };
-  slot.addEventListener('pointerdown', (e) => { slot.setPointerCapture(e.pointerId); setFrom(e); });
-  slot.addEventListener('pointermove', (e) => { if (e.buttons & 1) setFrom(e); });
-}
-
-if (isInst) {
-  const keysEl = document.getElementById('keys');
-  for (const [label, note] of [['C4',60],['D4',62],['Eb4',63],['F4',65],['G4',67],['Ab4',68],['Bb4',70],['C5',72]]) {
-    const b = document.createElement('button'); b.className = 'key'; b.textContent = label;
-    b.onpointerdown = () => player?.noteOn(note, 100);
-    b.onpointerup = () => player?.noteOff(note);
-    b.onpointerleave = () => player?.noteOff(note);
-    keysEl.append(b);
+if (hasUiWeb) {
+  controlsEl.innerHTML = '<p class="mf-hint">Press Start audio to boot the Rust/WASM engine and mount the live Manifold face.</p>';
+} else {
+  for (const s of specs) {
+    const slot = document.createElement('div');
+    slot.className = 'slot';
+    const fill = document.createElement('div'); fill.className = 'fill';
+    const row = document.createElement('div'); row.className = 'row';
+    const name = document.createElement('span'); name.textContent = s.label;
+    const val = document.createElement('span');
+    row.append(name, val); slot.append(fill, row); controlsEl.append(slot);
+    const paint = (v) => {
+      const t = (v - s.min) / Math.max(1e-9, s.max - s.min);
+      fill.style.width = (Math.max(0, Math.min(1, t)) * 100).toFixed(1) + '%';
+      val.textContent = (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2)) + (s.unit ? ' ' + s.unit : '');
+    };
+    paint(s.default);
+    const setFrom = (e) => {
+      const r = slot.getBoundingClientRect();
+      const t = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+      const v = s.min + t * (s.max - s.min);
+      state[s.key] = v; paint(v);
+      const ref = device.controls?.[s.key];
+      if (player && ref) player.setControl(ref, v).catch(() => {});
+    };
+    slot.addEventListener('pointerdown', (e) => { slot.setPointerCapture(e.pointerId); setFrom(e); });
+    slot.addEventListener('pointermove', (e) => { if (e.buttons & 1) setFrom(e); });
+  }
+  if (isInst) {
+    const keysEl = document.getElementById('keys');
+    for (const [label, note] of [['C4',60],['D4',62],['Eb4',63],['F4',65],['G4',67],['Ab4',68],['Bb4',70],['C5',72]]) {
+      const b = document.createElement('button'); b.className = 'key'; b.textContent = label;
+      b.onpointerdown = () => player?.noteOn(note, 100);
+      b.onpointerup = () => player?.noteOff(note);
+      b.onpointerleave = () => player?.noteOff(note);
+      keysEl.append(b);
+    }
   }
 }
 
 function drawScope() {
   const canvas = document.getElementById('scope');
   const c2d = canvas.getContext('2d');
-  c2d.fillStyle = '#111622'; c2d.fillRect(0, 0, canvas.width, canvas.height);
+  c2d.fillStyle = '#0d1420'; c2d.fillRect(0, 0, canvas.width, canvas.height);
+  c2d.strokeStyle = '#1a1a3a'; c2d.lineWidth = 1;
+  c2d.beginPath(); c2d.moveTo(0, canvas.height / 2); c2d.lineTo(canvas.width, canvas.height / 2); c2d.stroke();
   if (analyser) {
     const data = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(data);
-    c2d.strokeStyle = '#38bdf8'; c2d.lineWidth = 2; c2d.beginPath();
+    c2d.strokeStyle = '#22d3ee'; c2d.lineWidth = 1.75; c2d.beginPath();
     for (let i = 0; i < data.length; i++) {
       const x = (i / (data.length - 1)) * canvas.width;
       const y = (0.5 - data[i] * 0.45) * canvas.height;
@@ -132,19 +152,25 @@ function drawScope() {
     }
     c2d.stroke();
   }
-  raf = requestAnimationFrame(drawScope);
+  requestAnimationFrame(drawScope);
 }
+drawScope();
 
-const toggle = document.getElementById('toggle');
 const status = document.getElementById('status');
-toggle.onclick = async () => {
+let toggleBtn = null;
+async function toggleAudio() {
   if (player) {
-    cancelAnimationFrame(raf);
+    view?.dispose(); view = null;
     stopSrc?.(); stopSrc = null;
     await player.close(); player = null;
     await ctx.close(); ctx = null; analyser = null;
-    toggle.textContent = 'Start'; toggle.classList.remove('on');
-    status.textContent = 'Stopped';
+    if (toggleBtn) { toggleBtn.setLabel('Start audio'); toggleBtn.setBg('#0f766e'); }
+    else { const b = document.getElementById('toggle'); b.textContent = 'Start audio'; b.classList.remove('on'); }
+    status.textContent = 'Stopped'; status.className = 'mf-status';
+    if (hasUiWeb) {
+      controlsEl.className = 'mf-card';
+      controlsEl.innerHTML = '<p class="mf-hint">Press Start audio to boot the Rust/WASM engine and mount the live Manifold face.</p>';
+    }
     return;
   }
   try {
@@ -161,17 +187,31 @@ toggle.onclick = async () => {
       stopSrc = () => oscs.forEach((o) => { try { o.stop(); } catch {} });
       player = await startEffect(device, { context: ctx, input: bus, output: analyser });
     }
-    for (const s of specs) {
-      const ref = device.controls?.[s.key];
-      if (ref) await player.setControl(ref, state[s.key]);
+    if (hasUiWeb) {
+      controlsEl.className = '';
+      controlsEl.replaceChildren();
+      view = mountDeviceView(controlsEl, device, player);
+    } else {
+      for (const s of specs) {
+        const ref = device.controls?.[s.key];
+        if (ref) await player.setControl(ref, state[s.key]);
+      }
     }
-    toggle.textContent = 'Stop'; toggle.classList.add('on');
-    status.textContent = 'Running @ ' + ctx.sampleRate + ' Hz';
-    drawScope();
+    if (toggleBtn) { toggleBtn.setLabel('Stop audio'); toggleBtn.setBg('#b91c1c'); }
+    else { const b = document.getElementById('toggle'); b.textContent = 'Stop audio'; b.classList.add('on'); }
+    status.textContent = 'Running · ' + ctx.sampleRate + ' Hz';
+    status.className = 'mf-status live';
   } catch (err) {
     status.textContent = 'Error: ' + err.message;
+    status.className = 'mf-status err';
   }
-};
+}
+
+if (hasUiWeb) {
+  toggleBtn = mountButton(document.getElementById('toggleSlot'), { label: 'Start audio', variant: 'run', onClick: toggleAudio });
+} else {
+  document.getElementById('toggle').onclick = toggleAudio;
+}
 </script>
 </body>
 </html>`;

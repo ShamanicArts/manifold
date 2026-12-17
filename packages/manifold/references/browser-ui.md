@@ -118,43 +118,94 @@ When serving plain HTML without a bundler:
   "imports": {
     "@shamanicarts/manifold": "/node_modules/@shamanicarts/manifold/index.js",
     "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
+    "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
     "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
-    "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js"
+    "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
+    "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
+    "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
+    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js"
   }
 }
 </script>
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
 ```
+
+Importing `@shamanicarts/manifold-ui-web` or `@shamanicarts/manifold-ui-web/widgets` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
-## 4. Building Your UI (Any Style Kit + Optional `mountCompactSlider`)
+## 4. Building Your UI — UI-Agnostic Core, Batteries-Included Manifold House UI Kit
 
-**Manifold is completely UI-agnostic.** Hook `player.setControl(control, value)`, `player.onControl`, `player.noteOn`, and `player.noteOff` into whatever UI technology and visual language fits what the user asked for — bespoke HTML/CSS, SVG rotary knobs, XY pads, animated Canvas scopes, WebGL/Three.js scenes, React/Solid, or minimalist hardware panels. Be creative and let the instrument's identity and the user's brief drive the layout and palette.
+**Manifold is UI-agnostic.** The only architectural boundary Manifold forces is the lock-free Rust/WASM audio graph and monotonic parameter sync (`player.setControl`, `player.onControl`, `player.values`). If the user gives you a visual brief, brand identity, or asks for bespoke hardware/WebGL/React/Solid UI, follow their creative direction completely.
 
-`@shamanicarts/manifold-ui-web/slider` (`mountCompactSlider`) is an **optional compact fill-bar widget** when you want quick studio faders. Give different control groups distinct colors when appropriate rather than one monochrome bar everywhere:
+**When the user does NOT specify a custom visual style**, default to the **Manifold House UI Kit** (`@shamanicarts/manifold-ui-web/project-view.css` + `@shamanicarts/manifold-ui-web`) for **every control on the page** — both DSP parameters AND app-level settings (MIDI devices, sync clock, tempo, brightness, channel numbers, toggles, actions). See `references/house-reference.png` for the canonical Manifold visual language.
+
+### Manifold House Style Grammar (`manifold-ui.css` + `widgets.js`)
+
+- **Slate-navy studio cards & crisp canvas widgets:** deep navy canvas `#0b1120`, module cards `#14182b` with `1px solid #35435e` border (`radius: 6px`), dark graph/XY wells `#0d1420` with `#1a1a3a` grid, control bodies `#1e293b`, crisp `4px` widget corners (`2px` on sliders, `3px` on meters), clean `system-ui` typography with tabular numeric readouts.
+- **Paired bright-fill / dark-tinted-track palette (`MANIFOLD_PALETTE`):** give each functional group or fader its own color pair so controls scan immediately:
+  - `green`:  `{ colour: '#4ade80', bg: '#102317' }`
+  - `cyan`:   `{ colour: '#22d3ee', bg: '#08212a' }`
+  - `blue`:   `{ colour: '#38bdf8', bg: '#0b1c2e' }`
+  - `violet`: `{ colour: '#a78bfa', bg: '#1e1b33' }`
+  - `pink`:   `{ colour: '#f472b6', bg: '#2b1020' }`
+  - `amber`:  `{ colour: '#fbbf24', bg: '#2b2008' }`
+  - `rose`:   `{ colour: '#fda4af', bg: '#2b141b' }`
+
+### Control-to-Primitive Mapping (Never Fall Back to Raw HTML Inputs)
+
+Every primitive below matches Manifold's native `crates/manifold-ui` Rust `egui` renderer 1:1:
+
+| Need | Use this Manifold Widget | Never fall back to |
+|---|---|---|
+| Continuous or stepped parameter (DSP or app, e.g. Brightness) | `mountCompactSlider` (`.mf-slider`, 24px filled bar + tinted track) | `<input type="range">` |
+| Long or dynamic list (MIDI Input/Output, Scale, FX type) | `mountDropdown` (`.mf-dropdown`, 28px canvas dropdown + dark overlay) | Unstyled `<select>` |
+| Exclusive mode (2–4 options, e.g. Standalone / MIDI Clock / Link) | `mountSegmented` (`.mf-segmented`, multi-button bar) | `<input type="radio">` |
+| Boolean switch (e.g. Overdub, Send MIDI clock, Freeze) | `mountToggle` (`.mf-toggle`, full-fill state button + shadow) | `<input type="checkbox">` |
+| Integer / numeric field (Tempo BPM, MIDI ch, First CC, Octave) | `mountNumberBox` (`.mf-numberbox`, flanking `−`/`+` + drag + dblclick type) | `<input type="number">` |
+| Command / action button (`default` / `primary` / `accent` / `run` / `danger`) | `mountButton` (`.mf-button`) | Unstyled `<button>` |
+| Rotary parameter dial | `mountKnob` (`.mf-knob`, `-135°..+135°` arc + pointer) | Hand-rolled SVG dial |
+| 2D morph / filter / modulation surface | `mountXYPad` (`.mf-xypad`, `#0d1420` 4×4 grid + crosshair) | Raw `<canvas>` |
+| Live signal level / gain reduction readout | `mountMeter` (`.mf-meter`, peak hold tick) | CSS width div |
+| App-level settings card (MIDI, sync, routing, show config) | `mountSettingsPanel` (`.mf-card` composing all widgets above) | Hand-rolled `<form>` |
+| Device DSP parameters, presets & keyboard | `mountDeviceView` (`project-view.css`) | Rebuilding sync by hand |
+
+### App-Level Settings + Live Device Face Together
 
 ```js
-import { mountCompactSlider } from '@shamanicarts/manifold-ui-web/slider';
+import '@shamanicarts/manifold-ui-web/project-view.css'; // imports manifold-ui.css automatically
+import {
+  MANIFOLD_PALETTE,
+  mountDeviceView,
+  mountSettingsPanel,
+} from '@shamanicarts/manifold-ui-web';
 
-// Give the container element an explicit CSS height (e.g. height: 34px) before mounting.
-// style is optional; pass distinct per-section colours to suit your instrument's palette.
-const cutoffSlider = mountCompactSlider(document.getElementById('cutoffSlot'), {
-  label: 'CUTOFF',
-  min: 120,
-  max: 12000,
-  step: 1,
-  value: 1400,
-  scale: 'log',
-  format: (v) => `${Math.round(v)} Hz`,
-  style: { colour: '#a78bfa', bg: '#1b1f26' }, // e.g. lilac for Filter, '#38bdf8' cyan for Mod, '#f59e0b' amber for Arp
+// 1. App-level settings (MIDI, sync, brightness) using the real Manifold widgets:
+const syncPanel = mountSettingsPanel(document.getElementById('sync'), {
+  title: 'Sync',
+  meta: 'Standalone master',
+  accent: MANIFOLD_PALETTE.cyan.colour,
+  columns: 2,
+  items: [
+    { key: 'source', type: 'segmented', label: 'Clock', options: ['Standalone', 'MIDI Clock', 'Link'], value: 0, span: 'full' },
+    { key: 'bpm', type: 'number', label: 'Tempo', value: 120, min: 30, max: 300, step: 1, unit: 'BPM' },
+    { key: 'sendClock', type: 'toggle', label: 'Send MIDI clock', value: false },
+    { key: 'brightness', type: 'slider', label: 'Brightness', min: 0, max: 100, step: 1, value: 85, palette: 'amber', format: (v) => `${Math.round(v)}%`, span: 'full' },
+  ],
 });
-cutoffSlider.onChange((v) => fxPlayer?.setControl(fx.controls.cutoff, v));
-// Handle methods:
-//   slider.getValue()              -> current numeric value
-//   slider.setValue(v, emit=false) -> update programmatically (pass emit=true to also invoke onChange)
-//   slider.setLabel(text) / slider.setStyle({ colour, bg, text? })
-//   slider.paint()                 -> call on container resize (initial paint runs automatically on mount)
+syncPanel.onChange(({ key, value }) => console.log(key, value));
+
+// 2. Device DSP face (presets, grouped sliders/selects/toggles, keyboard, zero-snapback sync):
+const view = mountDeviceView(document.getElementById('sound'), synth, player);
 ```
+
+### Visual Verification Checklist (Before Handing Off a UI)
+
+When building a browser UI in Manifold House Style, open or screenshot the rendered page and compare against `references/house-reference.png`:
+1. Zero unstyled native browser controls (`<input type="range">`, raw radios, blue checkboxes, raw number spinners) anywhere on the page.
+2. Filled sliders use paired bright fill + dark tinted track colors (`MANIFOLD_PALETTE`).
+3. No layout jumps when values change (fixed widget heights, tabular numerals).
+4. App-level settings cards match the `#14182b` / `#35435e` Manifold card chrome.
 
 ## 5. Interactive Live-Scripting Surfaces (`LiveProjectRuntime`)
 

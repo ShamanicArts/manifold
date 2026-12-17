@@ -135,11 +135,16 @@ Presets automatically flow into:
   - CLI:     manifold inspect synth.js, manifold render synth.js --preset "Dark Pad"
   - Node:    renderDevice(synth, { preset: 'Dark Pad', controls: { cutoff: 1200 } })`,
 
-  browser: `Topic: Browser Hosting & React/UI Integration
-=============================================
+  browser: `Topic: Browser Hosting & Manifold House UI Kit
+==============================================
 
+  import '@shamanicarts/manifold-ui-web/project-view.css'; // imports manifold-ui.css
   import { startInstrument, startEffect } from '@shamanicarts/manifold/browser';
-  import { mountDeviceView } from '@shamanicarts/manifold-ui-web';
+  import {
+    MANIFOLD_PALETTE,
+    mountDeviceView,
+    mountSettingsPanel,
+  } from '@shamanicarts/manifold-ui-web';
 
   // Always call inside a user click / pointerdown gesture:
   const player = await startInstrument(synth);
@@ -151,11 +156,25 @@ Presets automatically flow into:
   // Framework-agnostic snapshot (works directly with React useSyncExternalStore):
   const unsub = player.onControl(({ name, value, values }) => { ... });
 
-  // Zero-boilerplate live UI (grouped controls, choice buttons, presets, keyboard):
+  // Batteries-included live Device face (grouped sliders, dropdowns, toggles, presets, keyboard):
   const view = mountDeviceView(document.getElementById('ui'), synth, player);
+
+  // App-level controls (MIDI ports, sync, tempo, brightness) using Manifold's real widgets:
+  const settings = mountSettingsPanel(document.getElementById('settings'), {
+    title: 'Sync', accent: MANIFOLD_PALETTE.cyan.colour,
+    items: [
+      { key: 'clock', type: 'segmented', label: 'Clock', options: ['Standalone', 'MIDI', 'Link'], span: 'full' },
+      { key: 'bpm', type: 'number', label: 'Tempo', value: 120, min: 30, max: 300, unit: 'BPM' },
+      { key: 'send', type: 'toggle', label: 'Send MIDI clock', value: false },
+    ],
+  });
+
+  // Scaffold a complete Manifold House UI web page in one command:
+  //   npx manifold init my-synth --instrument --web
 
   // Clean teardown:
   view.dispose();
+  settings.destroy();
   await player.close();`,
 
   headless: `Topic: Headless Verification Loop
