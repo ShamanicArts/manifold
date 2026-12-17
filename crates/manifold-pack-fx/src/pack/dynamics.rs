@@ -405,3 +405,68 @@ pub fn noise_gate_factory() -> NoiseGateFactory {
         ],
     })
 }
+
+struct MultibandDynamicsNode(crate::multiband_dynamics::MultibandDynamics);
+impl CustomNode for MultibandDynamicsNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        self.0.meter(band)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct MultibandDynamicsFactory(CustomNodeSpec);
+impl CustomNodeFactory for MultibandDynamicsFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(MultibandDynamicsNode(
+            crate::multiband_dynamics::MultibandDynamics::new(sr),
+        )))
+    }
+}
+
+pub fn multiband_dynamics_factory() -> MultibandDynamicsFactory {
+    MultibandDynamicsFactory(CustomNodeSpec {
+        type_id: "manifold/multiband-dynamics".into(),
+        display_name: "Multiband Dynamics (OTT)".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "lowXoverHz", 60.0_f32, 600.0_f32, 160.0_f32, false),
+            param(1, "highXoverHz", 900.0_f32, 9_000.0_f32, 2_500.0_f32, false),
+            param(2, "thresholdDb", -48.0_f32, 0.0_f32, -18.0_f32, false),
+            param(3, "downRatio", 1.0_f32, 20.0_f32, 4.0_f32, false),
+            param(4, "upDepth", 0.0_f32, 1.0_f32, 0.35_f32, false),
+            param(5, "attackMs", 0.5_f32, 100.0_f32, 8.0_f32, false),
+            param(6, "releaseMs", 10.0_f32, 800.0_f32, 90.0_f32, false),
+            param(7, "lowGainDb", -18.0_f32, 18.0_f32, 0.0_f32, false),
+            param(8, "midGainDb", -18.0_f32, 18.0_f32, 0.0_f32, false),
+            param(9, "highGainDb", -18.0_f32, 18.0_f32, 0.0_f32, false),
+            param(10, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}

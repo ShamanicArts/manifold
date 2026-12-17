@@ -10,6 +10,7 @@ const FX_TYPES = Object.freeze([
   'chorus',
   'comb',
   'compressor',
+  'convolver',
   'diffuser',
   'distortion',
   'early-reflections',
@@ -20,6 +21,7 @@ const FX_TYPES = Object.freeze([
   'mid-side',
   'mod-delay',
   'modal-bank',
+  'multiband-dynamics',
   'multitap-delay',
   'noise-gate',
   'phaser',
@@ -37,7 +39,15 @@ const FX_TYPES = Object.freeze([
 ]);
 
 // Modern synthesis generators served by `packs/manifold-synth.wasm` over `manifold-node-v1`.
-const SYNTH_TYPES = Object.freeze(['fm-operator', 'mseg', 'plucked-string', 'wavetable-osc']);
+const SYNTH_TYPES = Object.freeze([
+  'bowed-string',
+  'chaos-osc',
+  'fm-operator',
+  'membrane-drum',
+  'mseg',
+  'plucked-string',
+  'wavetable-osc',
+]);
 
 // Spatial & First-Order Ambisonics (ACN/SN3D) nodes served by `packs/manifold-spatial.wasm`.
 const SPATIAL_TYPES = Object.freeze([
@@ -76,6 +86,7 @@ const SPECTRAL_TYPES = Object.freeze([
   'spectrum-analyzer',
   'temporal-resynth',
   'three-band-eq',
+  'vocoder',
 ]);
 
 // Main polyphonic voice bank (`manifold/main-voice-bank`) served by

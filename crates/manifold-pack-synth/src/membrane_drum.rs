@@ -1,0 +1,265 @@
+//! Physical Chladni modal percussion & drum synthesizer (`manifold/membrane-drum`).
+//!
+//! Synthesizes circular drum membranes (kicks, toms, snares, tablas, timpani, bells)
+//! from 12 real Bessel-function `J_mn` radial/azimuthal mode ratios with pitch-tension
+//! strike bend, radial mallet strike-position weighting, mallet hardness exciter, and
+//! physical snare-wire rattle!
+
+use std::f32::consts::PI;
+
+use manifold_node::EventKind;
+
+pub const PARAM_PITCH_HZ: u32 = 0; // 30..800 Hz fundamental
+pub const PARAM_DECAY_S: u32 = 1; // 0.04..4.0 s
+pub const PARAM_PITCH_DROP: u32 = 2; // 0..24 semitones impact tension drop
+pub const PARAM_PITCH_DECAY_MS: u32 = 3; // 5..300 ms
+pub const PARAM_STRIKE_POS: u32 = 4; // 0=center .. 1=rim
+pub const PARAM_HARDNESS: u32 = 5; // 0=felt .. 1=wood/metal mallet
+pub const PARAM_INHARMONIC: u32 = 6; // 0=harmonic .. 1=true circular membrane .. 2=metallic plate
+pub const PARAM_SNARE_BUZZ: u32 = 7; // 0..1 snare wire rattle
+pub const PARAM_LEVEL: u32 = 8;
+pub const PARAM_TRIGGER: u32 = 9;
+
+const NUM_MODES: usize = 12;
+// True circular membrane Bessel zero ratios j_{m,n} / j_{0,1}
+const MEMBRANE_RATIOS: [f32; NUM_MODES] = [
+    1.000, 1.593, 2.135, 2.295, 2.653, 2.917, 3.155, 3.500, 3.600, 3.652, 4.059, 4.154,
+];
+// Azimuthal order m (m=0 modes peak at center; m>0 modes peak toward rim!)
+const MODE_IS_RADIAL: [bool; NUM_MODES] = [
+    true, false, false, true, false, false, false, false, true, false, false, false,
+];
+
+#[derive(Clone, Copy, Default)]
+struct ModeRes {
+    y1: f32,
+    y2: f32,
+}
+
+pub struct MembraneDrum {
+    sample_rate: f32,
+    pitch_hz: f32,
+    decay_s: f32,
+    pitch_drop: f32,
+    pitch_decay_ms: f32,
+    strike_pos: f32,
+    hardness: f32,
+    inharmonic: f32,
+    snare_buzz: f32,
+    level: f32,
+    last_trig: f32,
+
+    modes: [ModeRes; NUM_MODES],
+    exciter_env: f32,
+    pitch_env: f32,
+    snare_env: f32,
+    snare_bp_z1: f32,
+    snare_bp_z2: f32,
+    rng: u32,
+}
+
+impl MembraneDrum {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            sample_rate: sample_rate.max(8_000.0),
+            pitch_hz: 110.0,
+            decay_s: 0.45,
+            pitch_drop: 8.0,
+            pitch_decay_ms: 45.0,
+            strike_pos: 0.3,
+            hardness: 0.65,
+            inharmonic: 1.0,
+            snare_buzz: 0.0,
+            level: 0.7,
+            last_trig: 0.0,
+            modes: [ModeRes::default(); NUM_MODES],
+            exciter_env: 0.0,
+            pitch_env: 0.0,
+            snare_env: 0.0,
+            snare_bp_z1: 0.0,
+            snare_bp_z2: 0.0,
+            rng: 0xDEAD_BEEF,
+        }
+    }
+
+    pub fn strike(&mut self, velocity: f32) {
+        let v = velocity.clamp(0.05, 1.0);
+        self.exciter_env = v;
+        self.pitch_env = v;
+        self.snare_env = v;
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            PARAM_PITCH_HZ => self.pitch_hz = value.clamp(30.0, 800.0),
+            PARAM_DECAY_S => self.decay_s = value.clamp(0.04, 4.0),
+            PARAM_PITCH_DROP => self.pitch_drop = value.clamp(0.0, 24.0),
+            PARAM_PITCH_DECAY_MS => self.pitch_decay_ms = value.clamp(5.0, 300.0),
+            PARAM_STRIKE_POS => self.strike_pos = value.clamp(0.0, 1.0),
+            PARAM_HARDNESS => self.hardness = value.clamp(0.0, 1.0),
+            PARAM_INHARMONIC => self.inharmonic = value.clamp(0.0, 2.0),
+            PARAM_SNARE_BUZZ => self.snare_buzz = value.clamp(0.0, 1.0),
+            PARAM_LEVEL => self.level = value.clamp(0.0, 1.5),
+            PARAM_TRIGGER => {
+                if value >= 0.5 && self.last_trig < 0.5 {
+                    self.strike(1.0);
+                }
+                self.last_trig = value;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        Some(match id {
+            PARAM_PITCH_HZ => self.pitch_hz,
+            PARAM_DECAY_S => self.decay_s,
+            PARAM_PITCH_DROP => self.pitch_drop,
+            PARAM_PITCH_DECAY_MS => self.pitch_decay_ms,
+            PARAM_STRIKE_POS => self.strike_pos,
+            PARAM_HARDNESS => self.hardness,
+            PARAM_INHARMONIC => self.inharmonic,
+            PARAM_SNARE_BUZZ => self.snare_buzz,
+            PARAM_LEVEL => self.level,
+            PARAM_TRIGGER => self.last_trig,
+            _ => return None,
+        })
+    }
+
+    pub fn send_event(&mut self, event: EventKind) {
+        if let EventKind::NoteOn { note, velocity, .. } = event
+            && velocity > 0
+        {
+            // Pitch-track drum across keyboard (C2 = 36 -> 65.4 Hz, C3 = 48 -> 130.8 Hz)
+            self.pitch_hz = (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
+            self.strike(velocity as f32 / 127.0);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.modes = [ModeRes::default(); NUM_MODES];
+        self.exciter_env = 0.0;
+        self.pitch_env = 0.0;
+        self.snare_env = 0.0;
+        self.snare_bp_z1 = 0.0;
+        self.snare_bp_z2 = 0.0;
+    }
+
+    #[inline]
+    fn next_noise(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+
+    pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
+        let frames = output[0].len();
+        let [ol, or] = output;
+        let sr = self.sample_rate;
+
+        let exc_decay = (-1.0 / ((0.001 + (1.0 - self.hardness) * 0.009) * sr)).exp();
+        let pitch_decay = (-1.0 / ((self.pitch_decay_ms * 0.001) * sr).max(1.0)).exp();
+        let snare_decay = (-1.0 / ((0.06 + self.decay_s * 0.35) * sr)).exp();
+
+        // Precompute mode strike gains based on radial position & mallet hardness
+        let mut mode_amp = [0.0f32; NUM_MODES];
+        let mut mode_ratio = [1.0f32; NUM_MODES];
+        for k in 0..NUM_MODES {
+            let harm = (k + 1) as f32;
+            let mem = MEMBRANE_RATIOS[k];
+            mode_ratio[k] = if self.inharmonic <= 1.0 {
+                harm + (mem - harm) * self.inharmonic
+            } else {
+                mem + (mem.powf(1.35) - mem) * (self.inharmonic - 1.0)
+            };
+            let pos_w = if MODE_IS_RADIAL[k] {
+                1.0 - 0.65 * self.strike_pos
+            } else {
+                0.15 + 0.95 * self.strike_pos
+            };
+            let bright_w = (1.0 / mode_ratio[k]).powf(1.6 - 1.15 * self.hardness);
+            mode_amp[k] = pos_w * bright_w;
+        }
+
+        for i in 0..frames {
+            let n = self.next_noise();
+            let exc = self.exciter_env * (0.35 + 0.65 * n * self.hardness);
+            self.exciter_env *= exc_decay;
+
+            let f0 = self.pitch_hz * 2.0_f32.powf((self.pitch_drop * self.pitch_env) / 12.0);
+            self.pitch_env *= pitch_decay;
+
+            let mut sum_l = 0.0f32;
+            let mut sum_r = 0.0f32;
+            for k in 0..NUM_MODES {
+                let fk = (f0 * mode_ratio[k]).min(sr * 0.44);
+                let mode_t60 = self.decay_s / mode_ratio[k].powf(1.15);
+                let r = (-6.907_755 / (mode_t60 * sr).max(8.0)).exp().min(0.9997);
+                let w = 2.0 * PI * fk / sr;
+                let a1 = -2.0 * r * w.cos();
+                let a2 = r * r;
+                let m = &mut self.modes[k];
+                let y = exc * mode_amp[k] * (1.0 - r) * 6.0 - a1 * m.y1 - a2 * m.y2;
+                m.y2 = m.y1;
+                m.y1 = y;
+                // Alternating stereo spatial spread on higher overtones
+                let pan = if k == 0 {
+                    0.5
+                } else if k % 2 == 0 {
+                    0.62
+                } else {
+                    0.38
+                };
+                sum_l += y * pan;
+                sum_r += y * (1.0 - pan);
+            }
+
+            // Snare wire rattle (bandpassed noise excited by membrane energy)
+            if self.snare_buzz > 1e-4 {
+                let raw_snare = self.next_noise() * self.snare_env * self.snare_buzz;
+                // Simple 2-pole resonator around 2.8 kHz for crisp wires
+                let y = raw_snare * 0.25 + 1.25 * self.snare_bp_z1 - 0.62 * self.snare_bp_z2;
+                self.snare_bp_z2 = self.snare_bp_z1;
+                self.snare_bp_z1 = y;
+                sum_l += y * 0.85;
+                sum_r += y * 0.85;
+            }
+            self.snare_env *= snare_decay;
+
+            ol[i] = (sum_l * self.level * 1.4).tanh();
+            or[i] = (sum_r * self.level * 1.4).tanh();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn membrane_drum_strikes_and_decays_cleanly() {
+        let mut d = MembraneDrum::new(48_000.0);
+        d.set_parameter(PARAM_DECAY_S, 0.25);
+        d.strike(1.0);
+        let mut ol = vec![0.0f32; 24_000];
+        let mut or = vec![0.0f32; 24_000];
+        d.process_planar([&mut ol, &mut or]);
+        let attack_pk = ol[..2048].iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+        let tail_pk = ol[20_000..].iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+        assert!(
+            attack_pk > 0.2,
+            "expected strong drum attack, got {attack_pk}"
+        );
+        assert!(
+            tail_pk < attack_pk * 0.15,
+            "expected decay, tail={tail_pk} vs attack={attack_pk}"
+        );
+    }
+}

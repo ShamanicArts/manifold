@@ -17,6 +17,7 @@ pub mod spectral_targets;
 pub mod spectrum_analyzer;
 pub mod temporal_partials;
 pub mod three_band_eq;
+pub mod vocoder;
 
 pub mod pack;
 pub use pack::register_all;

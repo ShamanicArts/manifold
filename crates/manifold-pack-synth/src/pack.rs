@@ -315,18 +315,217 @@ pub fn mseg_factory() -> MsegFactory {
     })
 }
 
+struct BowedStringNode(crate::bowed_string::BowedString);
+impl CustomNode for BowedStringNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn send_event(&mut self, event: manifold_node::events::EventKind) {
+        self.0.send_event(event);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+}
+
+pub struct BowedStringFactory(CustomNodeSpec);
+impl CustomNodeFactory for BowedStringFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(BowedStringNode(
+            crate::bowed_string::BowedString::new(sr),
+        )))
+    }
+}
+
+pub fn bowed_string_factory() -> BowedStringFactory {
+    BowedStringFactory(CustomNodeSpec {
+        type_id: "manifold/bowed-string".into(),
+        display_name: "Bowed String".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::midi("midi")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "freqHz", 32.0, 2_000.0, 220.0, false),
+            param(1, "bowForce", 0.5, 8.0, 3.2, false),
+            param(2, "bowVelocity", 0.0, 1.0, 0.55, false),
+            param(3, "bowPosition", 0.05, 0.45, 0.14, false),
+            param(4, "brightness", 0.0, 1.0, 0.65, false),
+            param(5, "bodyResonance", 0.0, 1.0, 0.55, false),
+            param(6, "vibratoRate", 0.5, 10.0, 5.4, false),
+            param(7, "vibratoDepth", 0.0, 1.0, 0.18, false),
+            param(8, "level", 0.0, 1.5, 0.5, false),
+        ],
+    })
+}
+
+struct MembraneDrumNode(crate::membrane_drum::MembraneDrum);
+impl CustomNode for MembraneDrumNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn send_event(&mut self, event: manifold_node::events::EventKind) {
+        self.0.send_event(event);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+}
+
+pub struct MembraneDrumFactory(CustomNodeSpec);
+impl CustomNodeFactory for MembraneDrumFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(MembraneDrumNode(
+            crate::membrane_drum::MembraneDrum::new(sr),
+        )))
+    }
+}
+
+pub fn membrane_drum_factory() -> MembraneDrumFactory {
+    MembraneDrumFactory(CustomNodeSpec {
+        type_id: "manifold/membrane-drum".into(),
+        display_name: "Membrane Drum".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::midi("midi")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "pitchHz", 30.0, 800.0, 110.0, false),
+            param(1, "decayS", 0.04, 4.0, 0.45, false),
+            param(2, "pitchDrop", 0.0, 24.0, 8.0, false),
+            param(3, "pitchDecayMs", 5.0, 300.0, 45.0, false),
+            param(4, "strikePos", 0.0, 1.0, 0.3, false),
+            param(5, "hardness", 0.0, 1.0, 0.65, false),
+            param(6, "inharmonic", 0.0, 2.0, 1.0, false),
+            param(7, "snareBuzz", 0.0, 1.0, 0.0, false),
+            param(8, "level", 0.0, 1.5, 0.7, false),
+            param(9, "trigger", 0.0, 1.0, 0.0, true),
+        ],
+    })
+}
+
+struct ChaosOscNode(crate::chaos_osc::ChaosOsc);
+impl CustomNode for ChaosOscNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let mut cv_buf = [0.0f32; 2048];
+        let has_cv = frames <= 2048 && ctx.output_count() > 1;
+        {
+            let Some(output) = ctx.output_audio(0) else {
+                return;
+            };
+            if has_cv {
+                self.0.process_planar(output, Some(&mut cv_buf[..frames]));
+            } else {
+                self.0.process_planar(output, None);
+            }
+        }
+        if has_cv && let Some(cv) = ctx.output_control(1) {
+            cv.copy_from_slice(&cv_buf[..frames]);
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+}
+
+pub struct ChaosOscFactory(CustomNodeSpec);
+impl CustomNodeFactory for ChaosOscFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(ChaosOscNode(crate::chaos_osc::ChaosOsc::new(sr))))
+    }
+}
+
+pub fn chaos_osc_factory() -> ChaosOscFactory {
+    ChaosOscFactory(CustomNodeSpec {
+        type_id: "manifold/chaos-osc".into(),
+        display_name: "Chaos Oscillator".into(),
+        version: "0.1.0".into(),
+        inputs: vec![],
+        outputs: vec![CustomPortSpec::audio("out"), CustomPortSpec::control("cv")],
+        parameters: vec![
+            param(0, "mode", 0.0, 3.0, 0.0, true),
+            param(1, "rateHz", 0.05, 4_000.0, 110.0, false),
+            param(2, "chaos", 0.0, 1.0, 0.65, false),
+            param(3, "stereoSpread", 0.0, 1.0, 0.85, false),
+            param(4, "level", 0.0, 1.5, 0.45, false),
+        ],
+    })
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
+    registry.register_or_match(bowed_string_factory())?;
+    registry.register_or_match(chaos_osc_factory())?;
     registry.register_or_match(fm_operator_factory())?;
-    registry.register_or_match(wavetable_osc_factory())?;
-    registry.register_or_match(plucked_string_factory())?;
+    registry.register_or_match(membrane_drum_factory())?;
     registry.register_or_match(mseg_factory())?;
+    registry.register_or_match(plucked_string_factory())?;
+    registry.register_or_match(wavetable_osc_factory())?;
     Ok(())
 }
 
 #[cfg(feature = "module")]
 manifold_node::export_node_module!(
+    bowed_string_factory,
+    chaos_osc_factory,
     fm_operator_factory,
-    wavetable_osc_factory,
+    membrane_drum_factory,
+    mseg_factory,
     plucked_string_factory,
-    mseg_factory
+    wavetable_osc_factory
 );

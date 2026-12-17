@@ -113,6 +113,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(chorus_factory())?;
     registry.register_or_match(comb_factory())?;
     registry.register_or_match(compressor_factory())?;
+    registry.register_or_match(convolver_factory())?;
     registry.register_or_match(diffuser_factory())?;
     registry.register_or_match(distortion_factory())?;
     registry.register_or_match(early_reflections_factory())?;
@@ -123,6 +124,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(mid_side_factory())?;
     registry.register_or_match(mod_delay_factory())?;
     registry.register_or_match(modal_bank_factory())?;
+    registry.register_or_match(multiband_dynamics_factory())?;
     registry.register_or_match(multitap_delay_factory())?;
     registry.register_or_match(noise_gate_factory())?;
     registry.register_or_match(phaser_factory())?;
@@ -148,6 +150,7 @@ manifold_node::export_node_module!(
     chorus_factory,
     comb_factory,
     compressor_factory,
+    convolver_factory,
     diffuser_factory,
     distortion_factory,
     early_reflections_factory,
@@ -158,6 +161,7 @@ manifold_node::export_node_module!(
     mid_side_factory,
     mod_delay_factory,
     modal_bank_factory,
+    multiband_dynamics_factory,
     multitap_delay_factory,
     noise_gate_factory,
     phaser_factory,

@@ -629,4 +629,34 @@ export const NODE_METADATA = {
     description:
       '4-stereo-input equal-power A/B/C/D stem & DAW monitor controller with Dim (-20 dB), Mono Sum check, Solo-Side check, output trim, and click-free mute.',
   },
+  convolver: {
+    category: 'Space & Reverb',
+    description:
+      'Uniform-partitioned FFT stereo impulse-response convolver accepting user STEREO_PCM IRs plus 4 built-in studio IRs (ConcertHall, StudioPlate, SpringTank, GuitarCab4x12).',
+  },
+  'multiband-dynamics': {
+    category: 'Dynamics & Shaping',
+    description:
+      'Phase-coherent 3-band Linkwitz-Riley (LR4) multiband upward and downward compressor (OTT sound-design expansion + mastering dynamics).',
+  },
+  vocoder: {
+    category: 'Spectral & Additive',
+    description:
+      '20-band stereo channel vocoder with independent carrier and modulator inputs, continuous formant shift, unvoiced sibilance bypass, and bandwidth control.',
+  },
+  'bowed-string': {
+    category: 'Sources',
+    description:
+      'Physical-modeling Helmholtz stick-slip bowed string waveguide with nut/bridge reflection filters, wooden body formant resonators, and expressive vibrato.',
+  },
+  'membrane-drum': {
+    category: 'Sources',
+    description:
+      'Physical Chladni modal drum & percussion synthesizer driven by 12 Bessel-function membrane modes, impact tension pitch drop, radial strike position, and snare wire rattle.',
+  },
+  'chaos-osc': {
+    category: 'Sources',
+    description:
+      'Nonlinear chaotic attractor audio oscillator & West-Coast CV generator (Lorenz, Rössler, Chua double-scroll, and Benjolin Rungler shift-register).',
+  },
 };
