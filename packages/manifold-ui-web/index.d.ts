@@ -115,3 +115,22 @@ export type {
   SpatialPannerSpec,
   SpatialPannerHandle,
 } from './mixing-widgets.js';
+export {
+  mountModMatrix,
+  mountMseg,
+  mountWavetableView,
+  mountGranularView,
+} from './synth-widgets.js';
+export type {
+  ModRouteRow,
+  ModMatrixSpec,
+  ModMatrixHandle,
+  MsegPoint,
+  MsegSpec,
+  MsegHandle,
+  WavetableViewSpec,
+  WavetableViewHandle,
+  GrainMarker,
+  GranularViewSpec,
+  GranularViewHandle,
+} from './synth-widgets.js';

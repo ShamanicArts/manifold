@@ -48,6 +48,12 @@ import {
   mountFader,
   mountSpatialPanner,
 } from '../../packages/manifold-ui-web/mixing-widgets.js';
+import {
+  mountGranularView,
+  mountModMatrix,
+  mountMseg,
+  mountWavetableView,
+} from '../../packages/manifold-ui-web/synth-widgets.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -508,6 +514,37 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     assert.equal(sp.getSources()[0].x, 0.5);
     sp.setRoom({ name: 'Hall', size: 0.9, damping: 0.2 });
     sp.destroy();
+
+    // Pass 3: Mod matrix, modulation range rings, MSEG, 3D wavetable, granular cloud
+    const modKnob = mountKnob(dom.createElement('div'), {
+      label: 'Cutoff',
+      value: 0.5,
+      modDepth: 0.3,
+    });
+    modKnob.setModulation(-0.25);
+    modKnob.destroy();
+
+    const matrix = mountModMatrix(dom.createElement('div'));
+    assert.ok(matrix.getRows().length >= 4);
+    matrix.setRows([{ source: 'LFO 1', target: 'Cutoff', amount: 0.6, enabled: true }]);
+    assert.equal(matrix.getRows().length, 1);
+    matrix.destroy();
+
+    const mseg = mountMseg(dom.createElement('div'));
+    assert.ok(mseg.getPoints().length >= 4);
+    mseg.setSnap(true);
+    mseg.setGrid(16);
+    mseg.destroy();
+
+    const wt = mountWavetableView(dom.createElement('div'), { morph: 0.3 });
+    wt.setMorph(0.75);
+    assert.equal(wt.getMorph(), 0.75);
+    wt.destroy();
+
+    const gran = mountGranularView(dom.createElement('div'));
+    gran.setState({ position: 0.6, spray: 0.25 });
+    assert.equal(gran.getState().position, 0.6);
+    gran.destroy();
   } finally {
     dom.restore();
   }
@@ -546,6 +583,7 @@ test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn import
   await walk(join(uiRoot, 'dsp-widgets.js'));
   await walk(join(uiRoot, 'analysis-widgets.js'));
   await walk(join(uiRoot, 'mixing-widgets.js'));
+  await walk(join(uiRoot, 'synth-widgets.js'));
   assert.equal(
     external.has('acorn'),
     false,

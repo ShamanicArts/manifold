@@ -68,6 +68,9 @@ const EURORACK_RENDERERS = Object.freeze({
       hovered,
       dragging,
       fontSize,
+      bidirectional,
+      modDepth = 0,
+      modColour,
     } = state;
     // Recessed aluminum fader cavity
     const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
@@ -83,13 +86,23 @@ const EURORACK_RENDERERS = Object.freeze({
 
     // Grooved fader track along lower band + illuminated LED bar + physical metallic cap
     const grooveY = h - 6;
+    const trackW = Math.max(0, w - 12);
     ctx.fillStyle = '#090a0d';
-    ctx.fillRect(6, grooveY, Math.max(0, w - 12), 3);
+    ctx.fillRect(6, grooveY, trackW, 3);
     const usable = Math.max(1, w - 16);
-    const fillW = Math.round(usable * unit);
-    if (fillW > 0) {
+    if (bidirectional) {
+      const centerX = 6 + Math.round(trackW * 0.5);
+      const valX = 6 + Math.round(trackW * unit);
       ctx.fillStyle = colour;
-      ctx.fillRect(6, grooveY, fillW + 2, 3);
+      ctx.fillRect(Math.min(centerX, valX), grooveY, Math.max(1, Math.abs(valX - centerX)), 3);
+      ctx.fillStyle = '#8e96a3';
+      ctx.fillRect(centerX - 0.5, grooveY - 2, 1, 7);
+    } else {
+      const fillW = Math.round(usable * unit);
+      if (fillW > 0) {
+        ctx.fillStyle = colour;
+        ctx.fillRect(6, grooveY, fillW + 2, 3);
+      }
     }
 
     // Physical brushed-metal fader cap riding cleanly on the lower groove (zero label overlap)
@@ -110,6 +123,15 @@ const EURORACK_RENDERERS = Object.freeze({
     ctx.stroke();
     ctx.fillStyle = colour;
     ctx.fillRect(capX + Math.floor(capW / 2) - 0.5, capY + 1, 1.5, capH - 2);
+
+    // Modulation range bar along top rim when modulated
+    if (Math.abs(modDepth) > 0.005) {
+      const targetT = clamp(unit + modDepth, 0, 1);
+      const x1 = Math.round(6 + trackW * Math.min(unit, targetT));
+      const x2 = Math.round(6 + trackW * Math.max(unit, targetT));
+      ctx.fillStyle = modColour || colour;
+      ctx.fillRect(x1, 1, Math.max(2, x2 - x1), 2);
+    }
 
     // Crisp engraved readout in upper band
     ctx.font = `600 ${Math.min(10, fontSize)}px ui-monospace, SFMono-Regular, Menlo, monospace`;

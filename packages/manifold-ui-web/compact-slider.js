@@ -78,6 +78,8 @@ export function mountCompactSlider(element, spec = {}) {
   const defaultValue = spec.value ?? min;
   let value = defaultValue;
   let label = spec.label ?? '';
+  let modDepth = clamp(Number(spec.modDepth ?? 0), -1, 1);
+  let modColour = spec.modColour ?? null;
   let hovered = false;
   let dragging = false;
   let pointerAnchor;
@@ -160,6 +162,8 @@ export function mountCompactSlider(element, spec = {}) {
         dragging,
         fontSize,
         bidirectional: Boolean(spec.bidirectional),
+        modDepth,
+        modColour: modColour || theme.accentAlt || theme.accent,
         theme,
       });
       return;
@@ -254,6 +258,13 @@ export function mountCompactSlider(element, spec = {}) {
           fontSize,
         );
       drawText(ctx, valueText, 3, 0, Math.max(1, width - 6), height, valColor, 'right', fontSize);
+    }
+    if (Math.abs(modDepth) > 0.005) {
+      const mCol = modColour ?? theme.accentAlt ?? theme.accent;
+      const startX = round(width * baseT);
+      const endX = round(width * clamp(baseT + modDepth, 0, 1));
+      ctx.fillStyle = mCol;
+      ctx.fillRect(Math.min(startX, endX), 0, Math.max(2, Math.abs(endX - startX)), 2.5);
     }
   }
 
@@ -354,6 +365,11 @@ export function mountCompactSlider(element, spec = {}) {
       if (label === String(next ?? '')) return;
       label = String(next ?? '');
       element.setAttribute('aria-label', label);
+      paint();
+    },
+    setModulation(depth, colour = null) {
+      modDepth = clamp(Number(depth) || 0, -1, 1);
+      if (colour !== undefined) modColour = colour;
       paint();
     },
     onChange(callback) {

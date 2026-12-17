@@ -126,6 +126,8 @@ export interface KnobSpec {
   readonly palette?: string;
   readonly colour?: string;
   readonly color?: string;
+  readonly modDepth?: number;
+  readonly modColour?: string;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
 }
@@ -135,6 +137,7 @@ export interface KnobHandle {
   paint(): void;
   getValue(): number;
   setValue(next: number, emit?: boolean): void;
+  setModulation(depth: number, colour?: string | null): void;
   onChange(cb: (value: number) => void): void;
   destroy(): void;
 }

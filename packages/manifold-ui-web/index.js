@@ -42,3 +42,9 @@ export {
 } from './dsp-widgets.js';
 export { mountSpectrum, mountVectorscope, mountDynamicsHistory } from './analysis-widgets.js';
 export { dbToFaderNorm, faderNormToDb, mountFader, mountSpatialPanner } from './mixing-widgets.js';
+export {
+  mountModMatrix,
+  mountMseg,
+  mountWavetableView,
+  mountGranularView,
+} from './synth-widgets.js';
