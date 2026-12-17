@@ -366,6 +366,8 @@ export const PARAMETER_NAMES = {
   },
   'voice-allocator': {
     0: 'bendRange',
+    1: 'mpeMode',
+    2: 'mpeBendRange',
   },
   'cv-feedback': {},
   'partial-set': {},

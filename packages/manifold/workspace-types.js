@@ -799,6 +799,7 @@ export const validMixerInputs = (inputs) =>
   mixerParameterId(inputs - 1, true) <= 0xffffffff;
 
 export const VOICE_LANES = ['gate', 'note', 'pitch', 'velocity'];
+export const VOICE_EXPRESSION_LANES = ['pressure', 'slide'];
 export const validVoiceCount = (voices) =>
   Number.isInteger(voices) && voices >= 1 && Math.fround(voices) === voices;
 
@@ -859,9 +860,14 @@ export function configuredWorkspaceType(node) {
     const voices = node.a ?? base.args.a;
     if (!validVoiceCount(voices))
       throw new Error('Voice allocator voices must be a positive integer');
-    const lanes = Array.from({ length: voices }, (_, voice) =>
-      VOICE_LANES.map((lane) => `${lane}-${voice + 1}`),
-    ).flat();
+    const lanes = [
+      ...Array.from({ length: voices }, (_, voice) =>
+        VOICE_LANES.map((lane) => `${lane}-${voice + 1}`),
+      ).flat(),
+      ...Array.from({ length: voices }, (_, voice) =>
+        VOICE_EXPRESSION_LANES.map((lane) => `${lane}-${voice + 1}`),
+      ).flat(),
+    ];
     return withParameterPorts(
       { ...base, output: 'control', outputs: lanes.map(() => 'control'), outputNames: lanes },
       ['midi', ...Array.from({ length: voices }, () => 'control')],

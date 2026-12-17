@@ -132,3 +132,87 @@ fn green_proof_wave4_voice_allocator_tracks_per_note_tuning_and_mpe_member_chann
         mpe_flat[2]
     );
 }
+
+#[test]
+fn mpe_lower_zone_routes_member_bend_master_bend_pressure_and_cc74_slide_per_voice() {
+    let mut alloc = VoiceAllocator::new(2);
+    assert!(alloc.set_parameter(0, 2.0)); // master bend range = 2 st
+    assert!(alloc.set_parameter(1, 1.0)); // MPE Lower Zone (master ch 0, members 1..=15)
+    assert!(alloc.set_parameter(2, 48.0)); // member bend range = 48 st
+
+    // Pre-note CC74 on member channel 2 (standard MPE spec)
+    alloc.event(EventKind::ControlChange {
+        channel: 2,
+        controller: 74,
+        value: 64,
+    });
+    alloc.event(EventKind::NoteOn {
+        channel: 1,
+        note: 69, // A4 = 440 Hz
+        velocity: 100,
+    });
+    alloc.event(EventKind::NoteOn {
+        channel: 2,
+        note: 69,
+        velocity: 100,
+    });
+    // Independent member pitch bend: ch1 +12 st (value = 8192 + 8192/4 = 10240)
+    alloc.event(EventKind::PitchBend {
+        channel: 1,
+        value: 10240,
+    });
+    // Independent member pressure & slide
+    alloc.event(EventKind::ChannelPressure {
+        channel: 1,
+        pressure: 127,
+    });
+    alloc.event(EventKind::ControlChange {
+        channel: 1,
+        controller: 74,
+        value: 100,
+    });
+    alloc.event(EventKind::ChannelPressure {
+        channel: 2,
+        pressure: 32,
+    });
+
+    assert!((alloc.outputs(0)[2] - 880.0).abs() < 0.5, "ch1 bent +12 st");
+    assert!((alloc.outputs(1)[2] - 440.0).abs() < 0.5, "ch2 untouched");
+    assert!((alloc.expression_outputs(0)[0] - 1.0).abs() < 1e-4);
+    assert!((alloc.expression_outputs(0)[1] - (100.0 / 127.0)).abs() < 1e-4);
+    assert!((alloc.expression_outputs(1)[0] - (32.0 / 127.0)).abs() < 1e-4);
+    assert!((alloc.expression_outputs(1)[1] - (64.0 / 127.0)).abs() < 1e-4);
+
+    // Master channel 0 bend (+2 st) composes on top of BOTH member voices.
+    alloc.event(EventKind::PitchBend {
+        channel: 0,
+        value: 16383,
+    });
+    let expected_v0 = 440.0 * 2f32.powf(14.0 / 12.0);
+    let expected_v1 = 440.0 * 2f32.powf(2.0 / 12.0);
+    assert!(
+        (alloc.outputs(0)[2] - expected_v0).abs() < 1.0,
+        "master+member v0: got {}, expected {}",
+        alloc.outputs(0)[2],
+        expected_v0
+    );
+    assert!(
+        (alloc.outputs(1)[2] - expected_v1).abs() < 0.5,
+        "master+member v1: got {}, expected {}",
+        alloc.outputs(1)[2],
+        expected_v1
+    );
+}
+
+#[test]
+fn voice_allocator_expression_ports_are_appended_without_breaking_base_lane_indices() {
+    use manifold_core::graph::NodeKind;
+    let alloc = NodeKind::VoiceAllocator { voices: 2 };
+    assert_eq!(alloc.output_port_count(), 12);
+    assert_eq!(alloc.output_port_label(0).as_deref(), Some("gate-1"));
+    assert_eq!(alloc.output_port_label(6).as_deref(), Some("pitch-2"));
+    assert_eq!(alloc.output_port_label(8).as_deref(), Some("pressure-1"));
+    assert_eq!(alloc.output_port_label(9).as_deref(), Some("slide-1"));
+    assert_eq!(alloc.output_port_label(10).as_deref(), Some("pressure-2"));
+    assert_eq!(alloc.output_port_label(11).as_deref(), Some("slide-2"));
+}

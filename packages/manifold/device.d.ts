@@ -251,6 +251,8 @@ export interface PolyVoiceScope {
     readonly note: DevicePort<'control', 'outputs'>;
     readonly pitch: DevicePort<'control', 'outputs'>;
     readonly velocity: DevicePort<'control', 'outputs'>;
+    readonly pressure: DevicePort<'control', 'outputs'>;
+    readonly slide: DevicePort<'control', 'outputs'>;
   };
   readonly outputs: {
     readonly audio: DevicePort<'audio', 'inputs'>;
@@ -455,7 +457,13 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     name: string,
     voices: number,
     buildVoice: (voice: PolyVoiceScope, index: number) => void,
-    options?: { readonly name?: string; readonly bendRange?: number; readonly gain?: number },
+    options?: {
+      readonly name?: string;
+      readonly bendRange?: number;
+      readonly mpeMode?: number;
+      readonly mpeBendRange?: number;
+      readonly gain?: number;
+    },
   ): DeviceInstance<
     { readonly midi: DevicePort<'midi', 'outputs'> },
     { readonly audio: DevicePort<'audio', 'inputs'> }
@@ -463,7 +471,13 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   poly(
     voices: number,
     buildVoice: (voice: PolyVoiceScope, index: number) => void,
-    options?: { readonly name?: string; readonly bendRange?: number; readonly gain?: number },
+    options?: {
+      readonly name?: string;
+      readonly bendRange?: number;
+      readonly mpeMode?: number;
+      readonly mpeBendRange?: number;
+      readonly gain?: number;
+    },
   ): DeviceInstance<
     { readonly midi: DevicePort<'midi', 'outputs'> },
     { readonly audio: DevicePort<'audio', 'inputs'> }

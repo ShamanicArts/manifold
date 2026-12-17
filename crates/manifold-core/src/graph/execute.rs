@@ -962,7 +962,8 @@ impl ExecutionPlan {
                         let level = current.sources[1 + voice].map(|_| source(1 + voice, 0)[0]);
                         node.report_level(voice, level);
                     }
-                    for voice in 0..node.voices() {
+                    let voice_count = node.voices();
+                    for voice in 0..voice_count {
                         let values = node.outputs(voice);
                         for (lane, &value) in values.iter().enumerate().take(4) {
                             let port = voice * 4 + lane;
@@ -975,6 +976,14 @@ impl ExecutionPlan {
                             };
                             lane_left.fill(value);
                             lane_right.fill(value);
+                        }
+                        let expr = node.expression_outputs(voice);
+                        for (lane, &value) in expr.iter().enumerate() {
+                            let port = voice_count * 4 + voice * 2 + lane;
+                            let (l, r) = current.additional_outputs[port - 1]
+                                .split_at_mut(self.max_frames);
+                            l[..frames].fill(value);
+                            r[..frames].fill(value);
                         }
                     }
                 }
