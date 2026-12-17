@@ -33,7 +33,9 @@ use voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe, MainVoiceBank};
 /// - `1`: clear temporal source targets (no args)
 /// - `2`: set temporal playback speed (`args = [speed]`)
 pub const CMD_CLEAR_TEMPORAL: u32 = 1;
-pub const CMD_SET_TEMPORAL_SPEED: u32 = 2;
+pub use manifold_node::protocol::partials::{
+    CMD_SET_TEMPORAL_SPEED, encode_temporal_frames_resource,
+};
 
 fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) -> CustomParamSpec {
     let mut p = CustomParamSpec::float(id, name, name, min, max, default, "");
@@ -327,56 +329,6 @@ pub fn main_voice_bank_kind(fft_order: u32) -> NodeKind {
 
 /// Encode temporal frames + recipe into the `(meta, data)` slices expected by
 /// `manifold/main-voice-bank`'s `resource::TEMPORAL_FRAMES` resource port.
-pub fn encode_temporal_frames_resource(
-    frames: &[TemporalFrame],
-    recipe: &MainTemporalRecipe,
-) -> (Vec<f32>, Vec<f32>) {
-    let (driven, waveform, pulse_width) = match recipe.add_flavor {
-        AddFlavor::SelfResynthesis => (0.0, 0.0, 0.5),
-        AddFlavor::Driven {
-            waveform,
-            pulse_width,
-        } => (1.0, waveform as f32, pulse_width),
-    };
-    let meta = vec![
-        frames.len() as f32,
-        recipe.smooth,
-        recipe.contrast,
-        recipe.shape.stretch,
-        recipe.shape.tilt_mode as f32,
-        driven,
-        waveform,
-        pulse_width,
-        recipe.morph.position,
-        recipe.morph.depth,
-        recipe.morph.curve as f32,
-    ];
-    let stride = 3 + MAX_PARTIALS * 4;
-    let mut data = vec![0.0f32; 1 + frames.len() * stride];
-    data[0] = frames.len() as f32;
-    for (idx, frame) in frames.iter().enumerate() {
-        let base = 1 + idx * stride;
-        data[base] = frame.position;
-        data[base + 1] = frame.partials.fundamental;
-        data[base + 2] = frame.partials.count as f32;
-        let partial_count = frame.partials.count.min(MAX_PARTIALS);
-        for (p, part) in frame
-            .partials
-            .partials
-            .iter()
-            .enumerate()
-            .take(partial_count)
-        {
-            let pbase = base + 3 + p * 4;
-            data[pbase] = part.frequency;
-            data[pbase + 1] = part.amplitude;
-            data[pbase + 2] = part.phase;
-            data[pbase + 3] = part.decay_rate;
-        }
-    }
-    (meta, data)
-}
-
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(main_voice_bank_factory())?;
     Ok(())

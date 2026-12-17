@@ -16,10 +16,10 @@
 use manifold_core::custom_node::NodeCapabilities;
 use manifold_core::graph::{ExecutionPlan, NodeId};
 use manifold_core::resource;
-use manifold_pack_looper::pack::{
+use manifold_node::protocol::looper::{
     CMD_BEGIN_STAGING, CMD_BEGIN_STAGING_GROW, CMD_CANCEL_STAGING, CMD_RESERVE_STAGING,
 };
-use manifold_pack_spectral::sine_bank::PartialSet;
+use manifold_node::protocol::partials::PartialSet;
 
 // Capture/loop meter bands published by `manifold-pack-looper` nodes.
 const METER_CAPTURE_LENGTH: usize = 10;

@@ -2,53 +2,11 @@
 
 use std::f64::consts::TAU;
 
-pub const MAX_PARTIALS: usize = 32;
+pub use manifold_node::protocol::partials::{MAX_PARTIALS, Partial, PartialSet};
+
 const MAX_UNISON: usize = 8;
 pub const PARAM_COUNT: usize = 11;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [440.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-pub struct Partial {
-    pub frequency: f32,
-    pub amplitude: f32,
-    pub phase: f32,
-    pub decay_rate: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PartialSet {
-    pub fundamental: f32,
-    pub count: usize,
-    pub partials: [Partial; MAX_PARTIALS],
-}
-
-impl Default for PartialSet {
-    fn default() -> Self {
-        Self {
-            fundamental: 440.0,
-            count: 0,
-            partials: [Partial::default(); MAX_PARTIALS],
-        }
-    }
-}
-
-impl PartialSet {
-    pub fn validate(&self) -> bool {
-        self.count <= MAX_PARTIALS
-            && self.fundamental.is_finite()
-            && self.fundamental > 0.0
-            && self.partials[..self.count].iter().all(|partial| {
-                partial.frequency.is_finite()
-                    && (0.0..=24_000.0).contains(&partial.frequency)
-                    && partial.amplitude.is_finite()
-                    && partial.amplitude >= 0.0
-                    && partial.phase.is_finite()
-                    && partial.decay_rate.is_finite()
-                    && partial.decay_rate >= 0.0
-            })
-    }
-}
 
 pub struct SineBank {
     sample_rate: f64,

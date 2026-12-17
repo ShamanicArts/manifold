@@ -2,7 +2,7 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use manifold_core::graph::NodeKind;
 use manifold_core::node_catalog::WORKSPACE_TYPES;
-use manifold_pack_spectral::sine_bank::Partial;
+use manifold_node::protocol::partials::Partial;
 
 #[test]
 fn project_visual_assets_load_natively_and_reject_bad_file_data() {
@@ -667,7 +667,7 @@ fn browser_free_capture_accepts_one_frame_and_rejects_zero_duration() {
 
 #[test]
 fn native_sidechain_ring_stages_to_portable_sample_and_reopens() {
-    use manifold_pack_looper::capture_timing::{retrospective_frames, samples_per_bar};
+    use manifold_node::protocol::looper::{retrospective_frames, samples_per_bar};
 
     let project = NativeProject::parse(include_bytes!(
         "../../../../projects/graph-workspace/retrospective-multisource.json"

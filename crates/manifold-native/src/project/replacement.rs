@@ -1,7 +1,7 @@
 //! Control-thread construction and block-boundary publication of complete
 //! sample, capture, target and temporal replacements.
 
-use manifold_pack_spectral::sine_bank::PartialSet;
+use manifold_node::protocol::partials::PartialSet;
 use serde_json::Value;
 
 use super::*;

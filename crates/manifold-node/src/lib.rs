@@ -8,6 +8,7 @@ pub mod custom_node;
 pub mod events;
 pub mod node_abi;
 pub mod oversample;
+pub mod protocol;
 
 /// Resource kinds accepted by [`CustomNode::receive_resource`] and
 /// [`CustomNode::export_resource`].

@@ -13,7 +13,7 @@ use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 use manifold_core::io::IoLayout;
 use manifold_core::node_catalog::workspace_type;
 use manifold_core::parameter_catalog::workspace_parameter;
-use manifold_pack_spectral::sine_bank::{Partial, PartialSet};
+use manifold_node::protocol::partials::{MAX_TEMPORAL_FRAMES, Partial, PartialSet};
 use serde_json::Value;
 
 use crate::parameters::{HOST_SLOT_BASE, HostBinding, HostParameter};
@@ -1030,10 +1030,7 @@ impl NativeProject {
         for target in raw_targets {
             let entry = object(target, &["nodeId", "target", "fundamental", "values"], &[])?;
             let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
-            let index = uint(
-                required(entry, "target"),
-                (manifold_pack_spectral::temporal_partials::MAX_TEMPORAL_FRAMES - 1) as u64,
-            )?;
+            let index = uint(required(entry, "target"), (MAX_TEMPORAL_FRAMES - 1) as u64)?;
             // Each node type declares its partial-set target slots: Main has its
             // wave and source sets, a sine bank and a partial-set source hold one
             // set, a temporal table holds one frame per target index.

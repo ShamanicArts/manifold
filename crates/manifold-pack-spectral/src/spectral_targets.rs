@@ -2,19 +2,7 @@
 //! worker side; the audio callback only consumes a bounded `PartialSet`.
 
 use crate::sine_bank::{MAX_PARTIALS, Partial, PartialSet};
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SpectralShape {
-    pub stretch: f32,
-    /// 0 = neutral, 1 = brighter, 2 = darker.
-    pub tilt_mode: u8,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum AddFlavor {
-    SelfResynthesis,
-    Driven { waveform: u8, pulse_width: f32 },
-}
+pub use manifold_node::protocol::partials::{AddFlavor, MorphRecipe, SpectralShape};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WaveRecipe {
@@ -23,14 +11,6 @@ pub struct WaveRecipe {
     pub tilt: f32,
     pub drift: f32,
     pub pulse_width: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct MorphRecipe {
-    pub position: f32,
-    pub depth: f32,
-    /// 0 = linear, 1 = eased, 2 = equal power.
-    pub curve: u8,
 }
 
 fn empty() -> PartialSet {

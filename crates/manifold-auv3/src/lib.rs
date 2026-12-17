@@ -32,6 +32,7 @@ use manifold_native::parameters::{
     host_parameter_displays, host_slots, normalized_host_values,
 };
 use manifold_native::project::NativeProject;
+#[cfg(feature = "native-gui")]
 use manifold_plugin_host::editor::{EditorInbox, EditorRequest, GestureKind};
 use manifold_plugin_host::{
     GraphHost, ProductMeta, build_presentation as shared_build_presentation, stable_offset_sort,
@@ -113,6 +114,7 @@ pub struct ManifoldAuv3 {
     sample_rate_bits: AtomicU64,
     has_audio_input: bool,
     has_midi_output: bool,
+    #[cfg_attr(not(feature = "native-gui"), allow(dead_code))]
     editor_json: Vec<u8>,
     presentation: serde_json::Value,
 }
@@ -722,7 +724,9 @@ impl ManifoldAuv3 {
 pub struct ManifoldAuv3View {
     #[cfg(feature = "native-gui")]
     gui: ManifoldGui,
+    #[cfg(feature = "native-gui")]
     inbox: EditorInbox,
+    #[cfg(feature = "native-gui")]
     sent_device: bool,
 }
 

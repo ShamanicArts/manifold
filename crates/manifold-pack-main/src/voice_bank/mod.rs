@@ -31,7 +31,7 @@ use manifold_pack_sampler::sample_region::{
 use manifold_pack_spectral::phase_vocoder::PhaseVocoder;
 use manifold_pack_spectral::sine_bank::{DEFAULTS as SINE_DEFAULTS, PartialSet, SineBank};
 use manifold_pack_spectral::spectral_targets::{
-    AddFlavor, MorphRecipe, SpectralShape, prepare_add_target, prepare_morph_target,
+    AddFlavor, prepare_add_target, prepare_morph_target,
 };
 use manifold_pack_spectral::temporal_partials::{
     MAX_TEMPORAL_FRAMES, TemporalFrame, interpolate_temporal_frames,
@@ -39,14 +39,7 @@ use manifold_pack_spectral::temporal_partials::{
 
 pub const MAX_MAIN_TEMPORAL_TARGETS: usize = 256;
 
-#[derive(Clone, Copy)]
-pub struct MainTemporalRecipe {
-    pub smooth: f32,
-    pub contrast: f32,
-    pub shape: SpectralShape,
-    pub add_flavor: AddFlavor,
-    pub morph: MorphRecipe,
-}
+pub use manifold_node::protocol::partials::MainTemporalRecipe;
 
 fn prepare_raw_temporal_target(
     frames: &[TemporalFrame],

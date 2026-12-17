@@ -73,25 +73,10 @@ use crate::looper_control::{
 /// ring_count)` — one ring for `loop-capture` / `retrospective-capture`, three
 /// for `loop-layer` (take, overdub and playback). Hosts use it to budget
 /// storage before preparing; `None` for other types. Defaults match `prepare`.
-pub fn ring_storage(type_id: &str, config: &CustomNodeConfig) -> Option<(f32, usize)> {
-    let (default_seconds, rings) = match type_id {
-        "manifold/loop-capture" => (2.0, 1),
-        "manifold/retrospective-capture" => (30.0, 1),
-        "manifold/loop-layer" => (30.0, 3),
-        _ => return None,
-    };
-    Some((
-        config.get_f32("capacitySeconds").unwrap_or(default_seconds),
-        rings,
-    ))
-}
-
-pub const CMD_RESERVE_STAGING: u32 = 1;
-pub const CMD_BEGIN_STAGING: u32 = 2;
-pub const CMD_ADVANCE_STAGING: u32 = 3;
-pub const CMD_CANCEL_STAGING: u32 = 4;
-/// Control-thread only: may allocate staging storage (never from `process`).
-pub const CMD_BEGIN_STAGING_GROW: u32 = 5;
+pub use manifold_node::protocol::looper::{
+    CMD_ADVANCE_STAGING, CMD_BEGIN_STAGING, CMD_BEGIN_STAGING_GROW, CMD_CANCEL_STAGING,
+    CMD_RESERVE_STAGING, ring_storage,
+};
 
 fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) -> CustomParamSpec {
     let mut p = CustomParamSpec::float(id, name, name, min, max, default, "");

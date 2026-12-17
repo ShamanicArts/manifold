@@ -6,7 +6,8 @@ use manifold_pack_sampler::sample_analysis::analyze_stereo;
 use std::f64::consts::TAU;
 use std::ops::Range;
 
-pub const MAX_TEMPORAL_FRAMES: usize = 128;
+pub use manifold_node::protocol::partials::{MAX_TEMPORAL_FRAMES, TemporalFrame};
+
 const WINDOW: usize = 2048;
 const HOP: usize = 1024;
 
@@ -14,27 +15,6 @@ const HOP: usize = 1024;
 pub enum ExtractionMode {
     HarmonicProjection,
     SpectralPeaks,
-}
-
-#[derive(Clone, Copy)]
-pub struct TemporalFrame {
-    pub position: f32,
-    pub source_start: usize,
-    pub rms: f32,
-    pub brightness: f32,
-    pub partials: PartialSet,
-}
-
-impl Default for TemporalFrame {
-    fn default() -> Self {
-        Self {
-            position: 0.0,
-            source_start: 0,
-            rms: 0.0,
-            brightness: 0.0,
-            partials: PartialSet::default(),
-        }
-    }
 }
 
 pub struct TemporalAnalysis {
