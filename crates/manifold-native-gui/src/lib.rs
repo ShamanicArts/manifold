@@ -22,6 +22,8 @@
 
 pub mod face;
 pub mod ffi;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod raster;
 pub mod view;
 #[cfg(target_os = "linux")]

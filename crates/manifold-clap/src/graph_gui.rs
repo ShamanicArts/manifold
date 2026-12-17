@@ -599,9 +599,6 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let (session, creator) = {
-        let Some(bundle) = bundle() else {
-            return false;
-        };
         let creator = instance.has_creator();
         #[cfg(target_os = "macos")]
         let parent = unsafe { window.specific.cocoa } as usize;
@@ -610,11 +607,19 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
         if parent == 0 {
             return false;
         }
+        let mut phys_w = 0;
+        let mut phys_h = 0;
+        let _ = unsafe { size(plugin, &mut phys_w, &mut phys_h) };
         let host = instance.host as usize;
         let Some(session) = (unsafe {
-            EditorSession::embed(parent, bundle.assets, creator, move || {
-                request_callback(host as *const clap_host)
-            })
+            EditorSession::open_embedded(
+                backend(creator),
+                bundle().as_ref(),
+                parent,
+                (phys_w, phys_h),
+                creator,
+                move || request_callback(host as *const clap_host),
+            )
         }) else {
             return false;
         };
