@@ -301,12 +301,16 @@ export function mountTimeline(element, spec = {}) {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const bg = theme.tokens?.surface ?? '#0f131b';
-    const panelBg = theme.tokens?.panel ?? '#151923';
-    const border = theme.tokens?.border ?? '#262d3d';
-    const text = theme.tokens?.text ?? '#e6eaf2';
-    const muted = theme.tokens?.muted ?? '#8b93a7';
-    const accent = resolveColor(theme, 'cyan', '#38bdf8');
+    const isLight = theme.mode === 'light';
+    const bg = theme.surfaces.well;
+    const panelBg = theme.surfaces.panel;
+    const panelAlt = theme.surfaces.panelAlt;
+    const border = theme.surfaces.border;
+    const gridCol = theme.surfaces.grid;
+    const text = theme.ink.text;
+    const muted = theme.ink.muted;
+    const accent = theme.accent || resolveColor(theme, 'cyan', '#38bdf8');
+    const playheadCol = isLight ? theme.ink.text : '#f8fafc';
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, lay.width, lay.height);
@@ -317,13 +321,13 @@ export function mountTimeline(element, spec = {}) {
       const x0 = beatToX(bar * beatsPerBar, lay);
       const x1 = beatToX((bar + 1) * beatsPerBar, lay);
       if (bar % 2 === 1) {
-        ctx.fillStyle = withAlpha('#ffffff', 0.02);
+        ctx.fillStyle = withAlpha(isLight ? '#000000' : '#ffffff', isLight ? 0.035 : 0.02);
         ctx.fillRect(x0, RULER_H, x1 - x0, lay.height - RULER_H);
       }
     }
 
     // Ruler background
-    ctx.fillStyle = panelBg;
+    ctx.fillStyle = panelAlt;
     ctx.fillRect(0, 0, lay.width, RULER_H);
     ctx.fillStyle = muted;
     ctx.font = '600 10px ui-monospace, monospace';
@@ -333,7 +337,7 @@ export function mountTimeline(element, spec = {}) {
     if (loopEnabled && loopEnd > loopStart) {
       const lx0 = beatToX(loopStart, lay);
       const lx1 = beatToX(loopEnd, lay);
-      ctx.fillStyle = withAlpha(accent, 0.22);
+      ctx.fillStyle = withAlpha(accent, isLight ? 0.28 : 0.22);
       ctx.fillRect(lx0, 2, lx1 - lx0, 9);
       ctx.fillStyle = accent;
       ctx.fillRect(lx0, 2, 4, 9);
@@ -344,7 +348,7 @@ export function mountTimeline(element, spec = {}) {
     for (let b = 0; b <= totalBeats; b++) {
       const x = Math.round(beatToX(b, lay)) + 0.5;
       const isBar = b % beatsPerBar === 0;
-      ctx.strokeStyle = isBar ? withAlpha(border, 0.95) : withAlpha(border, 0.35);
+      ctx.strokeStyle = isBar ? border : gridCol;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, isBar ? 12 : RULER_H);
@@ -379,15 +383,17 @@ export function mountTimeline(element, spec = {}) {
 
       // M / S / R mini badges on header right
       const badges = [
-        { k: 'M', on: Boolean(tr.muted), c: '#ef4444', x: HEADER_W - 64 },
-        { k: 'S', on: Boolean(tr.solo), c: '#f59e0b', x: HEADER_W - 44 },
-        { k: 'R', on: Boolean(tr.armed), c: '#f43f5e', x: HEADER_W - 24 },
+        { k: 'M', on: Boolean(tr.muted), c: theme.status.err, x: HEADER_W - 64 },
+        { k: 'S', on: Boolean(tr.solo), c: theme.status.warn, x: HEADER_W - 44 },
+        { k: 'R', on: Boolean(tr.armed), c: theme.status.err, x: HEADER_W - 24 },
       ];
       for (const b of badges) {
         const by = y + lay.laneH - 22;
-        ctx.fillStyle = b.on ? b.c : withAlpha(border, 0.7);
+        ctx.fillStyle = b.on ? b.c : theme.surfaces.control;
         ctx.fillRect(b.x, by, 16, 15);
-        ctx.fillStyle = b.on ? '#0b0e14' : muted;
+        ctx.strokeStyle = border;
+        ctx.strokeRect(b.x + 0.5, by + 0.5, 15, 14);
+        ctx.fillStyle = b.on ? theme.ink.accentInk : muted;
         ctx.font = '700 9px ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.fillText(b.k, b.x + 8, by + 11);
@@ -410,12 +416,12 @@ export function mountTimeline(element, spec = {}) {
         const clipCol = resolveColor(theme, clip.palette || tr.palette, col);
         const clipSel = clip.id === selectedClipId;
 
-        ctx.fillStyle = withAlpha(clipCol, tr.muted ? 0.14 : 0.24);
+        ctx.fillStyle = withAlpha(clipCol, tr.muted ? 0.14 : isLight ? 0.2 : 0.24);
         ctx.fillRect(cx, cy, cw, ch);
-        ctx.fillStyle = withAlpha(clipCol, tr.muted ? 0.35 : 0.75);
+        ctx.fillStyle = withAlpha(clipCol, tr.muted ? 0.35 : isLight ? 0.85 : 0.78);
         ctx.fillRect(cx, cy, cw, 14);
 
-        ctx.strokeStyle = clipSel ? '#ffffff' : withAlpha(clipCol, 0.9);
+        ctx.strokeStyle = clipSel ? playheadCol : withAlpha(clipCol, 0.9);
         ctx.lineWidth = clipSel ? 1.75 : 1;
         ctx.strokeRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
 
@@ -423,7 +429,7 @@ export function mountTimeline(element, spec = {}) {
         ctx.beginPath();
         ctx.rect(cx + 3, cy, cw - 6, ch);
         ctx.clip();
-        ctx.fillStyle = '#090d14';
+        ctx.fillStyle = isLight ? '#ffffff' : '#090d14';
         ctx.font = '700 9.5px ui-monospace, monospace';
         ctx.fillText(clip.name || 'Clip', cx + 5, cy + 10.5);
 
@@ -431,14 +437,16 @@ export function mountTimeline(element, spec = {}) {
         const bodyY = cy + 16;
         const bodyH = Math.max(8, ch - 18);
         if (Array.isArray(clip.notes) && clip.notes.length) {
-          let lo = 127,
-            hi = 0;
+          let lo = 127;
+          let hi = 0;
           for (const n of clip.notes) {
             if (n.note < lo) lo = n.note;
             if (n.note > hi) hi = n.note;
           }
           const span = Math.max(12, hi - lo + 2);
-          ctx.fillStyle = withAlpha('#ffffff', tr.muted ? 0.35 : 0.85);
+          ctx.fillStyle = isLight
+            ? withAlpha(clipCol, tr.muted ? 0.4 : 0.95)
+            : withAlpha('#ffffff', tr.muted ? 0.35 : 0.85);
           for (const n of clip.notes) {
             const nx = cx + (n.beat / Math.max(0.25, clip.lengthBeats)) * cw;
             const nw = Math.max(
@@ -449,7 +457,7 @@ export function mountTimeline(element, spec = {}) {
             ctx.fillRect(nx, ny, nw, 2.5);
           }
         } else if (Array.isArray(clip.peaks) && clip.peaks.length) {
-          ctx.fillStyle = withAlpha(clipCol, 0.85);
+          ctx.fillStyle = withAlpha(clipCol, isLight ? 0.85 : 0.85);
           const midY = bodyY + bodyH / 2;
           const step = cw / clip.peaks.length;
           for (let i = 0; i < clip.peaks.length; i++) {
@@ -477,13 +485,13 @@ export function mountTimeline(element, spec = {}) {
 
     // Live Playhead
     const px = Math.round(beatToX(clamp(playhead, 0, totalBeats), lay)) + 0.5;
-    ctx.strokeStyle = '#f8fafc';
+    ctx.strokeStyle = playheadCol;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(px, 0);
     ctx.lineTo(px, lay.height);
     ctx.stroke();
-    ctx.fillStyle = '#f8fafc';
+    ctx.fillStyle = playheadCol;
     ctx.beginPath();
     ctx.moveTo(px - 5, 0);
     ctx.lineTo(px + 5, 0);
@@ -784,10 +792,13 @@ export function mountAutomationCurve(element, spec = {}) {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const bg = theme.tokens?.surface ?? '#0d1118';
-    const border = theme.tokens?.border ?? '#262d3d';
-    const muted = theme.tokens?.muted ?? '#8b93a7';
-    const col = resolveColor(theme, spec.palette, '#38bdf8');
+    const isLight = theme.mode === 'light';
+    const bg = theme.surfaces.well;
+    const border = theme.surfaces.border;
+    const gridCol = theme.surfaces.grid;
+    const muted = theme.ink.muted;
+    const col = resolveColor(theme, spec.palette, theme.accent || '#38bdf8');
+    const playheadCol = isLight ? theme.ink.text : '#ffffff';
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
@@ -798,7 +809,7 @@ export function mountAutomationCurve(element, spec = {}) {
     const ph = h - PAD.t - PAD.b;
 
     // Grid
-    ctx.strokeStyle = withAlpha(border, 0.45);
+    ctx.strokeStyle = gridCol;
     ctx.lineWidth = 1;
     for (let b = 0; b <= lengthBeats; b++) {
       const gx = Math.round(PAD.l + (b / lengthBeats) * pw) + 0.5;
@@ -845,7 +856,7 @@ export function mountAutomationCurve(element, spec = {}) {
     ctx.lineTo(PAD.l, PAD.t + ph);
     ctx.closePath();
     const grad = ctx.createLinearGradient(0, PAD.t, 0, PAD.t + ph);
-    grad.addColorStop(0, withAlpha(col, 0.28));
+    grad.addColorStop(0, withAlpha(col, isLight ? 0.24 : 0.28));
     grad.addColorStop(1, withAlpha(col, 0.02));
     ctx.fillStyle = grad;
     ctx.fill();
@@ -858,13 +869,13 @@ export function mountAutomationCurve(element, spec = {}) {
       ctx.save();
       ctx.translate(mp.x, mp.y);
       ctx.rotate(Math.PI / 4);
-      ctx.fillStyle = '#0f131b';
-      ctx.strokeStyle = withAlpha(col, 0.85);
+      ctx.fillStyle = theme.surfaces.panel;
+      ctx.strokeStyle = withAlpha(col, 0.9);
       ctx.lineWidth = 1.25;
       ctx.fillRect(-3.5, -3.5, 7, 7);
       ctx.strokeRect(-3.5, -3.5, 7, 7);
       ctx.restore();
-      ctx.fillStyle = withAlpha(muted, 0.85);
+      ctx.fillStyle = muted;
       ctx.font = '600 8px ui-monospace, monospace';
       ctx.fillText(CURVE_NAMES[points[i].curve] || 'LIN', mp.x + 6, mp.y - 4);
     }
@@ -872,11 +883,11 @@ export function mountAutomationCurve(element, spec = {}) {
     // Breakpoint handles
     points.forEach((pt, idx) => {
       const p = toXY(pt, w, h);
-      ctx.fillStyle = idx === dragIdx ? '#ffffff' : col;
+      ctx.fillStyle = idx === dragIdx ? playheadCol : col;
       ctx.beginPath();
       ctx.arc(p.x, p.y, idx === dragIdx ? 5.5 : 4.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#0b0e14';
+      ctx.strokeStyle = theme.surfaces.panel;
       ctx.lineWidth = 1.5;
       ctx.stroke();
     });
@@ -884,13 +895,13 @@ export function mountAutomationCurve(element, spec = {}) {
     // Live playhead cursor & tracking dot
     const phX = PAD.l + (clamp(playhead, 0, lengthBeats) / lengthBeats) * pw;
     const phY = PAD.t + (1 - liveNorm) * ph;
-    ctx.strokeStyle = withAlpha('#ffffff', 0.65);
+    ctx.strokeStyle = withAlpha(playheadCol, 0.65);
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(phX, PAD.t);
     ctx.lineTo(phX, PAD.t + ph);
     ctx.stroke();
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = playheadCol;
     ctx.beginPath();
     ctx.arc(phX, phY, 4, 0, Math.PI * 2);
     ctx.fill();
