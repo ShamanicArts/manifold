@@ -65,11 +65,43 @@ for (const node of program.body) {
     throw new Error(`Unexpected module syntax in confined bundle: ${node.type}`);
   }
   const text = bundled.slice(node.start, node.end);
-  if (current && current.length + text.length + 1 > MAX_CELL_CHARS) {
-    cells.push(current);
-    current = '';
+  // Split oversized top-level `var X = { k1: v1, ... };` literals (e.g. PORT_CATALOG)
+  // into multiple `Object.assign` statements so every cell stays well under PsychoScript's
+  // 100,000-char bytecode cache ceiling as the primitive catalog grows.
+  const pieces = [];
+  if (
+    text.length > MAX_CELL_CHARS &&
+    node.type === 'VariableDeclaration' &&
+    node.declarations.length === 1 &&
+    node.declarations[0].id.type === 'Identifier' &&
+    node.declarations[0].init?.type === 'ObjectExpression'
+  ) {
+    const name = node.declarations[0].id.name;
+    const props = node.declarations[0].init.properties;
+    let first = true;
+    let chunk = '';
+    for (const prop of props) {
+      const pText = bundled.slice(prop.start, prop.end);
+      if (chunk && chunk.length + pText.length + 40 > MAX_CELL_CHARS) {
+        pieces.push(first ? `${node.kind} ${name}={${chunk}};` : `Object.assign(${name},{${chunk}});`);
+        first = false;
+        chunk = '';
+      }
+      chunk += (chunk ? ',' : '') + pText;
+    }
+    if (chunk) {
+      pieces.push(first ? `${node.kind} ${name}={${chunk}};` : `Object.assign(${name},{${chunk}});`);
+    }
+  } else {
+    pieces.push(text);
   }
-  current += (current ? '\n' : '') + text;
+  for (const piece of pieces) {
+    if (current && current.length + piece.length + 1 > MAX_CELL_CHARS) {
+      cells.push(current);
+      current = '';
+    }
+    current += (current ? '\n' : '') + piece;
+  }
 }
 if (!namespace) throw new Error('Confined bundle has no export list');
 cells.push(`${current}\n${namespace}`);

@@ -559,6 +559,105 @@ export const PORT_CATALOG = {
     ],
     "parameters": []
   },
+  "automation-lane": {
+    "args": {},
+    "code": 145,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "cv",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 4.0,
+        "discrete": false,
+        "id": 0,
+        "max": 32.0,
+        "min": 0.5
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 20000.0,
+        "min": -20000.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 20000.0,
+        "min": -20000.0
+      },
+      {
+        "default": 120.0,
+        "discrete": false,
+        "id": 3,
+        "max": 240.0,
+        "min": 40.0
+      },
+      {
+        "default": 4.0,
+        "discrete": false,
+        "id": 4,
+        "max": 100.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 3.0,
+        "discrete": true,
+        "id": 6,
+        "max": 5.0,
+        "min": 0.0
+      }
+    ]
+  },
   "bit-crusher": {
     "args": {},
     "code": 44,
@@ -638,6 +737,632 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 4,
         "max": 2.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "bus-mixer": {
+    "args": {},
+    "code": 142,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "ch1",
+        "signal": "audio"
+      },
+      {
+        "name": "ch2",
+        "signal": "audio"
+      },
+      {
+        "name": "ch3",
+        "signal": "audio"
+      },
+      {
+        "name": "ch4",
+        "signal": "audio"
+      },
+      {
+        "name": "ch5",
+        "signal": "audio"
+      },
+      {
+        "name": "ch6",
+        "signal": "audio"
+      },
+      {
+        "name": "ch7",
+        "signal": "audio"
+      },
+      {
+        "name": "ch8",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:12",
+        "parameter": 12,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:13",
+        "parameter": 13,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:14",
+        "parameter": 14,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:15",
+        "parameter": 15,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:16",
+        "parameter": 16,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:17",
+        "parameter": 17,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:18",
+        "parameter": 18,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:19",
+        "parameter": 19,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:20",
+        "parameter": 20,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:21",
+        "parameter": 21,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:22",
+        "parameter": 22,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:23",
+        "parameter": 23,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:24",
+        "parameter": 24,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:25",
+        "parameter": 25,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:26",
+        "parameter": 26,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:27",
+        "parameter": 27,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:28",
+        "parameter": 28,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:29",
+        "parameter": 29,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:30",
+        "parameter": 30,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:31",
+        "parameter": 31,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:32",
+        "parameter": 32,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 1,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 3,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 4,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 5,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 6,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 7,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 8,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 9,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 10,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 11,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 12,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 13,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 14,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 15,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 16,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 17,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 18,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 19,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 20,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 21,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 22,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 23,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 24,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 25,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 26,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 27,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 28,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 29,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 30,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 31,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 32,
+        "max": 12.0,
+        "min": -60.0
+      }
+    ]
+  },
+  "channel-strip": {
+    "args": {},
+    "code": 141,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:12",
+        "parameter": 12,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "auxA",
+        "signal": "audio"
+      },
+      {
+        "name": "auxB",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 0,
+        "max": 24.0,
+        "min": -24.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 20.0,
+        "discrete": false,
+        "id": 2,
+        "max": 500.0,
+        "min": 20.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 15.0,
+        "min": -15.0
+      },
+      {
+        "default": 1000.0,
+        "discrete": false,
+        "id": 4,
+        "max": 6000.0,
+        "min": 200.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 5,
+        "max": 15.0,
+        "min": -15.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 6,
+        "max": 15.0,
+        "min": -15.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 7,
+        "max": 1.0,
+        "min": -1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 8,
+        "max": 12.0,
+        "min": -60.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 9,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 10,
+        "max": 1.5,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 11,
+        "max": 1.5,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 12,
+        "max": 1.0,
         "min": 0.0
       }
     ]
@@ -744,6 +1469,136 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 6,
         "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "clip-player": {
+    "args": {},
+    "capabilities": {
+      "acceptsPcmAsset": true
+    },
+    "code": 143,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 1,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 0.99,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.01
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 5,
+        "max": 4.0,
+        "min": 0.25
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 6,
+        "max": 240.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 7,
+        "max": 12.0,
+        "min": -36.0
+      },
+      {
+        "default": 6.0,
+        "discrete": false,
+        "id": 8,
+        "max": 100.0,
         "min": 0.0
       }
     ]
@@ -1130,6 +1985,109 @@ export const PORT_CATALOG = {
         "id": 0,
         "max": 1000000.0,
         "min": -1000000.0
+      }
+    ]
+  },
+  "crossfade-router": {
+    "args": {},
+    "code": 147,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "a",
+        "signal": "audio"
+      },
+      {
+        "name": "b",
+        "signal": "audio"
+      },
+      {
+        "name": "c",
+        "signal": "audio"
+      },
+      {
+        "name": "d",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 0,
+        "max": 3.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 4,
+        "max": 12.0,
+        "min": -24.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
       }
     ]
   },
@@ -5278,6 +6236,49 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "loudness-meter": {
+    "args": {},
+    "code": 146,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": -14.0,
+        "discrete": false,
+        "id": 1,
+        "max": -6.0,
+        "min": -24.0
+      }
+    ]
+  },
   "main-voice-bank": {
     "args": {
       "a": 9.0
@@ -5871,6 +6872,121 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 0,
         "max": 15.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "midi-clip": {
+    "args": {},
+    "code": 144,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "midi",
+        "signal": "midi"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 4.0,
+        "discrete": false,
+        "id": 1,
+        "max": 32.0,
+        "min": 0.5
+      },
+      {
+        "default": 120.0,
+        "discrete": false,
+        "id": 2,
+        "max": 240.0,
+        "min": 40.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 0.75,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 4,
+        "max": 24.0,
+        "min": -24.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 5,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 6,
+        "max": 2.0,
+        "min": 0.1
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 7,
+        "max": 4.0,
         "min": 0.0
       }
     ]

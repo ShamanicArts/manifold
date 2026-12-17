@@ -248,4 +248,18 @@ export interface NamedParameters {
   'foa-reverb': 'decay' | 'size' | 'damping' | 'diffusion' | 'earlyLevel' | 'tailSwirl' | 'mix';
   /** azimuth [-180..180, def 0], elevation [-90..90, def 0], distance [0.25..50, def 1], rolloff [0..2, def 1], airAbsorption [0..1, def 0.35], occlusion [0..1, def 0], doppler [0..1, def 0], binaural [0..1, def 1] */
   'spatial-panner': 'azimuth' | 'elevation' | 'distance' | 'rolloff' | 'airAbsorption' | 'occlusion' | 'doppler' | 'binaural';
+  /** trimDb [-24..24, def 0], phaseInvert [int 0..1, def 0], hpfHz [20..500, def 20], lowGainDb [-15..15, def 0], midFreqHz [200..6000, def 1000], midGainDb [-15..15, def 0], highGainDb [-15..15, def 0], pan [-1..1, def 0], faderDb [-60..12, def 0], mute [int 0..1, def 0], auxASend [0..1.5, def 0], auxBSend [0..1.5, def 0], auxPreFader [int 0..1, def 0] */
+  'channel-strip': 'trimDb' | 'phaseInvert' | 'hpfHz' | 'lowGainDb' | 'midFreqHz' | 'midGainDb' | 'highGainDb' | 'pan' | 'faderDb' | 'mute' | 'auxASend' | 'auxBSend' | 'auxPreFader';
+  /** gain1 [0..2, def 1], gain2 [0..2, def 1], gain3 [0..2, def 1], gain4 [0..2, def 1], gain5 [0..2, def 1], gain6 [0..2, def 1], gain7 [0..2, def 1], gain8 [0..2, def 1], pan1 [-1..1, def 0], pan2 [-1..1, def 0], pan3 [-1..1, def 0], pan4 [-1..1, def 0], pan5 [-1..1, def 0], pan6 [-1..1, def 0], pan7 [-1..1, def 0], pan8 [-1..1, def 0], mute1 [int 0..1, def 0], mute2 [int 0..1, def 0], mute3 [int 0..1, def 0], mute4 [int 0..1, def 0], mute5 [int 0..1, def 0], mute6 [int 0..1, def 0], mute7 [int 0..1, def 0], mute8 [int 0..1, def 0], solo1 [int 0..1, def 0], solo2 [int 0..1, def 0], solo3 [int 0..1, def 0], solo4 [int 0..1, def 0], solo5 [int 0..1, def 0], solo6 [int 0..1, def 0], solo7 [int 0..1, def 0], solo8 [int 0..1, def 0], masterDb [-60..12, def 0] */
+  'bus-mixer': 'gain1' | 'gain2' | 'gain3' | 'gain4' | 'gain5' | 'gain6' | 'gain7' | 'gain8' | 'pan1' | 'pan2' | 'pan3' | 'pan4' | 'pan5' | 'pan6' | 'pan7' | 'pan8' | 'mute1' | 'mute2' | 'mute3' | 'mute4' | 'mute5' | 'mute6' | 'mute7' | 'mute8' | 'solo1' | 'solo2' | 'solo3' | 'solo4' | 'solo5' | 'solo6' | 'solo7' | 'solo8' | 'masterDb';
+  /** play [int 0..1, def 0], loopMode [int 0..2, def 0], quantize [int 0..2, def 0], loopStart [0..0.99, def 0], loopEnd [0.01..1, def 1], speed [0.25..4, def 1], clipBpm [0..240, def 0], gainDb [-36..12, def 0], fadeMs [0..100, def 6] */
+  'clip-player': 'play' | 'loopMode' | 'quantize' | 'loopStart' | 'loopEnd' | 'speed' | 'clipBpm' | 'gainDb' | 'fadeMs';
+  /** play [int 0..1, def 1], lengthBeats [0.5..32, def 4], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], velScale [0..2, def 1], gateScale [0.1..2, def 1], preset [int 0..4, def 1] */
+  'midi-clip': 'play' | 'lengthBeats' | 'tempo' | 'swing' | 'transpose' | 'velScale' | 'gateScale' | 'preset';
+  /** lengthBeats [0.5..32, def 4], minOut [-20000..20000, def 0], maxOut [-20000..20000, def 1], tempo [40..240, def 120], smoothMs [0..100, def 4], loopEnabled [int 0..1, def 1], preset [int 0..5, def 3] */
+  'automation-lane': 'lengthBeats' | 'minOut' | 'maxOut' | 'tempo' | 'smoothMs' | 'loopEnabled' | 'preset';
+  /** resetIntegrated [int 0..1, def 0], targetLufs [-24..-6, def -14] */
+  'loudness-meter': 'resetIntegrated' | 'targetLufs';
+  /** position [0..3, def 0], dim [int 0..1, def 0], mono [int 0..1, def 0], soloSide [int 0..1, def 0], gainDb [-24..12, def 0], mute [int 0..1, def 0] */
+  'crossfade-router': 'position' | 'dim' | 'mono' | 'soloSide' | 'gainDb' | 'mute';
 }

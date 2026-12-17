@@ -14,6 +14,8 @@ fn initial_registry() -> NodeRegistry {
     let _ = manifold_pack_synth::pack::register_all(&mut registry);
     #[cfg(feature = "pack-spatial")]
     let _ = manifold_pack_spatial::pack::register_all(&mut registry);
+    #[cfg(feature = "pack-daw")]
+    let _ = manifold_pack_daw::pack::register_all(&mut registry);
     #[cfg(feature = "pack-spectral")]
     let _ = manifold_pack_spectral::pack::register_all(&mut registry);
     #[cfg(feature = "pack-main")]

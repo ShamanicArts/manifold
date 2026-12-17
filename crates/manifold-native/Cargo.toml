@@ -16,10 +16,11 @@ categories = ["multimedia::audio"]
 # recipes, looper staging/timing) live in `manifold-node::protocol`.
 [features]
 default = ["all-packs"]
-all-packs = ["pack-fx", "pack-synth", "pack-spatial", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]
+all-packs = ["pack-fx", "pack-synth", "pack-spatial", "pack-daw", "pack-spectral", "pack-main", "pack-sampler", "pack-looper", "pack-tape"]
 pack-fx = ["dep:manifold-pack-fx"]
 pack-synth = ["dep:manifold-pack-synth"]
 pack-spatial = ["dep:manifold-pack-spatial"]
+pack-daw = ["dep:manifold-pack-daw"]
 pack-spectral = ["dep:manifold-pack-spectral"]
 pack-main = ["dep:manifold-pack-main"]
 pack-sampler = ["dep:manifold-pack-sampler"]
@@ -34,6 +35,7 @@ manifold-node = { version = "0.1.6", path = "../manifold-node" }
 manifold-pack-fx = { version = "0.1.6", path = "../manifold-pack-fx", default-features = false, optional = true }
 manifold-pack-synth = { version = "0.1.6", path = "../manifold-pack-synth", default-features = false, optional = true }
 manifold-pack-spatial = { version = "0.1.6", path = "../manifold-pack-spatial", default-features = false, optional = true }
+manifold-pack-daw = { version = "0.1.6", path = "../manifold-pack-daw", default-features = false, optional = true }
 manifold-pack-spectral = { version = "0.1.6", path = "../manifold-pack-spectral", default-features = false, optional = true }
 manifold-pack-main = { version = "0.1.6", path = "../manifold-pack-main", default-features = false, optional = true }
 manifold-pack-sampler = { version = "0.1.6", path = "../manifold-pack-sampler", default-features = false, optional = true }

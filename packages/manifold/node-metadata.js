@@ -594,4 +594,39 @@ export const NODE_METADATA = {
     description:
       'All-in-one 3D stereo/binaural object panner with azimuth, elevation, distance attenuation, air absorption, acoustic occlusion lowpass, and Doppler delay.',
   },
+  'channel-strip': {
+    category: 'DAW & Mixing',
+    description:
+      'Complete console channel strip: input trim, phase invert, HPF, 3-band EQ, constant-power pan, dB fader, click-free mute, pre/post Aux A & B sends, and live peak/RMS/clip meters.',
+  },
+  'bus-mixer': {
+    category: 'DAW & Mixing',
+    description:
+      'Cascadeable 8-stereo-input summing bus with per-channel gain, constant-power pan, click-free mute, solo-in-place, master dB fader, and peak/RMS metering.',
+  },
+  'clip-player': {
+    category: 'DAW & Mixing',
+    description:
+      'Host-PPQ quantized stereo PCM clip launcher with beat-synced loop region, BPM tempo-warp ratio, de-click boundary crossfades, and one-shot/loop/reverse playback.',
+  },
+  'midi-clip': {
+    category: 'DAW & Mixing',
+    description:
+      'Host-PPQ synced multi-bar polyphonic MIDI pattern & arrangement clip player with live note editing, swing, transpose, velocity/gate scaling, and zero stuck notes.',
+  },
+  'automation-lane': {
+    category: 'DAW & Mixing',
+    description:
+      'Host-PPQ breakpoint automation lane supporting linear, exponential, S-curve, and step segments outputting smooth sample-accurate Control signals into any parameter.',
+  },
+  'loudness-meter': {
+    category: 'DAW & Mixing',
+    description:
+      'Broadcast ITU-R BS.1770-4 / EBU R128 loudness meter measuring K-weighted Momentary/Short-Term/Integrated LUFS, 4x oversampled True Peak dBTP, Stereo Correlation, and Crest Factor.',
+  },
+  'crossfade-router': {
+    category: 'DAW & Mixing',
+    description:
+      '4-stereo-input equal-power A/B/C/D stem & DAW monitor controller with Dim (-20 dB), Mono Sum check, Solo-Side check, output trim, and click-free mute.',
+  },
 };
