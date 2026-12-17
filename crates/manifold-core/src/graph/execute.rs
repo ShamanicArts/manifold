@@ -406,10 +406,10 @@ impl ExecutionPlan {
         self.midi_output_events.clear();
         if self.transport.valid {
             for node in &mut self.nodes {
-                if node.active {
-                    if let Kernel::MidiArpeggiator(arp) = &mut node.kernel {
-                        arp.apply_host_transport(self.transport);
-                    }
+                if node.active
+                    && let Kernel::MidiArpeggiator(arp) = &mut node.kernel
+                {
+                    arp.apply_host_transport(self.transport);
                 }
             }
         }
