@@ -2167,3 +2167,332 @@ fn vst3_audio_callback_captures_sidechain_and_publishes_portable_sample() {
     );
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
 }
+
+#[test]
+fn vst3_reports_pdc_latency_for_phase_vocoder_and_frequency_shift() {
+    let make = |node_type: &str| {
+        let mut ws = manifold_native::author::GraphWorkspace::new();
+        ws.add(2, node_type).unwrap();
+        ws.connect(1, "out", 2, "audio").unwrap();
+        ws.connect(2, "out", 3, "in").unwrap();
+        ws.to_project_json().unwrap()
+    };
+    let component = GraphProcessor::new();
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 256,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+
+    assert_eq!(component.restore_bytes(make("phase-vocoder")), kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+    assert_eq!(
+        unsafe { component.getLatencySamples() },
+        2048,
+        "VST3 getLatencySamples must report 2048 for phase-vocoder"
+    );
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+
+    assert_eq!(component.restore_bytes(make("frequency-shift")), kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+    assert_eq!(
+        unsafe { component.getLatencySamples() },
+        32,
+        "VST3 getLatencySamples must report 32 for frequency-shift"
+    );
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
+
+#[test]
+fn vst3_imidi_mapping_routes_cc_pitch_bend_and_channel_pressure_to_graph() {
+    // Query IMidiMapping on GraphController for CC1 (Mod Wheel), kAfterTouch (128),
+    // and kPitchBend (129) on bus 0, channel 0.
+    let controller = GraphController::new();
+    let mut cc1_id: ParamID = 0;
+    let mut bend_id: ParamID = 0;
+    let mut pressure_id: ParamID = 0;
+    assert_eq!(
+        unsafe { controller.getMidiControllerAssignment(0, 0, 1, &mut cc1_id) },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe {
+            controller.getMidiControllerAssignment(
+                0,
+                0,
+                crate::graph_contract::MIDI_CTRL_AFTERTOUCH,
+                &mut pressure_id,
+            )
+        },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe {
+            controller.getMidiControllerAssignment(
+                0,
+                0,
+                crate::graph_contract::MIDI_CTRL_PITCH_BEND,
+                &mut bend_id,
+            )
+        },
+        kResultOk
+    );
+    assert_ne!(cc1_id, bend_id);
+    assert_ne!(bend_id, pressure_id);
+
+    // Build a graph with midi-input -> midi-bend & midi-cc -> attenuverter-bias (metered).
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "midi-input").unwrap();
+    ws.add(5, "midi-bend").unwrap();
+    ws.add(6, "midi-cc").unwrap();
+    ws.add(7, "attenuverter-bias").unwrap();
+    ws.add(8, "attenuverter-bias").unwrap();
+    ws.add(9, "gain").unwrap();
+    ws.add(10, "gain").unwrap();
+    ws.connect(1, "out", 9, "audio").unwrap();
+    ws.connect(9, "out", 10, "audio").unwrap();
+    ws.connect(10, "out", 3, "in").unwrap();
+    ws.connect(4, "out", 5, "midi").unwrap();
+    ws.connect(4, "out", 6, "midi").unwrap();
+    ws.connect(5, "out", 7, "cv").unwrap();
+    ws.connect(6, "out", 8, "cv").unwrap();
+    ws.connect(7, "out", 9, "parameter:0").unwrap();
+    ws.connect(8, "out", 10, "parameter:0").unwrap();
+    ws.set_parameter(6, 0, 1.0).unwrap(); // CC1
+    let bytes = ws.to_project_json().unwrap();
+
+    let component = GraphProcessor::new();
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(component.restore_bytes(bytes), kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+
+    // Build a raw IParameterChanges carrying the mapped CC1=1.0 and PitchBend=1.0 IDs.
+    struct RawQueue {
+        id: u32,
+        value: f64,
+    }
+    impl Class for RawQueue {
+        type Interfaces = (IParamValueQueue,);
+    }
+    impl IParamValueQueueTrait for RawQueue {
+        unsafe fn getParameterId(&self) -> u32 {
+            self.id
+        }
+        unsafe fn getPointCount(&self) -> i32 {
+            1
+        }
+        unsafe fn getPoint(&self, index: i32, offset: *mut i32, value: *mut f64) -> tresult {
+            if index != 0 || offset.is_null() || value.is_null() {
+                return kInvalidArgument;
+            }
+            unsafe {
+                *offset = 0;
+                *value = self.value;
+            }
+            kResultOk
+        }
+        unsafe fn addPoint(&self, _: i32, _: f64, _: *mut i32) -> tresult {
+            kNotImplemented
+        }
+    }
+    struct MultiChanges {
+        queues: Vec<ComPtr<IParamValueQueue>>,
+    }
+    impl Class for MultiChanges {
+        type Interfaces = (IParameterChanges,);
+    }
+    impl IParameterChangesTrait for MultiChanges {
+        unsafe fn getParameterCount(&self) -> i32 {
+            self.queues.len() as i32
+        }
+        unsafe fn getParameterData(&self, index: i32) -> *mut IParamValueQueue {
+            self.queues
+                .get(index as usize)
+                .map_or(null_mut(), |q| q.as_ptr())
+        }
+        unsafe fn addParameterData(&self, _: *const u32, _: *mut i32) -> *mut IParamValueQueue {
+            null_mut()
+        }
+    }
+    let changes = ComWrapper::new(MultiChanges {
+        queues: vec![
+            ComWrapper::new(RawQueue {
+                id: bend_id,
+                value: 1.0,
+            })
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+            ComWrapper::new(RawQueue {
+                id: cc1_id,
+                value: 1.0,
+            })
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+            ComWrapper::new(RawQueue {
+                id: pressure_id,
+                value: 0.75,
+            })
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+        ],
+    })
+    .to_com_ptr::<IParameterChanges>()
+    .unwrap();
+
+    render_package_block_automated(&component, Some(&changes));
+    let runtime = unsafe { &*component.current.load(Ordering::Acquire) };
+    let bend_val = runtime.prepared.processor.node_meter(7, 0).unwrap();
+    let cc_val = runtime.prepared.processor.node_meter(8, 0).unwrap();
+    assert!(
+        bend_val > 0.2,
+        "VST3 IMidiMapping PitchBend must drive midi-bend > 0.2, got {bend_val}"
+    );
+    assert!(
+        cc_val > 0.2,
+        "VST3 IMidiMapping CC1 must drive midi-cc > 0.2, got {cc_val}"
+    );
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
+
+#[test]
+fn vst3_bypass_parameter_passes_dry_audio_and_stateless_graph_has_zero_tail() {
+    use vst3::ComWrapper;
+    use vst3::Steinberg::Vst::{
+        IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
+        ParameterInfo, ParameterInfo_,
+    };
+
+    // Simple stateless gain=0.0 graph: normal processing outputs silence,
+    // bypass=1.0 must pass dry input through bit-identically, and tail == 0.
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.0).unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    let controller = GraphController::new();
+    let count = unsafe { controller.getParameterCount() };
+    let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { controller.getParameterInfo(count - 1, &mut info) },
+        kResultOk
+    );
+    assert_eq!(info.id, crate::graph_contract::BYPASS_PARAM_ID);
+    assert_ne!(info.flags & ParameterInfo_::ParameterFlags_::kIsBypass, 0);
+
+    let component = GraphProcessor::new();
+    assert_eq!(component.restore_bytes(bytes), kResultOk);
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 64,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+
+    // Stateless gain graph reports exact 0-sample tail.
+    let rt = unsafe { &*component.current.load(Ordering::Acquire) };
+    assert_eq!(rt.prepared.processor.tail_samples(), Some(0));
+
+    struct BypassQueue(f64);
+    impl vst3::Class for BypassQueue {
+        type Interfaces = (IParamValueQueue,);
+    }
+    impl IParamValueQueueTrait for BypassQueue {
+        unsafe fn getParameterId(&self) -> u32 {
+            crate::graph_contract::BYPASS_PARAM_ID
+        }
+        unsafe fn getPointCount(&self) -> i32 {
+            1
+        }
+        unsafe fn getPoint(&self, _: i32, offset: *mut i32, value: *mut f64) -> tresult {
+            unsafe {
+                *offset = 0;
+                *value = self.0;
+            }
+            kResultOk
+        }
+        unsafe fn addPoint(&self, _: i32, _: f64, _: *mut i32) -> tresult {
+            kResultFalse
+        }
+    }
+    struct OneChange(ComPtr<IParamValueQueue>);
+    impl vst3::Class for OneChange {
+        type Interfaces = (IParameterChanges,);
+    }
+    impl IParameterChangesTrait for OneChange {
+        unsafe fn getParameterCount(&self) -> i32 {
+            1
+        }
+        unsafe fn getParameterData(&self, _: i32) -> *mut IParamValueQueue {
+            self.0.as_ptr()
+        }
+        unsafe fn addParameterData(&self, _: *const u32, _: *mut i32) -> *mut IParamValueQueue {
+            std::ptr::null_mut()
+        }
+    }
+
+    let bypass_on = ComWrapper::new(OneChange(
+        ComWrapper::new(BypassQueue(1.0))
+            .to_com_ptr::<IParamValueQueue>()
+            .unwrap(),
+    ))
+    .to_com_ptr::<IParameterChanges>()
+    .unwrap();
+
+    let (in_l, in_r) = ([0.42_f32; 64], [-0.25_f32; 64]);
+    let (mut out_l, mut out_r) = ([0.0_f32; 64], [0.0_f32; 64]);
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let mut in_bus = AudioBusBuffers {
+        numChannels: 2,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 {
+            channelBuffers32: in_ptrs.as_mut_ptr(),
+        },
+    };
+    let mut out_bus = AudioBusBuffers {
+        numChannels: 2,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 {
+            channelBuffers32: out_ptrs.as_mut_ptr(),
+        },
+    };
+    let mut data = ProcessData {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        numSamples: 64,
+        numInputs: 1,
+        numOutputs: 1,
+        inputs: &mut in_bus,
+        outputs: &mut out_bus,
+        inputParameterChanges: bypass_on.as_ptr(),
+        outputParameterChanges: std::ptr::null_mut(),
+        inputEvents: std::ptr::null_mut(),
+        outputEvents: std::ptr::null_mut(),
+        processContext: std::ptr::null_mut(),
+    };
+    // First 64-sample block ramps smoothly (5 ms clickless crossfade, zero hard click).
+    assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
+    assert!(out_l[0] < 0.01 && out_l[63] > out_l[0]);
+    for w in out_l.windows(2) {
+        assert!((w[1] - w[0]).abs() < 0.01, "bypass ramp must be clickless");
+    }
+    // After 5 ms (240 samples at 48 kHz = 4 more 64-sample blocks), output is exact dry passthrough.
+    data.inputParameterChanges = std::ptr::null_mut();
+    for _ in 0..4 {
+        assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
+    }
+    assert_eq!(out_l, in_l);
+    assert_eq!(out_r, in_r);
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}

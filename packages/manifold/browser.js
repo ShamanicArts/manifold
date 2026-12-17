@@ -2,6 +2,7 @@ import { BrowserDeviceHost } from './device-browser.js';
 import { isDevice } from './device.js';
 
 export * from './graph-host.js';
+export * from './sab-ring.js';
 export { BrowserDeviceHost };
 
 // An AudioNode already identifies its context. Only a standalone instrument
@@ -65,8 +66,15 @@ function player(context, host, close, extra = {}) {
     },
     toProjectJson: () => host.toProjectJson(),
     toPresentation: () => host.toPresentation(),
-    controls: host.controls,
-    presets: host.presets,
+    get controls() {
+      return host.controls;
+    },
+    get presets() {
+      return host.presets;
+    },
+    get diagnostics() {
+      return host.diagnostics;
+    },
     setControl: (control, value) => host.setControl(control, value),
     setControls: (values) => host.setControls(values),
     loadPreset: (name) => host.loadPreset(name),
@@ -96,6 +104,17 @@ export async function startInstrument(instrument, options = {}) {
     controlChange: (controller, value, channel = 0) =>
       midi({ type: 'controlChange', controller, value, channel }),
     pitchBend: (value, channel = 0) => midi({ type: 'pitchBend', value, channel }),
+    replaceDevice: async (next) => {
+      if (
+        !isDevice(next) ||
+        next.inputs.midi?.signal !== 'midi' ||
+        next.outputs.audio?.signal !== 'audio'
+      )
+        throw new TypeError(
+          'Expected an instrument with a MIDI input named "midi" and an output named "audio"',
+        );
+      await host.replaceDevice(next);
+    },
   });
 }
 
@@ -125,7 +144,19 @@ export async function startEffect(effect, { input, inputs, ...options } = {}) {
       throw new TypeError(`Pass a Web Audio source for input "${name}" to startEffect`);
   }
   const { context, host, close } = await start(effect, options, routes);
-  return player(context, host, close);
+  return player(context, host, close, {
+    replaceDevice: async (next) => {
+      if (
+        !isDevice(next) ||
+        next.outputs.audio?.signal !== 'audio' ||
+        routes.some(({ name }) => next.inputs[name]?.signal !== 'audio')
+      )
+        throw new TypeError(
+          'Expected an effect with matching audio inputs and an output named "audio"',
+        );
+      await host.replaceDevice(next);
+    },
+  });
 }
 
 // Decode off the playback path so a sample can be prepared before the first gesture.

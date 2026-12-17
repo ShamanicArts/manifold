@@ -78,6 +78,14 @@ export interface NamedParameters {
   'audio-switch': 'select';
   /** select [int 0..1, def 0] */
   'midi-switch': 'select';
+  'midi-output': never;
+  'midi-merge': never;
+  /** channel [int 0..15, def 0] */
+  'midi-channel-split': 'channel';
+  /** splitNote [int 0..127, def 60] */
+  'midi-note-split': 'splitNote';
+  /** delaySamples [1..4096, def 1], feedback [-0.9995..0.9995, def 0.5], dampingHz [40..24000, def 24000], drive [0..1, def 0], mix [0..1, def 1], invert [int 0..1, def 0] */
+  'feedback-zone': 'delaySamples' | 'feedback' | 'dampingHz' | 'drive' | 'mix' | 'invert';
   /** mode [int 0..9, def 0] */
   'cv-convert': 'mode';
   /** tempo [20..300, def 120], division [int 0..9, def 2], run [int 0..1, def 1], pulseWidth [0.05..0.95, def 0.5] */
@@ -200,4 +208,26 @@ export interface NamedParameters {
   'ad-envelope': 'attack' | 'decay' | 'curve' | 'loop';
   /** thresholdDb [-80..0, def -40], attackMs [0.1..100, def 1], holdMs [0..500, def 30], releaseMs [5..2000, def 120], rangeDb [-80..0, def -60], mix [0..1, def 1], sidechain [int 0..1, def 0] */
   'noise-gate': 'thresholdDb' | 'attackMs' | 'holdMs' | 'releaseMs' | 'rangeDb' | 'mix' | 'sidechain';
+  /** gain [0..1.25, def 0.5], drive [0..1, def 0], freeze [int 0..1, def 0], dcBlock [int 0..1, def 1] */
+  'feedback-send': 'gain' | 'drive' | 'freeze' | 'dcBlock';
+  /** delayMs [0.75..5000, def 250], gain [0..2, def 1], delayRightMs [0..5000, def 0], cross [0..1, def 0] */
+  'feedback-return': 'delayMs' | 'gain' | 'delayRightMs' | 'cross';
+  /** timeLeftMs [1..5000, def 250], timeRightMs [1..5000, def 375], feedback [0..1.15, def 0.45], pingPong [0..1, def 0], mode [int 0..1, def 1], modRateHz [0.05..8, def 0.6], modDepthMs [0..12, def 0.8], lowCutHz [20..2000, def 80], highCutHz [800..20000, def 8000], saturation [0..1, def 0.15], sync [int 0..1, def 0], divLeft [int 0..11, def 5], divRight [int 0..11, def 6], freeze [int 0..1, def 0], mix [0..1, def 0.4], insertMix [0..1, def 0], drift [0..1, def 0.2] */
+  'mod-delay': 'timeLeftMs' | 'timeRightMs' | 'feedback' | 'pingPong' | 'mode' | 'modRateHz' | 'modDepthMs' | 'lowCutHz' | 'highCutHz' | 'saturation' | 'sync' | 'divLeft' | 'divRight' | 'freeze' | 'mix' | 'insertMix' | 'drift';
+  /** size [0.1..2.5, def 1], diffusion [0..1, def 0.85], stages [int 2..8, def 4], modRateHz [0.05..5, def 0.45], modDepth [0..1, def 0.35], width [0..1, def 1], mix [0..1, def 1], warp [-1..1, def 0], drift [0..1, def 0.15] */
+  'diffuser': 'size' | 'diffusion' | 'stages' | 'modRateHz' | 'modDepth' | 'width' | 'mix' | 'warp' | 'drift';
+  /** room [int 0..6, def 3], size [0.25..2.5, def 1], preDelayMs [0..250, def 10], dampHz [800..18000, def 6500], lowCutHz [20..1000, def 90], width [0..1, def 1], mix [0..1, def 0.35], shape [-1..1, def 0] */
+  'early-reflections': 'room' | 'size' | 'preDelayMs' | 'dampHz' | 'lowCutHz' | 'width' | 'mix' | 'shape';
+  /** topology [int 0..2, def 0], decaySec [0.15..60, def 2.8], size [0.25..3, def 1], highDampHz [500..18000, def 5500], highMult [0.1..1, def 0.45], lowCrossHz [60..600, def 200], bassMult [0.5..2, def 1.15], modRateHz [0.05..4, def 0.45], modDepth [0..1, def 0.35], preDelayMs [0..250, def 0], insertMix [0..1, def 0], freeze [int 0..1, def 0], mix [0..1, def 0.4], warp [-1..1, def 0], tankDiffuse [0..1, def 0], drift [0..1, def 0.2], width [0..2, def 1], ducking [0..1, def 0] */
+  'fdn-tank': 'topology' | 'decaySec' | 'size' | 'highDampHz' | 'highMult' | 'lowCrossHz' | 'bassMult' | 'modRateHz' | 'modDepth' | 'preDelayMs' | 'insertMix' | 'freeze' | 'mix' | 'warp' | 'tankDiffuse' | 'drift' | 'width' | 'ducking';
+  /** topology [int 0..3, def 0], cutoffHz [20..20000, def 1200], resonance [0..1.05, def 0.35], driveDb [0..24, def 0], bassComp [0..1, def 0.35], morph [0..1, def 0], fmDepth [-1..1, def 0], mix [0..1, def 1] */
+  'analog-filter': 'topology' | 'cutoffHz' | 'resonance' | 'driveDb' | 'bassComp' | 'morph' | 'fmDepth' | 'mix';
+  /** topology [int 0..3, def 0], folds [1..8, def 2.5], symmetry [-1..1, def 0], dampHz [1000..20000, def 14000], mix [0..1, def 1] */
+  'wavefolder': 'topology' | 'folds' | 'symmetry' | 'dampHz' | 'mix';
+  /** geometry [int 0..6, def 0], freqHz [25..4000, def 220], structure [-1..1, def 0], brightness [0..1, def 0.65], dampingSec [0.05..15, def 2], position [0..1, def 0.22], stereoSpread [0..1, def 0.7], mix [0..1, def 1] */
+  'modal-bank': 'geometry' | 'freqHz' | 'structure' | 'brightness' | 'dampingSec' | 'position' | 'stereoSpread' | 'mix';
+  /** table [int 0..8, def 0], freqHz [15..20000, def 220], tablePos [0..1, def 0], warpMode [int 0..6, def 0], warp [-1..1, def 0], unison [int 1..8, def 1], detuneCents [0..100, def 15], spread [0..1, def 0.75], phaseRand [0..1, def 0.25], pmIndex [0..8, def 0], level [0..2, def 0.8] */
+  'wavetable-osc': 'table' | 'freqHz' | 'tablePos' | 'warpMode' | 'warp' | 'unison' | 'detuneCents' | 'spread' | 'phaseRand' | 'pmIndex' | 'level';
+  /** waveform [int 0..7, def 0], freqHz [15..20000, def 220], ratio [0.25..16, def 1], detuneHz [-50..50, def 0], fixedMode [int 0..1, def 0], fixedHz [1..16000, def 440], level [0..2, def 0.8], pmIndex [0..12, def 1], feedback [0..1, def 0] */
+  'fm-operator': 'waveform' | 'freqHz' | 'ratio' | 'detuneHz' | 'fixedMode' | 'fixedHz' | 'level' | 'pmIndex' | 'feedback';
 }

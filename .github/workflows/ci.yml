@@ -40,13 +40,15 @@ jobs:
       # Every workspace crate except the GUI clients. manifold-editor (wry/WebKitGTK)
       # and manifold-ui (eframe) need GTK/WebKit dev headers that ubuntu-latest does
       # not ship; the plug-in crates only link manifold-editor on macOS/Windows.
+      # manifold-native-gui (egui without eframe + pure-Rust x11rb) needs none.
       RUST_PACKAGES: >-
         -p manifold-node -p manifold-core
         -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
         -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral
-        -p manifold-pack-tape
+        -p manifold-pack-synth -p manifold-pack-tape
         -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services
         -p manifold-plugin-host -p manifold-clap -p manifold-vst3
+        -p manifold-native-gui
     steps:
       - uses: actions/checkout@v4
 

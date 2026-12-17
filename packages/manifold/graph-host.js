@@ -1,8 +1,10 @@
 import { PORT_CATALOG } from './catalog.generated.js';
 import { GraphWorkspace } from './graph-workspace.js';
+import { configuredWorkspaceType } from './workspace-types.js';
 import { PreparedGraphRuntime } from './prepared-runtime.js';
 import { decodeSampleAsset, encodePcmBase64 } from './sample-assets.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
+import { createSharedControlRing } from './sab-ring.js';
 
 /** The signal graph as the worklet builds it: each built-in node carries its
  *  Rust kind code from the generated catalog; custom and pack nodes need none. */
@@ -32,7 +34,9 @@ export class BrowserGraphHost {
   #ready = false;
   #armedCaptureId = null;
   #currentProject = null;
+  #paramLookup = null;
   #preparedRuntime = null;
+  #sharedControlRing = null;
 
   constructor(
     context,
@@ -179,6 +183,13 @@ export class BrowserGraphHost {
         node.port.onmessage = ({ data }) => {
           if (data.type === 'ready') {
             this.#ready = true;
+            if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
+              const ring = createSharedControlRing(512);
+              if (ring) {
+                this.#sharedControlRing = ring;
+                node.port.postMessage({ type: 'attach-sab', buffer: ring.buffer });
+              }
+            }
             settle(resolve);
           } else if (data.type === 'error') {
             if (!this.#ready) settle(reject, new Error(data.message));
@@ -265,6 +276,7 @@ export class BrowserGraphHost {
             samples,
             sampleBindings: project.sampleBindings ?? [],
             partials: project.targets ?? [],
+            nodeResources: project.nodeResources ?? [],
           },
           [
             wasmBytes,
@@ -279,7 +291,28 @@ export class BrowserGraphHost {
       throw error;
     }
     this.#currentProject = structuredClone(project);
+    this.#paramLookup = this.#buildParamLookup(this.#currentProject);
     return this;
+  }
+
+  #buildParamLookup(project) {
+    const endpoints = new Map((project.endpoints ?? []).map((ep) => [`${ep.nodeId}:${ep.id}`, ep]));
+    const indices = new Map(
+      (project.signal.initialParameters ?? []).map((p, index) => [`${p.nodeId}:${p.id}`, index]),
+    );
+    const lookup = new Map();
+    for (const node of project.signal.nodes) {
+      for (const spec of configuredWorkspaceType(node).parameters ?? []) {
+        const key = `${node.id}:${spec.id}`;
+        lookup.set(key, {
+          kind: node.type,
+          spec,
+          endpoint: endpoints.get(key) ?? null,
+          index: indices.get(key) ?? -1,
+        });
+      }
+    }
+    return lookup;
   }
 
   connect(source, destination = this.#context.destination, sidechainSource = null) {
@@ -613,17 +646,42 @@ export class BrowserGraphHost {
   #validatePublishedParameters(edits) {
     if (!this.#ready || !this.#currentProject) throw new Error('Graph host is not ready');
     try {
-      const graph = GraphWorkspace.fromProject(this.#currentProject);
-      for (const edit of edits) graph.setParameter(graph.find(edit.nodeId), edit.id, edit.value);
+      for (const edit of edits) {
+        const entry = this.#paramLookup?.get(`${edit.nodeId}:${edit.id}`);
+        if (!entry) throw new Error(`Unknown node parameter ${edit.nodeId}:${edit.id}`);
+        const { spec, endpoint } = entry;
+        if (
+          !Number.isFinite(edit.value) ||
+          (spec.discrete && !Number.isInteger(edit.value)) ||
+          (spec.choices
+            ? !Number.isInteger(edit.value) ||
+              !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(edit.value)
+            : edit.value < spec.min || edit.value > spec.max)
+        ) {
+          throw new Error(`Invalid ${entry.kind} parameter ${edit.id}`);
+        }
+        if (endpoint && (edit.value < endpoint.min || edit.value > endpoint.max)) {
+          throw new Error(`Value exceeds published range for ${endpoint.path}`);
+        }
+      }
     } catch (error) {
       throw new Error(`Graph edit rejected: ${error.message}`);
     }
   }
 
   #commitPublishedParameters(edits) {
-    const graph = GraphWorkspace.fromProject(this.#currentProject);
-    for (const edit of edits) graph.setParameter(graph.find(edit.nodeId), edit.id, edit.value);
-    this.#currentProject.signal.initialParameters = graph.toProject().signal.initialParameters;
+    const params = this.#currentProject.signal.initialParameters;
+    for (const edit of edits) {
+      const entry = this.#paramLookup?.get(`${edit.nodeId}:${edit.id}`);
+      if (entry) {
+        if (entry.index >= 0) {
+          params[entry.index].value = edit.value;
+        } else {
+          entry.index = params.length;
+          params.push({ nodeId: edit.nodeId, id: edit.id, value: edit.value });
+        }
+      }
+    }
   }
 
   /** Encode little-endian f32 PCM samples into the portable `pcmF32Base64` form. */
@@ -637,6 +695,10 @@ export class BrowserGraphHost {
     throw new Error(
       'Live graph replacement requires prepared browser execution (cross-origin isolated COOP/COEP)',
     );
+  }
+
+  get sharedControlRing() {
+    return this.#sharedControlRing;
   }
 
   sendEvent({ nodeId, kind, channel = 0, note = 0, velocity = 0, offset = 0, value = 0 }) {
@@ -662,6 +724,17 @@ export class BrowserGraphHost {
       offset > 4096
     ) {
       throw new RangeError('Invalid graph event');
+    }
+    const ring = this.#sharedControlRing;
+    if (ring && offset === 0) {
+      let pushed = false;
+      if (kind === 0) pushed = ring.noteOn(nodeId, channel, note, velocity);
+      else if (kind === 1) pushed = ring.noteOff(nodeId, channel, note);
+      else if (kind === 2) pushed = ring.allNotesOff(nodeId);
+      else if (kind === 3)
+        pushed = ring.pitchBend(nodeId, channel, ((velocity & 0x7f) << 7) | (note & 0x7f));
+      else if (kind === 4) pushed = ring.controlChange(nodeId, channel, note, velocity);
+      if (pushed) return;
     }
     this.#node.port.postMessage({
       type: 'event',

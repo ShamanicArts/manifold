@@ -182,8 +182,12 @@ impl GraphDescription {
             }
         };
         stack.extend(self.nodes.iter().enumerate().filter_map(|(index, node)| {
-            (is_always_active(&node.kind) || matches!(node.kind, NodeKind::SignalAnalysis { .. }))
-                .then_some(index)
+            (is_always_active(&node.kind)
+                || matches!(
+                    node.kind,
+                    NodeKind::SignalAnalysis { .. } | NodeKind::MidiOutput
+                ))
+            .then_some(index)
         }));
         while let Some(index) = stack.pop() {
             if live[index] {
@@ -192,6 +196,14 @@ impl GraphDescription {
             live[index] = true;
             for (source, _) in sources[index].iter().flatten() {
                 stack.push(*source);
+            }
+            if let NodeKind::FeedbackReturn { bus_id, .. } = self.nodes[index].kind {
+                for (send_idx, send_node) in self.nodes.iter().enumerate() {
+                    if matches!(send_node.kind, NodeKind::FeedbackSend { bus_id: b, .. } if b == bus_id)
+                    {
+                        stack.push(send_idx);
+                    }
+                }
             }
         }
         let mut old_to_new = vec![usize::MAX; self.nodes.len()];
@@ -219,6 +231,7 @@ impl GraphDescription {
                 .collect();
             let signal_inputs = self.nodes[index].kind.signal_input_count();
             let modulated = Vec::with_capacity(parameter_ports.len());
+            let input_aligners = (0..sources[index].len()).map(|_| None).collect();
             nodes.push(CompiledNode {
                 id: self.nodes[index].id,
                 kernel,
@@ -226,6 +239,7 @@ impl GraphDescription {
                     .iter()
                     .map(|source| source.map(|(old, port)| (old_to_new[old], port)))
                     .collect(),
+                input_aligners,
                 signal_inputs,
                 parameter_ports,
                 modulated,
@@ -240,7 +254,10 @@ impl GraphDescription {
                 // Analysis is useful with nothing downstream: its readings are
                 // observed through node meters, so it runs like a capture.
                 processing_root: is_always_active(&self.nodes[index].kind)
-                    || matches!(self.nodes[index].kind, NodeKind::SignalAnalysis { .. })
+                    || matches!(
+                        self.nodes[index].kind,
+                        NodeKind::SignalAnalysis { .. } | NodeKind::MidiOutput
+                    )
                     || io.is_some_and(|layout| {
                         layout
                             .output_bindings
@@ -255,7 +272,7 @@ impl GraphDescription {
                         .find(|b| b.node == self.nodes[index].id)
                         .map(|b| b.channels)
                 }),
-                scratch: vec![0.0; max_frames * 2],
+                scratch_slot: 0,
                 additional_outputs: (1..self.nodes[index].kind.output_port_count())
                     .map(|port| {
                         let min_len = if self.nodes[index].kind.output_port_signal(port)
@@ -276,29 +293,215 @@ impl GraphDescription {
         for node in &mut nodes {
             node.refresh_modulated();
         }
+        let has_modulated_nodes = nodes
+            .iter()
+            .any(|node| node.active && !node.modulated.is_empty());
+
+        // Compute critical-path audio latencies and insert pre-allocated
+        // parallel-branch delay aligners so wet/dry parallel sums never comb-filter.
+        let mut node_latencies = vec![0usize; nodes.len()];
+        for index in 0..nodes.len() {
+            if !nodes[index].active {
+                continue;
+            }
+            let mut arrival = 0usize;
+            for (port, signal) in nodes[index].input_signals.iter().enumerate() {
+                if *signal == SignalKind::Audio
+                    && let Some((src, _)) = nodes[index].sources[port]
+                {
+                    arrival = arrival.max(node_latencies[src]);
+                }
+            }
+            if arrival > 0 {
+                for port in 0..nodes[index].input_signals.len() {
+                    if nodes[index].input_signals[port] == SignalKind::Audio
+                        && let Some((src, _)) = nodes[index].sources[port]
+                    {
+                        let delta = arrival.saturating_sub(node_latencies[src]);
+                        if delta > 0 {
+                            nodes[index].input_aligners[port] =
+                                Some(DelayAligner::new(delta, max_frames));
+                        }
+                    }
+                }
+            }
+            node_latencies[index] = arrival + nodes[index].kernel.latency_samples();
+        }
+
+        let mut id_to_index: Vec<(NodeId, usize)> = nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id, index))
+            .collect();
+        id_to_index.sort_unstable_by_key(|&(id, _)| id);
+
+        let output_index =
+            output.and_then(|index| (old_to_new[index] != usize::MAX).then_some(old_to_new[index]));
+        let compiled_io = io.map(|layout| CompiledIo {
+            layout: layout.clone(),
+            input_offsets: layout
+                .inputs
+                .iter()
+                .scan(0, |offset, bus| {
+                    let start = *offset;
+                    *offset += bus.channels;
+                    Some(start)
+                })
+                .collect(),
+            outputs: layout
+                .output_bindings
+                .iter()
+                .map(|binding| {
+                    binding.map(|b| (old_to_new[index_by_id[&b.node]], b.port, b.channel))
+                })
+                .collect(),
+        });
+        let latency_samples = if let Some(io) = &compiled_io {
+            io.outputs
+                .iter()
+                .flatten()
+                .map(|&(node, _, _)| node_latencies[node])
+                .max()
+                .unwrap_or(0)
+        } else if let Some(output) = output_index {
+            node_latencies[output]
+        } else {
+            0
+        };
+
+        // Buffer-liveness scratch pool allocation: non-patchable graphs reuse
+        // a minimal L1-hot pool of stereo scratch buffers based on topological
+        // last-use, pinning outputs and CvFeedback sources. Patchable graphs
+        // retain 1:1 slots so zero-alloc live route edits stay invariant.
+        let pool_len = if patchable {
+            for (index, node) in nodes.iter_mut().enumerate() {
+                node.scratch_slot = index;
+            }
+            nodes.len()
+        } else {
+            let mut last_use = vec![0usize; nodes.len()];
+            for (index, item) in last_use.iter_mut().enumerate() {
+                *item = index;
+            }
+            for (consumer, node) in nodes.iter().enumerate() {
+                let is_cv_fb = matches!(node.kernel, Kernel::CvFeedback);
+                for &(src, output_port) in node.sources.iter().flatten() {
+                    if output_port == 0 {
+                        if is_cv_fb {
+                            last_use[src] = usize::MAX;
+                        } else if last_use[src] < consumer {
+                            last_use[src] = consumer;
+                        }
+                    }
+                }
+            }
+            if let Some(output) = output_index {
+                last_use[output] = usize::MAX;
+            }
+            if let Some(io) = &compiled_io {
+                for &(node, port, _) in io.outputs.iter().flatten() {
+                    if port == 0 {
+                        last_use[node] = usize::MAX;
+                    }
+                }
+            }
+            let mut free_slots: Vec<usize> = Vec::new();
+            let mut allocated = 0usize;
+            for index in 0..nodes.len() {
+                let slot = if let Some(reused) = free_slots.pop() {
+                    reused
+                } else {
+                    let next = allocated;
+                    allocated += 1;
+                    next
+                };
+                nodes[index].scratch_slot = slot;
+                // Release inputs whose last consumer is `index` AFTER assigning
+                // `index`'s own slot so a node never aliases any of its inputs.
+                for source_entry in nodes[index].sources.clone() {
+                    if let Some((src, 0)) = source_entry
+                        && last_use[src] == index
+                    {
+                        let freed = nodes[src].scratch_slot;
+                        if !free_slots.contains(&freed) {
+                            free_slots.push(freed);
+                        }
+                    }
+                }
+                if last_use[index] == index && !free_slots.contains(&slot) {
+                    free_slots.push(slot);
+                }
+            }
+            allocated
+        };
+        let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
+
+        // Allocate pre-sized stereo ring buffers for every unique DAG feedback bus
+        // and bind each FeedbackSend / FeedbackReturn kernel to its bus slot.
+        let mut bus_max_ms: std::collections::BTreeMap<u32, f32> =
+            std::collections::BTreeMap::new();
+        for node in &nodes {
+            match &node.kernel {
+                Kernel::FeedbackSend(s) => {
+                    bus_max_ms.entry(s.bus_id).or_insert(2000.0);
+                }
+                Kernel::FeedbackReturn(r) => {
+                    let entry = bus_max_ms.entry(r.bus_id).or_insert(r.max_delay_ms);
+                    *entry = entry.max(r.max_delay_ms);
+                }
+                _ => {}
+            }
+        }
+        for spec in &self.nodes {
+            if let NodeKind::FeedbackSend {
+                bus_id,
+                max_delay_ms,
+            }
+            | NodeKind::FeedbackReturn {
+                bus_id,
+                max_delay_ms,
+            } = spec.kind
+                && let Some(entry) = bus_max_ms.get_mut(&bus_id)
+            {
+                *entry = entry.max(max_delay_ms);
+            }
+        }
+        let mut feedback_buses = Vec::with_capacity(bus_max_ms.len());
+        let mut bus_slot_map = std::collections::BTreeMap::new();
+        for (bus_id, max_ms) in bus_max_ms {
+            let slot = feedback_buses.len();
+            bus_slot_map.insert(bus_id, slot);
+            feedback_buses.push(super::FeedbackBus::new(bus_id, max_ms, sample_rate));
+        }
+        for node in &mut nodes {
+            match &mut node.kernel {
+                Kernel::FeedbackSend(s) => {
+                    if let Some(&slot) = bus_slot_map.get(&s.bus_id) {
+                        s.bus_slot = slot;
+                    }
+                }
+                Kernel::FeedbackReturn(r) => {
+                    if let Some(&slot) = bus_slot_map.get(&r.bus_id) {
+                        r.bus_slot = slot;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let tail_samples = compute_graph_tail_samples(
+            &self.nodes,
+            &old_to_new,
+            &nodes,
+            sample_rate,
+            latency_samples,
+        );
+
+        let has_feedback_buses = !feedback_buses.is_empty();
         Ok(ExecutionPlan {
             resource_match_scratch: vec![false; nodes.len()],
-            output_index: output
-                .and_then(|index| (old_to_new[index] != usize::MAX).then_some(old_to_new[index])),
-            io: io.map(|layout| CompiledIo {
-                layout: layout.clone(),
-                input_offsets: layout
-                    .inputs
-                    .iter()
-                    .scan(0, |offset, bus| {
-                        let start = *offset;
-                        *offset += bus.channels;
-                        Some(start)
-                    })
-                    .collect(),
-                outputs: layout
-                    .output_bindings
-                    .iter()
-                    .map(|binding| {
-                        binding.map(|b| (old_to_new[index_by_id[&b.node]], b.port, b.channel))
-                    })
-                    .collect(),
-            }),
+            output_index,
+            io: compiled_io,
             route_scratch: patchable.then(|| RouteScratch {
                 indegree: vec![0; nodes.len()],
                 ready: Vec::with_capacity(nodes.len()),
@@ -306,14 +509,26 @@ impl GraphDescription {
                 old_to_new: vec![0; nodes.len()],
                 slots: (0..nodes.len()).map(|_| None).collect(),
             }),
+            id_to_index,
             nodes,
+            feedback_buses,
             sample_rate,
             max_frames,
+            scratch_pool,
             silence: vec![0.0; max_frames * 2],
             patchable,
+            has_modulated_nodes: has_modulated_nodes || has_feedback_buses,
+            latency_samples,
+            tail_samples,
+            node_latencies,
+            transport: TransportState::inactive(),
             midi_stack: Vec::with_capacity(
-                self.nodes.len().saturating_mul(MAX_OUTPUT_EVENTS).max(1),
+                self.nodes
+                    .len()
+                    .saturating_mul(MAX_OUTPUT_EVENTS * 2)
+                    .max(1),
             ),
+            midi_output_events: Vec::with_capacity(MIDI_OUTPUT_CAPACITY),
             midi_trace: [None; MIDI_TRACE_CAPACITY],
             midi_trace_write: 0,
             midi_trace_count: 0,
@@ -321,4 +536,66 @@ impl GraphDescription {
             frame_clock: 0,
         })
     }
+}
+
+/// Derive a safe upper bound on tail samples after audio input ceases.
+/// Returns `None` (infinite tail) whenever the graph holds a free-running
+/// audio generator, synth, feedback loop, or custom node that reports `None`.
+fn compute_graph_tail_samples(
+    specs: &[NodeSpec],
+    old_to_new: &[usize],
+    compiled: &[CompiledNode],
+    sample_rate: f32,
+    latency_samples: usize,
+) -> Option<u32> {
+    let sr = sample_rate.max(1.0) as f64;
+    let mut max_tail: u64 = latency_samples as u64;
+    // Check whether a free-running generator actually feeds an active audio
+    // consumer (as opposed to purely modulating a CV/control parameter port).
+    let feeds_audio = |src_idx: usize| -> bool {
+        compiled.iter().any(|consumer| {
+            consumer.active
+                && consumer.sources.iter().enumerate().any(|(port, source)| {
+                    source.is_some_and(|(s, _)| s == src_idx)
+                        && consumer.input_signals.get(port) == Some(&SignalKind::Audio)
+                })
+        })
+    };
+    for (spec_idx, spec) in specs.iter().enumerate() {
+        let new_idx = old_to_new[spec_idx];
+        if new_idx == usize::MAX || !compiled[new_idx].active {
+            continue;
+        }
+        let node_tail: Option<u64> = match &spec.kind {
+            NodeKind::Oscillator { .. }
+            | NodeKind::ExtendedOscillator { .. }
+            | NodeKind::PulseOscillator { .. }
+            | NodeKind::NoiseGenerator { .. } => {
+                if feeds_audio(new_idx) {
+                    None
+                } else {
+                    Some(0)
+                }
+            }
+            NodeKind::VoiceSynth
+            | NodeKind::FeedbackZone { .. }
+            | NodeKind::FeedbackSend { .. }
+            | NodeKind::FeedbackReturn { .. }
+            | NodeKind::CvFeedback => None,
+            NodeKind::Delay { max_delay_ms } => {
+                Some(((f64::from(*max_delay_ms) * 0.001 * sr) * 4.0).ceil() as u64)
+            }
+            NodeKind::AdsrEnvelope | NodeKind::AdEnvelope => Some((sr * 2.0).ceil() as u64),
+            NodeKind::Custom { .. } => compiled[new_idx]
+                .kernel
+                .custom_tail_samples()
+                .map(u64::from),
+            _ => Some(0),
+        };
+        let t = node_tail?;
+        if t > max_tail {
+            max_tail = t;
+        }
+    }
+    Some(max_tail.min(i32::MAX as u64 - 1) as u32)
 }

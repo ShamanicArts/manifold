@@ -18,6 +18,7 @@ import {
 import { addInstance } from './device-instances.js';
 import { declareControl } from './device-controls.js';
 import {
+  addFeedbackLoop,
   addMix,
   addModulate,
   addPoly,
@@ -83,7 +84,6 @@ export function createDevice({ id, name } = {}) {
       fail(
         'Device boundaries are audio buses (audio.mono, audio.stereo, audio.channels(n)) or MIDI events',
       );
-    if (direction === 'outputs' && !isAudio) fail('MIDI output lowering is not implemented');
     const allowed = isAudio ? (direction === 'inputs' ? ['name', 'optional'] : ['name']) : [];
     if (
       !options ||
@@ -91,15 +91,13 @@ export function createDevice({ id, name } = {}) {
       Object.keys(options).some((k) => !allowed.includes(k))
     )
       fail(
-        allowed.length ? `Bus options are ${allowed.join(' and ')}` : 'MIDI inputs take no options',
+        allowed.length ? `Bus options are ${allowed.join(' and ')}` : 'MIDI ports take no options',
       );
     if (options.name !== undefined && (typeof options.name !== 'string' || !options.name.trim()))
       fail('Give the bus a display name');
     if (options.optional !== undefined && typeof options.optional !== 'boolean')
       fail('optional is true or false');
     if (state[direction].has(key)) fail(`Duplicate ${direction} name: ${key}`);
-    if (kind === midi.events && [...state.inputs.values()].some((ref) => ref.signal === 'midi'))
-      fail('The current host exposes one MIDI event input');
     const data = {
       owner: device,
       boundary: direction,
@@ -232,6 +230,9 @@ export function createDevice({ id, name } = {}) {
     },
     wetDry(keyOrSource, sourceOrWet, wetOrOpts, maybeOpts) {
       return addWetDry(device, state, keyOrSource, sourceOrWet, wetOrOpts, maybeOpts);
+    },
+    feedbackLoop(keyOrSource, sourceOrOpts, optsOrBuilder, maybeBuilder) {
+      return addFeedbackLoop(device, state, keyOrSource, sourceOrOpts, optsOrBuilder, maybeBuilder);
     },
     modulate(keyOrSource, sourceOrTarget, targetOrOpts, maybeOpts) {
       return addModulate(device, state, keyOrSource, sourceOrTarget, targetOrOpts, maybeOpts);

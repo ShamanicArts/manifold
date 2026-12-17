@@ -1,7 +1,15 @@
 import { createGestureCommits } from './gesture-commits.js';
+
+export const PARAMETER_GESTURE = Symbol.for('manifold.parameterGesture');
+
 /** A continuous pointer gesture keeps the newest target while a host publishes
  * the previous one. Only acknowledged commands enter the accepted project. */
-export function createParameterGesture(runtime, request, onError = console.error) {
+export function createParameterGesture(
+  runtime,
+  request,
+  onError = console.error,
+  { undo = true } = {},
+) {
   const pending = new Map();
   const listeners = new Set();
   const idleWaiters = [];
@@ -48,7 +56,8 @@ export function createParameterGesture(runtime, request, onError = console.error
   const schedule = () => {
     if (busy || scheduled || !pending.size) return;
     scheduled = true;
-    requestAnimationFrame(flush);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
+    else queueMicrotask(flush);
   };
   async function flush() {
     scheduled = false;
@@ -100,17 +109,19 @@ export function createParameterGesture(runtime, request, onError = console.error
       )?.value
     );
   };
-  const commits = createGestureCommits({
-    valueOf: (path) => pending.get(path)?.value ?? acceptedValue(path),
-    commit: async (edits, origin) => {
-      try {
-        await settled();
-        await request({ operation: 'parameter.batch', edits, undoable: true, origin });
-      } catch (error) {
-        onError(error);
-      }
-    },
-  });
+  const commits = undo
+    ? createGestureCommits({
+        valueOf: (path) => pending.get(path)?.value ?? acceptedValue(path),
+        commit: async (edits, origin) => {
+          try {
+            await settled();
+            await request({ operation: 'parameter.batch', edits, undoable: true, origin });
+          } catch (error) {
+            onError(error);
+          }
+        },
+      })
+    : null;
   function settled() {
     if (!busy && !pending.size) return Promise.resolve();
     return new Promise((resolve, reject) => {
@@ -125,7 +136,7 @@ export function createParameterGesture(runtime, request, onError = console.error
       new Set(edits.map((edit) => edit.path)).size !== edits.length
     )
       return Promise.reject(new TypeError('Expected nonempty distinct gesture targets'));
-    if (operation === 'parameter.set' && origin !== 'egui') commits.move(edits, origin);
+    if (commits && operation === 'parameter.set' && origin !== 'egui') commits.move(edits, origin);
     const promises = edits.map(
       ({ path, value }) =>
         new Promise((resolve, reject) => {
@@ -146,14 +157,20 @@ export function createParameterGesture(runtime, request, onError = console.error
     return Promise.all(promises).then((states) => states.at(-1));
   }
   return {
+    [PARAMETER_GESTURE]: true,
     set(path, value, origin = 'human', operation = 'parameter.set') {
       return setBatch([{ path, value }], origin, operation);
     },
     setBatch,
     present,
     snapshot: () => present(runtime.snapshot()),
-    presentation: () => present(runtime.presentation(accepted)),
-    frame: () => runtime.frame(),
+    presentation: (base) => {
+      const overlaid = present(base ?? accepted);
+      return typeof runtime.presentation === 'function'
+        ? present(runtime.presentation(overlaid))
+        : overlaid;
+    },
+    frame: () => runtime.frame?.(),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -161,7 +178,7 @@ export function createParameterGesture(runtime, request, onError = console.error
     settled,
     destroy() {
       unsubscribe();
-      commits.dispose();
+      commits?.dispose();
       const error = new Error('View closed');
       for (const intent of pending.values())
         for (const waiter of intent.waiters) waiter.reject(error);

@@ -18,11 +18,28 @@ not own a second copy of those rules. Instruments and loopers reach CLAP only
 as authored graph projects loaded by the Graph class; there is no separate
 hardcoded instrument class.
 
-The editor is `manifold-editor`. On Linux the GUI extension embeds an X11
-child window owned by a separate editor helper process and talks to it over
-IPC. `graph_gui.rs` also targets the CLAP Cocoa (`NSView`) and Win32 (`HWND`) window
-APIs, where the same webview is embedded in-process; `scripts/build-clap.sh`
-currently packages Linux only.
+The editor has two backends behind one protocol (`manifold-plugin-host`
+`editor.rs`, `EditorBackend::select`):
+
+- **Native** (default for exported devices with the standard face, Linux):
+  `manifold-native-gui` draws `manifold_ui::ProjectView`, the same egui
+  client as the browser ProjectView look, straight into an X11 child of the
+  host window on its own UI thread and X connection. No WebView, GTK, GL or
+  companion binary; egui's triangles are rasterized on the CPU and blitted
+  with `PutImage`. It speaks the same protocol lines as the WebView editor
+  and its output goes through the same `EditorInbox` validation, so gestures
+  reach the processor through the existing lock-free queue.
+- **WebView** (`manifold-editor`): devices that author a `webView` face,
+  creator/live-authoring packages, the Studio graph editor, and macOS/Windows
+  until they get a native presenter. On Linux the GUI extension embeds an X11
+  child window owned by a separate editor helper process and talks to it over
+  IPC; on Cocoa (`NSView`) and Win32 (`HWND`) the same webview is embedded
+  in-process.
+
+An export manifest may force either with `"editor": "native" | "webview"`
+(`manifold export --editor`). `scripts/build-clap.sh` currently packages
+Linux only; `scripts/build-auv2.sh` wraps an exported CLAP as an AUv2 on
+macOS with `free-audio/clap-wrapper`.
 
 ## Graph host checkpoint
 

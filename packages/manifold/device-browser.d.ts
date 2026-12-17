@@ -24,6 +24,9 @@ export class BrowserDeviceHost {
   /** Portable project with accepted controls. Await pending edits first. */
   toProjectJson(): string;
   toPresentation(): ReturnType<Device['toPresentation']>;
+  /** Compile another Device with the same I/O layout off the audio thread and swap
+   *  atomically at the next audio block boundary without stopping audio (prepared mode). */
+  replaceDevice(device: Device): Promise<this>;
   connectInput(name: string, source: AudioNode | null, sourceOutput?: number): this;
   connectOutput(name: string, destination: AudioNode, destinationInput?: number): this;
   sendMidi(

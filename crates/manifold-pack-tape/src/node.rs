@@ -116,6 +116,10 @@ impl CustomNode for TapeDeckNode {
         }
     }
 
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+
     fn meter(&self, band: usize) -> Option<f32> {
         match band {
             0 => Some(self.deck.pos_norm()),

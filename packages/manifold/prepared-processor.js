@@ -3,6 +3,32 @@
 // allocation happen only in port.onmessage, never inside process().
 const CAPACITY = 2048;
 
+let multiMemModule = undefined;
+function makeMultiMemCopier(coreMem, modMem) {
+  if (multiMemModule === undefined) {
+    try {
+      multiMemModule = new WebAssembly.Module(
+        new Uint8Array([
+          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f, 0x7f,
+          0x7f, 0x00, 0x02, 0x15, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02, 0x00, 0x01,
+          0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x00,
+          0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00, 0x00, 0x03, 0x63, 0x31, 0x30, 0x00, 0x01,
+          0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x01, 0x00,
+          0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x00, 0x01, 0x0b,
+        ]),
+      );
+    } catch {
+      multiMemModule = null;
+    }
+  }
+  if (!multiMemModule || !coreMem || !modMem) return null;
+  try {
+    return new WebAssembly.Instance(multiMemModule, { env: { m0: coreMem, m1: modMem } }).exports;
+  } catch {
+    return null;
+  }
+}
+
 // Audio-owner side of dynamic `manifold-node-v1` modules. Module instances and
 // node instances are created only in port.onmessage (load-modules / publish),
 // from records the compiler Worker prepared. ext_process copies planar blocks
@@ -27,9 +53,11 @@ class PreparedNodeModules {
       this.coreF32 = new Float32Array(buffer);
     }
   }
-  load(index, module) {
+  async load(index, { module, bytes }) {
     if (this.modules[index]) return;
-    const exports = new WebAssembly.Instance(module, {}).exports;
+    const mod = module ?? (await WebAssembly.compile(bytes));
+    const inst = await WebAssembly.instantiate(mod, {});
+    const exports = (inst.instance ?? inst).exports;
     if (exports.manifold_node_abi_version?.() !== 1)
       throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
     this.modules[index] = { exports, buffer: null, f32: null, u8: null };
@@ -107,6 +135,7 @@ class PreparedNodeModules {
       entry,
       mod,
       local,
+      copier: makeMultiMemCopier(this.memory, mod.memory),
       inputs: record.inputs.length,
       outputs: record.outputs.length,
       inIdx: ports(record.inputs, mod.manifold_node_input_ptr),
@@ -129,12 +158,33 @@ class PreparedNodeModules {
         const slot = this.slots.get(handle);
         if (!slot) return;
         this.syncCore();
-        const entry = this.views(slot.entry);
-        const core = this.coreF32;
         const addresses = this.coreU32;
-        const local = entry.f32;
         const inCount = inPorts < slot.inputs ? inPorts : slot.inputs;
         const inBase = inPtrs >>> 2;
+        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
+        const outBase = outPtrs >>> 2;
+        const copier = slot.copier;
+        if (copier) {
+          for (let index = 0; index < inCount * 2; index++) {
+            const source = addresses[inBase + index];
+            const target = slot.inIdx[index];
+            const len = (index & 1) === 0 && slot.inPartials[index >> 1] ? 131 : frames;
+            if (source && target >= 0) copier.c01(target << 2, source, len << 2);
+          }
+          slot.mod.manifold_node_process(slot.local, frames);
+          this.syncCore();
+          const outAddresses = this.coreU32;
+          for (let index = 0; index < outCount * 2; index++) {
+            const target = outAddresses[outBase + index];
+            const source = slot.outIdx[index];
+            const len = (index & 1) === 0 && slot.outPartials[index >> 1] ? 131 : frames;
+            if (target && source >= 0) copier.c10(target, source << 2, len << 2);
+          }
+          return;
+        }
+        const entry = this.views(slot.entry);
+        const core = this.coreF32;
+        const local = entry.f32;
         for (let index = 0; index < inCount * 2; index++) {
           const source = addresses[inBase + index] >>> 2;
           const target = slot.inIdx[index];
@@ -144,8 +194,6 @@ class PreparedNodeModules {
         }
         slot.mod.manifold_node_process(slot.local, frames);
         const after = this.views(slot.entry).f32;
-        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
-        const outBase = outPtrs >>> 2;
         for (let index = 0; index < outCount * 2; index++) {
           const target = addresses[outBase + index] >>> 2;
           const source = slot.outIdx[index];
@@ -173,6 +221,26 @@ class PreparedNodeModules {
       ext_meter: (handle, band) => {
         const slot = this.slots.get(handle);
         return slot ? slot.mod.manifold_node_meter(slot.local, band) : Number.NaN;
+      },
+      ext_latency: (handle) => {
+        const slot = this.slots.get(handle);
+        return slot && typeof slot.mod.manifold_node_latency === 'function'
+          ? slot.mod.manifold_node_latency(slot.local) >>> 0
+          : 0;
+      },
+      ext_set_transport: (handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) => {
+        const slot = this.slots.get(handle);
+        if (slot && typeof slot.mod.manifold_node_set_transport === 'function') {
+          slot.mod.manifold_node_set_transport(
+            playing,
+            tempoBpm,
+            ppq,
+            barStart,
+            tsigNum,
+            tsigDen,
+            valid,
+          );
+        }
       },
       ext_receive_resource: (handle, slotId, kind, metaPtr, metaLen, dataPtr, dataLen) => {
         const slot = this.slots.get(handle);
@@ -296,6 +364,16 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.eventVelocities = new Uint8Array(this.eventCapacity);
     this.eventValues = new Float32Array(this.eventCapacity);
     this.eventValueBits = new Int32Array(this.eventValues.buffer);
+    this.swapMaxChannels = 64;
+    this.lastOut = new Float32Array(this.swapMaxChannels);
+    this.deglitchDelta = new Float32Array(this.swapMaxChannels);
+    this.deglitchLen = 256;
+    this.deglitchPos = 0;
+    this.deglitchArmed = false;
+    this.deglitchRamp = new Float32Array(this.deglitchLen);
+    for (let i = 0; i < this.deglitchLen; i++) {
+      this.deglitchRamp[i] = 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / (this.deglitchLen + 1)));
+    }
     this.nodeModules = new PreparedNodeModules();
     this.nodeModules.bind(this.memory);
     this.wasm = new WebAssembly.Instance(options.processorOptions.module, {
@@ -325,11 +403,11 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     const stack = this.wasm.manifold_prepared_allocate(1048576, 16);
     if (!stack) throw new Error('Audio stack allocation failed');
     this.wasm.__stack_pointer.value = stack + 1048576;
-    this.port.onmessage = ({ data }) => {
+    this.port.onmessage = async ({ data }) => {
       try {
         if (this.closed && data.type !== 'close') throw new Error('Prepared audio owner is closed');
         if (data.type === 'load-modules') {
-          for (const { index, module } of data.modules) this.nodeModules.load(index, module);
+          for (const entry of data.modules) await this.nodeModules.load(entry.index, entry);
           this.port.postMessage({ type: 'modules-loaded', requestId: data.requestId });
         } else if (data.type === 'release-nodes') {
           for (const handle of data.handles) this.nodeModules.release(handle);
@@ -813,6 +891,8 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       : 0;
     this.active = next;
     this.pending = null;
+    this.deglitchArmed = Boolean(previous);
+    this.deglitchPos = 0;
     this.publishParameters(next);
     Atomics.store(this.control, 2, previous?.handle ?? 0);
     Atomics.store(this.control, 4, transferred);
@@ -906,13 +986,58 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       }
       Atomics.add(this.control, 8, 1);
       if (succeeded) {
+        if (this.deglitchArmed) {
+          let offset = 0;
+          let flatCh = 0;
+          let anyDelta = false;
+          for (let bus = 0; bus < outputs.length; bus++) {
+            for (let channel = 0; channel < outputs[bus].length; channel++) {
+              if (flatCh < this.swapMaxChannels) {
+                const delta = this.lastOut[flatCh] - active.output[offset];
+                if (Math.abs(delta) > 1e-4) {
+                  this.deglitchDelta[flatCh] = delta;
+                  anyDelta = true;
+                } else {
+                  this.deglitchDelta[flatCh] = 0;
+                }
+              }
+              flatCh++;
+              offset += CAPACITY;
+            }
+          }
+          this.deglitchArmed = false;
+          this.deglitchPos = anyDelta ? this.deglitchLen : 0;
+        }
         let offset = 0;
+        let flatCh = 0;
+        const rampRemaining = this.deglitchPos;
+        const rampStart = this.deglitchLen - rampRemaining;
         for (let bus = 0; bus < outputs.length; bus++)
           for (let channel = 0; channel < outputs[bus].length; channel++) {
-            for (let frame = 0; frame < frames; frame++)
-              outputs[bus][channel][frame] = active.output[offset + frame];
+            const dst = outputs[bus][channel];
+            if (rampRemaining > 0 && flatCh < this.swapMaxChannels) {
+              const delta = this.deglitchDelta[flatCh];
+              const rampFrames = frames < rampRemaining ? frames : rampRemaining;
+              for (let frame = 0; frame < rampFrames; frame++) {
+                dst[frame] =
+                  active.output[offset + frame] + delta * this.deglitchRamp[rampStart + frame];
+              }
+              for (let frame = rampFrames; frame < frames; frame++) {
+                dst[frame] = active.output[offset + frame];
+              }
+            } else {
+              for (let frame = 0; frame < frames; frame++)
+                dst[frame] = active.output[offset + frame];
+            }
+            if (flatCh < this.swapMaxChannels && frames > 0) {
+              this.lastOut[flatCh] = dst[frames - 1];
+            }
+            flatCh++;
             offset += CAPACITY;
           }
+        if (rampRemaining > 0) {
+          this.deglitchPos = rampRemaining > frames ? rampRemaining - frames : 0;
+        }
       }
     }
     this.inProcess = false;

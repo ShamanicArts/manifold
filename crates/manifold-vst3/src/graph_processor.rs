@@ -13,15 +13,20 @@ use manifold_native::host_values::ValueBank;
 use manifold_native::parameters::{HOST_SLOT_BASE, TimedAutomation};
 #[cfg(test)]
 use manifold_native::project::NativeProject;
+#[cfg(feature = "scripting")]
+use manifold_plugin_host::InstalledScript;
 use manifold_plugin_host::{
-    GraphHost, GraphRuntime, InstalledScript, PackageUpdate, ProductMeta, StateSnapshot,
-    attach_capture_worker, stable_offset_sort,
+    GraphHost, GraphRuntime, PackageUpdate, ProductMeta, StateSnapshot, attach_capture_worker,
+    stable_offset_sort,
 };
 use manifold_project_js::package::ProjectPackage;
+#[cfg(feature = "scripting")]
 use manifold_project_js::worker::ProjectScriptWorker;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
-use crate::graph_contract::{DEFAULT_PROJECT, normalized_values, slot_descriptors};
+use crate::graph_contract::{
+    BYPASS_PARAM_ID, DEFAULT_PROJECT, PROGRAM_CHANGE_PARAM_ID, normalized_values, slot_descriptors,
+};
 use crate::graph_controller::GraphController;
 use crate::util::{copy_wstring, read_project_stream, write_stream};
 
@@ -33,26 +38,146 @@ mod io_ports;
 #[allow(clippy::unnecessary_cast)]
 const DEFAULT_ACTIVE: u32 = BusInfo_::BusFlags_::kDefaultActive as u32;
 #[allow(clippy::unnecessary_cast)]
-const CLOCK_VALID: u32 = (ProcessContext_::StatesAndFlags_::kTempoValid
-    | ProcessContext_::StatesAndFlags_::kTimeSigValid) as u32;
+const TEMPO_VALID: u32 = ProcessContext_::StatesAndFlags_::kTempoValid as u32;
 #[allow(clippy::unnecessary_cast)]
-const CLOCK_REQUEST: u32 = (IProcessContextRequirements_::Flags_::kNeedTempo
-    | IProcessContextRequirements_::Flags_::kNeedTimeSignature) as u32;
+const TSIG_VALID: u32 = ProcessContext_::StatesAndFlags_::kTimeSigValid as u32;
+#[allow(clippy::unnecessary_cast)]
+const PPQ_VALID: u32 = ProcessContext_::StatesAndFlags_::kProjectTimeMusicValid as u32;
+#[allow(clippy::unnecessary_cast)]
+const BAR_VALID: u32 = ProcessContext_::StatesAndFlags_::kBarPositionValid as u32;
+#[allow(clippy::unnecessary_cast)]
+const PLAYING_FLAG: u32 = ProcessContext_::StatesAndFlags_::kPlaying as u32;
+#[allow(clippy::unnecessary_cast)]
+const TRANSPORT_REQUEST: u32 = (IProcessContextRequirements_::Flags_::kNeedTempo
+    | IProcessContextRequirements_::Flags_::kNeedTimeSignature
+    | IProcessContextRequirements_::Flags_::kNeedTransportState
+    | IProcessContextRequirements_::Flags_::kNeedProjectTimeMusic
+    | IProcessContextRequirements_::Flags_::kNeedBarPositionMusic)
+    as u32;
 
 const MAX_MESSAGES: usize = 1024;
-type Runtime = GraphRuntime<Arc<io_ports::ChannelLayout>>;
+const NOTE_ID_SLOTS: usize = 64;
+
+pub(crate) struct Vst3RuntimeExtra {
+    pub layout: Arc<io_ports::ChannelLayout>,
+    /// Fixed-capacity zero-alloc VST3 `noteId -> (channel, pitch)` lookup table.
+    note_id_map: [(i32, u8, u8); NOTE_ID_SLOTS],
+    note_id_cursor: usize,
+    /// Pre-prepared factory preset slot lists `(param_id, normalized)` for RT `PROGRAM_CHANGE_PARAM_ID`.
+    presets: Vec<Vec<(u64, f32)>>,
+    /// Pre-allocated PDC-matched stereo dry delay ring for clickless `kIsBypass`.
+    bypass_delay_l: Vec<f32>,
+    bypass_delay_r: Vec<f32>,
+    bypass_write: usize,
+    bypass_latency: usize,
+    bypass_mix: f32,
+    bypass_step: f32,
+}
+
+impl Vst3RuntimeExtra {
+    fn new(layout: Arc<io_ports::ChannelLayout>, rate: f32) -> Self {
+        let ramp_samples = (rate.max(1.0) * 0.005).round().max(1.0);
+        Self {
+            layout,
+            note_id_map: [(-1, 0, 0); NOTE_ID_SLOTS],
+            note_id_cursor: 0,
+            presets: Vec::new(),
+            bypass_delay_l: Vec::new(),
+            bypass_delay_r: Vec::new(),
+            bypass_write: 0,
+            bypass_latency: 0,
+            bypass_mix: 0.0,
+            bypass_step: 1.0 / ramp_samples,
+        }
+    }
+
+    fn init_after_prepare(
+        &mut self,
+        project: &manifold_native::project::NativeProject,
+        latency: usize,
+        initial_bypassed: bool,
+    ) {
+        let surface =
+            manifold_native::parameters::HostSurface::for_product(crate::product::EXPORTED);
+        self.presets = (0..project.presets().len())
+            .map(|i| {
+                project
+                    .preset_host_values(i, surface)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(slot, norm)| {
+                        (
+                            u64::from(HOST_SLOT_BASE + slot as u32),
+                            norm.clamp(0.0, 1.0) as f32,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        self.bypass_latency = latency;
+        let cap = latency.saturating_add(1).max(2);
+        self.bypass_delay_l = vec![0.0; cap];
+        self.bypass_delay_r = vec![0.0; cap];
+        self.bypass_write = 0;
+        self.bypass_mix = if initial_bypassed { 1.0 } else { 0.0 };
+    }
+
+    fn remember_note(&mut self, note_id: i32, channel: u8, pitch: u8) {
+        if note_id < 0 {
+            return;
+        }
+        for slot in &mut self.note_id_map {
+            if slot.0 == note_id {
+                *slot = (note_id, channel, pitch);
+                return;
+            }
+        }
+        for slot in &mut self.note_id_map {
+            if slot.0 < 0 {
+                *slot = (note_id, channel, pitch);
+                return;
+            }
+        }
+        self.note_id_map[self.note_id_cursor] = (note_id, channel, pitch);
+        self.note_id_cursor = (self.note_id_cursor + 1) % NOTE_ID_SLOTS;
+    }
+
+    fn forget_note(&mut self, note_id: i32) {
+        if note_id < 0 {
+            return;
+        }
+        for slot in &mut self.note_id_map {
+            if slot.0 == note_id {
+                slot.0 = -1;
+            }
+        }
+    }
+
+    fn lookup_note(&self, note_id: i32) -> Option<(u8, u8)> {
+        if note_id < 0 {
+            return None;
+        }
+        self.note_id_map
+            .iter()
+            .find(|slot| slot.0 == note_id)
+            .map(|&(_, ch, pitch)| (ch, pitch))
+    }
+}
+
+type Runtime = GraphRuntime<Vst3RuntimeExtra>;
 
 pub(crate) struct GraphProcessor {
-    core: GraphHost<Arc<io_ports::ChannelLayout>>,
+    core: GraphHost<Vst3RuntimeExtra>,
     awaiting_io_restart: AtomicBool,
     ports: Mutex<io_ports::Ports>,
     sidechain_active: AtomicBool,
     sidechain_arrangement: AtomicU64,
+    bypassed: AtomicBool,
     peer: Mutex<Option<ComPtr<IConnectionPoint>>>,
 }
 
 impl Deref for GraphProcessor {
-    type Target = GraphHost<Arc<io_ports::ChannelLayout>>;
+    type Target = GraphHost<Vst3RuntimeExtra>;
     fn deref(&self) -> &Self::Target {
         &self.core
     }
@@ -83,6 +208,7 @@ impl GraphProcessor {
             ports: Mutex::new(io_ports::Ports::new(None, None).unwrap()),
             sidechain_active: AtomicBool::new(false),
             sidechain_arrangement: AtomicU64::new(SpeakerArr::kStereo),
+            bypassed: AtomicBool::new(false),
             peer: Mutex::new(None),
         };
         if crate::product::EXPORTED {
@@ -103,11 +229,18 @@ impl GraphProcessor {
         values: Arc<ValueBank>,
         ports: &io_ports::Ports,
     ) -> Option<Box<Runtime>> {
-        let io_channels = Arc::clone(&ports.channels);
-        self.core
-            .prepare_runtime(bytes, rate, frames, values, io_channels, |project| {
-                crate::graph_contract::host_ids_fit(project)
-            })
+        let project = self.core.parse_project(bytes).ok()?;
+        let extra = Vst3RuntimeExtra::new(Arc::clone(&ports.channels), rate);
+        let mut runtime =
+            self.core
+                .prepare_runtime(bytes, rate, frames, values, extra, |project| {
+                    crate::graph_contract::host_ids_fit(project)
+                })?;
+        let latency = runtime.prepared.processor.latency_samples();
+        runtime
+            .extra
+            .init_after_prepare(&project, latency, self.bypassed.load(Ordering::Acquire));
+        Some(runtime)
     }
 
     fn finish_capture(&self, instrument: u32, label: &str) -> Option<bool> {
@@ -168,9 +301,21 @@ impl GraphProcessor {
     }
 
     fn host_state_bytes(&self) -> Option<Vec<u8>> {
-        self.core.host_state_bytes(true, true, &|doc, base| {
+        let bytes = self.core.host_state_bytes(true, true, &|doc, base| {
             self.replace_graph_from_script(doc, base)
-        })
+        })?;
+        if !self.bypassed.load(Ordering::Acquire) {
+            return Some(bytes);
+        }
+        let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return Some(bytes);
+        };
+        if doc["format"] == "manifold.package" {
+            doc["state"]["vst3Bypass"] = serde_json::Value::Bool(true);
+        } else {
+            doc["vst3Bypass"] = serde_json::Value::Bool(true);
+        }
+        serde_json::to_vec(&doc).ok().or(Some(bytes))
     }
 
     fn deactivate(&self) {
@@ -198,12 +343,14 @@ impl GraphProcessor {
             else {
                 return kResultFalse;
             };
-            let Ok(worker) = ProjectScriptWorker::start_with_registry(
+            #[cfg(feature = "scripting")]
+            let worker = match ProjectScriptWorker::start_with_registry(
                 package.bundle.clone(),
                 package.state().to_vec(),
                 Arc::clone(self.core.registry()),
-            ) else {
-                return kResultFalse;
+            ) {
+                Ok(worker) => worker,
+                Err(_) => return kResultFalse,
             };
             let Ok(mut script) = self.script.lock() else {
                 return kResultFalse;
@@ -218,16 +365,23 @@ impl GraphProcessor {
                 allow_bus_restart,
             );
             if result == kResultOk {
-                let generation = self.next_generation.load(Ordering::Acquire) - 1;
-                *script = Some(InstalledScript {
-                    package: Some(package_arc),
-                    worker,
-                    parameter_baseline: Vec::new(),
-                    ready_generation: generation,
-                    in_flight: None,
-                    last_completed: None,
-                    call_generation: None,
-                });
+                #[cfg(feature = "scripting")]
+                {
+                    let generation = self.next_generation.load(Ordering::Acquire) - 1;
+                    *script = Some(InstalledScript {
+                        package: Some(package_arc),
+                        worker,
+                        parameter_baseline: Vec::new(),
+                        ready_generation: generation,
+                        in_flight: None,
+                        last_completed: None,
+                        call_generation: None,
+                    });
+                }
+                #[cfg(not(feature = "scripting"))]
+                {
+                    *script = None;
+                }
             }
             result
         } else {
@@ -428,6 +582,41 @@ impl Class for GraphProcessor {
     );
 }
 
+impl GraphProcessor {
+    fn event_bus_count(&self, direction: BusDirection) -> i32 {
+        let is_input = direction == BusDirections_::kInput as BusDirection;
+        let current = self.current.load(Ordering::Acquire);
+        if !current.is_null() {
+            return if is_input {
+                unsafe { (*current).midi_nodes.len().max(1) as i32 }
+            } else {
+                unsafe { (*current).midi_out_nodes.len() as i32 }
+            };
+        }
+        let node_type = if is_input {
+            "midi-input"
+        } else {
+            "midi-output"
+        };
+        let fallback = i32::from(is_input);
+        self.state
+            .lock()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|doc| {
+                doc["signal"]["nodes"].as_array().map(|nodes| {
+                    let count = nodes.iter().filter(|n| n["type"] == node_type).count();
+                    if is_input {
+                        count.max(1) as i32
+                    } else {
+                        count as i32
+                    }
+                })
+            })
+            .unwrap_or(fallback)
+    }
+}
+
 impl IPluginBaseTrait for GraphProcessor {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
         kResultOk
@@ -467,10 +656,8 @@ impl IComponentTrait for GraphProcessor {
             } else {
                 1
             }
-        } else if media_type == MediaTypes_::kEvent as MediaType
-            && direction == BusDirections_::kInput as BusDirection
-        {
-            1
+        } else if media_type == MediaTypes_::kEvent as MediaType {
+            self.event_bus_count(direction)
         } else {
             0
         }
@@ -526,17 +713,31 @@ impl IComponentTrait for GraphProcessor {
                 bus.flags = DEFAULT_ACTIVE;
                 return kResultOk;
             }
-        } else if media_type == MediaTypes_::kEvent as MediaType
-            && direction == BusDirections_::kInput as BusDirection
-            && index == 0
-        {
-            bus.mediaType = media_type;
-            bus.direction = direction;
-            bus.channelCount = 16;
-            copy_wstring("MIDI In", &mut bus.name);
-            bus.busType = BusTypes_::kMain as BusType;
-            bus.flags = DEFAULT_ACTIVE;
-            return kResultOk;
+        } else if media_type == MediaTypes_::kEvent as MediaType {
+            let count = self.event_bus_count(direction);
+            if index >= 0 && index < count {
+                bus.mediaType = media_type;
+                bus.direction = direction;
+                bus.channelCount = 16;
+                let prefix = if direction == BusDirections_::kInput as BusDirection {
+                    "MIDI In"
+                } else {
+                    "MIDI Out"
+                };
+                let label = if index == 0 {
+                    prefix.to_owned()
+                } else {
+                    format!("{prefix} {}", index + 1)
+                };
+                copy_wstring(&label, &mut bus.name);
+                bus.busType = if index == 0 {
+                    BusTypes_::kMain
+                } else {
+                    BusTypes_::kAux
+                } as BusType;
+                bus.flags = DEFAULT_ACTIVE;
+                return kResultOk;
+            }
         }
         kInvalidArgument
     }
@@ -580,8 +781,8 @@ impl IComponentTrait for GraphProcessor {
             && ((direction == BusDirections_::kInput as BusDirection && index == 0)
                 || (direction == BusDirections_::kOutput as BusDirection && index == 0)))
             || (media_type == MediaTypes_::kEvent as MediaType
-                && direction == BusDirections_::kInput as BusDirection
-                && index == 0)
+                && index >= 0
+                && index < self.event_bus_count(direction))
         {
             kResultOk
         } else {
@@ -632,6 +833,8 @@ impl IComponentTrait for GraphProcessor {
         } else {
             return kResultFalse;
         }
+        self.record_published_latency(runtime.prepared.processor.latency_samples());
+        self.latency_changed.store(false, Ordering::Release);
         self.publish_snapshot(&runtime);
         self.current
             .store(Box::into_raw(runtime), Ordering::Release);
@@ -652,7 +855,20 @@ impl IComponentTrait for GraphProcessor {
             bytes.len(),
             bytes.get(..8)
         ));
+        let restored_bypass = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|doc| {
+                if doc["format"] == "manifold.package" {
+                    doc["state"]["vst3Bypass"].as_bool()
+                } else {
+                    doc["vst3Bypass"].as_bool()
+                }
+            })
+            .unwrap_or(false);
         let result = self.restore_bytes_admission(bytes, true);
+        if result == kResultOk {
+            self.bypassed.store(restored_bypass, Ordering::Release);
+        }
         io_ports::trace(format_args!("setState result={result}"));
         result
     }
@@ -1078,7 +1294,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        0
+        self.published_latency.load(Ordering::Acquire)
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         if setup.is_null() || self.active.load(Ordering::Acquire) {
@@ -1128,7 +1344,8 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         let has_io = frames > 0 && current.prepared.processor.io_layout().is_some();
         if has_io {
-            let Some(channels) = (unsafe { io_ports::Channels::read(data, &current.extra) }) else {
+            let Some(channels) = (unsafe { io_ports::Channels::read(data, &current.extra.layout) })
+            else {
                 return kResultFalse;
             };
             if current
@@ -1164,7 +1381,15 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         if !data.processContext.is_null() {
             let context = unsafe { &*data.processContext };
-            if context.state & CLOCK_VALID == CLOCK_VALID {
+            let has_tempo = context.state & TEMPO_VALID != 0
+                && context.tempo.is_finite()
+                && context.tempo > 0.0;
+            let has_tsig = context.state & TSIG_VALID != 0
+                && context.timeSigNumerator > 0
+                && context.timeSigDenominator > 0;
+            let has_ppq = context.state & PPQ_VALID != 0 && context.projectTimeMusic.is_finite();
+            let has_bar = context.state & BAR_VALID != 0 && context.barPositionMusic.is_finite();
+            if has_tempo && has_tsig {
                 self.bar_clock.publish(
                     runtime.sample_rate,
                     context.tempo,
@@ -1174,16 +1399,50 @@ impl IAudioProcessorTrait for GraphProcessor {
             } else {
                 self.bar_clock.clear();
             }
+            runtime
+                .prepared
+                .processor
+                .set_transport(manifold_core::TransportState {
+                    playing: context.state & PLAYING_FLAG != 0,
+                    tempo_bpm: if has_tempo { context.tempo } else { 120.0 },
+                    ppq_position: if has_ppq {
+                        context.projectTimeMusic
+                    } else {
+                        0.0
+                    },
+                    bar_start_ppq: if has_bar {
+                        context.barPositionMusic
+                    } else {
+                        0.0
+                    },
+                    time_sig_num: if has_tsig {
+                        context.timeSigNumerator as u16
+                    } else {
+                        4
+                    },
+                    time_sig_den: if has_tsig {
+                        context.timeSigDenominator as u16
+                    } else {
+                        4
+                    },
+                    valid: has_tempo || has_ppq,
+                });
         } else {
             self.bar_clock.clear();
+            runtime
+                .prepared
+                .processor
+                .set_transport(manifold_core::TransportState::inactive());
         }
 
         if let Some(worker) = runtime.capture_worker.as_mut() {
             worker.service(&mut runtime.prepared.processor);
         }
         let frames = data.numSamples as usize;
-        if !unsafe { collect_automation(data.inputParameterChanges, frames, runtime) }
-            || !unsafe { collect_events(data.inputEvents, frames, runtime) }
+        runtime.events.clear();
+        if !unsafe {
+            collect_automation(data.inputParameterChanges, frames, runtime, &self.bypassed)
+        } || !unsafe { collect_events(data.inputEvents, frames, runtime) }
         {
             return kResultFalse;
         }
@@ -1201,13 +1460,28 @@ impl IAudioProcessorTrait for GraphProcessor {
             }
             return kResultOk;
         }
+        let bypassed_now = self.bypassed.load(Ordering::Acquire);
+        if bypassed_now && runtime.extra.bypass_mix >= 1.0 && runtime.extra.bypass_latency == 0 {
+            if !runtime.automation.is_empty()
+                && runtime
+                    .prepared
+                    .processor
+                    .flush_host_automation(&runtime.automation)
+                    .is_ok()
+            {
+                self.publish_snapshot(runtime);
+            }
+            unsafe { passthrough_bypass_audio(data, frames) };
+            return kResultOk;
+        }
         let scripted_event =
             self.live_events
                 .merge(&runtime.prepared.processor, &mut runtime.events, frames);
         let rendered = if has_io {
             // Publication retains the bus shape. Borrow only the adopted
             // runtime's mapping; never retain a view into a retired runtime.
-            let Some(channels) = (unsafe { io_ports::Channels::read(data, &runtime.extra) }) else {
+            let Some(channels) = (unsafe { io_ports::Channels::read(data, &runtime.extra.layout) })
+            else {
                 return kResultFalse;
             };
             unsafe {
@@ -1256,6 +1530,72 @@ impl IAudioProcessorTrait for GraphProcessor {
         if rendered.is_err() {
             return kResultFalse;
         }
+        // Maintain PDC-aligned dry delay ring and clickless 5 ms bypass crossfade.
+        if !has_io
+            && (bypassed_now || runtime.extra.bypass_mix > 0.0 || runtime.extra.bypass_latency > 0)
+            && let (Some(main_in), Some(main_out)) = (
+                unsafe { audio_bus(data.inputs, data.numInputs, 0, false) },
+                unsafe { audio_bus(data.outputs, data.numOutputs, 0, false) },
+            )
+        {
+            let extra = &mut runtime.extra;
+            let cap = extra.bypass_delay_l.len();
+            let lat = extra.bypass_latency;
+            let target_mix = if bypassed_now { 1.0f32 } else { 0.0f32 };
+            let step = extra.bypass_step;
+            let mut mix = extra.bypass_mix;
+            let mut write = extra.bypass_write;
+            for frame in 0..frames {
+                let in_l = if main_in[0].is_null() {
+                    0.0
+                } else {
+                    unsafe { *main_in[0].add(frame) }
+                };
+                let in_r = if main_in[1].is_null() {
+                    in_l
+                } else {
+                    unsafe { *main_in[1].add(frame) }
+                };
+                let (dry_l, dry_r) = if lat > 0 && cap > 1 {
+                    let read = if write >= lat {
+                        write - lat
+                    } else {
+                        write + cap - lat
+                    };
+                    let dl = extra.bypass_delay_l[read];
+                    let dr = extra.bypass_delay_r[read];
+                    extra.bypass_delay_l[write] = in_l;
+                    extra.bypass_delay_r[write] = in_r;
+                    write += 1;
+                    if write == cap {
+                        write = 0;
+                    }
+                    (dl, dr)
+                } else {
+                    (in_l, in_r)
+                };
+                if mix < target_mix {
+                    mix = (mix + step).min(target_mix);
+                } else if mix > target_mix {
+                    mix = (mix - step).max(target_mix);
+                }
+                if mix > 0.0 {
+                    if !main_out[0].is_null() {
+                        let wet_l = unsafe { *main_out[0].add(frame) };
+                        unsafe { *main_out[0].add(frame) = wet_l * (1.0 - mix) + dry_l * mix };
+                    }
+                    if !main_out[1].is_null() {
+                        let wet_r = unsafe { *main_out[1].add(frame) };
+                        unsafe { *main_out[1].add(frame) = wet_r * (1.0 - mix) + dry_r * mix };
+                    }
+                }
+            }
+            extra.bypass_mix = mix;
+            extra.bypass_write = write;
+        }
+        if !data.outputEvents.is_null() && !runtime.midi_out_nodes.is_empty() {
+            unsafe { emit_vst3_midi_output_events(data.outputEvents, runtime) };
+        }
         let rms = runtime.io_buffers.as_ref().map_or_else(
             || runtime.buffers.output_rms(frames),
             |buffers| buffers.output_rms(frames),
@@ -1283,13 +1623,20 @@ impl IAudioProcessorTrait for GraphProcessor {
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {
+        if crate::product::EXPORTED {
+            let current = self.current.load(Ordering::Acquire);
+            if !current.is_null() {
+                return unsafe { (*current).prepared.processor.tail_samples() }
+                    .unwrap_or(kInfiniteTail);
+            }
+        }
         kInfiniteTail
     }
 }
 
 impl IProcessContextRequirementsTrait for GraphProcessor {
     unsafe fn getProcessContextRequirements(&self) -> u32 {
-        CLOCK_REQUEST
+        TRANSPORT_REQUEST
     }
 }
 
@@ -1324,10 +1671,52 @@ unsafe fn audio_bus(
     Some([left, right])
 }
 
+unsafe fn passthrough_bypass_audio(data: &ProcessData, frames: usize) {
+    if data.outputs.is_null() || data.numOutputs <= 0 {
+        return;
+    }
+    for bus_idx in 0..data.numOutputs as usize {
+        let out_bus = unsafe { &mut *data.outputs.add(bus_idx) };
+        let out_ptrs = unsafe { out_bus.__field0.channelBuffers32 };
+        if out_ptrs.is_null() || out_bus.numChannels <= 0 {
+            continue;
+        }
+        let in_bus = if !data.inputs.is_null() && bus_idx < data.numInputs.max(0) as usize {
+            Some(unsafe { &*data.inputs.add(bus_idx) })
+        } else {
+            None
+        };
+        for ch in 0..out_bus.numChannels as usize {
+            let dst = unsafe { *out_ptrs.add(ch) };
+            if dst.is_null() {
+                continue;
+            }
+            let copied = in_bus.is_some_and(|ib| {
+                let in_ptrs = unsafe { ib.__field0.channelBuffers32 };
+                if !in_ptrs.is_null() && ch < ib.numChannels.max(0) as usize {
+                    let src = unsafe { *in_ptrs.add(ch) };
+                    if !src.is_null() {
+                        if src != dst {
+                            unsafe { std::ptr::copy_nonoverlapping(src, dst, frames) };
+                        }
+                        return true;
+                    }
+                }
+                false
+            });
+            if !copied {
+                unsafe { std::slice::from_raw_parts_mut(dst, frames).fill(0.0) };
+            }
+        }
+        out_bus.silenceFlags = 0;
+    }
+}
+
 unsafe fn collect_automation(
     changes: *mut IParameterChanges,
     frames: usize,
     runtime: &mut Runtime,
+    bypassed: &AtomicBool,
 ) -> bool {
     runtime.automation.clear();
     let Some(changes) = (unsafe { ComRef::from_raw(changes) }) else {
@@ -1342,6 +1731,82 @@ unsafe fn collect_automation(
             return false;
         };
         let id = unsafe { queue.getParameterId() };
+        if id == BYPASS_PARAM_ID {
+            let count = unsafe { queue.getPointCount() };
+            if count > 0 {
+                let mut offset = 0_i32;
+                let mut normalized = 0_f64;
+                if unsafe { queue.getPoint(count - 1, &mut offset, &mut normalized) } == kResultOk
+                    && normalized.is_finite()
+                {
+                    bypassed.store(normalized >= 0.5, Ordering::Release);
+                }
+            }
+            continue;
+        }
+        if id == PROGRAM_CHANGE_PARAM_ID {
+            let count = unsafe { queue.getPointCount() };
+            if count > 0 && !runtime.extra.presets.is_empty() {
+                let mut offset = 0_i32;
+                let mut normalized = 0_f64;
+                if unsafe { queue.getPoint(count - 1, &mut offset, &mut normalized) } == kResultOk
+                    && normalized.is_finite()
+                {
+                    let len = runtime.extra.presets.len();
+                    let preset_idx = if len <= 1 {
+                        0
+                    } else {
+                        (normalized.clamp(0.0, 1.0) * (len - 1) as f64)
+                            .round()
+                            .clamp(0.0, (len - 1) as f64) as usize
+                    };
+                    let clamp_offset = if frames > 0 {
+                        (offset.max(0) as usize).min(frames - 1)
+                    } else {
+                        0
+                    };
+                    for &(param_id, norm) in &runtime.extra.presets[preset_idx] {
+                        if runtime.automation.len() < MAX_MESSAGES {
+                            runtime.automation.push(TimedAutomation {
+                                offset: clamp_offset,
+                                id: param_id,
+                                normalized: norm,
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some((bus, _)) = crate::graph_contract::decode_midi_param(id, 0.0) {
+            let Some(&node) = runtime.midi_nodes.get(bus) else {
+                continue;
+            };
+            let count = unsafe { queue.getPointCount() };
+            if count < 0 || count as usize > MAX_MESSAGES.saturating_sub(runtime.events.len()) {
+                return false;
+            }
+            for point in 0..count {
+                let mut offset = 0_i32;
+                let mut normalized = 0_f64;
+                if unsafe { queue.getPoint(point, &mut offset, &mut normalized) } != kResultOk
+                    || offset < 0
+                    || (frames > 0 && offset as usize >= frames)
+                    || (frames == 0 && offset != 0)
+                    || !normalized.is_finite()
+                {
+                    return false;
+                }
+                if let Some((_, kind)) = crate::graph_contract::decode_midi_param(id, normalized) {
+                    runtime.events.push(TimedEvent {
+                        offset: offset as usize,
+                        node,
+                        kind,
+                    });
+                }
+            }
+            continue;
+        }
         let Some(slot) = id.checked_sub(HOST_SLOT_BASE).map(|slot| slot as usize) else {
             continue;
         };
@@ -1376,15 +1841,15 @@ unsafe fn collect_automation(
 }
 
 unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut Runtime) -> bool {
-    runtime.events.clear();
-    let Some(node) = runtime.midi_node else {
+    if runtime.midi_nodes.is_empty() {
         return true;
-    };
+    }
     let Some(events) = (unsafe { ComRef::from_raw(events) }) else {
+        stable_offset_sort(&mut runtime.events, |event| event.offset);
         return true;
     };
     let count = unsafe { events.getEventCount() };
-    if count < 0 || count as usize > MAX_MESSAGES {
+    if count < 0 || count as usize > MAX_MESSAGES.saturating_sub(runtime.events.len()) {
         return false;
     }
     for index in 0..count {
@@ -1395,9 +1860,12 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
         {
             return false;
         }
-        if event.busIndex != 0 {
+        if event.busIndex < 0 {
             continue;
         }
+        let Some(&node) = runtime.midi_nodes.get(event.busIndex as usize) else {
+            continue;
+        };
         let kind = match event.r#type as i32 {
             x if x == Event_::EventTypes_::kNoteOnEvent as i32 => {
                 let note = unsafe { event.__field0.noteOn };
@@ -1409,11 +1877,15 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                     return false;
                 }
                 if note.velocity == 0.0 {
+                    runtime.extra.forget_note(note.noteId);
                     EventKind::NoteOff {
                         channel: note.channel as u8,
                         note: note.pitch as u8,
                     }
                 } else {
+                    runtime
+                        .extra
+                        .remember_note(note.noteId, note.channel as u8, note.pitch as u8);
                     EventKind::NoteOn {
                         channel: note.channel as u8,
                         note: note.pitch as u8,
@@ -1426,9 +1898,66 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                 if !(0..=15).contains(&note.channel) || !(0..=127).contains(&note.pitch) {
                     return false;
                 }
+                runtime.extra.forget_note(note.noteId);
                 EventKind::NoteOff {
                     channel: note.channel as u8,
                     note: note.pitch as u8,
+                }
+            }
+            x if x == Event_::EventTypes_::kPolyPressureEvent as i32 => {
+                let poly = unsafe { event.__field0.polyPressure };
+                if !(0..=15).contains(&poly.channel)
+                    || !(0..=127).contains(&poly.pitch)
+                    || !poly.pressure.is_finite()
+                {
+                    return false;
+                }
+                EventKind::PolyPressure {
+                    channel: poly.channel as u8,
+                    note: poly.pitch as u8,
+                    pressure: (poly.pressure.clamp(0.0, 1.0) * 127.0).round() as u8,
+                }
+            }
+            x if x == Event_::EventTypes_::kNoteExpressionValueEvent as i32 => {
+                let expr = unsafe { event.__field0.noteExpressionValue };
+                if !expr.value.is_finite() {
+                    return false;
+                }
+                // Map VST3 standard NoteExpressionTypeIDs (0=Volume, 1=Pan, 2=Tuning,
+                // 3=Vibrato, 4=Expression, 5=Brightness) directly to Manifold/CLAP IDs.
+                let (expression_id, mapped_value) = match expr.typeId {
+                    0 => (
+                        manifold_core::events::note_expression::VOLUME,
+                        expr.value * 4.0,
+                    ),
+                    1 => (manifold_core::events::note_expression::PAN, expr.value),
+                    2 => (
+                        manifold_core::events::note_expression::TUNING,
+                        (expr.value - 0.5) * 240.0,
+                    ),
+                    3 => (manifold_core::events::note_expression::VIBRATO, expr.value),
+                    4 => (
+                        manifold_core::events::note_expression::EXPRESSION,
+                        expr.value,
+                    ),
+                    5 => (
+                        manifold_core::events::note_expression::BRIGHTNESS,
+                        expr.value,
+                    ),
+                    _ => continue,
+                };
+                let (channel, note) = if expr.noteId == -1 {
+                    (255, 255)
+                } else if let Some((ch, pitch)) = runtime.extra.lookup_note(expr.noteId) {
+                    (ch, pitch)
+                } else {
+                    continue;
+                };
+                EventKind::NoteExpression {
+                    channel,
+                    note,
+                    expression_id,
+                    value: mapped_value,
                 }
             }
             _ => continue,
@@ -1441,6 +1970,134 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
     }
     stable_offset_sort(&mut runtime.events, |event| event.offset);
     true
+}
+
+unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) {
+    let Some(out) = (unsafe { ComRef::from_raw(out) }) else {
+        return;
+    };
+    for event in runtime.prepared.processor.midi_output_events() {
+        let Some(bus_index) = runtime
+            .midi_out_nodes
+            .iter()
+            .position(|&id| id == event.node)
+        else {
+            continue;
+        };
+        let mut vst_event: Event = unsafe { std::mem::zeroed() };
+        vst_event.busIndex = bus_index as i32;
+        vst_event.sampleOffset = event.offset as i32;
+        match event.kind {
+            EventKind::NoteOn {
+                channel,
+                note,
+                velocity,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+                vst_event.__field0.noteOn = NoteOnEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    tuning: 0.0,
+                    velocity: f32::from(velocity & 0x7F) / 127.0,
+                    length: 0,
+                    noteId: -1,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::NoteOff { channel, note } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+                vst_event.__field0.noteOff = NoteOffEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    velocity: 0.0,
+                    noteId: -1,
+                    tuning: 0.0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::PolyPressure {
+                channel,
+                note,
+                pressure,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kPolyPressureEvent as u16;
+                vst_event.__field0.polyPressure = PolyPressureEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    pressure: f32::from(pressure & 0x7F) / 127.0,
+                    noteId: -1,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::ControlChange {
+                channel,
+                controller,
+                value,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: controller & 0x7F,
+                    channel: (channel & 0x0F) as i8,
+                    value: (value & 0x7F) as i8,
+                    value2: 0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::ChannelPressure { channel, pressure } => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 128, // kAfterTouch
+                    channel: (channel & 0x0F) as i8,
+                    value: (pressure & 0x7F) as i8,
+                    value2: 0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::PitchBend { channel, value } => {
+                let v = value & 0x3FFF;
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 129, // kPitchBend
+                    channel: (channel & 0x0F) as i8,
+                    value: (v & 0x7F) as i8,
+                    value2: ((v >> 7) & 0x7F) as i8,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::NoteExpression {
+                note,
+                expression_id,
+                value,
+                ..
+            } => {
+                let (type_id, norm) = match expression_id {
+                    manifold_core::events::note_expression::VOLUME => {
+                        (0, (value / 4.0).clamp(0.0, 1.0))
+                    }
+                    manifold_core::events::note_expression::PAN => (1, value.clamp(0.0, 1.0)),
+                    manifold_core::events::note_expression::TUNING => {
+                        (2, (value / 240.0 + 0.5).clamp(0.0, 1.0))
+                    }
+                    manifold_core::events::note_expression::VIBRATO => (3, value.clamp(0.0, 1.0)),
+                    manifold_core::events::note_expression::EXPRESSION => {
+                        (4, value.clamp(0.0, 1.0))
+                    }
+                    manifold_core::events::note_expression::BRIGHTNESS => {
+                        (5, value.clamp(0.0, 1.0))
+                    }
+                    _ => continue,
+                };
+                vst_event.r#type = Event_::EventTypes_::kNoteExpressionValueEvent as u16;
+                vst_event.__field0.noteExpressionValue = NoteExpressionValueEvent {
+                    typeId: type_id,
+                    noteId: if note <= 127 { i32::from(note) } else { -1 },
+                    value: norm,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

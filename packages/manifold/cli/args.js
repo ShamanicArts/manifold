@@ -42,6 +42,8 @@ export function parseArgs(argv) {
             'no-web-build',
             'no-editor',
             'confined',
+            'check',
+            'install',
           ].includes(key)
         ) {
           setFlag(key, next);

@@ -100,6 +100,10 @@ impl CustomNode for SampleRegionNode {
         self.player.reset();
     }
 
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if kind != resource::STEREO_PCM {
             return false;
@@ -355,6 +359,10 @@ impl CustomNode for SampleInstrumentNode {
 
     fn reset(&mut self) {
         self.instrument.reset();
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        None
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {

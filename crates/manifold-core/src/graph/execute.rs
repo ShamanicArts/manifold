@@ -2,7 +2,7 @@ use super::*;
 
 impl ExecutionPlan {
     pub fn set_parameter(&mut self, node: NodeId, parameter: u32, value: f32) -> bool {
-        let Some(index) = self.nodes.iter().position(|entry| entry.id == node) else {
+        let Some(index) = self.find_node(node) else {
             return false;
         };
         if value.is_finite()
@@ -50,6 +50,20 @@ impl ExecutionPlan {
             };
             self.record_midi_effect(index, None, &out[..count], 0);
             self.route_midi_outputs(index, &out[..count], 0);
+            true
+        } else if let Kernel::MidiChannelSplit(effect) = &mut self.nodes[index].kernel {
+            let mut split_out = SplitEvents::new();
+            if !effect.set_parameter(parameter, value, &mut split_out) {
+                return false;
+            }
+            self.route_split_outputs(index, &split_out, 0);
+            true
+        } else if let Kernel::MidiNoteSplit(effect) = &mut self.nodes[index].kernel {
+            let mut split_out = SplitEvents::new();
+            if !effect.set_parameter(parameter, value, &mut split_out) {
+                return false;
+            }
+            self.route_split_outputs(index, &split_out, 0);
             true
         } else if let Kernel::MidiArpeggiator(effect) = &mut self.nodes[index].kernel {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
@@ -104,14 +118,42 @@ impl ExecutionPlan {
         offset: usize,
     ) {
         self.midi_stack.clear();
-        self.push_midi_children(source, events);
+        self.push_midi_children(source, 0, events);
+        self.drain_midi_stack(offset);
+    }
+
+    pub(super) fn route_split_outputs(
+        &mut self,
+        source: usize,
+        split_out: &SplitEvents,
+        offset: usize,
+    ) {
+        self.midi_stack.clear();
+        self.push_midi_children(source, 1, split_out.port(1));
+        self.push_midi_children(source, 0, split_out.port(0));
+        self.drain_midi_stack(offset);
+    }
+
+    fn drain_midi_stack(&mut self, offset: usize) {
         while let Some((index, input_port, event)) = self.midi_stack.pop() {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
+            let mut split_out = SplitEvents::new();
             let now = self.frame_clock.saturating_add(offset as u64);
+            let mut is_split = false;
             let count = match &mut self.nodes[index].kernel {
                 Kernel::MidiInput => {
                     out[0] = event;
                     1
+                }
+                Kernel::MidiOutput => {
+                    if self.midi_output_events.len() < MIDI_OUTPUT_CAPACITY {
+                        self.midi_output_events.push(TimedEvent {
+                            offset,
+                            node: self.nodes[index].id,
+                            kind: event,
+                        });
+                    }
+                    0
                 }
                 Kernel::MidiTranspose(effect) => effect.handle(event, &mut out),
                 Kernel::MidiNoteFilter(effect) => effect.handle(event, &mut out),
@@ -119,6 +161,17 @@ impl ExecutionPlan {
                 Kernel::MidiVelocityMapper(effect) => effect.handle(event, &mut out),
                 Kernel::MidiArpeggiator(effect) => effect.handle(event, now, &mut out),
                 Kernel::MidiSwitch(effect) => effect.handle(input_port, event, &mut out),
+                Kernel::MidiMerge(effect) => effect.handle(input_port, event, &mut out),
+                Kernel::MidiChannelSplit(effect) => {
+                    effect.handle(event, &mut split_out);
+                    is_split = true;
+                    0
+                }
+                Kernel::MidiNoteSplit(effect) => {
+                    effect.handle(event, &mut split_out);
+                    is_split = true;
+                    0
+                }
                 kernel => {
                     kernel.send_event(event);
                     0
@@ -131,16 +184,22 @@ impl ExecutionPlan {
                     | Kernel::MidiScaleQuantizer(_)
                     | Kernel::MidiVelocityMapper(_)
                     | Kernel::MidiSwitch(_)
+                    | Kernel::MidiMerge(_)
             ) {
                 self.record_midi_effect(index, Some(event), &out[..count], offset);
             } else if matches!(&self.nodes[index].kernel, Kernel::MidiArpeggiator(_)) && count > 0 {
                 self.record_midi_effect(index, None, &out[..count], offset);
             }
-            self.push_midi_children(index, &out[..count]);
+            if is_split {
+                self.push_midi_children(index, 1, split_out.port(1));
+                self.push_midi_children(index, 0, split_out.port(0));
+            } else {
+                self.push_midi_children(index, 0, &out[..count]);
+            }
         }
     }
 
-    fn push_midi_children(&mut self, source: usize, events: &[EventKind]) {
+    fn push_midi_children(&mut self, source: usize, output_port: usize, events: &[EventKind]) {
         for event in events.iter().rev() {
             for index in (source + 1..self.nodes.len()).rev() {
                 let child = &self.nodes[index];
@@ -150,8 +209,10 @@ impl ExecutionPlan {
                 for (input_port, (signal, input)) in
                     child.input_signals.iter().zip(&child.sources).enumerate()
                 {
-                    if *signal == SignalKind::Midi && *input == Some((source, 0)) {
-                        debug_assert!(self.midi_stack.len() < self.midi_stack.capacity());
+                    if *signal == SignalKind::Midi
+                        && *input == Some((source, output_port))
+                        && self.midi_stack.len() < self.midi_stack.capacity()
+                    {
                         self.midi_stack.push((index, input_port, *event));
                     }
                 }
@@ -160,17 +221,25 @@ impl ExecutionPlan {
     }
 
     pub(super) fn dispatch_event(&mut self, target: NodeId, event: EventKind, offset: usize) {
-        let index = self
-            .nodes
-            .iter()
-            .position(|node| node.id == target)
-            .unwrap();
+        let index = self.find_node(target).unwrap();
         let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
+        let mut split_out = SplitEvents::new();
+        let mut is_split = false;
         let now = self.frame_clock.saturating_add(offset as u64);
         let count = match &mut self.nodes[index].kernel {
             Kernel::MidiInput => {
                 out[0] = event;
                 1
+            }
+            Kernel::MidiOutput => {
+                if self.midi_output_events.len() < MIDI_OUTPUT_CAPACITY {
+                    self.midi_output_events.push(TimedEvent {
+                        offset,
+                        node: self.nodes[index].id,
+                        kind: event,
+                    });
+                }
+                0
             }
             Kernel::MidiTranspose(effect) => effect.handle(event, &mut out),
             Kernel::MidiNoteFilter(effect) => effect.handle(event, &mut out),
@@ -178,6 +247,17 @@ impl ExecutionPlan {
             Kernel::MidiVelocityMapper(effect) => effect.handle(event, &mut out),
             Kernel::MidiArpeggiator(effect) => effect.handle(event, now, &mut out),
             Kernel::MidiSwitch(effect) => effect.handle(0, event, &mut out),
+            Kernel::MidiMerge(effect) => effect.handle(0, event, &mut out),
+            Kernel::MidiChannelSplit(effect) => {
+                effect.handle(event, &mut split_out);
+                is_split = true;
+                0
+            }
+            Kernel::MidiNoteSplit(effect) => {
+                effect.handle(event, &mut split_out);
+                is_split = true;
+                0
+            }
             kernel => {
                 kernel.send_event(event);
                 0
@@ -190,30 +270,35 @@ impl ExecutionPlan {
                 | Kernel::MidiScaleQuantizer(_)
                 | Kernel::MidiVelocityMapper(_)
                 | Kernel::MidiSwitch(_)
+                | Kernel::MidiMerge(_)
         ) {
             self.record_midi_effect(index, Some(event), &out[..count], offset);
         } else if matches!(&self.nodes[index].kernel, Kernel::MidiArpeggiator(_)) && count > 0 {
             self.record_midi_effect(index, None, &out[..count], offset);
         }
-        self.route_midi_outputs(index, &out[..count], offset);
+        if is_split {
+            self.route_split_outputs(index, &split_out, offset);
+        } else {
+            self.route_midi_outputs(index, &out[..count], offset);
+        }
     }
 
     /// Replace decoded sample storage between process calls. No decoding or allocation in process.
     pub fn load_sample_stereo(&mut self, node: NodeId, stereo: Vec<f32>, source_rate: f32) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                // Pack/custom nodes (e.g. a dynamically loaded granulator/sampler/looper) take
-                // the same stereo PCM through the typed resource port.
-                Kernel::Custom { node, .. } => node.receive_resource(
-                    0,
-                    manifold_node::resource::STEREO_PCM,
-                    &[source_rate],
-                    &stereo,
-                ),
-                _ => false,
-            })
+        let Some(index) = self.find_node(node) else {
+            return false;
+        };
+        match &mut self.nodes[index].kernel {
+            // Pack/custom nodes (e.g. a dynamically loaded granulator/sampler/looper) take
+            // the same stereo PCM through the typed resource port.
+            Kernel::Custom { node, .. } => node.receive_resource(
+                0,
+                manifold_node::resource::STEREO_PCM,
+                &[source_rate],
+                &stereo,
+            ),
+            _ => false,
+        }
     }
 
     /// Deliver a typed resource to a custom/pack node between process calls.
@@ -225,33 +310,33 @@ impl ExecutionPlan {
         meta: &[f32],
         data: &[f32],
     ) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::Custom { node, .. } => node.receive_resource(slot, kind, meta, data),
-                _ => false,
-            })
+        let Some(index) = self.find_node(node) else {
+            return false;
+        };
+        match &mut self.nodes[index].kernel {
+            Kernel::Custom { node, .. } => node.receive_resource(slot, kind, meta, data),
+            _ => false,
+        }
     }
 
     /// Apply a node-defined command to a custom/pack node between process calls.
     pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
-        self.nodes
-            .iter_mut()
-            .find(|entry| entry.id == node)
-            .is_some_and(|entry| match &mut entry.kernel {
-                Kernel::Custom { node, .. } => node.apply_command(opcode, args),
-                _ => false,
-            })
+        let Some(index) = self.find_node(node) else {
+            return false;
+        };
+        match &mut self.nodes[index].kernel {
+            Kernel::Custom { node, .. } => node.apply_command(opcode, args),
+            _ => false,
+        }
     }
 
     /// Bind `target` to `source`'s prepared resource in `slot` without copying
     /// (`CustomNode::share_resource_with`). Control thread, between blocks.
     pub fn share_node_resource(&mut self, source: NodeId, target: NodeId, slot: u32) -> bool {
-        let Some(source) = self.nodes.iter().position(|entry| entry.id == source) else {
+        let Some(source) = self.find_node(source) else {
             return false;
         };
-        let Some(target) = self.nodes.iter().position(|entry| entry.id == target) else {
+        let Some(target) = self.find_node(target) else {
             return false;
         };
         if source == target {
@@ -283,15 +368,13 @@ impl ExecutionPlan {
         meta_out: &mut [f32],
         data_out: &mut [f32],
     ) -> Option<(usize, usize)> {
-        self.nodes
-            .iter()
-            .find(|entry| entry.id == node)
-            .and_then(|entry| match &entry.kernel {
-                Kernel::Custom { node, .. } => {
-                    node.export_resource(slot, kind, offset, meta_out, data_out)
-                }
-                _ => None,
-            })
+        let index = self.find_node(node)?;
+        match &self.nodes[index].kernel {
+            Kernel::Custom { node, .. } => {
+                node.export_resource(slot, kind, offset, meta_out, data_out)
+            }
+            _ => None,
+        }
     }
 
     /// Events must be ordered by offset. All targets and offsets are checked before processing.
@@ -312,12 +395,14 @@ impl ExecutionPlan {
         output: [&mut [f32]; 2],
         events: &[TimedEvent],
     ) -> Result<(), EventError> {
+        let _denormals = crate::denormals::NoDenormals::enter();
         let frames = input[0].len();
         if let Some([left, right]) = sidechain {
             assert_eq!(left.len(), frames);
             assert_eq!(right.len(), frames);
         }
         self.validate_events(events, frames)?;
+        self.midi_output_events.clear();
         let [left_in, right_in] = input;
         let [left_out, right_out] = output;
         let mut position = 0;
@@ -330,7 +415,12 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let at = external.min(internal).min(frames);
+            let max_step = if self.has_modulated_nodes {
+                position + CONTROL_SUB_BLOCK
+            } else {
+                frames
+            };
+            let at = external.min(internal).min(max_step).min(frames);
             if at > position {
                 self.render_audio_span(
                     [&left_in[position..at], &right_in[position..at]],
@@ -340,6 +430,7 @@ impl ExecutionPlan {
                     0,
                     at - position,
                 );
+                self.advance_transport(at - position);
             }
             position = at;
             while event_index < events.len() && events[event_index].offset == at {
@@ -366,9 +457,8 @@ impl ExecutionPlan {
                 return Err(EventError::Unsorted);
             }
             if !self
-                .nodes
-                .iter()
-                .any(|node| node.id == event.node && node.kernel.accepts_events())
+                .find_node(event.node)
+                .is_some_and(|idx| self.nodes[idx].kernel.accepts_events())
             {
                 return Err(EventError::UnknownTarget);
             }
@@ -436,6 +526,9 @@ impl ExecutionPlan {
         frames: usize,
     ) {
         assert!(frames <= self.max_frames);
+        for bus in &mut self.feedback_buses {
+            bus.has_written = false;
+        }
         for index in 0..self.nodes.len() {
             if !self.nodes[index].active {
                 continue;
@@ -443,45 +536,72 @@ impl ExecutionPlan {
             if matches!(self.nodes[index].kernel, Kernel::CvFeedback) {
                 // Copy the source's previous-span output; it may sit anywhere
                 // in the order. The scratch swap allocates nothing.
-                let mut scratch = std::mem::take(&mut self.nodes[index].scratch);
+                let current_slot = self.nodes[index].scratch_slot;
+                let mut scratch = std::mem::take(&mut self.scratch_pool[current_slot]);
                 match self.nodes[index].sources[0] {
                     Some((source, output_port)) => {
-                        let buffer = if output_port == 0 {
-                            &self.nodes[source].scratch
-                        } else {
-                            &self.nodes[source].additional_outputs[output_port - 1]
-                        };
-                        scratch[..frames].copy_from_slice(&buffer[..frames]);
-                        scratch[self.max_frames..self.max_frames + frames]
-                            .copy_from_slice(&buffer[self.max_frames..self.max_frames + frames]);
+                        if output_port != 0 || self.nodes[source].scratch_slot != current_slot {
+                            let buffer = if output_port == 0 {
+                                &self.scratch_pool[self.nodes[source].scratch_slot]
+                            } else {
+                                &self.nodes[source].additional_outputs[output_port - 1]
+                            };
+                            scratch[..frames].copy_from_slice(&buffer[..frames]);
+                            scratch[self.max_frames..self.max_frames + frames].copy_from_slice(
+                                &buffer[self.max_frames..self.max_frames + frames],
+                            );
+                        }
                     }
                     None => {
                         scratch[..frames].fill(0.0);
                         scratch[self.max_frames..self.max_frames + frames].fill(0.0);
                     }
                 }
-                self.nodes[index].scratch = scratch;
+                self.scratch_pool[current_slot] = scratch;
                 continue;
             }
+            let current_slot = self.nodes[index].scratch_slot;
+            let mut current_scratch = std::mem::take(&mut self.scratch_pool[current_slot]);
+            let scratch_pool = &self.scratch_pool;
             let (previous, current_and_later) = self.nodes.split_at_mut(index);
             let current = &mut current_and_later[0];
-            // Block-rate parameter modulation: the first frame of each plugged
-            // control source becomes the parameter value for this span.
-            for slot in 0..current.modulated.len() {
-                let port_index = current.modulated[slot];
-                let Some((source, output_port)) =
-                    current.sources[current.signal_inputs + port_index]
-                else {
-                    continue;
-                };
-                let buffer = if output_port == 0 {
-                    &previous[source].scratch
-                } else {
-                    &previous[source].additional_outputs[output_port - 1]
-                };
-                let value = buffer[0];
-                let id = current.parameter_ports[port_index].0;
-                current.kernel.set_parameter(id, value);
+            // Run any parallel-branch PDC delay aligners before reading audio sources.
+            for port in 0..current.input_aligners.len() {
+                if let (Some(aligner), Some((src, output_port))) =
+                    (current.input_aligners[port].as_mut(), current.sources[port])
+                {
+                    let buffer = if output_port == 0 {
+                        &scratch_pool[previous[src].scratch_slot]
+                    } else {
+                        &previous[src].additional_outputs[output_port - 1]
+                    };
+                    aligner.process(
+                        &buffer[..frames],
+                        &buffer[self.max_frames..self.max_frames + frames],
+                        frames,
+                    );
+                }
+            }
+            // Control-rate parameter modulation (sub-blocked to <= CONTROL_SUB_BLOCK frames):
+            // the first frame of each plugged control source sets the parameter for this span.
+            // FeedbackZone consumes its own audio-rate CV inputs directly without mutating base params.
+            if !matches!(current.kernel, Kernel::FeedbackZone(_)) {
+                for slot in 0..current.modulated.len() {
+                    let port_index = current.modulated[slot];
+                    let Some((source, output_port)) =
+                        current.sources[current.signal_inputs + port_index]
+                    else {
+                        continue;
+                    };
+                    let buffer = if output_port == 0 {
+                        &scratch_pool[previous[source].scratch_slot]
+                    } else {
+                        &previous[source].additional_outputs[output_port - 1]
+                    };
+                    let value = buffer[0];
+                    let id = current.parameter_ports[port_index].0;
+                    current.kernel.set_parameter(id, value);
+                }
             }
             let host_input = if let Some(buses) = io_input {
                 current.host_input.unwrap_or([None; 2]).map(|route| {
@@ -496,10 +616,13 @@ impl ExecutionPlan {
                 input
             };
             let source = |port: usize, channel: usize| -> &[f32] {
+                if let Some(aligner) = current.input_aligners[port].as_ref() {
+                    return aligner.output(channel, frames);
+                }
                 current.sources[port]
                     .map(|(source, output_port)| {
                         let buffer = if output_port == 0 {
-                            &previous[source].scratch
+                            &scratch_pool[previous[source].scratch_slot]
                         } else {
                             &previous[source].additional_outputs[output_port - 1]
                         };
@@ -513,11 +636,15 @@ impl ExecutionPlan {
             // A `partials` input reads the set its producer published this
             // block together with the producer's revision, so a consumer only
             // reloads when the set changed.
-            let (left, right) = current.scratch.split_at_mut(self.max_frames);
+            let (left, right) = current_scratch.split_at_mut(self.max_frames);
             let left = &mut left[..frames];
             let right = &mut right[..frames];
             match &mut current.kernel {
                 Kernel::MidiInput
+                | Kernel::MidiOutput
+                | Kernel::MidiMerge(_)
+                | Kernel::MidiChannelSplit(_)
+                | Kernel::MidiNoteSplit(_)
                 | Kernel::MidiTranspose(_)
                 | Kernel::MidiNoteFilter(_)
                 | Kernel::MidiArpeggiator(_)
@@ -526,6 +653,108 @@ impl ExecutionPlan {
                 | Kernel::MidiSwitch(_) => {
                     left.fill(0.0);
                     right.fill(0.0);
+                }
+                Kernel::FeedbackZone(zone) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    let delay_cv = current
+                        .sources
+                        .get(current.signal_inputs)
+                        .and_then(|s| s.map(|_| source(current.signal_inputs, 0)));
+                    let fb_cv = current
+                        .sources
+                        .get(current.signal_inputs + 1)
+                        .and_then(|s| s.map(|_| source(current.signal_inputs + 1, 0)));
+                    zone.process_stereo(from_left, from_right, delay_cv, fb_cv, left, right);
+                }
+                Kernel::FeedbackSend(state) => {
+                    let from_left = source(0, 0);
+                    let from_right = source(0, 1);
+                    left.copy_from_slice(from_left);
+                    right.copy_from_slice(from_right);
+                    if let Some(bus) = self.feedback_buses.get_mut(state.bus_slot) {
+                        let write_base = bus.write;
+                        let mask = bus.mask;
+                        let additive = bus.has_written;
+                        let drive_scale = 1.0 + state.drive * 4.0;
+                        let inv_drive = if state.drive > 1e-5 {
+                            1.0 / drive_scale.tanh()
+                        } else {
+                            1.0
+                        };
+                        for i in 0..frames {
+                            let target_g = if state.freeze { 1.0 } else { state.target_gain };
+                            state.gain += (target_g - state.gain) * state.smooth;
+                            let mut xl = from_left[i];
+                            let mut xr = from_right[i];
+                            // Optional 5 Hz 1-pole DC blocker prevents runaway offset in nonlinear loops.
+                            let dl = xl - state.dc_x[0] + state.dc_r * state.dc_y[0];
+                            let dr = xr - state.dc_x[1] + state.dc_r * state.dc_y[1];
+                            state.dc_x = [xl, xr];
+                            state.dc_y = [dl, dr];
+                            if state.dc_block {
+                                xl = dl * state.gain;
+                                xr = dr * state.gain;
+                            } else {
+                                xl *= state.gain;
+                                xr *= state.gain;
+                            }
+                            if state.drive > 1e-5 {
+                                xl = (xl * drive_scale).tanh() * inv_drive;
+                                xr = (xr * drive_scale).tanh() * inv_drive;
+                            }
+                            if !xl.is_finite() {
+                                xl = 0.0;
+                            }
+                            if !xr.is_finite() {
+                                xr = 0.0;
+                            }
+                            let idx = (write_base + i) & mask;
+                            if additive {
+                                bus.left[idx] += xl;
+                                bus.right[idx] += xr;
+                            } else {
+                                bus.left[idx] = xl;
+                                bus.right[idx] = xr;
+                            }
+                        }
+                        bus.has_written = true;
+                    }
+                }
+                Kernel::FeedbackReturn(state) => {
+                    if let Some(bus) = self.feedback_buses.get(state.bus_slot) {
+                        let sr = f64::from(self.sample_rate.max(1.0));
+                        let min_delay = (CONTROL_SUB_BLOCK as f64 + 2.0).max(34.0);
+                        let max_delay =
+                            (bus.left.len().saturating_sub(CONTROL_SUB_BLOCK + 4)) as f64;
+                        let read_origin = bus.write as f64;
+                        let target_r_ms = if state.target_delay_right_ms > 0.0 {
+                            state.target_delay_right_ms
+                        } else {
+                            state.target_delay_ms
+                        };
+                        for i in 0..frames {
+                            state.delay_ms +=
+                                (state.target_delay_ms - state.delay_ms) * state.smooth;
+                            state.delay_right_ms +=
+                                (target_r_ms - state.delay_right_ms) * state.smooth;
+                            state.gain += (state.target_gain - state.gain) * state.smooth;
+                            state.cross += (state.target_cross - state.cross) * state.smooth;
+                            let delay_l = (f64::from(state.delay_ms) * 0.001 * sr)
+                                .clamp(min_delay, max_delay);
+                            let delay_r = (f64::from(state.delay_right_ms) * 0.001 * sr)
+                                .clamp(min_delay, max_delay);
+                            let (rl, _) = bus.read_cubic(read_origin - delay_l + i as f64);
+                            let (_, rr) = bus.read_cubic(read_origin - delay_r + i as f64);
+                            let c = state.cross;
+                            let keep = 1.0 - c;
+                            left[i] = (rl * keep + rr * c) * state.gain;
+                            right[i] = (rr * keep + rl * c) * state.gain;
+                        }
+                    } else {
+                        left.fill(0.0);
+                        right.fill(0.0);
+                    }
                 }
                 Kernel::InputRaw => {
                     left.copy_from_slice(host_input[0]);
@@ -870,6 +1099,9 @@ impl ExecutionPlan {
                     right.copy_from_slice(left);
                 }
                 Kernel::LinkClock(node) => {
+                    if self.transport.valid {
+                        node.apply_host_transport(self.transport);
+                    }
                     let max_frames = self.max_frames;
                     let (first, rest) = current.additional_outputs.split_at_mut(1);
                     let (second, rest) = rest.split_at_mut(1);
@@ -935,11 +1167,7 @@ impl ExecutionPlan {
                     }
                 }
                 Kernel::VoiceSynth(synth) => {
-                    for frame in 0..frames {
-                        let value = synth.process_sample() * std::f32::consts::FRAC_1_SQRT_2;
-                        left[frame] = value;
-                        right[frame] = value;
-                    }
+                    synth.process_block(left, right);
                 }
                 Kernel::Oscillator(oscillator) => {
                     let sync = current.sources[0].map(|_| source(0, 0));
@@ -1019,6 +1247,15 @@ impl ExecutionPlan {
                     }
                 }
                 Kernel::Lfo(lfo) => {
+                    if self.transport.valid
+                        && lfo.sync_enabled()
+                        && !current
+                            .modulated
+                            .iter()
+                            .any(|&slot| current.parameter_ports[slot].0 == 4)
+                    {
+                        lfo.apply_host_tempo(self.transport.tempo_bpm);
+                    }
                     let (inverted, unipolar) = current.additional_outputs.split_at_mut(1);
                     let (inv_left, inv_right) = inverted[0].split_at_mut(self.max_frames);
                     let (uni_left, uni_right) = unipolar[0].split_at_mut(self.max_frames);
@@ -1119,7 +1356,13 @@ impl ExecutionPlan {
                             out0_left,
                             right,
                             &mut current.additional_outputs,
-                        );
+                        )
+                        .with_transport(self.transport);
+                        for &port_index in &current.modulated {
+                            let param_id = current.parameter_ports[port_index].0;
+                            let mod_buf = source(current.signal_inputs + port_index, 0);
+                            ctx.push_param_audio(param_id, mod_buf);
+                        }
                         node.process(&mut ctx);
                     }
                     if out0_is_partials
@@ -1149,9 +1392,21 @@ impl ExecutionPlan {
                     right.copy_from_slice(source(0, 1));
                 }
             }
+            self.scratch_pool[current_slot] = current_scratch;
+        }
+        for bus in &mut self.feedback_buses {
+            if !bus.has_written {
+                for i in 0..frames {
+                    let idx = (bus.write + i) & bus.mask;
+                    bus.left[idx] = 0.0;
+                    bus.right[idx] = 0.0;
+                }
+            }
+            bus.write = (bus.write + frames) & bus.mask;
         }
         if let Some(output) = output {
-            let result = &self.nodes[self.output_index.expect("legacy stereo output")].scratch;
+            let out_node = self.output_index.expect("legacy stereo output");
+            let result = &self.scratch_pool[self.nodes[out_node].scratch_slot];
             output[0].copy_from_slice(&result[..frames]);
             output[1].copy_from_slice(&result[self.max_frames..self.max_frames + frames]);
         }

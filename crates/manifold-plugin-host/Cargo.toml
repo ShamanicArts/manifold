@@ -8,16 +8,35 @@ repository = "https://github.com/ShamanicArts/manifold"
 keywords = ["audio", "dsp", "plugin", "clap", "vst3"]
 categories = ["multimedia::audio"]
 
+[features]
+# Official packs + optional PsychoScript JS runtime; see manifold-native.
+# `manifold export` builds pure-DSP devices with `--no-default-features` plus
+# only the packs (and optional `scripting`) the device uses.
+default = ["all-packs", "scripting", "native-gui"]
+all-packs = ["manifold-native/all-packs"]
+pack-fx = ["manifold-native/pack-fx"]
+pack-synth = ["manifold-native/pack-synth"]
+pack-spectral = ["manifold-native/pack-spectral"]
+pack-main = ["manifold-native/pack-main"]
+pack-sampler = ["manifold-native/pack-sampler"]
+pack-looper = ["manifold-native/pack-looper"]
+pack-tape = ["manifold-native/pack-tape"]
+scripting = ["manifold-project-js/scripting"]
+native-gui = ["dep:manifold-native-gui"]
+
 [dependencies]
 base64 = "0.22.1"
 crossbeam-queue = "0.3.14"
 manifold-core = { version = "0.1.0", path = "../manifold-core" }
-manifold-native = { version = "0.1.0", path = "../manifold-native" }
-manifold-project-js = { path = "../manifold-project-js" }
+manifold-native = { version = "0.1.0", path = "../manifold-native", default-features = false }
+manifold-project-js = { path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+manifold-native-gui = { version = "0.1.0", path = "../manifold-native-gui", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 manifold-editor = { version = "0.1.0", path = "../manifold-editor" }

@@ -7,6 +7,34 @@
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+// 89-byte WebAssembly Multi-Memory bridge: hardware memory.copy between core
+// (mem 0) and dynamic node pack (mem 1) with zero JS subarray allocations.
+let multiMemModule = undefined;
+function makeMultiMemCopier(coreMem, modMem) {
+  if (multiMemModule === undefined) {
+    try {
+      multiMemModule = new WebAssembly.Module(
+        new Uint8Array([
+          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f, 0x7f,
+          0x7f, 0x00, 0x02, 0x15, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02, 0x00, 0x01,
+          0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x00,
+          0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00, 0x00, 0x03, 0x63, 0x31, 0x30, 0x00, 0x01,
+          0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x01, 0x00,
+          0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x00, 0x01, 0x0b,
+        ]),
+      );
+    } catch {
+      multiMemModule = null;
+    }
+  }
+  if (!multiMemModule || !coreMem || !modMem) return null;
+  try {
+    return new WebAssembly.Instance(multiMemModule, { env: { m0: coreMem, m1: modMem } }).exports;
+  } catch {
+    return null;
+  }
+}
+
 function toBytes(source) {
   if (source instanceof Uint8Array) return source;
   if (source instanceof ArrayBuffer) return new Uint8Array(source);
@@ -100,6 +128,7 @@ export function createExternalNodeBridge() {
         const slot = {
           mod,
           modHandle,
+          copier: makeMultiMemCopier(core?.memory, mod.memory),
           modBuf: mod.memory.buffer,
           modF32: new Float32Array(mod.memory.buffer),
           inIdx,
@@ -130,22 +159,61 @@ export function createExternalNodeBridge() {
         const slot = slots[handle];
         if (!slot || !core) return;
         syncCoreViews();
-        const modF32 = syncModF32(slot);
         const inBase = inPtrsAddr >>> 2;
         const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
+        const outBase = outPtrsAddr >>> 2;
+        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
+        const copier = slot.copier;
+        if (copier) {
+          for (let p = 0; p < inCount; p++) {
+            const isPartials = slot.inPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
+            const k0 = p * 2;
+            const src0 = coreU32[inBase + k0];
+            const dst0 = slot.inIdx[k0];
+            if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
+            if (!isPartials) {
+              const k1 = k0 + 1;
+              const src1 = coreU32[inBase + k1];
+              const dst1 = slot.inIdx[k1];
+              if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+            }
+          }
+          slot.mod.manifold_node_process(slot.modHandle, frames);
+          syncCoreViews();
+          for (let p = 0; p < outCount; p++) {
+            const isPartials = slot.outPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
+            const k0 = p * 2;
+            const dst0 = coreU32[outBase + k0];
+            const src0 = slot.outIdx[k0];
+            if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
+            if (!isPartials) {
+              const k1 = k0 + 1;
+              const dst1 = coreU32[outBase + k1];
+              const src1 = slot.outIdx[k1];
+              if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+            }
+          }
+          return;
+        }
+        const modF32 = syncModF32(slot);
         for (let p = 0; p < inCount; p++) {
-          const len = slot.inPartials[p] ? 131 : frames;
+          const isPartials = slot.inPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2;
           const src0 = coreU32[inBase + k0] >>> 2;
           const dst0 = slot.inIdx[k0];
           if (src0 && dst0 >= 0) {
             modF32.set(coreF32.subarray(src0, src0 + len), dst0);
           }
-          const k1 = k0 + 1;
-          const src1 = coreU32[inBase + k1] >>> 2;
-          const dst1 = slot.inIdx[k1];
-          if (src1 && dst1 >= 0) {
-            modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1;
+            const src1 = coreU32[inBase + k1] >>> 2;
+            const dst1 = slot.inIdx[k1];
+            if (src1 && dst1 >= 0) {
+              modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+            }
           }
         }
 
@@ -153,21 +221,22 @@ export function createExternalNodeBridge() {
 
         const modOutF32 = syncModF32(slot);
         syncCoreViews();
-        const outBase = outPtrsAddr >>> 2;
-        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
         for (let p = 0; p < outCount; p++) {
-          const len = slot.outPartials[p] ? 131 : frames;
+          const isPartials = slot.outPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2;
           const dst0 = coreU32[outBase + k0] >>> 2;
           const src0 = slot.outIdx[k0];
           if (dst0 && src0 >= 0) {
             coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
           }
-          const k1 = k0 + 1;
-          const dst1 = coreU32[outBase + k1] >>> 2;
-          const src1 = slot.outIdx[k1];
-          if (dst1 && src1 >= 0) {
-            coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1;
+            const dst1 = coreU32[outBase + k1] >>> 2;
+            const src1 = slot.outIdx[k1];
+            if (dst1 && src1 >= 0) {
+              coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+            }
           }
         }
       },
@@ -195,6 +264,28 @@ export function createExternalNodeBridge() {
       ext_meter(handle, band) {
         const slot = slots[handle];
         return slot ? slot.mod.manifold_node_meter(slot.modHandle, band) : Number.NaN;
+      },
+
+      ext_latency(handle) {
+        const slot = slots[handle];
+        return slot && typeof slot.mod.manifold_node_latency === 'function'
+          ? slot.mod.manifold_node_latency(slot.modHandle) >>> 0
+          : 0;
+      },
+
+      ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
+        const slot = slots[handle];
+        if (slot && typeof slot.mod.manifold_node_set_transport === 'function') {
+          slot.mod.manifold_node_set_transport(
+            playing,
+            tempoBpm,
+            ppq,
+            barStart,
+            tsigNum,
+            tsigDen,
+            valid,
+          );
+        }
       },
 
       // Typed resource port (PCM, tables): called between process blocks only.
@@ -390,6 +481,12 @@ export const NODE_RESOURCE = Object.freeze({
   TEMPORAL_RAW_FRAMES: 4,
   /** Peak envelope bins (`0..1`) for waveforms or capture strips. */
   PEAKS: 5,
+  /** Custom stereo tap table (`[leftMs, rightMs, gain, ...]`, 3 floats per tap). */
+  TAP_TABLE: 6,
+  /** Custom 2D wavetable bank: meta `[frameCount, frameSize]`, data = concatenated frames. */
+  WAVETABLE: 7,
+  /** Custom modal resonator table (`[ratio, decayMult, amp, ...]`, 3 floats per mode). */
+  MODAL_TABLE: 8,
 });
 
 /**

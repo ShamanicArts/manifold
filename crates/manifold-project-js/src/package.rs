@@ -32,7 +32,7 @@ pub struct ProjectPackage {
     pub version: String,
     pub bundle: String,
     pub bundle_sha256: String,
-    presentation: Option<Value>,
+    pub presentation: Option<Value>,
     state: Vec<u8>,
     registry: Arc<NodeRegistry>,
 }
@@ -67,13 +67,19 @@ impl ProjectPackage {
         let presentation = value
             .as_object_mut()
             .and_then(|map| map.remove("presentation"));
-        if let Some(face) = &presentation
-            && (!face["view"].is_array()
-                || face
-                    .get("webView")
-                    .is_some_and(|view| view["version"] != 1 || !view["source"].is_string()))
-        {
-            return Err(PackageError::Invalid("presentation"));
+        if let Some(face) = &presentation {
+            let valid_face = face.as_object().is_some_and(|obj| {
+                obj.get("view").is_some_and(Value::is_array)
+                    && obj.keys().all(|k| {
+                        k == "view"
+                            || (k == "webView"
+                                && obj[k]["version"] == 1
+                                && obj[k]["source"].is_string())
+                    })
+            });
+            if !valid_face {
+                return Err(PackageError::Invalid("presentation"));
+            }
         }
         if !exact_keys(
             &value,

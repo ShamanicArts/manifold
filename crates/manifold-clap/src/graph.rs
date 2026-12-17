@@ -13,26 +13,34 @@ use std::sync::{Arc, Mutex};
 use crate::graph_gui::{GuiMessage, GuiMessageKind, GuiState};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON,
-    CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_VALUE,
-    CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE, clap_event_header,
-    clap_event_note, clap_event_param_gesture, clap_event_param_value, clap_input_events,
-    clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_NOTE_EXPRESSION,
+    CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_GESTURE_BEGIN,
+    CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_MOD, CLAP_EVENT_PARAM_VALUE,
+    CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE,
+    CLAP_TRANSPORT_IS_PLAYING, clap_event_header, clap_event_midi, clap_event_note,
+    clap_event_note_expression, clap_event_param_gesture, clap_event_param_mod,
+    clap_event_param_value, clap_input_events, clap_output_events,
 };
 use clap_sys::ext::audio_ports::{
     CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO, clap_audio_port_info,
     clap_plugin_audio_ports,
 };
+use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::note_ports::{
-    CLAP_EXT_NOTE_PORTS, CLAP_NOTE_DIALECT_CLAP, clap_note_port_info, clap_plugin_note_ports,
+    CLAP_EXT_NOTE_PORTS, CLAP_NOTE_DIALECT_CLAP, CLAP_NOTE_DIALECT_MIDI,
+    CLAP_NOTE_DIALECT_MIDI_MPE, clap_note_port_info, clap_plugin_note_ports,
 };
 use clap_sys::ext::params::{
-    CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED,
-    CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
+    CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_MODULATABLE,
+    CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
     CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params,
+};
+use clap_sys::ext::preset_load::{
+    CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT, clap_plugin_preset_load,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
+use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{
@@ -49,12 +57,14 @@ use manifold_native::parameters::{
     host_parameter_displays, host_slots, normalized_host_values,
 };
 use manifold_native::project::NativeProject;
+#[cfg(feature = "scripting")]
+use manifold_plugin_host::InstalledScript;
 use manifold_plugin_host::{
-    GraphHost, GraphRuntime, InstalledScript, MAX_AUTOMATION, MAX_NOTES, PackageUpdate,
-    ProductMeta, StateSnapshot, attach_capture_worker,
-    build_presentation as shared_build_presentation,
+    GraphHost, GraphRuntime, MAX_AUTOMATION, MAX_NOTES, PackageUpdate, ProductMeta, StateSnapshot,
+    attach_capture_worker, build_presentation as shared_build_presentation,
 };
 use manifold_project_js::package::ProjectPackage;
+#[cfg(feature = "scripting")]
 use manifold_project_js::worker::ProjectScriptWorker;
 
 const DEFAULT: &[u8] = crate::product::DEFAULT_GRAPH;
@@ -226,12 +236,14 @@ impl Instance {
         let Ok(package) = ProjectPackage::parse_with_registry(bytes, self.core.registry()) else {
             return false;
         };
-        let Ok(worker) = ProjectScriptWorker::start_with_registry(
+        #[cfg(feature = "scripting")]
+        let worker = match ProjectScriptWorker::start_with_registry(
             package.bundle.clone(),
             package.state().to_vec(),
             Arc::clone(self.core.registry()),
-        ) else {
-            return false;
+        ) {
+            Ok(worker) => worker,
+            Err(_) => return false,
         };
         let Ok(mut script) = self.script.lock() else {
             return false;
@@ -249,15 +261,22 @@ impl Instance {
         ) {
             return false;
         }
-        *script = Some(InstalledScript {
-            package: Some(package_arc),
-            worker,
-            parameter_baseline: Vec::new(),
-            ready_generation: self.next_generation.load(Ordering::Acquire) - 1,
-            in_flight: None,
-            last_completed: None,
-            call_generation: None,
-        });
+        #[cfg(feature = "scripting")]
+        {
+            *script = Some(InstalledScript {
+                package: Some(package_arc),
+                worker,
+                parameter_baseline: Vec::new(),
+                ready_generation: self.next_generation.load(Ordering::Acquire) - 1,
+                in_flight: None,
+                last_completed: None,
+                call_generation: None,
+            });
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            *script = None;
+        }
         true
     }
 
@@ -695,6 +714,8 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, 
     } else {
         return false;
     }
+    instance.record_published_latency(runtime.prepared.processor.latency_samples());
+    instance.latency_changed.store(false, Ordering::Release);
     instance.snapshot(&runtime);
     instance
         .current
@@ -752,6 +773,18 @@ unsafe extern "C" fn main_thread(plugin: *const clap_plugin) {
     if let Some(instance) = unsafe { get(plugin) } {
         instance.retire_old();
         instance.rescan_parameters_on_main_thread();
+        if instance.latency_changed.swap(false, Ordering::AcqRel)
+            && !instance.host.is_null()
+            && let Some(get_ext) = unsafe { (*instance.host).get_extension }
+        {
+            let ext = unsafe { get_ext(instance.host, CLAP_EXT_LATENCY.as_ptr()) };
+            if !ext.is_null() {
+                let host_latency = unsafe { &*(ext as *const clap_host_latency) };
+                if let Some(changed) = host_latency.changed {
+                    unsafe { changed(instance.host) };
+                }
+            }
+        }
         instance.scripted_finish();
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         instance.gui.main_thread(instance);
@@ -870,15 +903,98 @@ unsafe extern "C" fn extension(_plugin: *const clap_plugin, id: *const c_char) -
         &STATE as *const _ as *const c_void
     } else if id == CLAP_EXT_TAIL {
         &TAIL as *const _ as *const c_void
+    } else if id == CLAP_EXT_LATENCY {
+        &LATENCY as *const _ as *const c_void
+    } else if id == CLAP_EXT_PRESET_LOAD || id == CLAP_EXT_PRESET_LOAD_COMPAT {
+        &PRESET_LOAD as *const _ as *const c_void
     } else {
         null()
     }
 }
 
-/// An authored graph can contain a free-running generator or a playing loop,
-/// and its topology can change while active. The host must keep processing it
-/// after its input becomes quiet. CLAP defines >= INT32_MAX as infinite tail.
-unsafe extern "C" fn tail(_plugin: *const clap_plugin) -> u32 {
+unsafe extern "C" fn preset_from_location(
+    plugin: *const clap_plugin,
+    _location_kind: u32,
+    _location: *const c_char,
+    load_key: *const c_char,
+) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    if load_key.is_null() {
+        return false;
+    }
+    let Ok(key) = unsafe { CStr::from_ptr(load_key) }.to_str() else {
+        return false;
+    };
+    let Ok(state) = instance.state.lock().map(|s| s.clone()) else {
+        return false;
+    };
+    let Ok(project) = NativeProject::parse_with_registry(&state, instance.core.registry()) else {
+        return false;
+    };
+    let index = key
+        .parse::<usize>()
+        .ok()
+        .filter(|&i| i < project.presets().len())
+        .or_else(|| project.presets().iter().position(|p| p.name == key));
+    let Some(index) = index else {
+        return false;
+    };
+    let Some(edits) =
+        project.preset_host_values(index, HostSurface::for_product(crate::product::EXPORTED))
+    else {
+        return false;
+    };
+    if let Ok(bank) = instance.values.lock() {
+        for &(slot, norm) in &edits {
+            bank.write_slot(slot, norm as f32);
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        for (slot, norm) in edits {
+            let id = HOST_SLOT_BASE + slot as u32;
+            let _ = instance.gui.events.push(GuiMessage {
+                kind: GuiMessageKind::Value,
+                id,
+                value: norm as f32,
+            });
+        }
+        instance.gui.request_refresh(instance.host);
+    }
+    instance.request_parameter_rescan(CLAP_PARAM_RESCAN_VALUES);
+    true
+}
+
+static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load {
+    from_location: Some(preset_from_location),
+};
+
+unsafe extern "C" fn latency_get(plugin: *const clap_plugin) -> u32 {
+    unsafe { get(plugin) }.map_or(0, |instance| {
+        instance.published_latency.load(Ordering::Acquire)
+    })
+}
+
+static LATENCY: clap_plugin_latency = clap_plugin_latency {
+    get: Some(latency_get),
+};
+
+/// Studio graphs can add a free-running generator or looper live, so they
+/// report infinite tail (`>= INT32_MAX`). Exported plug-ins report their real
+/// graph-derived tail (0 / PDC samples for stateless FX, finite decay for
+/// delays/reverbs, infinite only when generators/loopers/feedback exist).
+unsafe extern "C" fn tail(plugin: *const clap_plugin) -> u32 {
+    if crate::product::EXPORTED
+        && let Some(instance) = (unsafe { get(plugin) })
+    {
+        let current = instance.current.load(Ordering::Acquire);
+        if !current.is_null() {
+            return unsafe { (*current).prepared.processor.tail_samples() }
+                .unwrap_or(i32::MAX as u32);
+        }
+    }
     i32::MAX as u32
 }
 
@@ -888,25 +1004,64 @@ static AUDIO_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
     count: Some(io_ports::count),
     get: Some(io_ports::port),
 };
-unsafe extern "C" fn note_count(_plugin: *const clap_plugin, input: bool) -> u32 {
-    if input { 1 } else { 0 }
+unsafe extern "C" fn note_count(plugin: *const clap_plugin, input: bool) -> u32 {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return u32::from(input);
+    };
+    let current = instance.current.load(Ordering::Acquire);
+    if !current.is_null() {
+        return if input {
+            unsafe { (*current).midi_nodes.len().max(1) as u32 }
+        } else {
+            unsafe { (*current).midi_out_nodes.len() as u32 }
+        };
+    }
+    let node_type = if input { "midi-input" } else { "midi-output" };
+    let fallback = u32::from(input);
+    instance
+        .state
+        .lock()
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|doc| {
+            doc["signal"]["nodes"].as_array().map(|nodes| {
+                let count = nodes.iter().filter(|n| n["type"] == node_type).count();
+                if input {
+                    count.max(1) as u32
+                } else {
+                    count as u32
+                }
+            })
+        })
+        .unwrap_or(fallback)
 }
 unsafe extern "C" fn note_info(
-    _plugin: *const clap_plugin,
+    plugin: *const clap_plugin,
     index: u32,
     input: bool,
     info: *mut clap_note_port_info,
 ) -> bool {
-    if !input || index != 0 || info.is_null() {
+    if info.is_null() {
+        return false;
+    }
+    let count = unsafe { note_count(plugin, input) };
+    if index >= count {
         return false;
     }
     let info = unsafe { &mut *info };
-    info.id = 0;
-    info.supported_dialects = CLAP_NOTE_DIALECT_CLAP;
+    info.id = index;
+    info.supported_dialects =
+        CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
     info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
     info.name.fill(0);
-    for (dst, src) in info.name.iter_mut().zip(b"Notes In".iter()) {
-        *dst = *src as c_char
+    let prefix = if input { "Notes In" } else { "Notes Out" };
+    let label = if index == 0 {
+        prefix.to_owned()
+    } else {
+        format!("{prefix} {}", index + 1)
+    };
+    for (dst, src) in info.name.iter_mut().take(255).zip(label.bytes()) {
+        *dst = src as c_char
     }
     true
 }
@@ -932,10 +1087,12 @@ fn normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32>
     }
     if crate::product::EXPORTED {
         let p = parameter?;
-        if p.discrete && value.fract() != 0. {
-            return None;
-        }
-        p.to_normalized(value as f32)
+        let physical = if p.discrete {
+            (value as f32).round()
+        } else {
+            value as f32
+        };
+        p.to_normalized(physical.clamp(p.min, p.max))
     } else {
         (0. ..=1.).contains(&value).then_some(value as f32)
     }
@@ -974,6 +1131,7 @@ unsafe extern "C" fn param_info(
     let info = unsafe { &mut *info };
     info.id = HOST_SLOT_BASE + slot as u32;
     info.flags = CLAP_PARAM_IS_AUTOMATABLE
+        | CLAP_PARAM_IS_MODULATABLE
         | if crate::product::EXPORTED && descriptor.is_some_and(|descriptor| descriptor.discrete) {
             CLAP_PARAM_IS_STEPPED
         } else {
@@ -1066,10 +1224,19 @@ unsafe extern "C" fn to_text(
     let Some(display) = displays.get(&(slot as usize)) else {
         return false;
     };
-    let Some(normalized) = normalized_value(display.parameter, value) else {
-        return false;
+    let text = if crate::product::EXPORTED
+        && let Some(p) = display.parameter
+    {
+        if !value.is_finite() || value < f64::from(p.min) || value > f64::from(p.max) {
+            return false;
+        }
+        display.text_from_physical(value)
+    } else {
+        let Some(normalized) = normalized_value(display.parameter, value) else {
+            return false;
+        };
+        display.text(normalized as f64)
     };
-    let text = display.text(normalized as f64);
     if text.len() + 1 > capacity as usize {
         return false;
     }
@@ -1103,6 +1270,15 @@ unsafe extern "C" fn from_text(
     let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else {
         return false;
     };
+    if crate::product::EXPORTED && display.parameter.is_some() {
+        let Some(physical) = display.physical(text) else {
+            return false;
+        };
+        unsafe {
+            *output = physical;
+        }
+        return true;
+    }
     let Some(normalized) = display
         .normalized(text)
         .filter(|v| v.is_finite() && (0. ..=1.).contains(v))
@@ -1125,6 +1301,7 @@ static PARAMS: clap_plugin_params = clap_plugin_params {
 
 unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut Runtime) -> bool {
     runtime.automation.clear();
+    runtime.automation_has_value = false;
     runtime.events.clear();
     if list.is_null() {
         return true;
@@ -1133,9 +1310,6 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
         return false;
     };
     let count = unsafe { size(list) };
-    if count as usize > MAX_AUTOMATION * 4 {
-        return false;
-    }
     for index in 0..count {
         let header = unsafe { get(list, index) };
         if header.is_null() {
@@ -1178,26 +1352,94 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 let Some(normalized) = normalized_value(Some(parameter), event.value) else {
                     return false;
                 };
-                if runtime.automation.len() == MAX_AUTOMATION {
+                runtime.param_base[index] = normalized;
+                runtime.automation_has_value = true;
+                let effective = (normalized + runtime.param_mod[index]).clamp(0.0, 1.0);
+                if runtime.automation.len() < MAX_AUTOMATION {
+                    runtime.automation.push(TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    });
+                } else if let Some(last) = runtime.automation.last_mut() {
+                    *last = TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    };
+                }
+            }
+            CLAP_EVENT_PARAM_MOD => {
+                if header.size < std::mem::size_of::<clap_event_param_mod>() as u32 {
                     return false;
                 }
-                runtime.automation.push(TimedAutomation {
-                    offset,
-                    id: u64::from(event.param_id),
-                    normalized,
-                });
+                let event = unsafe {
+                    &*(header as *const clap_event_header as *const clap_event_param_mod)
+                };
+                if !event.amount.is_finite() {
+                    return false;
+                }
+                if event.note_id != -1
+                    || event.port_index != -1
+                    || event.channel != -1
+                    || event.key != -1
+                {
+                    continue;
+                }
+                let Some(slot) = event
+                    .param_id
+                    .checked_sub(HOST_SLOT_BASE)
+                    .map(|value| value as usize)
+                else {
+                    continue;
+                };
+                let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
+                    continue;
+                };
+                let parameter = runtime.prepared.processor.host_parameters()[index];
+                let delta_norm = if crate::product::EXPORTED {
+                    let span = f64::from(parameter.max - parameter.min);
+                    if span > 0.0 { event.amount / span } else { 0.0 }
+                } else {
+                    event.amount
+                };
+                runtime.param_mod[index] = delta_norm as f32;
+                let effective =
+                    (runtime.param_base[index] + runtime.param_mod[index]).clamp(0.0, 1.0);
+                if runtime.automation.len() < MAX_AUTOMATION {
+                    runtime.automation.push(TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    });
+                } else if let Some(last) = runtime.automation.last_mut() {
+                    *last = TimedAutomation {
+                        offset,
+                        id: u64::from(event.param_id),
+                        normalized: effective,
+                    };
+                }
             }
             CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE
-                if runtime.midi_node.is_some() =>
+                if !runtime.midi_nodes.is_empty() =>
             {
                 if header.size < std::mem::size_of::<clap_event_note>() as u32 {
                     return false;
                 }
                 let event =
                     unsafe { &*(header as *const clap_event_header as *const clap_event_note) };
-                if !(-1..=0).contains(&event.port_index) || runtime.events.len() == MAX_NOTES {
+                let max_port = (runtime.midi_nodes.len() as i16).saturating_sub(1);
+                if event.port_index < -1
+                    || event.port_index > max_port
+                    || runtime.events.len() == MAX_NOTES
+                {
                     return false;
                 }
+                let target_node = if event.port_index < 0 {
+                    runtime.midi_nodes[0]
+                } else {
+                    runtime.midi_nodes[event.port_index as usize]
+                };
                 let on = header.type_ == CLAP_EVENT_NOTE_ON;
                 if (on
                     && (!(0..=15).contains(&event.channel)
@@ -1229,14 +1471,273 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 };
                 runtime.events.push(TimedEvent {
                     offset,
-                    node: runtime.midi_node.unwrap(),
+                    node: target_node,
                     kind,
+                });
+            }
+            CLAP_EVENT_MIDI if !runtime.midi_nodes.is_empty() => {
+                if header.size < std::mem::size_of::<clap_event_midi>() as u32 {
+                    return false;
+                }
+                let event =
+                    unsafe { &*(header as *const clap_event_header as *const clap_event_midi) };
+                let port = usize::from(event.port_index);
+                if port >= runtime.midi_nodes.len() || runtime.events.len() == MAX_NOTES {
+                    continue;
+                }
+                let status = event.data[0];
+                let d1 = event.data[1] & 0x7F;
+                let d2 = event.data[2] & 0x7F;
+                let channel = status & 0x0F;
+                let kind = match status & 0xF0 {
+                    0x80 => Some(EventKind::NoteOff { channel, note: d1 }),
+                    0x90 if d2 == 0 => Some(EventKind::NoteOff { channel, note: d1 }),
+                    0x90 => Some(EventKind::NoteOn {
+                        channel,
+                        note: d1,
+                        velocity: d2,
+                    }),
+                    0xA0 => Some(EventKind::PolyPressure {
+                        channel,
+                        note: d1,
+                        pressure: d2,
+                    }),
+                    0xB0 if d1 == 120 || d1 == 123 => Some(EventKind::AllNotesOff),
+                    0xB0 => Some(EventKind::ControlChange {
+                        channel,
+                        controller: d1,
+                        value: d2,
+                    }),
+                    0xD0 => Some(EventKind::ChannelPressure {
+                        channel,
+                        pressure: d1,
+                    }),
+                    0xE0 => Some(EventKind::PitchBend {
+                        channel,
+                        value: u16::from(d1) | (u16::from(d2) << 7),
+                    }),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    runtime.events.push(TimedEvent {
+                        offset,
+                        node: runtime.midi_nodes[port],
+                        kind,
+                    });
+                }
+            }
+            CLAP_EVENT_NOTE_EXPRESSION if !runtime.midi_nodes.is_empty() => {
+                if header.size < std::mem::size_of::<clap_event_note_expression>() as u32 {
+                    return false;
+                }
+                let event = unsafe {
+                    &*(header as *const clap_event_header as *const clap_event_note_expression)
+                };
+                if !event.value.is_finite() || runtime.events.len() == MAX_NOTES {
+                    continue;
+                }
+                let target_node = if event.port_index < 0 {
+                    runtime.midi_nodes[0]
+                } else if (event.port_index as usize) < runtime.midi_nodes.len() {
+                    runtime.midi_nodes[event.port_index as usize]
+                } else {
+                    continue;
+                };
+                let channel = if (0..=15).contains(&event.channel) {
+                    event.channel as u8
+                } else {
+                    255
+                };
+                let note = if (0..=127).contains(&event.key) {
+                    event.key as u8
+                } else {
+                    255
+                };
+                runtime.events.push(TimedEvent {
+                    offset,
+                    node: target_node,
+                    kind: EventKind::NoteExpression {
+                        channel,
+                        note,
+                        expression_id: event.expression_id as u32,
+                        value: event.value,
+                    },
                 });
             }
             _ => {}
         }
     }
     true
+}
+
+unsafe fn emit_midi_output_events(out: *const clap_output_events, runtime: &Runtime) {
+    let Some(try_push) = (unsafe { (*out).try_push }) else {
+        return;
+    };
+    for event in runtime.prepared.processor.midi_output_events() {
+        let Some(port_index) = runtime
+            .midi_out_nodes
+            .iter()
+            .position(|&id| id == event.node)
+        else {
+            continue;
+        };
+        let port_u16 = port_index as u16;
+        let port_i16 = port_index as i16;
+        let time = event.offset as u32;
+        match event.kind {
+            EventKind::NoteOn {
+                channel,
+                note,
+                velocity,
+            } => {
+                let ev = clap_event_note {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_note>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_NOTE_ON,
+                        flags: 0,
+                    },
+                    note_id: -1,
+                    port_index: port_i16,
+                    channel: i16::from(channel & 0x0F),
+                    key: i16::from(note & 0x7F),
+                    velocity: f64::from(velocity & 0x7F) / 127.0,
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::NoteOff { channel, note } => {
+                let ev = clap_event_note {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_note>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_NOTE_OFF,
+                        flags: 0,
+                    },
+                    note_id: -1,
+                    port_index: port_i16,
+                    channel: i16::from(channel & 0x0F),
+                    key: i16::from(note & 0x7F),
+                    velocity: 0.0,
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::ControlChange {
+                channel,
+                controller,
+                value,
+            } => {
+                let ev = clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: port_u16,
+                    data: [0xB0 | (channel & 0x0F), controller & 0x7F, value & 0x7F],
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::PitchBend { channel, value } => {
+                let lsb = (value & 0x7F) as u8;
+                let msb = ((value >> 7) & 0x7F) as u8;
+                let ev = clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: port_u16,
+                    data: [0xE0 | (channel & 0x0F), lsb, msb],
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::ChannelPressure { channel, pressure } => {
+                let ev = clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: port_u16,
+                    data: [0xD0 | (channel & 0x0F), pressure & 0x7F, 0],
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::AllNotesOff => {
+                let ev = clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: port_u16,
+                    data: [0xB0, 123, 0],
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::PolyPressure {
+                channel,
+                note,
+                pressure,
+            } => {
+                let ev = clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: port_u16,
+                    data: [0xA0 | (channel & 0x0F), note & 0x7F, pressure & 0x7F],
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::NoteExpression {
+                channel,
+                note,
+                expression_id,
+                value,
+            } => {
+                let ev = clap_event_note_expression {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_note_expression>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_NOTE_EXPRESSION,
+                        flags: 0,
+                    },
+                    expression_id: expression_id as i32,
+                    note_id: -1,
+                    port_index: port_i16,
+                    channel: if channel == 255 {
+                        -1
+                    } else {
+                        i16::from(channel & 0x0F)
+                    },
+                    key: if note == 255 {
+                        -1
+                    } else {
+                        i16::from(note & 0x7F)
+                    },
+                    value,
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::Control { .. } => {}
+        }
+    }
 }
 
 unsafe fn channels(buffers: *const clap_audio_buffer, count: u32, index: usize) -> [*const f32; 2] {
@@ -1357,8 +1858,10 @@ fn drain_gui(
             let slot = (message.id - HOST_SLOT_BASE) as usize;
             if let Some(runtime) = runtime.as_deref_mut() {
                 if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() {
+                    runtime.param_base[index] = message.value;
+                    let effective = (message.value + runtime.param_mod[index]).clamp(0.0, 1.0);
                     let descriptor = runtime.prepared.processor.host_parameters()[index];
-                    if let Some(physical) = descriptor.from_normalized(message.value) {
+                    if let Some(physical) = descriptor.from_normalized(effective) {
                         let _ = runtime.prepared.processor.set_parameter(
                             (descriptor.node as u32).into(),
                             descriptor.local_id,
@@ -1366,10 +1869,8 @@ fn drain_gui(
                         );
                     }
                 }
-            } else {
-                if let Ok(bank) = instance.values.lock() {
-                    bank.write_slot(slot, message.value);
-                }
+            } else if let Ok(bank) = instance.values.lock() {
+                bank.write_slot(slot, message.value);
             }
             changed = true;
         }
@@ -1425,6 +1926,7 @@ unsafe extern "C" fn process(
         instance.live_routes.apply(&mut runtime.prepared.processor)
     {
         if accepted {
+            instance.record_published_latency(runtime.prepared.processor.latency_samples());
             instance.snapshot(runtime);
             instance
                 .published_generation
@@ -1450,9 +1952,14 @@ unsafe extern "C" fn process(
     }
     if !block.transport.is_null() {
         let transport = unsafe { &*block.transport };
-        if transport.flags & (CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_TIME_SIGNATURE)
-            == CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
-        {
+        let has_tempo = transport.flags & CLAP_TRANSPORT_HAS_TEMPO != 0
+            && transport.tempo.is_finite()
+            && transport.tempo > 0.0;
+        let has_tsig = transport.flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE != 0
+            && transport.tsig_num > 0
+            && transport.tsig_denom > 0;
+        let has_beats = transport.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0;
+        if has_tempo && has_tsig {
             instance.bar_clock.publish(
                 runtime.sample_rate,
                 transport.tempo,
@@ -1462,8 +1969,32 @@ unsafe extern "C" fn process(
         } else {
             instance.bar_clock.clear();
         }
+        runtime
+            .prepared
+            .processor
+            .set_transport(manifold_core::TransportState {
+                playing: transport.flags & CLAP_TRANSPORT_IS_PLAYING != 0,
+                tempo_bpm: if has_tempo { transport.tempo } else { 120.0 },
+                ppq_position: if has_beats {
+                    transport.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR as f64
+                } else {
+                    0.0
+                },
+                bar_start_ppq: if has_beats {
+                    transport.bar_start as f64 / CLAP_BEATTIME_FACTOR as f64
+                } else {
+                    0.0
+                },
+                time_sig_num: if has_tsig { transport.tsig_num } else { 4 },
+                time_sig_den: if has_tsig { transport.tsig_denom } else { 4 },
+                valid: has_tempo || has_beats,
+            });
     } else {
         instance.bar_clock.clear();
+        runtime
+            .prepared
+            .processor
+            .set_transport(manifold_core::TransportState::inactive());
     }
     if !unsafe { collect(block.in_events, block.frames_count as usize, runtime) } {
         return CLAP_PROCESS_ERROR;
@@ -1513,6 +2044,9 @@ unsafe extern "C" fn process(
     if rendered.is_err() {
         return CLAP_PROCESS_ERROR;
     }
+    if !block.out_events.is_null() && !runtime.midi_out_nodes.is_empty() {
+        unsafe { emit_midi_output_events(block.out_events, runtime) };
+    }
     let rms = runtime.io_buffers.as_ref().map_or_else(
         || runtime.buffers.output_rms(block.frames_count as usize),
         |buffers| buffers.output_rms(block.frames_count as usize),
@@ -1531,7 +2065,7 @@ unsafe extern "C" fn process(
     if let Some(worker) = runtime.loop_worker.as_mut() {
         worker.service(&runtime.prepared.processor);
     }
-    if scripted_parameter_changed || !runtime.automation.is_empty() || {
+    if scripted_parameter_changed || runtime.automation_has_value || {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             gui_changed

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/manifold-node", "crates/manifold-pack-analysis", "crates/manifold-pack-fx", "crates/manifold-pack-main", "crates/manifold-pack-sampler", "crates/manifold-pack-looper", "crates/manifold-pack-spectral", "crates/manifold-pack-tape", "crates/manifold-services", "crates/manifold-core", "crates/manifold-web", "crates/manifold-native", "crates/manifold-project-js", "crates/manifold-plugin-host", "crates/manifold-clap", "crates/manifold-editor", "crates/manifold-vst3", "crates/manifold-ui"]
+members = ["crates/manifold-node", "crates/manifold-pack-analysis", "crates/manifold-pack-fx", "crates/manifold-pack-synth", "crates/manifold-pack-main", "crates/manifold-pack-sampler", "crates/manifold-pack-looper", "crates/manifold-pack-spectral", "crates/manifold-pack-tape", "crates/manifold-services", "crates/manifold-core", "crates/manifold-web", "crates/manifold-native", "crates/manifold-project-js", "crates/manifold-plugin-host", "crates/manifold-clap", "crates/manifold-editor", "crates/manifold-vst3", "crates/manifold-ui", "crates/manifold-native-gui"]
 resolver = "2"
 
 # Networking and Link are native host services, separate from Wasm DSP.
@@ -10,10 +10,16 @@ version = "0.1.0"
 license = "MIT"
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Size-optimized release profile for browser Wasm artifacts so native DSP builds
+# keep full opt-level = 3 vectorization without bloating .wasm downloads.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
 
 # The interpreter must meet the same bounded script budgets in development.
 # Keep Manifold itself debuggable; optimize the pure-Rust VM.

@@ -189,6 +189,28 @@ const CV_CURVE: [ParameterSpec; 2] = [p(0, 0.0, 4.0, 0.0, true), p(1, 0.0, 1.0, 
 const CV_SELECT: [ParameterSpec; 1] = [p(0, 0.0, 3.0, 0.0, true)];
 const AUDIO_SWITCH: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.0, true)];
 const MIDI_SWITCH: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.0, true)];
+const MIDI_CHANNEL_SPLIT: [ParameterSpec; 1] = [p(0, 0.0, 15.0, 0.0, true)];
+const MIDI_NOTE_SPLIT: [ParameterSpec; 1] = [p(0, 0.0, 127.0, 60.0, true)];
+const FEEDBACK_ZONE: [ParameterSpec; 6] = [
+    p(0, 1.0, 4096.0, 1.0, false),
+    p(1, -0.9995, 0.9995, 0.5, false),
+    p(2, 40.0, 24_000.0, 24_000.0, false),
+    p(3, 0.0, 1.0, 0.0, false),
+    p(4, 0.0, 1.0, 1.0, false),
+    p(5, 0.0, 1.0, 0.0, true),
+];
+const FEEDBACK_SEND: [ParameterSpec; 4] = [
+    p(0, 0.0, 1.25, 0.5, false),
+    p(1, 0.0, 1.0, 0.0, false),
+    p(2, 0.0, 1.0, 0.0, true),
+    p(3, 0.0, 1.0, 1.0, true),
+];
+const FEEDBACK_RETURN: [ParameterSpec; 4] = [
+    p(0, 0.75, 5000.0, 250.0, false),
+    p(1, 0.0, 2.0, 1.0, false),
+    p(2, 0.0, 5000.0, 0.0, false),
+    p(3, 0.0, 1.0, 0.0, false),
+];
 const CV_CONVERT: [ParameterSpec; 1] = [p(0, 0.0, 9.0, 0.0, true)];
 const CLOCK: [ParameterSpec; 4] = [
     p(0, 20.0, 300.0, 120.0, false),
@@ -333,6 +355,11 @@ pub fn workspace_parameters(type_id: &str) -> &'static [ParameterSpec] {
         "cv-select" => &CV_SELECT,
         "audio-switch" => &AUDIO_SWITCH,
         "midi-switch" => &MIDI_SWITCH,
+        "midi-channel-split" => &MIDI_CHANNEL_SPLIT,
+        "midi-note-split" => &MIDI_NOTE_SPLIT,
+        "feedback-zone" => &FEEDBACK_ZONE,
+        "feedback-send" => &FEEDBACK_SEND,
+        "feedback-return" => &FEEDBACK_RETURN,
         "cv-convert" => &CV_CONVERT,
         "clock" => &CLOCK,
         "ramp" => &RAMP,

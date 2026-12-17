@@ -69,6 +69,42 @@ export interface DeviceProcessor<T extends PrimitiveType> {
   /** Interleaved stereo PCM owned by a sample or loop processor. */
   sample(pcm: Float32Array, options: SampleOptions): this;
   sample(sample: SampleData): this;
+  /** Generic typed float resource delivered to CustomNode::receive_resource. */
+  resource(spec: {
+    readonly slot?: number;
+    readonly kind: number;
+    readonly meta?: ArrayLike<number>;
+    readonly data: ArrayLike<number>;
+  }): this;
+  /** Custom stereo tap table for earlyReflections (up to 16 taps, room: 'Custom'). */
+  tapTable(
+    taps: readonly (
+      | {
+          readonly leftMs?: number;
+          readonly rightMs?: number;
+          readonly ms?: number;
+          readonly gain?: number;
+        }
+      | readonly [number, number, number]
+    )[],
+  ): this;
+  /** Custom 2D wavetable frames for wavetableOsc (1..32 equal-length single-cycle frames, table: 'Custom'). */
+  wavetable(
+    frames: readonly ArrayLike<number>[] | { readonly frames: readonly ArrayLike<number>[] },
+  ): this;
+  /** Custom physical mode table for modalBank (1..16 modes, geometry: 'Custom'). */
+  modeTable(
+    modes: readonly (
+      | {
+          readonly ratio: number;
+          readonly decay?: number;
+          readonly decayMult?: number;
+          readonly amp?: number;
+          readonly amplitude?: number;
+        }
+      | readonly [number, number, number]
+    )[],
+  ): this;
 }
 /** A partial set: up to 32 (frequency, amplitude, phase, decay) rows around a fundamental. */
 export interface PartialSetData {
@@ -114,6 +150,13 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
   /** Interleaved stereo PCM delivered to the node's receive_resource port. */
   sample(pcm: Float32Array, options: SampleOptions): this;
   sample(sample: SampleData): this;
+  /** Generic typed float resource delivered to CustomNode::receive_resource. */
+  resource(spec: {
+    readonly slot?: number;
+    readonly kind: number;
+    readonly meta?: ArrayLike<number>;
+    readonly data: ArrayLike<number>;
+  }): this;
 }
 
 export type ControlScale = 'linear' | 'log' | 'exp';
@@ -233,6 +276,38 @@ export interface PolyVoiceScope {
     map: M,
   ): Readonly<{ [K in keyof M]: DeviceParameter }>;
 }
+export interface FeedbackLoopOptions {
+  readonly busId?: number;
+  readonly delayMs?: number;
+  readonly delayRightMs?: number;
+  readonly maxDelayMs?: number;
+  readonly feedback?: number;
+  readonly cross?: number;
+  readonly drive?: number;
+  readonly freeze?: ParameterInput;
+  readonly dcBlock?: ParameterInput;
+  readonly mix?: number;
+}
+export interface FeedbackLoopHandle {
+  readonly busId: number;
+  readonly output: DevicePort<'audio', 'outputs'>;
+  readonly wet: DevicePort<'audio', 'outputs'>;
+  readonly send: DeviceProcessor<'feedback-send'>;
+  readonly ret: DeviceProcessor<'feedback-return'>;
+  readonly fbGain: DeviceProcessor<'gain'>;
+  readonly sum: DeviceProcessor<'sum2'>;
+  readonly blend: DeviceProcessor<'linear-blend'>;
+  readonly parameters: {
+    readonly delayMs: DeviceParameter;
+    readonly delayRightMs: DeviceParameter;
+    readonly cross: DeviceParameter;
+    readonly feedback: DeviceParameter;
+    readonly drive: DeviceParameter;
+    readonly freeze: DeviceParameter;
+    readonly dcBlock: DeviceParameter;
+    readonly mix: DeviceParameter;
+  };
+}
 export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
   readonly inputs: Readonly<I>;
   readonly outputs: Readonly<O>;
@@ -340,6 +415,27 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     wetStages: DeviceStage | readonly DeviceStage[],
     options?: { readonly mix?: number },
   ): DeviceProcessor<'linear-blend'>;
+  /** DAG-safe sample-accurate audio feedback loop around an arbitrary inner FX subgraph. */
+  feedbackLoop(
+    name: string,
+    source: DeviceStage,
+    options?: FeedbackLoopOptions,
+    buildInner?: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
+  feedbackLoop(
+    name: string,
+    source: DeviceStage,
+    buildInner: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
+  feedbackLoop(
+    source: DeviceStage,
+    options?: FeedbackLoopOptions,
+    buildInner?: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
+  feedbackLoop(
+    source: DeviceStage,
+    buildInner: (loopIn: DeviceProcessor<'sum2'>, device: this) => DeviceStage,
+  ): FeedbackLoopHandle;
   /** Scale and bias a control signal into a modulation input via attenuverterBias. Name may be omitted. */
   modulate(
     name: string,

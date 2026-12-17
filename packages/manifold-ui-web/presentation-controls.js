@@ -1,7 +1,11 @@
-/** Cached project values and the same command path used by existing controls.
+import { createParameterGesture, PARAMETER_GESTURE } from './parameter-gesture.js';
+
+/** Cached project values and the same coalesced gesture path used by project-view.
  * Frame reads never clone the project or publish authoring transactions.
  */
-export function presentationControls(runtime, request) {
+export function presentationControls(runtime, request, { onError = console.error } = {}) {
+  const ownedGesture = !runtime?.[PARAMETER_GESTURE];
+  const gesture = ownedGesture ? createParameterGesture(runtime, request, onError) : runtime;
   const values = new Map(),
     controls = new Set();
   function update(state) {
@@ -17,20 +21,23 @@ export function presentationControls(runtime, request) {
       controls.add(control.path);
     }
   }
-  update(runtime.snapshot());
-  const unsubscribe = runtime.subscribe(update);
+  update(gesture.snapshot());
+  const unsubscribe = gesture.subscribe(update);
   return {
     value: (path) => values.get(path),
     set: (path, value) =>
-      request({ operation: controls.has(path) ? 'control.set' : 'parameter.set', path, value }),
+      gesture.set(path, value, 'retained', controls.has(path) ? 'control.set' : 'parameter.set'),
     setBatch(edits) {
       const mapped = edits.filter((edit) => controls.has(edit.path)).length;
       if (mapped && mapped !== edits.length)
         return Promise.reject(
           new TypeError('Batch targets must all be parameters or all be mapped controls'),
         );
-      return request({ operation: mapped ? 'control.batch' : 'parameter.batch', edits });
+      return gesture.setBatch(edits, 'retained', mapped ? 'control.set' : 'parameter.set');
     },
-    dispose: unsubscribe,
+    dispose() {
+      unsubscribe();
+      if (ownedGesture) gesture.destroy();
+    },
   };
 }

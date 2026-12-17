@@ -1,19 +1,25 @@
 //! Modular FX DSP pack for Manifold.
 //!
-//! Exports 22 pure audio FX nodes through the `manifold-node-v1` dynamic module
+//! Exports 30 pure audio FX nodes through the `manifold-node-v1` dynamic module
 //! ABI (`manifold-fx.wasm`) and also exposes the raw DSP structs for static
 //! linking into native CLAP/VST3/host builds.
 
 pub mod allpass;
+pub mod analog_filter;
 pub mod bitcrusher;
 pub mod chorus;
 pub mod comb;
 pub mod compressor;
+pub mod diffuser;
 pub mod distortion;
+pub mod early_reflections;
+pub mod fdn_tank;
 pub mod formant_filter;
 pub mod frequency_shift;
 pub mod limiter;
 pub mod mid_side;
+pub mod mod_delay;
+pub mod modal_bank;
 pub mod multitap_delay;
 pub mod noise_gate;
 pub mod phaser;
@@ -26,6 +32,7 @@ pub mod stereo_delay;
 pub mod stereo_widener;
 pub mod stutter;
 pub mod transient_shaper;
+pub mod wavefolder;
 pub mod waveshaper;
 
 pub mod pack;

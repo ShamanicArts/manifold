@@ -46,6 +46,7 @@ export function lowerDevice(device, { previous } = {}) {
       children: new Map(),
       handles: new Map(),
       inputs: new Map(),
+      outputs: new Map(),
     };
     contexts.push(context);
     if (parent) {
@@ -70,7 +71,7 @@ export function lowerDevice(device, { previous } = {}) {
           config: node.definition.customSpec ? { ...node.config, ...node.values } : node.config,
         });
     }
-    if (!parent)
+    if (!parent) {
       for (const [key, ref] of ordered(state.inputs))
         if (references.get(ref).signal !== 'audio' || references.get(ref).channels === 2)
           declarations.push({
@@ -79,6 +80,16 @@ export function lowerDevice(device, { previous } = {}) {
             path: `${path}/inputs/${key}`,
             type: ref.signal === 'audio' ? 'input.raw' : 'midi-input',
           });
+      for (const [key, ref] of ordered(state.outputs))
+        if (references.get(ref).signal === 'midi')
+          declarations.push({
+            context,
+            ref,
+            output: true,
+            path: `${path}/outputs/${key}`,
+            type: 'midi-output',
+          });
+    }
     return context;
   }
   const root = expand(device, `/device/${state.id}`);
@@ -121,12 +132,30 @@ export function lowerDevice(device, { previous } = {}) {
   }
   const inputNode = (pair) =>
     isDefaultPair(pair) ? root.inputs.get(pair[0].ref) : selected.get(inputNodeName(pair)).handle;
+  // Scope feedback-send / feedback-return bus IDs per nested Device context so
+  // multiple sub-devices (e.g. parallel reverb/delay engines or poly voices)
+  // never collide on bus 0 when flattened into one GraphWorkspace.
+  const scopedBusIds = new Map();
+  let nextScopedBusId = 0;
+  const resolveBusId = (context, localBusId) => {
+    const key = `${context.path}#${Math.round(Number(localBusId) || 0)}`;
+    if (!scopedBusIds.has(key)) {
+      if (nextScopedBusId > 63) fail('Device exceeded the 64 simultaneous feedback bus limit');
+      scopedBusIds.set(key, nextScopedBusId++);
+    }
+    return scopedBusIds.get(key);
+  };
   for (const declaration of declarations.sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   )) {
+    const rawConfig = declaration.config ?? {};
+    const config =
+      declaration.type === 'feedback-send' || declaration.type === 'feedback-return'
+        ? { ...rawConfig, busId: resolveBusId(declaration.context, rawConfig.busId) }
+        : rawConfig;
     const handle = graph.add(declaration.type, {
       id: allocate(declaration.path),
-      config: declaration.config ?? {},
+      config,
     });
     graph.registerInstance(declaration.path, handle);
     if (declaration.node) {
@@ -134,11 +163,13 @@ export function lowerDevice(device, { previous } = {}) {
       for (const [name, value] of Object.entries(declaration.node.values))
         handle.parameter(name).set(value);
       for (const set of declaration.node.partials) graph.partials(handle, set);
+      for (const res of declaration.node.resources ?? []) graph.resource(handle, res);
       if (declaration.node.sample) {
         const { pcm, rate, label } = declaration.node.sample;
         graph.setSampleAsset(handle, pcm, rate, label);
       }
     } else if (declaration.selection) selected.get(declaration.selection).handle = handle;
+    else if (declaration.output) declaration.context.outputs.set(declaration.ref, handle);
     else declaration.context.inputs.set(declaration.ref, handle);
   }
   const incoming = (context, ref) =>
@@ -199,6 +230,11 @@ export function lowerDevice(device, { previous } = {}) {
         }
         continue;
       }
+      if (to.boundary === 'outputs' && to.signal === 'midi' && !context.parent) {
+        const from = source(context, edge.from);
+        if (from) graph.connect(from, context.outputs.get(edge.to).input('midi'));
+        continue;
+      }
       if (to.boundary || to.lanes || to.node.device) continue;
       const from = source(context, edge.from);
       if (from) {
@@ -212,7 +248,7 @@ export function lowerDevice(device, { previous } = {}) {
   }
   // Host buses come in the order the author declared them.
   const audioInputs = [...state.inputs].filter(([, ref]) => ref.signal === 'audio');
-  const outputs = [...state.outputs];
+  const outputs = [...state.outputs].filter(([, ref]) => ref.signal === 'audio');
   const busIndex = (ref) => audioInputs.findIndex(([, input]) => input === ref);
   const declared = (ref) => references.get(ref);
   // Every output channel names the processor channel it plays, or silence.

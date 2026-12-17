@@ -55,8 +55,9 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 | `crates/manifold-plugin-host` | Shared lock-free native plug-in runtime (`GraphHost`) bridging format adapters and live edits. |
 | `crates/manifold-clap` | Thin MIT CLAP plug-in adapter (`Manifold.clap`, Graph class only). |
 | `crates/manifold-vst3` | Thin VST3 plug-in adapter (`Manifold.vst3`, Graph pair only). |
-| `crates/manifold-editor` | Native WebView editor host binary (`manifold-editor`) for plug-in UIs. |
-| `crates/manifold-ui` | Presentation-only `egui` client. |
+| `crates/manifold-editor` | WebView editor host (`manifold-editor`) for authored web faces, creator mode and the Studio graph editor. |
+| `crates/manifold-ui` | Presentation-only `egui` client (`ProjectView`). The eframe app shell is the default `app` feature; hosts that draw it themselves use `default-features = false`. |
+| `crates/manifold-native-gui` | Zero-WebView native plug-in editor: `ProjectView` drawn into the DAW's window (X11 today) with a CPU rasterizer, speaking the shared editor protocol (`PluginFace` = Rust twin of `web/src/plugin-runtime.js`). |
 
 ### JavaScript / TypeScript (`packages/`, `web/`, `skills/`)
 | Path | Responsibility |
@@ -76,7 +77,7 @@ Before pushing or opening a PR, run the checks matching what you changed:
 ```sh
 # Rust formatting, lints, and tests (every crate except the GUI clients
 # manifold-editor and manifold-ui, which need GTK/WebKit dev headers)
-RUST_PACKAGES="-p manifold-node -p manifold-core \
+RUST_PACKAGES="-p manifold-node -p manifold-core -p manifold-native-gui \
   -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper \
   -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape \
   -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services \

@@ -116,6 +116,26 @@ const extImports = {
     const entry = extRecords.get(handle);
     return entry ? entry.mod.manifold_node_meter(entry.local, band) : Number.NaN;
   },
+  ext_latency(handle) {
+    const entry = extRecords.get(handle);
+    return entry && typeof entry.mod.manifold_node_latency === 'function'
+      ? entry.mod.manifold_node_latency(entry.local) >>> 0
+      : 0;
+  },
+  ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
+    const entry = extRecords.get(handle);
+    if (entry && typeof entry.mod.manifold_node_set_transport === 'function') {
+      entry.mod.manifold_node_set_transport(
+        playing,
+        tempoBpm,
+        ppq,
+        barStart,
+        tsigNum,
+        tsigDen,
+        valid,
+      );
+    }
+  },
   ext_receive_resource(handle, slot, kind, metaPtr, metaLen, dataPtr, dataLen) {
     const entry = extRecords.get(handle);
     if (!entry || typeof entry.mod.manifold_node_receive_resource !== 'function') return 0;
@@ -419,6 +439,22 @@ self.onmessage = async ({ data }) => {
         view[0] = target.fundamental;
         view.set(target.values, 1);
         if (wasm.manifold_resource_commit() !== 1) throw new Error('Partial set loading failed');
+      }
+      for (const res of data.project.nodeResources ?? []) {
+        const meta = res.meta ?? [];
+        const payload = res.data ?? [];
+        const ptr = wasm.manifold_resource_begin(
+          res.nodeId,
+          res.slot ?? 0,
+          res.kind,
+          meta.length,
+          payload.length,
+        );
+        if (!ptr) throw new Error('Node resource preparation failed');
+        const view = new Float32Array(wasm.memory.buffer, ptr, meta.length + payload.length);
+        if (meta.length) view.set(meta, 0);
+        if (payload.length) view.set(payload, meta.length);
+        if (wasm.manifold_resource_commit() !== 1) throw new Error('Node resource loading failed');
       }
       for (const binding of data.project.sampleBindings ?? []) {
         if (

@@ -74,6 +74,8 @@ export class BrowserDeviceHost {
   #presets = Object.freeze([]);
   #instances = new Map();
   #listeners = new Set();
+  #controlSeq = 0;
+  #latestControlSeq = new Map();
 
   constructor(context, options = {}) {
     this.#context = context;
@@ -106,15 +108,15 @@ export class BrowserDeviceHost {
     return this.#presets;
   }
 
-  async prepare(device) {
-    if (this.#started || this.#closed)
-      throw new Error('Create a new host to prepare another device');
-    const lowered = lowerDevice(device);
+  #adoptDevice(device, lowered) {
     const { graph, project } = lowered;
-    this.#started = true;
-    await this.#host.prepare(project);
-    if (this.#closed) throw new Error('Device host was closed during preparation');
     this.#device = device;
+    this.#instances.clear();
+    this.#midi.clear();
+    this.#byName.clear();
+    this.#byPath.clear();
+    this.#values.clear();
+    this.#latestControlSeq.clear();
     for (const instance of project.instances) {
       this.#instances.set(instance.path, instance.nodeId);
       const short = instance.path
@@ -138,7 +140,6 @@ export class BrowserDeviceHost {
       Object.fromEntries([...this.#byName].map(([name, entry]) => [name, entry.meta])),
     );
     this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
-    this.#routing = new BrowserAudioRouting(this.#context, this.#host);
     this.#session = new LiveGraphSession(
       graph,
       (route) => this.#host.setRoute(route),
@@ -147,6 +148,30 @@ export class BrowserDeviceHost {
       (edits) => this.#host.setParameterBatch(edits),
       () => this.#host.readPublishedParameters(),
     );
+  }
+
+  async prepare(device) {
+    if (this.#started || this.#closed)
+      throw new Error('Create a new host to prepare another device');
+    const lowered = lowerDevice(device);
+    const { project } = lowered;
+    this.#started = true;
+    await this.#host.prepare(project);
+    if (this.#closed) throw new Error('Device host was closed during preparation');
+    this.#routing = new BrowserAudioRouting(this.#context, this.#host);
+    this.#adoptDevice(device, lowered);
+    return this;
+  }
+
+  /** Compile another Device with the same I/O layout off the audio thread and swap
+   *  atomically at the next audio block boundary without stopping audio (prepared mode). */
+  async replaceDevice(device) {
+    this.#requireReady();
+    const lowered = lowerDevice(device);
+    const { project } = lowered;
+    await this.#host.replaceGraph(project);
+    if (this.#closed) throw new Error('Device host was closed during replacement');
+    this.#adoptDevice(device, lowered);
     return this;
   }
 
@@ -176,12 +201,45 @@ export class BrowserDeviceHost {
     return { entry, value: number };
   }
 
+  #publish(pairs) {
+    const changed = [];
+    for (const [entry, value] of pairs) {
+      if (this.#values.get(entry.name) !== value) {
+        this.#values.set(entry.name, value);
+        changed.push([entry, value]);
+      }
+    }
+    if (!changed.length) return;
+    this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
+    for (const [entry, value] of changed)
+      for (const listener of [...this.#listeners])
+        listener({
+          name: entry.name,
+          path: entry.meta.path,
+          control: entry.control,
+          value,
+          values: this.#snapshot,
+        });
+  }
+
   #accept(project, entries) {
     const changed = [];
     for (const entry of entries) {
       const value = parameterValue(project, entry.meta.path);
-      if (this.#values.get(entry.name) !== value) changed.push([entry, value]);
-      this.#values.set(entry.name, value);
+      const current = this.#values.get(entry.name);
+      // Float32 round-trip of the same value we already published optimistically
+      // should not trigger a duplicate listener tick or micro-snapback.
+      if (
+        current !== value &&
+        !(
+          typeof current === 'number' &&
+          typeof value === 'number' &&
+          Math.fround(current) === Math.fround(value)
+        )
+      ) {
+        changed.push([entry, value]);
+        this.#values.set(entry.name, value);
+      }
     }
     if (!changed.length) return;
     this.#snapshot = Object.freeze(Object.fromEntries(this.#values));
@@ -227,9 +285,28 @@ export class BrowserDeviceHost {
   async setControl(control, value) {
     this.#requireReady();
     const edit = this.#edit(control, value);
-    const accepted = await this.#session.parameterPath(edit.entry.meta.path, edit.value);
-    this.#accept(accepted, [edit.entry]);
-    return parameterValue(accepted, edit.entry.meta.path);
+    const { entry } = edit;
+    const seq = ++this.#controlSeq;
+    this.#latestControlSeq.set(entry.name, seq);
+    this.#publish([[entry, edit.value]]);
+    try {
+      const accepted = await this.#session.parameterPath(
+        entry.meta.path,
+        edit.value,
+        () => this.#latestControlSeq.get(entry.name) !== seq,
+      );
+      if (this.#latestControlSeq.get(entry.name) === seq) {
+        this.#latestControlSeq.delete(entry.name);
+        this.#accept(accepted, [entry]);
+      }
+      return parameterValue(accepted, entry.meta.path);
+    } catch (error) {
+      if (this.#latestControlSeq.get(entry.name) === seq) {
+        this.#latestControlSeq.delete(entry.name);
+        this.#publish([[entry, parameterValue(this.#session.toProject(), entry.meta.path)]]);
+      }
+      throw error;
+    }
   }
 
   /** Apply several controls as one acknowledged group, e.g. a preset. */
@@ -241,21 +318,43 @@ export class BrowserDeviceHost {
     if (new Set(edits.map((edit) => edit.entry)).size !== edits.length)
       fail('setControls names each control once');
     if (!edits.length) return this.#snapshot;
-    const accepted =
-      edits.length === 1
-        ? await this.#session.parameterPath(edits[0].entry.meta.path, edits[0].value)
-        : await this.#session.parameters(
-            edits.map(({ entry, value }) => ({
-              nodeId: entry.endpoint.nodeId,
-              id: entry.endpoint.id,
-              value,
-            })),
-          );
-    this.#accept(
-      accepted,
-      edits.map((edit) => edit.entry),
-    );
-    return this.#snapshot;
+    const seq = ++this.#controlSeq;
+    for (const { entry } of edits) this.#latestControlSeq.set(entry.name, seq);
+    this.#publish(edits.map(({ entry, value }) => [entry, value]));
+    try {
+      const accepted =
+        edits.length === 1
+          ? await this.#session.parameterPath(edits[0].entry.meta.path, edits[0].value)
+          : await this.#session.parameters(
+              edits.map(({ entry, value }) => ({
+                nodeId: entry.endpoint.nodeId,
+                id: entry.endpoint.id,
+                value,
+              })),
+            );
+      const currentEntries = edits
+        .map((edit) => edit.entry)
+        .filter((entry) => {
+          if (this.#latestControlSeq.get(entry.name) === seq) {
+            this.#latestControlSeq.delete(entry.name);
+            return true;
+          }
+          return false;
+        });
+      if (currentEntries.length) this.#accept(accepted, currentEntries);
+      return this.#snapshot;
+    } catch (error) {
+      const project = this.#session.toProject();
+      const reverted = [];
+      for (const { entry } of edits) {
+        if (this.#latestControlSeq.get(entry.name) === seq) {
+          this.#latestControlSeq.delete(entry.name);
+          reverted.push([entry, parameterValue(project, entry.meta.path)]);
+        }
+      }
+      if (reverted.length) this.#publish(reverted);
+      throw error;
+    }
   }
 
   /** The current accepted value. */

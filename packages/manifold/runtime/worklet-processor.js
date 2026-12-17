@@ -19,6 +19,32 @@ function _decodeUtf8(bytes) {
   return s;
 }
 
+let _multiMemModule = undefined;
+function makeMultiMemCopier(coreMem, modMem) {
+  if (_multiMemModule === undefined) {
+    try {
+      _multiMemModule = new WebAssembly.Module(
+        new Uint8Array([
+          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f, 0x7f,
+          0x7f, 0x00, 0x02, 0x15, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02, 0x00, 0x01,
+          0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x00,
+          0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00, 0x00, 0x03, 0x63, 0x31, 0x30, 0x00, 0x01,
+          0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x01, 0x00,
+          0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x00, 0x01, 0x0b,
+        ]),
+      );
+    } catch {
+      _multiMemModule = null;
+    }
+  }
+  if (!_multiMemModule || !coreMem || !modMem) return null;
+  try {
+    return new WebAssembly.Instance(_multiMemModule, { env: { m0: coreMem, m1: modMem } }).exports;
+  } catch {
+    return null;
+  }
+}
+
 function createExternalNodeBridge() {
   let core = null,
     coreBuf = null,
@@ -93,6 +119,7 @@ function createExternalNodeBridge() {
         const slot = {
           mod,
           modHandle,
+          copier: makeMultiMemCopier(core?.memory, mod.memory),
           modBuf: mod.memory.buffer,
           modF32: new Float32Array(mod.memory.buffer),
           inIdx,
@@ -121,35 +148,75 @@ function createExternalNodeBridge() {
         const slot = slots[handle];
         if (!slot || !core) return;
         syncCore();
-        const modF32 = syncModF32(slot);
         const inBase = inPtrsAddr >>> 2;
         const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
+        const outBase = outPtrsAddr >>> 2;
+        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
+        const copier = slot.copier;
+        if (copier) {
+          for (let p = 0; p < inCount; p++) {
+            const isPartials = slot.inPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
+            const k0 = p * 2,
+              src0 = coreU32[inBase + k0],
+              dst0 = slot.inIdx[k0];
+            if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
+            if (!isPartials) {
+              const k1 = k0 + 1,
+                src1 = coreU32[inBase + k1],
+                dst1 = slot.inIdx[k1];
+              if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+            }
+          }
+          slot.mod.manifold_node_process(slot.modHandle, frames);
+          syncCore();
+          for (let p = 0; p < outCount; p++) {
+            const isPartials = slot.outPartials[p];
+            const bytes0 = (isPartials ? 131 : frames) << 2;
+            const k0 = p * 2,
+              dst0 = coreU32[outBase + k0],
+              src0 = slot.outIdx[k0];
+            if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
+            if (!isPartials) {
+              const k1 = k0 + 1,
+                dst1 = coreU32[outBase + k1],
+                src1 = slot.outIdx[k1];
+              if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+            }
+          }
+          return;
+        }
+        const modF32 = syncModF32(slot);
         for (let p = 0; p < inCount; p++) {
-          const len = slot.inPartials[p] ? 131 : frames;
+          const isPartials = slot.inPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2,
             src0 = coreU32[inBase + k0] >>> 2,
             dst0 = slot.inIdx[k0];
           if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
-          const k1 = k0 + 1,
-            src1 = coreU32[inBase + k1] >>> 2,
-            dst1 = slot.inIdx[k1];
-          if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1,
+              src1 = coreU32[inBase + k1] >>> 2,
+              dst1 = slot.inIdx[k1];
+            if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+          }
         }
         slot.mod.manifold_node_process(slot.modHandle, frames);
         const modOutF32 = syncModF32(slot);
         syncCore();
-        const outBase = outPtrsAddr >>> 2;
-        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
         for (let p = 0; p < outCount; p++) {
-          const len = slot.outPartials[p] ? 131 : frames;
+          const isPartials = slot.outPartials[p];
+          const len = isPartials ? 131 : frames;
           const k0 = p * 2,
             dst0 = coreU32[outBase + k0] >>> 2,
             src0 = slot.outIdx[k0];
           if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
-          const k1 = k0 + 1,
-            dst1 = coreU32[outBase + k1] >>> 2,
-            src1 = slot.outIdx[k1];
-          if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+          if (!isPartials) {
+            const k1 = k0 + 1,
+              dst1 = coreU32[outBase + k1] >>> 2,
+              src1 = slot.outIdx[k1];
+            if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+          }
         }
       },
       ext_set_parameter(handle, id, value) {
@@ -171,6 +238,26 @@ function createExternalNodeBridge() {
       ext_meter(handle, band) {
         const s = slots[handle];
         return s ? s.mod.manifold_node_meter(s.modHandle, band) : Number.NaN;
+      },
+      ext_latency(handle) {
+        const s = slots[handle];
+        return s && typeof s.mod.manifold_node_latency === 'function'
+          ? s.mod.manifold_node_latency(s.modHandle) >>> 0
+          : 0;
+      },
+      ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
+        const s = slots[handle];
+        if (s && typeof s.mod.manifold_node_set_transport === 'function') {
+          s.mod.manifold_node_set_transport(
+            playing,
+            tempoBpm,
+            ppq,
+            barStart,
+            tsigNum,
+            tsigDen,
+            valid,
+          );
+        }
       },
       // Typed resource/command port: only reached between process blocks (sample uploads, commands).
       ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {
@@ -410,6 +497,10 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     this.pendingValue = new Float32Array(this.eventCapacity);
     this.pendingValueBits = new Int32Array(this.pendingValue.buffer);
     this.eqResponse = new Float32Array(64);
+    this.sabWords = null;
+    this.sabMask = 0;
+    this.sabF32 = new Float32Array(1);
+    this.sabI32 = new Int32Array(this.sabF32.buffer);
     this.parameterValues = new Map();
     this.nodeTypes = new Map();
     this.batchOldValues = null;
@@ -612,6 +703,19 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               : [data.partials]) {
             if (!this.uploadPartials(partials)) throw new Error('Invalid initial partial set');
           }
+          for (const res of data.nodeResources ?? []) {
+            if (
+              !this.uploadResource(
+                res.nodeId,
+                res.slot ?? 0,
+                res.kind,
+                res.meta ?? [],
+                res.data ?? [],
+              )
+            ) {
+              throw new Error('Invalid initial node resource');
+            }
+          }
           for (const temporal of data.temporals ?? []) {
             if (
               !this.uploadTemporalFrames({
@@ -626,6 +730,18 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             }
           }
           this.port.postMessage({ type: 'ready' });
+        } else if (data.type === 'attach-sab') {
+          if (
+            typeof SharedArrayBuffer !== 'undefined' &&
+            data.buffer instanceof SharedArrayBuffer
+          ) {
+            const words = new Int32Array(data.buffer);
+            const slots = words[2];
+            if (slots > 0 && (slots & (slots - 1)) === 0) {
+              this.sabWords = words;
+              this.sabMask = slots - 1;
+            }
+          }
         } else if (data.type === 'parameter-request' && this.engine) {
           const accepted =
             Number.isInteger(data.nodeId) &&
@@ -1493,6 +1609,71 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     );
   }
 
+  drainSharedControlRing() {
+    const words = this.sabWords;
+    if (!words || !this.engine) return;
+    let r = Atomics.load(words, 1);
+    const w = Atomics.load(words, 0);
+    if (r === w) return;
+    const mask = this.sabMask;
+    let count = 0;
+    while (r !== w) {
+      const base = 16 + (r & mask) * 4;
+      const cmd = words[base];
+      const nodeId = words[base + 1] >>> 0;
+      const arg1 = words[base + 2];
+      const arg2 = words[base + 3];
+      if (cmd === 1) {
+        this.sabI32[0] = arg2;
+        const val = this.sabF32[0];
+        if (
+          Number.isFinite(val) &&
+          this.engine.manifold_set_node_parameter(nodeId, arg1 >>> 0, val) === 1
+        ) {
+          this.parameterValues.get(nodeId)?.set(arg1 >>> 0, val);
+        }
+      } else if (cmd === 2) {
+        this.engine.manifold_event_push(
+          nodeId,
+          0,
+          0,
+          (arg1 >> 8) & 0x0f,
+          arg1 & 0x7f,
+          arg2 & 0x7f,
+          0,
+        );
+      } else if (cmd === 3) {
+        this.engine.manifold_event_push(nodeId, 0, 1, (arg1 >> 8) & 0x0f, arg1 & 0x7f, 0, 0);
+      } else if (cmd === 4) {
+        this.engine.manifold_event_push(
+          nodeId,
+          0,
+          4,
+          (arg1 >> 8) & 0x0f,
+          arg1 & 0x7f,
+          arg2 & 0x7f,
+          0,
+        );
+      } else if (cmd === 5) {
+        this.engine.manifold_event_push(
+          nodeId,
+          0,
+          3,
+          arg1 & 0x0f,
+          arg2 & 0x7f,
+          (arg2 >> 7) & 0x7f,
+          0,
+        );
+      } else if (cmd === 6) {
+        this.engine.manifold_event_push(nodeId, 0, 2, 0, 0, 0, 0);
+      }
+      r = (r + 1) | 0;
+      count++;
+    }
+    Atomics.store(words, 1, r);
+    Atomics.add(words, 4, count);
+  }
+
   process(inputs, outputs) {
     const firstOut = outputs[0];
     const frames = firstOut?.[0]?.length ?? inputs[0]?.[0]?.length ?? 128;
@@ -1534,6 +1715,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
         buffer[this.capacity * 3 + frame] = sideRight ? sideRight[frame] : 0;
       }
     }
+    this.drainSharedControlRing();
     this.pushDueEvents(frames);
     if (invalidIo || this.engine.manifold_process(frames) !== 1) {
       for (let bus = 0; bus < outputs.length; bus++) {
@@ -1543,6 +1725,27 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       return true;
     }
     const result = this.outputView;
+    if (this.sabWords) {
+      let sumSq = 0;
+      let peak = 0;
+      for (let frame = 0; frame < frames; frame++) {
+        const l = result[frame];
+        const r = this.outputChannels > 1 ? result[this.capacity + frame] : l;
+        const al = l < 0 ? -l : l;
+        const ar = r < 0 ? -r : r;
+        if (al > peak) peak = al;
+        if (ar > peak) peak = ar;
+        sumSq += l * l + r * r;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, frames * 2));
+      this.sabF32[0] = rms;
+      Atomics.store(this.sabWords, 5, this.sabI32[0]);
+      this.sabF32[0] = peak;
+      Atomics.store(this.sabWords, 6, this.sabI32[0]);
+      const latency =
+        typeof this.engine.manifold_latency === 'function' ? this.engine.manifold_latency() : 0;
+      Atomics.store(this.sabWords, 7, latency | 0);
+    }
     if (this.io) {
       let offset = 0;
       for (let bus = 0; bus < outputs.length; bus++) {

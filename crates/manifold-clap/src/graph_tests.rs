@@ -912,6 +912,114 @@ fn original_graph_widget_gestures_reach_clap_and_saved_state() {
     unsafe { (*plugin).destroy.unwrap()(plugin) };
 }
 
+/// The zero-WebView editor: the plug-in's real presentation document is drawn
+/// by the native egui face, and a slider drag travels back through the same
+/// `EditorInbox` validation and lock-free gesture queue the WebView uses,
+/// reaching the host as one begin/value/end gesture and the saved state.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[test]
+fn native_egui_face_drag_reaches_clap_as_one_gesture() {
+    use manifold_native_gui::egui::{Event, Modifiers, PointerButton, Pos2};
+    use manifold_plugin_host::editor::EditorInbox;
+    let host = clap_host {
+        clap_version: CLAP_VERSION,
+        host_data: null_mut(),
+        name: c"Test host".as_ptr(),
+        vendor: c"Manifold".as_ptr(),
+        url: c"https://example.test".as_ptr(),
+        version: c"1".as_ptr(),
+        get_extension: None,
+        request_restart: None,
+        request_process: None,
+        request_callback: None,
+    };
+    let plugin =
+        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::GRAPH_ID.as_ptr()) };
+    assert!(unsafe { (*plugin).init.unwrap()(plugin) });
+    let instance = unsafe { get(plugin) }.unwrap();
+    instance
+        .gui
+        .created
+        .store(true, std::sync::atomic::Ordering::Release);
+    let mut document = instance.presentation().expect("presentation");
+    let control = document["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|control| control["discrete"] == false)
+        .expect("a continuous host control")
+        .clone();
+    let id = control["id"].as_u64().unwrap() as u32;
+    // An exported device's face names the parameter by path; the host slot
+    // stays a host identity the face resolves through `controls`.
+    document["device"] = serde_json::json!({
+        "name": "Native face",
+        "presentation": {"view": [{"id": "level", "type": "parameter",
+            "label": "Level", "path": "/voice/level"}]},
+        "endpoints": [{"path": "/voice/level", "nodeId": control["nodeId"],
+            "id": control["parameterId"], "min": control["min"], "max": control["max"]}],
+    });
+    let mut view = manifold_native_gui::PluginView::new(800, 600);
+    view.receive_line(&serde_json::json!({"kind": "state", "document": document}).to_string());
+    view.frame(0.0);
+    let background = [11, 17, 27, 255];
+    assert!(view.rgba().filter(|pixel| *pixel != background).count() > 1_000);
+    let rect: Vec<f32> = serde_json::from_value(
+        view.control_geometry()
+            .iter()
+            .find(|geometry| geometry["path"] == "/voice/level")
+            .expect("slider drawn")["rect"]
+            .clone(),
+    )
+    .unwrap();
+    let y = rect[1] + rect[3] / 2.;
+    let at = |fraction: f32| Pos2::new(rect[0] + rect[2] * fraction, y);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    view.push_event(Event::PointerMoved(at(0.1)));
+    view.push_event(button(at(0.1), true));
+    view.frame(0.1);
+    view.push_event(Event::PointerMoved(at(0.5)));
+    view.frame(0.15);
+    view.push_event(Event::PointerMoved(at(0.75)));
+    view.push_event(button(at(0.75), false));
+    view.frame(0.2);
+    view.frame(0.25);
+
+    let mut inbox = EditorInbox::new();
+    for line in view.take_outbound() {
+        if let Some(request) = inbox.decode(&line) {
+            crate::graph_gui::handle(instance, request);
+        }
+    }
+    let mut collected: Vec<(u16, u32, f64)> = Vec::new();
+    let output = clap_output_events {
+        ctx: &mut collected as *mut _ as *mut c_void,
+        try_push: Some(output_push),
+    };
+    unsafe { PARAMS.flush.unwrap()(plugin, null(), &output) };
+    let kinds: Vec<u16> = collected.iter().map(|(kind, _, _)| *kind).collect();
+    assert_eq!(kinds.first(), Some(&CLAP_EVENT_PARAM_GESTURE_BEGIN));
+    assert_eq!(kinds.last(), Some(&CLAP_EVENT_PARAM_GESTURE_END));
+    assert!(collected.iter().all(|(_, param, _)| *param == id));
+    let (_, _, dragged) = collected
+        .iter()
+        .rev()
+        .find(|(kind, _, _)| *kind == CLAP_EVENT_PARAM_VALUE)
+        .copied()
+        .expect("a value");
+    assert!((0.7..=0.8).contains(&dragged), "dragged to {dragged}");
+    let mut public = -1.;
+    assert!(unsafe { PARAMS.get_value.unwrap()(plugin, id, &mut public) });
+    assert!((public - dragged).abs() < 1e-6);
+    instance.gui.stop();
+    unsafe { (*plugin).destroy.unwrap()(plugin) };
+}
+
 #[test]
 fn dense_automation_and_wildcard_release_stay_inside_prepared_buffers() {
     let bank = Arc::new(ValueBank::from_slots(normalized_host_values(&slots(
@@ -2203,4 +2311,610 @@ fn clap_audio_callback_captures_sidechain_and_publishes_portable_sample() {
     assert_eq!(adopted_mailbox.max_frames(), 31 * 48_000);
     assert!(!Arc::ptr_eq(&old_mailbox, &adopted_mailbox));
     instance.deactivate();
+}
+
+#[test]
+fn clap_reports_pdc_latency_decodes_midi_cc_and_pitch_bend_and_forwards_transport() {
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    // Project containing phase-vocoder (2048-sample PDC), midi-input -> midi-bend & midi-cc,
+    // and synced LFO driven by DAW host transport.
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(2, "phase-vocoder").unwrap();
+    ws.add(4, "midi-input").unwrap();
+    ws.add(5, "midi-bend").unwrap();
+    ws.add(6, "midi-cc").unwrap();
+    ws.add(7, "lfo").unwrap();
+    ws.add(8, "attenuverter-bias").unwrap();
+    ws.add(9, "attenuverter-bias").unwrap();
+    ws.connect(1, "out", 2, "audio").unwrap();
+    ws.connect(2, "out", 3, "in").unwrap();
+    ws.connect(4, "out", 5, "midi").unwrap();
+    ws.connect(4, "out", 6, "midi").unwrap();
+    ws.connect(5, "out", 8, "cv").unwrap();
+    ws.connect(6, "out", 9, "cv").unwrap();
+    ws.connect(8, "out", 2, "parameter:0").unwrap();
+    ws.connect(9, "out", 2, "parameter:1").unwrap();
+    ws.connect(7, "out", 2, "parameter:2").unwrap();
+    ws.set_parameter(2, 3, 1.0).unwrap();
+    ws.set_parameter(6, 0, 1.0).unwrap();
+    ws.set_parameter(7, 2, 1.0).unwrap();
+    ws.set_parameter(7, 3, 4.0).unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    NativeProject::parse(&bytes).unwrap();
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000., 1, 256) });
+    assert!(unsafe { start(plugin) });
+
+    // 1. CLAP_EXT_LATENCY reports 2048 samples for phase-vocoder.
+    let ext = unsafe { (*plugin).get_extension.unwrap()(plugin, CLAP_EXT_LATENCY.as_ptr()) };
+    assert!(!ext.is_null(), "CLAP_EXT_LATENCY must be exposed");
+    let latency_ext = unsafe { &*(ext as *const clap_plugin_latency) };
+    let reported = unsafe { latency_ext.get.unwrap()(plugin) };
+    assert_eq!(reported, 2048, "phase-vocoder PDC must report 2048 samples");
+
+    // 2. CLAP_EVENT_MIDI pitch bend (max up = 16383) & CC1 mod wheel (127) + host transport 180 BPM.
+    let bend = clap_event_midi {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_midi>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_MIDI,
+            flags: 0,
+        },
+        port_index: 0,
+        data: [0xE0, 0x7F, 0x7F],
+    };
+    let cc1 = clap_event_midi {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_midi>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_MIDI,
+            flags: 0,
+        },
+        port_index: 0,
+        data: [0xB0, 1, 127],
+    };
+    let ptrs = vec![
+        &bend.header as *const clap_event_header,
+        &cc1.header as *const clap_event_header,
+    ];
+    let in_events = clap_input_events {
+        ctx: &ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    let transport = clap_sys::events::clap_event_transport {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_sys::events::clap_event_transport>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: clap_sys::events::CLAP_EVENT_TRANSPORT,
+            flags: 0,
+        },
+        flags: CLAP_TRANSPORT_IS_PLAYING
+            | CLAP_TRANSPORT_HAS_TEMPO
+            | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+            | CLAP_TRANSPORT_HAS_BEATS_TIMELINE,
+        song_pos_beats: 8 * CLAP_BEATTIME_FACTOR,
+        song_pos_seconds: 0,
+        tempo: 180.0,
+        tempo_inc: 0.0,
+        loop_start_beats: 0,
+        loop_end_beats: 0,
+        loop_start_seconds: 0,
+        loop_end_seconds: 0,
+        bar_start: 8 * CLAP_BEATTIME_FACTOR,
+        bar_number: 2,
+        tsig_num: 4,
+        tsig_denom: 4,
+    };
+    let in_l = [0.0f32; 256];
+    let in_r = [0.0f32; 256];
+    let mut out_l = [0.0f32; 256];
+    let mut out_r = [0.0f32; 256];
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 256,
+        transport: &transport,
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: null(),
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block) },
+        CLAP_PROCESS_CONTINUE
+    );
+    let runtime = unsafe { &*instance.current.load(Ordering::Acquire) };
+    // Verify synced LFO picked up 180 BPM from DAW transport.
+    assert_eq!(
+        runtime.prepared.processor.node_parameter_target(7, 4),
+        Some(180.0),
+        "synced LFO must lock to CLAP host transport tempo"
+    );
+    // Verify CLAP_EVENT_MIDI reached midi-bend & midi-cc (positive smoothed meter on nodes 8 & 9!).
+    let bend_val = runtime.prepared.processor.node_meter(8, 0).unwrap();
+    let cc_val = runtime.prepared.processor.node_meter(9, 0).unwrap();
+    assert!(
+        bend_val > 0.2,
+        "CLAP_EVENT_MIDI PitchBend (16383) must drive midi-bend > 0.2, got {bend_val}"
+    );
+    assert!(
+        cc_val > 0.2,
+        "CLAP_EVENT_MIDI CC1 (127) must drive midi-cc > 0.2, got {cc_val}"
+    );
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
+
+#[test]
+fn clap_multi_midi_in_merge_note_split_and_midi_out() {
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "midi-input").unwrap();
+    ws.add(5, "midi-input").unwrap();
+    ws.add(6, "midi-merge").unwrap();
+    ws.add(7, "midi-note-split").unwrap();
+    ws.add(8, "midi-output").unwrap();
+    ws.add(9, "midi-output").unwrap();
+    ws.connect(1, "out", 3, "in").unwrap();
+    ws.connect(4, "out", 6, "in-1").unwrap();
+    ws.connect(5, "out", 6, "in-2").unwrap();
+    ws.connect(6, "out", 7, "midi").unwrap();
+    ws.connect(7, "low", 8, "midi").unwrap();
+    ws.connect(7, "high", 9, "midi").unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000., 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let ext = unsafe { (*plugin).get_extension.unwrap()(plugin, CLAP_EXT_NOTE_PORTS.as_ptr()) };
+    let note_ports = unsafe { &*(ext as *const clap_plugin_note_ports) };
+    assert_eq!(unsafe { note_ports.count.unwrap()(plugin, true) }, 2);
+    assert_eq!(unsafe { note_ports.count.unwrap()(plugin, false) }, 2);
+
+    // Send low note (48) on port 0 and high note (72) on port 1.
+    let low = clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time: 4,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_ON,
+            flags: 0,
+        },
+        note_id: -1,
+        port_index: 0,
+        channel: 0,
+        key: 48,
+        velocity: 0.8,
+    };
+    let high = clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time: 8,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_ON,
+            flags: 0,
+        },
+        note_id: -1,
+        port_index: 1,
+        channel: 0,
+        key: 72,
+        velocity: 0.9,
+    };
+    let ptrs = vec![
+        &low.header as *const clap_event_header,
+        &high.header as *const clap_event_header,
+    ];
+    let in_events = clap_input_events {
+        ctx: &ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    let mut captured: Vec<(u32, i16, i16)> = Vec::new();
+    unsafe extern "C" fn capture_note_out(
+        list: *const clap_output_events,
+        header: *const clap_event_header,
+    ) -> bool {
+        let out = unsafe { &mut *((*list).ctx as *mut Vec<(u32, i16, i16)>) };
+        let h = unsafe { &*header };
+        if h.type_ == CLAP_EVENT_NOTE_ON {
+            let note = unsafe { &*(header as *const clap_event_note) };
+            out.push((h.time, note.port_index, note.key));
+        }
+        true
+    }
+    let out_events = clap_output_events {
+        ctx: &mut captured as *mut _ as *mut c_void,
+        try_push: Some(capture_note_out),
+    };
+    let in_l = [0.0f32; 128];
+    let in_r = [0.0f32; 128];
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 128,
+        transport: null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block) },
+        CLAP_PROCESS_CONTINUE
+    );
+    assert_eq!(captured, vec![(4, 0, 48), (8, 1, 72)]);
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
+
+#[test]
+fn clap_per_note_expression_and_mpe_dialect() {
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "midi-input").unwrap();
+    ws.add(5, "voice-synth").unwrap();
+    ws.connect(4, "out", 5, "midi").unwrap();
+    ws.connect(5, "out", 3, "in").unwrap();
+    ws.set_parameter(5, 0, 0.0).unwrap(); // Sine
+    ws.set_parameter(5, 1, 0.001).unwrap(); // Fast attack
+    ws.set_parameter(5, 3, 1.0).unwrap(); // Sustain = 1
+    ws.set_parameter(5, 5, 1.0).unwrap(); // Level = 1
+    let bytes = ws.to_project_json().unwrap();
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000., 1, 1024) });
+    assert!(unsafe { start(plugin) });
+
+    // Verify CLAP_NOTE_DIALECT_MIDI_MPE is advertised on note port 0.
+    let ext = unsafe { (*plugin).get_extension.unwrap()(plugin, CLAP_EXT_NOTE_PORTS.as_ptr()) };
+    let note_ports = unsafe { &*(ext as *const clap_plugin_note_ports) };
+    let mut info: clap_note_port_info = unsafe { std::mem::zeroed() };
+    assert!(unsafe { note_ports.get.unwrap()(plugin, 0, true, &mut info) });
+    assert_ne!(
+        info.supported_dialects & CLAP_NOTE_DIALECT_MIDI_MPE,
+        0,
+        "CLAP note port must advertise MPE dialect"
+    );
+
+    // Trigger C4 (60) + E4 (64), bend C4 +7st -> G4 (392 Hz), mute E4 via CLAP_EVENT_NOTE_EXPRESSION.
+    let on_c4 = clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_ON,
+            flags: 0,
+        },
+        note_id: 1,
+        port_index: 0,
+        channel: 0,
+        key: 60,
+        velocity: 1.0,
+    };
+    let on_e4 = clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_ON,
+            flags: 0,
+        },
+        note_id: 2,
+        port_index: 0,
+        channel: 0,
+        key: 64,
+        velocity: 1.0,
+    };
+    let bend_c4 = clap_event_note_expression {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note_expression>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_EXPRESSION,
+            flags: 0,
+        },
+        expression_id: 2, // CLAP_NOTE_EXPRESSION_TUNING
+        note_id: 1,
+        port_index: 0,
+        channel: 0,
+        key: 60,
+        value: 7.0,
+    };
+    let mute_e4 = clap_event_note_expression {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note_expression>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_EXPRESSION,
+            flags: 0,
+        },
+        expression_id: 0, // CLAP_NOTE_EXPRESSION_VOLUME
+        note_id: 2,
+        port_index: 0,
+        channel: 0,
+        key: 64,
+        value: 0.0,
+    };
+    let ptrs = vec![
+        &on_c4.header as *const clap_event_header,
+        &on_e4.header as *const clap_event_header,
+        &bend_c4.header as *const clap_event_header,
+        &mute_e4.header as *const clap_event_header,
+    ];
+    let in_events = clap_input_events {
+        ctx: &ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    let empty_ptrs: Vec<*const clap_event_header> = Vec::new();
+    let empty_events = clap_input_events {
+        ctx: &empty_ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+
+    let in_l = [0.0f32; 1024];
+    let in_r = [0.0f32; 1024];
+    let mut out_l = [0.0f32; 1024];
+    let mut out_r = [0.0f32; 1024];
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    // Block 0: trigger notes + expressions (past attack).
+    let block0 = clap_process {
+        steady_time: 0,
+        frames_count: 1024,
+        transport: null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: null(),
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block0) },
+        CLAP_PROCESS_CONTINUE
+    );
+    // Blocks 1..5: collect 4096 steady samples and check DFT peak at G4 (392 Hz).
+    let mut captured_audio = Vec::with_capacity(4096);
+    for _ in 0..4 {
+        let block = clap_process {
+            steady_time: 0,
+            frames_count: 1024,
+            transport: null(),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: &empty_events,
+            out_events: null(),
+        };
+        assert_eq!(
+            unsafe { (*plugin).process.unwrap()(plugin, &block) },
+            CLAP_PROCESS_CONTINUE
+        );
+        captured_audio.extend_from_slice(&out_l);
+    }
+    let dft = |freq: f64| -> f64 {
+        let n = captured_audio.len();
+        let (mut re, mut im) = (0.0, 0.0);
+        for (k, &s) in captured_audio.iter().enumerate() {
+            let w = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * k as f64 / n as f64).cos());
+            let a = 2.0 * std::f64::consts::PI * freq * k as f64 / 48_000.0;
+            re += f64::from(s) * w * a.cos();
+            im -= f64::from(s) * w * a.sin();
+        }
+        (re * re + im * im).sqrt()
+    };
+    let mag_c4 = dft(261.6256);
+    let mag_e4 = dft(329.6276);
+    let mag_g4 = dft(391.9954);
+    assert!(
+        mag_g4 > 300.0 && mag_g4 > mag_c4 * 50.0 && mag_g4 > mag_e4 * 50.0,
+        "CLAP per-note expression must render pure G4 (392 Hz): C4={mag_c4:.1}, E4={mag_e4:.1}, G4={mag_g4:.1}"
+    );
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
+
+#[test]
+fn clap_param_mod_modulates_dsp_nondestructively_without_altering_host_value() {
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.5).unwrap(); // base gain = 0.5 (normalized = 0.25 of 0..2)
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000., 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let id = HOST_SLOT_BASE;
+    let mut info: clap_param_info = unsafe { std::mem::zeroed() };
+    assert!(unsafe { PARAMS.get_info.unwrap()(plugin, 0, &mut info) });
+    assert_ne!(
+        info.flags & CLAP_PARAM_IS_MODULATABLE,
+        0,
+        "CLAP parameter must advertise CLAP_PARAM_IS_MODULATABLE"
+    );
+
+    let mut before_val = -1.0;
+    assert!(unsafe { PARAMS.get_value.unwrap()(plugin, id, &mut before_val) });
+
+    // Send non-destructive +0.25 normalized modulation -> gain moves 0.5 -> 1.0 in DSP,
+    // while PARAMS.get_value() stays untouched at `before_val`!
+    let mod_ev = clap_event_param_mod {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_param_mod>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_PARAM_MOD,
+            flags: 0,
+        },
+        param_id: id,
+        cookie: null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        amount: 0.25,
+    };
+    let ptrs = vec![&mod_ev.header as *const clap_event_header];
+    let in_events = clap_input_events {
+        ctx: &ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    let in_l = [1.0f32; 128];
+    let in_r = [1.0f32; 128];
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 128,
+        transport: null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: null(),
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block) },
+        CLAP_PROCESS_CONTINUE
+    );
+
+    let runtime = unsafe { &*instance.current.load(Ordering::Acquire) };
+    // Gain param range is 0..=8.0: base 0.5 (norm 0.0625) + 0.25 mod = norm 0.3125 => 2.5!
+    let dsp_target = runtime
+        .prepared
+        .processor
+        .node_parameter_target(4, 0)
+        .unwrap();
+    assert!(
+        (dsp_target - 2.5).abs() < 1e-4,
+        "CLAP_EVENT_PARAM_MOD must shift live DSP gain from 0.5 to 2.5, got {dsp_target}"
+    );
+    let mut after_val = -1.0;
+    assert!(unsafe { PARAMS.get_value.unwrap()(plugin, id, &mut after_val) });
+    assert!(
+        (after_val - before_val).abs() < 1e-6,
+        "CLAP_EVENT_PARAM_MOD must be non-destructive to host value: before={before_val}, after={after_val}"
+    );
+
+    // Clearing modulation (amount = 0.0) restores live DSP cleanly to base 0.5!
+    let clear_mod = clap_event_param_mod {
+        amount: 0.0,
+        ..mod_ev
+    };
+    let clear_ptrs = vec![&clear_mod.header as *const clap_event_header];
+    let clear_events = clap_input_events {
+        ctx: &clear_ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    let clear_block = clap_process {
+        in_events: &clear_events,
+        ..block
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &clear_block) },
+        CLAP_PROCESS_CONTINUE
+    );
+    let restored = runtime
+        .prepared
+        .processor
+        .node_parameter_target(4, 0)
+        .unwrap();
+    assert!(
+        (restored - 0.5).abs() < 1e-4,
+        "clearing CLAP_EVENT_PARAM_MOD must restore base gain 0.5, got {restored}"
+    );
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
 }

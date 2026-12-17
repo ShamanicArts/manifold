@@ -5,15 +5,21 @@
 
 const FX_TYPES = Object.freeze([
   'allpass',
+  'analog-filter',
   'bit-crusher',
   'chorus',
   'comb',
   'compressor',
+  'diffuser',
   'distortion',
+  'early-reflections',
+  'fdn-tank',
   'formant-filter',
   'frequency-shift',
   'limiter',
   'mid-side',
+  'mod-delay',
+  'modal-bank',
   'multitap-delay',
   'noise-gate',
   'phaser',
@@ -27,7 +33,11 @@ const FX_TYPES = Object.freeze([
   'stutter',
   'transient-shaper',
   'wave-shaper',
+  'wavefolder',
 ]);
+
+// Modern synthesis generators served by `packs/manifold-synth.wasm` over `manifold-node-v1`.
+const SYNTH_TYPES = Object.freeze(['fm-operator', 'wavetable-osc']);
 
 // Spectral, phase-vocoder, granular, and additive/partial nodes served by
 // `packs/manifold-spectral.wasm` over `manifold-node-v1` (incl. `SignalKind::Partials`).
@@ -75,12 +85,18 @@ const LOOPER_TYPES = Object.freeze([
  */
 export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   allpass: Object.freeze(['maxDelayMs']),
+  'analog-filter': Object.freeze(['oversample']),
   comb: Object.freeze(['maxDelayMs']),
+  distortion: Object.freeze(['oversample']),
+  limiter: Object.freeze(['lookaheadMs', 'truePeak']),
   'loop-capture': Object.freeze(['capacitySeconds', 'mix']),
   'loop-layer': Object.freeze(['capacitySeconds']),
+  'wave-shaper': Object.freeze(['oversample']),
+  wavefolder: Object.freeze(['oversample']),
   'main-voice-bank': Object.freeze(['fftOrder']),
   'retrospective-capture': Object.freeze(['capacitySeconds']),
   'mid-side': Object.freeze(['mode', 'width']),
+  'mod-delay': Object.freeze(['maxDelayMs']),
   'spectrum-analyzer': Object.freeze(['sensitivity', 'smoothing']),
   'fft-spectrum': Object.freeze(['smoothing', 'floorDb']),
 });
@@ -93,6 +109,11 @@ export const PACK_MANIFEST = Object.freeze({
     id: 'manifold-fx',
     url: new URL('./runtime/packs/manifold-fx.wasm', import.meta.url),
     types: packTypes(FX_TYPES),
+  }),
+  'manifold-synth': Object.freeze({
+    id: 'manifold-synth',
+    url: new URL('./runtime/packs/manifold-synth.wasm', import.meta.url),
+    types: packTypes(SYNTH_TYPES),
   }),
   'manifold-spectral': Object.freeze({
     id: 'manifold-spectral',
@@ -174,4 +195,28 @@ export function resolveRequiredPackUrls(graph) {
     }
   }
   return urls;
+}
+
+/**
+ * Official pack ids (`manifold-fx`, …) a graph needs, or `null` when a node
+ * names a `manifold/*` type no catalog entry maps (link every pack then).
+ * Native exports turn these into `pack-*` Cargo features.
+ */
+export function resolveRequiredPackIds(graph) {
+  const ids = new Set();
+  for (const node of graph?.nodes ?? []) {
+    const entry = TYPE_TO_PACK.get(node.type);
+    if (entry) {
+      ids.add(entry.pack.id);
+      continue;
+    }
+    const external = [node.type, node.typeId].find(
+      (value) => typeof value === 'string' && value.startsWith('manifold/'),
+    );
+    if (!external) continue;
+    const owner = [...TYPE_TO_PACK.values()].find((e) => e.externalTypeId === external);
+    if (!owner) return null;
+    ids.add(owner.pack.id);
+  }
+  return [...ids].sort();
 }
