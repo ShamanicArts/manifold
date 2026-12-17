@@ -1,18 +1,226 @@
-.manifold-project-view{display:grid;grid-template-columns:1fr;gap:12px;min-height:220px;padding:12px;border:1px solid #35435e;border-radius:8px;background:#14182b;color:#dae1f0;font-family:system-ui,sans-serif}
-.manifold-project-view.has-response{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.manifold-responses:empty{display:none}.manifold-responses,.manifold-controls{min-width:0}.manifold-controls{display:flex;flex-direction:column;gap:12px}.manifold-filter-response{width:100%;height:190px;touch-action:none}.manifold-slider{height:24px}.manifold-slider canvas{width:100%;height:100%}.manifold-filter-response,.manifold-slider canvas{display:block;max-width:100%}
-.manifold-choice{display:grid;grid-template-columns:112px minmax(0,1fr);align-items:center;gap:8px;font-size:12px;color:#b8c4dc}
-.manifold-choice-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.manifold-controls select{font:inherit;width:100%;min-width:0;padding:4px 8px;background:#162131;color:#dae1f0;border:1px solid #344159;border-radius:4px}
-.manifold-presets{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;padding-bottom:8px;border-bottom:1px solid #26314a}
-.manifold-preset{font:600 11.5px system-ui,sans-serif;padding:5px 10px;border-radius:6px;border:1px solid #344159;background:#162131;color:#c9d4ea;cursor:pointer;white-space:nowrap}
-.manifold-preset:hover{border-color:#6377a3;background:#1e2b42;color:#f1f5ff}
-.manifold-preset.active{border-color:#a78bfa;background:#312659;color:#f5f3ff}
+@import './manifold-ui.css';
 
-.manifold-controls.has-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.manifold-controls>section{display:flex;flex-direction:column;gap:10px;min-width:0}.manifold-controls h3{font-size:12px;color:#bba2e8;margin:0 0 2px;letter-spacing:0.02em}
-.manifold-curve{display:block;width:100%;height:132px;border:1px solid #1a1a3a;border-radius:6px}.manifold-controls>section:has(.manifold-curve){grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.manifold-controls>section:has(.manifold-curve)>h3{grid-column:1/-1}
+.manifold-project-view {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  min-height: 200px;
+  padding: 12px;
+  border: 1px solid #35435e;
+  border-radius: 6px;
+  background: #14182b;
+  color: #dae1f0;
+  font-family:
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+}
 
-.manifold-keyboard{display:flex;height:110px;gap:1px;outline:none;touch-action:none}.manifold-keyboard:focus-visible{outline:2px solid #a78bfa}.manifold-keyboard button{min-width:0;flex:1;padding:0;font-size:8px;border:1px solid #354259;border-radius:0 0 3px 3px;display:flex;align-items:end;justify-content:center}.manifold-keyboard .white-key{background:#d5dce7;color:#192034}.manifold-keyboard .black-key{background:#172034;height:68%;color:white}.manifold-keyboard button.active{background:#a78bfa}.manifold-controls>section:has(.manifold-keyboard){grid-column:1/-1}
+.manifold-project-view.has-response {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
 
-.manifold-controls.has-groups > .curves-only { grid-column: 1 / -1; }
+.manifold-responses:empty {
+  display: none;
+}
 
-.manifold-controls > .curves-only > canvas:only-of-type { grid-column: 1 / -1; }
+.manifold-responses,
+.manifold-controls {
+  min-width: 0;
+}
+
+.manifold-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.manifold-filter-response {
+  width: 100%;
+  height: 190px;
+  touch-action: none;
+}
+
+.manifold-slider {
+  height: 24px;
+}
+
+.manifold-slider canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.manifold-filter-response,
+.manifold-slider canvas {
+  display: block;
+  max-width: 100%;
+}
+
+.manifold-choice {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.manifold-choice-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manifold-controls select {
+  font:
+    500 12px/1 system-ui,
+    sans-serif;
+  height: 26px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 8px;
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #384963;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.manifold-controls select:hover {
+  background: #263449;
+  border-color: #4b6182;
+}
+
+.manifold-controls select:focus-visible {
+  outline: 1.5px solid #38bdf8;
+  outline-offset: 1px;
+}
+
+.manifold-presets {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #26314a;
+}
+
+.manifold-preset {
+  font:
+    600 11.5px/1 system-ui,
+    sans-serif;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid #384963;
+  background: #1e293b;
+  color: #cbd5e1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.manifold-preset:hover {
+  border-color: #6377a3;
+  background: #27364d;
+  color: #f8fafc;
+}
+
+.manifold-preset.active {
+  border-color: #a78bfa;
+  background: #312659;
+  color: #f5f3ff;
+}
+
+.manifold-controls.has-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.manifold-controls > section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.manifold-controls h3 {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #bba2e8;
+  margin: 0 0 2px;
+}
+
+.manifold-curve {
+  display: block;
+  width: 100%;
+  height: 132px;
+  border: 1px solid #1a1a3a;
+  border-radius: 4px;
+}
+
+.manifold-controls > section:has(.manifold-curve) {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.manifold-controls > section:has(.manifold-curve) > h3 {
+  grid-column: 1 / -1;
+}
+
+.manifold-keyboard {
+  display: flex;
+  height: 110px;
+  gap: 1px;
+  outline: none;
+  touch-action: none;
+}
+
+.manifold-keyboard:focus-visible {
+  outline: 2px solid #a78bfa;
+}
+
+.manifold-keyboard button {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  font-size: 8px;
+  border: 1px solid #354259;
+  border-radius: 0 0 3px 3px;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+}
+
+.manifold-keyboard .white-key {
+  background: #d5dce7;
+  color: #192034;
+}
+
+.manifold-keyboard .black-key {
+  background: #172034;
+  height: 68%;
+  color: white;
+}
+
+.manifold-keyboard button.active {
+  background: #a78bfa;
+}
+
+.manifold-controls > section:has(.manifold-keyboard) {
+  grid-column: 1 / -1;
+}
+
+.manifold-controls.has-groups > .curves-only {
+  grid-column: 1 / -1;
+}
+
+.manifold-controls > .curves-only > canvas:only-of-type {
+  grid-column: 1 / -1;
+}

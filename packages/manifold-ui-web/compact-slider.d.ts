@@ -26,3 +26,34 @@ export function mountCompactSlider(
 };
 export function rgba(colour: number | string): string;
 export function brighten(hex: string, amount: number): string;
+export function darken(hex: string, amount: number): string;
+export function fillRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+  color: number | string,
+): void;
+export function strokeRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+  color: number | string,
+  thickness?: number,
+): void;
+export function drawText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  color: number | string,
+  align: 'left' | 'center' | 'right',
+  fontSize: number,
+): void;

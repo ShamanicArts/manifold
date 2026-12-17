@@ -1,0 +1,343 @@
+/* Manifold House UI Stylesheet
+ * Grounded in Manifold's signed-off slate-navy card & canvas widget grammar
+ * (my-plugin-experiment/manifold/ui/widgets + crates/manifold-ui + manifold-studio).
+ */
+
+:root {
+  --mf-bg: #0b1120;
+  --mf-surface: #14182b;
+  --mf-surface-alt: #111827;
+  --mf-well: #0d1420;
+  --mf-control: #1e293b;
+  --mf-control-hover: #263449;
+  --mf-border: #35435e;
+  --mf-border-soft: #26314a;
+  --mf-grid: #1a1a3a;
+  --mf-text: #f8fafc;
+  --mf-text-secondary: #dae1f0;
+  --mf-text-muted: #94a3b8;
+  --mf-accent: #38bdf8;
+  --mf-violet: #a78bfa;
+  --mf-cyan: #22d3ee;
+  --mf-green: #4ade80;
+  --mf-amber: #fbbf24;
+  --mf-pink: #f472b6;
+  --mf-rose: #fda4af;
+  --mf-danger: #ef4444;
+  --mf-radius-card: 6px;
+  --mf-radius-control: 4px;
+  --mf-radius-slider: 2px;
+  --mf-font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --mf-mono: ui-monospace, 'SFMono-Regular', 'IBM Plex Mono', Menlo, monospace;
+}
+
+.mf-app,
+.mf-app * {
+  box-sizing: border-box;
+}
+
+.mf-app {
+  margin: 0;
+  background: var(--mf-bg);
+  color: var(--mf-text-secondary);
+  font: 13px/1.4 var(--mf-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Header bar */
+.mf-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: #0f1525;
+  border-bottom: 1px solid var(--mf-border-soft);
+}
+
+.mf-brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.mf-brand-wordmark {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--mf-violet);
+}
+
+.mf-brand strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mf-text);
+  letter-spacing: -0.01em;
+}
+
+.mf-brand span.mf-sub {
+  font-size: 12px;
+  color: var(--mf-text-muted);
+}
+
+.mf-spacer {
+  flex: 1 1 auto;
+}
+
+.mf-main {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 14px 16px 20px;
+  display: grid;
+  gap: 14px;
+}
+
+/* Cards / module panels matching crates/manifold-ui Frame (#14182b, 1px #35435e) */
+.mf-card {
+  background: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mf-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--mf-border-soft);
+}
+
+.mf-card-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mf-text);
+}
+
+.mf-card-meta {
+  font-size: 11px;
+  color: var(--mf-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Grid helpers */
+.mf-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.mf-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.mf-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mf-span-full {
+  grid-column: 1 / -1;
+}
+
+.mf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Status line */
+.mf-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--mf-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mf-text-muted);
+  flex: none;
+}
+
+.mf-status.live {
+  color: var(--mf-green);
+}
+
+.mf-status.live::before {
+  background: var(--mf-green);
+}
+
+.mf-status.warn {
+  color: var(--mf-amber);
+}
+
+.mf-status.warn::before {
+  background: var(--mf-amber);
+}
+
+.mf-status.err {
+  color: var(--mf-danger);
+}
+
+.mf-status.err::before {
+  background: var(--mf-danger);
+}
+
+.mf-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--mf-text-muted);
+}
+
+/* Canvas widget slots */
+.mf-slider,
+.mf-dropdown,
+.mf-toggle,
+.mf-segmented,
+.mf-button {
+  position: relative;
+  height: 28px;
+  min-width: 0;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+  cursor: pointer;
+}
+
+.mf-slider {
+  height: 24px;
+  cursor: ew-resize;
+}
+
+.mf-numberbox {
+  position: relative;
+  height: 34px;
+  min-width: 0;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+  cursor: ns-resize;
+}
+
+.mf-knob {
+  position: relative;
+  width: 68px;
+  height: 76px;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+  cursor: ns-resize;
+}
+
+.mf-xypad {
+  position: relative;
+  width: 100%;
+  height: 188px;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+  cursor: crosshair;
+}
+
+.mf-meter {
+  position: relative;
+  min-width: 0;
+  height: 12px;
+}
+
+.mf-meter.vertical {
+  width: 14px;
+  height: 120px;
+}
+
+.mf-slider:focus-visible,
+.mf-dropdown:focus-visible,
+.mf-toggle:focus-visible,
+.mf-segmented:focus-visible,
+.mf-numberbox:focus-visible,
+.mf-button:focus-visible,
+.mf-knob:focus-visible,
+.mf-xypad:focus-visible {
+  outline: 1.5px solid var(--mf-accent);
+  outline-offset: 1px;
+  border-radius: var(--mf-radius-control);
+}
+
+.mf-slider canvas,
+.mf-dropdown canvas,
+.mf-toggle canvas,
+.mf-segmented canvas,
+.mf-numberbox canvas,
+.mf-button canvas,
+.mf-knob canvas,
+.mf-xypad canvas,
+.mf-meter canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mf-dropdown-overlay {
+  border-radius: var(--mf-radius-control);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.mf-numberbox-input {
+  position: absolute;
+  inset: 2px 26px;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid var(--mf-accent);
+  border-radius: 3px;
+  text-align: center;
+  font: 600 12px/1 var(--mf-font);
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  padding: 0 4px;
+}
+
+.mf-scope {
+  display: block;
+  width: 100%;
+  height: 112px;
+  background: var(--mf-well);
+  border: 1px solid var(--mf-grid);
+  border-radius: var(--mf-radius-control);
+}
+
+/* Segmented row with optional left caption */
+.mf-labeled-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mf-labeled-caption {
+  font-size: 11.5px;
+  color: var(--mf-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

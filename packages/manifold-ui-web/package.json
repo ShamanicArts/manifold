@@ -19,6 +19,15 @@
       "types": "./compact-slider.d.ts",
       "default": "./compact-slider.js"
     },
+    "./dropdown": {
+      "types": "./dropdown.d.ts",
+      "default": "./dropdown.js"
+    },
+    "./widgets": {
+      "types": "./widgets.d.ts",
+      "default": "./widgets.js"
+    },
+    "./manifold-ui.css": "./manifold-ui.css",
     "./project-view": {
       "types": "./project-view.d.ts",
       "default": "./project-view.js"
@@ -55,6 +64,11 @@
     "filter.d.ts",
     "compact-slider.js",
     "compact-slider.d.ts",
+    "dropdown.js",
+    "dropdown.d.ts",
+    "widgets.js",
+    "widgets.d.ts",
+    "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",
     "project-view.css",
