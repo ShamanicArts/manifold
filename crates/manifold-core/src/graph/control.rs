@@ -838,11 +838,10 @@ impl ExecutionPlan {
                 break;
             }
         }
-        self.has_modulated_nodes = self
-            .nodes
-            .iter()
-            .any(|node| node.active && !node.modulated.is_empty())
-            || !self.feedback_buses.is_empty();
+        self.has_modulated_nodes = super::compile::refresh_voice_owners_and_sub_block(
+            &mut self.nodes,
+            !self.feedback_buses.is_empty(),
+        );
         self.recompute_latency();
         Ok(())
     }

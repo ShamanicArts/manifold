@@ -554,6 +554,36 @@ impl ExecutionPlan {
             if !self.nodes[index].active {
                 continue;
             }
+            if let Some((alloc_idx, voice_idx)) = self.nodes[index].voice_owner {
+                let allow_post_release = self.nodes[index].voice_sleep_post_release;
+                let sleeping = match &self.nodes[alloc_idx].kernel {
+                    Kernel::VoiceAllocator(alloc) => {
+                        let has_level = self.nodes[alloc_idx]
+                            .sources
+                            .get(1 + voice_idx)
+                            .is_some_and(|s| s.is_some());
+                        alloc.is_voice_sleeping(voice_idx, has_level, allow_post_release)
+                    }
+                    _ => false,
+                };
+                if sleeping {
+                    let slot = self.nodes[index].scratch_slot;
+                    let buf = &mut self.scratch_pool[slot];
+                    buf[..frames].fill(0.0);
+                    buf[self.max_frames..self.max_frames + frames].fill(0.0);
+                    for extra in &mut self.nodes[index].additional_outputs {
+                        extra[..frames].fill(0.0);
+                        extra[self.max_frames..self.max_frames + frames].fill(0.0);
+                    }
+                    if !self.nodes[index].ambisonics_output.is_empty() {
+                        for ch in 0..crate::FOA_CHANNELS {
+                            let base = ch * self.max_frames;
+                            self.nodes[index].ambisonics_output[base..base + frames].fill(0.0);
+                        }
+                    }
+                    continue;
+                }
+            }
             if matches!(self.nodes[index].kernel, Kernel::CvFeedback) {
                 // Copy the source's previous-span output; it may sit anywhere
                 // in the order. The scratch swap allocates nothing.
@@ -854,45 +884,90 @@ impl ExecutionPlan {
                     let a_right = source(0, 1);
                     let b_left = source(1, 0);
                     let b_right = source(1, 1);
-                    for frame in 0..frames {
-                        for index in 0..3 {
-                            state.current[index] +=
-                                (state.target[index] - state.current[index]) * state.smoothing;
-                        }
+                    let steady = (0..3)
+                        .all(|index| (state.target[index] - state.current[index]).abs() <= 1e-6);
+                    if steady {
                         let t = (0.5 * (state.current[0] + 1.0)).clamp(0.0, 1.0);
-                        let linear_a = 1.0 - t;
-                        let linear_b = t;
-                        let power_a = (0.5 * std::f32::consts::PI * t).cos();
-                        let power_b = (0.5 * std::f32::consts::PI * t).sin();
+                        let (power_b, power_a) = (0.5 * std::f32::consts::PI * t).sin_cos();
                         let curve = state.current[1].clamp(0.0, 1.0);
-                        let gain_a = linear_a * (1.0 - curve) + power_a * curve;
-                        let gain_b = linear_b * (1.0 - curve) + power_b * curve;
+                        let gain_a = (1.0 - t) * (1.0 - curve) + power_a * curve;
+                        let gain_b = t * (1.0 - curve) + power_b * curve;
                         let mix = state.current[2];
-                        let dry = 1.0 - mix;
-                        left[frame] = a_left[frame] * dry
-                            + (a_left[frame] * gain_a + b_left[frame] * gain_b) * mix;
-                        right[frame] = a_right[frame] * dry
-                            + (a_right[frame] * gain_a + b_right[frame] * gain_b) * mix;
+                        let total_a = (1.0 - mix) + gain_a * mix;
+                        let total_b = gain_b * mix;
+                        for frame in 0..frames {
+                            left[frame] = a_left[frame] * total_a + b_left[frame] * total_b;
+                            right[frame] = a_right[frame] * total_a + b_right[frame] * total_b;
+                        }
+                    } else {
+                        for frame in 0..frames {
+                            for index in 0..3 {
+                                state.current[index] +=
+                                    (state.target[index] - state.current[index]) * state.smoothing;
+                            }
+                            let t = (0.5 * (state.current[0] + 1.0)).clamp(0.0, 1.0);
+                            let (power_b, power_a) = (0.5 * std::f32::consts::PI * t).sin_cos();
+                            let curve = state.current[1].clamp(0.0, 1.0);
+                            let gain_a = (1.0 - t) * (1.0 - curve) + power_a * curve;
+                            let gain_b = t * (1.0 - curve) + power_b * curve;
+                            let mix = state.current[2];
+                            let dry = 1.0 - mix;
+                            left[frame] = a_left[frame] * dry
+                                + (a_left[frame] * gain_a + b_left[frame] * gain_b) * mix;
+                            right[frame] = a_right[frame] * dry
+                                + (a_right[frame] * gain_a + b_right[frame] * gain_b) * mix;
+                        }
                     }
                 }
                 Kernel::Mixer(state) => {
-                    for frame in 0..frames {
-                        let mut out_left = 0.0;
-                        let mut out_right = 0.0;
-                        for bus in 0..state.gains.len() {
-                            state.gains[bus] +=
-                                (state.target_gains[bus] - state.gains[bus]) * state.smoothing;
-                            state.pans[bus] +=
-                                (state.target_pans[bus] - state.pans[bus]) * state.smoothing;
-                            let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
-                            let pan_left = (0.5 * std::f32::consts::PI * t).cos();
-                            let pan_right = (0.5 * std::f32::consts::PI * t).sin();
-                            out_left += source(bus, 0)[frame] * state.gains[bus] * pan_left;
-                            out_right += source(bus, 1)[frame] * state.gains[bus] * pan_right;
+                    let bus_count = state.gains.len();
+                    let steady = (state.target_master - state.master).abs() <= 1e-6
+                        && (0..bus_count).all(|bus| {
+                            (state.target_gains[bus] - state.gains[bus]).abs() <= 1e-6
+                                && (state.target_pans[bus] - state.pans[bus]).abs() <= 1e-6
+                        });
+                    if steady {
+                        left[..frames].fill(0.0);
+                        right[..frames].fill(0.0);
+                        let master = state.master;
+                        if master.abs() > 1e-7 {
+                            for bus in 0..bus_count {
+                                let g = state.gains[bus] * master;
+                                if g.abs() <= 1e-7 {
+                                    continue;
+                                }
+                                let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
+                                let (pan_right, pan_left) =
+                                    (0.5 * std::f32::consts::PI * t).sin_cos();
+                                let gl = g * pan_left;
+                                let gr = g * pan_right;
+                                let src_l = source(bus, 0);
+                                let src_r = source(bus, 1);
+                                for frame in 0..frames {
+                                    left[frame] += src_l[frame] * gl;
+                                    right[frame] += src_r[frame] * gr;
+                                }
+                            }
                         }
-                        state.master += (state.target_master - state.master) * state.smoothing;
-                        left[frame] = out_left * state.master;
-                        right[frame] = out_right * state.master;
+                    } else {
+                        for frame in 0..frames {
+                            let mut out_left = 0.0;
+                            let mut out_right = 0.0;
+                            for bus in 0..bus_count {
+                                state.gains[bus] +=
+                                    (state.target_gains[bus] - state.gains[bus]) * state.smoothing;
+                                state.pans[bus] +=
+                                    (state.target_pans[bus] - state.pans[bus]) * state.smoothing;
+                                let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
+                                let (pan_right, pan_left) =
+                                    (0.5 * std::f32::consts::PI * t).sin_cos();
+                                out_left += source(bus, 0)[frame] * state.gains[bus] * pan_left;
+                                out_right += source(bus, 1)[frame] * state.gains[bus] * pan_right;
+                            }
+                            state.master += (state.target_master - state.master) * state.smoothing;
+                            left[frame] = out_left * state.master;
+                            right[frame] = out_right * state.master;
+                        }
                     }
                 }
                 Kernel::Svf(filter) => {
@@ -1207,12 +1282,11 @@ impl ExecutionPlan {
                 }
                 Kernel::Oscillator(oscillator) => {
                     let sync = current.sources[0].map(|_| source(0, 0));
-                    for frame in 0..frames {
-                        let value =
-                            oscillator.process_stereo_sample(sync.map(|samples| samples[frame]));
-                        left[frame] = value[0];
-                        right[frame] = value[1];
-                    }
+                    oscillator.process_stereo_block(
+                        sync,
+                        &mut left[..frames],
+                        &mut right[..frames],
+                    );
                 }
                 Kernel::AdsrEnvelope(envelope) => {
                     let from_left = source(0, 0);

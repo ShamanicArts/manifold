@@ -69,6 +69,18 @@ export interface AudioComparison {
   readonly b: AudioStats;
 }
 
+export interface RenderPerf {
+  readonly dspMs: number;
+  readonly audioSec: number;
+  readonly cpuPctOfRealtime: number;
+  readonly projectedLaptopCpuPct: number;
+  readonly blocks: number;
+  readonly avgBlockMs: number;
+  readonly maxBlockMs: number;
+  readonly quantumMs: number;
+  readonly overBudgetBlocks: number;
+}
+
 export interface HeadlessRenderResult {
   readonly sampleRate: number;
   readonly channels: number;
@@ -77,6 +89,7 @@ export interface HeadlessRenderResult {
   /** Last requested value per path, including automation inside the rendered interval. */
   readonly appliedControls: Readonly<Record<string, number>>;
   readonly stats: AudioStats;
+  readonly perf: RenderPerf;
 }
 
 export interface PitchWindow {

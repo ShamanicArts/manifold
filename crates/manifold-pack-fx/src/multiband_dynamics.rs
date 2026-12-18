@@ -257,7 +257,7 @@ impl MultibandDynamics {
                 let det = bl.abs().max(br.abs());
                 let coeff = if det > self.env[b] { atk } else { rel };
                 self.env[b] += (det - self.env[b]) * coeff;
-                let lvl_db = 20.0 * self.env[b].max(1e-5).log10();
+                let lvl_db = manifold_node::dsp_math::fast_lin_to_db(self.env[b].max(1e-5));
 
                 let gr = if lvl_db > thresh {
                     -(lvl_db - thresh) * slope_down
@@ -267,7 +267,7 @@ impl MultibandDynamics {
                     0.0
                 };
                 self.gr_db[b] = gr;
-                let g = 10.0_f32.powf(gr / 20.0) * band_lin[b];
+                let g = manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
                 sum_l += bl * g;
                 sum_r += br * g;
             }

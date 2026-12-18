@@ -293,14 +293,14 @@ impl GraphDescription {
                 } else {
                     Vec::new()
                 },
+                voice_owner: None,
+                voice_sleep_post_release: false,
             });
         }
         for node in &mut nodes {
             node.refresh_modulated();
         }
-        let has_modulated_nodes = nodes
-            .iter()
-            .any(|node| node.active && !node.modulated.is_empty());
+        let has_modulated_nodes = refresh_voice_owners_and_sub_block(&mut nodes, false);
 
         // Compute critical-path audio latencies and insert pre-allocated
         // parallel-branch delay aligners so wet/dry parallel sums never comb-filter.
@@ -503,6 +503,7 @@ impl GraphDescription {
         );
 
         let has_feedback_buses = !feedback_buses.is_empty();
+        let needs_sub_block = has_modulated_nodes || has_feedback_buses;
         Ok(ExecutionPlan {
             resource_match_scratch: vec![false; nodes.len()],
             output_index,
@@ -522,7 +523,7 @@ impl GraphDescription {
             scratch_pool,
             silence: vec![0.0; max_frames * crate::FOA_CHANNELS],
             patchable,
-            has_modulated_nodes: has_modulated_nodes || has_feedback_buses,
+            has_modulated_nodes: needs_sub_block,
             latency_samples,
             tail_samples,
             node_latencies,
@@ -603,4 +604,117 @@ fn compute_graph_tail_samples(
         }
     }
     Some(max_tail.min(i32::MAX as u64 - 1) as u32)
+}
+
+/// Propagate exclusive polyphonic voice ownership through topological order and
+/// determine whether any control-rate modulation requires `CONTROL_SUB_BLOCK`
+/// splitting (piecewise-constant sources like `VoiceAllocator`, `ControlValue`,
+/// and `Constant` only change on events/param edits, so downstream FX chains
+/// can execute full 128-frame blocks).
+pub(super) fn refresh_voice_owners_and_sub_block(
+    nodes: &mut [CompiledNode],
+    has_feedback_buses: bool,
+) -> bool {
+    for idx in 0..nodes.len() {
+        nodes[idx].voice_owner = None;
+        nodes[idx].voice_sleep_post_release = false;
+        if !nodes[idx].active || nodes[idx].always_active || nodes[idx].processing_root {
+            continue;
+        }
+        let kernel_eligible = !matches!(
+            nodes[idx].kernel,
+            Kernel::VoiceAllocator(_)
+                | Kernel::CvFeedback
+                | Kernel::FeedbackSend(_)
+                | Kernel::FeedbackReturn(_)
+                | Kernel::FeedbackZone(_)
+                | Kernel::Output
+                | Kernel::InputRaw
+                | Kernel::InputSidechain
+                | Kernel::InputMonitor { .. }
+                | Kernel::MidiInput
+                | Kernel::MidiOutput
+                | Kernel::MidiMerge(_)
+                | Kernel::MidiChannelSplit(_)
+                | Kernel::MidiNoteSplit(_)
+                | Kernel::MidiTranspose(_)
+                | Kernel::MidiNoteFilter(_)
+                | Kernel::MidiArpeggiator(_)
+                | Kernel::MidiScaleQuantizer(_)
+                | Kernel::MidiVelocityMapper(_)
+                | Kernel::MidiSwitch(_)
+        );
+        if !kernel_eligible {
+            continue;
+        }
+        let has_midi_port = nodes[idx]
+            .input_signals
+            .iter()
+            .chain(nodes[idx].output_signals.iter())
+            .any(|s| *s == SignalKind::Midi);
+        if has_midi_port {
+            continue;
+        }
+
+        let mut owner: Option<(usize, usize)> = None;
+        let mut conflict = false;
+        for source in &nodes[idx].sources {
+            let Some((src, out_port)) = *source else {
+                continue;
+            };
+            let candidate = match &nodes[src].kernel {
+                Kernel::VoiceAllocator(alloc) => {
+                    crate::voice_allocator::VoiceAllocator::voice_for_output_port(
+                        alloc.voices(),
+                        out_port,
+                    )
+                    .map(|v| (src, v))
+                }
+                _ => nodes[src].voice_owner,
+            };
+            if let Some(c) = candidate {
+                match owner {
+                    None => owner = Some(c),
+                    Some(prev) if prev == c => {}
+                    Some(_) => {
+                        conflict = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !conflict && let Some(o) = owner {
+            nodes[idx].voice_owner = Some(o);
+            nodes[idx].voice_sleep_post_release = match &nodes[idx].kernel {
+                Kernel::Delay(_) => false,
+                Kernel::Custom { .. } => nodes[idx].kernel.custom_tail_samples() == Some(0),
+                _ => true,
+            };
+        }
+    }
+
+    if has_feedback_buses {
+        return true;
+    }
+    for node in nodes.iter() {
+        if !node.active {
+            continue;
+        }
+        if matches!(node.kernel, Kernel::FeedbackZone(_)) {
+            return true;
+        }
+        for &port_index in &node.modulated {
+            let Some((src, _)) = node.sources[node.signal_inputs + port_index] else {
+                continue;
+            };
+            let piecewise_constant = matches!(
+                nodes[src].kernel,
+                Kernel::VoiceAllocator(_) | Kernel::ControlValue { .. } | Kernel::Constant { .. }
+            );
+            if !piecewise_constant {
+                return true;
+            }
+        }
+    }
+    false
 }

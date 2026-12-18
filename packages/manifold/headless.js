@@ -765,6 +765,11 @@ export async function renderDevice(
 
   let eventCursor = 0;
   let changeCursor = 0;
+  let blocks = 0;
+  let maxBlockMs = 0;
+  let overBudgetBlocks = 0;
+  const quantumMs = (BLOCK_FRAMES / sampleRate) * 1000;
+  const dspStart = performance.now();
   for (let frame = 0; frame < totalFrames; ) {
     // End the previous slice exactly at the control change. Keep the same running
     // plan and let each DSP node own its smoothing. Same-frame MIDI follows.
@@ -796,15 +801,23 @@ export async function renderDevice(
       if (accepted !== 1)
         throw new Error(`Rust engine rejected MIDI note ${ev.note} at frame ${ev.frame}`);
     }
+    const blockStart = performance.now();
     if (engine.manifold_process(count) !== 1) {
       throw new Error(`Wasm audio processing failed at frame ${frame}`);
     }
+    const blockMs = performance.now() - blockStart;
+    blocks += 1;
+    if (blockMs > maxBlockMs) maxBlockMs = blockMs;
+    if (count === BLOCK_FRAMES && blockMs > quantumMs) overBudgetBlocks += 1;
     for (let ch = 0; ch < declaredOutCount; ch++) {
       const base = ch * CAPACITY;
       outputs[ch].set(outputView.subarray(base, base + count), frame);
     }
     frame += count;
   }
+  const dspMs = performance.now() - dspStart;
+  const audioSec = totalFrames / sampleRate;
+  const cpuPctOfRealtime = audioSec > 0 ? (dspMs / (audioSec * 1000)) * 100 : 0;
 
   const activeOutputs = declaredOutCount > 0 ? outputs.slice(0, declaredOutCount) : [];
   return {
@@ -814,5 +827,16 @@ export async function renderDevice(
     outputs: activeOutputs,
     appliedControls,
     stats: analyzeAudio(activeOutputs, sampleRate),
+    perf: {
+      dspMs: +dspMs.toFixed(2),
+      audioSec: +audioSec.toFixed(3),
+      cpuPctOfRealtime: +cpuPctOfRealtime.toFixed(2),
+      projectedLaptopCpuPct: +(cpuPctOfRealtime * 6).toFixed(1),
+      blocks,
+      avgBlockMs: blocks > 0 ? +(dspMs / blocks).toFixed(4) : 0,
+      maxBlockMs: +maxBlockMs.toFixed(4),
+      quantumMs: +quantumMs.toFixed(3),
+      overBudgetBlocks,
+    },
   };
 }

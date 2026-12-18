@@ -263,8 +263,17 @@ impl BowedString {
             };
             self.gate_env += (target_gate - self.gate_env) * env_c;
 
-            self.vib_phase = (self.vib_phase + vib_inc) % (2.0 * PI);
-            let vib_mul = 2.0_f32.powf((self.vib_phase.sin() * self.vibrato_depth * 0.5) / 12.0);
+            self.vib_phase += vib_inc;
+            if self.vib_phase >= 2.0 * PI {
+                self.vib_phase -= 2.0 * PI;
+            }
+            let vib_mul = if self.vibrato_depth > 1e-4 {
+                manifold_node::dsp_math::fast_exp2(
+                    (self.vib_phase.sin() * self.vibrato_depth * 0.5) / 12.0,
+                )
+            } else {
+                1.0
+            };
             let total_delay = (sr / (self.freq_hz * vib_mul).max(30.0) - 2.0).clamp(12.0, 1800.0);
             let d_bridge = (total_delay * self.bow_position).max(3.0);
             let d_nut = (total_delay - d_bridge).max(3.0);
@@ -301,10 +310,12 @@ impl BowedString {
                 + self.body_b.process(dc) * 1.1
                 + self.body_c.process(dc) * 0.7;
             let mixed = dc * (1.0 - 0.5 * self.body_resonance) + body * self.body_resonance;
-            let out_s = (mixed * self.level * 1.8).tanh();
+            let out_s = manifold_node::dsp_math::fast_tanh(mixed * self.level * 1.8);
             // Subtle stereo acoustic body spread
             ol[i] = out_s;
-            or[i] = (out_s * 0.94 + body * self.body_resonance * 0.14 * self.level).tanh();
+            or[i] = manifold_node::dsp_math::fast_tanh(
+                out_s * 0.94 + body * self.body_resonance * 0.14 * self.level,
+            );
         }
     }
 }

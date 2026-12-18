@@ -193,7 +193,7 @@ impl MipFrame {
 
     #[inline]
     fn sample_mip(&self, mip: usize, phase: f32) -> f32 {
-        let p = phase.rem_euclid(1.0) * TABLE_SIZE as f32;
+        let p = manifold_node::dsp_math::wrap_unit_f32(phase) * TABLE_SIZE as f32;
         let i1 = (p as usize) & TABLE_MASK;
         let frac = p - (i1 as f32);
         let t = &self.mips[mip];
@@ -693,12 +693,13 @@ impl WavetableOsc {
 
             for v in 0..unison {
                 let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
-                let raw_p = (self.phases[v] as f32 + pm_mono).rem_euclid(1.0);
+                let raw_p = manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_mono);
                 let (wp, win) = apply_warp(warp_mode, raw_p, self.warp);
                 let sample = wt.sample(wp, self.table_pos, voice_mip[v]) * win;
                 acc_l += sample * voice_pan_l[v];
                 acc_r += sample * voice_pan_r[v];
-                self.phases[v] = (self.phases[v] + f64::from(vf) * inv_sr).rem_euclid(1.0);
+                self.phases[v] =
+                    manifold_node::dsp_math::wrap_unit_f64(self.phases[v] + f64::from(vf) * inv_sr);
             }
 
             let gain = voice_norm * self.level;

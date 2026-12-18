@@ -168,9 +168,15 @@ impl MembraneDrum {
         let pitch_decay = (-1.0 / ((self.pitch_decay_ms * 0.001) * sr).max(1.0)).exp();
         let snare_decay = (-1.0 / ((0.06 + self.decay_s * 0.35) * sr)).exp();
 
-        // Precompute mode strike gains based on radial position & mallet hardness
-        let mut mode_amp = [0.0f32; NUM_MODES];
+        // Precompute mode strike gains, decay radii, and steady-state resonator
+        // poles once per block (zero per-sample powf/exp!).
+        let mut mode_gain = [0.0f32; NUM_MODES];
         let mut mode_ratio = [1.0f32; NUM_MODES];
+        let mut mode_r = [0.0f32; NUM_MODES];
+        let mut mode_a2 = [0.0f32; NUM_MODES];
+        let mut mode_a1_base = [0.0f32; NUM_MODES];
+        let max_fk = sr * 0.44;
+        let two_pi_over_sr = 2.0 * PI / sr;
         for k in 0..NUM_MODES {
             let harm = (k + 1) as f32;
             let mem = MEMBRANE_RATIOS[k];
@@ -185,28 +191,42 @@ impl MembraneDrum {
                 0.15 + 0.95 * self.strike_pos
             };
             let bright_w = (1.0 / mode_ratio[k]).powf(1.6 - 1.15 * self.hardness);
-            mode_amp[k] = pos_w * bright_w;
+            let mode_t60 = self.decay_s / mode_ratio[k].powf(1.15);
+            let r = (-6.907_755 / (mode_t60 * sr).max(8.0)).exp().min(0.9997);
+            mode_r[k] = r;
+            mode_a2[k] = r * r;
+            mode_gain[k] = pos_w * bright_w * (1.0 - r) * 6.0;
+            let fk = (self.pitch_hz * mode_ratio[k]).min(max_fk);
+            mode_a1_base[k] = -2.0 * r * (two_pi_over_sr * fk).cos();
         }
+
+        let level_drive = self.level * 1.4;
+        let pitch_drop_oct = self.pitch_drop / 12.0;
 
         for i in 0..frames {
             let n = self.next_noise();
             let exc = self.exciter_env * (0.35 + 0.65 * n * self.hardness);
             self.exciter_env *= exc_decay;
 
-            let f0 = self.pitch_hz * 2.0_f32.powf((self.pitch_drop * self.pitch_env) / 12.0);
+            let pitch_moving = self.pitch_env > 1e-5 && pitch_drop_oct.abs() > 1e-5;
+            let f0 = if pitch_moving {
+                self.pitch_hz * manifold_node::dsp_math::fast_exp2(pitch_drop_oct * self.pitch_env)
+            } else {
+                self.pitch_hz
+            };
             self.pitch_env *= pitch_decay;
 
             let mut sum_l = 0.0f32;
             let mut sum_r = 0.0f32;
             for k in 0..NUM_MODES {
-                let fk = (f0 * mode_ratio[k]).min(sr * 0.44);
-                let mode_t60 = self.decay_s / mode_ratio[k].powf(1.15);
-                let r = (-6.907_755 / (mode_t60 * sr).max(8.0)).exp().min(0.9997);
-                let w = 2.0 * PI * fk / sr;
-                let a1 = -2.0 * r * w.cos();
-                let a2 = r * r;
+                let a1 = if pitch_moving {
+                    let fk = (f0 * mode_ratio[k]).min(max_fk);
+                    -2.0 * mode_r[k] * (two_pi_over_sr * fk).cos()
+                } else {
+                    mode_a1_base[k]
+                };
                 let m = &mut self.modes[k];
-                let y = exc * mode_amp[k] * (1.0 - r) * 6.0 - a1 * m.y1 - a2 * m.y2;
+                let y = exc * mode_gain[k] - a1 * m.y1 - mode_a2[k] * m.y2;
                 m.y2 = m.y1;
                 m.y1 = y;
                 // Alternating stereo spatial spread on higher overtones
@@ -233,8 +253,8 @@ impl MembraneDrum {
             }
             self.snare_env *= snare_decay;
 
-            ol[i] = (sum_l * self.level * 1.4).tanh();
-            or[i] = (sum_r * self.level * 1.4).tanh();
+            ol[i] = manifold_node::dsp_math::fast_tanh(sum_l * level_drive);
+            or[i] = manifold_node::dsp_math::fast_tanh(sum_r * level_drive);
         }
     }
 }

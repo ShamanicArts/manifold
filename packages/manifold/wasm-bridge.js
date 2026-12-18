@@ -125,6 +125,15 @@ export function createExternalNodeBridge() {
           outIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
 
+        const fastStereo =
+          inPorts === 1 &&
+          outPorts === 1 &&
+          inKind[0] === 0 &&
+          outKind[0] === 0 &&
+          inIdx[0] >= 0 &&
+          inIdx[1] >= 0 &&
+          outIdx[0] >= 0 &&
+          outIdx[1] >= 0;
         const slot = {
           mod,
           modHandle,
@@ -137,6 +146,11 @@ export function createExternalNodeBridge() {
           outKind,
           inPorts,
           outPorts,
+          fastStereo,
+          inB0: fastStereo ? inIdx[0] << 2 : 0,
+          inB1: fastStereo ? inIdx[1] << 2 : 0,
+          outB0: fastStereo ? outIdx[0] << 2 : 0,
+          outB1: fastStereo ? outIdx[1] << 2 : 0,
         };
         for (let i = 1; i < slots.length; i++) {
           if (slots[i] === null) {
@@ -160,10 +174,24 @@ export function createExternalNodeBridge() {
         if (!slot || !core) return;
         syncCoreViews();
         const inBase = inPtrsAddr >>> 2;
-        const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
         const outBase = outPtrsAddr >>> 2;
-        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
         const copier = slot.copier;
+        if (copier && slot.fastStereo && inPorts >= 1 && outPorts >= 1) {
+          const bytes = frames << 2;
+          const s0 = coreU32[inBase];
+          const s1 = coreU32[inBase + 1];
+          if (s0) copier.c01(slot.inB0, s0, bytes);
+          if (s1) copier.c01(slot.inB1, s1, bytes);
+          slot.mod.manifold_node_process(slot.modHandle, frames);
+          syncCoreViews();
+          const d0 = coreU32[outBase];
+          const d1 = coreU32[outBase + 1];
+          if (d0) copier.c10(d0, slot.outB0, bytes);
+          if (d1) copier.c10(d1, slot.outB1, bytes);
+          return;
+        }
+        const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
+        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
         if (copier) {
           for (let p = 0; p < inCount; p++) {
             const kind = slot.inKind[p];
