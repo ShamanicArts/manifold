@@ -99,24 +99,26 @@ impl Chorus {
         self.reconfigure(self.target);
     }
 
+    #[inline(always)]
     fn read_delay(&self, channel: usize, delay_samples: f32) -> f32 {
         let size = self.delay[0].len();
+        let size_f = size as f32;
         let mut position = self.write_index as f32 - delay_samples;
-        while position < 0.0 {
-            position += size as f32;
+        if position < 0.0 {
+            position += size_f;
+        } else if position >= size_f {
+            position -= size_f;
         }
-        while position >= size as f32 {
-            position -= size as f32;
-        }
-        let first = position as usize;
-        let next = (first + 1) % size;
+        let first = (position as usize).min(size - 1);
+        let next = if first + 1 < size { first + 1 } else { 0 };
         let fraction = position - first as f32;
-        let a = if self.valid[first] == self.generation {
+        let generation = self.generation;
+        let a = if self.valid[first] == generation {
             self.delay[channel][first]
         } else {
             0.0
         };
-        let b = if self.valid[next] == self.generation {
+        let b = if self.valid[next] == generation {
             self.delay[channel][next]
         } else {
             0.0
@@ -128,65 +130,68 @@ impl Chorus {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_left, in_right] = input;
         let [out_left, out_right] = output;
+        let voices = (self.target[2] as usize).max(1);
+        let inv_voices = 1.0 / voices as f32;
+        let inv_sr = 1.0 / self.sample_rate;
+        let sr_ms = 0.001 * self.sample_rate;
+        let delay_len = self.delay[0].len();
+        let max_delay = (delay_len - 2) as f32;
+        let triangle = self.target[5] >= 0.5;
+        let targets = [
+            self.target[0],
+            self.target[1],
+            self.target[3],
+            self.target[4],
+            self.target[6],
+        ];
+        let smooth_needed = (0..5).any(|i| (targets[i] - self.current[i]).abs() > 1e-6);
+
         for frame in 0..in_left.len() {
-            for (index, target) in [
-                self.target[0],
-                self.target[1],
-                self.target[3],
-                self.target[4],
-                self.target[6],
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                self.current[index] += (target - self.current[index]) * self.smooth;
+            if smooth_needed {
+                for i in 0..5 {
+                    self.current[i] += (targets[i] - self.current[i]) * self.smooth;
+                }
+                self.current[1] = self.current[1].clamp(0.0, 1.0);
+                self.current[2] = self.current[2].clamp(0.0, 1.0);
+                self.current[4] = self.current[4].clamp(0.0, 1.0);
             }
-            self.current[1] = self.current[1].clamp(0.0, 1.0);
-            self.current[2] = self.current[2].clamp(0.0, 1.0);
-            self.current[4] = self.current[4].clamp(0.0, 1.0);
-            let voices = self.target[2] as usize;
-            let phase_increment = self.current[0] / self.sample_rate;
+            let phase_increment = self.current[0] * inv_sr;
             let depth_ms = self.current[1] * 20.0;
+            let right_spread = 0.25 * self.current[2];
+            let feedback = self.current[3];
+            let mix = self.current[4];
+            let dry = 1.0 - mix;
             let input_frame = [in_left[frame], in_right[frame]];
             let mut wet = [0.0; 2];
             for voice in 0..voices {
                 let offset = (voice as f32 - (voices - 1) as f32 * 0.5) * 0.12;
                 for channel in 0..2 {
-                    self.phase[channel][voice] += phase_increment;
-                    if self.phase[channel][voice] >= 1.0 {
-                        self.phase[channel][voice] -= 1.0;
+                    let mut p = self.phase[channel][voice] + phase_increment;
+                    if p >= 1.0 {
+                        p -= 1.0;
                     }
-                    let phase = self.phase[channel][voice]
-                        + offset
-                        + if channel == 0 {
-                            0.0
-                        } else {
-                            0.25 * self.current[2]
-                        };
-                    let wrapped = phase - phase.floor();
-                    let lfo = if self.target[5] >= 0.5 {
+                    self.phase[channel][voice] = p;
+                    let phase = p + offset + if channel == 0 { 0.0 } else { right_spread };
+                    let wrapped = manifold_node::dsp_math::wrap_unit_f32(phase);
+                    let lfo = if triangle {
                         4.0 * (wrapped - 0.5).abs() - 1.0
                     } else {
-                        (2.0 * std::f32::consts::PI * wrapped).sin()
+                        manifold_node::dsp_math::fast_sin_unit(wrapped)
                     };
                     let delay_ms = 12.0 + depth_ms * (0.5 + 0.5 * lfo);
-                    let delay_samples = (delay_ms * 0.001 * self.sample_rate)
-                        .clamp(1.0, (self.delay[0].len() - 2) as f32);
+                    let delay_samples = (delay_ms * sr_ms).clamp(1.0, max_delay);
                     wet[channel] += self.read_delay(channel, delay_samples);
                 }
             }
-            for sample in &mut wet {
-                *sample /= voices as f32;
-            }
-            out_left[frame] = input_frame[0] * (1.0 - self.current[4]) + wet[0] * self.current[4];
-            out_right[frame] = input_frame[1] * (1.0 - self.current[4]) + wet[1] * self.current[4];
-            for channel in 0..2 {
-                self.delay[channel][self.write_index] =
-                    input_frame[channel] + wet[channel] * self.current[3];
-            }
+            wet[0] *= inv_voices;
+            wet[1] *= inv_voices;
+            out_left[frame] = input_frame[0] * dry + wet[0] * mix;
+            out_right[frame] = input_frame[1] * dry + wet[1] * mix;
+            self.delay[0][self.write_index] = input_frame[0] + wet[0] * feedback;
+            self.delay[1][self.write_index] = input_frame[1] + wet[1] * feedback;
             self.valid[self.write_index] = self.generation;
             self.write_index += 1;
-            if self.write_index >= self.delay[0].len() {
+            if self.write_index >= delay_len {
                 self.write_index = 0;
             }
         }

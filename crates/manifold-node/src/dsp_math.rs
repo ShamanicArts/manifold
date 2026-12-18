@@ -155,6 +155,21 @@ pub fn fast_tanh(x: f32) -> f32 {
     }
 }
 
+/// Fast `sin(2 * PI * p)` for `p in [0, 1)` (auto-wraps via `wrap_unit_f32`).
+/// Uses 7th-order odd polynomial via triangle fold; max error `< 2e-4`.
+#[inline(always)]
+pub fn fast_sin_unit(p: f32) -> f32 {
+    let p = wrap_unit_f32(p);
+    let mut u = 4.0 * p;
+    if u > 3.0 {
+        u -= 4.0;
+    } else if u > 1.0 {
+        u = 2.0 - u;
+    }
+    let u2 = u * u;
+    u * (std::f32::consts::FRAC_PI_2 + u2 * (-0.645_964_1 + u2 * (0.079_692_6 - u2 * 0.004_681_8)))
+}
+
 /// Block-accurate quadrature sine/cosine oscillator (0 libm calls per sample).
 /// Seed once per block from `(phase).sin_cos()` and `(inc).sin_cos()`.
 #[derive(Clone, Copy, Debug)]
@@ -222,6 +237,15 @@ mod tests {
             assert!(
                 (back - db).abs() < 0.08,
                 "fast_lin_to_db({exact}): exact={db} got={back}"
+            );
+        }
+        for i in 0..200 {
+            let p = i as f32 / 200.0;
+            let exact = (std::f32::consts::TAU * p).sin();
+            let approx = fast_sin_unit(p);
+            assert!(
+                (exact - approx).abs() < 5e-4,
+                "fast_sin_unit({p}): exact={exact} approx={approx}"
             );
         }
     }

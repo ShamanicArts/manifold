@@ -353,17 +353,18 @@ impl Limiter {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [left, right] = input;
         let [out_left, out_right] = output;
-        let mut reduction = 0.0;
+        let mut gain_sum = 0.0f32;
         for frame in 0..left.len() {
             let value = self.process_sample([left[frame], right[frame]]);
             out_left[frame] = value[0];
             out_right[frame] = value[1];
-            reduction += -20.0 * self.gain.max(0.000001).log10();
+            gain_sum += self.gain;
         }
         self.reduction_db = if left.is_empty() {
             0.0
         } else {
-            reduction / left.len() as f32
+            let avg_gain = (gain_sum / left.len() as f32).max(0.000_001);
+            -20.0 * avg_gain.log10()
         };
     }
 

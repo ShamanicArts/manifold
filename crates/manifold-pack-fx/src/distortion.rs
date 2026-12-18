@@ -46,15 +46,20 @@ impl Distortion {
         self.current = previous.current;
     }
 
+    #[inline(always)]
     pub fn process_sample(&mut self, input: [f32; 2]) -> [f32; 2] {
         for index in 0..3 {
             self.current[index] += (self.target[index] - self.current[index]) * self.smoothing;
         }
         let [drive, mix, output] = self.current;
         let dry = 1.0 - mix;
-        [0, 1].map(|channel| {
-            let sample = input[channel];
-            ((sample * dry + (sample * drive).tanh() * mix) * output).clamp(-1.0, 1.0)
-        })
+        [
+            ((input[0] * dry + manifold_node::dsp_math::fast_tanh(input[0] * drive) * mix)
+                * output)
+                .clamp(-1.0, 1.0),
+            ((input[1] * dry + manifold_node::dsp_math::fast_tanh(input[1] * drive) * mix)
+                * output)
+                .clamp(-1.0, 1.0),
+        ]
     }
 }

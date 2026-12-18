@@ -191,7 +191,7 @@ fn soft_ceiling(x: f32) -> f32 {
         x
     } else {
         let excess = (ax - 2.5) * 0.666_666_7;
-        x.signum() * (2.5 + 1.5 * excess.tanh())
+        x.signum() * (2.5 + 1.5 * manifold_node::dsp_math::fast_tanh(excess))
     }
 }
 
@@ -537,32 +537,46 @@ impl FdnTank {
         let (rot_s, rot_c) = mod_inc.sin_cos();
         const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
-        for i in 0..frames {
-            self.size += (t_size - self.size) * self.smooth;
-            self.warp += (t_warp - self.warp) * self.smooth;
-            self.tank_diffuse += (t_tdiff - self.tank_diffuse) * self.smooth;
-            self.pre_delay_ms += (t_pre - self.pre_delay_ms) * self.smooth;
-            self.mod_depth += (t_mod - self.mod_depth) * self.smooth;
-            self.drift += (t_drift - self.drift) * self.smooth;
-            self.width += (t_width - self.width) * self.smooth;
-            self.ducking += (t_duck - self.ducking) * self.smooth;
-            self.insert_mix += (t_ins - self.insert_mix) * self.smooth;
-            self.freeze_amt += (t_frz - self.freeze_amt) * self.smooth;
-            self.mix += (t_mix - self.mix) * self.smooth;
+        let smooth_needed = (t_size - self.size).abs() > 1e-6
+            || (t_warp - self.warp).abs() > 1e-6
+            || (t_tdiff - self.tank_diffuse).abs() > 1e-6
+            || (t_pre - self.pre_delay_ms).abs() > 1e-5
+            || (t_mod - self.mod_depth).abs() > 1e-6
+            || (t_drift - self.drift).abs() > 1e-6
+            || (t_width - self.width).abs() > 1e-6
+            || (t_duck - self.ducking).abs() > 1e-6
+            || (t_ins - self.insert_mix).abs() > 1e-6
+            || (t_frz - self.freeze_amt).abs() > 1e-6
+            || (t_mix - self.mix).abs() > 1e-6;
 
-            if (self.size - self.cache_size).abs() > 0.0005
-                || (self.warp - self.cache_warp).abs() > 0.0005
-            {
-                self.cache_size = self.size;
-                self.cache_warp = self.warp;
-                refresh_gains(
-                    f64::from(self.cache_size),
-                    f64::from(self.cache_warp),
-                    &mut len_ms,
-                    &mut g_mid,
-                    &mut g_hi,
-                    &mut g_lo,
-                );
+        for i in 0..frames {
+            if smooth_needed {
+                self.size += (t_size - self.size) * self.smooth;
+                self.warp += (t_warp - self.warp) * self.smooth;
+                self.tank_diffuse += (t_tdiff - self.tank_diffuse) * self.smooth;
+                self.pre_delay_ms += (t_pre - self.pre_delay_ms) * self.smooth;
+                self.mod_depth += (t_mod - self.mod_depth) * self.smooth;
+                self.drift += (t_drift - self.drift) * self.smooth;
+                self.width += (t_width - self.width) * self.smooth;
+                self.ducking += (t_duck - self.ducking) * self.smooth;
+                self.insert_mix += (t_ins - self.insert_mix) * self.smooth;
+                self.freeze_amt += (t_frz - self.freeze_amt) * self.smooth;
+                self.mix += (t_mix - self.mix) * self.smooth;
+
+                if (self.size - self.cache_size).abs() > 0.0005
+                    || (self.warp - self.cache_warp).abs() > 0.0005
+                {
+                    self.cache_size = self.size;
+                    self.cache_warp = self.warp;
+                    refresh_gains(
+                        f64::from(self.cache_size),
+                        f64::from(self.cache_warp),
+                        &mut len_ms,
+                        &mut g_mid,
+                        &mut g_hi,
+                        &mut g_lo,
+                    );
+                }
             }
 
             let xl = in_l.get(i).copied().unwrap_or(0.0);
