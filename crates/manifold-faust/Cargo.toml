@@ -6,7 +6,7 @@ license.workspace = true
 description = "Pure-MIT opt-in adapter bridging Faust-compiled Rust DSP (faust -lang rust) into Manifold CustomNode / manifold-node-v1"
 
 [dependencies]
-manifold-node = { version = "0.2.4", path = "../manifold-node" }
+manifold-node = { version = "0.2.5", path = "../manifold-node" }
 
 [dev-dependencies]
-manifold-core = { version = "0.2.4", path = "../manifold-core", default-features = false }
+manifold-core = { version = "0.2.5", path = "../manifold-core", default-features = false }
