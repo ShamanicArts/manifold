@@ -3,27 +3,46 @@
 // allocation happen only in port.onmessage, never inside process().
 const CAPACITY = 2048;
 
-let multiMemModule = undefined;
+let multiMemModuleUnshared = undefined;
+let multiMemModuleShared = undefined;
 function makeMultiMemCopier(coreMem, modMem) {
-  if (multiMemModule === undefined) {
+  if (!coreMem || !modMem) return null;
+  const isShared =
+    typeof SharedArrayBuffer !== 'undefined' && coreMem.buffer instanceof SharedArrayBuffer;
+  let mod = isShared ? multiMemModuleShared : multiMemModuleUnshared;
+  if (mod === undefined) {
     try {
-      multiMemModule = new WebAssembly.Module(
-        new Uint8Array([
-          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f, 0x7f,
-          0x7f, 0x00, 0x02, 0x15, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02, 0x00, 0x01,
-          0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x00,
-          0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00, 0x00, 0x03, 0x63, 0x31, 0x30, 0x00, 0x01,
-          0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x01, 0x00,
-          0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x00, 0x01, 0x0b,
-        ]),
-      );
+      // m0 is core memory (shared: flags=0x03 min=1 max=65536; unshared: flags=0x00 min=1),
+      // m1 is the dynamic manifold-node-v1 pack memory (unshared: flags=0x00 min=1).
+      const bytes = isShared
+        ? new Uint8Array([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f,
+            0x7f, 0x7f, 0x00, 0x02, 0x18, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02,
+            0x03, 0x01, 0x80, 0x80, 0x04, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00,
+            0x01, 0x03, 0x03, 0x02, 0x00, 0x00, 0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00,
+            0x00, 0x03, 0x63, 0x31, 0x30, 0x00, 0x01, 0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00,
+            0x20, 0x01, 0x20, 0x02, 0xfc, 0x0a, 0x01, 0x00, 0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20,
+            0x01, 0x20, 0x02, 0xfc, 0x0a, 0x00, 0x01, 0x0b,
+          ])
+        : new Uint8Array([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x03, 0x7f,
+            0x7f, 0x7f, 0x00, 0x02, 0x15, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x30, 0x02,
+            0x00, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x6d, 0x31, 0x02, 0x00, 0x01, 0x03, 0x03,
+            0x02, 0x00, 0x00, 0x07, 0x0d, 0x02, 0x03, 0x63, 0x30, 0x31, 0x00, 0x00, 0x03, 0x63,
+            0x31, 0x30, 0x00, 0x01, 0x0a, 0x1b, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20,
+            0x02, 0xfc, 0x0a, 0x01, 0x00, 0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02,
+            0xfc, 0x0a, 0x00, 0x01, 0x0b,
+          ]);
+      mod = new WebAssembly.Module(bytes);
     } catch {
-      multiMemModule = null;
+      mod = null;
     }
+    if (isShared) multiMemModuleShared = mod;
+    else multiMemModuleUnshared = mod;
   }
-  if (!multiMemModule || !coreMem || !modMem) return null;
+  if (!mod) return null;
   try {
-    return new WebAssembly.Instance(multiMemModule, { env: { m0: coreMem, m1: modMem } }).exports;
+    return new WebAssembly.Instance(mod, { env: { m0: coreMem, m1: modMem } }).exports;
   } catch {
     return null;
   }
@@ -132,6 +151,19 @@ class PreparedNodeModules {
     };
     const signalKind = (signals) =>
       Uint8Array.from(signals, (s) => (s === 'partials' ? 1 : s === 'ambisonics' ? 2 : 0));
+    const inIdx = ports(record.inputs, mod.manifold_node_input_ptr);
+    const outIdx = ports(record.outputs, mod.manifold_node_output_ptr);
+    const inKind = signalKind(record.inputs);
+    const outKind = signalKind(record.outputs);
+    const fastStereo =
+      record.inputs.length === 1 &&
+      record.outputs.length === 1 &&
+      inKind[0] === 0 &&
+      outKind[0] === 0 &&
+      inIdx[0] >= 0 &&
+      inIdx[1] >= 0 &&
+      outIdx[0] >= 0 &&
+      outIdx[1] >= 0;
     this.slots.set(record.handle, {
       entry,
       mod,
@@ -139,10 +171,15 @@ class PreparedNodeModules {
       copier: makeMultiMemCopier(this.memory, mod.memory),
       inputs: record.inputs.length,
       outputs: record.outputs.length,
-      inIdx: ports(record.inputs, mod.manifold_node_input_ptr),
-      outIdx: ports(record.outputs, mod.manifold_node_output_ptr),
-      inKind: signalKind(record.inputs),
-      outKind: signalKind(record.outputs),
+      inIdx,
+      outIdx,
+      inKind,
+      outKind,
+      fastStereo,
+      inB0: fastStereo ? inIdx[0] << 2 : 0,
+      inB1: fastStereo ? inIdx[1] << 2 : 0,
+      outB0: fastStereo ? outIdx[0] << 2 : 0,
+      outB1: fastStereo ? outIdx[1] << 2 : 0,
     });
   }
   release(handle) {
@@ -160,11 +197,26 @@ class PreparedNodeModules {
         if (!slot) return;
         this.syncCore();
         const addresses = this.coreU32;
-        const inCount = inPorts < slot.inputs ? inPorts : slot.inputs;
         const inBase = inPtrs >>> 2;
-        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
         const outBase = outPtrs >>> 2;
         const copier = slot.copier;
+        if (copier && slot.fastStereo && inPorts >= 1 && outPorts >= 1) {
+          const bytes = frames << 2;
+          const s0 = addresses[inBase];
+          const s1 = addresses[inBase + 1];
+          if (s0) copier.c01(slot.inB0, s0, bytes);
+          if (s1) copier.c01(slot.inB1, s1, bytes);
+          slot.mod.manifold_node_process(slot.local, frames);
+          this.syncCore();
+          const outAddresses = this.coreU32;
+          const d0 = outAddresses[outBase];
+          const d1 = outAddresses[outBase + 1];
+          if (d0) copier.c10(d0, slot.outB0, bytes);
+          if (d1) copier.c10(d1, slot.outB1, bytes);
+          return;
+        }
+        const inCount = inPorts < slot.inputs ? inPorts : slot.inputs;
+        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
         if (copier) {
           for (let index = 0; index < inCount * 2; index++) {
             const source = addresses[inBase + index];
