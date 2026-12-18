@@ -96,25 +96,7 @@ fn warped_delay_ms(ch: usize, size: f64, warp: f64) -> f64 {
     WARP_PIVOT_MS * ratio.powf(exp) * size
 }
 
-#[inline]
-fn read_cubic(buf: &[f32], mask: usize, pos: f64) -> f32 {
-    let cap = buf.len() as f64;
-    let wrapped = pos.rem_euclid(cap);
-    let i0 = wrapped.floor() as usize & mask;
-    let t = (wrapped - wrapped.floor()) as f32;
-    let im1 = i0.wrapping_sub(1) & mask;
-    let i1 = (i0 + 1) & mask;
-    let i2 = (i0 + 2) & mask;
-    let ym1 = buf[im1];
-    let y0 = buf[i0];
-    let y1 = buf[i1];
-    let y2 = buf[i2];
-    let c0 = y0;
-    let c1 = 0.5 * (y1 - ym1);
-    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
-    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
-    ((c3 * t + c2) * t + c1) * t + c0
-}
+use manifold_node::dsp_math::read_cubic_delay;
 
 #[inline]
 fn next_bipolar_noise(state: &mut u32) -> f32 {
@@ -258,6 +240,20 @@ pub struct FdnTank {
     duck_env: f32,
     duck_atk: f32,
     duck_rel: f32,
+    // Cached Jot decay gains and damping filter coeffs (recomputed only on param change)
+    cache_size: f32,
+    cache_warp: f32,
+    cache_decay: f32,
+    cache_hi_mult: f32,
+    cache_lo_mult: f32,
+    cache_hi_hz: f32,
+    cache_lo_hz: f32,
+    cache_len_ms: [f64; NUM_CHANNELS],
+    cache_g_mid: [f32; NUM_CHANNELS],
+    cache_g_hi: [f32; NUM_CHANNELS],
+    cache_g_lo: [f32; NUM_CHANNELS],
+    cache_hi_a: f32,
+    cache_lo_a: f32,
 }
 
 impl FdnTank {
@@ -341,6 +337,19 @@ impl FdnTank {
             duck_env: 0.0,
             duck_atk,
             duck_rel,
+            cache_size: f32::NAN,
+            cache_warp: f32::NAN,
+            cache_decay: f32::NAN,
+            cache_hi_mult: f32::NAN,
+            cache_lo_mult: f32::NAN,
+            cache_hi_hz: f32::NAN,
+            cache_lo_hz: f32::NAN,
+            cache_len_ms: [0.0; NUM_CHANNELS],
+            cache_g_mid: [0.0; NUM_CHANNELS],
+            cache_g_hi: [0.0; NUM_CHANNELS],
+            cache_g_lo: [0.0; NUM_CHANNELS],
+            cache_hi_a: 0.0,
+            cache_lo_a: 0.0,
         }
     }
 
@@ -430,15 +439,26 @@ impl FdnTank {
         let pre_max = (self.pre_l.len() - 4) as f64;
 
         let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
-        let decay_sec = f64::from(self.target[1].max(0.15));
-        let high_mult = f64::from(self.target[4].clamp(0.1, 1.0));
-        let bass_mult = f64::from(self.target[6].clamp(0.5, 2.0));
+        let decay_sec_f32 = self.target[1].max(0.15);
+        let decay_sec = f64::from(decay_sec_f32);
+        let high_mult_f32 = self.target[4].clamp(0.1, 1.0);
+        let high_mult = f64::from(high_mult_f32);
+        let bass_mult_f32 = self.target[6].clamp(0.5, 2.0);
+        let bass_mult = f64::from(bass_mult_f32);
+        let hi_hz = self.target[3].min(self.sample_rate * 0.45);
+        let lo_hz = self.target[5].min(self.sample_rate * 0.45);
         let mod_inc = TAU * f64::from(self.target[7]) / sr;
 
-        let hi_a =
-            (-TAU * f64::from(self.target[3].min(self.sample_rate * 0.45)) / sr).exp() as f32;
-        let lo_a =
-            (-TAU * f64::from(self.target[5].min(self.sample_rate * 0.45)) / sr).exp() as f32;
+        if self.cache_hi_hz.is_nan() || (hi_hz - self.cache_hi_hz).abs() > 1e-4 {
+            self.cache_hi_a = (-TAU * f64::from(hi_hz) / sr).exp() as f32;
+            self.cache_hi_hz = hi_hz;
+        }
+        if self.cache_lo_hz.is_nan() || (lo_hz - self.cache_lo_hz).abs() > 1e-4 {
+            self.cache_lo_a = (-TAU * f64::from(lo_hz) / sr).exp() as f32;
+            self.cache_lo_hz = lo_hz;
+        }
+        let hi_a = self.cache_hi_a;
+        let lo_a = self.cache_lo_a;
         let hi_b = 1.0 - hi_a;
         let lo_b = 1.0 - lo_a;
 
@@ -457,19 +477,12 @@ impl FdnTank {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
 
-        // Exact Jot per-channel gains from warped delay lengths (so BOTH size and warp preserve RT60!).
-        let compute_gains = |sz: f64,
-                             wp: f64|
-         -> (
-            [f64; NUM_CHANNELS],
-            [f32; NUM_CHANNELS],
-            [f32; NUM_CHANNELS],
-            [f32; NUM_CHANNELS],
-        ) {
-            let mut len_ms = [0.0f64; NUM_CHANNELS];
-            let mut g_mid = [0.0f32; NUM_CHANNELS];
-            let mut g_hi = [0.0f32; NUM_CHANNELS];
-            let mut g_lo = [0.0f32; NUM_CHANNELS];
+        let refresh_gains = |sz: f64,
+                             wp: f64,
+                             len_ms: &mut [f64; NUM_CHANNELS],
+                             g_mid: &mut [f32; NUM_CHANNELS],
+                             g_hi: &mut [f32; NUM_CHANNELS],
+                             g_lo: &mut [f32; NUM_CHANNELS]| {
             for ch in 0..NUM_CHANNELS {
                 let ms = warped_delay_ms(ch, sz, wp);
                 len_ms[ch] = ms;
@@ -485,17 +498,44 @@ impl FdnTank {
                 g_hi[ch] = gh as f32;
                 g_lo[ch] = gl as f32;
             }
-            (len_ms, g_mid, g_hi, g_lo)
         };
 
-        let mut cached_size = self.size;
-        let mut cached_warp = self.warp;
-        let (mut len_ms, mut g_mid, mut g_hi, mut g_lo) =
-            compute_gains(f64::from(cached_size), f64::from(cached_warp));
+        if self.cache_size.is_nan()
+            || (self.size - self.cache_size).abs() > 0.0005
+            || (self.warp - self.cache_warp).abs() > 0.0005
+            || (decay_sec_f32 - self.cache_decay).abs() > 1e-4
+            || (high_mult_f32 - self.cache_hi_mult).abs() > 1e-4
+            || (bass_mult_f32 - self.cache_lo_mult).abs() > 1e-4
+        {
+            self.cache_size = self.size;
+            self.cache_warp = self.warp;
+            self.cache_decay = decay_sec_f32;
+            self.cache_hi_mult = high_mult_f32;
+            self.cache_lo_mult = bass_mult_f32;
+            refresh_gains(
+                f64::from(self.cache_size),
+                f64::from(self.cache_warp),
+                &mut self.cache_len_ms,
+                &mut self.cache_g_mid,
+                &mut self.cache_g_hi,
+                &mut self.cache_g_lo,
+            );
+        }
+
+        let mut len_ms = self.cache_len_ms;
+        let mut g_mid = self.cache_g_mid;
+        let mut g_hi = self.cache_g_hi;
+        let mut g_lo = self.cache_g_lo;
 
         let wk = self.wander_k;
         // Compensate 2-pole LP RMS attenuation on white noise so wander sits near +-0.9.
         let wander_gain = 18.0f32;
+
+        // Single rotating quadrature phasor gives all 8 evenly-spaced (45°) LFO phases
+        // with zero per-sample trig calls.
+        let (mut lfo_s, mut lfo_c) = self.lfo_phase.sin_cos();
+        let (rot_s, rot_c) = mod_inc.sin_cos();
+        const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
         for i in 0..frames {
             self.size += (t_size - self.size) * self.smooth;
@@ -510,12 +550,19 @@ impl FdnTank {
             self.freeze_amt += (t_frz - self.freeze_amt) * self.smooth;
             self.mix += (t_mix - self.mix) * self.smooth;
 
-            if (self.size - cached_size).abs() > 0.0005 || (self.warp - cached_warp).abs() > 0.0005
+            if (self.size - self.cache_size).abs() > 0.0005
+                || (self.warp - self.cache_warp).abs() > 0.0005
             {
-                cached_size = self.size;
-                cached_warp = self.warp;
-                (len_ms, g_mid, g_hi, g_lo) =
-                    compute_gains(f64::from(cached_size), f64::from(cached_warp));
+                self.cache_size = self.size;
+                self.cache_warp = self.warp;
+                refresh_gains(
+                    f64::from(self.cache_size),
+                    f64::from(self.cache_warp),
+                    &mut len_ms,
+                    &mut g_mid,
+                    &mut g_hi,
+                    &mut g_lo,
+                );
             }
 
             let xl = in_l.get(i).copied().unwrap_or(0.0);
@@ -538,14 +585,13 @@ impl FdnTank {
             // Stereo pre-delay line
             self.pre_l[self.pre_write] = xl;
             self.pre_r[self.pre_write] = xr;
-            let pre_samp = (f64::from(self.pre_delay_ms) * ms_to_samp).clamp(0.0, pre_max);
+            let pre_samp = (self.pre_delay_ms * ms_to_samp as f32).clamp(0.0, pre_max as f32);
             let (inj_l, inj_r) = if pre_samp < 0.5 {
                 (xl, xr)
             } else {
-                let pw = self.pre_write as f64;
                 (
-                    read_cubic(&self.pre_l, self.pre_mask, pw - pre_samp),
-                    read_cubic(&self.pre_r, self.pre_mask, pw - pre_samp),
+                    read_cubic_delay(&self.pre_l, self.pre_mask, self.pre_write, pre_samp),
+                    read_cubic_delay(&self.pre_r, self.pre_mask, self.pre_write, pre_samp),
                 )
             };
             self.pre_write = (self.pre_write + 1) & self.pre_mask;
@@ -554,10 +600,16 @@ impl FdnTank {
             let mod_samp = f64::from(self.mod_depth) * MAX_MOD_MS * ms_to_samp;
             let drift_f = f64::from(self.drift);
             let ap_g = self.tank_diffuse * 0.65;
+            let d1 = (lfo_s + lfo_c) * INV_SQRT_2;
+            let d2 = (lfo_c - lfo_s) * INV_SQRT_2;
+            let lfo_vals = [lfo_s, d1, lfo_c, d2, -lfo_s, -d1, -lfo_c, -d2];
+            let next_c = lfo_c * rot_c - lfo_s * rot_s;
+            let next_s = lfo_s * rot_c + lfo_c * rot_s;
+            lfo_c = next_c;
+            lfo_s = next_s;
             let mut taps = [0.0f32; NUM_CHANNELS];
             for ch in 0..NUM_CHANNELS {
-                let mut mod_val =
-                    (self.lfo_phase + (ch as f64) * (TAU / NUM_CHANNELS as f64)).sin();
+                let mut mod_val = lfo_vals[ch];
                 if drift_f > 1e-4 {
                     let n = next_bipolar_noise(&mut self.rng[ch]);
                     self.wander_lp1[ch] += (n - self.wander_lp1[ch]) * wk;
@@ -566,10 +618,9 @@ impl FdnTank {
                     mod_val = (mod_val * (1.0 - 0.5 * drift_f) + w * drift_f).clamp(-1.0, 1.0);
                 }
                 let lfo = mod_val * mod_samp;
-                let max_d = (self.rings[ch].len() - 4) as f64;
-                let d = (len_ms[ch] * ms_to_samp + lfo).clamp(2.0, max_d);
-                let mut tap =
-                    read_cubic(&self.rings[ch], self.masks[ch], self.writes[ch] as f64 - d);
+                let max_d = (self.rings[ch].len() - 4) as f32;
+                let d = ((len_ms[ch] * ms_to_samp + lfo) as f32).clamp(2.0, max_d);
+                let mut tap = read_cubic_delay(&self.rings[ch], self.masks[ch], self.writes[ch], d);
 
                 // Optional lossless internal Schroeder allpass diffusion inside the tank loop
                 if ap_g > 1e-4 {
@@ -671,12 +722,12 @@ impl FdnTank {
             let dry_g = 1.0 - self.mix;
             out_l[i] = xl * dry_g + wet_l * self.mix;
             out_r[i] = xr * dry_g + wet_r * self.mix;
-
-            self.lfo_phase += mod_inc;
-            if self.lfo_phase >= TAU {
-                self.lfo_phase -= TAU;
-            }
         }
+        self.cache_len_ms = len_ms;
+        self.cache_g_mid = g_mid;
+        self.cache_g_hi = g_hi;
+        self.cache_g_lo = g_lo;
+        self.lfo_phase = (self.lfo_phase + mod_inc * frames as f64) % TAU;
     }
 }
 

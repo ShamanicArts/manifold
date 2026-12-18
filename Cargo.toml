@@ -15,11 +15,10 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
-# Size-optimized release profile for browser Wasm artifacts so native DSP builds
-# keep full opt-level = 3 vectorization without bloating .wasm downloads.
+# Full speed + SIMD128 vectorization for browser Wasm DSP artifacts.
 [profile.wasm-release]
 inherits = "release"
-opt-level = "s"
+opt-level = 3
 
 # The interpreter must meet the same bounded script budgets in development.
 # Keep Manifold itself debuggable; optimize the pure-Rust VM.

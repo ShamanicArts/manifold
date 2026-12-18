@@ -1038,6 +1038,12 @@ struct CompiledNode {
     /// Contiguous 4-plane First-Order Ambisonics output (`[W, Y, Z, X]`, length `max_frames * 4`),
     /// allocated only for nodes whose port 0 outputs `SignalKind::Ambisonics`.
     ambisonics_output: Vec<f32>,
+    /// Optional `(allocator_node_index, voice_index)` when this node belongs
+    /// exclusively to one polyphonic voice lane and can sleep when that lane is idle.
+    voice_owner: Option<(usize, usize)>,
+    /// True when this voice-owned node has no independent post-envelope tail and
+    /// may also sleep once its voice's `level` feedback decays to silence.
+    voice_sleep_post_release: bool,
 }
 
 impl CompiledNode {

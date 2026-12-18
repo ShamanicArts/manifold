@@ -159,25 +159,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-#[inline]
-fn read_cubic(buf: &[f32], mask: usize, pos: f64) -> f32 {
-    let cap = buf.len() as f64;
-    let wrapped = pos.rem_euclid(cap);
-    let i0 = wrapped.floor() as usize & mask;
-    let t = (wrapped - wrapped.floor()) as f32;
-    let im1 = i0.wrapping_sub(1) & mask;
-    let i1 = (i0 + 1) & mask;
-    let i2 = (i0 + 2) & mask;
-    let ym1 = buf[im1];
-    let y0 = buf[i0];
-    let y1 = buf[i1];
-    let y2 = buf[i2];
-    let c0 = y0;
-    let c1 = 0.5 * (y1 - ym1);
-    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
-    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
-    ((c3 * t + c2) * t + c1) * t + c0
-}
+use manifold_node::dsp_math::read_cubic_delay;
 
 #[inline]
 fn compute_shaped_gains(pat: &TapPattern, shape: f32) -> ([f32; NUM_TAPS], f32) {
@@ -365,7 +347,7 @@ impl EarlyReflections {
     #[inline]
     fn sample_pattern(
         &self,
-        write_f: f64,
+        _write_f: f64,
         pre_samp: f64,
         size_f: f64,
         pat: &TapPattern,
@@ -381,12 +363,14 @@ impl EarlyReflections {
                 (pre_samp + f64::from(pat.left_ms[t]) * size_f * ms_to_samp).clamp(1.0, max_samp);
             let d_r =
                 (pre_samp + f64::from(pat.right_ms[t]) * size_f * ms_to_samp).clamp(1.0, max_samp);
+            let dl_f = d_l as f32;
+            let dr_f = d_r as f32;
             if (t & 1) == 0 {
-                sum_l += g * read_cubic(&self.ring_l, self.mask, write_f - d_l);
-                sum_r += g * read_cubic(&self.ring_r, self.mask, write_f - d_r);
+                sum_l += g * read_cubic_delay(&self.ring_l, self.mask, self.write, dl_f);
+                sum_r += g * read_cubic_delay(&self.ring_r, self.mask, self.write, dr_f);
             } else {
-                sum_l += g * read_cubic(&self.ring_r, self.mask, write_f - d_l);
-                sum_r += g * read_cubic(&self.ring_l, self.mask, write_f - d_r);
+                sum_l += g * read_cubic_delay(&self.ring_r, self.mask, self.write, dl_f);
+                sum_r += g * read_cubic_delay(&self.ring_l, self.mask, self.write, dr_f);
             }
         }
         (sum_l * norm, sum_r * norm)

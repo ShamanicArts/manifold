@@ -5,6 +5,7 @@
 //! `.wasm` node modules small and fast to build with stable Rust.
 
 pub mod custom_node;
+pub mod dsp_math;
 pub mod events;
 pub mod node_abi;
 pub mod oversample;

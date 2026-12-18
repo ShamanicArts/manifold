@@ -75,6 +75,40 @@ impl VoiceAllocator {
         self.lanes.get(index)
     }
 
+    /// Map a `VoiceAllocator` output port index to its owning voice lane index.
+    /// Ports `0..4*N` are `(gate, note, pitch, velocity)` per voice;
+    /// ports `4*N..6*N` are `(pressure, slide)` per voice.
+    #[inline]
+    pub fn voice_for_output_port(voice_count: usize, port: usize) -> Option<usize> {
+        let base_ports = voice_count * 4;
+        if port < base_ports {
+            Some(port / 4)
+        } else if port < voice_count * 6 {
+            Some((port - base_ports) / 2)
+        } else {
+            None
+        }
+    }
+
+    /// True when voice `index` is provably silent and safe to skip:
+    /// either never triggered since start/reset (`stamp == 0`), or inactive
+    /// with a connected `level` feedback input confirming release decay finished.
+    #[inline]
+    pub fn is_voice_sleeping(
+        &self,
+        index: usize,
+        has_level_input: bool,
+        allow_post_release: bool,
+    ) -> bool {
+        let Some(lane) = self.lanes.get(index) else {
+            return false;
+        };
+        if lane.active {
+            return false;
+        }
+        lane.stamp == 0 || (allow_post_release && has_level_input)
+    }
+
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
         match id {
             0 => Some(self.bend_range),

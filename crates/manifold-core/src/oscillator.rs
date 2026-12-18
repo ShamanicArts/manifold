@@ -4,6 +4,85 @@ use crate::extended_additive::PreparedRecipe;
 use crate::voice::poly_blep;
 use std::f64::consts::TAU;
 
+const INV_TAU: f64 = 1.0 / TAU;
+
+#[inline(always)]
+fn wrap_tau(mut phase: f64) -> f64 {
+    if phase >= TAU {
+        phase -= TAU;
+        if phase >= TAU {
+            phase = phase.rem_euclid(TAU);
+        }
+    } else if phase < 0.0 {
+        phase = phase.rem_euclid(TAU);
+    }
+    phase
+}
+
+#[inline(always)]
+fn wrap_unit(mut p: f64) -> f64 {
+    if p >= 1.0 {
+        p -= 1.0;
+        if p >= 1.0 {
+            p = p.rem_euclid(1.0);
+        }
+    } else if p < 0.0 {
+        p = p.rem_euclid(1.0);
+    }
+    p
+}
+
+#[inline(always)]
+fn poly_blep_f32(t: f32, dt: f32, inv_dt: f32) -> f32 {
+    if t < dt {
+        let x = t * inv_dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) * inv_dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+#[inline(always)]
+fn wrap_unit_f32(mut p: f32) -> f32 {
+    if p >= 1.0 {
+        p -= 1.0;
+    }
+    p
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn poly_blep_v4(
+    p: core::arch::wasm32::v128,
+    dt: core::arch::wasm32::v128,
+    inv_dt: core::arch::wasm32::v128,
+) -> core::arch::wasm32::v128 {
+    use core::arch::wasm32::*;
+    let one = f32x4_splat(1.0);
+    let zero = f32x4_splat(0.0);
+    let m_lo = f32x4_lt(p, dt);
+    let x_lo = f32x4_mul(p, inv_dt);
+    let b_lo = f32x4_sub(f32x4_sub(f32x4_add(x_lo, x_lo), f32x4_mul(x_lo, x_lo)), one);
+    let hi_edge = f32x4_sub(one, dt);
+    let m_hi = f32x4_gt(p, hi_edge);
+    let x_hi = f32x4_mul(f32x4_sub(p, one), inv_dt);
+    let b_hi = f32x4_add(f32x4_add(f32x4_mul(x_hi, x_hi), f32x4_add(x_hi, x_hi)), one);
+    v128_bitselect(b_lo, v128_bitselect(b_hi, zero, m_hi), m_lo)
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn hsum_v4(v: core::arch::wasm32::v128) -> f32 {
+    use core::arch::wasm32::*;
+    let shuf = i32x4_shuffle::<2, 3, 0, 1>(v, v);
+    let sum2 = f32x4_add(v, shuf);
+    let shuf2 = i32x4_shuffle::<1, 0, 3, 2>(sum2, sum2);
+    f32x4_extract_lane::<0>(f32x4_add(sum2, shuf2))
+}
+
 pub struct Oscillator {
     sample_rate: f64,
     phase: f64,
@@ -42,6 +121,13 @@ pub struct Oscillator {
     additive_tilt: f32,
     additive_drift: f32,
     additive_recipe: Box<PreparedRecipe>,
+    // Cached unison detune multipliers and equal-power pan gains.
+    cached_unison_layout: usize,
+    cached_detune_cents: f32,
+    cached_spread: f32,
+    cached_detune_mult: [f64; 8],
+    cached_pan_l: [f32; 8],
+    cached_pan_r: [f32; 8],
 }
 
 impl Oscillator {
@@ -93,6 +179,12 @@ impl Oscillator {
             additive_tilt: 0.0,
             additive_drift: 0.0,
             additive_recipe: Box::new(PreparedRecipe::new()),
+            cached_unison_layout: 0,
+            cached_detune_cents: f32::NAN,
+            cached_spread: f32::NAN,
+            cached_detune_mult: [1.0; 8],
+            cached_pan_l: [std::f32::consts::FRAC_1_SQRT_2; 8],
+            cached_pan_r: [std::f32::consts::FRAC_1_SQRT_2; 8],
         }
     }
 
@@ -176,6 +268,7 @@ impl Oscillator {
         self.previous_sync_sample = 0.0;
         self.noise_state = 0x9e37_79b9;
         self.has_processed = false;
+        self.cached_unison_layout = 0;
     }
 
     /// After authored targets have been settled, edits are live even when no
@@ -234,7 +327,30 @@ impl Oscillator {
         self.current_spread = previous.current_spread;
         self.has_processed = previous.has_processed;
         self.current_render_mix = previous.current_render_mix;
+        self.cached_unison_layout = 0;
         true
+    }
+
+    #[inline]
+    fn ensure_unison_cache(&mut self, layout: usize) {
+        if self.cached_unison_layout == layout
+            && (self.current_detune_cents - self.cached_detune_cents).abs() <= 1e-6
+            && (self.current_spread - self.cached_spread).abs() <= 1e-6
+        {
+            return;
+        }
+        let center = (layout as f32 - 1.0) * 0.5;
+        let inv_layout = 1.0 / layout.max(1) as f32;
+        for index in 0..layout {
+            let offset = index as f32 - center;
+            self.cached_detune_mult[index] = detune_multiplier(offset * self.current_detune_cents);
+            let pan = (0.5 + offset * self.current_spread * inv_layout).clamp(0.0, 1.0);
+            self.cached_pan_l[index] = (1.0 - pan).sqrt();
+            self.cached_pan_r[index] = pan.sqrt();
+        }
+        self.cached_unison_layout = layout;
+        self.cached_detune_cents = self.current_detune_cents;
+        self.cached_spread = self.current_spread;
     }
 
     pub fn process_sample(&mut self, sync: Option<f32>) -> f32 {
@@ -293,7 +409,7 @@ impl Oscillator {
             (target_detune - self.current_detune_cents) * self.detune_smoothing;
         self.current_spread += (target_spread - self.current_spread) * self.spread_smoothing;
         let layout = self.layout_unison;
-        let center = (layout as f32 - 1.0) * 0.5;
+        self.ensure_unison_cache(layout);
         let phase_before = self.phase;
         let main = self.process_sample(sync) * std::f32::consts::SQRT_2;
         let base_increment = TAU * self.frequency as f64 / self.sample_rate;
@@ -313,28 +429,336 @@ impl Oscillator {
                 continue;
             }
             contributing += 1;
-            let offset = index as f32 - center;
-            let frequency_multiplier = detune_multiplier(offset * self.current_detune_cents);
+            let frequency_multiplier = self.cached_detune_mult[index];
             let sample = if index == 0 {
-                self.phase = (phase_before + base_increment * frequency_multiplier).rem_euclid(TAU);
+                self.phase = wrap_tau(phase_before + base_increment * frequency_multiplier);
                 main
             } else {
                 let phase = self.unison_phases[index];
                 let wave =
                     self.render_waveform(phase, self.frequency * frequency_multiplier as f32);
-                self.unison_phases[index] =
-                    (phase + base_increment * frequency_multiplier).rem_euclid(TAU);
+                self.unison_phases[index] = wrap_tau(phase + base_increment * frequency_multiplier);
                 self.shape_sample(wave) * self.amplitude
             } * gain;
-            let pan = (0.5 + offset * self.current_spread / layout as f32).clamp(0.0, 1.0);
-            left += sample * (1.0 - pan).sqrt();
-            right += sample * pan.sqrt();
+            left += sample * self.cached_pan_l[index];
+            right += sample * self.cached_pan_r[index];
         }
         if !higher_active {
             self.layout_unison = effective_unison;
         }
         let normalization = 1.0 / (contributing as f32).sqrt();
         [left * normalization, right * normalization]
+    }
+
+    /// Block-oriented stereo render with a zero-allocation steady-state fast path.
+    pub fn process_stereo_block(
+        &mut self,
+        sync: Option<&[f32]>,
+        left_out: &mut [f32],
+        right_out: &mut [f32],
+    ) {
+        let frames = left_out.len().min(right_out.len());
+        if frames == 0 {
+            return;
+        }
+        let standard_only = self.render_mode == 0 && self.current_render_mix <= 0.0001;
+        let no_drive = self.drive <= 0.0001 || self.drive_mix <= 0.0001;
+        let no_sync = sync.is_none() || !self.sync_enabled;
+        let layout = self.layout_unison;
+        let steady = standard_only
+            && no_drive
+            && no_sync
+            && self.unison == layout
+            && (self.target_frequency - self.frequency).abs() <= 1e-4
+            && (self.target_amplitude - self.amplitude).abs() <= 1e-5
+            && (self.detune_cents - self.current_detune_cents).abs() <= 1e-4
+            && (self.spread - self.current_spread).abs() <= 1e-5
+            && (0..layout).all(|i| (1.0 - self.unison_gains[i]).abs() <= 1e-4);
+
+        if !steady {
+            for frame in 0..frames {
+                let value = self.process_stereo_sample(sync.map(|samples| samples[frame]));
+                left_out[frame] = value[0];
+                right_out[frame] = value[1];
+            }
+            return;
+        }
+
+        self.has_processed = true;
+        let inv_sr = 1.0 / self.sample_rate;
+        let freq = self.frequency as f64;
+        let amp = self.amplitude;
+        if layout == 1 {
+            let dt_norm = (freq * inv_sr).clamp(0.0, 0.499);
+            let inc = TAU * freq * inv_sr;
+            let scale = amp * std::f32::consts::FRAC_1_SQRT_2;
+            let mut phase = self.phase;
+            for frame in 0..frames {
+                let s = self.waveform_at(phase, dt_norm).clamp(-1.0, 1.0) * scale;
+                phase = wrap_tau(phase + inc);
+                left_out[frame] = s;
+                right_out[frame] = s;
+            }
+            self.phase = phase;
+            return;
+        }
+
+        self.ensure_unison_cache(layout);
+        let norm_amp = amp / (layout as f32).sqrt();
+        let mut pan_l = [0.0f32; 8];
+        let mut pan_r = [0.0f32; 8];
+        for i in 0..layout {
+            pan_l[i] = self.cached_pan_l[i] * norm_amp;
+            pan_r[i] = self.cached_pan_r[i] * norm_amp;
+        }
+
+        // Fast normalized-phase f32 kernels for the most common synth waveforms
+        // (sawtooth & supersaw): zero per-sample match, zero f64, zero division.
+        if self.waveform == 1 || self.waveform == 7 {
+            let mut p_norm = [0.0f32; 8];
+            let mut dt_f = [0.0f32; 8];
+            let mut inv_dt_f = [0.0f32; 8];
+            for i in 0..layout {
+                let raw_p = if i == 0 {
+                    self.phase
+                } else {
+                    self.unison_phases[i]
+                };
+                p_norm[i] = (raw_p * INV_TAU).rem_euclid(1.0) as f32;
+                let dt = (freq * self.cached_detune_mult[i] * inv_sr).clamp(1e-7, 0.499) as f32;
+                dt_f[i] = dt;
+                inv_dt_f[i] = 1.0 / dt;
+            }
+            if self.waveform == 1 {
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                if layout >= 4 {
+                    use core::arch::wasm32::*;
+                    let one = f32x4_splat(1.0);
+                    let neg_one = f32x4_splat(-1.0);
+                    let two = f32x4_splat(2.0);
+                    let mut pv = f32x4(p_norm[0], p_norm[1], p_norm[2], p_norm[3]);
+                    let dtv = f32x4(dt_f[0], dt_f[1], dt_f[2], dt_f[3]);
+                    let invv = f32x4(inv_dt_f[0], inv_dt_f[1], inv_dt_f[2], inv_dt_f[3]);
+                    let plv = f32x4(pan_l[0], pan_l[1], pan_l[2], pan_l[3]);
+                    let prv = f32x4(pan_r[0], pan_r[1], pan_r[2], pan_r[3]);
+                    for frame in 0..frames {
+                        let raw = f32x4_sub(
+                            f32x4_sub(f32x4_mul(two, pv), one),
+                            poly_blep_v4(pv, dtv, invv),
+                        );
+                        let s = f32x4_pmin(f32x4_pmax(raw, neg_one), one);
+                        let next_p = f32x4_add(pv, dtv);
+                        pv = v128_bitselect(f32x4_sub(next_p, one), next_p, f32x4_ge(next_p, one));
+                        let mut l = hsum_v4(f32x4_mul(s, plv));
+                        let mut r = hsum_v4(f32x4_mul(s, prv));
+                        for i in 4..layout {
+                            let p = p_norm[i];
+                            let sc = ((2.0 * p - 1.0) - poly_blep_f32(p, dt_f[i], inv_dt_f[i]))
+                                .clamp(-1.0, 1.0);
+                            p_norm[i] = wrap_unit_f32(p + dt_f[i]);
+                            l += sc * pan_l[i];
+                            r += sc * pan_r[i];
+                        }
+                        left_out[frame] = l;
+                        right_out[frame] = r;
+                    }
+                    p_norm[0] = f32x4_extract_lane::<0>(pv);
+                    p_norm[1] = f32x4_extract_lane::<1>(pv);
+                    p_norm[2] = f32x4_extract_lane::<2>(pv);
+                    p_norm[3] = f32x4_extract_lane::<3>(pv);
+                } else {
+                    for frame in 0..frames {
+                        let mut l = 0.0f32;
+                        let mut r = 0.0f32;
+                        for i in 0..layout {
+                            let p = p_norm[i];
+                            let s = ((2.0 * p - 1.0) - poly_blep_f32(p, dt_f[i], inv_dt_f[i]))
+                                .clamp(-1.0, 1.0);
+                            p_norm[i] = wrap_unit_f32(p + dt_f[i]);
+                            l += s * pan_l[i];
+                            r += s * pan_r[i];
+                        }
+                        left_out[frame] = l;
+                        right_out[frame] = r;
+                    }
+                }
+                #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                for frame in 0..frames {
+                    let mut l = 0.0f32;
+                    let mut r = 0.0f32;
+                    for i in 0..layout {
+                        let p = p_norm[i];
+                        let s = ((2.0 * p - 1.0) - poly_blep_f32(p, dt_f[i], inv_dt_f[i]))
+                            .clamp(-1.0, 1.0);
+                        p_norm[i] = wrap_unit_f32(p + dt_f[i]);
+                        l += s * pan_l[i];
+                        r += s * pan_r[i];
+                    }
+                    left_out[frame] = l;
+                    right_out[frame] = r;
+                }
+            } else {
+                let mut dt2 = [0.0f32; 8];
+                let mut inv_dt2 = [0.0f32; 8];
+                let mut dt3 = [0.0f32; 8];
+                let mut inv_dt3 = [0.0f32; 8];
+                for i in 0..layout {
+                    let d2 = (dt_f[i] * 1.01).min(0.499);
+                    let d3 = (dt_f[i] * 0.99).min(0.499);
+                    dt2[i] = d2;
+                    inv_dt2[i] = 1.0 / d2;
+                    dt3[i] = d3;
+                    inv_dt3[i] = 1.0 / d3;
+                }
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                if layout >= 4 {
+                    use core::arch::wasm32::*;
+                    let one = f32x4_splat(1.0);
+                    let neg_one = f32x4_splat(-1.0);
+                    let two = f32x4_splat(2.0);
+                    let half = f32x4_splat(0.5);
+                    let k101 = f32x4_splat(1.01);
+                    let k099 = f32x4_splat(0.99);
+                    let mut pv = f32x4(p_norm[0], p_norm[1], p_norm[2], p_norm[3]);
+                    let dtv = f32x4(dt_f[0], dt_f[1], dt_f[2], dt_f[3]);
+                    let invv = f32x4(inv_dt_f[0], inv_dt_f[1], inv_dt_f[2], inv_dt_f[3]);
+                    let dt2v = f32x4(dt2[0], dt2[1], dt2[2], dt2[3]);
+                    let inv2v = f32x4(inv_dt2[0], inv_dt2[1], inv_dt2[2], inv_dt2[3]);
+                    let dt3v = f32x4(dt3[0], dt3[1], dt3[2], dt3[3]);
+                    let inv3v = f32x4(inv_dt3[0], inv_dt3[1], inv_dt3[2], inv_dt3[3]);
+                    let plv = f32x4(pan_l[0], pan_l[1], pan_l[2], pan_l[3]);
+                    let prv = f32x4(pan_r[0], pan_r[1], pan_r[2], pan_r[3]);
+                    for frame in 0..frames {
+                        let s1 = f32x4_sub(
+                            f32x4_sub(f32x4_mul(two, pv), one),
+                            poly_blep_v4(pv, dtv, invv),
+                        );
+                        let p2_raw = f32x4_mul(pv, k101);
+                        let p2 =
+                            v128_bitselect(f32x4_sub(p2_raw, one), p2_raw, f32x4_ge(p2_raw, one));
+                        let p3 = f32x4_mul(pv, k099);
+                        let s2 = f32x4_sub(
+                            f32x4_sub(f32x4_mul(two, p2), one),
+                            poly_blep_v4(p2, dt2v, inv2v),
+                        );
+                        let s3 = f32x4_sub(
+                            f32x4_sub(f32x4_mul(two, p3), one),
+                            poly_blep_v4(p3, dt3v, inv3v),
+                        );
+                        let raw =
+                            f32x4_mul(f32x4_add(s1, f32x4_mul(half, f32x4_add(s2, s3))), half);
+                        let s = f32x4_pmin(f32x4_pmax(raw, neg_one), one);
+                        let next_p = f32x4_add(pv, dtv);
+                        pv = v128_bitselect(f32x4_sub(next_p, one), next_p, f32x4_ge(next_p, one));
+                        let mut l = hsum_v4(f32x4_mul(s, plv));
+                        let mut r = hsum_v4(f32x4_mul(s, prv));
+                        for i in 4..layout {
+                            let p = p_norm[i];
+                            let sc1 = (2.0 * p - 1.0) - poly_blep_f32(p, dt_f[i], inv_dt_f[i]);
+                            let mut p2s = p * 1.01;
+                            if p2s >= 1.0 {
+                                p2s -= 1.0;
+                            }
+                            let p3s = p * 0.99;
+                            let sc2 = (2.0 * p2s - 1.0) - poly_blep_f32(p2s, dt2[i], inv_dt2[i]);
+                            let sc3 = (2.0 * p3s - 1.0) - poly_blep_f32(p3s, dt3[i], inv_dt3[i]);
+                            let sc = ((sc1 + 0.5 * sc2 + 0.5 * sc3) * 0.5).clamp(-1.0, 1.0);
+                            p_norm[i] = wrap_unit_f32(p + dt_f[i]);
+                            l += sc * pan_l[i];
+                            r += sc * pan_r[i];
+                        }
+                        left_out[frame] = l;
+                        right_out[frame] = r;
+                    }
+                    p_norm[0] = f32x4_extract_lane::<0>(pv);
+                    p_norm[1] = f32x4_extract_lane::<1>(pv);
+                    p_norm[2] = f32x4_extract_lane::<2>(pv);
+                    p_norm[3] = f32x4_extract_lane::<3>(pv);
+                } else {
+                    for frame in 0..frames {
+                        let mut l = 0.0f32;
+                        let mut r = 0.0f32;
+                        for i in 0..layout {
+                            let p = p_norm[i];
+                            let s1 = (2.0 * p - 1.0) - poly_blep_f32(p, dt_f[i], inv_dt_f[i]);
+                            let mut p2 = p * 1.01;
+                            if p2 >= 1.0 {
+                                p2 -= 1.0;
+                            }
+                            let p3 = p * 0.99;
+                            let s2 = (2.0 * p2 - 1.0) - poly_blep_f32(p2, dt2[i], inv_dt2[i]);
+                            let s3 = (2.0 * p3 - 1.0) - poly_blep_f32(p3, dt3[i], inv_dt3[i]);
+                            let s = ((s1 + 0.5 * s2 + 0.5 * s3) * 0.5).clamp(-1.0, 1.0);
+                            p_norm[i] = wrap_unit_f32(p + dt_f[i]);
+                            l += s * pan_l[i];
+                            r += s * pan_r[i];
+                        }
+                        left_out[frame] = l;
+                        right_out[frame] = r;
+                    }
+                }
+                #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                for frame in 0..frames {
+                    let mut l = 0.0f32;
+                    let mut r = 0.0f32;
+                    for i in 0..layout {
+                        let p = p_norm[i];
+                        let s1 = (2.0 * p - 1.0) - poly_blep_f32(p, dt_f[i], inv_dt_f[i]);
+                        let mut p2 = p * 1.01;
+                        if p2 >= 1.0 {
+                            p2 -= 1.0;
+                        }
+                        let p3 = p * 0.99;
+                        let s2 = (2.0 * p2 - 1.0) - poly_blep_f32(p2, dt2[i], inv_dt2[i]);
+                        let s3 = (2.0 * p3 - 1.0) - poly_blep_f32(p3, dt3[i], inv_dt3[i]);
+                        let s = ((s1 + 0.5 * s2 + 0.5 * s3) * 0.5).clamp(-1.0, 1.0);
+                        p_norm[i] = wrap_unit_f32(p + dt_f[i]);
+                        l += s * pan_l[i];
+                        r += s * pan_r[i];
+                    }
+                    left_out[frame] = l;
+                    right_out[frame] = r;
+                }
+            }
+            self.phase = f64::from(p_norm[0]) * TAU;
+            for (dst, &src) in self.unison_phases[1..layout]
+                .iter_mut()
+                .zip(&p_norm[1..layout])
+            {
+                *dst = f64::from(src) * TAU;
+            }
+            return;
+        }
+
+        let base_inc = TAU * freq * inv_sr;
+        let mut incs = [0.0f64; 8];
+        let mut dts = [0.0f64; 8];
+        let mut phases = [0.0f64; 8];
+        for i in 0..layout {
+            let mult = self.cached_detune_mult[i];
+            incs[i] = base_inc * mult;
+            dts[i] = (freq * mult * inv_sr).clamp(0.0, 0.499);
+            phases[i] = if i == 0 {
+                self.phase
+            } else {
+                self.unison_phases[i]
+            };
+        }
+
+        for frame in 0..frames {
+            let mut l = 0.0f32;
+            let mut r = 0.0f32;
+            for i in 0..layout {
+                let s = self.waveform_at(phases[i], dts[i]).clamp(-1.0, 1.0);
+                phases[i] = wrap_tau(phases[i] + incs[i]);
+                l += s * pan_l[i];
+                r += s * pan_r[i];
+            }
+            left_out[frame] = l;
+            right_out[frame] = r;
+        }
+        self.phase = phases[0];
+        self.unison_phases[1..layout].copy_from_slice(&phases[1..layout]);
     }
 
     fn render_waveform(&mut self, phase: f64, frequency: f32) -> f32 {
@@ -353,8 +777,9 @@ impl Oscillator {
         standard + (additive - standard) * mix
     }
 
+    #[inline]
     fn waveform_at(&mut self, phase: f64, dt_norm: f64) -> f32 {
-        let p = (phase / TAU).rem_euclid(1.0);
+        let p = wrap_unit(phase * INV_TAU);
         match self.waveform {
             1 => ((2.0 * p - 1.0) - poly_blep(p, dt_norm)) as f32,
             2 => {
@@ -383,7 +808,7 @@ impl Oscillator {
                 let base = if p < pw { 1.0 } else { -1.0 };
                 // Apply PolyBLEP whenever both high and low segments span at least one sample.
                 if pw > dt_norm && (1.0 - pw) > dt_norm {
-                    let fall = (p - pw).rem_euclid(1.0);
+                    let fall = if p >= pw { p - pw } else { p - pw + 1.0 };
                     (base + poly_blep(p, dt_norm) - poly_blep(fall, dt_norm)) as f32
                 } else {
                     base as f32
@@ -391,8 +816,11 @@ impl Oscillator {
             }
             7 => {
                 let saw_blep = ((2.0 * p - 1.0) - poly_blep(p, dt_norm)) as f32;
-                let p2 = (p * 1.01).rem_euclid(1.0);
-                let p3 = (p * 0.99).rem_euclid(1.0);
+                let mut p2 = p * 1.01;
+                if p2 >= 1.0 {
+                    p2 -= 1.0;
+                }
+                let p3 = p * 0.99;
                 let s2 = ((2.0 * p2 - 1.0) - poly_blep(p2, (dt_norm * 1.01).min(0.499))) as f32;
                 let s3 = ((2.0 * p3 - 1.0) - poly_blep(p3, (dt_norm * 0.99).min(0.499))) as f32;
                 (saw_blep + 0.5 * s2 + 0.5 * s3) * 0.5

@@ -5,6 +5,69 @@ import { lowerDevice } from '../device.js';
 import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from '../headless.js';
 import { loadDeviceForCommand, parseCompares, parseControlAssignments } from './args.js';
 
+/** Static DSP optimization hints derived from a lowered project graph. */
+export function analyzePerformanceHints(project) {
+  const hints = [];
+  const graph = project?.signal;
+  if (!graph) return hints;
+  const nodes = graph.nodes ?? [];
+  const conns = graph.connections ?? [];
+  const params = graph.initialParameters ?? [];
+  const paramMap = new Map();
+  for (const p of params) {
+    let m = paramMap.get(p.nodeId);
+    if (!m) {
+      m = new Map();
+      paramMap.set(p.nodeId, m);
+    }
+    m.set(p.id, p.value);
+  }
+
+  // 1. Polyphonic voice allocators missing level feedback (prevents post-release voice sleep)
+  for (const node of nodes) {
+    if (node.type !== 'voice-allocator') continue;
+    const voices = Number(node.voices ?? node.config?.voices ?? 0);
+    if (voices < 4) continue;
+    const levelInputs = conns.filter((c) => c.to === node.id && (c.toPort ?? 0) >= 1).length;
+    if (levelInputs === 0) {
+      hints.push(
+        `VoiceAllocator #${node.id} (${voices} voices) has no voice.level(...) feedback connected — released voices cannot sleep until retriggered.`,
+      );
+    }
+  }
+
+  // 2. Heavy stacked supersaw + high unison across many poly voices
+  const supersawHighUnison = nodes.filter((n) => {
+    if (n.type !== 'extended-oscillator') return false;
+    const pm = paramMap.get(n.id);
+    const wf = Math.round(pm?.get(0) ?? n.waveform ?? 0);
+    const uni = Math.round(pm?.get(10) ?? 1);
+    return wf === 7 && uni >= 5;
+  });
+  if (supersawHighUnison.length >= 6) {
+    hints.push(
+      `${supersawHighUnison.length} extended-oscillator nodes combine waveform="supersaw" (3 internal saws) with unisonVoices>=5 (15 PolyBLEP saws per voice). Using waveform="saw" with unisonVoices=5 keeps stereo width while cutting oscillator cost ~2x.`,
+    );
+  }
+
+  // 3. Per-voice oversampling multiplied across polyphonic lanes
+  const oversampledNodes = nodes.filter((n) => Number(n.config?.oversample ?? 1) > 1);
+  if (oversampledNodes.length >= 4) {
+    hints.push(
+      `${oversampledNodes.length} nodes enable oversampling (>=2x). Move oversampled saturation/folding onto the post-voice bus rather than inside each poly voice to save CPU.`,
+    );
+  }
+
+  // 4. Heavy modulation causing 32-sample sub-blocking across many pack nodes
+  const packNodes = nodes.filter((n) => typeof n.type === 'string' && n.type.includes('/'));
+  if (packNodes.length >= 10) {
+    hints.push(
+      `Graph uses ${packNodes.length} dynamic pack nodes; keep audio-rate/LFO parameter modulation minimal on shared buses so downstream FX run full 128-frame WASM blocks.`,
+    );
+  }
+  return hints;
+}
+
 export async function cmdInspect(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
@@ -125,6 +188,7 @@ export async function cmdInspect(positionals, flags) {
     presets: project.presets ?? [],
     presentation: lowered?.view ?? [],
     warnings,
+    performanceHints: analyzePerformanceHints(project),
     valid: true,
     ...(confined ? { confined: true, logs: confined.logs } : {}),
   };
@@ -167,6 +231,10 @@ export async function cmdInspect(positionals, flags) {
     for (const w of warnings) console.log(`    ! ${w}`);
   } else {
     console.log('  Status:  OK (0 warnings)');
+  }
+  if (summary.performanceHints.length) {
+    console.log(`  Perf hints (${summary.performanceHints.length}):`);
+    for (const h of summary.performanceHints) console.log(`    ~ ${h}`);
   }
   return 0;
 }
@@ -295,10 +363,18 @@ export async function cmdRender(positionals, flags) {
       ? analyzePitches(base.outputs, base.sampleRate)
       : null;
 
+  const perfHints = analyzePerformanceHints(device ? lowerDevice(device).project : project);
+  if (base.perf && base.perf.cpuPctOfRealtime >= 15) {
+    perfHints.push(
+      `High WASM DSP load (${base.perf.cpuPctOfRealtime}% RT here, ~${base.perf.projectedLaptopCpuPct}% on a low-power laptop). Profile heavy poly voices, oversampling, or reverb stages before shipping to browser users.`,
+    );
+  }
   const unhealthy = base.stats.nanCount > 0 || base.stats.infCount > 0;
   const report = {
     ok: !unhealthy,
     renderMs: elapsedMs,
+    perf: base.perf,
+    ...(perfHints.length ? { performanceHints: perfHints } : {}),
     appliedControls: base.appliedControls,
     stats: base.stats,
     ...(pitchAnalysis ? { pitchAnalysis } : {}),
@@ -317,6 +393,11 @@ export async function cmdRender(positionals, flags) {
   console.log(
     `Rendered ${s.durationSeconds}s @ ${s.sampleRate} Hz (${s.channels}ch) in ${elapsedMs}ms`,
   );
+  if (base.perf) {
+    console.log(
+      `  DSP CPU: ${base.perf.cpuPctOfRealtime}% RT (${base.perf.dspMs}ms pure WASM, avg ${base.perf.avgBlockMs}ms / max ${base.perf.maxBlockMs}ms per ${base.perf.quantumMs}ms quantum, ~${base.perf.projectedLaptopCpuPct}% low-power laptop)`,
+    );
+  }
   console.log(
     `  RMS: ${s.rmsDb} dBFS   Peak: ${s.peakDb} dBFS   DC: ${s.dcOffset}   ZCR: ${s.zeroCrossingHz} Hz`,
   );
@@ -324,6 +405,9 @@ export async function cmdRender(positionals, flags) {
   console.log(
     `  Health: ${unhealthy ? `FAIL (NaN=${s.nanCount}, Inf=${s.infCount})` : s.silent ? 'SILENT (peak < -120 dBFS)' : s.clippingSamples > 0 ? `CLIPPING (${s.clippingSamples} samples)` : 'OK (finite, non-silent, no clipping)'}`,
   );
+  for (const h of perfHints) {
+    console.log(`  Perf hint: ${h}`);
+  }
   if (pitchAnalysis) {
     const seq = pitchAnalysis.pitchSequence.length
       ? pitchAnalysis.pitchSequence

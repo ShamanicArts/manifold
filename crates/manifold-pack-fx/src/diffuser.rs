@@ -76,25 +76,7 @@ fn warped_stage_ms(base_ms: f32, size: f64, warp: f64) -> f64 {
     WARP_PIVOT_MS * ratio.powf(exp) * size
 }
 
-#[inline]
-fn read_cubic(buf: &[f32], mask: usize, pos: f64) -> f32 {
-    let cap = buf.len() as f64;
-    let wrapped = pos.rem_euclid(cap);
-    let i0 = wrapped.floor() as usize & mask;
-    let t = (wrapped - wrapped.floor()) as f32;
-    let im1 = i0.wrapping_sub(1) & mask;
-    let i1 = (i0 + 1) & mask;
-    let i2 = (i0 + 2) & mask;
-    let ym1 = buf[im1];
-    let y0 = buf[i0];
-    let y1 = buf[i1];
-    let y2 = buf[i2];
-    let c0 = y0;
-    let c1 = 0.5 * (y1 - ym1);
-    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
-    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
-    ((c3 * t + c2) * t + c1) * t + c0
-}
+use manifold_node::dsp_math::read_cubic_delay;
 
 #[inline]
 fn next_bipolar_noise(state: &mut u32) -> f32 {
@@ -314,7 +296,7 @@ impl Diffuser {
 
             for (s_idx, stage) in self.stages[..stage_count].iter_mut().enumerate() {
                 let w = stage.write;
-                let w_f = w as f64;
+                let _w_f = w as f64;
                 let max_s = (stage.rings[0].len() - 6) as f64;
                 let wander = if drift_f > 1e-4 {
                     let n = next_bipolar_noise(&mut stage.rng);
@@ -333,8 +315,8 @@ impl Diffuser {
                     let mod_val =
                         (sine * (1.0 - 0.5 * drift_f) + wander * drift_f).clamp(-1.0, 1.0);
                     let base = warped_stage_ms(stage.base_ms[ch], sz_f, wp_f);
-                    let d_samples = ((base + mod_val * mod_ms) * sr_ms).clamp(2.0, max_s);
-                    delayed[ch] = read_cubic(&stage.rings[ch], stage.mask, w_f - d_samples);
+                    let d_samples = ((base + mod_val * mod_ms) * sr_ms).clamp(2.0, max_s) as f32;
+                    delayed[ch] = read_cubic_delay(&stage.rings[ch], stage.mask, w, d_samples);
                 }
                 stage.write = (w + 1) & stage.mask;
 

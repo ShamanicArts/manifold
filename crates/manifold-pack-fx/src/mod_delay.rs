@@ -72,25 +72,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-#[inline]
-fn read_cubic(buf: &[f32], mask: usize, pos: f64) -> f32 {
-    let cap = buf.len() as f64;
-    let wrapped = pos.rem_euclid(cap);
-    let i0 = wrapped.floor() as usize & mask;
-    let t = (wrapped - wrapped.floor()) as f32;
-    let im1 = i0.wrapping_sub(1) & mask;
-    let i1 = (i0 + 1) & mask;
-    let i2 = (i0 + 2) & mask;
-    let ym1 = buf[im1];
-    let y0 = buf[i0];
-    let y1 = buf[i1];
-    let y2 = buf[i2];
-    let c0 = y0;
-    let c1 = 0.5 * (y1 - ym1);
-    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
-    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
-    ((c3 * t + c2) * t + c1) * t + c0
-}
+use manifold_node::dsp_math::read_cubic_delay;
 
 pub struct ModDelay {
     sample_rate: f32,
@@ -389,17 +371,16 @@ impl ModDelay {
                 self.flutter_phase -= TAU;
             }
 
-            let w = self.write as f64;
             let (wet_l, wet_r) = if tape_mode {
                 self.tape_delay_samples[0] +=
                     (desired[0] - self.tape_delay_samples[0]) * f64::from(self.tape_smooth);
                 self.tape_delay_samples[1] +=
                     (desired[1] - self.tape_delay_samples[1]) * f64::from(self.tape_smooth);
-                let dl = (self.tape_delay_samples[0] + mod_l).clamp(2.0, max_s);
-                let dr = (self.tape_delay_samples[1] + mod_r).clamp(2.0, max_s);
+                let dl = (self.tape_delay_samples[0] + mod_l).clamp(2.0, max_s) as f32;
+                let dr = (self.tape_delay_samples[1] + mod_r).clamp(2.0, max_s) as f32;
                 (
-                    read_cubic(&self.ring_l, mask, w - dl),
-                    read_cubic(&self.ring_r, mask, w - dr),
+                    read_cubic_delay(&self.ring_l, mask, self.write, dl),
+                    read_cubic_delay(&self.ring_r, mask, self.write, dr),
                 )
             } else {
                 // De-zippered crossfade mode: smoothly crossfade to new tap without pitch sweep.
@@ -416,41 +397,47 @@ impl ModDelay {
                 let t_l = self.xfade_pos[0];
                 let t_r = self.xfade_pos[1];
                 let read_l = if t_l < 1.0 {
-                    let a = read_cubic(
+                    let a = read_cubic_delay(
                         &self.ring_l,
                         mask,
-                        w - (self.xfade_from[0] + mod_l).clamp(2.0, max_s),
+                        self.write,
+                        (self.xfade_from[0] + mod_l).clamp(2.0, max_s) as f32,
                     );
-                    let b = read_cubic(
+                    let b = read_cubic_delay(
                         &self.ring_l,
                         mask,
-                        w - (self.xfade_to[0] + mod_l).clamp(2.0, max_s),
+                        self.write,
+                        (self.xfade_to[0] + mod_l).clamp(2.0, max_s) as f32,
                     );
                     a + (b - a) * t_l
                 } else {
-                    read_cubic(
+                    read_cubic_delay(
                         &self.ring_l,
                         mask,
-                        w - (self.xfade_to[0] + mod_l).clamp(2.0, max_s),
+                        self.write,
+                        (self.xfade_to[0] + mod_l).clamp(2.0, max_s) as f32,
                     )
                 };
                 let read_r = if t_r < 1.0 {
-                    let a = read_cubic(
+                    let a = read_cubic_delay(
                         &self.ring_r,
                         mask,
-                        w - (self.xfade_from[1] + mod_r).clamp(2.0, max_s),
+                        self.write,
+                        (self.xfade_from[1] + mod_r).clamp(2.0, max_s) as f32,
                     );
-                    let b = read_cubic(
+                    let b = read_cubic_delay(
                         &self.ring_r,
                         mask,
-                        w - (self.xfade_to[1] + mod_r).clamp(2.0, max_s),
+                        self.write,
+                        (self.xfade_to[1] + mod_r).clamp(2.0, max_s) as f32,
                     );
                     a + (b - a) * t_r
                 } else {
-                    read_cubic(
+                    read_cubic_delay(
                         &self.ring_r,
                         mask,
-                        w - (self.xfade_to[1] + mod_r).clamp(2.0, max_s),
+                        self.write,
+                        (self.xfade_to[1] + mod_r).clamp(2.0, max_s) as f32,
                     )
                 };
                 (read_l, read_r)

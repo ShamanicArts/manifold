@@ -105,6 +105,12 @@ pub struct Filter {
     resonance_smoothing: f32,
     drive_smoothing: f32,
     state: [ChannelState; 2],
+    cached_cutoff: f32,
+    cached_resonance: f32,
+    cached_k: f32,
+    cached_a1: f32,
+    cached_a2: f32,
+    cached_a3: f32,
 }
 
 impl Filter {
@@ -128,6 +134,12 @@ impl Filter {
             resonance_smoothing: (1.0 - (-1.0 / (0.010 * sample_rate)).exp()).clamp(0.0001, 1.0),
             drive_smoothing: (1.0 - (-1.0 / (0.010 * sample_rate)).exp()).clamp(0.0001, 1.0),
             state: [ChannelState::default(); 2],
+            cached_cutoff: -1.0,
+            cached_resonance: -1.0,
+            cached_k: 0.0,
+            cached_a1: 0.0,
+            cached_a2: 0.0,
+            cached_a3: 0.0,
         }
     }
 
@@ -212,6 +224,15 @@ impl Filter {
             assert_eq!(left_in.len(), cv.len());
         }
 
+        let max_cutoff = 0.42 * self.sample_rate;
+        let pi_over_sr = PI / self.sample_rate;
+        let mut c_cut = self.cached_cutoff;
+        let mut c_res = self.cached_resonance;
+        let mut k = self.cached_k;
+        let mut a1 = self.cached_a1;
+        let mut a2 = self.cached_a2;
+        let mut a3 = self.cached_a3;
+
         for index in 0..left_in.len() {
             let requested_cutoff = cv.map_or(self.target_cutoff, |cv| {
                 (self.target_cutoff + cv[index] * depth_hz).clamp(20.0, 20_000.0)
@@ -220,17 +241,27 @@ impl Filter {
             self.resonance += (self.target_resonance - self.resonance) * self.resonance_smoothing;
             self.drive += (self.target_drive - self.drive) * self.drive_smoothing;
 
-            let cutoff = self.cutoff.clamp(20.0, 0.42 * self.sample_rate);
+            let cutoff = self.cutoff.clamp(20.0, max_cutoff);
             let resonance = self.resonance.clamp(0.06, 1.0);
-            let g = (PI * cutoff / self.sample_rate).tan().min(8.0);
-            let k = 2.0 * (1.0 - resonance * 0.85);
-            let a1 = 1.0 / (1.0 + g * (g + k));
-            let a2 = g * a1;
-            let a3 = g * a2;
+            if (cutoff - c_cut).abs() > 1e-4 * cutoff || (resonance - c_res).abs() > 1e-5 {
+                let g = manifold_node::dsp_math::fast_tan(pi_over_sr * cutoff).min(8.0);
+                k = 2.0 * (1.0 - resonance * 0.85);
+                a1 = 1.0 / (1.0 + g * (g + k));
+                a2 = g * a1;
+                a3 = g * a2;
+                c_cut = cutoff;
+                c_res = resonance;
+            }
 
             left_out[index] = self.process_sample(left_in[index], 0, k, a1, a2, a3);
             right_out[index] = self.process_sample(right_in[index], 1, k, a1, a2, a3);
         }
+        self.cached_cutoff = c_cut;
+        self.cached_resonance = c_res;
+        self.cached_k = k;
+        self.cached_a1 = a1;
+        self.cached_a2 = a2;
+        self.cached_a3 = a3;
     }
 
     #[inline]

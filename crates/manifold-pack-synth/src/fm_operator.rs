@@ -66,7 +66,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 /// introduce DC offsets into downstream FM operators or filters.
 #[inline]
 fn eval_tx81z(waveform: usize, phase: f32) -> f32 {
-    let p = phase.rem_euclid(1.0);
+    let p = manifold_node::dsp_math::wrap_unit_f32(phase);
     match waveform {
         // W1: Pure sine
         0 => (TAU * p).sin(),
@@ -258,7 +258,8 @@ impl FmOperator {
             out_l[i] = raw_l * self.level;
             out_r[i] = raw_r * self.level;
 
-            self.phase = (self.phase + f64::from(op_freq) * inv_sr).rem_euclid(1.0);
+            self.phase =
+                manifold_node::dsp_math::wrap_unit_f64(self.phase + f64::from(op_freq) * inv_sr);
         }
     }
 }
