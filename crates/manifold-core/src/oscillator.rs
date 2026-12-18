@@ -465,17 +465,15 @@ impl Oscillator {
         let no_drive = self.drive <= 0.0001 || self.drive_mix <= 0.0001;
         let no_sync = sync.is_none() || !self.sync_enabled;
         let layout = self.layout_unison;
-        let steady = standard_only
+        let layout_steady = standard_only
             && no_drive
             && no_sync
             && self.unison == layout
-            && (self.target_frequency - self.frequency).abs() <= 1e-4
-            && (self.target_amplitude - self.amplitude).abs() <= 1e-5
             && (self.detune_cents - self.current_detune_cents).abs() <= 1e-4
             && (self.spread - self.current_spread).abs() <= 1e-5
             && (0..layout).all(|i| (1.0 - self.unison_gains[i]).abs() <= 1e-4);
 
-        if !steady {
+        if !layout_steady {
             for frame in 0..frames {
                 let value = self.process_stereo_sample(sync.map(|samples| samples[frame]));
                 left_out[frame] = value[0];
@@ -484,6 +482,55 @@ impl Oscillator {
             return;
         }
 
+        // If frequency or amplitude is gliding (e.g., on chord note changes),
+        // stay on the fast SIMD block kernel by stepping smoothers per 16-sample
+        // sub-chunk (~0.33 ms) instead of dropping back to scalar f64 per sample.
+        let pitch_or_amp_gliding = (self.target_frequency - self.frequency).abs() > 1e-4
+            || (self.target_amplitude - self.amplitude).abs() > 1e-5;
+        if pitch_or_amp_gliding && frames > 16 {
+            let mut offset = 0;
+            while offset < frames {
+                let step = (frames - offset).min(16);
+                let step_f = step as f32;
+                let df = (self.target_frequency - self.frequency)
+                    * (1.0 - (1.0 - self.frequency_smoothing).powf(step_f));
+                self.frequency += df;
+                if (self.target_frequency - self.frequency).abs() <= 1e-3 {
+                    self.frequency = self.target_frequency;
+                }
+                let da = (self.target_amplitude - self.amplitude)
+                    * (1.0 - (1.0 - self.amplitude_smoothing).powf(step_f));
+                self.amplitude += da;
+                if (self.target_amplitude - self.amplitude).abs() <= 1e-4 {
+                    self.amplitude = self.target_amplitude;
+                }
+                self.process_steady_stereo_span(
+                    layout,
+                    &mut left_out[offset..offset + step],
+                    &mut right_out[offset..offset + step],
+                );
+                offset += step;
+            }
+            return;
+        }
+
+        if pitch_or_amp_gliding {
+            let step_f = frames as f32;
+            self.frequency += (self.target_frequency - self.frequency)
+                * (1.0 - (1.0 - self.frequency_smoothing).powf(step_f));
+            self.amplitude += (self.target_amplitude - self.amplitude)
+                * (1.0 - (1.0 - self.amplitude_smoothing).powf(step_f));
+        }
+        self.process_steady_stereo_span(layout, &mut left_out[..frames], &mut right_out[..frames]);
+    }
+
+    fn process_steady_stereo_span(
+        &mut self,
+        layout: usize,
+        left_out: &mut [f32],
+        right_out: &mut [f32],
+    ) {
+        let frames = left_out.len();
         self.has_processed = true;
         let inv_sr = 1.0 / self.sample_rate;
         let freq = self.frequency as f64;
