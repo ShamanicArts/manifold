@@ -75,7 +75,7 @@ function emitRust() {
     .map((t) => {
       const p = t.palette;
       const pair = (k) =>
-        `PalettePair { colour: ${rgbRust(p[k].colour)}, bg: ${rgbRust(p[k].bg)} }`;
+        `PalettePair {\n                    colour: ${rgbRust(p[k].colour)},\n                    bg: ${rgbRust(p[k].bg)},\n                }`;
       return `        ThemeId::${t.rustEnum} => Theme {
             id,
             light: ${t.mode === 'light'},
