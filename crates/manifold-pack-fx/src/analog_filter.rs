@@ -136,6 +136,37 @@ impl AnalogFilter {
         self.cached_g = (PI * fc / self.sample_rate).tan();
     }
 
+    pub fn is_bypassed(&self) -> bool {
+        self.mix <= 1e-6 && self.target[7] <= 1e-6
+    }
+
+    pub fn snap_bypassed(&mut self) {
+        self.cutoff_hz = self.target[1];
+        self.resonance = self.target[2];
+        self.drive_gain = self.target_drive_gain;
+        self.bass_comp = self.target[4];
+        self.morph = self.target[5];
+        self.fm_depth = self.target[6];
+        self.mix = self.target[7];
+        self.channels = [ChannelState::default(); 2];
+    }
+
+    #[inline]
+    fn flush_states(&mut self) {
+        for ch in &mut self.channels {
+            for s in &mut ch.s {
+                *s = manifold_node::dsp_math::flush_denormal(*s);
+            }
+        }
+    }
+
+    #[inline]
+    fn states_silent(&self) -> bool {
+        self.channels
+            .iter()
+            .all(|ch| ch.s.iter().all(|s| s.abs() < 1e-7))
+    }
+
     pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
         if (self.sample_rate - previous.sample_rate).abs() > 1.0 {
             return false;
@@ -338,9 +369,38 @@ impl AnalogFilter {
         fm: Option<[&[f32]; 2]>,
         output: [&mut [f32]; 2],
     ) {
-        let frames = output[0].len().min(output[1].len());
+        let frames = output[0]
+            .len()
+            .min(output[1].len())
+            .min(input[0].len())
+            .min(input[1].len());
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+
+        // Fast dry bypass whenever wet mix is settled at 0 — even if cutoff/reso are CV-modulated.
+        if self.is_bypassed() {
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.snap_bypassed();
+            return;
+        }
+
+        // Silent-sleep when input is quiet, filter states have settled, and resonance is below self-oscillation.
+        if self.resonance < 0.90 && self.target[2] < 0.90 && self.states_silent() {
+            let mut in_peak = 0.0f32;
+            for i in 0..frames {
+                let a = in_l[i].abs().max(in_r[i].abs());
+                if a > in_peak {
+                    in_peak = a;
+                }
+            }
+            if in_peak <= 1e-7 {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                self.snap_bypassed();
+                return;
+            }
+        }
 
         let smooth_needed = (self.target[1] - self.cutoff_hz).abs() > 0.05
             || (self.target[2] - self.resonance).abs() > 1e-5
@@ -353,12 +413,6 @@ impl AnalogFilter {
         let has_fm = fm.is_some() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
 
         if !smooth_needed && !has_fm {
-            // Fast dry bypass when wet mix has settled at 0.
-            if self.mix <= 1e-6 {
-                out_l[..frames].copy_from_slice(&in_l[..frames]);
-                out_r[..frames].copy_from_slice(&in_r[..frames]);
-                return;
-            }
             let max_fc = self.sample_rate * 0.45;
             let fc = self.cutoff_hz.clamp(18.0, max_fc);
             if (fc - self.cached_fc).abs() > 0.05 {
@@ -450,6 +504,7 @@ impl AnalogFilter {
                 }
                 self.channels[0] = ch0;
                 self.channels[1] = ch1;
+                self.flush_states();
                 return;
             }
 
@@ -469,6 +524,7 @@ impl AnalogFilter {
                 out_l[i] = xl * dry_mix + wl * mix;
                 out_r[i] = xr * dry_mix + wr * mix;
             }
+            self.flush_states();
             return;
         }
 
@@ -486,6 +542,7 @@ impl AnalogFilter {
             out_l[i] = ol;
             out_r[i] = or;
         }
+        self.flush_states();
     }
 }
 

@@ -67,6 +67,25 @@ export interface StartedDevice
   > {
   /** The AudioContext driving this device (either supplied or created by startInstrument). */
   readonly context: AudioContext;
+  /** Re-route a named audio input bus live (available on startEffect players). */
+  connectInput?: BrowserDeviceHost['connectInput'];
+  /** Available on hybrid Audio+MIDI effects that declare `inputs.midi`. */
+  sendMidi?: (
+    event: Parameters<BrowserDeviceHost['sendMidi']>[1],
+  ) => ReturnType<BrowserDeviceHost['sendMidi']>;
+  noteOn?: (
+    note: number,
+    velocity?: number,
+    channel?: number,
+  ) => ReturnType<BrowserDeviceHost['sendMidi']>;
+  noteOff?: (note: number, channel?: number) => ReturnType<BrowserDeviceHost['sendMidi']>;
+  allNotesOff?: (channel?: number) => ReturnType<BrowserDeviceHost['sendMidi']>;
+  controlChange?: (
+    controller: number,
+    value: number,
+    channel?: number,
+  ) => ReturnType<BrowserDeviceHost['sendMidi']>;
+  pitchBend?: (value: number, channel?: number) => ReturnType<BrowserDeviceHost['sendMidi']>;
   /** Hot-swap to another compatible Device off the audio thread without stopping audio (prepared mode). */
   replaceDevice(device: ReturnType<typeof createEffect>): Promise<void>;
 }

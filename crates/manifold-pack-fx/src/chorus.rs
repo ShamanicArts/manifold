@@ -33,6 +33,7 @@ pub struct Chorus {
     valid: Vec<u32>,
     generation: u32,
     write_index: usize,
+    silent_samples: usize,
 }
 
 impl Chorus {
@@ -61,6 +62,7 @@ impl Chorus {
             valid: vec![0; size],
             generation: 1,
             write_index: 0,
+            silent_samples: size,
         }
     }
 
@@ -84,6 +86,7 @@ impl Chorus {
             self.generation = 1;
         }
         self.write_index = 0;
+        self.silent_samples = self.delay[0].len();
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -130,11 +133,70 @@ impl Chorus {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_left, in_right] = input;
         let [out_left, out_right] = output;
+        let frames = in_left
+            .len()
+            .min(in_right.len())
+            .min(out_left.len())
+            .min(out_right.len());
+        let delay_len = self.delay[0].len();
+
+        // Fast dry bypass when wet mix has settled at 0 and feedback is 0.
+        if self.target[6] <= 1e-5 && self.current[4] <= 1e-5 {
+            out_left[..frames].copy_from_slice(&in_left[..frames]);
+            out_right[..frames].copy_from_slice(&in_right[..frames]);
+            self.current = [
+                self.target[0],
+                self.target[1],
+                self.target[3],
+                self.target[4],
+                self.target[6],
+            ];
+            let inc = self.current[0] / self.sample_rate * frames as f32;
+            for ch in &mut self.phase {
+                for p in ch {
+                    *p = manifold_node::dsp_math::wrap_unit_f32(*p + inc);
+                }
+            }
+            self.generation = self.generation.wrapping_add(1);
+            if self.generation == 0 {
+                self.valid.fill(0);
+                self.generation = 1;
+            }
+            self.silent_samples = delay_len;
+            return;
+        }
+
+        // Silent-sleep when input is quiet and delay history has drained.
+        let mut in_peak = 0.0f32;
+        for i in 0..frames {
+            let a = in_left[i].abs().max(in_right[i].abs());
+            if a > in_peak {
+                in_peak = a;
+            }
+        }
+        if in_peak <= 1e-7 && self.silent_samples >= delay_len && self.target[4] < 0.9 {
+            out_left[..frames].fill(0.0);
+            out_right[..frames].fill(0.0);
+            self.current = [
+                self.target[0],
+                self.target[1],
+                self.target[3],
+                self.target[4],
+                self.target[6],
+            ];
+            let inc = self.current[0] / self.sample_rate * frames as f32;
+            for ch in &mut self.phase {
+                for p in ch {
+                    *p = manifold_node::dsp_math::wrap_unit_f32(*p + inc);
+                }
+            }
+            return;
+        }
+
         let voices = (self.target[2] as usize).max(1);
         let inv_voices = 1.0 / voices as f32;
         let inv_sr = 1.0 / self.sample_rate;
         let sr_ms = 0.001 * self.sample_rate;
-        let delay_len = self.delay[0].len();
         let max_delay = (delay_len - 2) as f32;
         let triangle = self.target[5] >= 0.5;
         let targets = [
@@ -146,7 +208,8 @@ impl Chorus {
         ];
         let smooth_needed = (0..5).any(|i| (targets[i] - self.current[i]).abs() > 1e-6);
 
-        for frame in 0..in_left.len() {
+        let mut out_peak = 0.0f32;
+        for frame in 0..frames {
             if smooth_needed {
                 for i in 0..5 {
                     self.current[i] += (targets[i] - self.current[i]) * self.smooth;
@@ -185,8 +248,11 @@ impl Chorus {
             }
             wet[0] *= inv_voices;
             wet[1] *= inv_voices;
-            out_left[frame] = input_frame[0] * dry + wet[0] * mix;
-            out_right[frame] = input_frame[1] * dry + wet[1] * mix;
+            let ol = input_frame[0] * dry + wet[0] * mix;
+            let or = input_frame[1] * dry + wet[1] * mix;
+            out_left[frame] = ol;
+            out_right[frame] = or;
+            out_peak = out_peak.max(ol.abs().max(or.abs()));
             self.delay[0][self.write_index] = input_frame[0] + wet[0] * feedback;
             self.delay[1][self.write_index] = input_frame[1] + wet[1] * feedback;
             self.valid[self.write_index] = self.generation;
@@ -194,6 +260,11 @@ impl Chorus {
             if self.write_index >= delay_len {
                 self.write_index = 0;
             }
+        }
+        if in_peak > 1e-7 || out_peak > 1e-7 {
+            self.silent_samples = 0;
+        } else {
+            self.silent_samples = self.silent_samples.saturating_add(frames).min(delay_len);
         }
     }
 }

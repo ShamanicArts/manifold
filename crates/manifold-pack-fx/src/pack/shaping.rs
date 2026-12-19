@@ -289,7 +289,28 @@ impl CustomNode for WavefolderNode {
                 .min(input[1].len());
             output[0][..n].copy_from_slice(&input[0][..n]);
             output[1][..n].copy_from_slice(&input[1][..n]);
+            self.inner.snap_idle();
             return;
+        }
+        if self.inner.is_state_silent() {
+            let n = output[0]
+                .len()
+                .min(output[1].len())
+                .min(input[0].len())
+                .min(input[1].len());
+            let mut peak = 0.0f32;
+            for i in 0..n {
+                let a = input[0][i].abs().max(input[1][i].abs());
+                if a > peak {
+                    peak = a;
+                }
+            }
+            if peak <= 1e-7 {
+                output[0][..n].fill(0.0);
+                output[1][..n].fill(0.0);
+                self.inner.snap_idle();
+                return;
+            }
         }
         match &mut self.oversample {
             OversampleStage::Off => self.inner.process_planar(input, output),

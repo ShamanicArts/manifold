@@ -411,11 +411,11 @@ fn shape_segment(u: f64, curve: f64) -> f64 {
     if curve.abs() < 1e-4 {
         u
     } else if curve > 0.0 {
-        let exp = 1.0 + curve * 4.0;
-        u.powf(exp)
+        let exp = (1.0 + curve * 4.0) as f32;
+        manifold_node::dsp_math::fast_powf_unit(u as f32, exp) as f64
     } else {
-        let exp = 1.0 + (-curve) * 4.0;
-        1.0 - (1.0 - u).powf(exp)
+        let exp = (1.0 + (-curve) * 4.0) as f32;
+        1.0 - manifold_node::dsp_math::fast_powf_unit((1.0 - u) as f32, exp) as f64
     }
 }
 

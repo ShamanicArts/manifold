@@ -414,8 +414,10 @@ export function mountAuditionBar(container, options = {}) {
   let activeSource = sources.includes(options.defaultSource)
     ? options.defaultSource
     : sources[0] || 'break';
-  let bpm = clamp(Number(options.bpm) || 128, 60, 220);
-  let level = clamp(Number(options.level) ?? 0.72, 0, 1.5);
+  const rawBpm = options.bpm === undefined ? 128 : Number(options.bpm);
+  let bpm = clamp(Number.isFinite(rawBpm) ? rawBpm : 128, 60, 220);
+  const rawLevel = options.level === undefined ? 0.72 : Number(options.level);
+  let level = clamp(Number.isFinite(rawLevel) ? rawLevel : 0.72, 0, 1.5);
   let playing = false;
   let bypassed = false;
   let chordHold = false;

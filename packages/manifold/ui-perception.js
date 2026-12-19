@@ -5,6 +5,7 @@
 // Advisory only: never blocks creative freedom or restricts users who
 // intentionally put long text, lore, or custom web chrome on their instrument.
 import { readFileSync } from 'node:fs';
+import { createViewCollector } from './device-live.js';
 
 const UI_SPEC = JSON.parse(readFileSync(new URL('./ui-spec.json', import.meta.url), 'utf8'));
 
@@ -520,7 +521,19 @@ export function inspectDeviceUi(lowered, options = {}) {
   const width = Math.max(320, Number(options.width ?? 1280));
   const viewportHeight = Math.max(320, Number(options.height ?? 800));
   const metrics = DEFAULT_METRICS;
-  const view = lowered?.view ?? [];
+  let view = lowered?.view ?? [];
+  if (typeof lowered?.paint === 'function') {
+    const collected = [];
+    const collector = createViewCollector(collected);
+    const snapshot = {};
+    for (const ep of lowered?.project?.endpoints ?? []) snapshot[ep.path] = ep.default;
+    try {
+      lowered.paint(collector, snapshot);
+      if (collected.length) view = collected;
+    } catch {
+      // Keep the flat lowered view if paint relies on runtime host hooks.
+    }
+  }
   const hasPresentFace =
     Boolean(lowered?.paint) ||
     view.some((n) => ['group', 'row', 'column', 'grid', 'tabs'].includes(n?.type));

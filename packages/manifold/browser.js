@@ -161,7 +161,23 @@ export async function startEffect(effect, { input, inputs, ...options } = {}) {
       throw new TypeError(`Pass a Web Audio source for input "${name}" to startEffect`);
   }
   const { context, host, close } = await start(effect, options, routes);
+  const hasMidi = effect.inputs.midi?.signal === 'midi';
+  const midiMethods = hasMidi
+    ? {
+        sendMidi: (event) => host.sendMidi('midi', event),
+        noteOn: (note, velocity, channel = 0) =>
+          host.sendMidi('midi', { type: 'noteOn', note, velocity, channel }),
+        noteOff: (note, channel = 0) => host.sendMidi('midi', { type: 'noteOff', note, channel }),
+        allNotesOff: (channel = 0) => host.sendMidi('midi', { type: 'allNotesOff', channel }),
+        controlChange: (controller, value, channel = 0) =>
+          host.sendMidi('midi', { type: 'controlChange', controller, value, channel }),
+        pitchBend: (value, channel = 0) =>
+          host.sendMidi('midi', { type: 'pitchBend', value, channel }),
+      }
+    : {};
   return player(context, host, close, {
+    connectInput: (name, source) => host.connectInput(name, source),
+    ...midiMethods,
     replaceDevice: async (next) => {
       if (
         !isDevice(next) ||

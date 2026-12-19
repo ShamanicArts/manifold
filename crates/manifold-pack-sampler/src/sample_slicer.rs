@@ -1202,33 +1202,39 @@ impl SampleSlicer {
                 let step = voice.rate_ratio * speed_mult * cursor_scale;
                 if voice.reverse {
                     voice.position -= step;
-                    if voice.position <= 0.0 {
-                        voice.position = 0.0;
-                        voice.stage = VoiceStage::Idle;
-                    } else if voice.position <= voice.start_frame
+                    if voice.position <= voice.start_frame
                         && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
                     {
                         if self.loop_slice {
                             let span = (voice.end_frame - voice.start_frame).max(1.0);
                             voice.position += span;
+                            if voice.position > voice.end_frame - 1.0 {
+                                voice.position = (voice.end_frame - 1.0).max(0.0);
+                            }
                         } else {
                             voice.stage = VoiceStage::Release;
                         }
+                    } else if voice.position <= 0.0 {
+                        voice.position = 0.0;
+                        voice.stage = VoiceStage::Idle;
                     }
                 } else {
                     voice.position += step;
-                    if voice.position >= frames_f64 - 1.0 {
-                        voice.position = frames_f64 - 1.0;
-                        voice.stage = VoiceStage::Idle;
-                    } else if voice.position >= voice.end_frame - 1.0
+                    if voice.position >= voice.end_frame - 1.0
                         && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
                     {
                         if self.loop_slice {
                             let span = (voice.end_frame - voice.start_frame).max(1.0);
                             voice.position -= span;
+                            if voice.position < voice.start_frame {
+                                voice.position = voice.start_frame;
+                            }
                         } else {
                             voice.stage = VoiceStage::Release;
                         }
+                    } else if voice.position >= frames_f64 - 1.0 {
+                        voice.position = frames_f64 - 1.0;
+                        voice.stage = VoiceStage::Idle;
                     }
                 }
             }
@@ -1598,6 +1604,32 @@ mod tests {
         assert!(
             long_tail > 0.25 && long_active == 1.0,
             "long release did not sustain tail past slice end: tail={long_tail} active={long_active}"
+        );
+    }
+
+    #[test]
+    fn loop_slice_loops_single_full_buffer_slice_continuously() {
+        let mut slicer = SampleSlicer::new(48_000.0);
+        assert!(slicer.load_stereo(make_tone_break(1024, 440.0), 48_000.0));
+        assert!(slicer.set_equal_slices(1)); // single slice [0.0, 1.0]
+        assert!(slicer.set_parameter(PARAM_LOOP_SLICE, 1.0));
+        slicer.event(EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 127,
+        });
+        // Process 4x buffer length (4096 samples): voice must keep looping, never idle!
+        let mut tail_peak = 0.0f32;
+        for i in 0..4096 {
+            let [l, _] = slicer.process_sample(None);
+            if i >= 3072 {
+                tail_peak = tail_peak.max(l.abs());
+            }
+        }
+        assert!(
+            tail_peak > 0.2 && slicer.meter(2).unwrap_or(0.0) == 1.0,
+            "loopSlice=1 on [0,1] slice died instead of looping: tail_peak={tail_peak} active={:?}",
+            slicer.meter(2)
         );
     }
 }

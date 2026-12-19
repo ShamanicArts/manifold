@@ -563,6 +563,30 @@ export function mountMseg(element, spec = {}) {
       element,
       paint,
       getPoints: () => points.map((p) => ({ ...p })),
+      /** Pack breakpoints directly for Rust `mseg` `NODE_RESOURCE.MSEG_POINTS` (remapping segment curve index & sign). */
+      toResourceData() {
+        const count = Math.min(16, points.length);
+        const data = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+          data[i * 3] = points[i].x;
+          data[i * 3 + 1] = points[i].y;
+          // mountMseg stores segment i->i+1 tension on points[i+1].curve (negative = concave);
+          // Rust mseg.rs reads segment i->i+1 curve from points[i].curve (positive = concave).
+          const segCurve = i + 1 < count ? -(points[i + 1].curve ?? 0) : 0;
+          data[i * 3 + 2] = clamp(segCurve, -1, 1);
+        }
+        const sustainIdx = Math.max(0, Math.min(count - 1, loopEnd));
+        return {
+          slot: 0,
+          kind: 9,
+          meta: new Float32Array([
+            sustainIdx,
+            Math.max(0, Math.min(count - 1, loopStart)),
+            sustainIdx,
+          ]),
+          data,
+        };
+      },
       setPoints(next) {
         if (!Array.isArray(next) || next.length < 2) return;
         points = next.map((p) => ({

@@ -353,9 +353,58 @@ impl ModalBank {
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let frames = output[0].len().min(output[1].len());
+        let frames = output[0]
+            .len()
+            .min(output[1].len())
+            .min(input[0].len())
+            .min(input[1].len());
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+
+        // Fast dry bypass when wet mix has settled at 0.
+        if self.mix <= 1e-5 && self.target[7] <= 1e-5 {
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.freq_hz = self.target[1];
+            self.structure = self.target[2];
+            self.brightness = self.target[3];
+            self.damping_sec = self.target[4];
+            self.position = self.target[5];
+            self.stereo_spread = self.target[6];
+            self.mix = self.target[7];
+            self.re = [0.0; NUM_MODES];
+            self.im = [0.0; NUM_MODES];
+            return;
+        }
+
+        // Silent-sleep when input and all modal resonators are quiet (eliminates Wasm denormal traps).
+        let modes_quiet = self.re[..self.active_modes]
+            .iter()
+            .chain(self.im[..self.active_modes].iter())
+            .all(|v| v.abs() < 1e-7);
+        if modes_quiet {
+            let mut in_peak = 0.0f32;
+            for i in 0..frames {
+                let a = in_l[i].abs().max(in_r[i].abs());
+                if a > in_peak {
+                    in_peak = a;
+                }
+            }
+            if in_peak <= 1e-7 {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                self.re = [0.0; NUM_MODES];
+                self.im = [0.0; NUM_MODES];
+                self.freq_hz = self.target[1];
+                self.structure = self.target[2];
+                self.brightness = self.target[3];
+                self.damping_sec = self.target[4];
+                self.position = self.target[5];
+                self.stereo_spread = self.target[6];
+                self.mix = self.target[7];
+                return;
+            }
+        }
 
         // Smooth block-step controls once per sub-block (max 32 samples) so recompute_modes stays ultra-cheap
         for start in (0..frames).step_by(32) {
@@ -375,8 +424,8 @@ impl ModalBank {
             let wet_g = self.mix;
 
             for i in start..end {
-                let xl = in_l.get(i).copied().unwrap_or(0.0);
-                let xr = in_r.get(i).copied().unwrap_or(0.0);
+                let xl = in_l[i];
+                let xr = in_r[i];
                 let exc = 0.5 * (xl + xr);
 
                 let mut sum_l = 0.0f32;
@@ -398,10 +447,14 @@ impl ModalBank {
                     sum_r += n_im * self.gain_r[m];
                 }
                 // Gentle safety limiter protects extreme sustained resonance
-                let wl = (sum_l * 1.4).tanh();
-                let wr = (sum_r * 1.4).tanh();
+                let wl = manifold_node::dsp_math::fast_tanh(sum_l * 1.4);
+                let wr = manifold_node::dsp_math::fast_tanh(sum_r * 1.4);
                 out_l[i] = xl * dry_g + wl * wet_g;
                 out_r[i] = xr * dry_g + wr * wet_g;
+            }
+            for m in 0..active {
+                self.re[m] = manifold_node::dsp_math::flush_denormal(self.re[m]);
+                self.im[m] = manifold_node::dsp_math::flush_denormal(self.im[m]);
             }
         }
     }

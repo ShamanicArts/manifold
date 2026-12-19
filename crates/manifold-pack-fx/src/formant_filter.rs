@@ -157,27 +157,86 @@ impl FormantFilter {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         if self.target[4] <= 1.0e-4 && self.current[4] <= 1.0e-4 {
-            out_l.copy_from_slice(in_l);
-            out_r.copy_from_slice(in_r);
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.current = self.target;
+            self.states = [[State::default(); 3]; 2];
+            self.update_coeffs(false);
             return;
         }
-        for frame in 0..in_l.len() {
-            for id in 0..PARAM_COUNT {
-                self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
-            }
-            self.update_coeffs(false);
-            for (ch, dry, out) in [
-                (0, in_l[frame], &mut out_l[frame]),
-                (1, in_r[frame], &mut out_r[frame]),
-            ] {
-                let driven = (dry * self.current[3]).tanh();
-                let mut wet = 0.0;
-                for (band, gain) in GAINS.into_iter().enumerate() {
-                    wet += self.coeffs[band].process(driven, &mut self.states[ch][band]) * gain;
+        let states_silent = self.states.iter().all(|ch| {
+            ch.iter().all(|s| {
+                s.x1.abs() < 1e-7 && s.x2.abs() < 1e-7 && s.y1.abs() < 1e-7 && s.y2.abs() < 1e-7
+            })
+        });
+        if states_silent {
+            let mut in_peak = 0.0f32;
+            for i in 0..frames {
+                let a = in_l[i].abs().max(in_r[i].abs());
+                if a > in_peak {
+                    in_peak = a;
                 }
-                wet = wet.tanh();
-                *out = dry * (1.0 - self.current[4]) + wet * self.current[4];
+            }
+            if in_peak <= 1e-7 {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                self.current = self.target;
+                self.update_coeffs(false);
+                return;
+            }
+        }
+        let smooth_needed =
+            (0..PARAM_COUNT).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
+        if !smooth_needed {
+            let drive = self.current[3];
+            let mix = self.current[4];
+            let dry_g = 1.0 - mix;
+            let [c0, c1, c2] = self.coeffs;
+            for frame in 0..frames {
+                for (ch, dry, out) in [
+                    (0, in_l[frame], &mut out_l[frame]),
+                    (1, in_r[frame], &mut out_r[frame]),
+                ] {
+                    let driven = manifold_node::dsp_math::fast_tanh(dry * drive);
+                    let st = &mut self.states[ch];
+                    let wet = c0.process(driven, &mut st[0]) * GAINS[0]
+                        + c1.process(driven, &mut st[1]) * GAINS[1]
+                        + c2.process(driven, &mut st[2]) * GAINS[2];
+                    let wet = manifold_node::dsp_math::fast_tanh(wet);
+                    *out = dry * dry_g + wet * mix;
+                }
+            }
+        } else {
+            for frame in 0..frames {
+                for id in 0..PARAM_COUNT {
+                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+                }
+                self.update_coeffs(false);
+                let drive = self.current[3];
+                let mix = self.current[4];
+                let dry_g = 1.0 - mix;
+                for (ch, dry, out) in [
+                    (0, in_l[frame], &mut out_l[frame]),
+                    (1, in_r[frame], &mut out_r[frame]),
+                ] {
+                    let driven = manifold_node::dsp_math::fast_tanh(dry * drive);
+                    let mut wet = 0.0;
+                    for (band, gain) in GAINS.into_iter().enumerate() {
+                        wet += self.coeffs[band].process(driven, &mut self.states[ch][band]) * gain;
+                    }
+                    wet = manifold_node::dsp_math::fast_tanh(wet);
+                    *out = dry * dry_g + wet * mix;
+                }
+            }
+        }
+        for ch in &mut self.states {
+            for s in ch {
+                s.x1 = manifold_node::dsp_math::flush_denormal(s.x1);
+                s.x2 = manifold_node::dsp_math::flush_denormal(s.x2);
+                s.y1 = manifold_node::dsp_math::flush_denormal(s.y1);
+                s.y2 = manifold_node::dsp_math::flush_denormal(s.y2);
             }
         }
     }
