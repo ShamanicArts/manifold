@@ -44,6 +44,8 @@ export function parseArgs(argv) {
             'confined',
             'check',
             'install',
+            'ui',
+            'propose-layouts',
           ].includes(key)
         ) {
           setFlag(key, next);

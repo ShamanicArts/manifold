@@ -1,9 +1,53 @@
 // `manifold inspect` and `manifold render`: device summaries and headless renders.
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { lowerDevice } from '../device.js';
 import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from '../headless.js';
+import { inspectDeviceUi, inspectHtmlUi } from '../ui-perception.js';
+import { proposeFaceplates } from '../ui-propose.js';
 import { loadDeviceForCommand, parseCompares, parseControlAssignments } from './args.js';
+
+function parseViewport(raw) {
+  if (!raw || typeof raw !== 'string') return {};
+  const m = raw.trim().match(/^(\d+)\s*[x×,]\s*(\d+)$/i);
+  if (!m) return {};
+  return { width: Number(m[1]), height: Number(m[2]) };
+}
+
+function printUiReport(label, report) {
+  console.log(`\nUI Perception [${label}] (${report.source}, score ${report.score}/100):`);
+  if (report.source === 'device-present') {
+    const m = report.metrics;
+    const a = m.areaPct;
+    console.log(
+      `  Geometry: ${m.viewport.width}x${m.contentHeight}px (${m.fitsViewport ? 'fits' : 'overflows'} ${m.viewport.height}px) · imbalance ${m.columnImbalanceRatio}x · controlsStartY=${m.controlsStartY ?? 'n/a'}`,
+    );
+    console.log(
+      `  Area:     controls ${a.controls}% · deck ${a.deck}% · visualizers ${a.visualizers}% · header ${a.header}% · text ${a.text}% · deadVoid ${a.deadVoid}%`,
+    );
+  } else {
+    const m = report.metrics;
+    console.log(
+      `  Static:   proseBlocks=${m.proseBlockCount} (${m.proseWordCount}w) · bulletLists=${m.bulletListCount} · footer=${m.hasFooter} · rawHtmlInputs=${m.rawHtmlControlCount}`,
+    );
+    const widgetSummary = Object.entries(m.mountedWidgets)
+      .map(([k, v]) => `${k}×${v}`)
+      .join(', ');
+    if (widgetSummary) console.log(`  Widgets:  ${widgetSummary}`);
+  }
+  if (report.hints.length) {
+    console.log(`  UI hints (${report.hints.length}, advisory):`);
+    for (const h of report.hints) {
+      console.log(`    ~ [${h.code}] ${h.message}`);
+      console.log(`      -> ${h.suggestion}`);
+    }
+  } else {
+    console.log('  UI hints: none');
+  }
+  console.log('  Compact SVG wireframe:');
+  console.log(report.svg);
+}
 
 /** Static DSP optimization hints derived from a lowered project graph. */
 export function analyzePerformanceHints(project) {
@@ -71,13 +115,62 @@ export function analyzePerformanceHints(project) {
 export async function cmdInspect(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
-      'Usage: manifold inspect <device.js | device.ts> [--confined [--timeout <ms>]] [--json]\n' +
+      'Usage: manifold inspect <device.js | device.ts | index.html | dir> [options]\n' +
         '  Lower and validate a Device, listing buses, nodes, edges, controls, and warnings. Exits 2 on error.\n' +
-        '  --confined  Run the file inside the PsychoScript sandbox (no fs, network, process, timers,\n' +
-        '              eval or Proxy) instead of importing it; for untrusted or generated devices.',
+        '  --ui               Run zero-browser UI perception: compact semantic SVG wireframe + advisory layout hints\n' +
+        '  --ui-svg <file>    Write the compact SVG wireframe to a file (implies --ui)\n' +
+        '  --viewport <WxH>   Target faceplate viewport for --ui (default: 1280x800)\n' +
+        '  --propose-layouts  Generate 3-4 balanced device.present() layout candidates with scores, SVGs & code\n' +
+        '  --confined         Run the file inside the PsychoScript sandbox instead of importing it\n' +
+        '  --json             Output machine-readable JSON diagnostics',
     );
     return positionals[0] ? 0 : 2;
   }
+
+  const targetAbs = resolve(positionals[0]);
+  const wantUi = Boolean(flags.ui || flags['ui-svg'] || flags['propose-layouts']);
+  const viewport = parseViewport(flags.viewport);
+
+  // Direct standalone HTML faceplate inspection (`manifold inspect index.html --ui`)
+  if (existsSync(targetAbs) && targetAbs.endsWith('.html')) {
+    const htmlReport = inspectHtmlUi(await readFile(targetAbs, 'utf8'), viewport);
+    if (typeof flags['ui-svg'] === 'string') {
+      await mkdir(dirname(resolve(flags['ui-svg'])), { recursive: true });
+      await writeFile(resolve(flags['ui-svg']), htmlReport.svg, 'utf8');
+    }
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, file: targetAbs, ui: htmlReport }, null, 2));
+      return 0;
+    }
+    printUiReport(basename(targetAbs), htmlReport);
+    return 0;
+  }
+
+  // Directory inspection (`manifold inspect <dir> --ui`): inspect device.js and/or index.html
+  let deviceTarget = positionals[0];
+  let siblingHtmlPath = null;
+  if (existsSync(targetAbs) && statSync(targetAbs).isDirectory()) {
+    const candidateHtml = join(targetAbs, 'index.html');
+    const candidateDevice = ['device.js', 'device.ts', 'index.js'].find((f) =>
+      existsSync(join(targetAbs, f)),
+    );
+    if (existsSync(candidateHtml)) siblingHtmlPath = candidateHtml;
+    if (!candidateDevice && siblingHtmlPath) {
+      const htmlReport = inspectHtmlUi(await readFile(siblingHtmlPath, 'utf8'), viewport);
+      if (typeof flags['ui-svg'] === 'string') {
+        await mkdir(dirname(resolve(flags['ui-svg'])), { recursive: true });
+        await writeFile(resolve(flags['ui-svg']), htmlReport.svg, 'utf8');
+      }
+      if (flags.json) {
+        console.log(JSON.stringify({ ok: true, file: siblingHtmlPath, ui: htmlReport }, null, 2));
+        return 0;
+      }
+      printUiReport(basename(siblingHtmlPath), htmlReport);
+      return 0;
+    }
+    if (candidateDevice) deviceTarget = join(targetAbs, candidateDevice);
+  }
+
   const {
     abs,
     device,
@@ -85,7 +178,7 @@ export async function cmdInspect(positionals, flags) {
     project: rawProject,
     lowered: confinedLowered,
     confined,
-  } = await loadDeviceForCommand(positionals[0], flags);
+  } = await loadDeviceForCommand(deviceTarget, flags);
   const lowered = confinedLowered ?? (device ? lowerDevice(device) : null);
   const project = lowered ? lowered.project : rawProject;
   const identity =
@@ -159,6 +252,25 @@ export async function cmdInspect(positionals, flags) {
       return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
     });
 
+  const uiReport = wantUi
+    ? inspectDeviceUi(lowered ?? { project, identity, view: [] }, viewport)
+    : null;
+  const htmlReport =
+    wantUi && siblingHtmlPath
+      ? inspectHtmlUi(await readFile(siblingHtmlPath, 'utf8'), viewport)
+      : null;
+  const proposals = flags['propose-layouts']
+    ? proposeFaceplates(lowered ?? { project, identity, view: [] }, viewport)
+    : null;
+
+  if (typeof flags['ui-svg'] === 'string') {
+    const svgOut = htmlReport?.svg ?? uiReport?.svg ?? '';
+    if (svgOut) {
+      await mkdir(dirname(resolve(flags['ui-svg'])), { recursive: true });
+      await writeFile(resolve(flags['ui-svg']), svgOut, 'utf8');
+    }
+  }
+
   const summary = {
     ok: true,
     file: abs,
@@ -189,6 +301,9 @@ export async function cmdInspect(positionals, flags) {
     presentation: lowered?.view ?? [],
     warnings,
     performanceHints: analyzePerformanceHints(project),
+    ...(uiReport ? { ui: uiReport } : {}),
+    ...(htmlReport ? { htmlUi: htmlReport } : {}),
+    ...(proposals ? { layoutProposals: proposals } : {}),
     valid: true,
     ...(confined ? { confined: true, logs: confined.logs } : {}),
   };
@@ -235,6 +350,22 @@ export async function cmdInspect(positionals, flags) {
   if (summary.performanceHints.length) {
     console.log(`  Perf hints (${summary.performanceHints.length}):`);
     for (const h of summary.performanceHints) console.log(`    ~ ${h}`);
+  }
+  if (uiReport) {
+    printUiReport(summary.identity.name, uiReport);
+  }
+  if (htmlReport) {
+    printUiReport(basename(siblingHtmlPath), htmlReport);
+  }
+  if (proposals) {
+    console.log(`\nProposed Faceplates (${proposals.candidates.length} balanced candidates):`);
+    for (const c of proposals.candidates) {
+      console.log(
+        `\n  [${c.id}] ${c.name} — score ${c.score}/100 (${c.metrics.viewport.width}x${c.metrics.contentHeight}px, imbalance ${c.metrics.columnImbalanceRatio}x, void ${c.metrics.areaPct.deadVoid}%)`,
+      );
+      console.log(`  ${c.summary}`);
+      console.log(c.svg);
+    }
   }
   return 0;
 }
