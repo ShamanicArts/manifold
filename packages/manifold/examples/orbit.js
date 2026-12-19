@@ -257,7 +257,7 @@ export default function createView() {
 device.webView({
   role: 'instrument',
   height: 520,
-  dependencies: { three: '0.184.0', '@manifold/ui-web/control-panel': '0.2.6' },
+  dependencies: { three: '0.184.0', '@manifold/ui-web/control-panel': '0.2.7' },
   layout: presentationLayout,
   source: webViewSource,
 });
