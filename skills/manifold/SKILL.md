@@ -16,8 +16,8 @@ Read focused references only when you need them:
 
 ```bash
 # JavaScript / TypeScript — from GitHub Release (or npm once published under @shamanicarts):
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.7/shamanicarts-manifold-0.2.7.tgz
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.7/shamanicarts-manifold-ui-web-0.2.7.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.8/shamanicarts-manifold-0.2.8.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.8/shamanicarts-manifold-ui-web-0.2.8.tgz
 
 # Rust (Cargo):
 cargo add --git https://github.com/ShamanicArts/manifold --tag v0.2.2 manifold-core

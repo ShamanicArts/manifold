@@ -104,8 +104,8 @@ cargo add --git https://github.com/ShamanicArts/manifold manifold-core
 ### JavaScript / TypeScript (GitHub Release tarballs — Bun, pnpm, npm)
 ```sh
 # Install directly from the v0.2.2 GitHub Release (works today, no registry account needed):
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.7/shamanicarts-manifold-0.2.7.tgz
-bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.7/shamanicarts-manifold-ui-web-0.2.7.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.8/shamanicarts-manifold-0.2.8.tgz
+bun add https://github.com/ShamanicArts/manifold/releases/download/v0.2.8/shamanicarts-manifold-ui-web-0.2.8.tgz
 
 # Scaffold a playable browser instrument or modular rack in seconds:
 npx manifold init my-synth --instrument --web

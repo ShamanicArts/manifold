@@ -30,8 +30,8 @@ scripting = ["dep:psychoscript"]
 
 [dependencies]
 base64 = "0.23"
-manifold-core = { version = "0.2.7", path = "../manifold-core" }
-manifold-native = { version = "0.2.7", path = "../manifold-native", default-features = false }
+manifold-core = { version = "0.2.8", path = "../manifold-core" }
+manifold-native = { version = "0.2.8", path = "../manifold-native", default-features = false }
 psychoscript = { version = "0.9.0", default-features = false, features = ["compiler"], optional = true }
 serde_json = "1"
 sha2 = "0.10"
