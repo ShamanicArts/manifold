@@ -493,6 +493,19 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     this.captureCommit = null;
     this.sampleReplace = null;
     this.freeCapture = null;
+    this.transportF64 = new Float64Array(1);
+    this.transportI32 = new Int32Array(this.transportF64.buffer);
+    this.transport = {
+      playing: false,
+      tempoBpm: 120,
+      ppq: 0,
+      timeSigNum: 4,
+      timeSigDen: 4,
+      loopStart: 0,
+      loopEnd: 16,
+      loopEnabled: false,
+      valid: false,
+    };
     this.inputView = null;
     this.outputView = null;
     this.io = null;
@@ -652,6 +665,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
           }
           if (engine.manifold_prepare(sampleRate, this.capacity) !== 1)
             throw new Error('Graph preparation failed');
+          if (graph.idleSleep && typeof engine.manifold_set_idle_sleep === 'function') {
+            engine.manifold_set_idle_sleep(1);
+          }
           this.engine = engine;
           for (const node of graph.nodes) {
             if (
@@ -1336,6 +1352,34 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             },
             [meters.buffer],
           );
+        } else if (data.type === 'set-idle-sleep' && this.engine) {
+          if (typeof this.engine.manifold_set_idle_sleep === 'function') {
+            this.engine.manifold_set_idle_sleep(data.enabled ? 1 : 0);
+          }
+          this.port.postMessage({
+            type: 'idle-sleep-updated',
+            requestId: data.requestId,
+            accepted: true,
+          });
+        } else if (data.type === 'set-transport' && this.engine) {
+          const t = this.transport;
+          if (typeof data.playing === 'boolean') t.playing = data.playing;
+          if (Number.isFinite(data.tempoBpm) && data.tempoBpm > 0) t.tempoBpm = data.tempoBpm;
+          if (Number.isFinite(data.ppq)) t.ppq = Math.max(0, data.ppq);
+          if (Number.isInteger(data.timeSigNum) && data.timeSigNum >= 1)
+            t.timeSigNum = data.timeSigNum;
+          if (Number.isInteger(data.timeSigDen) && data.timeSigDen >= 1)
+            t.timeSigDen = data.timeSigDen;
+          if (Number.isFinite(data.loopStart)) t.loopStart = Math.max(0, data.loopStart);
+          if (Number.isFinite(data.loopEnd)) t.loopEnd = Math.max(0, data.loopEnd);
+          if (typeof data.loopEnabled === 'boolean') t.loopEnabled = data.loopEnabled;
+          t.valid = data.valid === undefined ? true : Boolean(data.valid);
+          this.publishTransportTelemetry();
+          this.port.postMessage({
+            type: 'transport-updated',
+            requestId: data.requestId,
+            accepted: true,
+          });
         }
       } catch (error) {
         if (data.type?.startsWith('sample-replace-')) {
@@ -1730,12 +1774,40 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     }
     this.drainSharedControlRing();
     this.pushDueEvents(frames);
+    if (
+      !invalidIo &&
+      this.transport.valid &&
+      typeof this.engine.manifold_set_transport === 'function'
+    ) {
+      const t = this.transport;
+      const beatsPerBar = Math.max(1, t.timeSigNum * (4 / Math.max(1, t.timeSigDen)));
+      const barStart = Math.floor(t.ppq / beatsPerBar) * beatsPerBar;
+      this.engine.manifold_set_transport(
+        t.playing ? 1 : 0,
+        t.tempoBpm,
+        t.ppq,
+        barStart,
+        t.timeSigNum,
+        t.timeSigDen,
+        1,
+      );
+    }
     if (invalidIo || this.engine.manifold_process(frames) !== 1) {
       for (let bus = 0; bus < outputs.length; bus++) {
         for (let channel = 0; channel < outputs[bus].length; channel++)
           outputs[bus][channel].fill(0);
       }
       return true;
+    }
+    if (this.transport.valid) {
+      const t = this.transport;
+      if (t.playing) {
+        t.ppq += (t.tempoBpm / 60) * (frames / sampleRate);
+        if (t.loopEnabled && t.loopEnd > t.loopStart && t.ppq >= t.loopEnd) {
+          t.ppq = t.loopStart + ((t.ppq - t.loopStart) % (t.loopEnd - t.loopStart));
+        }
+      }
+      this.publishTransportTelemetry();
     }
     const result = this.outputView;
     if (this.sabWords) {
@@ -1810,6 +1882,21 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       }
     }
     return true;
+  }
+
+  publishTransportTelemetry() {
+    if (!this.sabWords || this.sabWords.length < 14) return;
+    const t = this.transport;
+    this.transportF64[0] = t.ppq;
+    const seq = (Atomics.load(this.sabWords, 10) + 1) | 0;
+    Atomics.store(this.sabWords, 10, seq);
+    Atomics.store(this.sabWords, 8, this.transportI32[0]);
+    Atomics.store(this.sabWords, 9, this.transportI32[1]);
+    Atomics.store(this.sabWords, 11, t.playing ? 1 : 0);
+    this.sabF32[0] = t.tempoBpm;
+    Atomics.store(this.sabWords, 12, this.sabI32[0]);
+    Atomics.store(this.sabWords, 13, t.valid ? 1 : 0);
+    Atomics.store(this.sabWords, 10, (seq + 1) | 0);
   }
 }
 

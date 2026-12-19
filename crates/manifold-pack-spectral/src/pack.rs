@@ -1118,17 +1118,347 @@ pub fn vocoder_factory() -> VocoderFactory {
     })
 }
 
+struct PitchDetectorNode {
+    dsp: crate::pitch_detector::PitchDetector,
+    freq: Vec<f32>,
+    midi: Vec<f32>,
+    conf: Vec<f32>,
+    gate: Vec<f32>,
+}
+
+impl CustomNode for PitchDetectorNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames().min(self.freq.len());
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        self.dsp.process_block(
+            &input,
+            Some(&mut self.freq[..frames]),
+            Some(&mut self.midi[..frames]),
+            Some(&mut self.conf[..frames]),
+            Some(&mut self.gate[..frames]),
+        );
+        if let Some(out) = ctx.output_control(0) {
+            let n = frames.min(out.len());
+            out[..n].copy_from_slice(&self.freq[..n]);
+        }
+        if let Some(out) = ctx.output_control(1) {
+            let n = frames.min(out.len());
+            out[..n].copy_from_slice(&self.midi[..n]);
+        }
+        if let Some(out) = ctx.output_control(2) {
+            let n = frames.min(out.len());
+            out[..n].copy_from_slice(&self.conf[..n]);
+        }
+        if let Some(out) = ctx.output_control(3) {
+            let n = frames.min(out.len());
+            out[..n].copy_from_slice(&self.gate[..n]);
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.dsp.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.dsp.target_parameter(id)
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        self.dsp.meter_band(band)
+    }
+    fn reset(&mut self) {
+        self.dsp.reset();
+    }
+}
+
+pub struct PitchDetectorFactory(CustomNodeSpec);
+impl CustomNodeFactory for PitchDetectorFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(4096);
+        Ok(Box::new(PitchDetectorNode {
+            dsp: crate::pitch_detector::PitchDetector::new(sr, crate::pitch_detector::DEFAULTS),
+            freq: vec![220.0; cap],
+            midi: vec![57.0; cap],
+            conf: vec![0.0; cap],
+            gate: vec![0.0; cap],
+        }))
+    }
+}
+
+pub fn pitch_detector_factory() -> PitchDetectorFactory {
+    PitchDetectorFactory(CustomNodeSpec {
+        type_id: "manifold/pitch-detector".into(),
+        display_name: "Pitch Detector".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![
+            CustomPortSpec::control("freqHz"),
+            CustomPortSpec::control("midiNote"),
+            CustomPortSpec::control("confidence"),
+            CustomPortSpec::control("gate"),
+        ],
+        parameters: vec![
+            param(0, "minHz", 40.0_f32, 300.0_f32, 65.0_f32, false),
+            param(1, "maxHz", 200.0_f32, 2000.0_f32, 1000.0_f32, false),
+            param(2, "threshold", 0.05_f32, 0.5_f32, 0.18_f32, false),
+            param(3, "glideMs", 0.0_f32, 500.0_f32, 12.0_f32, false),
+        ],
+    })
+}
+
+struct PitchSyncManglerNode(crate::pitch_sync_mangler::PitchSyncMangler);
+impl CustomNode for PitchSyncManglerNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let det = ctx.input_control(1);
+        let pitch = ctx.input_control(2);
+        let formant = ctx.input_control(3);
+        let target_midi = ctx.input_control(4);
+        let midi_lock = ctx.input_control(5);
+        let alt = ctx.input_control(6);
+        let smear = ctx.input_control(7);
+        let Some(mut output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(
+            &input,
+            det,
+            pitch,
+            formant,
+            target_midi,
+            midi_lock,
+            alt,
+            smear,
+            &mut output,
+        );
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct PitchSyncManglerFactory(CustomNodeSpec);
+impl CustomNodeFactory for PitchSyncManglerFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(PitchSyncManglerNode(
+            crate::pitch_sync_mangler::PitchSyncMangler::new(
+                sr,
+                crate::pitch_sync_mangler::DEFAULTS,
+            ),
+        )))
+    }
+}
+
+pub fn pitch_sync_mangler_factory() -> PitchSyncManglerFactory {
+    PitchSyncManglerFactory(CustomNodeSpec {
+        type_id: "manifold/pitch-sync-mangler".into(),
+        display_name: "Pitch-Sync Mangler".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("detectedHz"),
+            CustomPortSpec::control("pitchCv"),
+            CustomPortSpec::control("formantCv"),
+            CustomPortSpec::control("targetMidiCv"),
+            CustomPortSpec::control("midiLockCv"),
+            CustomPortSpec::control("altCv"),
+            CustomPortSpec::control("smearCv"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "pitchSemitones", -24.0_f32, 24.0_f32, 0.0_f32, false),
+            param(1, "formantShift", -12.0_f32, 12.0_f32, 0.0_f32, false),
+            param(2, "smoothGrains", 0.0_f32, 1.0_f32, 0.25_f32, false),
+            param(
+                3,
+                "alternatorSemitones",
+                -24.0_f32,
+                24.0_f32,
+                0.0_f32,
+                false,
+            ),
+            param(4, "alternatorRate", 1.0_f32, 8.0_f32, 1.0_f32, true),
+            param(5, "smear", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(6, "targetMidi", 24.0_f32, 108.0_f32, 60.0_f32, false),
+            param(7, "midiLockMix", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(8, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct HarmonicFmShifterNode(crate::harmonic_fm_shifter::HarmonicFmShifter);
+impl CustomNode for HarmonicFmShifterNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let det = ctx.input_control(1);
+        let harm = ctx.input_control(2);
+        let ratio = ctx.input_control(3);
+        let fm = ctx.input_control(4);
+        let Some(mut output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0
+            .process_planar(&input, det, harm, ratio, fm, &mut output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct HarmonicFmShifterFactory(CustomNodeSpec);
+impl CustomNodeFactory for HarmonicFmShifterFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(HarmonicFmShifterNode(
+            crate::harmonic_fm_shifter::HarmonicFmShifter::new(
+                sr,
+                crate::harmonic_fm_shifter::DEFAULTS,
+            ),
+        )))
+    }
+}
+
+pub fn harmonic_fm_shifter_factory() -> HarmonicFmShifterFactory {
+    HarmonicFmShifterFactory(CustomNodeSpec {
+        type_id: "manifold/harmonic-fm-shifter".into(),
+        display_name: "Harmonic FM Shifter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("detectedHz"),
+            CustomPortSpec::control("harmonicsCv"),
+            CustomPortSpec::control("ratioCv"),
+            CustomPortSpec::control("fmCv"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "harmonics", -12.0_f32, 12.0_f32, 0.0_f32, false),
+            param(1, "ratio", 0.25_f32, 4.0_f32, 1.0_f32, false),
+            param(2, "fmDepth", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(3, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct SpectralSmearNode(crate::spectral_smear::SpectralSmear);
+impl CustomNode for SpectralSmearNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let det = ctx.input_control(1);
+        let smear = ctx.input_control(2);
+        let morph = ctx.input_control(3);
+        let Some(mut output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0
+            .process_planar(&input, det, smear, morph, &mut output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct SpectralSmearFactory(CustomNodeSpec);
+impl CustomNodeFactory for SpectralSmearFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(SpectralSmearNode(
+            crate::spectral_smear::SpectralSmear::new(sr, crate::spectral_smear::DEFAULTS),
+        )))
+    }
+}
+
+pub fn spectral_smear_factory() -> SpectralSmearFactory {
+    SpectralSmearFactory(CustomNodeSpec {
+        type_id: "manifold/spectral-smear".into(),
+        display_name: "Spectral Smear".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("detectedHz"),
+            CustomPortSpec::control("smearCv"),
+            CustomPortSpec::control("morphCv"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "smear", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(1, "morph", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(2, "loopMs", 8.0_f32, 250.0_f32, 45.0_f32, false),
+            param(3, "decay", 0.05_f32, 0.99_f32, 0.85_f32, false),
+            param(4, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(5, "freeze", 0.0_f32, 1.0_f32, 0.0_f32, true),
+        ],
+    })
+}
+
 /// Register every spectral pack node into a native `NodeRegistry`.
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(eq8_factory())?;
     registry.register_or_match(fft_spectrum_factory())?;
     registry.register_or_match(granulator_factory())?;
+    registry.register_or_match(harmonic_fm_shifter_factory())?;
     registry.register_or_match(partial_drive_factory())?;
     registry.register_or_match(partial_morph_factory())?;
     registry.register_or_match(partial_set_factory())?;
     registry.register_or_match(partial_shape_factory())?;
     registry.register_or_match(phase_vocoder_factory())?;
+    registry.register_or_match(pitch_detector_factory())?;
+    registry.register_or_match(pitch_sync_mangler_factory())?;
     registry.register_or_match(sine_bank_factory())?;
+    registry.register_or_match(spectral_smear_factory())?;
     registry.register_or_match(spectrum_analyzer_factory())?;
     registry.register_or_match(temporal_resynth_factory())?;
     registry.register_or_match(three_band_eq_factory())?;
@@ -1141,12 +1471,16 @@ manifold_node::export_node_module!(
     eq8_factory,
     fft_spectrum_factory,
     granulator_factory,
+    harmonic_fm_shifter_factory,
     partial_drive_factory,
     partial_morph_factory,
     partial_set_factory,
     partial_shape_factory,
     phase_vocoder_factory,
+    pitch_detector_factory,
+    pitch_sync_mangler_factory,
     sine_bank_factory,
+    spectral_smear_factory,
     spectrum_analyzer_factory,
     temporal_resynth_factory,
     three_band_eq_factory,

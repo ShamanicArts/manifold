@@ -21,7 +21,7 @@ use crate::{GraphError, SignalKind, TransportState};
 
 /// Maximum number of signal input ports or output ports on a custom node.
 /// Bounded so [`CustomProcessCtx`] stays completely stack-allocated in `process`.
-pub const MAX_CUSTOM_PORTS: usize = 8;
+pub const MAX_CUSTOM_PORTS: usize = 16;
 
 /// Maximum number of parameters exposed by a custom node.
 pub const MAX_CUSTOM_PARAMETERS: usize = 64;

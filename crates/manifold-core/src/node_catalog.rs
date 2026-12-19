@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 156] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 164] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -1105,6 +1105,62 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 156] = [
     WorkspaceType {
         id: "sample-slicer",
         code: 160,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "multiband-split",
+        code: 161,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "time-shaper",
+        code: 162,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "cv-quantizer",
+        code: 163,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "pitch-detector",
+        code: 164,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "pitch-sync-mangler",
+        code: 165,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "harmonic-fm-shifter",
+        code: 166,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "spectral-smear",
+        code: 167,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "mod-matrix",
+        code: 168,
         a: 0.0,
         b: 0.0,
         arg_count: 0,

@@ -232,6 +232,53 @@ impl GraphDescription {
             let signal_inputs = self.nodes[index].kind.signal_input_count();
             let modulated = Vec::with_capacity(parameter_ports.len());
             let input_aligners = (0..sources[index].len()).map(|_| None).collect();
+            let has_audio_in = (0..signal_inputs).any(|port| {
+                matches!(
+                    self.nodes[index].kind.input_signal(port),
+                    SignalKind::Audio | SignalKind::Ambisonics
+                )
+            });
+            let has_midi_in = (0..signal_inputs)
+                .any(|port| self.nodes[index].kind.input_signal(port) == SignalKind::Midi);
+            let is_boundary = matches!(
+                self.nodes[index].kind,
+                NodeKind::InputRaw
+                    | NodeKind::InputSidechain
+                    | NodeKind::InputMonitor { .. }
+                    | NodeKind::Output
+                    | NodeKind::FeedbackSend { .. }
+                    | NodeKind::FeedbackReturn { .. }
+                    | NodeKind::CvFeedback
+            );
+            let always_active = is_always_active(&self.nodes[index].kind);
+            let processing_root = always_active
+                || matches!(
+                    self.nodes[index].kind,
+                    NodeKind::SignalAnalysis { .. } | NodeKind::MidiOutput
+                )
+                || io.is_some_and(|layout| {
+                    layout
+                        .output_bindings
+                        .iter()
+                        .flatten()
+                        .any(|b| b.node == self.nodes[index].id)
+                });
+            let is_audio_fx =
+                has_audio_in && !has_midi_in && !always_active && !processing_root && !is_boundary;
+            let idle_tail_samples = if is_audio_fx {
+                match &self.nodes[index].kind {
+                    NodeKind::Delay { max_delay_ms } => Some(
+                        ((f64::from(*max_delay_ms) * 0.001 * f64::from(sample_rate.max(1.0))) * 4.0)
+                            .ceil()
+                            .min(i32::MAX as f64 - 1.0) as u32,
+                    ),
+                    NodeKind::FeedbackZone { .. } | NodeKind::VoiceSynth => None,
+                    NodeKind::Custom { .. } => kernel.custom_tail_samples(),
+                    _ => Some(0),
+                }
+            } else {
+                None
+            };
             nodes.push(CompiledNode {
                 id: self.nodes[index].id,
                 kernel,
@@ -250,21 +297,10 @@ impl GraphDescription {
                     .filter_map(|port| self.nodes[index].kind.output_port_signal(port))
                     .collect(),
                 active: live[index],
-                always_active: is_always_active(&self.nodes[index].kind),
+                always_active,
                 // Analysis is useful with nothing downstream: its readings are
                 // observed through node meters, so it runs like a capture.
-                processing_root: is_always_active(&self.nodes[index].kind)
-                    || matches!(
-                        self.nodes[index].kind,
-                        NodeKind::SignalAnalysis { .. } | NodeKind::MidiOutput
-                    )
-                    || io.is_some_and(|layout| {
-                        layout
-                            .output_bindings
-                            .iter()
-                            .flatten()
-                            .any(|b| b.node == self.nodes[index].id)
-                    }),
+                processing_root,
                 host_input: io.and_then(|layout| {
                     layout
                         .input_bindings
@@ -295,6 +331,8 @@ impl GraphDescription {
                 },
                 voice_owner: None,
                 voice_sleep_post_release: false,
+                is_audio_fx,
+                idle_tail_samples,
             });
         }
         for node in &mut nodes {
@@ -504,16 +542,17 @@ impl GraphDescription {
 
         let has_feedback_buses = !feedback_buses.is_empty();
         let needs_sub_block = has_modulated_nodes || has_feedback_buses;
+        let node_count = nodes.len();
         Ok(ExecutionPlan {
-            resource_match_scratch: vec![false; nodes.len()],
+            resource_match_scratch: vec![false; node_count],
             output_index,
             io: compiled_io,
             route_scratch: patchable.then(|| RouteScratch {
-                indegree: vec![0; nodes.len()],
-                ready: Vec::with_capacity(nodes.len()),
-                order: Vec::with_capacity(nodes.len()),
-                old_to_new: vec![0; nodes.len()],
-                slots: (0..nodes.len()).map(|_| None).collect(),
+                indegree: vec![0; node_count],
+                ready: Vec::with_capacity(node_count),
+                order: Vec::with_capacity(node_count),
+                old_to_new: vec![0; node_count],
+                slots: (0..node_count).map(|_| None).collect(),
             }),
             id_to_index,
             nodes,
@@ -540,6 +579,11 @@ impl GraphDescription {
             midi_trace_count: 0,
             midi_trace_sequence: 0,
             frame_clock: 0,
+            idle_sleep: false,
+            demand_active: vec![true; node_count],
+            node_sleeping: vec![false; node_count],
+            node_output_silent: vec![false; node_count],
+            node_silent_samples: vec![0; node_count],
         })
     }
 }
@@ -658,7 +702,7 @@ pub(super) fn refresh_voice_owners_and_sub_block(
 
         let mut owner: Option<(usize, usize)> = None;
         let mut conflict = false;
-        for source in &nodes[idx].sources {
+        for (port, source) in nodes[idx].sources.iter().enumerate() {
             let Some((src, out_port)) = *source else {
                 continue;
             };
@@ -681,6 +725,14 @@ pub(super) fn refresh_voice_owners_and_sub_block(
                         break;
                     }
                 }
+            } else if matches!(
+                nodes[idx].input_signals.get(port),
+                Some(SignalKind::Audio | SignalKind::Ambisonics)
+            ) {
+                // Mixing an unowned audio stream (e.g. drums/sampler/live input)
+                // with a single-voice synth must never put the shared bus to sleep.
+                conflict = true;
+                break;
             }
         }
         if !conflict && let Some(o) = owner {

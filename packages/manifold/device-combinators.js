@@ -244,6 +244,46 @@ export function addFeedbackLoop(
 }
 
 /** Scale and bias a control signal into a modulation input. Optional key. */
+export function resolveModulationPort(device, targetPort) {
+  const ref = references.get(targetPort);
+  if (!ref || ref.direction) return targetPort;
+  // Allow modulating a processor parameter ref (`filt.parameters.cutoff`) or
+  // a nested Device / poly() control ref (`inst.controls.cutoff`) directly!
+  const raw = ownerOf(targetPort, device);
+  const target = raw.target ?? raw;
+  if (!target?.parameter || !target?.node) return targetPort;
+  if (target.node.instance) {
+    const inputPort = target.node.instance.inputs[target.parameter];
+    if (!inputPort) {
+      fail(`Parameter ${target.node.key}.${target.parameter} has no modulation input port`);
+    }
+    return inputPort;
+  }
+  if (target.node.device) {
+    let curNode = target.node;
+    let curParam = target.parameter;
+    while (curNode.device) {
+      const childState = devices.get(curNode.device);
+      const childEntry = childState?.controls.get(curParam);
+      if (!childEntry) {
+        fail(`Control ${curNode.key}.${curParam} does not exist on nested Device`);
+      }
+      curNode = childEntry.target.node;
+      curParam = childEntry.target.parameter;
+    }
+    if (!curNode?.instance?.inputs?.[curParam]) {
+      fail(
+        `Control ${target.node.key}.${target.parameter} has no underlying modulation input port`,
+      );
+    }
+    return reference(
+      { owner: device, direction: 'inputs', signal: 'control', controlTarget: target },
+      { name: `${target.node.key}.${target.parameter}`, signal: 'control' },
+    );
+  }
+  return targetPort;
+}
+
 export function addModulate(
   device,
   state,
@@ -255,7 +295,8 @@ export function addModulate(
   const hasKey = typeof keyOrSource === 'string';
   const key = hasKey ? named(keyOrSource) : autoKey(state, 'mod');
   const sourcePort = hasKey ? sourceOrTarget : keyOrSource;
-  const targetPort = hasKey ? targetOrOpts : sourceOrTarget;
+  const rawTarget = hasKey ? targetOrOpts : sourceOrTarget;
+  const targetPort = resolveModulationPort(device, rawTarget);
   const options = hasKey ? maybeOpts : (targetOrOpts ?? {});
   const amount = options.amount ?? 1;
   const bias = options.bias ?? 0;

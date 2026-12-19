@@ -185,3 +185,55 @@ fn theme_protocol_switches_native_canvas_between_dark_eurorack_and_daylight_lab(
         "expected Daylight Lab canvas much brighter than dark themes: {avg_luma:?}"
     );
 }
+
+#[test]
+fn accesskit_exposes_sliders_and_accepts_set_value() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+
+    let mut view = PluginView::new(800, 600);
+    let _ = lines(&mut view);
+    view.receive_line(&state(0.25));
+    let frame = view.frame(0.0);
+
+    let update = frame
+        .accesskit_update
+        .expect("expected PluginView::frame() to emit an AccessKit TreeUpdate");
+
+    let (drive_id, drive_node) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Slider && node.label() == Some("Drive"))
+        .expect("expected an AccessKit Role::Slider node labeled 'Drive'");
+    assert_eq!(drive_node.min_numeric_value(), Some(0.0));
+    assert_eq!(drive_node.max_numeric_value(), Some(2.0));
+    assert!(
+        (drive_node.numeric_value().unwrap_or(-1.0) - 0.5).abs() < 1e-3,
+        "expected initial Drive value 0.5, got {:?}",
+        drive_node.numeric_value()
+    );
+    assert!(drive_node.supports_action(Action::SetValue));
+    assert!(drive_node.supports_action(Action::Increment));
+
+    // Dispatch a screen-reader SetValue action directly into PluginView and verify
+    // it emits a real host parameter gesture for Drive (1.5 / 2.0 = 0.75 normalized).
+    view.handle_accesskit_action(ActionRequest {
+        action: Action::SetValue,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: *drive_id,
+        data: Some(ActionData::NumericValue(1.5)),
+    });
+    let _ = view.frame(0.05);
+    let out = lines(&mut view);
+    let set_msg = out
+        .iter()
+        .find(|msg| msg["kind"] == "parameter-set" || msg["kind"] == "parameter")
+        .expect("expected AccessKit SetValue to emit a host parameter gesture");
+    let norm = set_msg["normalized"]
+        .as_f64()
+        .or_else(|| set_msg["value"].as_f64())
+        .expect("expected numeric parameter payload");
+    assert!(
+        (norm - 0.75).abs() < 0.05,
+        "expected normalized ~0.75 from SetValue(1.5), got {set_msg:?}"
+    );
+}

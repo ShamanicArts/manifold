@@ -200,7 +200,7 @@ impl Mseg {
             return false;
         }
         match id {
-            0 => self.mode = value.round().clamp(0.0, 2.0) as u8,
+            0 => self.mode = value.round().clamp(0.0, 3.0) as u8,
             1 => self.rate_hz = (value as f64).clamp(0.05, 20.0),
             2 => self.sync = value >= 0.5,
             3 => self.division = value.round().clamp(0.0, 8.0) as usize,
@@ -312,7 +312,28 @@ impl Mseg {
         self.points[last].value as f64
     }
 
+    pub fn meter_band(&self, band: usize) -> Option<f32> {
+        match band {
+            0 => Some(self.phase as f32),
+            1 => Some(if self.bipolar {
+                (self.smoothed * 2.0 - 1.0) as f32
+            } else {
+                self.smoothed as f32
+            }),
+            _ => None,
+        }
+    }
+
     pub fn process_block(&mut self, gate: Option<&[f32]>, out: &mut [f32]) {
+        self.process_block_with_phase(gate, None, out);
+    }
+
+    pub fn process_block_with_phase(
+        &mut self,
+        gate: Option<&[f32]>,
+        phase_cv: Option<&[f32]>,
+        out: &mut [f32],
+    ) {
         let inc = self.effective_rate() / self.sample_rate;
         let smooth_coeff = if self.smooth_ms <= 0.05 {
             1.0
@@ -333,6 +354,12 @@ impl Mseg {
             self.prev_gate = g;
 
             let raw = match self.mode {
+                3 => {
+                    // CV-indexed Lookup Curve mode (e.g. Turnado 8-lane Dictator choreography)
+                    let p = phase_cv.map_or(0.0, |b| f64::from(b[i].clamp(0.0, 1.0)));
+                    self.phase = p;
+                    self.eval_curve(p)
+                }
                 2 => {
                     // Free / Host-synced looping curve LFO
                     if rising {

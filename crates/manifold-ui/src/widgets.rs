@@ -6,6 +6,139 @@ use crate::theme::{PalettePair, Theme, ToggleStyle};
 use crate::{Component, Parameter};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
+/// Apply keyboard navigation, AccessKit action handling (`Increment`, `Decrement`, `SetValue`),
+/// and semantic screen-reader metadata (`Role::Slider`, label, formatted value, numeric bounds)
+/// to any custom Manifold numeric parameter widget (`knob`, `slider`, `numberbox`).
+pub fn apply_slider_accessibility(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    component: &Component,
+    parameter: &Parameter,
+    value: &mut f64,
+) {
+    let step = if parameter.discrete {
+        1.0
+    } else {
+        ((parameter.max - parameter.min).abs() / 50.0).max(1e-4)
+    };
+    if response.has_focus() {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let fine = if shift && !parameter.discrete {
+            0.2
+        } else {
+            1.0
+        };
+        let delta = ui.input(|i| {
+            f64::from(
+                (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp)) as u8,
+            ) - f64::from(
+                (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown)) as u8,
+            )
+        });
+        if delta != 0.0 {
+            if component.scale.eq_ignore_ascii_case("log") && !parameter.discrete {
+                let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+                *value = norm_to_value(
+                    t + delta * 0.02 * fine,
+                    parameter.min,
+                    parameter.max,
+                    &component.scale,
+                );
+            } else {
+                *value += delta * step * fine;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::PageUp)) {
+            let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+            *value = norm_to_value(t + 0.1, parameter.min, parameter.max, &component.scale);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::PageDown)) {
+            let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+            *value = norm_to_value(t - 0.1, parameter.min, parameter.max, &component.scale);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Home)) {
+            *value = parameter.min;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::End)) {
+            *value = parameter.max;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)) {
+            *value = parameter.default;
+        }
+    }
+
+    let ak_id = response.id.accesskit_id();
+    let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::AccessKitActionRequest(req) if req.target_node == ak_id => {
+                    Some(req.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    for req in ak_actions {
+        match req.action {
+            egui::accesskit::Action::Increment => {
+                if component.scale.eq_ignore_ascii_case("log") && !parameter.discrete {
+                    let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+                    *value =
+                        norm_to_value(t + 0.02, parameter.min, parameter.max, &component.scale);
+                } else {
+                    *value += step;
+                }
+            }
+            egui::accesskit::Action::Decrement => {
+                if component.scale.eq_ignore_ascii_case("log") && !parameter.discrete {
+                    let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+                    *value =
+                        norm_to_value(t - 0.02, parameter.min, parameter.max, &component.scale);
+                } else {
+                    *value -= step;
+                }
+            }
+            egui::accesskit::Action::SetValue => {
+                if let Some(egui::accesskit::ActionData::NumericValue(v)) = req.data {
+                    *value = v;
+                } else if let Some(egui::accesskit::ActionData::Value(s)) = req.data
+                    && let Ok(v) = s.trim().parse::<f64>()
+                {
+                    *value = v;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    *value = value.clamp(parameter.min, parameter.max);
+    if parameter.discrete {
+        *value = value.round().clamp(parameter.min, parameter.max);
+    }
+
+    let formatted = format_value(*value, parameter, &component.unit);
+    let label = if component.label.is_empty() {
+        component.path.trim_start_matches('/')
+    } else {
+        component.label.as_str()
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::slider(true, *value, format!("{label}: {formatted}")));
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Slider);
+        builder.set_label(label.to_owned());
+        builder.set_value(formatted);
+        builder.set_min_numeric_value(parameter.min);
+        builder.set_max_numeric_value(parameter.max);
+        builder.set_numeric_value(*value);
+        builder.set_numeric_value_step(step);
+        builder.add_action(egui::accesskit::Action::Increment);
+        builder.add_action(egui::accesskit::Action::Decrement);
+        builder.add_action(egui::accesskit::Action::SetValue);
+    });
+}
+
 pub fn brighten(c: Color32, delta: i16) -> Color32 {
     let shift = |v: u8| (i16::from(v) + delta).clamp(0, 255) as u8;
     Color32::from_rgba_unmultiplied(shift(c.r()), shift(c.g()), shift(c.b()), c.a())
@@ -157,6 +290,23 @@ pub fn draw_toggle_themed(
         *value = if *value >= 0.5 { 0.0 } else { 1.0 };
     }
     let on = *value >= 0.5;
+    let a11y_label = if component.label.is_empty() {
+        component.path.trim_start_matches('/')
+    } else {
+        component.label.as_str()
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, a11y_label)
+    });
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::CheckBox);
+        builder.set_label(a11y_label.to_owned());
+        builder.set_toggled(if on {
+            egui::accesskit::Toggled::True
+        } else {
+            egui::accesskit::Toggled::False
+        });
+    });
     let accent = resolve_palette(component, theme, None).colour;
     let r = theme.control_radius;
     let painter = ui.painter();
@@ -382,6 +532,7 @@ pub fn draw_numberbox_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
+    apply_slider_accessibility(ui, &response, component, parameter, value);
 
     let bg = parse_hex(&component.style.background, theme.well);
     let accent = resolve_palette(component, theme, None).colour;
@@ -489,6 +640,7 @@ pub fn draw_knob_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
+    apply_slider_accessibility(ui, &response, component, parameter, value);
 
     let bg = parse_hex(&component.style.background, theme.control);
     let accent = resolve_palette(component, theme, None).colour;
@@ -753,6 +905,7 @@ pub fn draw_button_themed(ui: &mut egui::Ui, component: &Component, theme: &Them
     } else {
         &component.label
     };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let font = FontId::proportional(11.5);
     let fg = parse_hex(&component.style.text, theme.text);
     painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);

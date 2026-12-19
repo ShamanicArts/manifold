@@ -694,4 +694,44 @@ export const NODE_METADATA = {
     description:
       'Scala & non-Western microtonal pitch mapper (12-TET, 5-Limit Just, Pythagorean, 19-TET, 24-TET Maqam, 31-TET, Bohlen-Pierce, Slendro, plus custom cent tables) outputting MPE MIDI + exact freqHz CV.',
   },
+  'multiband-split': {
+    category: 'Filters & EQ',
+    description:
+      'Phase-coherent 3-band Linkwitz-Riley 4th-order (LR4, 24 dB/oct) stereo crossover outputting flat-summing low, mid, and high bands.',
+  },
+  'time-shaper': {
+    category: 'Time & Space',
+    description:
+      'Real-time varispeed time-curve scrub, Vinyl Brake / Tape Stop, Half-Time, and tempo-synced Reverse buffer FX.',
+  },
+  'cv-quantizer': {
+    category: 'Modulation & CV',
+    description:
+      'Snaps continuous CV (semitones/MIDI or Hz) to the nearest degree of a musical scale (Chromatic, Major, Minor, Dorian, Phrygian, Pentatonic, Harmonic Minor, Whole Tone).',
+  },
+  'pitch-detector': {
+    category: 'Routing & Analysis',
+    description:
+      'Real-time normalized YIN monophonic fundamental pitch (F0) tracker with portamento glide, outputting freqHz, midiNote, confidence, and voiced gate CV.',
+  },
+  'pitch-sync-mangler': {
+    category: 'Spectral & Additive',
+    description:
+      'Unified pitch-synchronous granular / TD-PSOLA vocal and synth mangler with independent Pitch, Formant, Smooth Grains, Alternator, Smear, and exact MIDI pitch-locking.',
+  },
+  'harmonic-fm-shifter': {
+    category: 'Spectral & Additive',
+    description:
+      'F0-locked Hilbert SSB harmonic overtone ratio shifter and pitch-tracked phase/frequency modulation mangler.',
+  },
+  'spectral-smear': {
+    category: 'Spectral & Additive',
+    description:
+      'Dual-character click-free pre-chain smear morphing continuously from rising-zero-crossing pitch-locked micro-loop (morph 0) to phase-coherent 512-pt 4x Hann STFT spectral time-blur (morph 1), with infinite Freeze hold.',
+  },
+  'mod-matrix': {
+    category: 'Control & Modulation',
+    description:
+      'Sparse zero-allocation 8-source x 16-target CV modulation matrix with source-to-source cross-mod, per-target base/span/clamp, anti-click output smoothing, and 24-band live UI telemetry.',
+  },
 };

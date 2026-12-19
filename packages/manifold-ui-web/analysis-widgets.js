@@ -2,6 +2,7 @@
 // Zero dependencies, preallocated ring buffers (no per-frame heap churn),
 // and live-reactive to Manifold ThemeTokens (`applyTheme` / `THEME_PRESETS`).
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+import { enableTouchSurface } from './touch-drag.js';
 import {
   mixHex,
   onThemeChange,
@@ -27,10 +28,12 @@ function freqToNoteLabel(hz) {
 
 function setupCanvas(element, className, paintFn) {
   element.classList?.add?.('mf-widget', className);
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
   let resizeObserver = null;

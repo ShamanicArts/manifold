@@ -287,7 +287,7 @@ pub fn stutter_factory() -> StutterFactory {
         inputs: vec![CustomPortSpec::audio("audio")],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
-            param(0, "lengthBeats", 0.125_f32, 8.0_f32, 0.5_f32, false),
+            param(0, "lengthBeats", 0.0625_f32, 8.0_f32, 0.5_f32, false),
             param(1, "gate", 0.0_f32, 1.0_f32, 0.8_f32, false),
             param(2, "filterDecay", 0.0_f32, 1.0_f32, 0.3_f32, false),
             param(3, "pitchDecay", 0.0_f32, 1.0_f32, 0.2_f32, false),
@@ -406,6 +406,179 @@ pub fn mod_delay_factory() -> ModDelayFactory {
             param(14, "mix", 0.0_f32, 1.0_f32, 0.4_f32, false),
             param(15, "insertMix", 0.0_f32, 1.0_f32, 0.0_f32, false),
             param(16, "drift", 0.0_f32, 1.0_f32, 0.2_f32, false),
+        ],
+    })
+}
+
+struct TimeShaperNode(crate::time_shaper::TimeShaper, u32);
+impl CustomNode for TimeShaperNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let time_cv = ctx.input_control(1);
+        let stop_cv = ctx.input_control(2);
+        let Some(mut output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(&input, time_cv, stop_cv, &mut output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.1)
+    }
+}
+
+pub struct TimeShaperFactory(CustomNodeSpec);
+impl CustomNodeFactory for TimeShaperFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(TimeShaperNode(
+            crate::time_shaper::TimeShaper::new(sr, crate::time_shaper::DEFAULTS),
+            tail_for_seconds(sr, 2.0),
+        )))
+    }
+}
+
+pub fn time_shaper_factory() -> TimeShaperFactory {
+    TimeShaperFactory(CustomNodeSpec {
+        type_id: "manifold/time-shaper".into(),
+        display_name: "Time Shaper".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("timeCv"),
+            CustomPortSpec::control("stopCv"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "mode", 0.0_f32, 3.0_f32, 0.0_f32, true),
+            param(1, "tempo", 20.0_f32, 300.0_f32, 120.0_f32, false),
+            param(2, "windowBeats", 0.125_f32, 4.0_f32, 1.0_f32, false),
+            param(3, "timeOffset", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(4, "stop", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param(5, "brakeMs", 20.0_f32, 2000.0_f32, 450.0_f32, false),
+            param(6, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+        ],
+    })
+}
+
+struct MultibandSplitNode {
+    dsp: crate::multiband_split::MultibandSplit,
+    low_l: Vec<f32>,
+    low_r: Vec<f32>,
+    mid_l: Vec<f32>,
+    mid_r: Vec<f32>,
+    high_l: Vec<f32>,
+    high_r: Vec<f32>,
+}
+
+impl CustomNode for MultibandSplitNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames().min(self.low_l.len());
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        {
+            let mut low_buf = [&mut self.low_l[..frames], &mut self.low_r[..frames]];
+            let mut mid_buf = [&mut self.mid_l[..frames], &mut self.mid_r[..frames]];
+            let mut high_buf = [&mut self.high_l[..frames], &mut self.high_r[..frames]];
+            self.dsp.process_split(
+                &input,
+                Some(&mut low_buf),
+                Some(&mut mid_buf),
+                Some(&mut high_buf),
+            );
+        }
+        if let Some([l, r]) = ctx.output_audio(0) {
+            let n = frames.min(l.len()).min(r.len());
+            l[..n].copy_from_slice(&self.low_l[..n]);
+            r[..n].copy_from_slice(&self.low_r[..n]);
+        }
+        if let Some([l, r]) = ctx.output_audio(1) {
+            let n = frames.min(l.len()).min(r.len());
+            l[..n].copy_from_slice(&self.mid_l[..n]);
+            r[..n].copy_from_slice(&self.mid_r[..n]);
+        }
+        if let Some([l, r]) = ctx.output_audio(2) {
+            let n = frames.min(l.len()).min(r.len());
+            l[..n].copy_from_slice(&self.high_l[..n]);
+            r[..n].copy_from_slice(&self.high_r[..n]);
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.dsp.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.dsp.target_parameter(id)
+    }
+    fn reset(&mut self) {
+        self.dsp.reset();
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.dsp.transfer_state_from(&prev.dsp))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct MultibandSplitFactory(CustomNodeSpec);
+impl CustomNodeFactory for MultibandSplitFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(4096);
+        Ok(Box::new(MultibandSplitNode {
+            dsp: crate::multiband_split::MultibandSplit::new(sr, crate::multiband_split::DEFAULTS),
+            low_l: vec![0.0; cap],
+            low_r: vec![0.0; cap],
+            mid_l: vec![0.0; cap],
+            mid_r: vec![0.0; cap],
+            high_l: vec![0.0; cap],
+            high_r: vec![0.0; cap],
+        }))
+    }
+}
+
+pub fn multiband_split_factory() -> MultibandSplitFactory {
+    MultibandSplitFactory(CustomNodeSpec {
+        type_id: "manifold/multiband-split".into(),
+        display_name: "Multiband Split".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![
+            CustomPortSpec::audio("low"),
+            CustomPortSpec::audio("mid"),
+            CustomPortSpec::audio("high"),
+        ],
+        parameters: vec![
+            param(0, "lowHz", 40.0_f32, 1200.0_f32, 220.0_f32, false),
+            param(1, "highHz", 800.0_f32, 12000.0_f32, 2800.0_f32, false),
         ],
     })
 }

@@ -1044,6 +1044,11 @@ struct CompiledNode {
     /// True when this voice-owned node has no independent post-envelope tail and
     /// may also sleep once its voice's `level` feedback decays to silence.
     voice_sleep_post_release: bool,
+    /// True for audio-input FX processors eligible for universal opt-in idle sleep
+    /// (and clean state reset on wake from demand-sleep).
+    is_audio_fx: bool,
+    /// Optional finite tail length in samples after audio inputs go silent.
+    idle_tail_samples: Option<u32>,
 }
 
 impl CompiledNode {
@@ -1149,6 +1154,16 @@ pub struct ExecutionPlan {
     midi_trace_count: usize,
     midi_trace_sequence: u32,
     frame_clock: u64,
+    /// Universal opt-in zero-CPU idle sleep for unused/silent FX branches.
+    idle_sleep: bool,
+    /// Preallocated demand-liveness mask for zero-alloc backward pass in `process()`.
+    demand_active: Vec<bool>,
+    /// Preallocated per-node sleep flag (tracks sleep->wake transitions).
+    node_sleeping: Vec<bool>,
+    /// Preallocated per-node output silence flag (for finite-tail input-silence sleep).
+    node_output_silent: Vec<bool>,
+    /// Consecutive silent input samples seen by each node.
+    node_silent_samples: Vec<u32>,
 }
 
 impl ExecutionPlan {
@@ -1185,6 +1200,28 @@ impl ExecutionPlan {
 
     pub fn transport(&self) -> TransportState {
         self.transport
+    }
+
+    /// Enable or disable universal opt-in zero-CPU idle sleep for bypassed/dry
+    /// branches (`LinearBlend`, `AudioSwitch`, `Crossfader`, `Gain`, `FixedGain`,
+    /// `Sum2`, `Mixer`) and silent finite-tail FX chains. Zero allocation.
+    pub fn set_idle_sleep(&mut self, enabled: bool) {
+        self.idle_sleep = enabled;
+        if !enabled {
+            self.demand_active.fill(true);
+            self.node_sleeping.fill(false);
+            self.node_output_silent.fill(false);
+            self.node_silent_samples.fill(0);
+        }
+    }
+
+    pub fn idle_sleep(&self) -> bool {
+        self.idle_sleep
+    }
+
+    /// Count of compiled nodes currently sleeping at 0% CPU.
+    pub fn sleeping_node_count(&self) -> usize {
+        self.node_sleeping.iter().filter(|&&s| s).count()
     }
 
     /// MIDI events emitted by [`NodeKind::MidiOutput`] nodes during the most

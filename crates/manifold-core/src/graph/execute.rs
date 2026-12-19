@@ -537,6 +537,120 @@ impl ExecutionPlan {
         }
     }
 
+    /// Universal opt-in zero-CPU demand-liveness backward pass (zero allocation).
+    /// Walks backward from audio outputs & always-active roots, skipping dry/muted/
+    /// unselected upstream audio branches of `LinearBlend`, `AudioSwitch`,
+    /// `Crossfader`, `Gain`, `FixedGain`, `Sum2`, and `Mixer`, while always keeping
+    /// control/CV/MIDI modulation sources alive so live controls wake slots instantly.
+    fn compute_demand_active(&mut self) {
+        self.demand_active.fill(false);
+        if let Some(out) = self.output_index
+            && out < self.nodes.len()
+            && self.nodes[out].active
+        {
+            self.demand_active[out] = true;
+        }
+        if let Some(ref io) = self.io {
+            for &(node_idx, _, _) in io.outputs.iter().flatten() {
+                if node_idx < self.nodes.len() && self.nodes[node_idx].active {
+                    self.demand_active[node_idx] = true;
+                }
+            }
+        }
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if node.active && (node.always_active || node.processing_root) {
+                self.demand_active[idx] = true;
+            }
+        }
+        for index in (0..self.nodes.len()).rev() {
+            if !self.demand_active[index] || !self.nodes[index].active {
+                continue;
+            }
+            if let Kernel::FeedbackReturn(ret) = &self.nodes[index].kernel {
+                let target_bus = ret.bus_id;
+                for (send_idx, send_node) in self.nodes.iter().enumerate() {
+                    if send_node.active
+                        && matches!(&send_node.kernel, Kernel::FeedbackSend(send) if send.bus_id == target_bus)
+                    {
+                        self.demand_active[send_idx] = true;
+                    }
+                }
+            }
+            let sig_inputs = self.nodes[index].signal_inputs;
+            let num_ports = self.nodes[index].sources.len();
+            for port in 0..num_ports {
+                let Some((src, _)) = self.nodes[index].sources[port] else {
+                    continue;
+                };
+                if !self.nodes[src].active {
+                    continue;
+                }
+                let is_audio_sig = port < sig_inputs
+                    && matches!(
+                        self.nodes[index].input_signals.get(port),
+                        Some(SignalKind::Audio | SignalKind::Ambisonics)
+                    );
+                let needed = if !is_audio_sig {
+                    true
+                } else {
+                    match &self.nodes[index].kernel {
+                        Kernel::LinearBlend { mix } => match port {
+                            0 => *mix < 1.0 - 1e-6,
+                            1 => *mix > 1e-6,
+                            _ => true,
+                        },
+                        Kernel::AudioSwitch(sw) => {
+                            let m = sw.mix();
+                            let tgt = sw.target_parameter(0).unwrap_or(0.0);
+                            match port {
+                                0 => m < 1.0 - 1e-4 || tgt < 0.5,
+                                1 => m > 1e-4 || tgt >= 0.5,
+                                _ => true,
+                            }
+                        }
+                        Kernel::Crossfader(st) => {
+                            let mix_zero = st.current[2] <= 1e-6 && st.target[2] <= 1e-6;
+                            let mix_full =
+                                st.current[2] >= 1.0 - 1e-6 && st.target[2] >= 1.0 - 1e-6;
+                            let full_a = st.current[0] <= -0.9999 && st.target[0] <= -0.9999;
+                            let full_b = st.current[0] >= 0.9999 && st.target[0] >= 0.9999;
+                            match port {
+                                0 => !(mix_full && full_b),
+                                1 => !(mix_zero || full_a),
+                                _ => true,
+                            }
+                        }
+                        Kernel::Gain {
+                            target,
+                            current,
+                            muted,
+                            ..
+                        } => !((*muted || target.abs() <= 1e-7) && current.abs() <= 1e-7),
+                        Kernel::FixedGain { gain } => gain.abs() > 1e-7,
+                        Kernel::Sum2 { gain_a, gain_b } => match port {
+                            0 => gain_a.abs() > 1e-7,
+                            1 => gain_b.abs() > 1e-7,
+                            _ => true,
+                        },
+                        Kernel::Mixer(st) => {
+                            if st.master.abs() <= 1e-7 && st.target_master.abs() <= 1e-7 {
+                                false
+                            } else if port < st.gains.len() {
+                                st.gains[port].abs() > 1e-7 || st.target_gains[port].abs() > 1e-7
+                            } else {
+                                true
+                            }
+                        }
+                        _ => true,
+                    }
+                };
+                if needed {
+                    self.demand_active[src] = true;
+                }
+            }
+        }
+    }
+
     pub(super) fn render_audio_span(
         &mut self,
         input: [&[f32]; 2],
@@ -550,9 +664,64 @@ impl ExecutionPlan {
         for bus in &mut self.feedback_buses {
             bus.has_written = false;
         }
+        if self.idle_sleep {
+            self.compute_demand_active();
+        }
         for index in 0..self.nodes.len() {
             if !self.nodes[index].active {
                 continue;
+            }
+            if self.idle_sleep {
+                if !self.demand_active[index] {
+                    if !self.node_sleeping[index] {
+                        let slot = self.nodes[index].scratch_slot;
+                        let buf = &mut self.scratch_pool[slot];
+                        buf[..frames].fill(0.0);
+                        buf[self.max_frames..self.max_frames + frames].fill(0.0);
+                        for extra in &mut self.nodes[index].additional_outputs {
+                            extra[..frames].fill(0.0);
+                            extra[self.max_frames..self.max_frames + frames].fill(0.0);
+                        }
+                        self.node_sleeping[index] = true;
+                        self.node_output_silent[index] = true;
+                        self.node_silent_samples[index] = 0;
+                    }
+                    continue;
+                }
+                if self.node_sleeping[index] {
+                    self.node_sleeping[index] = false;
+                    self.node_silent_samples[index] = 0;
+                    self.node_output_silent[index] = false;
+                    if self.nodes[index].is_audio_fx {
+                        self.nodes[index].kernel.reset_processing();
+                    }
+                }
+                if let Some(tail) = self.nodes[index].idle_tail_samples {
+                    let sig_inputs = self.nodes[index].signal_inputs;
+                    let mut all_audio_silent = true;
+                    for port in 0..sig_inputs {
+                        if matches!(
+                            self.nodes[index].input_signals.get(port),
+                            Some(SignalKind::Audio | SignalKind::Ambisonics)
+                        ) && let Some((src, _)) = self.nodes[index].sources[port]
+                            && !self.node_output_silent[src]
+                        {
+                            all_audio_silent = false;
+                            break;
+                        }
+                    }
+                    if all_audio_silent {
+                        if self.node_output_silent[index] && self.node_silent_samples[index] >= tail
+                        {
+                            self.node_sleeping[index] = true;
+                            continue;
+                        }
+                        self.node_silent_samples[index] =
+                            self.node_silent_samples[index].saturating_add(frames as u32);
+                    } else {
+                        self.node_silent_samples[index] = 0;
+                    }
+                }
             }
             if let Some((alloc_idx, voice_idx)) = self.nodes[index].voice_owner {
                 let allow_post_release = self.nodes[index].voice_sleep_post_release;
@@ -1542,6 +1711,19 @@ impl ExecutionPlan {
                             cr[..frames].copy_from_slice(&cl[..frames]);
                         }
                     }
+                    if self.idle_sleep {
+                        let out_is_audio = current
+                            .output_signals
+                            .first()
+                            .is_some_and(|s| *s == SignalKind::Audio);
+                        if out_is_audio {
+                            let silent = left[..frames].iter().all(|&v| v.abs() <= 1e-6)
+                                && right[..frames].iter().all(|&v| v.abs() <= 1e-6);
+                            self.node_output_silent[index] = silent;
+                        } else {
+                            self.node_output_silent[index] = false;
+                        }
+                    }
                     self.scratch_pool[current_slot] = current_scratch;
                     if custom_midi_count > 0 {
                         for &(port, ev) in &custom_midi[..custom_midi_count] {
@@ -1554,6 +1736,19 @@ impl ExecutionPlan {
                 Kernel::Output => {
                     left.copy_from_slice(source(0, 0));
                     right.copy_from_slice(source(0, 1));
+                }
+            }
+            if self.idle_sleep {
+                let out_is_audio = current
+                    .output_signals
+                    .first()
+                    .is_some_and(|s| *s == SignalKind::Audio);
+                if out_is_audio {
+                    let silent = left[..frames].iter().all(|&v| v.abs() <= 1e-6)
+                        && right[..frames].iter().all(|&v| v.abs() <= 1e-6);
+                    self.node_output_silent[index] = silent;
+                } else {
+                    self.node_output_silent[index] = false;
                 }
             }
             self.scratch_pool[current_slot] = current_scratch;

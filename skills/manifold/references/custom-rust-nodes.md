@@ -26,7 +26,7 @@ use manifold_node::{
 // (Equivalent when using manifold-core: manifold_core::custom_node::*, manifold_core::events::EventKind, manifold_core::graph::GraphError)
 ```
 
-- **Hard limits** (violations return `GraphError::InvalidPreparation`): `MAX_CUSTOM_PORTS = 8`, `MAX_CUSTOM_PARAMETERS = 64`, `MAX_CUSTOM_CONFIG_ENTRIES = 32`.
+- **Hard limits** (violations return `GraphError::InvalidPreparation`): `MAX_CUSTOM_PORTS = 16`, `MAX_CUSTOM_PARAMETERS = 64`, `MAX_CUSTOM_CONFIG_ENTRIES = 32`.
 - **Naming rules:** `type_id` is namespaced ASCII (`vendor/node-name`, e.g. `"acme/clip"`); port and parameter names match `[A-Za-z0-9_-]+` (max 64 chars) and must be unique per direction/node.
 - **Port indexing & JS modulation ports:**
   - `ctx.input_count()` and `ctx.input_audio(port)` / `ctx.input_control(port)` index **declared signal ports only** (`0..inputs.len()`). Parameter-modulation connections never shift signal port indices.

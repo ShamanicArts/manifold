@@ -798,8 +798,10 @@ export function inspectHtmlUi(htmlSource, options = {}) {
 
   // Split HTML markup vs CSS vs JS so prose checks only scan visible markup
   const cssBlocks = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]);
+  if (typeof options.extraCss === 'string' && options.extraCss) cssBlocks.push(options.extraCss);
   const css = cssBlocks.join('\n');
   const jsBlocks = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  if (typeof options.extraJs === 'string' && options.extraJs) jsBlocks.push(options.extraJs);
   const js = jsBlocks.join('\n');
   const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
   const body = (bodyMatch ? bodyMatch[1] : html)
@@ -882,6 +884,196 @@ export function inspectHtmlUi(htmlSource, options = {}) {
         'CSS pushes `.card-note` to the bottom via `margin-top: auto`, creating a dead vertical void inside shorter columns.',
       suggestion:
         'Remove bottom-pinned notes and balance column heights via grid/grouping instead.',
+    });
+  }
+
+  // 5b. Mobile audio activation anti-pattern (`pointerdown` booting AudioContext / resume)
+  if (
+    /addEventListener\s*\(\s*['"]pointerdown['"]\s*,[\s\S]{0,260}?(?:AudioContext|\.resume\s*\(|startAudio|ensureAudio|startEffect|startInstrument)/i.test(
+      js,
+    )
+  ) {
+    hints.push({
+      code: 'touch-pointerdown-audio',
+      severity: 'warn',
+      nodeId: 'script:pointerdown-audio',
+      message:
+        'AudioContext boot/resume appears inside a `pointerdown` handler — Android Chrome does not treat touch `pointerdown` as a user activation, which can hang `audioCtx.resume()`.',
+      suggestion:
+        'Boot audio on `click` (or pass `onBeforePlay` to `mountAuditionBar` / use `createAudioSession()`).',
+    });
+  }
+
+  // 5c. Custom pointer drag handlers without `touch-action: none`
+  const hasCustomPointerDrag =
+    /addEventListener\s*\(\s*['"]pointerdown['"]/.test(js) &&
+    /addEventListener\s*\(\s*['"]pointermove['"]/.test(js);
+  const hasTouchActionNone =
+    /touch-action\s*:\s*none/i.test(css) ||
+    /touchAction\s*=\s*['"]none['"]/.test(js) ||
+    /\b(?:enableTouchSurface|bindContinuousDrag)\s*\(/.test(js);
+  if (hasCustomPointerDrag && !hasTouchActionNone) {
+    hints.push({
+      code: 'missing-touch-action',
+      severity: 'warn',
+      nodeId: 'script:pointer-drag',
+      message:
+        'Custom `pointerdown` + `pointermove` drag handler detected without `touch-action: none` — mobile browsers will hijack drags for page scrolling and fire `pointercancel`.',
+      suggestion:
+        'Use `bindContinuousDrag(el, ...)` or `enableTouchSurface(el)` from `@shamanicarts/manifold-ui-web`, or set `touch-action: none`.',
+    });
+  }
+
+  // 5d. Unknown `--mf-*` CSS custom property names (catches typos like `--mf-surface-panel`)
+  const VALID_MF_TOKENS = new Set([
+    '--mf-bg',
+    '--mf-surface',
+    '--mf-surface-alt',
+    '--mf-surface-elevated',
+    '--mf-surface-well',
+    '--mf-control',
+    '--mf-control-hover',
+    '--mf-control-active',
+    '--mf-border',
+    '--mf-border-subtle',
+    '--mf-border-strong',
+    '--mf-grid',
+    '--mf-text',
+    '--mf-text-muted',
+    '--mf-text-dim',
+    '--mf-well-text',
+    '--mf-well-text-muted',
+    '--mf-ink-inverse',
+    '--mf-accent',
+    '--mf-accent-alt',
+    '--mf-accent-ink',
+    '--mf-accent-text',
+    '--mf-well-accent',
+    '--mf-accent-soft',
+    '--mf-accent-glow',
+    '--mf-selection',
+    '--mf-selection-border',
+    '--mf-focus',
+    '--mf-shadow',
+    '--mf-shadow-lg',
+    '--mf-green',
+    '--mf-amber',
+    '--mf-red',
+    '--mf-live',
+    '--mf-warn',
+    '--mf-err',
+    '--mf-blue',
+    '--mf-blue-bg',
+    '--mf-cyan',
+    '--mf-cyan-bg',
+    '--mf-violet',
+    '--mf-violet-bg',
+    '--mf-pink',
+    '--mf-pink-bg',
+    '--mf-amber-bg',
+    '--mf-green-bg',
+    '--mf-red-bg',
+    '--mf-palette-blue',
+    '--mf-palette-cyan',
+    '--mf-palette-violet',
+    '--mf-palette-pink',
+    '--mf-palette-amber',
+    '--mf-palette-green',
+    '--mf-palette-red',
+    '--mf-meter-low',
+    '--mf-meter-mid',
+    '--mf-meter-hot',
+    '--mf-band-low',
+    '--mf-band-mid',
+    '--mf-band-high',
+    '--mf-radius-card',
+    '--mf-radius-control',
+    '--mf-radius-well',
+    '--mf-gutter',
+    '--mf-card-pad',
+    '--mf-control-gap',
+    '--mf-control-h',
+    '--mf-font',
+    '--mf-mono',
+  ]);
+  const definedCustomMf = new Set(
+    [...css.matchAll(/(--mf-[a-z0-9-]+)\s*:/gi)].map((m) => m[1].toLowerCase()),
+  );
+  const unknownMfTokens = new Set();
+  for (const m of `${css}\n${js}`.matchAll(/var\(\s*(--mf-[a-z0-9-]+)/gi)) {
+    const tok = m[1].toLowerCase();
+    if (!VALID_MF_TOKENS.has(tok) && !definedCustomMf.has(tok)) {
+      unknownMfTokens.add(tok);
+    }
+  }
+  if (unknownMfTokens.size > 0) {
+    const list = [...unknownMfTokens].slice(0, 6);
+    const fixes = [];
+    if (unknownMfTokens.has('--mf-surface-panel')) fixes.push('--mf-surface-panel -> --mf-surface');
+    if (unknownMfTokens.has('--mf-radius-panel'))
+      fixes.push('--mf-radius-panel -> --mf-radius-card');
+    if (unknownMfTokens.has('--mf-font-sans')) fixes.push('--mf-font-sans -> --mf-font');
+    if (unknownMfTokens.has('--mf-font-mono')) fixes.push('--mf-font-mono -> --mf-mono');
+    hints.push({
+      code: 'unknown-mf-css-token',
+      severity: 'warn',
+      nodeId: 'css:tokens',
+      message: `Unknown Manifold CSS token(s) referenced: ${list.join(', ')} (silently falls back to hardcoded defaults and breaks theme switching).`,
+      suggestion: fixes.length
+        ? `Fix token names: ${fixes.join('; ')}.`
+        : 'Use the exact `--mf-*` tokens exported by `@shamanicarts/manifold-ui-web/theme` (`--mf-surface`, `--mf-surface-well`, `--mf-radius-card`, `--mf-radius-control`, `--mf-font`, `--mf-mono`).',
+    });
+  }
+
+  // 5e. Emoji / pictographic icons in plugin UI chrome (excluding plain typographic arrows/shapes)
+  const uiStringSource = `${body}\n${[...js.matchAll(/(['"`])((?:\\.|(?!\1)[^\\]){1,160})\1/g)].map((m) => m[2]).join('\n')}`;
+  const emojiMatches = [
+    ...new Set(
+      [
+        ...uiStringSource.matchAll(
+          /[\p{Extended_Pictographic}\u2600\u2744\u2702\u2699\u26A1\u270E]/gu,
+        ),
+      ]
+        .map((m) => m[0])
+        .filter((ch) => !/^[\u2190-\u21FF\u25A0-\u25FF\u2669-\u266F]$/.test(ch)),
+    ),
+  ];
+  if (emojiMatches.length > 0) {
+    hints.push({
+      code: 'ui-emoji-in-chrome',
+      severity: 'warn',
+      nodeId: 'ui:emoji',
+      message: `Found color emoji / pictographic symbols in UI chrome (${emojiMatches.slice(0, 6).join(' ')}). Studio instruments should not use emoji in buttons, theme labels, or headers.`,
+      suggestion:
+        'Use monochrome geometric SVG icons from `@shamanicarts/manifold-ui-web/icons` (`iconSvg`, `createIcon`, or `mountButton({ icon })`) or concise text labels.',
+    });
+  }
+
+  // 5f. Pill / bubble radius overuse (`border-radius: 999px` on buttons/cards)
+  const pillRules = [...css.matchAll(/border-radius\s*:\s*(?:99|999)px\b/gi)];
+  if (pillRules.length >= 2) {
+    hints.push({
+      code: 'pill-radius-overuse',
+      severity: 'warn',
+      nodeId: 'css:border-radius',
+      message: `Found ${pillRules.length} \`border-radius: 999px/99px\` pill rules. Bubble/pill buttons clash with Manifold's industrial hardware tokens and theme radii.`,
+      suggestion:
+        'Use `var(--mf-radius-control)` on buttons/chips and `var(--mf-radius-card)` on panels/cards (reserve `50%` strictly for tiny LED dots).',
+    });
+  }
+
+  // 5g. Missing `user-select: none` on custom plugin shells
+  const usesMfAppClass = /\bmf-app\b/.test(body);
+  const hasUserSelectNone = /user-select\s*:\s*none/i.test(css);
+  if (!usesMfAppClass && !hasUserSelectNone && css.trim().length > 0) {
+    hints.push({
+      code: 'missing-user-select-none',
+      severity: 'warn',
+      nodeId: 'css:user-select',
+      message:
+        'Plugin shell neither uses `.mf-app` nor sets `user-select: none` — dragging knobs/cards will accidentally highlight text labels.',
+      suggestion:
+        'Add class `mf-app` to the root/body element (which applies `user-select: none` and themed scrollbars automatically) or set `user-select: none` on the shell.',
     });
   }
 
@@ -1045,6 +1237,10 @@ export function inspectHtmlUi(htmlSource, options = {}) {
   if (hasFooter) score -= 12;
   if (rawInputs.length + rawSelects.length > 0) score -= 15;
   if (/\.card-note[^{]*\{[^}]*margin-top\s*:\s*auto/i.test(css)) score -= 10;
+  if (unknownMfTokens.size > 0) score -= 12;
+  if (emojiMatches.length > 0) score -= 10;
+  if (pillRules.length >= 2) score -= 10;
+  if (!usesMfAppClass && !hasUserSelectNone && css.trim().length > 0) score -= 8;
   score = Math.max(0, Math.min(100, score));
 
   return {

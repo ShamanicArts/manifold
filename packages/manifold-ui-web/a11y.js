@@ -1,0 +1,178 @@
+// First-class Web accessibility helpers for @shamanicarts/manifold-ui-web:
+// - `createAnnouncer`: polite/assertive ARIA live regions for preset/mode/transport/value updates
+// - `getSharedAnnouncer`: lazy document/root-scoped announcer used by Manifold widgets
+// - `bindDialogFocus`: Escape-to-close, Tab focus trap, and focus restoration for popups/drawers
+
+const SR_ONLY_STYLE = {
+  position: 'absolute',
+  width: '1px',
+  height: '1px',
+  padding: '0',
+  margin: '-1px',
+  overflow: 'hidden',
+  clip: 'rect(0, 0, 0, 0)',
+  whiteSpace: 'nowrap',
+  border: '0',
+};
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+/**
+ * Mount polite + assertive visually-hidden `aria-live` regions for screen-reader feedback.
+ */
+export function createAnnouncer(root = globalThis.document?.body) {
+  const canAppend =
+    root && (typeof root.appendChild === 'function' || typeof root.append === 'function');
+  if (
+    !canAppend ||
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function'
+  ) {
+    return {
+      announce() {},
+      clear() {},
+      destroy() {},
+    };
+  }
+  const container = document.createElement('div');
+  container.className = 'mf-sr-only mf-announcer';
+  if (container.style) Object.assign(container.style, SR_ONLY_STYLE);
+
+  const polite = document.createElement('div');
+  polite.setAttribute('role', 'status');
+  polite.setAttribute('aria-live', 'polite');
+  polite.setAttribute('aria-atomic', 'true');
+
+  const assertive = document.createElement('div');
+  assertive.setAttribute('role', 'alert');
+  assertive.setAttribute('aria-live', 'assertive');
+  assertive.setAttribute('aria-atomic', 'true');
+
+  container.append(polite, assertive);
+  if (typeof root.appendChild === 'function') {
+    root.appendChild(container);
+  } else {
+    root.append(container);
+  }
+
+  let tick = 0;
+  let clearTimer = null;
+
+  function announce(message, { priority = 'polite' } = {}) {
+    const text = String(message ?? '').trim();
+    if (!text) return;
+    const region = priority === 'assertive' ? assertive : polite;
+    // Clear and re-set across a micro-delay so identical consecutive messages re-announce.
+    region.textContent = '';
+    const stamp = ++tick;
+    if (clearTimer !== null) clearTimeout(clearTimer);
+    const apply = () => {
+      if (stamp !== tick) return;
+      region.textContent = text;
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(apply);
+    } else {
+      clearTimer = setTimeout(apply, 16);
+    }
+  }
+
+  function clear() {
+    tick += 1;
+    polite.textContent = '';
+    assertive.textContent = '';
+  }
+
+  function destroy() {
+    if (clearTimer !== null) clearTimeout(clearTimer);
+    container.remove();
+  }
+
+  return { announce, clear, destroy };
+}
+
+const sharedAnnouncers = new WeakMap();
+
+/**
+ * Return a shared document/root-scoped announcer for Manifold widgets.
+ */
+export function getSharedAnnouncer(element) {
+  const doc = element?.ownerDocument ?? globalThis.document;
+  const host = doc?.body;
+  if (!host) {
+    return { announce() {}, clear() {}, destroy() {} };
+  }
+  let announcer = sharedAnnouncers.get(host);
+  if (!announcer) {
+    announcer = createAnnouncer(host);
+    sharedAnnouncers.set(host, announcer);
+  }
+  return announcer;
+}
+
+/**
+ * Bind modal/drawer accessibility semantics (`role="dialog"`, `aria-modal="true"`),
+ * Escape-to-close, Tab/Shift+Tab focus trapping, and focus restoration to `trigger`.
+ */
+export function bindDialogFocus(panel, trigger = null, { onClose, label } = {}) {
+  if (!panel) return () => {};
+  const previousFocus =
+    trigger ?? (typeof document !== 'undefined' ? document.activeElement : null);
+
+  if (!panel.hasAttribute('role')) panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-modal', 'true');
+  if (label && !panel.hasAttribute('aria-label')) {
+    panel.setAttribute('aria-label', label);
+  }
+
+  const getFocusables = () =>
+    Array.from(panel.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+      (el) => !el.hidden && el.offsetParent !== null,
+    );
+
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose?.();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const items = getFocusables();
+    if (!items.length) {
+      event.preventDefault();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = panel.ownerDocument?.activeElement;
+    if (event.shiftKey && (active === first || !panel.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  panel.addEventListener('keydown', onKeyDown);
+  const initial = getFocusables()[0] ?? panel;
+  if (initial && typeof initial.focus === 'function') {
+    if (initial === panel && !panel.hasAttribute('tabindex')) panel.tabIndex = -1;
+    initial.focus({ preventScroll: true });
+  }
+
+  return () => {
+    panel.removeEventListener('keydown', onKeyDown);
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus({ preventScroll: true });
+    }
+  };
+}

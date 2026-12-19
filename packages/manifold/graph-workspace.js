@@ -82,6 +82,7 @@ export class GraphWorkspace {
   #sidechainSource = undefined;
   #captureWindow = {};
   #io = null;
+  #idleSleep = false;
   #presets = [];
 
   constructor() {
@@ -100,6 +101,18 @@ export class GraphWorkspace {
   }
   get ioLayout() {
     return this.#io;
+  }
+  get idleSleep() {
+    return this.#idleSleep;
+  }
+
+  setIdleSleep(enabled) {
+    const next = Boolean(enabled);
+    if (this.#idleSleep !== next) {
+      this.#idleSleep = next;
+      this.#revision++;
+    }
+    return this;
   }
 
   setIoLayout(layout) {
@@ -249,9 +262,11 @@ export class GraphWorkspace {
             'defaultCaptureSourceId',
             'selectedCaptureSourceId',
             'selectedCaptureNodeId',
+            'idleSleep',
             ...CAPTURE_WINDOW_FIELDS,
           ].includes(key),
       ) ||
+      (signal.idleSleep !== undefined && typeof signal.idleSleep !== 'boolean') ||
       (signal.io === undefined && (signal.inputs !== 2 || signal.outputs !== 2)) ||
       !['none', 'external'].includes(signal.inputSource ?? 'none') ||
       (signal.sidechainSource !== undefined &&
@@ -268,6 +283,7 @@ export class GraphWorkspace {
     const graph = new GraphWorkspace();
     graph.#inputSource = signal.inputSource ?? 'none';
     graph.#sidechainSource = signal.sidechainSource;
+    graph.#idleSleep = Boolean(signal.idleSleep);
     graph.#captureWindow = Object.fromEntries(
       CAPTURE_WINDOW_FIELDS.filter((key) => signal[key] !== undefined).map((key) => [
         key,
@@ -1365,6 +1381,7 @@ export class GraphWorkspace {
         outputs: this.#io ? this.#io.outputs.reduce((sum, b) => sum + b.channels, 0) : 2,
         ...(!this.#io ? { inputSource } : {}),
         ...(this.#io ? { io: this.#io } : {}),
+        ...(this.#idleSleep ? { idleSleep: true } : {}),
         ...(this.#io || this.#sidechainSource === undefined
           ? {}
           : { sidechainSource: this.#sidechainSource }),

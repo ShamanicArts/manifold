@@ -30,6 +30,9 @@ pub struct Frame {
     pub painted: bool,
     /// When egui wants to run again without new input (`None`: only on input).
     pub repaint_after: Option<Duration>,
+    /// Semantic AccessKit tree update produced by egui for native screen readers
+    /// (VoiceOver on macOS, NVDA/JAWS/Narrator on Windows, Orca/AT-SPI on Linux).
+    pub accesskit_update: Option<egui::accesskit::TreeUpdate>,
 }
 
 pub struct PluginView {
@@ -49,6 +52,7 @@ impl PluginView {
     pub fn new(width: usize, height: usize) -> Self {
         let context = egui::Context::default();
         context.set_theme(egui::Theme::Dark);
+        context.enable_accesskit();
         Self {
             context,
             view: ProjectView::default(),
@@ -137,6 +141,13 @@ impl PluginView {
     /// Queue one input event (in points, top-left origin) for the next frame.
     pub fn push_event(&mut self, event: Event) {
         self.events.push(event);
+        self.dirty = true;
+    }
+
+    /// Forward an OS screen-reader AccessKit action (`Focus`, `Click`, `Increment`,
+    /// `Decrement`, `SetValue`) into `egui` for the next frame.
+    pub fn handle_accesskit_action(&mut self, request: egui::accesskit::ActionRequest) {
+        self.events.push(Event::AccessKitActionRequest(request));
         self.dirty = true;
     }
 
@@ -323,9 +334,11 @@ impl PluginView {
             .map(|viewport| viewport.repaint_delay)
             .min()
             .filter(|delay| *delay < Duration::from_secs(3600));
+        let accesskit_update = output.platform_output.accesskit_update.take();
         Frame {
             painted: true,
             repaint_after,
+            accesskit_update,
         }
     }
 

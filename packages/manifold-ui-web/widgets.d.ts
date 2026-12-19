@@ -100,6 +100,8 @@ export function mountNumberBox(element: HTMLElement, spec?: NumberBoxSpec): Numb
 
 export interface ButtonSpec {
   readonly label?: string;
+  readonly icon?: string;
+  readonly ariaLabel?: string;
   readonly variant?: 'default' | 'primary' | 'accent' | 'danger';
   readonly bg?: string;
   readonly onClick?: () => void;
@@ -109,6 +111,7 @@ export interface ButtonHandle {
   readonly element: HTMLElement;
   paint(): void;
   setLabel(next: string): void;
+  setIcon(next: string | null): void;
   setBg(next: string | null): void;
   onClick(cb: () => void): void;
   destroy(): void;
@@ -137,6 +140,7 @@ export interface KnobHandle {
   paint(): void;
   getValue(): number;
   setValue(next: number, emit?: boolean): void;
+  setLabel(next: string): void;
   setModulation(depth: number, colour?: string | null): void;
   onChange(cb: (value: number) => void): void;
   destroy(): void;

@@ -324,8 +324,9 @@ const handles = new Set();
 self.onmessage = async ({ data }) => {
   try {
     if (data.type === 'init') {
+      const coreMod = data.module ?? (await WebAssembly.compile(data.bytes));
       wasm = (
-        await WebAssembly.instantiate(data.module, {
+        await WebAssembly.instantiate(coreMod, {
           env: {
             memory: data.memory,
             manifold_allocation_probe() {},
@@ -348,9 +349,9 @@ self.onmessage = async ({ data }) => {
       postMessage({ type: 'initialized', customManifest: discoverCustomNodes() });
     } else if (data.type === 'load-modules') {
       const manifests = await Promise.all(
-        data.modules.map(async ({ index, module }) => ({
+        data.modules.map(async ({ index, module, bytes }) => ({
           index,
-          manifest: await loadNodeModule(index, module),
+          manifest: await loadNodeModule(index, module ?? (await WebAssembly.compile(bytes))),
         })),
       );
       postMessage({ type: 'modules-loaded', requestId: data.requestId, manifests });
@@ -398,6 +399,9 @@ self.onmessage = async ({ data }) => {
       }
       if (wasm.manifold_prepare(data.sampleRate, 2048) !== 1)
         throw new Error('Rust rejected graph preparation');
+      if (graph.idleSleep && typeof wasm.manifold_set_idle_sleep === 'function') {
+        wasm.manifold_set_idle_sleep(1);
+      }
       for (const parameter of later) {
         if (
           wasm.manifold_set_node_parameter(parameter.nodeId, parameter.id, parameter.value) !== 1

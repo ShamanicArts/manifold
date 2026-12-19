@@ -82,3 +82,6 @@ export {
   mountPerformanceDeck,
 } from './chord-pads.js';
 export { buildAuditionBuffer, mountAuditionBar } from './audition-bar.js';
+export { enableTouchSurface, bindContinuousDrag } from './touch-drag.js';
+export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js';
+export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';

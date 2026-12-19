@@ -10,9 +10,13 @@
 pub mod eq8;
 pub mod fft_spectrum;
 pub mod granulator;
+pub mod harmonic_fm_shifter;
 pub mod partial_nodes;
 pub mod phase_vocoder;
+pub mod pitch_detector;
+pub mod pitch_sync_mangler;
 pub mod sine_bank;
+pub mod spectral_smear;
 pub mod spectral_targets;
 pub mod spectrum_analyzer;
 pub mod temporal_partials;

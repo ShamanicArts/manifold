@@ -25,6 +25,25 @@ const LIVE_KINDS = new Set(Object.keys(WORKSPACE_TYPES).filter((kind) => kind !=
 const modules = new WeakMap();
 const wasmBytesCache = new Map();
 const wasmModuleCache = new Map();
+let wasmModuleCloneSupported = null;
+
+function canCloneWasmModule(mod) {
+  if (wasmModuleCloneSupported !== null) return wasmModuleCloneSupported;
+  try {
+    const ch = new MessageChannel();
+    ch.port1.postMessage(mod);
+    ch.port1.close();
+    ch.port2.close();
+    wasmModuleCloneSupported = true;
+  } catch {
+    wasmModuleCloneSupported = false;
+  }
+  return wasmModuleCloneSupported;
+}
+
+function allocateSharedWasmMemory() {
+  return new WebAssembly.Memory({ initial: 256, maximum: 8192, shared: true });
+}
 
 /** Fetch a Wasm binary once per resolved URL across hosts and restarts. */
 export function loadCachedWasmBytes(url) {
@@ -276,7 +295,20 @@ export class PreparedGraphRuntime {
     this.current = null;
     this.pendingPublication = null;
     this.commandTail = Promise.resolve();
-    this.control = new Int32Array(new SharedArrayBuffer(18 * 4));
+    this.control = new Int32Array(new SharedArrayBuffer(24 * 4));
+    this.transportScratchF64 = new Float64Array(1);
+    this.transportScratchI32 = new Int32Array(this.transportScratchF64.buffer);
+    this.transportState = {
+      playing: false,
+      tempoBpm: 120,
+      ppq: 0,
+      timeSigNum: 4,
+      timeSigDen: 4,
+      loopStart: 0,
+      loopEnd: 16,
+      loopEnabled: false,
+      valid: false,
+    };
     this.controlRing = createSharedControlRing(512);
     this.telemetry = createTelemetryBank();
     this.closePromise = null;
@@ -336,7 +368,7 @@ export class PreparedGraphRuntime {
       const timeout = setTimeout(() => {
         this.requests.delete(id);
         reject(new Error(`Prepared graph request ${id} timed out`));
-      }, 10_000);
+      }, 30_000);
       this.requests.set(id, { resolve, reject, timeout });
     });
   }
@@ -420,11 +452,14 @@ export class PreparedGraphRuntime {
       added.push({ index, module: entry.module, bytes: entry.bytes, user: entry.user });
     }
     if (!added.length) return;
-    const compilerModules = added.map(({ index, module }) => ({ index, module }));
-    // Send raw Wasm bytes to AudioWorklet MessagePort when available: some Chromium/Electron
-    // builds refuse structured-cloning WebAssembly.Module across AudioWorklet MessagePorts.
+    const cloneMod = this.module ? canCloneWasmModule(this.module) : false;
+    const compilerModules = added.map(({ index, module, bytes }) =>
+      cloneMod || !bytes ? { index, module } : { index, bytes: bytes.slice(0) },
+    );
+    // Send raw Wasm bytes to AudioWorklet MessagePort when available: Safari/WebKit and some
+    // Chromium/Electron builds refuse structured-cloning WebAssembly.Module across MessagePorts.
     const audioModules = added.map(({ index, module, bytes }) =>
-      bytes ? { index, bytes } : { index, module },
+      bytes ? { index, bytes: bytes.slice(0) } : { index, module },
     );
     const [{ manifests }] = await Promise.all([
       this.send(this.compiler, { type: 'load-modules', modules: compilerModules }),
@@ -478,13 +513,14 @@ export class PreparedGraphRuntime {
         this.failRequests(new Error(`Prepared graph compiler failed: ${event.message}`));
       };
 
-      const [{ module: coreModule }, , preloadedPacks] = await Promise.all([
+      const [{ module: coreModule, bytes: coreBytes }, , preloadedPacks] = await Promise.all([
         loadCachedWasm(this.wasmUrl),
         urls.get(url),
         this.resolvePendingNodeModules(project),
       ]);
       this.module = coreModule;
-      this.memory = new WebAssembly.Memory({ initial: 256, maximum: 8192, shared: true });
+      const cloneMod = canCloneWasmModule(coreModule);
+      this.memory = allocateSharedWasmMemory();
 
       // Wave 2: initialize AudioWorklet and compiler Worker simultaneously.
       const audioReady = this.wait('audio-init');
@@ -499,7 +535,7 @@ export class PreparedGraphRuntime {
           : { outputChannelCount: io ? io.outputs.map((b) => b.channels) : [2] }),
         ...(io ? { channelCountMode: 'max', channelInterpretation: 'discrete' } : {}),
         processorOptions: {
-          module: this.module,
+          ...(cloneMod ? { module: this.module } : { bytes: coreBytes.slice(0) }),
           memory: this.memory,
           control: this.control.buffer,
           controlRing: this.controlRing?.buffer ?? null,
@@ -508,6 +544,12 @@ export class PreparedGraphRuntime {
       });
       this.node.port.onmessage = ({ data }) => {
         if (data.type === 'initialized' && !data.requestId) {
+          this.receive({ ...data, requestId: 'audio-init' });
+        } else if (
+          data.type === 'error' &&
+          (!data.requestId || data.requestId === 'initialized') &&
+          this.requests.has('audio-init')
+        ) {
           this.receive({ ...data, requestId: 'audio-init' });
         } else {
           this.receive(data);
@@ -528,11 +570,21 @@ export class PreparedGraphRuntime {
       this.compiler.onmessage = ({ data }) => {
         if (data.type === 'initialized' && !data.requestId) {
           this.receive({ ...data, requestId: 'compiler-init' });
+        } else if (
+          data.type === 'error' &&
+          (!data.requestId || data.requestId === 'initialized') &&
+          this.requests.has('compiler-init')
+        ) {
+          this.receive({ ...data, requestId: 'compiler-init' });
         } else {
           this.receive(data);
         }
       };
-      this.compiler.postMessage({ type: 'init', module: this.module, memory: this.memory });
+      this.compiler.postMessage({
+        type: 'init',
+        ...(cloneMod ? { module: this.module } : { bytes: coreBytes.slice(0) }),
+        memory: this.memory,
+      });
 
       const [, { customManifest }] = await Promise.all([audioReady, compilerReady]);
       if (customManifest) registerCustomManifest(customManifest);
@@ -658,7 +710,7 @@ export class PreparedGraphRuntime {
         endpoints: project.endpoints ?? [],
         allowIdle: !this.ready || this.context.state !== 'running',
       });
-      const deadline = performance.now() + 4_000;
+      const deadline = performance.now() + 25_000;
       while (Atomics.load(this.control, 1) !== candidate.requestId) {
         if (this.closed || this.processorFailed)
           throw new Error('Graph host stopped during publication');
@@ -1021,6 +1073,74 @@ export class PreparedGraphRuntime {
     });
     return { startOffset, capacity };
   }
+  /** Update the audio-thread host transport clock (zero allocation in process()). */
+  async setTransport(patch = {}) {
+    if (!this.ready || this.closed || !this.node)
+      throw new Error('Prepare the graph before setting transport');
+    const t = this.transportState;
+    if (typeof patch.playing === 'boolean') t.playing = patch.playing;
+    if (Number.isFinite(patch.tempoBpm) && patch.tempoBpm > 0) t.tempoBpm = patch.tempoBpm;
+    if (Number.isFinite(patch.ppq)) t.ppq = Math.max(0, patch.ppq);
+    if (Number.isInteger(patch.timeSigNum) && patch.timeSigNum >= 1)
+      t.timeSigNum = patch.timeSigNum;
+    if (Number.isInteger(patch.timeSigDen) && patch.timeSigDen >= 1)
+      t.timeSigDen = patch.timeSigDen;
+    if (Number.isFinite(patch.loopStart)) t.loopStart = Math.max(0, patch.loopStart);
+    if (Number.isFinite(patch.loopEnd)) t.loopEnd = Math.max(0, patch.loopEnd);
+    if (typeof patch.loopEnabled === 'boolean') t.loopEnabled = patch.loopEnabled;
+    t.valid = patch.valid === undefined ? true : Boolean(patch.valid);
+    await this.send(this.node.port, { type: 'set-transport', ...patch, valid: t.valid });
+    return this.getTransport();
+  }
+
+  /** Enable or disable universal opt-in zero-CPU idle sleep for bypassed/silent FX branches. */
+  async setIdleSleep(enabled) {
+    if (!this.ready || this.closed || !this.node)
+      throw new Error('Prepare the graph before setting idle sleep');
+    await this.send(this.node.port, { type: 'set-idle-sleep', enabled: Boolean(enabled) });
+  }
+
+  /** Lock-free audio-thread transport snapshot (exact 64-bit PPQ via SAB seqlock). */
+  getTransport() {
+    const t = this.transportState;
+    let ppq = t.ppq;
+    let playing = t.playing;
+    let valid = t.valid;
+    if (this.control && this.control.length >= 24) {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const s1 = Atomics.load(this.control, 20);
+        if (s1 & 1) continue;
+        const lo = Atomics.load(this.control, 18);
+        const hi = Atomics.load(this.control, 19);
+        const pl = Atomics.load(this.control, 21) !== 0;
+        const vd = Atomics.load(this.control, 23) !== 0;
+        const s2 = Atomics.load(this.control, 20);
+        if (s1 === s2 && s1 > 0) {
+          this.transportScratchI32[0] = lo;
+          this.transportScratchI32[1] = hi;
+          ppq = this.transportScratchF64[0];
+          playing = pl;
+          valid = vd;
+          break;
+        }
+      }
+    }
+    const beatsPerBar = Math.max(1, t.timeSigNum * (4 / Math.max(1, t.timeSigDen)));
+    const barStartPpq = Math.floor(ppq / beatsPerBar) * beatsPerBar;
+    return {
+      playing,
+      tempoBpm: t.tempoBpm,
+      ppq,
+      barStartPpq,
+      timeSigNum: t.timeSigNum,
+      timeSigDen: t.timeSigDen,
+      loopStart: t.loopStart,
+      loopEnd: t.loopEnd,
+      loopEnabled: t.loopEnabled,
+      valid,
+    };
+  }
+
   async setRoute({ to, inputPort, from = null, outputPort = 0 }) {
     if (this.busy) throw new Error('Structural graph preparation is pending');
     if (this.routePending) throw new Error('A route edit is already pending');

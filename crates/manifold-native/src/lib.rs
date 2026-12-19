@@ -191,6 +191,11 @@ impl NativeProcessor {
         self.plan.set_transport(transport);
     }
 
+    /// Enable or disable universal opt-in zero-CPU idle sleep for unused/silent FX branches.
+    pub fn set_idle_sleep(&mut self, enabled: bool) {
+        self.plan.set_idle_sleep(enabled);
+    }
+
     /// MIDI events emitted by `midi-output` nodes during the latest processed block.
     pub fn midi_output_events(&self) -> &[manifold_core::events::TimedEvent] {
         self.plan.midi_output_events()

@@ -25,6 +25,31 @@ export type PreparedGraphDiagnostics = Readonly<{
   renderQuantum: number;
 }>;
 
+export type TransportPatch = Readonly<{
+  playing?: boolean;
+  tempoBpm?: number;
+  ppq?: number;
+  timeSigNum?: number;
+  timeSigDen?: number;
+  loopStart?: number;
+  loopEnd?: number;
+  loopEnabled?: boolean;
+  valid?: boolean;
+}>;
+
+export type TransportSnapshot = Readonly<{
+  playing: boolean;
+  tempoBpm: number;
+  ppq: number;
+  barStartPpq: number;
+  timeSigNum: number;
+  timeSigDen: number;
+  loopStart: number;
+  loopEnd: number;
+  loopEnabled: boolean;
+  valid: boolean;
+}>;
+
 export type GraphEvent = Readonly<{
   nodeId: number;
   kind: 0 | 1 | 2 | 3;
@@ -145,5 +170,8 @@ export class BrowserGraphHost {
   sendEvent(event: GraphEvent): void | Promise<EventAdmission>;
   sendEventBatch(events: readonly GraphEvent[]): Promise<EventAdmission>;
   readMidiTrace(): Promise<MidiTrace>;
+  setTransport(patch?: TransportPatch): Promise<TransportSnapshot>;
+  getTransport(): TransportSnapshot;
+  setIdleSleep(enabled: boolean): Promise<void>;
   close(): void | Promise<void>;
 }

@@ -331,6 +331,8 @@ export function mountGridSurface(element, spec = {}) {
         updateGhost(activeDrag.candidate, true);
       };
 
+      head.style.touchAction = 'none';
+      resizeHandle.style.touchAction = 'none';
       head.addEventListener('pointerdown', (e) => startDrag('move', e));
       resizeHandle.addEventListener('pointerdown', (e) => startDrag('resize', e));
     }

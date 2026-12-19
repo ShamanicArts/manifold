@@ -22,6 +22,7 @@ export interface TransportBarHandle {
   setPlaying(playing: boolean): void;
   setBeat(beat: number): void;
   setBpm(bpm: number): void;
+  setTimeSig(timeSig: string): void;
   setTelemetry(t?: { lufs?: number | null; peakDb?: number | null; status?: string }): void;
   getState(): Record<string, unknown>;
   destroy(): void;

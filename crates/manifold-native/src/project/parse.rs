@@ -395,6 +395,7 @@ impl NativeProject {
                 "captureTempoBpm",
                 "captureTimeSignatureNumerator",
                 "captureTimeSignatureDenominator",
+                "idleSleep",
             ],
         )?;
         if !signal.contains_key("io")

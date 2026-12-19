@@ -16,6 +16,8 @@ pub const PARAM_SPEED: u32 = 5; // 0.25..4.0
 pub const PARAM_CLIP_BPM: u32 = 6; // 0 = free, >0 = follow host BPM
 pub const PARAM_GAIN_DB: u32 = 7; // -36..+12 dB
 pub const PARAM_FADE_MS: u32 = 8; // 0..100 ms
+pub const PARAM_REGION_START_BEAT: u32 = 9; // -1 = disabled (launcher mode), >= 0 = arrangement beat start
+pub const PARAM_REGION_LENGTH_BEATS: u32 = 10; // 0.25..1024 beats arrangement span
 
 pub struct ClipPlayer {
     sample_rate: f32,
@@ -34,6 +36,8 @@ pub struct ClipPlayer {
     clip_bpm: f32,
     gain_db: f32,
     fade_ms: f32,
+    region_start_beat: f32,
+    region_length_beats: f32,
 
     playhead: f64,
     prev_gate: f32,
@@ -60,6 +64,8 @@ impl ClipPlayer {
             clip_bpm: 0.0,
             gain_db: 0.0,
             fade_ms: 6.0,
+            region_start_beat: -1.0,
+            region_length_beats: 4.0,
             playhead: 0.0,
             prev_gate: 0.0,
             last_ppq_beat: i64::MIN,
@@ -130,6 +136,8 @@ impl ClipPlayer {
             PARAM_CLIP_BPM => self.clip_bpm = value.clamp(0.0, 240.0),
             PARAM_GAIN_DB => self.gain_db = value.clamp(-36.0, 12.0),
             PARAM_FADE_MS => self.fade_ms = value.clamp(0.0, 100.0),
+            PARAM_REGION_START_BEAT => self.region_start_beat = value.clamp(-1.0, 1024.0),
+            PARAM_REGION_LENGTH_BEATS => self.region_length_beats = value.clamp(0.25, 1024.0),
             _ => return false,
         }
         true
@@ -146,6 +154,8 @@ impl ClipPlayer {
             PARAM_CLIP_BPM => self.clip_bpm,
             PARAM_GAIN_DB => self.gain_db,
             PARAM_FADE_MS => self.fade_ms,
+            PARAM_REGION_START_BEAT => self.region_start_beat,
+            PARAM_REGION_LENGTH_BEATS => self.region_length_beats,
             _ => return None,
         })
     }
@@ -241,6 +251,79 @@ impl ClipPlayer {
         let fade_samples = ((self.fade_ms * 0.001) * self.source_rate) as f64;
         let max_idx = self.pcm_l.len() - 1;
         let mut pk = 0.0f32;
+
+        // Arrangement timeline region mode: when `regionStartBeat >= 0` and host transport
+        // is valid, play sample-accurately ONLY while transport PPQ is inside
+        // `[region_start_beat, region_start_beat + region_length_beats)`.
+        if self.region_start_beat >= 0.0 && transport.valid {
+            if !self.play_requested || !transport.playing {
+                self.is_playing = false;
+                out_l.fill(0.0);
+                out_r.fill(0.0);
+                self.meter_peak = 0.0;
+                return;
+            }
+            let bpm = if transport.tempo_bpm > 1.0 {
+                transport.tempo_bpm
+            } else {
+                120.0
+            };
+            let beats_per_sample = (bpm / 60.0) / (self.sample_rate as f64);
+            let reg_start = f64::from(self.region_start_beat);
+            let reg_len_beats = f64::from(self.region_length_beats).max(0.25);
+            let reg_end = reg_start + reg_len_beats;
+            let frames_per_beat =
+                (self.source_rate as f64 * (60.0 / bpm)) * (self.speed as f64) * bpm_ratio;
+            let reg_fade_beats = (f64::from(self.fade_ms) * 0.001) * (bpm / 60.0);
+            let mut any_playing = false;
+
+            for i in 0..frames {
+                let ppq = transport.ppq_position + beats_per_sample * i as f64;
+                if ppq < reg_start || ppq >= reg_end {
+                    out_l[i] = 0.0;
+                    out_r[i] = 0.0;
+                    continue;
+                }
+                let local_beats = ppq - reg_start;
+                let offset_frames = local_beats * frames_per_beat;
+                let pos = if self.loop_mode == 1 {
+                    let p = start + offset_frames;
+                    if p >= end {
+                        out_l[i] = 0.0;
+                        out_r[i] = 0.0;
+                        continue;
+                    }
+                    p
+                } else if self.loop_mode == 2 {
+                    end - 1.0 - offset_frames.rem_euclid(region_len)
+                } else {
+                    start + offset_frames.rem_euclid(region_len)
+                };
+                any_playing = true;
+                self.playhead = pos;
+                let clamped = pos.clamp(start, (end - 1.0).max(start));
+                let i0 = (clamped.floor() as usize).min(max_idx);
+                let i1 = (i0 + 1).min(max_idx);
+                let frac = (clamped - clamped.floor()) as f32;
+                let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
+                let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+                if reg_fade_beats > 1e-6 {
+                    let env = (local_beats / reg_fade_beats)
+                        .min((reg_end - ppq) / reg_fade_beats)
+                        .clamp(0.0, 1.0) as f32;
+                    l *= env;
+                    r *= env;
+                }
+                l *= gain;
+                r *= gain;
+                out_l[i] = l;
+                out_r[i] = r;
+                pk = pk.max(l.abs()).max(r.abs());
+            }
+            self.is_playing = any_playing;
+            self.meter_peak = pk;
+            return;
+        }
 
         for i in 0..frames {
             if let Some(g) = gate {

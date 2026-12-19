@@ -4,6 +4,7 @@
 // plus local WAV/MP3 drop and live microphone input.
 
 import { mountCompactSlider } from './compact-slider.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const DEFAULT_SOURCES = ['break', 'chords', 'vocal', 'acid', 'tone', 'noise', 'file', 'mic'];
 
@@ -559,6 +560,7 @@ export function mountAuditionBar(container, options = {}) {
       cb.type = 'button';
       cb.className = 'mf-audition-btn';
       cb.textContent = ch.label;
+      enableTouchSurface(cb);
       cb.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         triggerChord(ch.notes, cb);
@@ -605,9 +607,12 @@ export function mountAuditionBar(container, options = {}) {
     }
   }
 
+  let booting = false;
+
   function syncUi() {
-    playBtn.textContent = playing ? '■ STOP' : '▶ PLAY';
+    playBtn.textContent = booting ? 'BOOTING…' : playing ? '■ STOP' : '▶ PLAY';
     playBtn.classList.toggle('is-live', playing);
+    playBtn.classList.toggle('is-booting', booting);
     bpmText.textContent = `${bpm} BPM`;
     fileLabel.textContent = customFileName;
     for (const [id, b] of pillButtons) {
@@ -711,9 +716,30 @@ export function mountAuditionBar(container, options = {}) {
     if (f) loadAudioFile(f);
   });
 
-  playBtn.addEventListener('click', () => {
-    if (playing) stop();
-    else start();
+  playBtn.addEventListener('click', async () => {
+    if (booting) return;
+    if (playing) {
+      stop();
+      return;
+    }
+    if (typeof options.onBeforePlay === 'function') {
+      booting = true;
+      syncUi();
+      try {
+        const result = await options.onBeforePlay();
+        if (result && typeof result.createGain === 'function' && !ctx) {
+          attach(result);
+        }
+      } catch (err) {
+        booting = false;
+        syncUi();
+        fileLabel.textContent = `Audio error: ${err?.message || err}`;
+        console.error('[Manifold AuditionBar] onBeforePlay failed:', err);
+        return;
+      }
+      booting = false;
+    }
+    start();
   });
 
   function attach(audioContext, targetNode = null) {

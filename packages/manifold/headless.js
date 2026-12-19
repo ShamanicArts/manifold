@@ -568,6 +568,9 @@ export async function renderDevice(
   }
   if (engine.manifold_prepare(sampleRate, CAPACITY) !== 1)
     throw new Error('Wasm graph preparation failed');
+  if (graph.idleSleep && typeof engine.manifold_set_idle_sleep === 'function') {
+    engine.manifold_set_idle_sleep(1);
+  }
   for (const param of postPrepare) {
     if (engine.manifold_set_node_parameter(param.nodeId, param.id, param.value) !== 1) {
       throw new Error(`Failed to set parameter ${param.nodeId}/${param.id}`);

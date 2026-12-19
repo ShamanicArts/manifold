@@ -21,6 +21,7 @@ import {
   mountXYPad,
 } from './widgets.js';
 import { createParameterGesture, PARAMETER_GESTURE } from './parameter-gesture.js';
+import { getSharedAnnouncer } from './a11y.js';
 import { createViewCollector, lowerDevice } from '@shamanicarts/manifold/graph';
 
 function findComponentById(list, id) {
@@ -103,6 +104,7 @@ export function mountProjectView(
   const gesture = ownedGesture
     ? createParameterGesture(runtime, request, onError, { undo })
     : runtime;
+  getSharedAnnouncer(element);
   let signature = '',
     bindings = [],
     items = new Map(),
@@ -159,6 +161,8 @@ export function mountProjectView(
 
       let heading = null;
       if (component.label) {
+        section.setAttribute('role', 'region');
+        section.setAttribute('aria-label', component.label);
         heading = document.createElement('h3');
         heading.textContent = component.label;
         section.append(heading);
@@ -932,7 +936,7 @@ export function mountProjectView(
         return Number.isFinite(v) ? v : fb;
       };
       const adsrHandle = mountAdsr(adsrEl, {
-        title: component.label ?? 'ENVELOPE',
+        title: component.title ?? component.label ?? 'ENVELOPE',
         palette: palKey,
         height: component.height ?? UI_METRICS.adsrHeight,
         attack: readVal(state, component.attackPath, 0.02),

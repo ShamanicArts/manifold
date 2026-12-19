@@ -135,6 +135,59 @@ pub unsafe extern "C" fn manifold_prepared_process(handle: *mut c_void, frames: 
         .map_or(0, |prepared| process_engine(&mut prepared.engine, frames))
 }
 
+/// Update host transport state for a prepared engine before the next process block. Zero allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_prepared_set_transport(
+    handle: *mut c_void,
+    playing: u32,
+    tempo_bpm: f64,
+    ppq_position: f64,
+    bar_start_ppq: f64,
+    time_sig_num: u32,
+    time_sig_den: u32,
+    valid: u32,
+) -> u32 {
+    unsafe { handle.cast::<PreparedEngine>().as_mut() }.map_or(0, |prepared| {
+        prepared
+            .engine
+            .plan
+            .set_transport(manifold_core::TransportState {
+                playing: playing != 0,
+                tempo_bpm: if tempo_bpm.is_finite() && tempo_bpm > 0.0 {
+                    tempo_bpm
+                } else {
+                    120.0
+                },
+                ppq_position: if ppq_position.is_finite() {
+                    ppq_position
+                } else {
+                    0.0
+                },
+                bar_start_ppq: if bar_start_ppq.is_finite() {
+                    bar_start_ppq
+                } else {
+                    0.0
+                },
+                time_sig_num: time_sig_num.clamp(1, u16::MAX as u32) as u16,
+                time_sig_den: time_sig_den.clamp(1, u16::MAX as u32) as u16,
+                valid: valid != 0,
+            });
+        1
+    })
+}
+
+/// Enable or disable universal opt-in zero-CPU idle sleep on a prepared engine. Zero allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_prepared_set_idle_sleep(
+    handle: *mut c_void,
+    enabled: u32,
+) -> u32 {
+    unsafe { handle.cast::<PreparedEngine>().as_mut() }.map_or(0, |prepared| {
+        prepared.engine.plan.set_idle_sleep(enabled != 0);
+        1
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn manifold_prepared_parameter(
     handle: *mut c_void,

@@ -26,6 +26,7 @@ import {
   declareMacro,
   declarePreset,
   exposeControls,
+  resolveModulationPort,
   validateDevice,
 } from './device-combinators.js';
 import { lowerDevice } from './device-lowering.js';
@@ -54,13 +55,14 @@ export const sineOscillator = Object.freeze({
 });
 
 /** Stable authored identity and display name are separate; neither is a plug-in export ID. */
-export function createDevice({ id, name } = {}) {
+export function createDevice({ id, name, idleSleep = false } = {}) {
   named(id);
   if (typeof name !== 'string' || !name.trim() || name !== name.trim())
     fail('Give the device a display name');
   const state = {
     id,
     name,
+    idleSleep: Boolean(idleSleep),
     nodes: new Map(),
     inputs: new Map(),
     outputs: new Map(),
@@ -367,6 +369,7 @@ export function createDevice({ id, name } = {}) {
       return device;
     },
     connect(from, to) {
+      to = resolveModulationPort(device, to);
       [from, to] = matchPorts(from, to);
       const source = ownerOf(from, device),
         target = ownerOf(to, device);

@@ -13,6 +13,8 @@ import type { NamedParameters } from './parameter-names.generated.js';
 export interface DeviceIdentity {
   readonly id: string;
   readonly name: string;
+  /** Opt-in universal zero-CPU idle sleep for bypassed/dry branches and silent finite-tail FX chains. */
+  readonly idleSleep?: boolean;
 }
 export interface Boundary<S extends SignalType> {
   readonly signal: S;

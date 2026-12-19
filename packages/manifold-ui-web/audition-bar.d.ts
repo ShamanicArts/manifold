@@ -25,6 +25,9 @@ export interface AuditionBarOptions {
   onBypassChange?: (bypassed: boolean) => void;
   onMidi?: (event: AuditionMidiEvent) => void;
   onSourceChange?: (source: AuditionSourceKind) => void;
+  /** Runs inside the trusted Play button `click` gesture before starting audio (never touch pointerdown).
+   *  May boot an AudioContext / BrowserDeviceHost; returning an AudioContext auto-attaches if not yet attached. */
+  onBeforePlay?: () => void | AudioContext | Promise<void | AudioContext>;
 }
 
 export interface AuditionBarHandle {

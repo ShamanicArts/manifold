@@ -37,6 +37,20 @@ export class BrowserGraphHost {
   #paramLookup = null;
   #preparedRuntime = null;
   #sharedControlRing = null;
+  #transportScratchF64 = new Float64Array(1);
+  #transportScratchI32 = new Int32Array(this.#transportScratchF64.buffer);
+  #transportState = {
+    playing: false,
+    tempoBpm: 120,
+    ppq: 0,
+    timeSigNum: 4,
+    timeSigDen: 4,
+    loopStart: 0,
+    loopEnd: 16,
+    loopEnabled: false,
+    valid: false,
+    updatedAtSec: 0,
+  };
 
   constructor(
     context,
@@ -52,6 +66,11 @@ export class BrowserGraphHost {
   ) {
     if (!context?.audioWorklet) {
       throw new TypeError('An AudioContext is required');
+    }
+    if (globalThis.navigator?.audioSession) {
+      try {
+        globalThis.navigator.audioSession.type = 'playback';
+      } catch {}
     }
     if (execution !== 'worklet' && execution !== 'prepared') {
       throw new TypeError(`Unknown graph execution mode: ${execution}`);
@@ -126,8 +145,19 @@ export class BrowserGraphHost {
 
   async prepare(project, { patchable = true } = {}) {
     if (this.#preparedRuntime) {
-      await this.#preparedRuntime.prepare(project);
-      return this;
+      try {
+        await this.#preparedRuntime.prepare(project);
+        return this;
+      } catch (preparedError) {
+        // Automatic compatibility fallback for browsers/devices where shared prepared
+        // execution fails (e.g. restricted iOS/Safari SharedArrayBuffer or Worker caps).
+        console.warn(
+          '[Manifold] Prepared execution unavailable on this browser; falling back to worklet mode:',
+          preparedError?.message ?? preparedError,
+        );
+        await this.#preparedRuntime.close().catch(() => {});
+        this.#preparedRuntime = null;
+      }
     }
     if (this.#node) throw new Error('Graph host is already prepared');
     GraphWorkspace.fromProject(project).captureRingBytes(this.#context.sampleRate);
@@ -170,7 +200,7 @@ export class BrowserGraphHost {
     this.#node = node;
     try {
       await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Graph preparation timed out')), 10_000);
+        const timeout = setTimeout(() => reject(new Error('Graph preparation timed out')), 30_000);
         const settle = (callback, value) => {
           clearTimeout(timeout);
           callback(value);
@@ -226,9 +256,11 @@ export class BrowserGraphHost {
             this.#sampleMessage(data);
           } else if (
             data.type === 'node-command-result' ||
-            data.type === 'node-resource-uploaded'
+            data.type === 'node-resource-uploaded' ||
+            data.type === 'transport-updated' ||
+            data.type === 'idle-sleep-updated'
           ) {
-            this.#finish(data.requestId, null, Boolean(data.accepted));
+            this.#finish(data.requestId, null, Boolean(data.accepted ?? true));
           } else if (data.type === 'node-resource-exported') {
             this.#finish(
               data.requestId,
@@ -335,7 +367,7 @@ export class BrowserGraphHost {
       const timeout = setTimeout(() => {
         this.#pending.delete(requestId);
         reject(new Error('Graph edit timed out'));
-      }, 4_000);
+      }, 15_000);
       this.#pending.set(requestId, { resolve, reject, timeout });
       this.#node.port.postMessage({ type, requestId, ...payload });
     });
@@ -841,6 +873,90 @@ export class BrowserGraphHost {
   /** Lock-free SAB audio-tap read when running in prepared mode; returns null before first snapshot or in worklet mode. */
   readAudioTap(nodeId, frames = 512) {
     return this.#preparedRuntime ? this.#preparedRuntime.readAudioTap(nodeId, frames) : null;
+  }
+
+  /** Enable or disable universal opt-in zero-CPU idle sleep for bypassed/silent FX branches. */
+  async setIdleSleep(enabled) {
+    if (this.#preparedRuntime) return this.#preparedRuntime.setIdleSleep(enabled);
+    if (!this.#ready || !this.#node) throw new Error('Prepare the graph before setting idle sleep');
+    await this.#request('set-idle-sleep', { enabled: Boolean(enabled) });
+  }
+
+  /** Update the sample-accurate audio-thread host transport clock (`midiClip`, `clipPlayer`, `automationLane`, etc.). */
+  async setTransport(patch = {}) {
+    if (this.#preparedRuntime) return this.#preparedRuntime.setTransport(patch);
+    if (!this.#ready || !this.#node) throw new Error('Prepare the graph before setting transport');
+    const t = this.#transportState;
+    if (t.playing && t.valid && !Number.isFinite(patch.ppq)) {
+      t.ppq = this.getTransport().ppq;
+    }
+    if (typeof patch.playing === 'boolean') t.playing = patch.playing;
+    if (Number.isFinite(patch.tempoBpm) && patch.tempoBpm > 0) t.tempoBpm = patch.tempoBpm;
+    if (Number.isFinite(patch.ppq)) t.ppq = Math.max(0, patch.ppq);
+    if (Number.isInteger(patch.timeSigNum) && patch.timeSigNum >= 1)
+      t.timeSigNum = patch.timeSigNum;
+    if (Number.isInteger(patch.timeSigDen) && patch.timeSigDen >= 1)
+      t.timeSigDen = patch.timeSigDen;
+    if (Number.isFinite(patch.loopStart)) t.loopStart = Math.max(0, patch.loopStart);
+    if (Number.isFinite(patch.loopEnd)) t.loopEnd = Math.max(0, patch.loopEnd);
+    if (typeof patch.loopEnabled === 'boolean') t.loopEnabled = patch.loopEnabled;
+    t.valid = patch.valid === undefined ? true : Boolean(patch.valid);
+    t.updatedAtSec = this.#context.currentTime ?? 0;
+    await this.#request('set-transport', { ...patch, valid: t.valid });
+    return this.getTransport();
+  }
+
+  /** Read the live audio-thread transport clock (exact 64-bit PPQ via SAB seqlock when available). */
+  getTransport() {
+    if (this.#preparedRuntime) return this.#preparedRuntime.getTransport();
+    const t = this.#transportState;
+    let ppq = t.ppq;
+    let playing = t.playing;
+    let valid = t.valid;
+    let fromSab = false;
+    const sabBuf = this.#sharedControlRing?.buffer;
+    if (sabBuf) {
+      const words = new Int32Array(sabBuf, 0, 14);
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const s1 = Atomics.load(words, 10);
+        if (s1 & 1) continue;
+        const lo = Atomics.load(words, 8);
+        const hi = Atomics.load(words, 9);
+        const pl = Atomics.load(words, 11) !== 0;
+        const vd = Atomics.load(words, 13) !== 0;
+        const s2 = Atomics.load(words, 10);
+        if (s1 === s2 && s1 > 0) {
+          this.#transportScratchI32[0] = lo;
+          this.#transportScratchI32[1] = hi;
+          ppq = this.#transportScratchF64[0];
+          playing = pl;
+          valid = vd;
+          fromSab = true;
+          break;
+        }
+      }
+    }
+    if (!fromSab && playing && valid) {
+      const elapsed = Math.max(0, (this.#context.currentTime ?? 0) - t.updatedAtSec);
+      ppq += (t.tempoBpm / 60) * elapsed;
+      if (t.loopEnabled && t.loopEnd > t.loopStart && ppq >= t.loopEnd) {
+        ppq = t.loopStart + ((ppq - t.loopStart) % (t.loopEnd - t.loopStart));
+      }
+    }
+    const beatsPerBar = Math.max(1, t.timeSigNum * (4 / Math.max(1, t.timeSigDen)));
+    const barStartPpq = Math.floor(ppq / beatsPerBar) * beatsPerBar;
+    return {
+      playing,
+      tempoBpm: t.tempoBpm,
+      ppq,
+      barStartPpq,
+      timeSigNum: t.timeSigNum,
+      timeSigDen: t.timeSigDen,
+      loopStart: t.loopStart,
+      loopEnd: t.loopEnd,
+      loopEnabled: t.loopEnabled,
+      valid,
+    };
   }
 
   #rejectAll(error) {

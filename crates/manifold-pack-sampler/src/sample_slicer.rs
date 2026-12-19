@@ -979,7 +979,9 @@ impl SampleSlicer {
         }
 
         let eff_speed = match speed_cv {
-            Some(cv) if cv.is_finite() => cv.clamp(0.125, 4.0),
+            // Unconnected control inputs arrive as zero-filled slices in manifold-core;
+            // only override `self.speed` when a positive speed CV is actually driven.
+            Some(cv) if cv.is_finite() && cv > 1e-4 => cv.clamp(0.125, 4.0),
             _ => self.speed,
         };
         let global_pitch = self.global_pitch_mult;

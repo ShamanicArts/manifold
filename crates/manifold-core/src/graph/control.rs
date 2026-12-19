@@ -843,6 +843,10 @@ impl ExecutionPlan {
             &mut self.nodes,
             !self.feedback_buses.is_empty(),
         );
+        self.demand_active.fill(true);
+        self.node_sleeping.fill(false);
+        self.node_output_silent.fill(false);
+        self.node_silent_samples.fill(0);
         self.recompute_latency();
         Ok(())
     }

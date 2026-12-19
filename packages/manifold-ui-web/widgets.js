@@ -7,6 +7,8 @@ import {
   strokeRoundedRect,
 } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
+import { enableTouchSurface } from './touch-drag.js';
+import { drawIcon } from './icons.js';
 import {
   THEME_PRESETS,
   mixHex,
@@ -67,10 +69,12 @@ export function formatControlValue(value, { min = 0, max = 1, discrete = false, 
 
 function setupCanvas(element, className, paintFn) {
   if (className) element.classList?.add?.('mf-widget', className);
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
   let resizeObserver = null;
@@ -742,6 +746,7 @@ export function mountNumberBox(element, spec = {}) {
     if (clamped === value) return;
     value = clamped;
     element.setAttribute('aria-valuenow', String(value));
+    element.setAttribute('aria-valuetext', fmtVal());
     paint();
     if (emit) onChange(value);
   }
@@ -756,8 +761,11 @@ export function mountNumberBox(element, spec = {}) {
     return 'center';
   };
 
+  let nbPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     element.focus({ preventScroll: true });
     const part = partAt(e);
     const mult = e.shiftKey ? 10 : 1;
@@ -770,13 +778,18 @@ export function mountNumberBox(element, spec = {}) {
       return;
     }
     dragging = true;
+    nbPointerId = e.pointerId;
     dragStartY = e.clientY;
     dragStartVal = value;
-    element.setPointerCapture?.(e.pointerId);
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     paint();
   });
   element.addEventListener('pointermove', (e) => {
     if (dragging) {
+      if (nbPointerId !== null && e.pointerId !== nbPointerId) return;
+      e.preventDefault();
       const dy = dragStartY - e.clientY;
       const scale = e.shiftKey ? 0.25 : 1;
       const deltaSteps = Math.round((dy / 4) * scale);
@@ -790,9 +803,11 @@ export function mountNumberBox(element, spec = {}) {
     }
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (nbPointerId !== null && e.pointerId !== nbPointerId) return;
       if (dragging) {
         dragging = false;
+        nbPointerId = null;
         paint();
       }
     });
@@ -850,7 +865,8 @@ export function mountNumberBox(element, spec = {}) {
 // ── Button (ported from button.lua — tactile action button) ──────────────────
 
 export function mountButton(element, spec = {}) {
-  let label = spec.label ?? 'Button';
+  let label = spec.label ?? (spec.icon ? '' : 'Button');
+  let icon = spec.icon ?? null;
   const variant = spec.variant ?? 'default';
   let bgOverride = spec.bg ?? null;
   let hovered = false;
@@ -859,7 +875,7 @@ export function mountButton(element, spec = {}) {
 
   element.tabIndex = 0;
   element.setAttribute('role', 'button');
-  element.setAttribute('aria-label', label);
+  element.setAttribute('aria-label', spec.ariaLabel ?? (label || icon || 'Button'));
 
   const { paint, cleanup } = setupCanvas(element, 'mf-button', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 96, 24);
@@ -909,7 +925,39 @@ export function mountButton(element, spec = {}) {
     fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
     strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
     const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
-    drawText(ctx, label, 6, pressed ? 0.5 : 0, Math.max(0, w - 12), h, ink, 'center', fontSize);
+    const yOff = pressed ? 0.5 : 0;
+    if (icon) {
+      const iconSize = Math.min(15, Math.max(11, Math.floor(h * 0.56)));
+      if (label) {
+        const gap = 5;
+        ctx.font = `600 ${fontSize}px ${theme.typography.ui}`;
+        const textW = Math.min(Math.max(0, w - iconSize - gap - 12), ctx.measureText(label).width);
+        const startX = Math.max(6, Math.round((w - (iconSize + gap + textW)) / 2));
+        drawIcon(ctx, icon, startX, Math.round((h - iconSize) / 2) + yOff, iconSize, ink);
+        drawText(
+          ctx,
+          label,
+          startX + iconSize + gap,
+          yOff,
+          Math.max(0, w - startX - iconSize - gap - 4),
+          h,
+          ink,
+          'left',
+          fontSize,
+        );
+      } else {
+        drawIcon(
+          ctx,
+          icon,
+          Math.round((w - iconSize) / 2),
+          Math.round((h - iconSize) / 2) + yOff,
+          iconSize,
+          ink,
+        );
+      }
+    } else {
+      drawText(ctx, label, 6, yOff, Math.max(0, w - 12), h, ink, 'center', fontSize);
+    }
   });
 
   element.addEventListener('click', () => onClick());
@@ -942,7 +990,12 @@ export function mountButton(element, spec = {}) {
       paint,
       setLabel(next) {
         label = String(next ?? '');
-        element.setAttribute('aria-label', label);
+        element.setAttribute('aria-label', label || icon || 'Button');
+        paint();
+      },
+      setIcon(next) {
+        icon = next ?? null;
+        if (!label && icon) element.setAttribute('aria-label', icon);
         paint();
       },
       setBg(next) {
@@ -1003,6 +1056,7 @@ export function mountKnob(element, spec = {}) {
     if (format) return format(value);
     return formatControlValue(value, { min, max, discrete: step >= 1, unit });
   };
+  element.setAttribute('aria-valuetext', fmtVal());
 
   const START_ANGLE = Math.PI * 0.75;
   const SWEEP = Math.PI * 1.5;
@@ -1125,30 +1179,40 @@ export function mountKnob(element, spec = {}) {
     if (clamped === value) return;
     value = clamped;
     element.setAttribute('aria-valuenow', String(value));
+    element.setAttribute('aria-valuetext', fmtVal());
     paint();
     if (emit) onChange(value);
   }
 
+  let knobPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     element.focus({ preventScroll: true });
     dragging = true;
+    knobPointerId = e.pointerId;
     dragStartY = e.clientY;
     dragStartNorm = toNorm(value);
-    element.setPointerCapture?.(e.pointerId);
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     paint();
   });
   element.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
+    if (!dragging || (knobPointerId !== null && e.pointerId !== knobPointerId)) return;
+    e.preventDefault();
     const dy = dragStartY - e.clientY;
     const sens = e.shiftKey ? 500 : 140;
     const nextNorm = clamp(dragStartNorm + dy / sens, 0, 1);
     setValue(fromNorm(nextNorm), true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (knobPointerId !== null && e.pointerId !== knobPointerId) return;
       if (dragging) {
         dragging = false;
+        knobPointerId = null;
         paint();
       }
     });
@@ -1170,6 +1234,21 @@ export function mountKnob(element, spec = {}) {
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
       e.preventDefault();
       setValue(value - inc, true);
+    } else if (e.key === 'PageUp') {
+      e.preventDefault();
+      setValue(fromNorm(toNorm(value) + 0.1), true);
+    } else if (e.key === 'PageDown') {
+      e.preventDefault();
+      setValue(fromNorm(toNorm(value) - 0.1), true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setValue(min, true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setValue(max, true);
+    } else if (e.key === 'Backspace' || e.key === 'Delete') {
+      e.preventDefault();
+      setValue(defaultValue, true);
     }
   });
 
@@ -1180,6 +1259,11 @@ export function mountKnob(element, spec = {}) {
       paint,
       getValue: () => value,
       setValue,
+      setLabel(next) {
+        label = String(next ?? '');
+        element.setAttribute('aria-label', label || 'Knob');
+        paint();
+      },
       setModulation(depth, colour = null) {
         modDepth = clamp(Number(depth) || 0, -1, 1);
         if (colour !== undefined) modColour = colour;
@@ -1288,6 +1372,13 @@ export function mountDonut(element, spec = {}) {
     ctx.textAlign = 'left';
   });
 
+  const syncDonutAria = () => {
+    element.setAttribute('aria-valuemin', '0');
+    element.setAttribute('aria-valuemax', '100');
+    element.setAttribute('aria-valuenow', String(Math.round(playhead * 100)));
+    element.setAttribute('aria-valuetext', valueText || `${Math.round(playhead * 100)}%`);
+  };
+
   const seekFromEvent = (e) => {
     const rect = element.getBoundingClientRect();
     const dx = e.clientX - (rect.left + rect.width / 2);
@@ -1295,25 +1386,37 @@ export function mountDonut(element, spec = {}) {
     let ang = Math.atan2(dy, dx) + Math.PI / 2;
     if (ang < 0) ang += Math.PI * 2;
     playhead = clamp(ang / (Math.PI * 2), 0, 1);
+    syncDonutAria();
     paint();
     onSeek(playhead);
   };
 
+  let donutPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     dragging = true;
-    element.setPointerCapture?.(e.pointerId);
+    donutPointerId = e.pointerId;
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     seekFromEvent(e);
   });
   element.addEventListener('pointermove', (e) => {
-    if (dragging) seekFromEvent(e);
+    if (!dragging || (donutPointerId !== null && e.pointerId !== donutPointerId)) return;
+    e.preventDefault();
+    seekFromEvent(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (donutPointerId !== null && e.pointerId !== donutPointerId) return;
       dragging = false;
+      donutPointerId = null;
     });
   }
 
+  syncDonutAria();
   paint();
   return finishMount(
     {
@@ -1323,11 +1426,12 @@ export function mountDonut(element, spec = {}) {
       setPlayhead(next, nextText) {
         playhead = clamp(Number(next) || 0, 0, 1);
         if (nextText !== undefined) valueText = nextText;
+        syncDonutAria();
         paint();
       },
       setPeaks(next) {
-        if (Array.isArray(next) && next.length) {
-          peaks = next;
+        if (Array.isArray(next)) {
+          peaks = next.length ? next : [];
           paint();
         }
       },
@@ -1427,12 +1531,23 @@ export function mountXYPad(element, spec = {}) {
     strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, dragging ? accent : theme.surfaces.border, 1);
   });
 
+  const syncXyAria = () => {
+    element.setAttribute('aria-valuemin', '0');
+    element.setAttribute('aria-valuemax', '100');
+    element.setAttribute('aria-valuenow', String(Math.round(x * 100)));
+    element.setAttribute(
+      'aria-valuetext',
+      `${xLabel} ${Math.round(x * 100)}% / ${yLabel} ${Math.round(y * 100)}%`,
+    );
+  };
+
   function setValues(nx, ny, emit = false) {
     const cx = clamp(Number(nx), 0, 1);
     const cy = clamp(Number(ny), 0, 1);
     if (cx === x && cy === y) return;
     x = cx;
     y = cy;
+    syncXyAria();
     paint();
     if (emit) onChange(x, y);
   }
@@ -1444,25 +1559,36 @@ export function mountXYPad(element, spec = {}) {
     setValues(nx, ny, true);
   };
 
+  let xyPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     element.focus({ preventScroll: true });
     dragging = true;
-    element.setPointerCapture?.(e.pointerId);
+    xyPointerId = e.pointerId;
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     updateFromEvent(e);
   });
   element.addEventListener('pointermove', (e) => {
-    if (dragging) updateFromEvent(e);
+    if (!dragging || (xyPointerId !== null && e.pointerId !== xyPointerId)) return;
+    e.preventDefault();
+    updateFromEvent(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (xyPointerId !== null && e.pointerId !== xyPointerId) return;
       if (dragging) {
         dragging = false;
+        xyPointerId = null;
         paint();
       }
     });
   }
 
+  syncXyAria();
   paint();
   return finishMount(
     {

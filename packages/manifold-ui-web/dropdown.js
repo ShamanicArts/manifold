@@ -2,6 +2,7 @@
 // overlay display lists, driven live by Manifold ThemeTokens.
 import { drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import { onThemeChange, resolveTheme, finishMount } from './theme.js';
+import { getSharedAnnouncer } from './a11y.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -283,7 +284,12 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     element.setAttribute('aria-valuetext', options[selected].label);
     paint();
     if (opened) paintOverlay();
-    if (emit && changed) onChange(options[selected].value, selected);
+    if (emit && changed) {
+      getSharedAnnouncer(element).announce(
+        `${label ? `${label}: ` : ''}${options[selected].label}`,
+      );
+      onChange(options[selected].value, selected);
+    }
   }
 
   function setValue(nextVal, emit = false) {
@@ -333,8 +339,10 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     { passive: false },
   );
   element.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') close();
-    else if (event.key === 'Enter' || event.key === ' ') opened ? close() : open();
+    if (event.key === 'Escape') {
+      close();
+      element.focus?.({ preventScroll: true });
+    } else if (event.key === 'Enter' || event.key === ' ') opened ? close() : open();
     else if (event.key === 'Home') setSelected(0, true);
     else if (event.key === 'End') setSelected(options.length - 1, true);
     else if (event.key === 'ArrowDown') setSelected(selected + 1, true);

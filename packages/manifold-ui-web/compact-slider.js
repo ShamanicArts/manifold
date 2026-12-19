@@ -8,6 +8,7 @@ import {
   resolveTheme,
   finishMount,
 } from './theme.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const round = (value) => Math.floor(value + 0.5);
@@ -74,11 +75,12 @@ export function mountCompactSlider(element, spec = {}) {
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
+  enableTouchSurface(canvas);
   element.append(canvas);
   element.tabIndex = 0;
   element.setAttribute('role', 'slider');
   element.setAttribute('aria-orientation', 'horizontal');
-  element.style.touchAction = 'none';
+  enableTouchSurface(element);
   const min = spec.min ?? 0;
   const max = spec.max ?? 1;
   const step = spec.step ?? 0;
@@ -306,22 +308,32 @@ export function mountCompactSlider(element, spec = {}) {
     setValue(clamp(snapped, min, max), true);
   }
 
+  let activePointerId = null;
   element.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;
+    if (event.isPrimary === false) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault?.();
     dragging = true;
+    activePointerId = event.pointerId;
     fineDrag = event.shiftKey;
     pointerAnchor = { x: event.clientX, unit: toUnit(value) };
-    element.focus({ preventScroll: true });
-    element.setPointerCapture(event.pointerId);
+    element.focus?.({ preventScroll: true });
+    try {
+      element.setPointerCapture?.(event.pointerId);
+    } catch {}
     valueFromPointer(event);
     paint();
   });
   element.addEventListener('pointermove', (event) => {
-    if (dragging) valueFromPointer(event);
+    if (!dragging || (activePointerId !== null && event.pointerId !== activePointerId)) return;
+    event.preventDefault?.();
+    valueFromPointer(event);
   });
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(name, () => {
+    element.addEventListener(name, (event) => {
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
       dragging = false;
+      activePointerId = null;
       paint();
     });
   }

@@ -3,6 +3,7 @@
 // and Granular / Multi-Slice Grain Cloud Waveform.
 // Zero dependencies, live-reactive to Manifold ThemeTokens.
 import { fillRoundedRect, mountCompactSlider, strokeRoundedRect } from './compact-slider.js';
+import { enableTouchSurface } from './touch-drag.js';
 import { mountDropdown } from './dropdown.js';
 import { mountButton, mountToggle } from './widgets.js';
 import {
@@ -18,10 +19,12 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function setupCanvas(element, className, paintFn) {
   element.classList?.add?.('mf-widget', className);
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
   let resizeObserver = null;
@@ -299,6 +302,8 @@ export function mountMseg(element, spec = {}) {
   let loopEnd = Number.isInteger(spec.loopEnd) ? spec.loopEnd : Math.min(4, points.length - 1);
   const title = spec.title ?? 'MSEG 1';
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : 'violet';
+  let waveform = null; // Float32Array / number[] of live scrolling audio samples (-1..1)
+  let playhead = -1; // 0..1 live playhead phase (<0 hides cursor)
   let dragMode = ''; // 'point' | 'curve'
   let dragIdx = -1;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
@@ -347,6 +352,40 @@ export function mountMseg(element, spec = {}) {
       ctx.moveTo(padL, gy);
       ctx.lineTo(padL + gw, gy);
       ctx.stroke();
+    }
+
+    // Optional ShaperBox-style live scrolling audio waveform behind the curve
+    if (waveform && waveform.length > 1) {
+      const midY = padT + gh * 0.5;
+      const amp = gh * 0.44;
+      const n = waveform.length;
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const wx = padL + (i / (n - 1)) * gw;
+        const wy = midY - clamp(waveform[i], -1, 1) * amp;
+        if (i === 0) ctx.moveTo(wx, wy);
+        else ctx.lineTo(wx, wy);
+      }
+      ctx.strokeStyle = withAlpha(theme.ink.muted, theme.mode === 'light' ? 0.32 : 0.28);
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+
+      // Mirrored subtle RMS envelope fill
+      ctx.beginPath();
+      ctx.moveTo(padL, midY);
+      for (let i = 0; i < n; i++) {
+        const wx = padL + (i / (n - 1)) * gw;
+        const mag = Math.min(1, Math.abs(waveform[i]));
+        ctx.lineTo(wx, midY - mag * amp);
+      }
+      for (let i = n - 1; i >= 0; i--) {
+        const wx = padL + (i / (n - 1)) * gw;
+        const mag = Math.min(1, Math.abs(waveform[i]));
+        ctx.lineTo(wx, midY + mag * amp);
+      }
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(theme.ink.text, theme.mode === 'light' ? 0.08 : 0.09);
+      ctx.fill();
     }
 
     // Optional Loop Region bracket
@@ -426,6 +465,37 @@ export function mountMseg(element, spec = {}) {
       ctx.lineTo(mp.px - 3.5, mp.py);
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
+    }
+
+    // Optional beat-locked live playhead cursor
+    if (playhead >= 0 && playhead <= 1) {
+      const px = padL + playhead * gw;
+      ctx.strokeStyle = withAlpha(theme.ink.text, 0.85);
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(px, padT);
+      ctx.lineTo(px, bottomY);
+      ctx.stroke();
+
+      // Highlight glowing dot at exact live curve evaluation
+      let evalY = points[0].y;
+      for (let i = 0; i < points.length - 1; i++) {
+        const p0 = points[i];
+        const p1 = points[i + 1];
+        if (playhead >= p0.x && playhead <= p1.x) {
+          const span = Math.max(1e-5, p1.x - p0.x);
+          evalY = evalSegment(p0.y, p1.y, clamp((playhead - p0.x) / span, 0, 1), p1.curve);
+          break;
+        }
+      }
+      const py = padT + (1 - evalY) * gh;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(px, py, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = theme.ink.text;
+      ctx.lineWidth = 1.2;
       ctx.stroke();
     }
 
@@ -603,6 +673,28 @@ export function mountMseg(element, spec = {}) {
       setGrid(divs) {
         gridDivs = Math.max(4, Math.min(32, Math.floor(divs)));
         paint();
+      },
+      setWaveform(samples) {
+        waveform = samples && samples.length ? samples : null;
+        paint();
+      },
+      setPlayhead(phase01) {
+        playhead = Number.isFinite(phase01) ? clamp(phase01, 0, 1) : -1;
+        paint();
+      },
+      flipHorizontal() {
+        points = points
+          .map((p) => ({ x: clamp(1 - p.x, 0, 1), y: p.y, curve: -p.curve }))
+          .sort((a, b) => a.x - b.x);
+        points[0].x = 0;
+        points[points.length - 1].x = 1;
+        paint();
+        onChange(points.map((p) => ({ ...p })));
+      },
+      flipVertical() {
+        points = points.map((p) => ({ x: p.x, y: clamp(1 - p.y, 0, 1), curve: -p.curve }));
+        paint();
+        onChange(points.map((p) => ({ ...p })));
       },
       onChange(cb) {
         onChange = typeof cb === 'function' ? cb : () => {};
