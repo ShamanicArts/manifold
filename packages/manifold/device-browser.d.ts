@@ -72,6 +72,21 @@ export class BrowserDeviceHost {
     opcode: number,
     args?: readonly number[] | Float32Array,
   ): Promise<boolean>;
+  /** Export a generic `manifold-node-v1` resource slice (`CustomNode::export_resource`) from a processor. */
+  exportResource(
+    processorOrKey: string | number | { readonly name: string },
+    options: {
+      slot?: number;
+      kind: number;
+      offset?: number;
+      maxMeta?: number;
+      maxData?: number;
+    },
+  ): Promise<{ readonly ok: boolean; readonly meta: Float32Array; readonly data: Float32Array }>;
+  /** Copy a stopped `loopCapture` / `loopLayer` stereo PCM take through the bounded chunked snapshot path. */
+  snapshotLoop(
+    processorOrKey: string | number | { readonly name: string },
+  ): Promise<{ readonly sourceRate: number; readonly stereo: Float32Array }>;
   /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
   readTap(
     processorOrKey: string | number | { readonly name: string },

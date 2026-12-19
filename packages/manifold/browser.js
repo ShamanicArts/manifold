@@ -82,6 +82,8 @@ function player(context, host, close, extra = {}) {
     onControl: (listener) => host.onControl(listener),
     readMeters: (processorOrKey, count) => host.readMeters(processorOrKey, count),
     sendCommand: (processorOrKey, opcode, args) => host.sendCommand(processorOrKey, opcode, args),
+    exportResource: (processorOrKey, options) => host.exportResource(processorOrKey, options),
+    snapshotLoop: (processorOrKey) => host.snapshotLoop(processorOrKey),
     readTap: (processorOrKey, frames) => host.readTap(processorOrKey, frames),
     ...extra,
     close,

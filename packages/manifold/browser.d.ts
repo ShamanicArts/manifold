@@ -53,6 +53,8 @@ export interface StartedDevice
     | 'onControl'
     | 'readMeters'
     | 'sendCommand'
+    | 'exportResource'
+    | 'snapshotLoop'
     | 'readTap'
     | 'close'
   > {
