@@ -72,7 +72,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-use manifold_node::dsp_math::read_cubic_delay;
+use manifold_node::dsp_math::{QuadraturePhasor, fast_tanh, read_cubic_delay, wrap_tau_f64};
 
 pub struct ModDelay {
     sample_rate: f32,
@@ -119,6 +119,8 @@ pub struct ModDelay {
     cached_lp_hz: f32,
     cached_lp_g: f32,
     host_bpm: f64,
+    delay_active: bool,
+    silent_samples: usize,
 }
 
 impl ModDelay {
@@ -183,6 +185,8 @@ impl ModDelay {
             cached_lp_hz: target[8],
             cached_lp_g: lp_g,
             host_bpm: 120.0,
+            delay_active: false,
+            silent_samples: 0,
             target,
         }
     }
@@ -239,6 +243,8 @@ impl ModDelay {
         self.freeze_mix = self.target[13];
         self.insert_mix = self.target[15];
         self.drift = self.target[16];
+        self.delay_active = false;
+        self.silent_samples = 0;
     }
 
     pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
@@ -325,6 +331,61 @@ impl ModDelay {
         let mask = self.mask;
         let wk = self.wander_k;
 
+        // Silent-delay sleep check: skip cubic Hermite taps, feedback filters, and modulation
+        // when input is silent and the delay rings contain no live tail energy.
+        let mut in_peak = 0.0f32;
+        for (&l, &r) in input[0][..frames].iter().zip(&input[1][..frames]) {
+            let p = l.abs().max(r.abs());
+            if p > in_peak {
+                in_peak = p;
+            }
+        }
+        let mut ins_peak = 0.0f32;
+        if self.target[15] > 1e-5
+            && let Some([il, ir]) = insert
+        {
+            for i in 0..frames {
+                let p = il
+                    .get(i)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .abs()
+                    .max(ir.get(i).copied().unwrap_or(0.0).abs());
+                if p > ins_peak {
+                    ins_peak = p;
+                }
+            }
+        }
+        if in_peak > 1e-7 || ins_peak > 1e-7 || self.target[13] >= 0.5 || self.freeze_mix > 1e-4 {
+            self.delay_active = true;
+            self.silent_samples = 0;
+        }
+        if !self.delay_active {
+            output[0][..frames].fill(0.0);
+            output[1][..frames].fill(0.0);
+            if let Some(ref mut send_bus) = send {
+                let n0 = frames.min(send_bus[0].len());
+                let n1 = frames.min(send_bus[1].len());
+                send_bus[0][..n0].fill(0.0);
+                send_bus[1][..n1].fill(0.0);
+            }
+            self.feedback = self.target[2];
+            self.ping_pong = self.target[3];
+            self.mod_depth_ms = self.target[6];
+            self.saturation = self.target[9];
+            self.mix = self.target[14];
+            self.freeze_mix = self.target[13];
+            self.insert_mix = self.target[15];
+            self.drift = self.target[16];
+            self.tape_delay_samples = desired;
+            self.xfade_from = desired;
+            self.xfade_to = desired;
+            self.xfade_pos = [1.0, 1.0];
+            self.lfo_phase = wrap_tau_f64(self.lfo_phase + lfo_inc * frames as f64);
+            self.flutter_phase = wrap_tau_f64(self.flutter_phase + flutter_inc * frames as f64);
+            return;
+        }
+
         let next_noise = |s: &mut u32| -> f32 {
             let mut x = *s;
             x ^= x << 13;
@@ -334,19 +395,46 @@ impl ModDelay {
             (x as f32) * (2.0 / u32::MAX as f32) - 1.0
         };
 
+        let smooth_needed = (self.target[2] - self.feedback).abs() > 1e-6
+            || (self.target[3] - self.ping_pong).abs() > 1e-6
+            || (self.target[6] - self.mod_depth_ms).abs() > 1e-5
+            || (self.target[9] - self.saturation).abs() > 1e-6
+            || (self.target[14] - self.mix).abs() > 1e-6
+            || (self.target[13] - self.freeze_mix).abs() > 1e-6
+            || (self.target[15] - self.insert_mix).abs() > 1e-6
+            || (self.target[16] - self.drift).abs() > 1e-6;
+
+        // Rotating quadrature phasors eliminate 4 libm f64 sin/cos calls per sample!
+        let mut lfo_phasor = QuadraturePhasor::new(self.lfo_phase, lfo_inc);
+        let mut flutter_phasor = QuadraturePhasor::new(self.flutter_phase, flutter_inc);
+
+        let mut sat_drive = 1.0 + self.saturation * 3.5;
+        let mut sat_norm = if self.saturation > 1e-4 {
+            1.0 / fast_tanh(sat_drive)
+        } else {
+            1.0
+        };
+        let mut block_wet_peak = 0.0f32;
+
         for i in 0..frames {
-            self.feedback += (self.target[2] - self.feedback) * self.param_smooth;
-            self.ping_pong += (self.target[3] - self.ping_pong) * self.param_smooth;
-            self.mod_depth_ms += (self.target[6] - self.mod_depth_ms) * self.param_smooth;
-            self.saturation += (self.target[9] - self.saturation) * self.param_smooth;
-            self.mix += (self.target[14] - self.mix) * self.param_smooth;
-            self.freeze_mix += (self.target[13] - self.freeze_mix) * self.param_smooth;
-            self.insert_mix += (self.target[15] - self.insert_mix) * self.param_smooth;
-            self.drift += (self.target[16] - self.drift) * self.param_smooth;
+            if smooth_needed {
+                self.feedback += (self.target[2] - self.feedback) * self.param_smooth;
+                self.ping_pong += (self.target[3] - self.ping_pong) * self.param_smooth;
+                self.mod_depth_ms += (self.target[6] - self.mod_depth_ms) * self.param_smooth;
+                self.saturation += (self.target[9] - self.saturation) * self.param_smooth;
+                self.mix += (self.target[14] - self.mix) * self.param_smooth;
+                self.freeze_mix += (self.target[13] - self.freeze_mix) * self.param_smooth;
+                self.insert_mix += (self.target[15] - self.insert_mix) * self.param_smooth;
+                self.drift += (self.target[16] - self.drift) * self.param_smooth;
+                if self.saturation > 1e-4 {
+                    sat_drive = 1.0 + self.saturation * 3.5;
+                    sat_norm = 1.0 / fast_tanh(sat_drive);
+                }
+            }
 
             let drift_f = f64::from(self.drift);
-            let mut lfo_l = self.lfo_phase.sin();
-            let mut lfo_r = self.lfo_phase.cos();
+            let (mut lfo_l, mut lfo_r) = lfo_phasor.step();
+            let (flut_s, flut_c) = flutter_phasor.step();
             if drift_f > 1e-4 {
                 for ch in 0..2 {
                     let n = next_noise(&mut self.rng[ch]);
@@ -355,21 +443,13 @@ impl ModDelay {
                 }
                 let wl = f64::from((self.wander2[0] * 18.0).clamp(-1.0, 1.0));
                 let wr = f64::from((self.wander2[1] * 18.0).clamp(-1.0, 1.0));
-                let flut_l = self.flutter_phase.sin() * 0.18;
-                let flut_r = self.flutter_phase.cos() * 0.18;
+                let flut_l = flut_s * 0.18;
+                let flut_r = flut_c * 0.18;
                 lfo_l = (lfo_l * (1.0 - 0.45 * drift_f) + (wl + flut_l) * drift_f).clamp(-1.2, 1.2);
                 lfo_r = (lfo_r * (1.0 - 0.45 * drift_f) + (wr + flut_r) * drift_f).clamp(-1.2, 1.2);
             }
             let mod_l = lfo_l * f64::from(self.mod_depth_ms) * sr_ms;
             let mod_r = lfo_r * f64::from(self.mod_depth_ms) * sr_ms;
-            self.lfo_phase += lfo_inc;
-            if self.lfo_phase >= TAU {
-                self.lfo_phase -= TAU;
-            }
-            self.flutter_phase += flutter_inc;
-            if self.flutter_phase >= TAU {
-                self.flutter_phase -= TAU;
-            }
 
             let (wet_l, wet_r) = if tape_mode {
                 self.tape_delay_samples[0] +=
@@ -484,10 +564,8 @@ impl ModDelay {
 
             // Optional tape saturation inside the feedback path.
             if self.saturation > 1e-4 {
-                let drive = 1.0 + self.saturation * 3.5;
-                let norm = 1.0 / drive.tanh();
-                fb_l = (fb_l * drive).tanh() * norm;
-                fb_r = (fb_r * drive).tanh() * norm;
+                fb_l = fast_tanh(fb_l * sat_drive) * sat_norm;
+                fb_r = fast_tanh(fb_r * sat_drive) * sat_norm;
             }
 
             // Cross-feedback (ping-pong) matrix.
@@ -517,6 +595,41 @@ impl ModDelay {
             let m = self.mix;
             output[0][i] = in_l * (1.0 - m) + wet_l * m;
             output[1][i] = in_r * (1.0 - m) + wet_r * m;
+            let wp = wet_l.abs().max(wet_r.abs());
+            if wp > block_wet_peak {
+                block_wet_peak = wp;
+            }
+        }
+
+        self.lfo_phase = wrap_tau_f64(self.lfo_phase + lfo_inc * frames as f64);
+        self.flutter_phase = wrap_tau_f64(self.flutter_phase + flutter_inc * frames as f64);
+
+        if in_peak <= 1e-7 && ins_peak <= 1e-7 && self.target[13] < 0.5 && self.freeze_mix <= 1e-4 {
+            let state_peak = self
+                .hp_state
+                .iter()
+                .chain(self.lp_state.iter())
+                .chain(self.dc_y.iter())
+                .fold(0.0f32, |m, &v| m.max(v.abs()));
+            if block_wet_peak < 1e-7 && state_peak < 1e-7 {
+                self.silent_samples += frames;
+                let max_d = self.tape_delay_samples[0]
+                    .max(self.tape_delay_samples[1])
+                    .max(desired[0])
+                    .max(desired[1]) as usize
+                    + 128;
+                if self.silent_samples > max_d {
+                    self.ring_l.fill(0.0);
+                    self.ring_r.fill(0.0);
+                    self.hp_state = [0.0; 2];
+                    self.lp_state = [0.0; 2];
+                    self.dc_x = [0.0; 2];
+                    self.dc_y = [0.0; 2];
+                    self.delay_active = false;
+                }
+            } else {
+                self.silent_samples = 0;
+            }
         }
     }
 }

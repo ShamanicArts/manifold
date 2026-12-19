@@ -34,11 +34,16 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
+use manifold_node::dsp_math::{fast_db_to_lin, fast_lin_to_db};
+
 pub struct Compressor {
     sample_rate: f32,
     params: [f32; PARAM_COUNT],
     attack_coefficient: f32,
     release_coefficient: f32,
+    threshold_lin: f32,
+    makeup_lin: f32,
+    slope: f32,
     envelope: f32,
 }
 
@@ -53,10 +58,14 @@ impl Compressor {
         for (id, value) in values.into_iter().enumerate() {
             assert!(set_value(&mut params, id as u32, value));
         }
+        let sr = sample_rate.max(1.0);
         Self {
-            sample_rate: sample_rate.max(1.0),
-            attack_coefficient: Self::timing_coefficient(sample_rate.max(1.0), params[2]),
-            release_coefficient: Self::timing_coefficient(sample_rate.max(1.0), params[3]),
+            sample_rate: sr,
+            attack_coefficient: Self::timing_coefficient(sr, params[2]),
+            release_coefficient: Self::timing_coefficient(sr, params[3]),
+            threshold_lin: 10.0_f32.powf(params[0] * 0.05),
+            makeup_lin: 10.0_f32.powf(params[5] * 0.05),
+            slope: 1.0 - 1.0 / params[1],
             params,
             envelope: 0.0,
         }
@@ -81,10 +90,18 @@ impl Compressor {
         if !set_value(&mut self.params, id, value) {
             return false;
         }
-        if id == 2 {
-            self.attack_coefficient = Self::timing_coefficient(self.sample_rate, self.params[2]);
-        } else if id == 3 {
-            self.release_coefficient = Self::timing_coefficient(self.sample_rate, self.params[3]);
+        match id {
+            0 => self.threshold_lin = 10.0_f32.powf(self.params[0] * 0.05),
+            1 => self.slope = 1.0 - 1.0 / self.params[1],
+            2 => {
+                self.attack_coefficient = Self::timing_coefficient(self.sample_rate, self.params[2])
+            }
+            3 => {
+                self.release_coefficient =
+                    Self::timing_coefficient(self.sample_rate, self.params[3])
+            }
+            5 => self.makeup_lin = 10.0_f32.powf(self.params[5] * 0.05),
+            _ => {}
         }
         true
     }
@@ -100,17 +117,72 @@ impl Compressor {
         output: [&mut [f32]; 2],
     ) {
         let [left, right] = input;
-        let [key_left, key_right] = if self.params[11] >= 0.5 {
+        let use_sidechain = self.params[11] >= 0.5 && sidechain.is_some();
+        let [key_left, key_right] = if use_sidechain {
             sidechain.unwrap_or(input)
         } else {
             input
         };
         let [out_left, out_right] = output;
+        let frames = left
+            .len()
+            .min(right.len())
+            .min(out_left.len())
+            .min(out_right.len());
+
+        // Fast check for silent audio input: skip per-sample gain math when output is guaranteed zero.
+        let mut in_peak = 0.0_f32;
+        for i in 0..frames {
+            let p = left[i].abs().max(right[i].abs());
+            if p > in_peak {
+                in_peak = p;
+            }
+        }
+        if in_peak < 1e-7 {
+            out_left[..frames].fill(0.0);
+            out_right[..frames].fill(0.0);
+            if !use_sidechain && self.envelope < 1e-5 {
+                self.envelope = 0.0;
+                return;
+            }
+        }
+
         let threshold = self.params[0];
-        let ratio = self.params[1];
+        let threshold_lin = self.threshold_lin;
+        let slope = self.slope;
         let makeup = self.params[5];
+        let makeup_lin = self.makeup_lin;
         let mix = self.params[10];
-        for frame in 0..left.len() {
+        let dry_mix = 1.0 - mix;
+        let atk = self.attack_coefficient;
+        let inv_atk = 1.0 - atk;
+        let rel = self.release_coefficient;
+        let inv_rel = 1.0 - rel;
+        let mut env = self.envelope;
+
+        if in_peak < 1e-7 {
+            // Audio input is silent (e.g. idle sidechain ducker): keep detector envelope accurate
+            // without running output gain math.
+            for frame in 0..frames {
+                for detect in [key_left[frame], key_right[frame]] {
+                    let level = detect.abs();
+                    let target_reduction = if level > threshold_lin {
+                        (fast_lin_to_db(level) - threshold) * slope
+                    } else {
+                        0.0
+                    };
+                    if target_reduction > env {
+                        env = atk * env + inv_atk * target_reduction;
+                    } else {
+                        env = rel * env + inv_rel * target_reduction;
+                    }
+                }
+            }
+            self.envelope = if env < 1e-6 { 0.0 } else { env };
+            return;
+        }
+
+        for frame in 0..frames {
             for channel in 0..2 {
                 let sample = if channel == 0 {
                     left[frame]
@@ -123,25 +195,22 @@ impl Compressor {
                     key_right[frame]
                 };
                 let level = detect.abs();
-                let over_threshold = if level > 0.0 {
-                    20.0 * level.log10() - threshold
-                } else {
-                    -100.0
-                };
-                let target_reduction = if over_threshold > 0.0 {
-                    over_threshold * (1.0 - 1.0 / ratio)
+                let target_reduction = if level > threshold_lin {
+                    (fast_lin_to_db(level) - threshold) * slope
                 } else {
                     0.0
                 };
-                if target_reduction > self.envelope {
-                    self.envelope = self.attack_coefficient * self.envelope
-                        + (1.0 - self.attack_coefficient) * target_reduction;
+                if target_reduction > env {
+                    env = atk * env + inv_atk * target_reduction;
                 } else {
-                    self.envelope = self.release_coefficient * self.envelope
-                        + (1.0 - self.release_coefficient) * target_reduction;
+                    env = rel * env + inv_rel * target_reduction;
                 }
-                let gain = 10.0_f32.powf((-self.envelope + makeup) * 0.05);
-                let value = sample * (1.0 - mix) + sample * gain * mix;
+                let gain = if env < 1e-5 {
+                    makeup_lin
+                } else {
+                    fast_db_to_lin(-env + makeup)
+                };
+                let value = sample * (dry_mix + gain * mix);
                 if channel == 0 {
                     out_left[frame] = value;
                 } else {
@@ -149,6 +218,7 @@ impl Compressor {
                 }
             }
         }
+        self.envelope = env;
     }
 
     /// Legacy telemetry is negative dB for reduction.

@@ -442,6 +442,25 @@ export class BrowserDeviceHost {
     return this.#host.sendNodeCommand(nodeId, opcode, args);
   }
 
+  /** Upload a generic `manifold-node-v1` resource (`CustomNode::receive_resource`) into a running processor without rebuilding the graph. */
+  async uploadResource(processorOrKey, { slot = 0, kind, meta = [], data = [] }) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'uploadResource');
+    return this.#host.uploadNodeResource(nodeId, { slot, kind, meta, data });
+  }
+
+  /** Hot-swap stereo interleaved Float32 PCM into a running sampler/slicer processor (`slot = 1`, `STEREO_PCM`) with zero graph rebuild. */
+  async replaceSample(processorOrKey, pcm, sourceRate = 48000) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'replaceSample');
+    return this.#host.uploadNodeResource(nodeId, {
+      slot: 1,
+      kind: NODE_RESOURCE.STEREO_PCM,
+      meta: [Number(sourceRate) || 48000],
+      data: pcm,
+    });
+  }
+
   /** Export a generic `manifold-node-v1` resource slice (`CustomNode::export_resource`) from a processor. */
   async exportResource(processorOrKey, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
     this.#requireReady();

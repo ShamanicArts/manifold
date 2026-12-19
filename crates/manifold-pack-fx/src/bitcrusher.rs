@@ -29,6 +29,8 @@ pub struct BitCrusher {
     smoothing: f32,
     held: [f32; 2],
     counters: [f32; 2],
+    cached_bits: f32,
+    cached_levels: f32,
 }
 
 impl BitCrusher {
@@ -48,6 +50,8 @@ impl BitCrusher {
             smoothing: ((1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32).clamp(0.0001, 1.0),
             held: [0.0; 2],
             counters: [0.0; 2],
+            cached_bits: target[0],
+            cached_levels: 2.0_f32.powf(target[0] - 1.0),
         }
     }
 
@@ -68,6 +72,8 @@ impl BitCrusher {
         ];
         self.held = [0.0; 2];
         self.counters = [0.0; 2];
+        self.cached_bits = self.target[0];
+        self.cached_levels = 2.0_f32.powf(self.target[0] - 1.0);
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -87,12 +93,40 @@ impl BitCrusher {
     ) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
-        for frame in 0..in_l.len() {
-            for id in 0..4 {
-                self.current[id] += (self.target[id] - self.current[id]) * self.smoothing;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+
+        // True zero-cost dry bypass when mix has settled at 0.
+        if self.target[2] <= 1e-6 && self.current[2] <= 1e-6 {
+            self.current[2] = 0.0;
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            return;
+        }
+
+        let smooth_needed = (self.target[0] - self.current[0]).abs() > 1e-5
+            || (self.target[1] - self.current[1]).abs() > 1e-5
+            || (self.target[2] - self.current[2]).abs() > 1e-6
+            || (self.target[3] - self.current[3]).abs() > 1e-5;
+
+        let logic_mode = self.target[4] as u32;
+        let has_bus_b = bus_b.is_some();
+
+        for frame in 0..frames {
+            if smooth_needed {
+                for id in 0..4 {
+                    self.current[id] += (self.target[id] - self.current[id]) * self.smoothing;
+                }
             }
-            let levels = 2.0_f32.powf(self.current[0] - 1.0);
+            if (self.current[0] - self.cached_bits).abs() > 1e-5 {
+                self.cached_bits = self.current[0];
+                self.cached_levels = manifold_node::dsp_math::fast_exp2(self.cached_bits - 1.0);
+            }
+            let levels = self.cached_levels;
+            let inv_levels = 1.0 / levels;
             let interval = self.current[1].max(1.0);
+            let wet_mix = self.current[2];
+            let dry_mix = 1.0 - wet_mix;
+            let out_gain = self.current[3];
             for (channel, input, destination) in [
                 (0, in_l[frame], &mut out_l[frame]),
                 (1, in_r[frame], &mut out_r[frame]),
@@ -101,7 +135,7 @@ impl BitCrusher {
                 if self.counters[channel] >= interval {
                     self.counters[channel] -= interval;
                     let other = bus_b.map_or(0.0, |bus| bus[channel][frame]);
-                    let wet = match (self.target[4] as u32, bus_b.is_some()) {
+                    let wet = match (logic_mode, has_bus_b) {
                         (1, true) => {
                             let max_code = ((levels * 2.0) as i32 - 1).max(1);
                             let a = quantize_code(input, max_code);
@@ -109,22 +143,21 @@ impl BitCrusher {
                             let middle = max_code / 2;
                             let xor = ((a - middle) ^ (b - middle)) + middle;
                             ((xor.clamp(0, max_code) as f32 / max_code as f32) * 2.0 - 1.0)
-                                * self.current[3]
+                                * out_gain
                         }
                         (2, true) => {
-                            let quantized = (input * levels).round() / levels;
+                            let quantized = (input * levels).round() * inv_levels;
                             if other.abs() > 0.001 {
-                                quantized * self.current[3]
+                                quantized * out_gain
                             } else {
                                 0.0
                             }
                         }
-                        _ => ((input * levels).round() / levels).clamp(-1.0, 1.0) * self.current[3],
+                        _ => ((input * levels).round() * inv_levels).clamp(-1.0, 1.0) * out_gain,
                     };
                     self.held[channel] = wet;
                 }
-                *destination =
-                    input * (1.0 - self.current[2]) + self.held[channel] * self.current[2];
+                *destination = input * dry_mix + self.held[channel] * wet_mix;
             }
         }
     }

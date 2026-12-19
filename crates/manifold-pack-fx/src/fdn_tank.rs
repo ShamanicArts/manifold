@@ -254,6 +254,8 @@ pub struct FdnTank {
     cache_g_lo: [f32; NUM_CHANNELS],
     cache_hi_a: f32,
     cache_lo_a: f32,
+    tank_active: bool,
+    silent_samples: usize,
 }
 
 impl FdnTank {
@@ -350,6 +352,8 @@ impl FdnTank {
             cache_g_lo: [0.0; NUM_CHANNELS],
             cache_hi_a: 0.0,
             cache_lo_a: 0.0,
+            tank_active: false,
+            silent_samples: 0,
         }
     }
 
@@ -390,6 +394,8 @@ impl FdnTank {
         self.insert_mix = self.target[10];
         self.freeze_amt = self.target[11];
         self.mix = self.target[12];
+        self.tank_active = false;
+        self.silent_samples = 0;
     }
 
     pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
@@ -421,6 +427,8 @@ impl FdnTank {
         self.wander_lp1 = previous.wander_lp1;
         self.wander_lp2 = previous.wander_lp2;
         self.duck_env = previous.duck_env;
+        self.tank_active = previous.tank_active;
+        self.silent_samples = previous.silent_samples;
         true
     }
 
@@ -476,6 +484,63 @@ impl FdnTank {
 
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+
+        // Silent-tank sleep check: skip the 8-channel FDN butterfly, cubic delay reads,
+        // Schroeder allpasses, and drift generators when input is silent and the tank
+        // has no live tail energy.
+        let mut in_peak = 0.0f32;
+        for i in 0..frames {
+            let xl = in_l.get(i).copied().unwrap_or(0.0).abs();
+            let xr = in_r.get(i).copied().unwrap_or(0.0).abs();
+            let p = xl.max(xr);
+            if p > in_peak {
+                in_peak = p;
+            }
+        }
+        let mut ins_peak = 0.0f32;
+        if t_ins > 1e-5
+            && let Some([il, ir]) = insert
+        {
+            for i in 0..frames {
+                let p = il
+                    .get(i)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .abs()
+                    .max(ir.get(i).copied().unwrap_or(0.0).abs());
+                if p > ins_peak {
+                    ins_peak = p;
+                }
+            }
+        }
+        if in_peak > 1e-7 || ins_peak > 1e-7 || t_frz >= 0.5 || self.freeze_amt > 1e-4 {
+            self.tank_active = true;
+            self.silent_samples = 0;
+        }
+        if !self.tank_active {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            if let Some(ref mut send_bus) = send {
+                let n0 = frames.min(send_bus[0].len());
+                let n1 = frames.min(send_bus[1].len());
+                send_bus[0][..n0].fill(0.0);
+                send_bus[1][..n1].fill(0.0);
+            }
+            self.size = t_size;
+            self.warp = t_warp;
+            self.tank_diffuse = t_tdiff;
+            self.pre_delay_ms = t_pre;
+            self.mod_depth = t_mod;
+            self.drift = t_drift;
+            self.width = t_width;
+            self.ducking = t_duck;
+            self.insert_mix = t_ins;
+            self.freeze_amt = t_frz;
+            self.mix = t_mix;
+            self.duck_env = 0.0;
+            self.lfo_phase = (self.lfo_phase + mod_inc * frames as f64) % TAU;
+            return;
+        }
 
         let refresh_gains = |sz: f64,
                              wp: f64,
@@ -742,6 +807,45 @@ impl FdnTank {
         self.cache_g_hi = g_hi;
         self.cache_g_lo = g_lo;
         self.lfo_phase = (self.lfo_phase + mod_inc * frames as f64) % TAU;
+
+        if in_peak <= 1e-7 && ins_peak <= 1e-7 && t_frz < 0.5 && self.freeze_amt <= 1e-4 {
+            let mut wet_peak = 0.0f32;
+            for i in 0..frames {
+                let p = out_l[i].abs().max(out_r[i].abs());
+                if p > wet_peak {
+                    wet_peak = p;
+                }
+            }
+            let state_peak = self
+                .hi_lp
+                .iter()
+                .chain(self.lo_lp.iter())
+                .chain(self.dc_y.iter())
+                .fold(0.0f32, |m, &v| m.max(v.abs()));
+            if wet_peak < 1e-7 && state_peak < 1e-7 {
+                self.silent_samples += frames;
+                let max_ring_ms = len_ms.iter().copied().fold(0.0f64, f64::max)
+                    + f64::from(self.pre_delay_ms)
+                    + 20.0;
+                let flush_samples = (max_ring_ms * 0.001 * sr) as usize + 128;
+                if self.silent_samples > flush_samples {
+                    self.pre_l.fill(0.0);
+                    self.pre_r.fill(0.0);
+                    for ch in 0..NUM_CHANNELS {
+                        self.rings[ch].fill(0.0);
+                        self.ap_rings[ch].fill(0.0);
+                    }
+                    self.hi_lp = [0.0; NUM_CHANNELS];
+                    self.lo_lp = [0.0; NUM_CHANNELS];
+                    self.dc_x = [0.0; NUM_CHANNELS];
+                    self.dc_y = [0.0; NUM_CHANNELS];
+                    self.duck_env = 0.0;
+                    self.tank_active = false;
+                }
+            } else {
+                self.silent_samples = 0;
+            }
+        }
     }
 }
 

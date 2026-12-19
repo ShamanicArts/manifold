@@ -341,6 +341,137 @@ impl AnalogFilter {
         let frames = output[0].len().min(output[1].len());
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+
+        let smooth_needed = (self.target[1] - self.cutoff_hz).abs() > 0.05
+            || (self.target[2] - self.resonance).abs() > 1e-5
+            || (self.target_drive_gain - self.drive_gain).abs() > 1e-5
+            || (self.target[4] - self.bass_comp).abs() > 1e-5
+            || (self.target[5] - self.morph).abs() > 1e-5
+            || (self.target[6] - self.fm_depth).abs() > 1e-5
+            || (self.target[7] - self.mix).abs() > 1e-5;
+
+        let has_fm = fm.is_some() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
+
+        if !smooth_needed && !has_fm {
+            // Fast dry bypass when wet mix has settled at 0.
+            if self.mix <= 1e-6 {
+                out_l[..frames].copy_from_slice(&in_l[..frames]);
+                out_r[..frames].copy_from_slice(&in_r[..frames]);
+                return;
+            }
+            let max_fc = self.sample_rate * 0.45;
+            let fc = self.cutoff_hz.clamp(18.0, max_fc);
+            if (fc - self.cached_fc).abs() > 0.05 {
+                self.cached_fc = fc;
+                self.cached_g = (PI * fc / self.sample_rate).tan();
+            }
+            let g = self.cached_g;
+            let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
+            let res = self.resonance;
+            let drive = self.drive_gain;
+            let bc = self.bass_comp;
+            let morph = self.morph;
+            let mix = self.mix;
+            let dry_mix = 1.0 - mix;
+
+            // Hoisted Ladder24 fast path: precompute block invariants once instead of 256x/block.
+            if topology == 0 {
+                let cap_g = g / (1.0 + g);
+                let g2 = cap_g * cap_g;
+                let g3 = g2 * cap_g;
+                let g4 = g2 * g2;
+                let k = res * 4.25;
+                let comp = 1.0 + k * bc;
+                let inv_denom = 1.0 / (1.0 + k * g4);
+                let one_minus_morph = 1.0 - morph;
+                let full_wet = mix >= 0.999_99;
+                const STAGE_SCALE: f32 = 0.55;
+                const INV_STAGE_SCALE: f32 = 1.0 / STAGE_SCALE;
+                const INV_INPUT_SCALE: f32 = 1.0 / 0.45;
+
+                let mut ch0 = self.channels[0];
+                let mut ch1 = self.channels[1];
+                for i in 0..frames {
+                    let xl = in_l[i];
+                    let dl = xl * drive;
+                    let s_sum_l = g3 * ch0.s[0] + g2 * ch0.s[1] + cap_g * ch0.s[2] + ch0.s[3];
+                    let ul = (dl * comp - k * s_sum_l) * inv_denom;
+                    let mut sig = fast_tanh(ul * 0.45) * INV_INPUT_SCALE;
+                    let v0 = (sig - ch0.s[0]) * cap_g;
+                    let o0 = v0 + ch0.s[0];
+                    ch0.s[0] = o0 + v0;
+                    sig = fast_tanh(o0 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v1 = (sig - ch0.s[1]) * cap_g;
+                    let o1 = v1 + ch0.s[1];
+                    ch0.s[1] = o1 + v1;
+                    let y1 = fast_tanh(o1 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v2 = (y1 - ch0.s[2]) * cap_g;
+                    let o2 = v2 + ch0.s[2];
+                    ch0.s[2] = o2 + v2;
+                    sig = fast_tanh(o2 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v3 = (sig - ch0.s[3]) * cap_g;
+                    let o3 = v3 + ch0.s[3];
+                    ch0.s[3] = o3 + v3;
+                    let y3 = fast_tanh(o3 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let wl = y3 * one_minus_morph + y1 * morph;
+                    out_l[i] = if full_wet {
+                        wl
+                    } else {
+                        xl * dry_mix + wl * mix
+                    };
+
+                    let xr = in_r[i];
+                    let dr = xr * drive;
+                    let s_sum_r = g3 * ch1.s[0] + g2 * ch1.s[1] + cap_g * ch1.s[2] + ch1.s[3];
+                    let ur = (dr * comp - k * s_sum_r) * inv_denom;
+                    let mut sig = fast_tanh(ur * 0.45) * INV_INPUT_SCALE;
+                    let v0 = (sig - ch1.s[0]) * cap_g;
+                    let o0 = v0 + ch1.s[0];
+                    ch1.s[0] = o0 + v0;
+                    sig = fast_tanh(o0 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v1 = (sig - ch1.s[1]) * cap_g;
+                    let o1 = v1 + ch1.s[1];
+                    ch1.s[1] = o1 + v1;
+                    let y1 = fast_tanh(o1 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v2 = (y1 - ch1.s[2]) * cap_g;
+                    let o2 = v2 + ch1.s[2];
+                    ch1.s[2] = o2 + v2;
+                    sig = fast_tanh(o2 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v3 = (sig - ch1.s[3]) * cap_g;
+                    let o3 = v3 + ch1.s[3];
+                    ch1.s[3] = o3 + v3;
+                    let y3 = fast_tanh(o3 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let wr = y3 * one_minus_morph + y1 * morph;
+                    out_r[i] = if full_wet {
+                        wr
+                    } else {
+                        xr * dry_mix + wr * mix
+                    };
+                }
+                self.channels[0] = ch0;
+                self.channels[1] = ch1;
+                return;
+            }
+
+            for i in 0..frames {
+                let xl = in_l[i];
+                let xr = in_r[i];
+                let wl = match topology {
+                    1 => Self::process_diode303(&mut self.channels[0], xl * drive, g, res, bc),
+                    2 => Self::process_sallen_key(&mut self.channels[0], xl * drive, g, res, morph),
+                    _ => Self::process_sem_morph(&mut self.channels[0], xl * drive, g, res, morph),
+                };
+                let wr = match topology {
+                    1 => Self::process_diode303(&mut self.channels[1], xr * drive, g, res, bc),
+                    2 => Self::process_sallen_key(&mut self.channels[1], xr * drive, g, res, morph),
+                    _ => Self::process_sem_morph(&mut self.channels[1], xr * drive, g, res, morph),
+                };
+                out_l[i] = xl * dry_mix + wl * mix;
+                out_r[i] = xr * dry_mix + wr * mix;
+            }
+            return;
+        }
+
         for i in 0..frames {
             let xl = in_l.get(i).copied().unwrap_or(0.0);
             let xr = in_r.get(i).copied().unwrap_or(0.0);

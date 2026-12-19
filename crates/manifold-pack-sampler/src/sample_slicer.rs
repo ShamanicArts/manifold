@@ -217,6 +217,8 @@ pub struct SampleSlicer {
     // Global parameters
     speed: f32,
     pitch_semitones: f32,
+    global_pitch_mult: f64,
+    scratch_slew: f64,
     reverse_all: bool,
     choke_all: bool,
     one_shot: bool,
@@ -258,6 +260,8 @@ impl SampleSlicer {
             voice_counter: 0,
             speed: 1.0,
             pitch_semitones: 0.0,
+            global_pitch_mult: 1.0,
+            scratch_slew: 1.0 - (-1.0 / (0.0035 * f64::from(safe_rate))).exp(),
             reverse_all: false,
             choke_all: true,
             one_shot: true,
@@ -356,8 +360,8 @@ impl SampleSlicer {
         }
         self.slice_count = count;
         let inv = 1.0 / (count as f32);
-        for i in 0..count {
-            self.slices[i] = SliceDef {
+        for (i, slot) in self.slices.iter_mut().enumerate().take(count) {
+            *slot = SliceDef {
                 start: (i as f32) * inv,
                 end: if i + 1 == count {
                     1.0
@@ -597,6 +601,7 @@ impl SampleSlicer {
             }
             PARAM_PITCH => {
                 self.pitch_semitones = value.clamp(-24.0, 24.0);
+                self.global_pitch_mult = 2.0f64.powf(f64::from(self.pitch_semitones) / 12.0);
                 true
             }
             PARAM_REVERSE => {
@@ -946,6 +951,24 @@ impl SampleSlicer {
     }
 
     #[inline]
+    pub fn has_active_voices(&self) -> bool {
+        self.voices.iter().any(|v| v.stage != VoiceStage::Idle)
+    }
+
+    /// Zero-work block advance when all voices are idle (preserves meter decay & slew state).
+    pub fn advance_idle_block(&mut self, frames: usize) {
+        self.meter_active_voices = 0.0;
+        self.meter_active_slice = -1.0;
+        if self.meter_peak > 1e-6 {
+            self.meter_peak *= 0.999_f32.powi(frames as i32);
+            if self.meter_peak < 1e-6 {
+                self.meter_peak = 0.0;
+            }
+        }
+        self.scratch_vel_smooth = f64::from(self.scratch_vel);
+    }
+
+    #[inline]
     pub fn process_sample(&mut self, speed_cv: Option<f32>) -> [f32; 2] {
         let frames = self.sample_frames();
         if frames < 2 {
@@ -959,13 +982,12 @@ impl SampleSlicer {
             Some(cv) if cv.is_finite() => cv.clamp(0.125, 4.0),
             _ => self.speed,
         };
-        let global_pitch = 2.0f64.powf((self.pitch_semitones as f64) / 12.0);
+        let global_pitch = self.global_pitch_mult;
         let speed_mult = (eff_speed as f64) * global_pitch;
 
-        // Smooth through-zero scratch velocity (~3.5 ms exponential slew)
-        let slew = 1.0 - (-1.0 / (0.0035 * f64::from(self.output_rate))).exp();
+        // Smooth through-zero scratch velocity (~3.5 ms exponential slew, precomputed in new())
         let target_scratch = f64::from(self.scratch_vel);
-        self.scratch_vel_smooth += (target_scratch - self.scratch_vel_smooth) * slew;
+        self.scratch_vel_smooth += (target_scratch - self.scratch_vel_smooth) * self.scratch_slew;
 
         let choke_step = 1.0 / ((CHOKE_FADE_MS * 0.001 * self.output_rate).max(1.0));
 

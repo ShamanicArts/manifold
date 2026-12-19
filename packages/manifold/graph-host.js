@@ -791,7 +791,7 @@ export class BrowserGraphHost {
 
   uploadNodeResource(nodeId, { slot = 0, kind, meta = [], data }) {
     if (this.#preparedRuntime) {
-      return Promise.reject(new Error('Generic node resource upload requires worklet execution'));
+      return this.#preparedRuntime.uploadNodeResource(nodeId, { slot, kind, meta, data });
     }
     const metaArr = meta instanceof Float32Array ? new Float32Array(meta) : Float32Array.from(meta);
     const dataArr = data instanceof Float32Array ? new Float32Array(data) : Float32Array.from(data);

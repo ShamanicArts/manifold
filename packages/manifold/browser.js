@@ -91,6 +91,9 @@ function player(context, host, close, extra = {}) {
     onControl: (listener) => host.onControl(listener),
     readMeters: (processorOrKey, count) => host.readMeters(processorOrKey, count),
     sendCommand: (processorOrKey, opcode, args) => host.sendCommand(processorOrKey, opcode, args),
+    uploadResource: (processorOrKey, options) => host.uploadResource(processorOrKey, options),
+    replaceSample: (processorOrKey, pcm, sourceRate) =>
+      host.replaceSample(processorOrKey, pcm, sourceRate),
     exportResource: (processorOrKey, options) => host.exportResource(processorOrKey, options),
     snapshotLoop: (processorOrKey) => host.snapshotLoop(processorOrKey),
     captureWindow: (processorOrKey, window) => host.captureWindow(processorOrKey, window),
