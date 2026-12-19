@@ -54,6 +54,8 @@ pub const CMD_SLICER_SET_SLICE: u32 = 11;
 pub const CMD_SLICER_AUTO_SLICE: u32 = 12;
 pub const CMD_SLICER_EQUAL_SLICES: u32 = 13;
 pub const CMD_SLICER_TRIGGER_SLICE: u32 = 14;
+pub const CMD_SLICER_SET_SLICE_EXT: u32 = 15;
+pub const CMD_SLICER_SET_ALL_SLICES: u32 = 16;
 
 fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) -> CustomParamSpec {
     let mut p = CustomParamSpec::float(id, name, name, min, max, default, "");
@@ -678,12 +680,22 @@ impl CustomNode for SampleSlicerNode {
                     return false;
                 }
                 let index = args[0].round() as usize;
+                let prev = self.slicer.slice(index).unwrap_or_default();
                 let start = args[1];
                 let end = args[2];
-                let reverse = args.get(3).copied().unwrap_or(0.0) >= 0.5;
-                let gain = args.get(4).copied().unwrap_or(1.0);
-                let pitch = args.get(5).copied().unwrap_or(0.0);
-                let choke_group = args.get(6).copied().unwrap_or(1.0).round().clamp(0.0, 8.0) as u8;
+                let reverse = args
+                    .get(3)
+                    .copied()
+                    .unwrap_or(if prev.reverse { 1.0 } else { 0.0 })
+                    >= 0.5;
+                let gain = args.get(4).copied().unwrap_or(prev.gain);
+                let pitch = args.get(5).copied().unwrap_or(prev.pitch_semitones);
+                let choke_group = args
+                    .get(6)
+                    .copied()
+                    .unwrap_or(f32::from(prev.choke_group))
+                    .round()
+                    .clamp(0.0, 8.0) as u8;
                 self.slicer.set_slice(
                     index,
                     crate::sample_slicer::SliceDef {
@@ -693,8 +705,37 @@ impl CustomNode for SampleSlicerNode {
                         gain,
                         pitch_semitones: pitch,
                         choke_group,
+                        ..prev
                     },
                 )
+            }
+            CMD_SLICER_SET_SLICE_EXT => {
+                if args.len() < 11 || !args[0].is_finite() || args[0] < 0.0 {
+                    return false;
+                }
+                let index = args[0].round() as usize;
+                self.slicer.set_slice(
+                    index,
+                    crate::sample_slicer::SliceDef {
+                        start: args[1],
+                        end: args[2],
+                        reverse: args[3] >= 0.5,
+                        gain: args[4],
+                        pitch_semitones: args[5],
+                        choke_group: args[6].round().clamp(0.0, 8.0) as u8,
+                        filter: args[7],
+                        attack_ms: args[8],
+                        release_ms: args[9],
+                        stretch: args[10],
+                    },
+                )
+            }
+            CMD_SLICER_SET_ALL_SLICES => {
+                if args.len() < 6 {
+                    return false;
+                }
+                self.slicer
+                    .set_all_slices_sculpt(args[0], args[1], args[2], args[3], args[4], args[5])
             }
             CMD_SLICER_AUTO_SLICE => {
                 let count = args
@@ -835,11 +876,14 @@ pub fn sample_slicer_factory() -> SampleSlicerFactory {
             param(4, "oneShot", 0.0, 1.0, 1.0, true),
             param(5, "sliceCount", 1.0, 32.0, 16.0, true),
             param(6, "baseNote", 0.0, 96.0, 60.0, true),
-            param(7, "attackMs", 0.2, 50.0, 1.5, false),
-            param(8, "releaseMs", 1.0, 200.0, 6.0, false),
+            param(7, "attackMs", 0.2, 150.0, 1.5, false),
+            param(8, "releaseMs", 1.0, 400.0, 6.0, false),
             param(9, "gain", 0.0, 2.0, 1.0, false),
             param(10, "loopSlice", 0.0, 1.0, 0.0, true),
             param(11, "playStart", 0.0, 0.95, 0.0, false),
+            param(12, "scratchVelocity", -3.0, 3.0, 1.0, false),
+            param(13, "scratchEngage", 0.0, 1.0, 0.0, true),
+            param(14, "stretch", 0.25, 2.0, 1.0, false),
         ],
     })
 }

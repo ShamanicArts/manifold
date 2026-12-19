@@ -700,6 +700,9 @@ const NODE_PRESENTATION = {
       { id: 9, label: 'Gain' },
       { id: 10, label: 'Loop slice', choices: ['Off', 'Loop'] },
       { id: 11, label: 'Play start' },
+      { id: 12, label: 'Scratch velocity', unit: 'x' },
+      { id: 13, label: 'Scratch engage', choices: ['Off', 'Scratch'] },
+      { id: 14, label: 'Stretch', unit: 'x' },
     ],
   },
   granulator: {
