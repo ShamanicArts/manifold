@@ -884,6 +884,7 @@ pub fn sample_slicer_factory() -> SampleSlicerFactory {
             param(12, "scratchVelocity", -3.0, 3.0, 1.0, false),
             param(13, "scratchEngage", 0.0, 1.0, 0.0, true),
             param(14, "stretch", 0.25, 2.0, 1.0, false),
+            param(15, "stretchMode", 0.0, 4.0, 0.0, true),
         ],
     })
 }

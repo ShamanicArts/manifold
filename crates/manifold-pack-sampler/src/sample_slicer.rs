@@ -31,9 +31,17 @@ pub const PARAM_PLAY_START: u32 = 11;
 pub const PARAM_SCRATCH_VEL: u32 = 12;
 pub const PARAM_SCRATCH_ENGAGE: u32 = 13;
 pub const PARAM_STRETCH: u32 = 14;
+pub const PARAM_STRETCH_MODE: u32 = 15;
+
+pub const STRETCH_MODE_AKAI: u8 = 0;
+pub const STRETCH_MODE_BEATS: u8 = 1;
+pub const STRETCH_MODE_WSOLA: u8 = 2;
+pub const STRETCH_MODE_TEXTURE: u8 = 3;
+pub const STRETCH_MODE_TAPE: u8 = 4;
 
 const CHOKE_FADE_MS: f32 = 2.5;
 const GRAIN_WINDOW_MS: f64 = 30.0;
+const BEATS_TRANSIENT_MS: f64 = 28.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SliceDef {
@@ -159,6 +167,8 @@ struct Voice {
     grain_phase: f64,
     grain_anchor_a: f64,
     grain_anchor_b: f64,
+    grain_rng: u32,
+    samples_played: u32,
     svf: StereoSvf,
     env: f32,
     age: u64,
@@ -185,6 +195,8 @@ impl Default for Voice {
             grain_phase: 0.0,
             grain_anchor_a: 0.0,
             grain_anchor_b: 0.0,
+            grain_rng: 0x1234_5678,
+            samples_played: 0,
             svf: StereoSvf::default(),
             env: 0.0,
             age: 0,
@@ -218,6 +230,7 @@ pub struct SampleSlicer {
     scratch_vel_smooth: f64,
     scratch_engage: bool,
     global_stretch: f32,
+    stretch_mode: u8,
 
     // Live meters (updated on audio thread, zero alloc)
     meter_playhead: f32,
@@ -258,6 +271,7 @@ impl SampleSlicer {
             scratch_vel_smooth: 1.0,
             scratch_engage: false,
             global_stretch: 1.0,
+            stretch_mode: STRETCH_MODE_AKAI,
             meter_playhead: 0.0,
             meter_active_slice: -1.0,
             meter_active_voices: 0.0,
@@ -643,6 +657,10 @@ impl SampleSlicer {
                 self.global_stretch = value.clamp(0.25, 2.0);
                 true
             }
+            PARAM_STRETCH_MODE => {
+                self.stretch_mode = (value.round() as i32).clamp(0, 4) as u8;
+                true
+            }
             _ => false,
         }
     }
@@ -664,6 +682,7 @@ impl SampleSlicer {
             PARAM_SCRATCH_VEL => Some(self.scratch_vel),
             PARAM_SCRATCH_ENGAGE => Some(if self.scratch_engage { 1.0 } else { 0.0 }),
             PARAM_STRETCH => Some(self.global_stretch),
+            PARAM_STRETCH_MODE => Some(f32::from(self.stretch_mode)),
             _ => None,
         }
     }
@@ -814,6 +833,11 @@ impl SampleSlicer {
             grain_phase: 0.0,
             grain_anchor_a: init_pos,
             grain_anchor_b: init_pos,
+            grain_rng: (self.voice_counter as u32)
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223)
+                ^ ((slice_idx as u32) << 16),
+            samples_played: 0,
             svf,
             env: 0.0,
             age: self.voice_counter,
@@ -861,6 +885,50 @@ impl SampleSlicer {
         (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
     }
 
+    /// Bounded zero-allocation WSOLA cross-correlation search: aligns the next grain anchor
+    /// within `±search_frames` to match the outgoing head's waveform phase cleanly.
+    #[allow(clippy::too_many_arguments)]
+    fn find_wsola_anchor(
+        pcm: &[f32],
+        max_idx: usize,
+        ref_pos: f64,
+        target: f64,
+        lo: f64,
+        hi: f64,
+        dir: f64,
+        search_frames: f64,
+    ) -> f64 {
+        let mut best_pos = target.clamp(lo, hi);
+        let mut best_score = f32::NEG_INFINITY;
+        const OFFSETS: i32 = 12;
+        const TAPS: usize = 12;
+        const TAP_STRIDE: f64 = 6.0;
+        let step = (search_frames / f64::from(OFFSETS)).max(2.0);
+
+        for k in -OFFSETS..=OFFSETS {
+            let cand = (target + f64::from(k) * step).clamp(lo, hi);
+            let mut dot = 0.0f32;
+            let mut ea = 1e-6f32;
+            let mut eb = 1e-6f32;
+            for t in 0..TAPS {
+                let d = dir * (t as f64) * TAP_STRIDE;
+                let (rl, rr) = Self::read_linear(pcm, max_idx, (ref_pos + d).clamp(lo, hi));
+                let (cl, cr) = Self::read_linear(pcm, max_idx, (cand + d).clamp(lo, hi));
+                let r_m = (rl + rr) * 0.5;
+                let c_m = (cl + cr) * 0.5;
+                dot += r_m * c_m;
+                ea += r_m * r_m;
+                eb += c_m * c_m;
+            }
+            let score = dot / (ea * eb).sqrt();
+            if score > best_score {
+                best_score = score;
+                best_pos = cand;
+            }
+        }
+        best_pos
+    }
+
     #[inline]
     pub fn process_sample(&mut self, speed_cv: Option<f32>) -> [f32; 2] {
         let frames = self.sample_frames();
@@ -884,8 +952,6 @@ impl SampleSlicer {
         self.scratch_vel_smooth += (target_scratch - self.scratch_vel_smooth) * slew;
 
         let choke_step = 1.0 / ((CHOKE_FADE_MS * 0.001 * self.output_rate).max(1.0));
-        let grain_len = (GRAIN_WINDOW_MS * 0.001 * f64::from(self.source_rate)).max(64.0);
-        let grain_inc = 1.0 / ((GRAIN_WINDOW_MS * 0.001 * f64::from(self.output_rate)).max(64.0));
 
         let pcm = self.stereo.as_slice();
         let max_idx = frames - 1;
@@ -936,39 +1002,111 @@ impl SampleSlicer {
             }
 
             let eff_stretch = f64::from((voice.stretch * self.global_stretch).clamp(0.25, 2.0));
-            let use_grain = !self.scratch_engage && (eff_stretch - 1.0).abs() > 0.025;
+            let stretch_active = !self.scratch_engage && (eff_stretch - 1.0).abs() > 0.025;
+            let mode = self.stretch_mode;
+            let beats_transient_frames = ((BEATS_TRANSIENT_MS * 0.001) * f64::from(sr)) as u32;
+            let in_beats_transient =
+                mode == STRETCH_MODE_BEATS && voice.samples_played < beats_transient_frames;
+            let use_grain = stretch_active && mode != STRETCH_MODE_TAPE && !in_beats_transient;
 
             let (raw_l, raw_r) = if use_grain {
-                // Akai S950-style dual-head Hann micro-grain timestretch:
-                // macro cursor moves at `speed * eff_stretch`, while each 30 ms grain reads at pitch-preserving rate.
+                let mode_grain_ms = match mode {
+                    STRETCH_MODE_WSOLA => 42.0,
+                    STRETCH_MODE_BEATS => 36.0,
+                    STRETCH_MODE_TEXTURE => 24.0,
+                    _ => GRAIN_WINDOW_MS,
+                };
+                let mode_grain_len = ((mode_grain_ms * 0.001) * f64::from(sr)).max(64.0);
+                let mode_grain_inc = 1.0 / mode_grain_len;
                 let dir = if voice.reverse { -1.0 } else { 1.0 };
+                let lo = voice.start_frame;
+                let hi = (voice.end_frame - 1.0).max(lo);
+
                 let ph_a = voice.grain_phase;
                 let ph_b = (ph_a + 0.5).fract();
-                let win_a = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph_a).cos();
-                let win_b = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph_b).cos();
-                let pos_a = (voice.grain_anchor_a + dir * ph_a * grain_len)
-                    .clamp(voice.start_frame, voice.end_frame - 1.0);
-                let pos_b = (voice.grain_anchor_b + dir * ph_b * grain_len)
-                    .clamp(voice.start_frame, voice.end_frame - 1.0);
-                let (la, ra) = Self::read_linear(pcm, max_idx, pos_a);
-                let (lb, rb) = Self::read_linear(pcm, max_idx, pos_b);
-                let wa = win_a as f32;
-                let wb = win_b as f32;
+                let win_a = (0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph_a).cos()) as f32;
+                let win_b = (0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph_b).cos()) as f32;
 
-                let next_phase = voice.grain_phase + grain_inc * voice.rate_ratio * global_pitch;
+                let pos_a = (voice.grain_anchor_a + dir * ph_a * mode_grain_len).clamp(lo, hi);
+                let pos_b = (voice.grain_anchor_b + dir * ph_b * mode_grain_len).clamp(lo, hi);
+
+                let (la, ra, lb, rb) = if mode == STRETCH_MODE_TEXTURE {
+                    let st_off = dir * (0.0045 * f64::from(sr));
+                    let (la, _) = Self::read_linear(pcm, max_idx, pos_a);
+                    let (_, ra) = Self::read_linear(pcm, max_idx, (pos_a + st_off).clamp(lo, hi));
+                    let (lb, _) = Self::read_linear(pcm, max_idx, pos_b);
+                    let (_, rb) = Self::read_linear(pcm, max_idx, (pos_b - st_off).clamp(lo, hi));
+                    (la, ra, lb, rb)
+                } else {
+                    let (la, ra) = Self::read_linear(pcm, max_idx, pos_a);
+                    let (lb, rb) = Self::read_linear(pcm, max_idx, pos_b);
+                    (la, ra, lb, rb)
+                };
+
+                let next_phase =
+                    voice.grain_phase + mode_grain_inc * voice.rate_ratio * global_pitch;
+                let search_frames = 0.005 * f64::from(sr);
+                let jitter_frames = 0.014 * f64::from(sr);
                 if next_phase >= 1.0 {
                     voice.grain_phase = next_phase.fract();
-                    voice.grain_anchor_a = voice.position;
+                    voice.grain_anchor_a = match mode {
+                        STRETCH_MODE_WSOLA => Self::find_wsola_anchor(
+                            pcm,
+                            max_idx,
+                            pos_b,
+                            voice.position,
+                            lo,
+                            hi,
+                            dir,
+                            search_frames,
+                        ),
+                        STRETCH_MODE_TEXTURE => {
+                            voice.grain_rng = voice
+                                .grain_rng
+                                .wrapping_mul(1_664_525)
+                                .wrapping_add(1_013_904_223);
+                            let u = (f64::from(voice.grain_rng >> 8) / 16_777_216.0) * 2.0 - 1.0;
+                            (voice.position + u * jitter_frames).clamp(lo, hi)
+                        }
+                        _ => voice.position,
+                    };
                 } else {
                     if voice.grain_phase < 0.5 && next_phase >= 0.5 {
-                        voice.grain_anchor_b = voice.position;
+                        voice.grain_anchor_b = match mode {
+                            STRETCH_MODE_WSOLA => Self::find_wsola_anchor(
+                                pcm,
+                                max_idx,
+                                pos_a,
+                                voice.position,
+                                lo,
+                                hi,
+                                dir,
+                                search_frames,
+                            ),
+                            STRETCH_MODE_TEXTURE => {
+                                voice.grain_rng = voice
+                                    .grain_rng
+                                    .wrapping_mul(1_664_525)
+                                    .wrapping_add(1_013_904_223);
+                                let u =
+                                    (f64::from(voice.grain_rng >> 8) / 16_777_216.0) * 2.0 - 1.0;
+                                (voice.position + u * jitter_frames).clamp(lo, hi)
+                            }
+                            _ => voice.position,
+                        };
                     }
                     voice.grain_phase = next_phase;
                 }
-                (la * wa + lb * wb, ra * wa + rb * wb)
+                (la * win_a + lb * win_b, ra * win_a + rb * win_b)
             } else {
+                if in_beats_transient {
+                    voice.grain_anchor_a = voice.position;
+                    voice.grain_anchor_b = voice.position;
+                    voice.grain_phase = 0.0;
+                }
                 Self::read_linear(pcm, max_idx, voice.position)
             };
+            voice.samples_played = voice.samples_played.saturating_add(1);
 
             let (filt_l, filt_r) = voice.svf.process_bipolar(raw_l, raw_r, voice.filter, sr);
 
@@ -1010,8 +1148,14 @@ impl SampleSlicer {
                 }
                 voice.position = voice.position.clamp(0.0, frames_f64 - 1.0);
             } else {
-                let step =
-                    voice.rate_ratio * speed_mult * if use_grain { eff_stretch } else { 1.0 };
+                let cursor_scale = if in_beats_transient {
+                    1.0
+                } else if stretch_active {
+                    eff_stretch
+                } else {
+                    1.0
+                };
+                let step = voice.rate_ratio * speed_mult * cursor_scale;
                 if voice.reverse {
                     voice.position -= step;
                     if voice.position <= voice.start_frame {
@@ -1322,5 +1466,35 @@ mod tests {
             let _ = slicer.process_sample(None);
         }
         assert_eq!(slicer.meter(2), Some(1.0));
+    }
+
+    #[test]
+    fn all_five_stretch_modes_render_finite_audible_audio() {
+        for mode in 0..=4 {
+            let mut slicer = SampleSlicer::new(48_000.0);
+            assert!(slicer.load_stereo(make_tone_break(48_000, 260.0), 48_000.0));
+            assert!(slicer.set_equal_slices(4));
+            assert!(slicer.set_parameter(PARAM_STRETCH, 0.5));
+            assert!(slicer.set_parameter(PARAM_STRETCH_MODE, mode as f32));
+            assert_eq!(
+                slicer.target_parameter(PARAM_STRETCH_MODE),
+                Some(mode as f32)
+            );
+            slicer.event(EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 127,
+            });
+            let mut peak = 0.0f32;
+            for _ in 0..10_000 {
+                let [l, r] = slicer.process_sample(None);
+                assert!(
+                    l.is_finite() && r.is_finite(),
+                    "mode {mode} produced non-finite"
+                );
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+            assert!(peak > 0.15, "mode {mode} produced silent output: {peak}");
+        }
     }
 }
