@@ -224,7 +224,11 @@ pub fn draw_toggle_themed(
             Align2::LEFT_CENTER,
             label,
             font,
-            if on { theme.text } else { theme.text_muted },
+            if on || response.hovered() {
+                theme.text
+            } else {
+                theme.well_text_muted
+            },
         );
     } else {
         let led = Pos2::new(rect.left() + 11.0, rect.center().y);
@@ -241,7 +245,11 @@ pub fn draw_toggle_themed(
             Align2::LEFT_CENTER,
             label,
             font,
-            if on { theme.text } else { theme.text_muted },
+            if on || response.hovered() {
+                theme.text
+            } else {
+                theme.well_text_muted
+            },
         );
     }
     rect
@@ -282,7 +290,7 @@ pub fn draw_segmented_themed(
     }
     let bg = parse_hex(&component.style.background, theme.well);
     let selected_bg = resolve_palette(component, theme, None).colour;
-    let text_col = parse_hex(&component.style.text, theme.text_muted);
+    let text_col = parse_hex(&component.style.text, theme.well_text_muted);
     let r = theme.control_radius;
     let painter = ui.painter();
     painter.rect_filled(rect, r, bg);
