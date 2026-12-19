@@ -103,9 +103,9 @@ const SPECTRAL_TYPES = Object.freeze([
 // `packs/manifold-main.wasm` over `manifold-node-v1` resource/command ports.
 const MAIN_TYPES = Object.freeze(['main-voice-bank']);
 
-// Sampler nodes (`manifold/sample-region`, `manifold/sample-instrument`) served by
-// `packs/manifold-sampler.wasm` over `manifold-node-v1` resource/command ports.
-const SAMPLER_TYPES = Object.freeze(['sample-instrument', 'sample-region']);
+// Sampler nodes (`manifold/sample-region`, `manifold/sample-instrument`, `manifold/sample-slicer`)
+// served by `packs/manifold-sampler.wasm` over `manifold-node-v1` resource/command ports.
+const SAMPLER_TYPES = Object.freeze(['sample-instrument', 'sample-region', 'sample-slicer']);
 
 // Looper & retrospective-capture nodes served by `packs/manifold-looper.wasm`
 // over `manifold-node-v1` resource/command/meter/transfer ports.

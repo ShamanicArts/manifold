@@ -264,6 +264,65 @@ export class LiveGraphSession {
     });
   }
 
+  /**
+   * High-frequency control path: validates and pushes a single parameter without
+   * cloning the workspace or serializing embedded sample assets on every tick.
+   */
+  setParameterPathFast(path, value, skipIf = null) {
+    if (!this.#applyParameter)
+      fail('parameter-unavailable', 'Prepared host has no parameter adapter');
+    return this.#enqueue(async () => {
+      const endpoint = this.#graph.findParameter(path);
+      if (!endpoint) fail('unknown-parameter-path', `Unknown project parameter: ${path}`);
+      if (skipIf?.()) return { skipped: true, value };
+      if (!Number.isFinite(value) || value < endpoint.min || value > endpoint.max) {
+        fail('invalid-parameter', `Invalid project parameter: ${path}`);
+      }
+      const node = this.#graph.find(endpoint.nodeId);
+      if (!node) fail('missing-node', `Parameter node ${endpoint.nodeId} is unavailable`);
+      const accepted = await this.#applyParameter({
+        nodeId: endpoint.nodeId,
+        id: endpoint.id,
+        value,
+      });
+      if (accepted === false)
+        fail('host-rejected-parameter', 'Prepared host rejected the parameter');
+      this.#graph.setParameter(node, endpoint.id, value);
+      this.#revision++;
+      return { skipped: false, value };
+    });
+  }
+
+  /**
+   * High-frequency batch control path: pushes a parameter group directly to the
+   * audio host without cloning the workspace or copying sample assets.
+   */
+  setParametersFast(edits) {
+    if (!this.#applyParameterBatch)
+      fail('batch-unavailable', 'Prepared host has no parameter batch adapter');
+    return this.#enqueue(async () => {
+      if (!Array.isArray(edits) || edits.length < 1) {
+        fail('invalid-parameter-batch', 'Parameter batch must contain at least one edit');
+      }
+      const resolved = [];
+      for (const edit of edits) {
+        const node = this.#graph.find(edit.nodeId);
+        if (!node) fail('missing-node', `Parameter node ${edit.nodeId} is unavailable`);
+        resolved.push({ node, nodeId: edit.nodeId, id: edit.id, value: edit.value });
+      }
+      const accepted = await this.#applyParameterBatch(
+        resolved.map(({ nodeId, id, value }) => ({ nodeId, id, value })),
+      );
+      if (accepted === false)
+        fail('host-rejected-parameter-batch', 'Prepared host rejected the parameter batch');
+      for (const { node, id, value } of resolved) {
+        this.#graph.setParameter(node, id, value);
+      }
+      this.#revision++;
+      return resolved.map(({ value }) => value);
+    });
+  }
+
   async #parameterChange(nodeId, id, value, control = null) {
     const staged = this.#graph.fork();
     if (control) staged.setControl(control.path, control.value);

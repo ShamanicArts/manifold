@@ -197,6 +197,7 @@ const PREPARED_EVENT_TARGETS = new Set([
   'voice-synth',
   'sample-region',
   'sample-instrument',
+  'sample-slicer',
   'control-input',
   'link-clock',
 ]);

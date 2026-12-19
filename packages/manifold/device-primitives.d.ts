@@ -127,6 +127,7 @@ export {
   sampleHold,
   sampleInstrument,
   sampleRegion,
+  sampleSlicer,
   shimmer,
   signalAnalysis,
   sineBank,

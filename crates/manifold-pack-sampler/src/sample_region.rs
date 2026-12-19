@@ -46,7 +46,28 @@ impl ValidatedStereo {
     }
 }
 
+impl PreparedStereo {
+    pub(crate) fn from_parts(stereo: Arc<Vec<f32>>, source_rate: f32) -> Self {
+        Self {
+            stereo,
+            source_rate,
+        }
+    }
+
+    pub(crate) fn stereo_arc(&self) -> Arc<Vec<f32>> {
+        Arc::clone(&self.stereo)
+    }
+
+    pub(crate) fn source_rate(&self) -> f32 {
+        self.source_rate
+    }
+}
+
 impl RetiredStereo {
+    pub(crate) fn from_arc(stereo: Arc<Vec<f32>>) -> Self {
+        Self { stereo }
+    }
+
     pub fn frames(&self) -> usize {
         self.stereo.len() / 2
     }

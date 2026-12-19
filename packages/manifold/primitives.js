@@ -131,6 +131,7 @@ export const ringModulator = getPrimitive('ring-modulator');
 export const sampleHold = getPrimitive('sample-hold');
 export const sampleInstrument = getPrimitive('sample-instrument');
 export const sampleRegion = getPrimitive('sample-region');
+export const sampleSlicer = getPrimitive('sample-slicer');
 export const shimmer = getPrimitive('shimmer');
 export const signalAnalysis = getPrimitive('signal-analysis');
 export const sineBank = getPrimitive('sine-bank');
