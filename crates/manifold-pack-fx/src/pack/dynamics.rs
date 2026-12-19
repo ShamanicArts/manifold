@@ -65,6 +65,8 @@ pub fn compressor_factory() -> CompressorFactory {
         parameters: vec![
             param(0, "thresholdDb", -60.0_f32, 0.0_f32, -12.0_f32, false),
             param(1, "ratio", 1.0_f32, 100.0_f32, 4.0_f32, false),
+            param(2, "attackMs", 0.01_f32, 500.0_f32, 10.0_f32, false),
+            param(3, "releaseMs", 1.0_f32, 5000.0_f32, 100.0_f32, false),
             param(5, "makeupDb", 0.0_f32, 40.0_f32, 0.0_f32, false),
             param(10, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
             param(11, "sidechain", 0.0_f32, 1.0_f32, 0.0_f32, true),
