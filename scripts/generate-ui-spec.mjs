@@ -139,6 +139,8 @@ function emitRust() {
             accent: ${rgbRust(t.accent)},
             accent_alt: ${rgbRust(t.accentAlt)},
             accent_ink: ${rgbRust(t.ink.accentInk)},
+            accent_text: ${rgbRust(t.ink.accentText ?? t.accent)},
+            well_accent: ${rgbRust(t.ink.wellAccent ?? t.accent)},
             live: ${rgbRust(t.status.live)},
             warn: ${rgbRust(t.status.warn)},
             err: ${rgbRust(t.status.err)},

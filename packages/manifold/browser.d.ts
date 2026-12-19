@@ -23,6 +23,10 @@ export interface StartInstrumentOptions extends BrowserDeviceOptions {
   context?: AudioContext;
   /** Defaults to the context's destination. */
   output?: AudioNode;
+  /** AudioContext latency hint when creating a new context (defaults to 'playback' for xrun resilience on modest laptops). */
+  latencyHint?: AudioContextLatencyCategory | number;
+  /** Optional AudioContext sample rate when creating a new context. */
+  sampleRate?: number;
 }
 
 export interface StartEffectOptions extends StartInstrumentOptions {

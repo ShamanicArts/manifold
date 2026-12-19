@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -130,6 +130,7 @@
     "browser.d.ts",
     "sab-ring.js",
     "sab-ring.d.ts",
+    "sab-telemetry.js",
     "package.js",
     "package.d.ts",
     "analysis.js",

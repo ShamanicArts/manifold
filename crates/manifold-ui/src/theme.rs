@@ -63,6 +63,8 @@ pub struct Theme {
     pub accent: Color32,
     pub accent_alt: Color32,
     pub accent_ink: Color32,
+    pub accent_text: Color32,
+    pub well_accent: Color32,
     pub live: Color32,
     pub warn: Color32,
     pub err: Color32,
@@ -305,6 +307,12 @@ impl Theme {
         }
         if let Some(c) = pick_color(obj, Some("ink"), "accentInk") {
             t.accent_ink = c;
+        }
+        if let Some(c) = pick_color(obj, Some("ink"), "accentText") {
+            t.accent_text = c;
+        }
+        if let Some(c) = pick_color(obj, Some("ink"), "wellAccent") {
+            t.well_accent = c;
         }
         if let Some(c) = pick_color(obj, None, "accent") {
             t.accent = c;

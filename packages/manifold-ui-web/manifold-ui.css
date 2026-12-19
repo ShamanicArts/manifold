@@ -24,6 +24,8 @@
   --mf-accent: #38bdf8;
   --mf-accent-alt: #a78bfa;
   --mf-accent-ink: #09111a;
+  --mf-accent-text: #38bdf8;
+  --mf-well-accent: #38bdf8;
   --mf-accent-soft: rgba(56, 189, 248, 0.16);
   --mf-accent-glow: rgba(56, 189, 248, 0.22);
   --mf-selection: rgba(56, 189, 248, 0.2);
@@ -119,7 +121,7 @@ body.mf-app {
   font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--mf-accent);
+  color: var(--mf-well-accent);
   padding: 2px 5px;
   border: 1px solid var(--mf-border-strong);
   border-radius: var(--mf-radius-control);

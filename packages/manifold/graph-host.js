@@ -838,6 +838,11 @@ export class BrowserGraphHost {
     });
   }
 
+  /** Lock-free SAB audio-tap read when running in prepared mode; returns null before first snapshot or in worklet mode. */
+  readAudioTap(nodeId, frames = 512) {
+    return this.#preparedRuntime ? this.#preparedRuntime.readAudioTap(nodeId, frames) : null;
+  }
+
   #rejectAll(error) {
     for (const [requestId, pending] of this.#pending) {
       clearTimeout(pending.timeout);
