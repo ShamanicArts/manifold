@@ -35,6 +35,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 }
 
 pub struct Compressor {
+    sample_rate: f32,
     params: [f32; PARAM_COUNT],
     attack_coefficient: f32,
     release_coefficient: f32,
@@ -53,18 +54,18 @@ impl Compressor {
             assert!(set_value(&mut params, id as u32, value));
         }
         Self {
-            attack_coefficient: Self::timing_coefficient(sample_rate, params[2]),
-            release_coefficient: Self::timing_coefficient(sample_rate, params[3]),
+            sample_rate: sample_rate.max(1.0),
+            attack_coefficient: Self::timing_coefficient(sample_rate.max(1.0), params[2]),
+            release_coefficient: Self::timing_coefficient(sample_rate.max(1.0), params[3]),
             params,
             envelope: 0.0,
         }
     }
 
-    /// Legacy graph preparation refreshes timing coefficients while retaining
-    /// the detector envelope. A public attack/release setter alone does not.
     pub fn reprepare(&mut self, sample_rate: f32) {
-        self.attack_coefficient = Self::timing_coefficient(sample_rate, self.params[2]);
-        self.release_coefficient = Self::timing_coefficient(sample_rate, self.params[3]);
+        self.sample_rate = sample_rate.max(1.0);
+        self.attack_coefficient = Self::timing_coefficient(self.sample_rate, self.params[2]);
+        self.release_coefficient = Self::timing_coefficient(self.sample_rate, self.params[3]);
     }
 
     pub fn reset(&mut self) {
@@ -77,8 +78,15 @@ impl Compressor {
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        // Legacy attack/release setters do not rebuild prepared coefficients.
-        set_value(&mut self.params, id, value)
+        if !set_value(&mut self.params, id, value) {
+            return false;
+        }
+        if id == 2 {
+            self.attack_coefficient = Self::timing_coefficient(self.sample_rate, self.params[2]);
+        } else if id == 3 {
+            self.release_coefficient = Self::timing_coefficient(self.sample_rate, self.params[3]);
+        }
+        true
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
@@ -164,5 +172,43 @@ mod tests {
         assert!(out_left[511] < 0.9 && out_right[511] < 0.7);
         assert!(compressor.gain_reduction_db() < 0.0);
         assert!(!compressor.set_parameter(0, f32::NAN));
+    }
+
+    #[test]
+    fn live_attack_and_release_update_envelope_response() {
+        let measure = |attack_ms: f32, release_ms: f32| -> (f32, f32) {
+            let mut comp = Compressor::new(48_000.0, defaults());
+            assert!(comp.set_parameter(0, -24.0));
+            assert!(comp.set_parameter(1, 10.0));
+            assert!(comp.set_parameter(2, attack_ms));
+            assert!(comp.set_parameter(3, release_ms));
+            let burst = [0.9; 240]; // 5 ms burst
+            let mut out_l = [0.0; 240];
+            let mut out_r = [0.0; 240];
+            comp.process_planar([&burst, &burst], [&mut out_l, &mut out_r]);
+            let after_attack_gr = comp.gain_reduction_db();
+
+            let silence = [0.0; 1_200]; // 25 ms silence
+            let mut sil_l = [0.0; 1_200];
+            let mut sil_r = [0.0; 1_200];
+            comp.process_planar([&silence, &silence], [&mut sil_l, &mut sil_r]);
+            let after_release_gr = comp.gain_reduction_db();
+            (after_attack_gr, after_release_gr)
+        };
+
+        let (fast_atk, fast_rel) = measure(0.5, 5.0);
+        let (slow_atk, slow_rel) = measure(120.0, 500.0);
+        // Fast attack clamps much harder (more negative dB) after 5 ms than slow attack.
+        assert!(
+            fast_atk < slow_atk - 5.0,
+            "expected fast attack to compress deeper: fast={fast_atk} slow={slow_atk}"
+        );
+        // Fast release recovers much closer to 0 dB after 25 ms silence than slow release.
+        let (_, fast_rel_after_fast_atk) = measure(0.5, 5.0);
+        let (_, slow_rel_after_fast_atk) = measure(0.5, 500.0);
+        assert!(
+            fast_rel_after_fast_atk > slow_rel_after_fast_atk + 5.0,
+            "expected fast release to recover faster: fast={fast_rel_after_fast_atk} slow={slow_rel_after_fast_atk} ({fast_rel}, {slow_rel})"
+        );
     }
 }

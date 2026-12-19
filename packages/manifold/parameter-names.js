@@ -532,6 +532,8 @@ export const PARAMETER_NAMES = {
   compressor: {
     0: 'thresholdDb',
     1: 'ratio',
+    2: 'attackMs',
+    3: 'releaseMs',
     5: 'makeupDb',
     10: 'mix',
     11: 'sidechain',

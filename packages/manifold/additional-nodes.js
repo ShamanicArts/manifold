@@ -5,6 +5,8 @@ export const ADDITIONAL_NODES = {
     parameters: [
       { id: 0, label: 'Threshold (dB)' },
       { id: 1, label: 'Ratio' },
+      { id: 2, label: 'Attack (ms)' },
+      { id: 3, label: 'Release (ms)' },
       { id: 5, label: 'Makeup (dB)' },
       { id: 10, label: 'Wet mix' },
       { id: 11, label: 'Sidechain', choices: ['Off', 'On'] },
