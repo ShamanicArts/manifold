@@ -8,7 +8,9 @@ import { MIME, PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
 
 function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
-  const isInst = device.inputs.midi?.signal === 'midi';
+  const hasAudioIn = Object.values(device.inputs ?? {}).some((p) => p?.signal === 'audio');
+  const hasMidiIn = device.inputs.midi?.signal === 'midi';
+  const isInst = hasMidiIn && !hasAudioIn;
   const controls = Object.entries(device.controls ?? {}).map(([key, c]) => ({
     key,
     label: c.label,
@@ -76,6 +78,7 @@ ${uiHead}
     ${hasUiWeb ? '<div id="toggleSlot" style="width: 112px;"></div>' : '<button class="fallback-btn" id="toggle">Start audio</button>'}
   </header>
   <main class="mf-main">
+    ${hasUiWeb && hasAudioIn ? '<div id="auditionHost"></div>' : ''}
     <section class="mf-card">
       <canvas class="mf-scope" id="scope" width="960" height="112"></canvas>
     </section>
@@ -85,13 +88,30 @@ ${uiHead}
 <script type="module">
 import mod from ${JSON.stringify(moduleRelUrl)};
 import { startEffect, startInstrument } from '@shamanicarts/manifold/browser';
-${hasUiWeb ? "import { mountButton, mountDeviceView } from '@shamanicarts/manifold-ui-web';" : ''}
+${hasUiWeb ? "import { mountAuditionBar, mountButton, mountDeviceView } from '@shamanicarts/manifold-ui-web';" : ''}
 const device = mod;
 const specs = ${JSON.stringify(controls)};
+const hasAudioIn = ${JSON.stringify(hasAudioIn)};
+const hasMidiIn = ${JSON.stringify(hasMidiIn)};
 const isInst = ${JSON.stringify(isInst)};
 const hasUiWeb = ${JSON.stringify(hasUiWeb)};
 document.getElementById('mode').textContent = window.crossOriginIsolated ? 'prepared · SAB' : 'worklet';
-let ctx = null, player = null, view = null, analyser = null, stopSrc = null;
+let ctx = null, player = null, view = null, analyser = null, stopSrc = null, wetGain = null, dryBypassGain = null;
+const auditionBar = hasUiWeb && hasAudioIn
+  ? mountAuditionBar(document.getElementById('auditionHost'), {
+      showMidiChords: hasMidiIn,
+      onBypassChange: (bypassed) => {
+        if (!ctx || !wetGain || !dryBypassGain) return;
+        wetGain.gain.setTargetAtTime(bypassed ? 0 : 1, ctx.currentTime, 0.01);
+        dryBypassGain.gain.setTargetAtTime(bypassed ? 1 : 0, ctx.currentTime, 0.01);
+      },
+      onMidi: (ev) => {
+        if (!player) return;
+        if (ev.type === 'noteOn') player.noteOn?.(ev.note, ev.velocity, ev.channel);
+        else player.noteOff?.(ev.note, ev.channel);
+      },
+    })
+  : null;
 const state = Object.fromEntries(specs.map(s => [s.key, s.default]));
 const controlsEl = document.getElementById('controls');
 
@@ -160,8 +180,10 @@ const status = document.getElementById('status');
 let toggleBtn = null;
 async function toggleAudio() {
   if (player) {
+    auditionBar?.stop();
     view?.dispose(); view = null;
     stopSrc?.(); stopSrc = null;
+    wetGain = null; dryBypassGain = null;
     await player.close(); player = null;
     await ctx.close(); ctx = null; analyser = null;
     if (toggleBtn) { toggleBtn.setLabel('Start audio'); toggleBtn.setBg('#0f766e'); }
@@ -179,6 +201,18 @@ async function toggleAudio() {
     analyser.connect(ctx.destination);
     if (isInst) {
       player = await startInstrument(device, { context: ctx, output: analyser });
+    } else if (auditionBar) {
+      const srcBus = auditionBar.attach(ctx);
+      wetGain = ctx.createGain();
+      dryBypassGain = ctx.createGain();
+      const bypassed = auditionBar.getState().bypassed;
+      wetGain.gain.value = bypassed ? 0 : 1;
+      dryBypassGain.gain.value = bypassed ? 1 : 0;
+      srcBus.connect(dryBypassGain);
+      dryBypassGain.connect(analyser);
+      wetGain.connect(analyser);
+      player = await startEffect(device, { context: ctx, input: srcBus, output: wetGain });
+      auditionBar.start();
     } else {
       const bus = ctx.createGain(); bus.gain.value = 0.14;
       const oscs = [65.41, 98.0, 155.56, 233.08].map((f) => {

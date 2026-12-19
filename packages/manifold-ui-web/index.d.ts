@@ -252,3 +252,10 @@ export type {
   PerformanceDeckSpec,
   PerformanceDeckHandle,
 } from './chord-pads.js';
+export { buildAuditionBuffer, mountAuditionBar } from './audition-bar.js';
+export type {
+  AuditionSourceKind,
+  AuditionMidiEvent,
+  AuditionBarOptions,
+  AuditionBarHandle,
+} from './audition-bar.js';
