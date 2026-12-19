@@ -292,3 +292,43 @@ test('controls inherit native ranges, merge nested partial options, expose Devic
   assert.ok(json.endpoints.some((e) => e.path === '/warmth'));
   assert.ok(json.endpoints.some((e) => e.path === '/cutoff'));
 });
+
+test('signal inputs sharing a name with parameters stay addressable as audio ports and sidechain ducks in Wasm', async () => {
+  const { createInstrument, compressor, noiseGate, sineBank, oscillator, gain } = await import(
+    '@shamanicarts/manifold'
+  );
+  const { renderDevice } = await import('@shamanicarts/manifold/headless');
+
+  const check = createInstrument({ id: 'port-check', name: 'Port Check' });
+  const ng = check.add('ng', noiseGate);
+  const sb = check.add('sb', sineBank);
+  assert.equal(ng.inputs.sidechain.signal, 'audio');
+  assert.equal(sb.inputs.sync.signal, 'audio');
+
+  const buildDuck = (keyGain) => {
+    const dev = createInstrument({ id: 'sc-duck', name: 'Sidechain Duck' });
+    const carrier = dev.add('carrier', oscillator, { frequency: 220, level: 0.4 });
+    const key = dev.add('key', oscillator, { frequency: 80, level: 0.9 });
+    const keyLvl = dev.add('keyLvl', gain, { level: keyGain });
+    const comp = dev.add('comp', compressor, {
+      thresholdDb: -30,
+      ratio: 10,
+      makeupDb: 0,
+      mix: 1,
+      sidechain: 1,
+    });
+    assert.equal(comp.inputs.sidechain.signal, 'audio');
+    dev.connect(carrier.outputs.out, comp.inputs.audio);
+    dev.connect(key.outputs.out, keyLvl.inputs.audio);
+    dev.connect(keyLvl.outputs.out, comp.inputs.sidechain);
+    dev.connect(comp.outputs.out, dev.outputs.audio);
+    return dev;
+  };
+
+  const unkeyed = await renderDevice(buildDuck(0), { seconds: 0.25 });
+  const keyed = await renderDevice(buildDuck(1), { seconds: 0.25 });
+  assert.ok(
+    keyed.stats.rms < unkeyed.stats.rms * 0.6,
+    `expected loud sidechain to duck carrier: unkeyed=${unkeyed.stats.rms} keyed=${keyed.stats.rms}`,
+  );
+});

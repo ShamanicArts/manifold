@@ -80,6 +80,30 @@ export class NodeHandle {
   input(name) {
     return this.#port('inputs', name);
   }
+  parameterInput(name) {
+    this.graph.assertHandle(this);
+    const described = this.graph.describeNode(this);
+    const param = described.parameters.find((p) => p.name === name);
+    if (!param) {
+      fail('unknown-parameter', `${this.type} has no named parameter ${name}`);
+    }
+    const index = described.inputs.findIndex((port) => port.parameter === param.id);
+    if (index < 0) {
+      fail('unknown-port', `${this.type} has no control input for parameter ${name}`, {
+        nodeId: this.id,
+        direction: 'inputs',
+        name,
+      });
+    }
+    return new PortRef(
+      this.graph,
+      this.id,
+      this.generation,
+      'inputs',
+      index,
+      described.inputs[index],
+    );
+  }
   output(name) {
     return this.#port('outputs', name);
   }

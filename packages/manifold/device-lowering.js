@@ -215,7 +215,7 @@ export function lowerDevice(device, { previous } = {}) {
       const child = context.children.get(target.node);
       return parameterInput(child, child.state.controls.get(target.parameter).target);
     }
-    return context.handles.get(target.node).input(target.parameter);
+    return context.handles.get(target.node).parameterInput(target.parameter);
   }
   const wiredParameters = new Set();
   for (const context of contexts) {
