@@ -2,6 +2,7 @@
 // DSP visual widgets: ADSR envelope editor, multi-band parametric EQ, and live LFO scope.
 // Zero dependencies, bound cleanly to any Manifold Device, and live-reactive to ThemeTokens.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+import { enableTouchSurface } from './touch-drag.js';
 import {
   onThemeChange,
   resolvePalettePair,
@@ -14,10 +15,12 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function setupCanvas(element, className, paintFn) {
   element.classList?.add?.('mf-widget', className);
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
   let resizeObserver = null;
@@ -153,17 +156,19 @@ export function mountAdsr(element, spec = {}) {
     }
 
     ctx.font = `600 9.5px ${theme.typography.mono}`;
-    ctx.fillStyle = colour;
     ctx.textBaseline = 'top';
-    ctx.fillText(title, 6, 5);
+    const fmtMs = (s) => (s < 1 ? `${Math.round(s * 1000)}ms` : `${s.toFixed(2)}s`);
+    const readout = `A ${fmtMs(state.attack)} · D ${fmtMs(state.decay)} · S ${Math.round(state.sustain * 100)}% · R ${fmtMs(state.release)}`;
+    const showTitle =
+      Boolean(title) && ctx.measureText(title).width + ctx.measureText(readout).width + 20 <= w;
+    if (showTitle) {
+      ctx.fillStyle = colour;
+      ctx.textAlign = 'left';
+      ctx.fillText(title, 6, 5);
+    }
     ctx.fillStyle = theme.ink.muted;
     ctx.textAlign = 'right';
-    const fmtMs = (s) => (s < 1 ? `${Math.round(s * 1000)}ms` : `${s.toFixed(2)}s`);
-    ctx.fillText(
-      `A ${fmtMs(state.attack)} · D ${fmtMs(state.decay)} · S ${Math.round(state.sustain * 100)}% · R ${fmtMs(state.release)}`,
-      w - 6,
-      5,
-    );
+    ctx.fillText(readout, w - 6, 5);
     ctx.textAlign = 'left';
 
     strokeRoundedRect(

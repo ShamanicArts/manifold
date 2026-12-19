@@ -75,6 +75,18 @@
       "types": "./audition-bar.d.ts",
       "default": "./audition-bar.js"
     },
+    "./touch-drag": {
+      "types": "./touch-drag.d.ts",
+      "default": "./touch-drag.js"
+    },
+    "./icons": {
+      "types": "./icons.d.ts",
+      "default": "./icons.js"
+    },
+    "./a11y": {
+      "types": "./a11y.d.ts",
+      "default": "./a11y.js"
+    },
     "./bind": {
       "types": "./bind.d.ts",
       "default": "./bind.js"
@@ -159,6 +171,12 @@
     "chord-pads.d.ts",
     "audition-bar.js",
     "audition-bar.d.ts",
+    "touch-drag.js",
+    "touch-drag.d.ts",
+    "icons.js",
+    "icons.d.ts",
+    "a11y.js",
+    "a11y.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",

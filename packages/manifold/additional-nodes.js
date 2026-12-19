@@ -675,7 +675,7 @@ export const ADDITIONAL_NODES = {
   mseg: {
     label: 'MSEG envelope',
     parameters: [
-      { id: 0, label: 'Mode', choices: ['Envelope', 'LoopEnv', 'LFO'] },
+      { id: 0, label: 'Mode', choices: ['Envelope', 'LoopEnv', 'LFO', 'Lookup'] },
       { id: 1, label: 'Rate', unit: 'Hz' },
       { id: 2, label: 'Sync', choices: ['Free', 'Tempo'] },
       {
@@ -840,6 +840,8 @@ export const ADDITIONAL_NODES = {
       { id: 6, label: 'Clip BPM', unit: 'BPM' },
       { id: 7, label: 'Gain', unit: 'dB' },
       { id: 8, label: 'Fade', unit: 'ms' },
+      { id: 9, label: 'Region start', unit: 'beats' },
+      { id: 10, label: 'Region length', unit: 'beats' },
     ],
   },
   'midi-clip': {
@@ -1126,6 +1128,116 @@ export const ADDITIONAL_NODES = {
       { id: 2, label: 'Ref Hz', unit: 'Hz' },
       { id: 3, label: 'Bend range', unit: 'st' },
       { id: 4, label: 'MPE rotate', choices: ['Off', 'On'] },
+    ],
+  },
+  'multiband-split': {
+    label: 'Multiband split',
+    parameters: [
+      { id: 0, label: 'Low xover', unit: 'Hz' },
+      { id: 1, label: 'High xover', unit: 'Hz' },
+    ],
+  },
+  'time-shaper': {
+    label: 'Time shaper',
+    parameters: [
+      { id: 0, label: 'Mode', choices: ['TimeCurve', 'TapeStop', 'HalfTime', 'Reverse'] },
+      { id: 1, label: 'Tempo', unit: 'BPM' },
+      { id: 2, label: 'Window', unit: 'beats' },
+      { id: 3, label: 'Time offset' },
+      { id: 4, label: 'Stop' },
+      { id: 5, label: 'Brake', unit: 'ms' },
+      { id: 6, label: 'Mix' },
+    ],
+  },
+  'cv-quantizer': {
+    label: 'CV quantizer',
+    parameters: [
+      {
+        id: 0,
+        label: 'Scale',
+        choices: [
+          'Chromatic',
+          'Major',
+          'Minor',
+          'Dorian',
+          'Phrygian',
+          'PentatonicMaj',
+          'PentatonicMin',
+          'HarmonicMin',
+          'WholeTone',
+        ],
+      },
+      {
+        id: 1,
+        label: 'Root',
+        choices: ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'],
+      },
+      { id: 2, label: 'Mode', choices: ['Semitones', 'Hz'] },
+    ],
+  },
+  'pitch-detector': {
+    label: 'Pitch detector',
+    parameters: [
+      { id: 0, label: 'Min Hz', unit: 'Hz' },
+      { id: 1, label: 'Max Hz', unit: 'Hz' },
+      { id: 2, label: 'Threshold' },
+      { id: 3, label: 'Glide', unit: 'ms' },
+    ],
+  },
+  'pitch-sync-mangler': {
+    label: 'Pitch-sync mangler',
+    parameters: [
+      { id: 0, label: 'Pitch', unit: 'st' },
+      { id: 1, label: 'Formant', unit: 'st' },
+      { id: 2, label: 'Smooth grains' },
+      { id: 3, label: 'Alternator', unit: 'st' },
+      { id: 4, label: 'Alt rate', discrete: true },
+      { id: 5, label: 'Smear' },
+      { id: 6, label: 'Target MIDI' },
+      { id: 7, label: 'MIDI lock' },
+      { id: 8, label: 'Mix' },
+    ],
+  },
+  'harmonic-fm-shifter': {
+    label: 'Harmonic FM shifter',
+    parameters: [
+      { id: 0, label: 'Harmonics', unit: 'st' },
+      { id: 1, label: 'Ratio' },
+      { id: 2, label: 'FM depth' },
+      { id: 3, label: 'Mix' },
+    ],
+  },
+  'spectral-smear': {
+    label: 'Spectral smear',
+    parameters: [
+      { id: 0, label: 'Smear' },
+      { id: 1, label: 'Morph' },
+      { id: 2, label: 'Loop', unit: 'ms' },
+      { id: 3, label: 'Decay' },
+      { id: 4, label: 'Mix' },
+      { id: 5, label: 'Freeze', choices: ['Off', 'Freeze'] },
+    ],
+  },
+  'mod-matrix': {
+    label: 'Mod matrix',
+    parameters: [
+      { id: 0, label: 'Smooth', unit: 'ms' },
+      { id: 1, label: 'Base 1' },
+      { id: 2, label: 'Base 2' },
+      { id: 3, label: 'Base 3' },
+      { id: 4, label: 'Base 4' },
+      { id: 5, label: 'Base 5' },
+      { id: 6, label: 'Base 6' },
+      { id: 7, label: 'Base 7' },
+      { id: 8, label: 'Base 8' },
+      { id: 9, label: 'Base 9' },
+      { id: 10, label: 'Base 10' },
+      { id: 11, label: 'Base 11' },
+      { id: 12, label: 'Base 12' },
+      { id: 13, label: 'Base 13' },
+      { id: 14, label: 'Base 14' },
+      { id: 15, label: 'Base 15' },
+      { id: 16, label: 'Base 16' },
     ],
   },
 };

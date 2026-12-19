@@ -451,6 +451,19 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.telemetryTick = 0;
     this.ringScratchF32 = new Float32Array(1);
     this.ringScratchI32 = new Int32Array(this.ringScratchF32.buffer);
+    this.transportF64 = new Float64Array(1);
+    this.transportI32 = new Int32Array(this.transportF64.buffer);
+    this.transport = {
+      playing: false,
+      tempoBpm: 120,
+      ppq: 0,
+      timeSigNum: 4,
+      timeSigDen: 4,
+      loopStart: 0,
+      loopEnd: 16,
+      loopEnabled: false,
+      valid: false,
+    };
     this.eventCapacity = 256;
     this.eventCount = 0;
     this.renderQuantum = 128;
@@ -474,39 +487,75 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     }
     this.nodeModules = new PreparedNodeModules();
     this.nodeModules.bind(this.memory);
-    this.wasm = new WebAssembly.Instance(options.processorOptions.module, {
-      env: {
-        memory: this.memory,
-        manifold_allocation_probe: (kind) => {
-          if (this.inProcess) {
-            if (kind === 1) this.processAllocations++;
-            else this.processDeallocations++;
-          }
+    this.wasm = null;
+    const initFromModule = (mod) => {
+      this.wasm = new WebAssembly.Instance(mod, {
+        env: {
+          memory: this.memory,
+          manifold_allocation_probe: (kind) => {
+            if (this.inProcess) {
+              if (kind === 1) this.processAllocations++;
+              else this.processDeallocations++;
+            }
+          },
         },
-      },
-      manifold_ext: this.nodeModules.imports(),
-    }).exports;
-    if (
-      this.wasm.memory !== this.memory ||
-      this.wasm.manifold_version?.() !== 5 ||
-      this.wasm.manifold_prepared_version?.() !== 5
-    )
-      throw new Error('Incompatible shared prepared graph module');
-    const tls = this.wasm.manifold_prepared_allocate(
-      this.wasm.__tls_size.value,
-      this.wasm.__tls_align.value,
-    );
-    if (!tls) throw new Error('Audio TLS allocation failed');
-    this.wasm.__wasm_init_tls(tls);
-    const stack = this.wasm.manifold_prepared_allocate(1048576, 16);
-    if (!stack) throw new Error('Audio stack allocation failed');
-    this.wasm.__stack_pointer.value = stack + 1048576;
+        manifold_ext: this.nodeModules.imports(),
+      }).exports;
+      if (
+        this.wasm.memory !== this.memory ||
+        this.wasm.manifold_version?.() !== 5 ||
+        this.wasm.manifold_prepared_version?.() !== 5
+      )
+        throw new Error('Incompatible shared prepared graph module');
+      const tls = this.wasm.manifold_prepared_allocate(
+        this.wasm.__tls_size.value,
+        this.wasm.__tls_align.value,
+      );
+      if (!tls) throw new Error('Audio TLS allocation failed');
+      this.wasm.__wasm_init_tls(tls);
+      const stack = this.wasm.manifold_prepared_allocate(1048576, 16);
+      if (!stack) throw new Error('Audio stack allocation failed');
+      this.wasm.__stack_pointer.value = stack + 1048576;
+    };
+    const coreModule = options.processorOptions.module;
+    const coreBytes = options.processorOptions.bytes;
+    if (coreModule) {
+      initFromModule(coreModule);
+    }
     this.port.onmessage = async ({ data }) => {
       try {
         if (this.closed && data.type !== 'close') throw new Error('Prepared audio owner is closed');
         if (data.type === 'load-modules') {
           await Promise.all(data.modules.map((entry) => this.nodeModules.load(entry.index, entry)));
           this.port.postMessage({ type: 'modules-loaded', requestId: data.requestId });
+        } else if (data.type === 'set-transport') {
+          const t = this.transport;
+          if (typeof data.playing === 'boolean') t.playing = data.playing;
+          if (Number.isFinite(data.tempoBpm) && data.tempoBpm > 0) t.tempoBpm = data.tempoBpm;
+          if (Number.isFinite(data.ppq)) t.ppq = Math.max(0, data.ppq);
+          if (Number.isInteger(data.timeSigNum) && data.timeSigNum >= 1)
+            t.timeSigNum = data.timeSigNum;
+          if (Number.isInteger(data.timeSigDen) && data.timeSigDen >= 1)
+            t.timeSigDen = data.timeSigDen;
+          if (Number.isFinite(data.loopStart)) t.loopStart = Math.max(0, data.loopStart);
+          if (Number.isFinite(data.loopEnd)) t.loopEnd = Math.max(0, data.loopEnd);
+          if (typeof data.loopEnabled === 'boolean') t.loopEnabled = data.loopEnabled;
+          t.valid = data.valid === undefined ? true : Boolean(data.valid);
+          this.publishTransportTelemetry();
+          if (data.requestId !== undefined) {
+            this.port.postMessage({ type: 'transport-updated', requestId: data.requestId });
+          }
+        } else if (data.type === 'set-idle-sleep') {
+          const on = data.enabled ? 1 : 0;
+          if (this.active && typeof this.wasm.manifold_prepared_set_idle_sleep === 'function') {
+            this.wasm.manifold_prepared_set_idle_sleep(this.active.handle, on);
+          }
+          if (this.pending && typeof this.wasm.manifold_prepared_set_idle_sleep === 'function') {
+            this.wasm.manifold_prepared_set_idle_sleep(this.pending.handle, on);
+          }
+          if (data.requestId !== undefined) {
+            this.port.postMessage({ type: 'idle-sleep-updated', requestId: data.requestId });
+          }
         } else if (data.type === 'release-nodes') {
           for (const handle of data.handles) this.nodeModules.release(handle);
           this.port.postMessage({ type: 'nodes-released', requestId: data.requestId });
@@ -1052,7 +1101,29 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
         this.port.postMessage({ type: 'error', requestId: data.requestId, message: String(error) });
       }
     };
-    this.port.postMessage({ type: 'initialized' });
+    if (this.wasm) {
+      this.port.postMessage({ type: 'initialized' });
+    } else if (coreBytes) {
+      WebAssembly.compile(coreBytes)
+        .then((mod) => {
+          if (this.closed) return;
+          initFromModule(mod);
+          this.port.postMessage({ type: 'initialized' });
+        })
+        .catch((error) => {
+          this.port.postMessage({
+            type: 'error',
+            requestId: 'audio-init',
+            message: String(error),
+          });
+        });
+    } else {
+      this.port.postMessage({
+        type: 'error',
+        requestId: 'audio-init',
+        message: 'Missing prepared Wasm module or bytes',
+      });
+    }
   }
   sameEventNode(a, b) {
     return (
@@ -1186,6 +1257,12 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
   }
   process(inputs, outputs) {
     if (this.closed) return false;
+    if (!this.wasm) {
+      for (let bus = 0; bus < outputs.length; bus++)
+        for (let channel = 0; channel < outputs[bus].length; channel++)
+          outputs[bus][channel].fill(0);
+      return true;
+    }
     const output = outputs[0];
     this.inProcess = true;
     this.publishPending();
@@ -1368,8 +1445,37 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       }
       this.eventCount = 0;
       Atomics.store(this.control, 15, 0);
+      if (
+        !invalidIo &&
+        this.transport.valid &&
+        typeof this.wasm.manifold_prepared_set_transport === 'function'
+      ) {
+        const t = this.transport;
+        const beatsPerBar = Math.max(1, t.timeSigNum * (4 / Math.max(1, t.timeSigDen)));
+        const barStart = Math.floor(t.ppq / beatsPerBar) * beatsPerBar;
+        this.wasm.manifold_prepared_set_transport(
+          active.handle,
+          t.playing ? 1 : 0,
+          t.tempoBpm,
+          t.ppq,
+          barStart,
+          t.timeSigNum,
+          t.timeSigDen,
+          1,
+        );
+      }
       const succeeded =
         !invalidIo && this.wasm.manifold_prepared_process(active.handle, frames) === 1;
+      if (succeeded && this.transport.valid) {
+        const t = this.transport;
+        if (t.playing) {
+          t.ppq += (t.tempoBpm / 60) * (frames / sampleRate);
+          if (t.loopEnabled && t.loopEnd > t.loopStart && t.ppq >= t.loopEnd) {
+            t.ppq = t.loopStart + ((t.ppq - t.loopStart) % (t.loopEnd - t.loopStart));
+          }
+        }
+        this.publishTransportTelemetry();
+      }
       if (!succeeded) {
         Atomics.add(this.control, 3, 1);
         Atomics.add(this.control, 13, admitted);
@@ -1445,6 +1551,20 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     Atomics.store(this.control, 5, this.processAllocations);
     Atomics.store(this.control, 6, this.processDeallocations);
     return true;
+  }
+  publishTransportTelemetry() {
+    if (!this.control || this.control.length < 24) return;
+    const t = this.transport;
+    this.transportF64[0] = t.ppq;
+    const seq = (Atomics.load(this.control, 20) + 1) | 0;
+    Atomics.store(this.control, 20, seq); // odd = write in progress
+    Atomics.store(this.control, 18, this.transportI32[0]);
+    Atomics.store(this.control, 19, this.transportI32[1]);
+    Atomics.store(this.control, 21, t.playing ? 1 : 0);
+    this.ringScratchF32[0] = t.tempoBpm;
+    Atomics.store(this.control, 22, this.ringScratchI32[0]);
+    Atomics.store(this.control, 23, t.valid ? 1 : 0);
+    Atomics.store(this.control, 20, (seq + 1) | 0); // even = stable snapshot
   }
 }
 registerProcessor('manifold-prepared-graph', ManifoldPreparedProcessor);

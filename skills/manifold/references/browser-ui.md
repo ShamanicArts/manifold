@@ -2,7 +2,7 @@
 
 ## 1. Quickest Browser Hosting (`startInstrument` & `startEffect`)
 
-Call `startInstrument` or `startEffect` inside a **trusted user gesture** (`click` or `pointerdown`). If `AudioContext.resume()` is blocked by browser autoplay policy (e.g., synthetic `.click()`), both helpers reject clearly instead of hanging.
+Call `startInstrument`, `startEffect`, or `createAudioSession().unlock()` inside a **trusted activation gesture** (`click`, `touchend`, or `keydown` — avoid touch `pointerdown`, which Chrome Android does not treat as a user activation). On mobile, call `preloadDevice(device)` on page load so `.wasm` packs compile before the user taps Play, pass `onBeforePlay` to `mountAuditionBar`, and wrap any custom drag canvas with `bindContinuousDrag(el, ...)` / `enableTouchSurface(el)` from `@shamanicarts/manifold-ui-web` so touch drags never get hijacked by page scroll. If `AudioContext.resume()` is blocked by browser autoplay policy (e.g., synthetic `.click()`), `startInstrument` and `startEffect` reject clearly instead of hanging.
 
 ```js
 import { startInstrument, startEffect } from '@shamanicarts/manifold/browser';
@@ -137,7 +137,9 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
     "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
     "@shamanicarts/manifold-ui-web/diegetic": "/node_modules/@shamanicarts/manifold-ui-web/diegetic.js",
-    "@shamanicarts/manifold-ui-web/control-panel": "/node_modules/@shamanicarts/manifold-ui-web/control-panel.js"
+    "@shamanicarts/manifold-ui-web/control-panel": "/node_modules/@shamanicarts/manifold-ui-web/control-panel.js",
+    "@shamanicarts/manifold-ui-web/icons": "/node_modules/@shamanicarts/manifold-ui-web/icons.js",
+    "@shamanicarts/manifold-ui-web/a11y": "/node_modules/@shamanicarts/manifold-ui-web/a11y.js"
   }
 }
 </script>
@@ -276,10 +278,16 @@ mountSettingsPanel(tabs.getPanel('sync'), {
 const view = mountDeviceView(document.getElementById('sound'), synth, player);
 ```
 
-### Hardware Faceplate, Not a Webpage (Advisory Craft Guide)
+### Hardware Faceplate, Not a Webpage (Strict Craft & Design Opinions)
 
-Unless the user explicitly asks for written documentation, lore, or a tutorial overlay, treat an instrument or effect UI as a **hardware/DAW faceplate**, not a marketing webpage:
+Unless the user explicitly asks for written documentation, lore, or a tutorial overlay, treat an instrument or effect UI as a **hardware/DAW faceplate**, not a generic web dashboard:
 - **Prefer `device.present(ui, live)` first** (and run `npx manifold inspect device.js --propose-layouts` to start from a balanced, prose-free chassis that renders 1:1 in Browser and Native `egui`).
+- **Use `.mf-app` on the root/body element:** `manifold-ui.css` automatically applies `user-select: none` (while keeping text inputs selectable), themed slim scrollbars (`scrollbar-width: thin` + `::-webkit-scrollbar`), and `:focus-visible` keyboard outlines. Never let dragging near knobs or plugin headers highlight text.
+- **Use exact `--mf-*` CSS tokens and functional `palette` props:** Always reference the real token names from `theme.js` (`--mf-bg`, `--mf-surface`, `--mf-surface-alt`, `--mf-surface-elevated`, `--mf-surface-well`, `--mf-control`, `--mf-border`, `--mf-radius-card`, `--mf-radius-control`, `--mf-font`, `--mf-mono` — **never** invent `--mf-surface-panel` or `--mf-radius-panel`, which silently break light/dark theme switching). Color-code functional sections with `palette: 'cyan' | 'amber' | 'violet' | 'pink' | 'green' | 'blue'` instead of making every knob monochrome `--mf-accent`.
+- **Never put color emoji in plugin UI, theme labels, or buttons:** Developers do not ship `☀`, `❄`, `🎲`, `🔒`, `✂`, or `🎛` emoji in instruments or theme dropdowns. Use monochrome geometric SVG icons from **`@shamanicarts/manifold-ui-web/icons`** (`iconSvg`, `createIcon`, `drawIcon`, or `mountButton(el, { icon: 'dice' })`) or concise text labels.
+- **No `border-radius: 999px` pill/bubble button slop:** Respect `--mf-radius-control` (`2–4px`) and `--mf-radius-card` (`3–6px`). Reserve `border-radius: 50%` strictly for rotary dials and tiny status LEDs. Never squash knobs into `< 36px` slots.
+- **Never fake audio-thread playheads or meters with `Date.now()`:** Drive playheads, scopes, and level meters from real Rust/WASM telemetry (`host.getTransport()`, `host.readMeters(...)`, `host.readTap(...)`). Enable `idleSleep: true` on multi-slot FX chains and multi-track hosts.
+- **Accessibility is first-class:** `mountKnob`, `mountCompactSlider`, `mountDropdown`, and `mountPresetBar` expose `aria-valuetext`, keyboard shortcuts (`Arrow`, `PageUp/Down`, `Home/End`, `Backspace` reset, `Escape`), modal focus traps, and `aria-live` announcements via `@shamanicarts/manifold-ui-web/a11y` (`createAnnouncer`, `bindDialogFocus`). Add `aria-label` to any custom button/canvas.
 - **Keep faceplates prose-free by default:** avoid unsolicited explanatory paragraphs under preset bars or control cards (`"Use the preset drawer to..."`, `"Every voice runs..."`), bulleted `SIGNAL CHAIN` recaps used to pad a short column, and website `<footer>` banners enumerating widgets or specs. Concise technical labels (`CUTOFF`, `480 Hz`, `FDN 4.5s`) carry the faceplate.
 - **Balance uneven columns structurally, not with text or `margin-top: auto` voids:** if one group has 2–3 controls next to an 8-control group, pair it with a compact live visualizer (`ui.scope`, `ui.meter`, `ui.adsr`) in the same column or run it as a full-width horizontal control strip (`columns: 3`).
 - **Keep controls high in the viewport:** dock passive scopes/FFT in a side rail or keep them compact rather than letting tall monitors push primary controls below the fold.
@@ -287,7 +295,7 @@ Unless the user explicitly asks for written documentation, lore, or a tutorial o
 
 ### Visual Verification Checklist (Before Handing Off a UI)
 
-1. Run **`npx manifold inspect <device.js | index.html | dir> --ui`** (pure zero-browser Node, `< 10 ms`) to inspect the compact semantic `<svg>` wireframe, area breakdown, column imbalance ratio, dead voids, and advisory hints (`faceplate-prose`, `bullet-spec-list`, `footer-chrome`, `dead-void`, `column-imbalance`, `raw-html-control`).
+1. Run **`npx manifold inspect <device.js | index.html | dir> --ui`** (pure zero-browser Node, `< 10 ms`) to inspect the compact semantic `<svg>` wireframe, area breakdown, column imbalance ratio, dead voids, and advisory hints (`faceplate-prose`, `bullet-spec-list`, `footer-chrome`, `dead-void`, `column-imbalance`, `raw-html-control`, `unknown-mf-css-token`, `ui-emoji-in-chrome`, `pill-radius-overuse`, `missing-user-select-none`, `touch-pointerdown-audio`, `missing-touch-action`).
 2. Zero unstyled native browser controls (`<input type="range">`, raw radios, blue checkboxes, raw number spinners) anywhere on the page.
 3. Toggles are visually distinct from momentary action buttons (`led` / `switch` vs push button).
 4. Panels form a tight cohesive chassis with deliberate gutters — hero playable/DSP surfaces get hero space, config lives in compact tabs.

@@ -246,16 +246,20 @@ impl CustomNode for MsegNode {
             self.0.apply_host_transport(tr);
         }
         let gate = ctx.input_control(0);
+        let phase_cv = ctx.input_control(1);
         let Some(output) = ctx.output_control(0) else {
             return;
         };
-        self.0.process_block(gate, output);
+        self.0.process_block_with_phase(gate, phase_cv, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.0.target_parameter(id)
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        self.0.meter_band(band)
     }
     fn reset(&mut self) {
         self.0.reset();
@@ -300,10 +304,13 @@ pub fn mseg_factory() -> MsegFactory {
         type_id: "manifold/mseg".into(),
         display_name: "MSEG Envelope".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::control("gate")],
+        inputs: vec![
+            CustomPortSpec::control("gate"),
+            CustomPortSpec::control("phase"),
+        ],
         outputs: vec![CustomPortSpec::control("out")],
         parameters: vec![
-            param(0, "mode", 0.0_f32, 2.0_f32, 0.0_f32, true),
+            param(0, "mode", 0.0_f32, 3.0_f32, 0.0_f32, true),
             param(1, "rateHz", 0.05_f32, 20.0_f32, 1.0_f32, false),
             param(2, "sync", 0.0_f32, 1.0_f32, 0.0_f32, true),
             param(3, "division", 0.0_f32, 8.0_f32, 4.0_f32, true),
@@ -508,11 +515,158 @@ pub fn chaos_osc_factory() -> ChaosOscFactory {
     })
 }
 
+struct CvQuantizerNode(crate::cv_quantizer::CvQuantizer);
+impl CustomNode for CvQuantizerNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let input = ctx.input_control(0);
+        let Some(output) = ctx.output_control(0) else {
+            return;
+        };
+        self.0.process_block(input, output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn reset(&mut self) {}
+}
+
+pub struct CvQuantizerFactory(CustomNodeSpec);
+impl CustomNodeFactory for CvQuantizerFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        _sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(CvQuantizerNode(
+            crate::cv_quantizer::CvQuantizer::new(crate::cv_quantizer::DEFAULTS),
+        )))
+    }
+}
+
+pub fn cv_quantizer_factory() -> CvQuantizerFactory {
+    CvQuantizerFactory(CustomNodeSpec {
+        type_id: "manifold/cv-quantizer".into(),
+        display_name: "CV Scale Quantizer".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::control("in")],
+        outputs: vec![CustomPortSpec::control("out")],
+        parameters: vec![
+            param(0, "scale", 0.0_f32, 8.0_f32, 2.0_f32, true),
+            param(1, "root", 0.0_f32, 11.0_f32, 0.0_f32, true),
+            param(2, "mode", 0.0_f32, 1.0_f32, 0.0_f32, true),
+        ],
+    })
+}
+
+struct ModMatrixNode(crate::mod_matrix::ModMatrix);
+impl CustomNode for ModMatrixNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let srcs = [
+            ctx.input_control(0),
+            ctx.input_control(1),
+            ctx.input_control(2),
+            ctx.input_control(3),
+            ctx.input_control(4),
+            ctx.input_control(5),
+            ctx.input_control(6),
+            ctx.input_control(7),
+        ];
+        self.0.process_block(srcs, frames);
+        for dst in 0..crate::mod_matrix::MAX_TARGETS {
+            if let Some(out) = ctx.output_control(dst) {
+                let n = frames.min(out.len());
+                out[..n].copy_from_slice(self.0.out_slice(dst, n));
+            }
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        self.0.apply_command(opcode, args)
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        self.0.meter_band(band)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct ModMatrixFactory(CustomNodeSpec);
+impl CustomNodeFactory for ModMatrixFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(ModMatrixNode(crate::mod_matrix::ModMatrix::new(
+            sr,
+            max_frames.max(4096),
+        ))))
+    }
+}
+
+pub fn mod_matrix_factory() -> ModMatrixFactory {
+    let inputs = (1..=crate::mod_matrix::MAX_SOURCES)
+        .map(|i| CustomPortSpec::control(format!("src-{i}")))
+        .collect();
+    let outputs = (1..=crate::mod_matrix::MAX_TARGETS)
+        .map(|i| CustomPortSpec::control(format!("out-{i}")))
+        .collect();
+    let mut parameters = Vec::with_capacity(1 + crate::mod_matrix::MAX_TARGETS);
+    parameters.push(param(0, "smoothMs", 0.0_f32, 50.0_f32, 3.0_f32, false));
+    for i in 1..=crate::mod_matrix::MAX_TARGETS {
+        parameters.push(param(
+            i as u32,
+            &format!("base{i}"),
+            -1_000_000.0_f32,
+            1_000_000.0_f32,
+            0.0_f32,
+            false,
+        ));
+    }
+    ModMatrixFactory(CustomNodeSpec {
+        type_id: "manifold/mod-matrix".into(),
+        display_name: "Mod Matrix".into(),
+        version: "0.1.0".into(),
+        inputs,
+        outputs,
+        parameters,
+    })
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(bowed_string_factory())?;
     registry.register_or_match(chaos_osc_factory())?;
+    registry.register_or_match(cv_quantizer_factory())?;
     registry.register_or_match(fm_operator_factory())?;
     registry.register_or_match(membrane_drum_factory())?;
+    registry.register_or_match(mod_matrix_factory())?;
     registry.register_or_match(mseg_factory())?;
     registry.register_or_match(plucked_string_factory())?;
     registry.register_or_match(wavetable_osc_factory())?;
@@ -523,8 +677,10 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
 manifold_node::export_node_module!(
     bowed_string_factory,
     chaos_osc_factory,
+    cv_quantizer_factory,
     fm_operator_factory,
     membrane_drum_factory,
+    mod_matrix_factory,
     mseg_factory,
     plucked_string_factory,
     wavetable_osc_factory

@@ -615,6 +615,16 @@ pub extern "C" fn manifold_set_transport(
     });
 }
 
+/// Enable or disable universal opt-in zero-CPU idle sleep for unused/silent FX branches.
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_set_idle_sleep(enabled: u32) {
+    ENGINE.with(|slot| {
+        if let Some(engine) = slot.borrow_mut().as_mut() {
+            engine.plan.set_idle_sleep(enabled != 0);
+        }
+    });
+}
+
 /// Read one bounded meter value after a process block; NaN means no such meter.
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_get_node_meter(node_id: u32, band: u32) -> f32 {

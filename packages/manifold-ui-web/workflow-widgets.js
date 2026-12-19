@@ -5,6 +5,7 @@
 // Zero external dependencies. Theme-reactive via getTheme() / subscribeTheme().
 
 import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
+import { bindDialogFocus, getSharedAnnouncer } from './a11y.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
@@ -945,13 +946,18 @@ const DEFAULT_PRESETS = [
 ];
 
 export function mountPresetBar(element, spec = {}) {
-  let presets = (spec.presets ?? DEFAULT_PRESETS).map((p) => ({
-    id: p.id,
-    name: p.name ?? p.id,
-    category: p.category ?? 'Factory',
-    author: p.author ?? '',
-  }));
-  let activeId = spec.activeId ?? presets[0]?.id ?? '';
+  const normalizePreset = (p, idx) => {
+    const id = p.id ?? p.name ?? `preset-${idx}`;
+    return {
+      ...p,
+      id,
+      name: p.name ?? id,
+      category: p.category ?? 'Factory',
+      author: p.author ?? '',
+    };
+  };
+  let presets = (spec.presets ?? DEFAULT_PRESETS).map(normalizePreset);
+  let activeId = spec.activeId ?? spec.active ?? presets[0]?.id ?? '';
   let dirty = Boolean(spec.dirty);
   let slot = spec.slot === 'B' ? 'B' : 'A';
   let canUndo = Boolean(spec.canUndo ?? true);
@@ -1125,6 +1131,9 @@ export function mountPresetBar(element, spec = {}) {
       const theme = resolveTheme(element);
       const drawer = document.createElement('div');
       drawer.className = 'mf-preset-drawer';
+      drawer.setAttribute('role', 'dialog');
+      drawer.setAttribute('aria-modal', 'true');
+      drawer.setAttribute('aria-label', 'Preset browser');
       drawer.style.position = 'absolute';
       drawer.style.left = '0';
       drawer.style.top = 'calc(100% + 4px)';
@@ -1239,6 +1248,7 @@ export function mountPresetBar(element, spec = {}) {
             dirty = false;
             drawerOpen = false;
             render();
+            getSharedAnnouncer(element).announce(`Preset: ${p.name}`);
             onSelect(p);
           });
           listEl.append(item);
@@ -1248,6 +1258,14 @@ export function mountPresetBar(element, spec = {}) {
       renderList();
       drawer.append(input, catRow, listEl);
       triggerWrap.append(drawer);
+      bindDialogFocus(drawer, trigger, {
+        label: 'Preset browser',
+        onClose: () => {
+          drawerOpen = false;
+          render();
+          root.querySelector?.('.mf-preset-trigger')?.focus?.({ preventScroll: true });
+        },
+      });
       if (typeof queueMicrotask === 'function') queueMicrotask(() => input.focus?.());
     }
   }
@@ -1265,12 +1283,7 @@ export function mountPresetBar(element, spec = {}) {
   return finishMount(
     {
       setPresets(next) {
-        presets = (next ?? []).map((p) => ({
-          id: p.id,
-          name: p.name ?? p.id,
-          category: p.category ?? 'Factory',
-          author: p.author ?? '',
-        }));
+        presets = (next ?? []).map(normalizePreset);
         render();
       },
       setActivePreset(id) {

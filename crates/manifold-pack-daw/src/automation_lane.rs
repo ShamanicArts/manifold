@@ -16,7 +16,7 @@ pub const PARAM_LOOP: u32 = 5;
 pub const PARAM_PRESET: u32 = 6; // 0=Custom, 1=Rise, 2=Fall, 3=FilterPump, 4=SidechainDuck, 5=Staircase
 
 pub const CMD_SET_POINTS: u32 = 1;
-const MAX_POINTS: usize = 64;
+const MAX_POINTS: usize = 256;
 
 #[derive(Clone, Copy, Default)]
 struct Point {
@@ -152,7 +152,7 @@ impl AutomationLane {
             return false;
         }
         match id {
-            PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 32.0),
+            PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 1024.0),
             PARAM_MIN_OUT => self.min_out = value.clamp(-20_000.0, 20_000.0),
             PARAM_MAX_OUT => self.max_out = value.clamp(-20_000.0, 20_000.0),
             PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
@@ -236,8 +236,12 @@ impl AutomationLane {
         } else {
             self.tempo_bpm as f64
         };
-        let beats_per_sample = (bpm / 60.0) / (self.sample_rate as f64);
-        let start_beat = if transport.valid && transport.playing {
+        let beats_per_sample = if transport.valid && !transport.playing {
+            0.0
+        } else {
+            (bpm / 60.0) / (self.sample_rate as f64)
+        };
+        let start_beat = if transport.valid {
             if self.loop_enabled {
                 transport.ppq_position.rem_euclid(len)
             } else {

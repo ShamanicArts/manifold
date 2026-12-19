@@ -131,9 +131,45 @@ export async function cmdInspect(positionals, flags) {
   const wantUi = Boolean(flags.ui || flags['ui-svg'] || flags['propose-layouts']);
   const viewport = parseViewport(flags.viewport);
 
+  async function inspectHtmlFile(htmlPath, viewport) {
+    const html = await readFile(htmlPath, 'utf8');
+    const baseDir = dirname(htmlPath);
+    const cssParts = [];
+    const jsParts = [];
+    const tryReadLocal = async (rawRef) => {
+      const clean = String(rawRef ?? '')
+        .split(/[?#]/)[0]
+        .trim();
+      if (!clean || /^(?:https?:|data:|\/\/)/.test(clean) || clean.includes('node_modules'))
+        return null;
+      const candidate = resolve(baseDir, clean);
+      if (!existsSync(candidate)) return null;
+      try {
+        return await readFile(candidate, 'utf8');
+      } catch {
+        return null;
+      }
+    };
+    for (const m of html.matchAll(
+      /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/gi,
+    )) {
+      const text = await tryReadLocal(m[1]);
+      if (text) cssParts.push(text);
+    }
+    for (const m of html.matchAll(/<script\b[^>]*src=["']([^"']+)["'][^>]*>/gi)) {
+      const text = await tryReadLocal(m[1]);
+      if (text) jsParts.push(text);
+    }
+    return inspectHtmlUi(html, {
+      ...viewport,
+      extraCss: cssParts.join('\n'),
+      extraJs: jsParts.join('\n'),
+    });
+  }
+
   // Direct standalone HTML faceplate inspection (`manifold inspect index.html --ui`)
   if (existsSync(targetAbs) && targetAbs.endsWith('.html')) {
-    const htmlReport = inspectHtmlUi(await readFile(targetAbs, 'utf8'), viewport);
+    const htmlReport = await inspectHtmlFile(targetAbs, viewport);
     if (typeof flags['ui-svg'] === 'string') {
       await mkdir(dirname(resolve(flags['ui-svg'])), { recursive: true });
       await writeFile(resolve(flags['ui-svg']), htmlReport.svg, 'utf8');
@@ -156,7 +192,7 @@ export async function cmdInspect(positionals, flags) {
     );
     if (existsSync(candidateHtml)) siblingHtmlPath = candidateHtml;
     if (!candidateDevice && siblingHtmlPath) {
-      const htmlReport = inspectHtmlUi(await readFile(siblingHtmlPath, 'utf8'), viewport);
+      const htmlReport = await inspectHtmlFile(siblingHtmlPath, viewport);
       if (typeof flags['ui-svg'] === 'string') {
         await mkdir(dirname(resolve(flags['ui-svg'])), { recursive: true });
         await writeFile(resolve(flags['ui-svg']), htmlReport.svg, 'utf8');
@@ -278,9 +314,7 @@ export async function cmdInspect(positionals, flags) {
     ? inspectDeviceUi(lowered ?? { project, identity, view: [] }, viewport)
     : null;
   const htmlReport =
-    wantUi && siblingHtmlPath
-      ? inspectHtmlUi(await readFile(siblingHtmlPath, 'utf8'), viewport)
-      : null;
+    wantUi && siblingHtmlPath ? await inspectHtmlFile(siblingHtmlPath, viewport) : null;
   const proposals = flags['propose-layouts']
     ? proposeFaceplates(lowered ?? { project, identity, view: [] }, viewport)
     : null;

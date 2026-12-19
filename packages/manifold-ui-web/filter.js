@@ -1,4 +1,5 @@
 import { mountCompactSlider } from './compact-slider.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const minFreq = 80,
   maxFreq = 16_000,
@@ -105,7 +106,9 @@ export function mountFilterResponse(canvas, parameter) {
     ctx.fill();
   }
 
+  enableTouchSurface(canvas);
   let dragging = false;
+  let activePointerId = null;
   function dragTo(event) {
     const box = canvas.getBoundingClientRect();
     cutoff = Math.round(xToFreq(((event.clientX - box.left) / box.width) * 226, 226));
@@ -115,17 +118,26 @@ export function mountFilterResponse(canvas, parameter) {
     paint();
   }
   canvas.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;
+    if (event.isPrimary === false) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
     dragging = true;
-    canvas.setPointerCapture(event.pointerId);
+    activePointerId = event.pointerId;
+    try {
+      canvas.setPointerCapture?.(event.pointerId);
+    } catch {}
     dragTo(event);
   });
   canvas.addEventListener('pointermove', (event) => {
-    if (dragging) dragTo(event);
+    if (!dragging || (activePointerId !== null && event.pointerId !== activePointerId)) return;
+    event.preventDefault();
+    dragTo(event);
   });
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
-    canvas.addEventListener(type, () => {
+    canvas.addEventListener(type, (event) => {
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
       dragging = false;
+      activePointerId = null;
     });
   const observer = new ResizeObserver(paint);
   observer.observe(canvas);

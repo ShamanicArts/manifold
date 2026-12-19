@@ -146,7 +146,7 @@ Presets automatically flow into:
     mountSettingsPanel,
   } from '@shamanicarts/manifold-ui-web';
 
-  // Always call inside a user click / pointerdown gesture:
+  // Always call inside a trusted click / touchend / keydown gesture (avoid touch pointerdown):
   const player = await startInstrument(synth);
   await player.setControl('cutoff', 2400);
   await player.setControl('mode', 'highpass');

@@ -125,6 +125,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(mod_delay_factory())?;
     registry.register_or_match(modal_bank_factory())?;
     registry.register_or_match(multiband_dynamics_factory())?;
+    registry.register_or_match(multiband_split_factory())?;
     registry.register_or_match(multitap_delay_factory())?;
     registry.register_or_match(noise_gate_factory())?;
     registry.register_or_match(phaser_factory())?;
@@ -136,6 +137,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(stereo_delay_factory())?;
     registry.register_or_match(stereo_widener_factory())?;
     registry.register_or_match(stutter_factory())?;
+    registry.register_or_match(time_shaper_factory())?;
     registry.register_or_match(transient_shaper_factory())?;
     registry.register_or_match(wave_shaper_factory())?;
     registry.register_or_match(wavefolder_factory())?;
@@ -162,6 +164,7 @@ manifold_node::export_node_module!(
     mod_delay_factory,
     modal_bank_factory,
     multiband_dynamics_factory,
+    multiband_split_factory,
     multitap_delay_factory,
     noise_gate_factory,
     phaser_factory,
@@ -173,6 +176,7 @@ manifold_node::export_node_module!(
     stereo_delay_factory,
     stereo_widener_factory,
     stutter_factory,
+    time_shaper_factory,
     transient_shaper_factory,
     wave_shaper_factory,
     wavefolder_factory,

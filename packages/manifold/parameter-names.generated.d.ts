@@ -170,7 +170,7 @@ export interface NamedParameters {
   'resonator': 'gain' | 'frequencyHz' | 'q';
   /** timeMs [50..2000, def 420], windowMs [20..400, def 120], feedback [0..0.95, def 0.35], mix [0..1, def 0.5] */
   'reverse-delay': 'timeMs' | 'windowMs' | 'feedback' | 'mix';
-  /** lengthBeats [0.125..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1] */
+  /** lengthBeats [0.0625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1] */
   'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix';
   /** pitchSemitones [-24..24, def 0], windowMs [20..200, def 80], feedback [0..0.95, def 0], mix [0..1, def 1] */
   'pitch-shifter': 'pitchSemitones' | 'windowMs' | 'feedback' | 'mix';
@@ -234,7 +234,7 @@ export interface NamedParameters {
   'fm-operator': 'waveform' | 'freqHz' | 'ratio' | 'detuneHz' | 'fixedMode' | 'fixedHz' | 'level' | 'pmIndex' | 'feedback';
   /** freqHz [20..8000, def 220], decay [0.05..20, def 2.5], brightness [0..1, def 0.72], pickPosition [0.05..0.95, def 0.22], stiffness [0..0.95, def 0.12], bowPressure [0..1, def 0], stereoWidth [0..1, def 0.35], level [0..2, def 0.85], trigger [int 0..1, def 0] */
   'plucked-string': 'freqHz' | 'decay' | 'brightness' | 'pickPosition' | 'stiffness' | 'bowPressure' | 'stereoWidth' | 'level' | 'trigger';
-  /** mode [int 0..2, def 0], rateHz [0.05..20, def 1], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], preset [int 0..4, def 0], bipolar [int 0..1, def 0], smoothMs [0..50, def 1.5] */
+  /** mode [int 0..3, def 0], rateHz [0.05..20, def 1], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], preset [int 0..4, def 0], bipolar [int 0..1, def 0], smoothMs [0..50, def 1.5] */
   'mseg': 'mode' | 'rateHz' | 'sync' | 'division' | 'tempo' | 'preset' | 'bipolar' | 'smoothMs';
   /** azimuth [-180..180, def 0], elevation [-90..90, def 0], distance [0.25..50, def 1], spread [0..180, def 0], rolloff [0..2, def 1], airAbsorption [0..1, def 0.35], doppler [0..1, def 0], orderWeight [0..1, def 1] */
   'foa-encoder': 'azimuth' | 'elevation' | 'distance' | 'spread' | 'rolloff' | 'airAbsorption' | 'doppler' | 'orderWeight';
@@ -254,11 +254,11 @@ export interface NamedParameters {
   'channel-strip': 'trimDb' | 'phaseInvert' | 'hpfHz' | 'lowGainDb' | 'midFreqHz' | 'midGainDb' | 'highGainDb' | 'pan' | 'faderDb' | 'mute' | 'auxASend' | 'auxBSend' | 'auxPreFader';
   /** gain1 [0..2, def 1], gain2 [0..2, def 1], gain3 [0..2, def 1], gain4 [0..2, def 1], gain5 [0..2, def 1], gain6 [0..2, def 1], gain7 [0..2, def 1], gain8 [0..2, def 1], pan1 [-1..1, def 0], pan2 [-1..1, def 0], pan3 [-1..1, def 0], pan4 [-1..1, def 0], pan5 [-1..1, def 0], pan6 [-1..1, def 0], pan7 [-1..1, def 0], pan8 [-1..1, def 0], mute1 [int 0..1, def 0], mute2 [int 0..1, def 0], mute3 [int 0..1, def 0], mute4 [int 0..1, def 0], mute5 [int 0..1, def 0], mute6 [int 0..1, def 0], mute7 [int 0..1, def 0], mute8 [int 0..1, def 0], solo1 [int 0..1, def 0], solo2 [int 0..1, def 0], solo3 [int 0..1, def 0], solo4 [int 0..1, def 0], solo5 [int 0..1, def 0], solo6 [int 0..1, def 0], solo7 [int 0..1, def 0], solo8 [int 0..1, def 0], masterDb [-60..12, def 0] */
   'bus-mixer': 'gain1' | 'gain2' | 'gain3' | 'gain4' | 'gain5' | 'gain6' | 'gain7' | 'gain8' | 'pan1' | 'pan2' | 'pan3' | 'pan4' | 'pan5' | 'pan6' | 'pan7' | 'pan8' | 'mute1' | 'mute2' | 'mute3' | 'mute4' | 'mute5' | 'mute6' | 'mute7' | 'mute8' | 'solo1' | 'solo2' | 'solo3' | 'solo4' | 'solo5' | 'solo6' | 'solo7' | 'solo8' | 'masterDb';
-  /** play [int 0..1, def 0], loopMode [int 0..2, def 0], quantize [int 0..2, def 0], loopStart [0..0.99, def 0], loopEnd [0.01..1, def 1], speed [0.25..4, def 1], clipBpm [0..240, def 0], gainDb [-36..12, def 0], fadeMs [0..100, def 6] */
-  'clip-player': 'play' | 'loopMode' | 'quantize' | 'loopStart' | 'loopEnd' | 'speed' | 'clipBpm' | 'gainDb' | 'fadeMs';
-  /** play [int 0..1, def 1], lengthBeats [0.5..32, def 4], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], velScale [0..2, def 1], gateScale [0.1..2, def 1], preset [int 0..4, def 1] */
+  /** play [int 0..1, def 0], loopMode [int 0..2, def 0], quantize [int 0..2, def 0], loopStart [0..0.99, def 0], loopEnd [0.01..1, def 1], speed [0.25..4, def 1], clipBpm [0..240, def 0], gainDb [-36..12, def 0], fadeMs [0..100, def 6], regionStartBeat [-1..1024, def -1], regionLengthBeats [0.25..1024, def 4] */
+  'clip-player': 'play' | 'loopMode' | 'quantize' | 'loopStart' | 'loopEnd' | 'speed' | 'clipBpm' | 'gainDb' | 'fadeMs' | 'regionStartBeat' | 'regionLengthBeats';
+  /** play [int 0..1, def 1], lengthBeats [0.5..1024, def 4], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], velScale [0..2, def 1], gateScale [0.1..2, def 1], preset [int 0..4, def 1] */
   'midi-clip': 'play' | 'lengthBeats' | 'tempo' | 'swing' | 'transpose' | 'velScale' | 'gateScale' | 'preset';
-  /** lengthBeats [0.5..32, def 4], minOut [-20000..20000, def 0], maxOut [-20000..20000, def 1], tempo [40..240, def 120], smoothMs [0..100, def 4], loopEnabled [int 0..1, def 1], preset [int 0..5, def 3] */
+  /** lengthBeats [0.5..1024, def 4], minOut [-20000..20000, def 0], maxOut [-20000..20000, def 1], tempo [40..240, def 120], smoothMs [0..100, def 4], loopEnabled [int 0..1, def 1], preset [int 0..5, def 3] */
   'automation-lane': 'lengthBeats' | 'minOut' | 'maxOut' | 'tempo' | 'smoothMs' | 'loopEnabled' | 'preset';
   /** resetIntegrated [int 0..1, def 0], targetLufs [-24..-6, def -14] */
   'loudness-meter': 'resetIntegrated' | 'targetLufs';
@@ -288,4 +288,20 @@ export interface NamedParameters {
   'markov-melody': 'play' | 'root' | 'scale' | 'baseOctave' | 'gravity' | 'stepBias' | 'restProb' | 'phraseLen' | 'division' | 'tempo';
   /** tuning [int 0..7, def 1], refNote [int 0..127, def 69], refHz [392..466, def 440], bendRange [1..48, def 48], mpeRotate [int 0..1, def 1] */
   'microtonal-mapper': 'tuning' | 'refNote' | 'refHz' | 'bendRange' | 'mpeRotate';
+  /** lowHz [40..1200, def 220], highHz [800..12000, def 2800] */
+  'multiband-split': 'lowHz' | 'highHz';
+  /** mode [int 0..3, def 0], tempo [20..300, def 120], windowBeats [0.125..4, def 1], timeOffset [0..1, def 0], stop [0..1, def 0], brakeMs [20..2000, def 450], mix [0..1, def 1] */
+  'time-shaper': 'mode' | 'tempo' | 'windowBeats' | 'timeOffset' | 'stop' | 'brakeMs' | 'mix';
+  /** scale [int 0..8, def 2], root [int 0..11, def 0], mode [int 0..1, def 0] */
+  'cv-quantizer': 'scale' | 'root' | 'mode';
+  /** minHz [40..300, def 65], maxHz [200..2000, def 1000], threshold [0.05..0.5, def 0.18], glideMs [0..500, def 12] */
+  'pitch-detector': 'minHz' | 'maxHz' | 'threshold' | 'glideMs';
+  /** pitchSemitones [-24..24, def 0], formantShift [-12..12, def 0], smoothGrains [0..1, def 0.25], alternatorSemitones [-24..24, def 0], alternatorRate [int 1..8, def 1], smear [0..1, def 0], targetMidi [24..108, def 60], midiLockMix [0..1, def 0], mix [0..1, def 1] */
+  'pitch-sync-mangler': 'pitchSemitones' | 'formantShift' | 'smoothGrains' | 'alternatorSemitones' | 'alternatorRate' | 'smear' | 'targetMidi' | 'midiLockMix' | 'mix';
+  /** harmonics [-12..12, def 0], ratio [0.25..4, def 1], fmDepth [0..1, def 0], mix [0..1, def 1] */
+  'harmonic-fm-shifter': 'harmonics' | 'ratio' | 'fmDepth' | 'mix';
+  /** smear [0..1, def 0], morph [0..1, def 0], loopMs [8..250, def 45], decay [0.05..0.99, def 0.85], mix [0..1, def 1], freeze [int 0..1, def 0] */
+  'spectral-smear': 'smear' | 'morph' | 'loopMs' | 'decay' | 'mix' | 'freeze';
+  /** smoothMs [0..50, def 3], base1 [-1000000..1000000, def 0], base2 [-1000000..1000000, def 0], base3 [-1000000..1000000, def 0], base4 [-1000000..1000000, def 0], base5 [-1000000..1000000, def 0], base6 [-1000000..1000000, def 0], base7 [-1000000..1000000, def 0], base8 [-1000000..1000000, def 0], base9 [-1000000..1000000, def 0], base10 [-1000000..1000000, def 0], base11 [-1000000..1000000, def 0], base12 [-1000000..1000000, def 0], base13 [-1000000..1000000, def 0], base14 [-1000000..1000000, def 0], base15 [-1000000..1000000, def 0], base16 [-1000000..1000000, def 0] */
+  'mod-matrix': 'smoothMs' | 'base1' | 'base2' | 'base3' | 'base4' | 'base5' | 'base6' | 'base7' | 'base8' | 'base9' | 'base10' | 'base11' | 'base12' | 'base13' | 'base14' | 'base15' | 'base16';
 }

@@ -15,7 +15,9 @@ import {
   finishMount,
 } from './theme.js';
 import { mountCompactSlider } from './compact-slider.js';
+import { mountDropdown } from './dropdown.js';
 import { mountFader } from './mixing-widgets.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -89,17 +91,20 @@ export function mountTransportBar(element, spec = {}) {
   bpmBox.title = 'Drag vertically to change BPM · Shift for fine · Double-click to reset';
 
   const tapBtn = mkBtn('TAP', 'Tap Tempo');
-  const sigSel = document.createElement('select');
-  sigSel.className = 'mf-daw-sig';
-  sigSel.title = 'Time Signature';
-  for (const s of ['4/4', '3/4', '5/4', '6/8', '7/8']) {
-    const opt = document.createElement('option');
-    opt.value = s;
-    opt.textContent = s;
-    sigSel.append(opt);
-  }
-  sigSel.value = state.timeSig;
-  center.append(lcd, bpmBox, tapBtn, sigSel);
+  const sigSlot = document.createElement('div');
+  sigSlot.className = 'mf-daw-sig';
+  sigSlot.style.minWidth = '66px';
+  sigSlot.title = 'Time Signature';
+  const sigDrop = mountDropdown(sigSlot, {
+    options: ['4/4', '3/4', '5/4', '6/8', '7/8'],
+    value: state.timeSig,
+    onChange: (nextSig) => {
+      state.timeSig = String(nextSig || '4/4');
+      render();
+      spec.onTimeSigChange?.(state.timeSig);
+    },
+  });
+  center.append(lcd, bpmBox, tapBtn, sigSlot);
 
   const right = document.createElement('div');
   right.className = 'mf-daw-tgroup mf-daw-telemetry';
@@ -165,22 +170,26 @@ export function mountTransportBar(element, spec = {}) {
     render();
     spec.onMetronomeToggle?.(state.metronome);
   });
-  sigSel.addEventListener('change', () => {
-    state.timeSig = sigSel.value;
-    render();
-    spec.onTimeSigChange?.(state.timeSig);
-  });
 
   // Draggable BPM
+  enableTouchSurface(bpmBox);
   let dragStartY = 0;
   let dragStartBpm = state.bpm;
+  let bpmPointerId = null;
   bpmBox.addEventListener('pointerdown', (e) => {
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    bpmPointerId = e.pointerId;
     dragStartY = e.clientY;
     dragStartBpm = state.bpm;
-    bpmBox.setPointerCapture(e.pointerId);
+    try {
+      bpmBox.setPointerCapture?.(e.pointerId);
+    } catch {}
   });
   bpmBox.addEventListener('pointermove', (e) => {
-    if (!bpmBox.hasPointerCapture(e.pointerId)) return;
+    if (bpmPointerId === null || e.pointerId !== bpmPointerId) return;
+    e.preventDefault();
     const scale = e.shiftKey ? 0.1 : 0.45;
     state.bpm = clamp(
       Math.round((dragStartBpm + (dragStartY - e.clientY) * scale) * 10) / 10,
@@ -190,6 +199,11 @@ export function mountTransportBar(element, spec = {}) {
     render();
     spec.onBpmChange?.(state.bpm);
   });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    bpmBox.addEventListener(ev, (e) => {
+      if (bpmPointerId === e.pointerId) bpmPointerId = null;
+    });
+  }
   bpmBox.addEventListener('dblclick', () => {
     state.bpm = clamp(spec.bpm ?? 120, 40, 240);
     render();
@@ -233,8 +247,14 @@ export function mountTransportBar(element, spec = {}) {
         if (status !== undefined) state.status = status;
         render();
       },
+      setTimeSig(sig) {
+        state.timeSig = String(sig || '4/4');
+        sigDrop.setValue(state.timeSig, false);
+        render();
+      },
       getState: () => ({ ...state }),
       destroy() {
+        sigDrop.destroy?.();
         element.replaceChildren();
       },
     },

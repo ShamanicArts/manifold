@@ -63,6 +63,9 @@ export interface StartedDevice
     | 'snapshotLoop'
     | 'captureWindow'
     | 'readTap'
+    | 'setTransport'
+    | 'getTransport'
+    | 'setIdleSleep'
     | 'close'
   > {
   /** The AudioContext driving this device (either supplied or created by startInstrument). */
@@ -123,6 +126,40 @@ export function startEffect(effect: Device, options: NamedEffectOptions): Promis
 
 /** Pre-fetch and compile core + required pack Wasm modules before a user gesture so startInstrument/startEffect starts with minimal latency. */
 export function preloadDevice(device: Device, options?: BrowserDeviceOptions): Promise<void>;
+
+export interface AudioSessionOptions {
+  /** AudioContext latency hint (defaults to 'playback' for mobile and laptop xrun resilience). */
+  latencyHint?: AudioContextLatencyCategory | number;
+  /** Optional AudioContext sample rate. */
+  sampleRate?: number;
+  /** Re-arm click/touchend/keydown recovery if the OS suspends/interrupts the context (default true). */
+  autoRecover?: boolean;
+}
+
+export interface AudioSession {
+  readonly context: AudioContext | null;
+  readonly state: 'idle' | AudioContextState;
+  /** Create and resume the AudioContext safely without deadlocking on non-activating touch pointerdown. */
+  unlock(): Promise<AudioContext>;
+  /** Pre-fetch and compile Wasm binaries for a Device before the user taps Play. */
+  preload(device: Device, options?: BrowserDeviceOptions): Promise<void>;
+  startInstrument(
+    instrument: ReturnType<typeof createInstrument>,
+    options?: Omit<StartInstrumentOptions, 'context'>,
+  ): Promise<StartedInstrument>;
+  startEffect(
+    effect: ReturnType<typeof createEffect>,
+    options: Omit<StartEffectOptions, 'context'>,
+  ): Promise<StartedDevice>;
+  startEffect(effect: Device, options: Omit<NamedEffectOptions, 'context'>): Promise<StartedDevice>;
+  onStateChange(
+    listener: (state: 'idle' | AudioContextState, ctx: AudioContext | null) => void,
+  ): () => void;
+  close(): Promise<void>;
+}
+
+/** Mobile- & desktop-safe AudioContext lifecycle manager (iOS playback session, Android touch-safe resume, auto-recovery). */
+export function createAudioSession(options?: AudioSessionOptions): AudioSession;
 
 /** Decode a mono or stereo sample for processor.sample(). Defaults to 48 kHz. */
 export function loadSample(

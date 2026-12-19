@@ -20,9 +20,9 @@ pub const PARAM_GATE_SCALE: u32 = 6;
 pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BassGroove, 2=ChordStabs, 3=AcidArp, 4=PolyRhythm
 
 pub const CMD_SET_NOTES: u32 = 1;
-const MAX_NOTES: usize = 128;
+const MAX_NOTES: usize = 1024;
 const MAX_ACTIVE: usize = 32;
-const MAX_QUEUE: usize = 32;
+const MAX_QUEUE: usize = 64;
 
 #[derive(Clone, Copy, Default)]
 pub struct ClipNote {
@@ -205,7 +205,7 @@ impl MidiClip {
             }
             self.notes[self.note_count] = ClipNote {
                 beat: chunk[0].max(0.0),
-                duration: chunk[1].clamp(0.02, 32.0),
+                duration: chunk[1].clamp(0.02, 256.0),
                 note: chunk[2].round().clamp(0.0, 127.0) as u8,
                 velocity: chunk[3].round().clamp(1.0, 127.0) as u8,
                 prob: chunk[4].clamp(0.0, 1.0),
@@ -221,7 +221,7 @@ impl MidiClip {
         }
         match id {
             PARAM_PLAY => self.play = value >= 0.5,
-            PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 32.0),
+            PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 1024.0),
             PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
             PARAM_SWING => self.swing = value.clamp(0.0, 0.75),
             PARAM_TRANSPOSE => self.transpose = value.round().clamp(-24.0, 24.0) as i32,
@@ -296,13 +296,19 @@ impl MidiClip {
         transport: TransportState,
         phase_out: Option<&mut [f32]>,
     ) {
-        if !self.play {
+        if !self.play || (transport.valid && !transport.playing) {
             if self.was_playing {
                 self.release_all_active();
                 self.was_playing = false;
             }
             if let Some(p) = phase_out {
-                p.fill(0.0);
+                let len = (self.length_beats as f64).max(0.5);
+                let held = if transport.valid {
+                    (transport.ppq_position.rem_euclid(len) / len) as f32
+                } else {
+                    0.0
+                };
+                p.fill(held);
             }
             return;
         }

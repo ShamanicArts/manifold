@@ -521,6 +521,24 @@ export class BrowserDeviceHost {
     };
   }
 
+  /** Enable or disable universal opt-in zero-CPU idle sleep for bypassed/silent FX branches. */
+  async setIdleSleep(enabled) {
+    this.#requireReady();
+    return this.#host.setIdleSleep(enabled);
+  }
+
+  /** Update the sample-accurate audio-thread host transport clock (`midiClip`, `clipPlayer`, `automationLane`, etc.). */
+  async setTransport(patch = {}) {
+    this.#requireReady();
+    return this.#host.setTransport(patch);
+  }
+
+  /** Read the live audio-thread host transport state (exact PPQ when SAB is active). */
+  getTransport() {
+    this.#requireReady();
+    return this.#host.getTransport();
+  }
+
   /** Called with { name, path, control, value, values } after each accepted change. */
   onControl(listener) {
     if (typeof listener !== 'function')

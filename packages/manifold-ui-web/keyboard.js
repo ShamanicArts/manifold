@@ -176,6 +176,10 @@ export function mountKeyboard(element, component = {}, request, onError = consol
       }
 
       button.setAttribute('aria-label', `${NOTE_LABELS[pc]}${oct} (MIDI ${note})`);
+      button.style.touchAction = 'none';
+      button.style.userSelect = 'none';
+      button.style.webkitUserSelect = 'none';
+      button.style.webkitTouchCallout = 'none';
       element.append(button);
       buttons.push(button);
       playableNotes.push(note);

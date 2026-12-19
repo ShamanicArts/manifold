@@ -1697,27 +1697,13 @@ impl ProjectView {
                     if response.double_clicked() {
                         value = parameter.default;
                     }
-                    if response.has_focus() {
-                        let delta = ui.input(|i| {
-                            f64::from(
-                                (i.key_pressed(egui::Key::ArrowRight)
-                                    || i.key_pressed(egui::Key::ArrowUp))
-                                    as u8,
-                            ) - f64::from(
-                                (i.key_pressed(egui::Key::ArrowLeft)
-                                    || i.key_pressed(egui::Key::ArrowDown))
-                                    as u8,
-                            )
-                        });
-                        value += delta * if parameter.discrete || parameter.max > 100.0 { 1.0 } else { 0.01 };
-                        if ui.input(|i| i.key_pressed(egui::Key::Home)) {
-                            value = parameter.min;
-                        }
-                        if ui.input(|i| i.key_pressed(egui::Key::End)) {
-                            value = parameter.max;
-                        }
-                    }
-                    value = value.clamp(parameter.min, parameter.max);
+                    widgets::apply_slider_accessibility(
+                        ui,
+                        &response,
+                        component,
+                        &parameter,
+                        &mut value,
+                    );
                     let painter = ui.painter();
                     let r = self.theme.control_radius;
                     let pair = widgets::resolve_palette(component, &self.theme, group_pair);

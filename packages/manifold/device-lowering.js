@@ -424,6 +424,7 @@ export function lowerDevice(device, { previous } = {}) {
   for (const context of contexts)
     if (context !== root && context.state.network) fail('Declare networking on the outer Device');
   if (root.state.presets.length) graph.setPresets(root.state.presets);
+  if (root.state.idleSleep) graph.setIdleSleep(true);
   const project = graph.toProject();
   const layout = contexts.flatMap((context) =>
     context.state.layout.map(({ key, ...position }) => ({

@@ -24,7 +24,13 @@ async function start(
   const contextOptions = {};
   if (latencyHint !== undefined) contextOptions.latencyHint = latencyHint;
   if (sampleRate !== undefined) contextOptions.sampleRate = sampleRate;
-  const audio = shared ?? new AudioContext(contextOptions);
+  if (globalThis.navigator?.audioSession) {
+    try {
+      globalThis.navigator.audioSession.type = 'playback';
+    } catch {}
+  }
+  const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+  const audio = shared ?? new AudioCtx(contextOptions);
   let host, closing;
   async function dispose() {
     try {
@@ -38,7 +44,7 @@ async function start(
   try {
     host = new BrowserDeviceHost(audio, options);
     // Resume during the gesture, before fetching or compiling the device.
-    // Guard against silent hangs when called outside a trusted user gesture (e.g. synthetic .click()).
+    // Guard against silent hangs when called outside a trusted user gesture (e.g. touch pointerdown on Android).
     if (audio.state !== 'running') {
       let timer;
       await Promise.race([
@@ -47,7 +53,7 @@ async function start(
           timer = setTimeout(() => {
             reject(
               new Error(
-                'AudioContext.resume() did not complete; call startInstrument/startEffect inside a trusted user gesture (click or pointerdown)',
+                'AudioContext.resume() did not complete; call startInstrument/startEffect inside a trusted click, touchend, or keydown gesture (avoid touch pointerdown)',
               ),
             );
           }, 2_500);
@@ -75,6 +81,9 @@ function player(context, host, close, extra = {}) {
     },
     toProjectJson: () => host.toProjectJson(),
     toPresentation: () => host.toPresentation(),
+    get ready() {
+      return host.ready;
+    },
     get controls() {
       return host.controls;
     },
@@ -98,6 +107,9 @@ function player(context, host, close, extra = {}) {
     snapshotLoop: (processorOrKey) => host.snapshotLoop(processorOrKey),
     captureWindow: (processorOrKey, window) => host.captureWindow(processorOrKey, window),
     readTap: (processorOrKey, frames) => host.readTap(processorOrKey, frames),
+    setTransport: (patch) => host.setTransport(patch),
+    getTransport: () => host.getTransport(),
+    setIdleSleep: (enabled) => host.setIdleSleep(enabled),
     ...extra,
     close,
   });
@@ -212,6 +224,148 @@ export async function preloadDevice(device, options = {}) {
     ...packUrls.map((url) => loadCachedWasm(url)),
     ...userUrls.map((url) => loadCachedWasm(url)),
   ]);
+}
+
+/** Mobile- & desktop-safe AudioContext lifecycle manager.
+ *  Prevents Android touch pointerdown deadlocks, sets iOS playback audioSession,
+ *  and automatically recovers from OS route-change / background suspensions. */
+export function createAudioSession({
+  latencyHint = 'playback',
+  sampleRate,
+  autoRecover = true,
+} = {}) {
+  let ctx = null;
+  let closed = false;
+  let armedDoc = false;
+  const listeners = new Set();
+
+  function emitState() {
+    const st = ctx ? ctx.state : closed ? 'closed' : 'idle';
+    for (const fn of [...listeners]) {
+      try {
+        fn(st, ctx);
+      } catch {}
+    }
+  }
+
+  function disarmGestureRecovery() {
+    if (!armedDoc || typeof globalThis.document === 'undefined') return;
+    armedDoc = false;
+    for (const ev of ['click', 'touchend', 'keydown']) {
+      globalThis.document.removeEventListener(ev, onGestureResume, true);
+    }
+  }
+
+  function onGestureResume() {
+    if (!ctx || closed) {
+      disarmGestureRecovery();
+      return;
+    }
+    if (ctx.state === 'running') {
+      disarmGestureRecovery();
+      return;
+    }
+    ctx
+      .resume()
+      .then(() => {
+        if (ctx?.state === 'running') disarmGestureRecovery();
+        emitState();
+      })
+      .catch(() => {});
+  }
+
+  function armGestureRecovery() {
+    if (armedDoc || closed || !autoRecover || typeof globalThis.document === 'undefined') return;
+    armedDoc = true;
+    for (const ev of ['click', 'touchend', 'keydown']) {
+      globalThis.document.addEventListener(ev, onGestureResume, { capture: true, passive: true });
+    }
+  }
+
+  function ensureContext() {
+    if (closed) throw new Error('AudioSession is closed');
+    if (globalThis.navigator?.audioSession) {
+      try {
+        globalThis.navigator.audioSession.type = 'playback';
+      } catch {}
+    }
+    if (!ctx || ctx.state === 'closed') {
+      const opts = {};
+      if (latencyHint !== undefined) opts.latencyHint = latencyHint;
+      if (sampleRate !== undefined) opts.sampleRate = sampleRate;
+      const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+      ctx = new AudioCtx(opts);
+      ctx.addEventListener?.('statechange', () => {
+        if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') {
+          armGestureRecovery();
+        } else if (ctx?.state === 'running') {
+          disarmGestureRecovery();
+        }
+        emitState();
+      });
+      emitState();
+    }
+    return ctx;
+  }
+
+  async function unlock() {
+    const audio = ensureContext();
+    if (audio.state !== 'running') {
+      let timer;
+      try {
+        await Promise.race([
+          audio.resume(),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 1_500);
+          }),
+        ]);
+      } catch {}
+      clearTimeout(timer);
+      if (audio.state !== 'running') {
+        armGestureRecovery();
+      } else {
+        disarmGestureRecovery();
+      }
+      emitState();
+    }
+    return audio;
+  }
+
+  return Object.freeze({
+    get context() {
+      return ctx;
+    },
+    get state() {
+      return ctx ? ctx.state : closed ? 'closed' : 'idle';
+    },
+    unlock,
+    preload: (device, opts = {}) => preloadDevice(device, opts),
+    startInstrument: async (instrument, opts = {}) => {
+      const audio = await unlock();
+      return startInstrument(instrument, { ...opts, context: audio });
+    },
+    startEffect: async (effect, opts = {}) => {
+      const audio = await unlock();
+      return startEffect(effect, { ...opts, context: audio });
+    },
+    onStateChange(fn) {
+      if (typeof fn !== 'function') return () => {};
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      disarmGestureRecovery();
+      const target = ctx;
+      ctx = null;
+      if (target && target.state !== 'closed') {
+        await target.close().catch(() => {});
+      }
+      emitState();
+      listeners.clear();
+    },
+  });
 }
 
 // Decode off the playback path so a sample can be prepared before the first gesture.

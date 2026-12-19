@@ -1,6 +1,11 @@
 import type { ControlScale, Device, DeviceControl, DevicePreset } from './device.js';
 import type { ParameterInput } from './graph-workspace.js';
-import type { BrowserGraphHost, EventAdmission } from './graph-host.js';
+import type {
+  BrowserGraphHost,
+  EventAdmission,
+  TransportPatch,
+  TransportSnapshot,
+} from './graph-host.js';
 
 export type BrowserDeviceOptions = Pick<
   NonNullable<ConstructorParameters<typeof BrowserGraphHost>[1]>,
@@ -113,6 +118,12 @@ export class BrowserDeviceHost {
     processorOrKey: string | number | { readonly name: string },
     frames?: number,
   ): Promise<AudioTapSnapshot>;
+  /** Update the sample-accurate audio-thread host transport clock (`midiClip`, `clipPlayer`, `automationLane`, etc.). */
+  setTransport(patch?: TransportPatch): Promise<TransportSnapshot>;
+  /** Read the live audio-thread host transport state (exact 64-bit PPQ when SAB is active). */
+  getTransport(): TransportSnapshot;
+  /** Enable or disable universal opt-in zero-CPU idle sleep for bypassed/silent FX branches. */
+  setIdleSleep(enabled: boolean): Promise<void>;
   /** Disconnect owned routes and dispose the runtime; leave the caller's context open. */
   close(): Promise<void>;
 }

@@ -1786,3 +1786,80 @@ fn signal_analysis_runs_with_nothing_downstream() {
     assert!((rms - 0.5 / 2f32.sqrt()).abs() < 0.02, "rms {rms}");
     assert!((pitch - 440.0).abs() < 2.0, "pitch {pitch}");
 }
+
+#[test]
+fn universal_idle_sleep_skips_dry_fx_branch_and_wakes_on_mix() {
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(2, NodeKind::Svf),
+            node(3, NodeKind::LinearBlend { mix: 0.0 }),
+            node(4, NodeKind::Output),
+        ],
+        connections: vec![edge(1, 2, 0), edge(1, 3, 0), edge(2, 3, 1), edge(3, 4, 0)],
+    };
+    let mut plan = graph.compile(48_000.0, 128).unwrap();
+    let tone: Vec<f32> = (0..128)
+        .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5)
+        .collect();
+
+    // Off by default: zero nodes sleep.
+    assert!(!plan.idle_sleep());
+    let [dry_default, _] = process(&mut plan, &tone, &tone);
+    assert_eq!(plan.sleeping_node_count(), 0);
+
+    // Enable universal opt-in idle sleep: SVF wet branch (mix=0) sleeps at 0% CPU.
+    plan.set_idle_sleep(true);
+    let [dry_sleep, _] = process(&mut plan, &tone, &tone);
+    assert_eq!(plan.sleeping_node_count(), 1);
+    for (a, b) in dry_default.iter().zip(dry_sleep.iter()) {
+        assert!((a - b).abs() < 1e-6);
+    }
+
+    // Raise blend mix > 0: SVF wakes immediately on the same block and filters audio.
+    assert!(plan.set_parameter(2, 0, 200.0)); // low cutoff so filtered != dry
+    assert!(plan.set_parameter(3, 0, 1.0));
+    let [wet, _] = process(&mut plan, &tone, &tone);
+    assert_eq!(plan.sleeping_node_count(), 0);
+    let diff: f32 = wet
+        .iter()
+        .zip(tone.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        diff > 0.05,
+        "wet branch should wake and filter (diff={diff})"
+    );
+}
+
+#[test]
+fn universal_idle_sleep_skips_silent_finite_tail_fx_and_wakes_on_audio() {
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(2, NodeKind::Svf),
+            node(3, NodeKind::Output),
+        ],
+        connections: vec![edge(1, 2, 0), edge(2, 3, 0)],
+    };
+    let mut plan = graph.compile(48_000.0, 128).unwrap();
+    plan.set_idle_sleep(true);
+    let silence = [0.0f32; 128];
+    process(&mut plan, &silence, &silence);
+    process(&mut plan, &silence, &silence);
+    assert!(
+        plan.sleeping_node_count() >= 1,
+        "silent finite-tail FX should sleep"
+    );
+
+    let tone: Vec<f32> = (0..128)
+        .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5)
+        .collect();
+    let [out, _] = process(&mut plan, &tone, &tone);
+    assert_eq!(plan.sleeping_node_count(), 0);
+    let peak = out.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak > 0.1,
+        "FX should wake immediately on non-silent audio (peak={peak})"
+    );
+}

@@ -374,6 +374,10 @@ export function mountChordPads(element, spec = {}) {
       tag.textContent = pad.tag;
 
       btn.append(top, title, notesEl, tag);
+      btn.style.touchAction = 'none';
+      btn.style.userSelect = 'none';
+      btn.style.webkitUserSelect = 'none';
+      btn.style.webkitTouchCallout = 'none';
 
       btn.onpointerdown = (ev) => {
         ev.preventDefault();

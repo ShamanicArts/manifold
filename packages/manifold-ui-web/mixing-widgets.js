@@ -1,6 +1,7 @@
 // Vertical console mixing fader and 2D acoustic spatial/room panner widgets.
 // Zero dependencies, theme-reactive across all Manifold ThemeTokens & skins.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+import { enableTouchSurface } from './touch-drag.js';
 import {
   mixHex,
   onThemeChange,
@@ -14,10 +15,12 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function setupCanvas(element, className, paintFn) {
   element.classList?.add?.('mf-widget', className);
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
   let resizeObserver = null;
@@ -89,9 +92,17 @@ export function faderNormToDb(norm, minDb = -60, maxDb = 6) {
 }
 
 export function mountFader(element, spec = {}) {
-  const minDb = spec.minDb ?? -60;
-  const maxDb = spec.maxDb ?? 6;
-  const defaultValue = clamp(Number(spec.value ?? 0), minDb, maxDb);
+  const minDb = spec.minDb ?? spec.min ?? -60;
+  const maxDb = spec.maxDb ?? spec.max ?? 6;
+  const isLinear =
+    spec.scale === 'linear' || (spec.minDb === undefined && minDb >= 0 && maxDb > minDb);
+  const toNorm = (v) =>
+    isLinear
+      ? clamp((v - minDb) / Math.max(1e-6, maxDb - minDb), 0, 1)
+      : dbToFaderNorm(v, minDb, maxDb);
+  const fromNorm = (n) =>
+    isLinear ? minDb + clamp(n, 0, 1) * (maxDb - minDb) : faderNormToDb(n, minDb, maxDb);
+  const defaultValue = clamp(Number(spec.value ?? (isLinear ? minDb : 0)), minDb, maxDb);
   let value = defaultValue;
   let label = spec.label ?? 'CH';
   let levelL = clamp(Number(spec.levelL ?? 0), 0, 1);
@@ -117,7 +128,11 @@ export function mountFader(element, spec = {}) {
   element.setAttribute('aria-valuenow', String(value));
   element.setAttribute('aria-label', `${label} fader`);
 
-  const fmtDb = (db) => (db <= minDb + 0.05 ? '-∞' : `${db > 0 ? '+' : ''}${db.toFixed(1)}`);
+  const fmtDb = (v) => {
+    if (typeof spec.format === 'function') return spec.format(v);
+    if (isLinear) return `${Math.round(v * 100)}%`;
+    return v <= minDb + 0.05 ? '-∞' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
+  };
 
   const { paint, cleanup } = setupCanvas(element, 'mf-fader', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 68, 240);
@@ -138,14 +153,20 @@ export function mountFader(element, spec = {}) {
     const tickX = Math.max(22, trackX - 18);
     const meterX = Math.min(w - 13, trackX + 14);
 
-    // dB scale ticks
+    // Scale ticks (dB or linear)
     ctx.font = `500 7.5px ${theme.typography.mono}`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    for (const tick of FADER_TICKS) {
-      if (tick.db < minDb || tick.db > maxDb) continue;
-      const ty = Math.round(travelTop + (1 - dbToFaderNorm(tick.db, minDb, maxDb)) * travelH) + 0.5;
-      const isZero = tick.db === 0;
+    const ticks = isLinear
+      ? [0, 0.25, 0.5, 0.75, 1].map((t) => {
+          const tv = minDb + t * (maxDb - minDb);
+          return { db: tv, label: `${Math.round(tv * 100)}`, zero: Math.abs(tv - 1) < 0.05 };
+        })
+      : FADER_TICKS.map((t) => ({ ...t, zero: t.db === 0 }));
+    for (const tick of ticks) {
+      if (tick.db < minDb - 1e-4 || tick.db > maxDb + 1e-4) continue;
+      const ty = Math.round(travelTop + (1 - toNorm(tick.db)) * travelH) + 0.5;
+      const isZero = tick.zero;
       ctx.strokeStyle = isZero ? accent : theme.surfaces.border;
       ctx.lineWidth = isZero ? 1.2 : 1;
       ctx.beginPath();
@@ -169,7 +190,7 @@ export function mountFader(element, spec = {}) {
     );
 
     // Active throw fill below cap
-    const norm = dbToFaderNorm(value, minDb, maxDb);
+    const norm = toNorm(value);
     const capY = travelTop + (1 - norm) * travelH;
     const fillH = Math.max(0, topPad + trackH - 2 - capY);
     if (fillH > 0) {
@@ -279,7 +300,7 @@ export function mountFader(element, spec = {}) {
     element.focus({ preventScroll: true });
     dragging = true;
     dragStartY = e.clientY;
-    dragStartNorm = dbToFaderNorm(value, minDb, maxDb);
+    dragStartNorm = toNorm(value);
     element.setPointerCapture?.(e.pointerId);
     paint();
   });
@@ -289,7 +310,7 @@ export function mountFader(element, spec = {}) {
     const travel = Math.max(40, rect.height - 64);
     const mult = e.shiftKey ? 0.2 : 1;
     const deltaNorm = ((dragStartY - e.clientY) / travel) * mult;
-    setValue(faderNormToDb(dragStartNorm + deltaNorm, minDb, maxDb), true);
+    setValue(fromNorm(dragStartNorm + deltaNorm), true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     element.addEventListener(ev, () => {
@@ -310,11 +331,13 @@ export function mountFader(element, spec = {}) {
   element.addEventListener('dblclick', () => setValue(defaultValue, true));
   element.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const step = e.shiftKey ? 0.2 : 1.0;
+    const baseStep = isLinear ? (maxDb - minDb) / 40 : 1.0;
+    const step = e.shiftKey ? baseStep * 0.2 : baseStep;
     setValue(value + (e.deltaY < 0 ? step : -step), true);
   });
   element.addEventListener('keydown', (e) => {
-    const step = e.shiftKey ? 0.25 : 1.0;
+    const baseStep = isLinear ? (maxDb - minDb) / 40 : 1.0;
+    const step = e.shiftKey ? baseStep * 0.25 : baseStep;
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
       setValue(value + step, true);

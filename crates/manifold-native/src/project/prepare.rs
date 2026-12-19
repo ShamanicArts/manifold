@@ -159,6 +159,13 @@ impl NativeProject {
             &self.registry,
         )
         .map_err(ProjectError::Prepare)?;
+        if self.document["signal"]
+            .get("idleSleep")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            processor.set_idle_sleep(true);
+        }
         let mut loop_specs = Vec::new();
         let mut capture_capacity = 0;
         for node in &self.graph.nodes {

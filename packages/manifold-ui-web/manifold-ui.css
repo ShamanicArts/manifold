@@ -85,12 +85,95 @@ body.mf-app {
   line-height: 1.35;
   box-sizing: border-box;
   -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mf-app input,
+.mf-app textarea,
+.mf-app [contenteditable='true'],
+.mf-app .mf-selectable {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .mf-app *,
 .mf-app *::before,
 .mf-app *::after {
   box-sizing: border-box;
+}
+
+/* ── Theme-aware slim scrollbars ────────────────────────────────────────────
+ * Chrome 121+ disables all ::-webkit-scrollbar rules whenever standard
+ * `scrollbar-width`/`scrollbar-color` are set, falling back to native stepper
+ * arrows. Gate standard properties to engines without ::-webkit-scrollbar
+ * (Firefox) so Chromium/Safari render the crisp arrow-free 5px track. */
+
+@supports not selector(::-webkit-scrollbar) {
+  html,
+  body,
+  .mf-app,
+  .mf-app *,
+  .mf-scroll,
+  .manifold-view,
+  .manifold-view * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--mf-border-strong) transparent;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--mf-border-strong);
+  border-radius: var(--mf-radius-control, 2px);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--mf-text-muted);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ── Studio SVG icons & first-class keyboard/screen-reader accessibility ──── */
+
+.mf-icon {
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.mf-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mf-app :focus-visible,
+.mf-app [tabindex]:focus-visible {
+  outline: 2px solid var(--mf-focus);
+  outline-offset: 1px;
 }
 
 /* ── Top instrument bar ───────────────────────────────────────────────────── */
@@ -1285,4 +1368,22 @@ body.mf-app {
   border-radius: 3px;
   padding: 1px 4px;
   flex-shrink: 0;
+}
+
+/* ── Continuous touch & mobile ergonomics ─────────────────────────────────── */
+.mf-slider,
+.mf-slider canvas,
+.mf-widget,
+.mf-widget canvas,
+.mf-daw-bpm,
+.mf-chord-pad,
+.mf-audition-btn,
+.white-key,
+.black-key,
+.scale-key {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
