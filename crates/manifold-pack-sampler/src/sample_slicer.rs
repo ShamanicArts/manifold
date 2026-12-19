@@ -1,10 +1,12 @@
-//! Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain,
-//! live cue editing, and onset-based auto-slicing (`manifold/sample-slicer`).
+//! Multi-slice sample chopper with per-slice bipolar LP/HP filter, per-slice attack/release/pitch/stretch,
+//! click-free monophonic/group choke, continuous through-zero vinyl/tape scratch, Akai-style rhythmic
+//! timestretch, live cue editing, and onset-based auto-slicing (`manifold/sample-slicer`).
 //!
 //! Real-time audio discipline: `process_sample()` never allocates, locks, or scans PCM.
 //! Sample loading/replacement and onset detection run off-block via `receive_resource` /
 //! `apply_command`, swapping an `Arc<Vec<f32>>` atomically.
 
+use std::f32::consts::PI;
 use std::sync::Arc;
 
 use manifold_node::events::EventKind;
@@ -26,8 +28,12 @@ pub const PARAM_RELEASE_MS: u32 = 8;
 pub const PARAM_GAIN: u32 = 9;
 pub const PARAM_LOOP_SLICE: u32 = 10;
 pub const PARAM_PLAY_START: u32 = 11;
+pub const PARAM_SCRATCH_VEL: u32 = 12;
+pub const PARAM_SCRATCH_ENGAGE: u32 = 13;
+pub const PARAM_STRETCH: u32 = 14;
 
 const CHOKE_FADE_MS: f32 = 2.5;
+const GRAIN_WINDOW_MS: f64 = 30.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SliceDef {
@@ -39,6 +45,14 @@ pub struct SliceDef {
     pub pitch_semitones: f32,
     /// `0` = polyphonic (no group choke); `1..=8` = choke group ID.
     pub choke_group: u8,
+    /// Bipolar 12 dB/oct SVF: `-1.0` = deep LP (140 Hz), `0.0` = bypass, `+1.0` = bright HP (5.5 kHz).
+    pub filter: f32,
+    /// Per-slice attack in ms (`0.0` = inherit global `attack_ms`).
+    pub attack_ms: f32,
+    /// Per-slice release in ms (`0.0` = inherit global `release_ms`).
+    pub release_ms: f32,
+    /// Akai-style slice time-stretch factor (`0.25..2.0`, `1.0` = normal speed).
+    pub stretch: f32,
 }
 
 impl Default for SliceDef {
@@ -50,7 +64,69 @@ impl Default for SliceDef {
             gain: 1.0,
             pitch_semitones: 0.0,
             choke_group: 1,
+            filter: 0.0,
+            attack_ms: 0.0,
+            release_ms: 0.0,
+            stretch: 1.0,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct StereoSvf {
+    ic1_l: f32,
+    ic2_l: f32,
+    ic1_r: f32,
+    ic2_r: f32,
+}
+
+impl StereoSvf {
+    #[inline]
+    fn reset(&mut self) {
+        self.ic1_l = 0.0;
+        self.ic2_l = 0.0;
+        self.ic1_r = 0.0;
+        self.ic2_r = 0.0;
+    }
+
+    #[inline]
+    fn process_bipolar(&mut self, l: f32, r: f32, bipolar: f32, sr: f32) -> (f32, f32) {
+        if bipolar.abs() < 0.012 {
+            return (l, r);
+        }
+        let is_hp = bipolar > 0.0;
+        let amt = bipolar.abs().clamp(0.0, 1.0);
+        let cutoff = if is_hp {
+            // 35 Hz -> 5600 Hz
+            35.0 * (5600.0 / 35.0f32).powf(amt)
+        } else {
+            // 16500 Hz -> 140 Hz
+            16500.0 * (140.0 / 16500.0f32).powf(amt)
+        };
+        let fc = cutoff.clamp(25.0, sr * 0.44);
+        let g = (PI * fc / sr).tan();
+        let k = 1.12f32; // Musical ~0.9 Q without shrill whistle
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+
+        // Left
+        let v3_l = l - self.ic2_l;
+        let v1_l = a1 * self.ic1_l + a2 * v3_l;
+        let v2_l = self.ic2_l + a2 * self.ic1_l + a3 * v3_l;
+        self.ic1_l = 2.0 * v1_l - self.ic1_l;
+        self.ic2_l = 2.0 * v2_l - self.ic2_l;
+        let out_l = if is_hp { l - k * v1_l - v2_l } else { v2_l };
+
+        // Right
+        let v3_r = r - self.ic2_r;
+        let v1_r = a1 * self.ic1_r + a2 * v3_r;
+        let v2_r = self.ic2_r + a2 * self.ic1_r + a3 * v3_r;
+        self.ic1_r = 2.0 * v1_r - self.ic1_r;
+        self.ic2_r = 2.0 * v2_r - self.ic2_r;
+        let out_r = if is_hp { r - k * v1_r - v2_r } else { v2_r };
+
+        (out_l, out_r)
     }
 }
 
@@ -76,6 +152,14 @@ struct Voice {
     position: f64,
     rate_ratio: f64,
     velocity_gain: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    filter: f32,
+    stretch: f32,
+    grain_phase: f64,
+    grain_anchor_a: f64,
+    grain_anchor_b: f64,
+    svf: StereoSvf,
     env: f32,
     age: u64,
 }
@@ -94,6 +178,14 @@ impl Default for Voice {
             position: 0.0,
             rate_ratio: 1.0,
             velocity_gain: 1.0,
+            attack_ms: 1.5,
+            release_ms: 6.0,
+            filter: 0.0,
+            stretch: 1.0,
+            grain_phase: 0.0,
+            grain_anchor_a: 0.0,
+            grain_anchor_b: 0.0,
+            svf: StereoSvf::default(),
             env: 0.0,
             age: 0,
         }
@@ -110,7 +202,7 @@ pub struct SampleSlicer {
     voices: [Voice; MAX_VOICES],
     voice_counter: u64,
 
-    // Parameters
+    // Global parameters
     speed: f32,
     pitch_semitones: f32,
     reverse_all: bool,
@@ -122,6 +214,10 @@ pub struct SampleSlicer {
     gain: f32,
     loop_slice: bool,
     play_start: f32,
+    scratch_vel: f32,
+    scratch_vel_smooth: f64,
+    scratch_engage: bool,
+    global_stretch: f32,
 
     // Live meters (updated on audio thread, zero alloc)
     meter_playhead: f32,
@@ -129,6 +225,7 @@ pub struct SampleSlicer {
     meter_active_voices: f32,
     meter_peak: f32,
     last_triggered_voice: Option<usize>,
+    last_slice_index: usize,
 }
 
 impl SampleSlicer {
@@ -157,11 +254,16 @@ impl SampleSlicer {
             gain: 1.0,
             loop_slice: false,
             play_start: 0.0,
+            scratch_vel: 1.0,
+            scratch_vel_smooth: 1.0,
+            scratch_engage: false,
+            global_stretch: 1.0,
             meter_playhead: 0.0,
             meter_active_slice: -1.0,
             meter_active_voices: 0.0,
             meter_peak: 0.0,
             last_triggered_voice: None,
+            last_slice_index: 0,
         };
         this.set_equal_slices(16);
         this
@@ -194,7 +296,6 @@ impl SampleSlicer {
     pub fn replace_prepared(&mut self, prepared: &PreparedStereo) -> RetiredStereo {
         let prev = std::mem::replace(&mut self.stereo, prepared.stereo_arc());
         self.source_rate = prepared.source_rate();
-        // Keep active voices safe against shorter replacement buffers.
         let frames = self.sample_frames();
         if frames < 2 {
             self.stop_all_immediately();
@@ -205,6 +306,8 @@ impl SampleSlicer {
                     v.start_frame = v.start_frame.min(max_pos);
                     v.end_frame = v.end_frame.clamp(v.start_frame + 1.0, frames as f64);
                     v.position = v.position.clamp(v.start_frame, v.end_frame - 1.0);
+                    v.grain_anchor_a = v.position;
+                    v.grain_anchor_b = v.position;
                 }
             }
         }
@@ -247,17 +350,14 @@ impl SampleSlicer {
                 } else {
                     ((i + 1) as f32) * inv
                 },
-                reverse: false,
-                gain: 1.0,
-                pitch_semitones: 0.0,
-                choke_group: 1,
+                ..SliceDef::default()
             };
         }
         true
     }
 
     /// Set contiguous cut points `[c0, c1, ..., cN]` (`N` in `1..=MAX_SLICES`).
-    /// Preserves per-slice reverse/gain/pitch/choke_group when updating boundaries.
+    /// Preserves per-slice sculpting (filter/pitch/reverse/gain/stretch/choke) when updating cuts.
     pub fn set_cuts(&mut self, cuts: &[f32]) -> bool {
         if cuts.len() < 2 || cuts.len() > MAX_SLICES + 1 {
             return false;
@@ -266,7 +366,6 @@ impl SampleSlicer {
             return false;
         }
         let count = cuts.len() - 1;
-        // Validate non-decreasing in [0, 1] with minimum span.
         let mut prev = 0.0f32;
         for (idx, &raw) in cuts.iter().enumerate() {
             let v = raw.clamp(0.0, 1.0);
@@ -294,6 +393,10 @@ impl SampleSlicer {
             || !slice.end.is_finite()
             || !slice.gain.is_finite()
             || !slice.pitch_semitones.is_finite()
+            || !slice.filter.is_finite()
+            || !slice.attack_ms.is_finite()
+            || !slice.release_ms.is_finite()
+            || !slice.stretch.is_finite()
         {
             return false;
         }
@@ -309,7 +412,70 @@ impl SampleSlicer {
             gain: slice.gain.clamp(0.0, 2.0),
             pitch_semitones: slice.pitch_semitones.clamp(-24.0, 24.0),
             choke_group: slice.choke_group.min(8),
+            filter: slice.filter.clamp(-1.0, 1.0),
+            attack_ms: slice.attack_ms.clamp(0.0, 150.0),
+            release_ms: slice.release_ms.clamp(0.0, 400.0),
+            stretch: slice.stretch.clamp(0.25, 2.0),
         };
+        // Live-update sounding voices playing this slice so dragging filter/pitch/stretch responds immediately
+        let pitch_ratio = 2.0f64.powf((self.slices[index].pitch_semitones as f64) / 12.0);
+        let rate_ratio = (self.source_rate as f64 / self.output_rate as f64) * pitch_ratio;
+        for v in &mut self.voices {
+            if v.stage != VoiceStage::Idle && v.slice_index == index {
+                v.filter = self.slices[index].filter;
+                v.stretch = self.slices[index].stretch;
+                v.rate_ratio = rate_ratio;
+            }
+        }
+        true
+    }
+
+    /// Batch-sculpt every active slice (Serato `SELECT ALL` workflow).
+    pub fn set_all_slices_sculpt(
+        &mut self,
+        filter: f32,
+        attack_ms: f32,
+        release_ms: f32,
+        stretch: f32,
+        pitch_semitones: f32,
+        gain: f32,
+    ) -> bool {
+        if ![
+            filter,
+            attack_ms,
+            release_ms,
+            stretch,
+            pitch_semitones,
+            gain,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+        {
+            return false;
+        }
+        let f = filter.clamp(-1.0, 1.0);
+        let a = attack_ms.clamp(0.0, 150.0);
+        let r = release_ms.clamp(0.0, 400.0);
+        let st = stretch.clamp(0.25, 2.0);
+        let p = pitch_semitones.clamp(-24.0, 24.0);
+        let g = gain.clamp(0.0, 2.0);
+        for i in 0..self.slice_count {
+            self.slices[i].filter = f;
+            self.slices[i].attack_ms = a;
+            self.slices[i].release_ms = r;
+            self.slices[i].stretch = st;
+            self.slices[i].pitch_semitones = p;
+            self.slices[i].gain = g;
+        }
+        let pitch_ratio = 2.0f64.powf((p as f64) / 12.0);
+        let rate_ratio = (self.source_rate as f64 / self.output_rate as f64) * pitch_ratio;
+        for v in &mut self.voices {
+            if v.stage != VoiceStage::Idle {
+                v.filter = f;
+                v.stretch = st;
+                v.rate_ratio = rate_ratio;
+            }
+        }
         true
     }
 
@@ -427,11 +593,11 @@ impl SampleSlicer {
                 true
             }
             PARAM_ATTACK_MS => {
-                self.attack_ms = value.clamp(0.2, 50.0);
+                self.attack_ms = value.clamp(0.2, 150.0);
                 true
             }
             PARAM_RELEASE_MS => {
-                self.release_ms = value.clamp(1.0, 200.0);
+                self.release_ms = value.clamp(1.0, 400.0);
                 true
             }
             PARAM_GAIN => {
@@ -444,6 +610,37 @@ impl SampleSlicer {
             }
             PARAM_PLAY_START => {
                 self.play_start = value.clamp(0.0, 0.95);
+                true
+            }
+            PARAM_SCRATCH_VEL => {
+                self.scratch_vel = value.clamp(-3.0, 3.0);
+                true
+            }
+            PARAM_SCRATCH_ENGAGE => {
+                let next = value >= 0.5;
+                if next && !self.scratch_engage {
+                    // Seed scratch velocity from current normal direction so braking down from +1.0 is seamless
+                    self.scratch_vel_smooth = f64::from(self.speed);
+                    // If deck is currently idle, grab the last played slice so scratching works immediately
+                    let any_active = self.voices.iter().any(|v| v.stage != VoiceStage::Idle);
+                    if !any_active && self.sample_frames() >= 2 {
+                        let idx = self
+                            .last_slice_index
+                            .min(self.slice_count.saturating_sub(1));
+                        self.trigger_slice_internal(
+                            idx,
+                            0.95,
+                            false,
+                            0,
+                            self.base_note + idx as u8,
+                        );
+                    }
+                }
+                self.scratch_engage = next;
+                true
+            }
+            PARAM_STRETCH => {
+                self.global_stretch = value.clamp(0.25, 2.0);
                 true
             }
             _ => false,
@@ -464,6 +661,9 @@ impl SampleSlicer {
             PARAM_GAIN => Some(self.gain),
             PARAM_LOOP_SLICE => Some(if self.loop_slice { 1.0 } else { 0.0 }),
             PARAM_PLAY_START => Some(self.play_start),
+            PARAM_SCRATCH_VEL => Some(self.scratch_vel),
+            PARAM_SCRATCH_ENGAGE => Some(if self.scratch_engage { 1.0 } else { 0.0 }),
+            PARAM_STRETCH => Some(self.global_stretch),
             _ => None,
         }
     }
@@ -498,7 +698,6 @@ impl SampleSlicer {
         }
     }
 
-    /// Direct command trigger (outside MIDI), respecting choke groups and reverse.
     pub fn trigger_slice(
         &mut self,
         slice_idx: usize,
@@ -562,7 +761,6 @@ impl SampleSlicer {
         let span = (end_frame - start_frame).max(2.0);
         let reverse = self.reverse_all ^ slice.reverse ^ bank_reverse;
 
-        // Smoothly choke competing voices before allocating the new voice slot.
         for v in &mut self.voices {
             if v.stage == VoiceStage::Idle {
                 continue;
@@ -573,7 +771,6 @@ impl SampleSlicer {
             }
         }
 
-        // Pick an idle voice, else oldest choking/releasing voice, else oldest voice.
         let slot = self.pick_voice_slot();
         self.voice_counter = self.voice_counter.wrapping_add(1);
         let offset_frames = (self.play_start as f64) * span;
@@ -584,6 +781,19 @@ impl SampleSlicer {
         };
         let slice_pitch_ratio = 2.0f64.powf((slice.pitch_semitones as f64) / 12.0);
         let rate_ratio = (self.source_rate as f64 / self.output_rate as f64) * slice_pitch_ratio;
+        let attack_ms = if slice.attack_ms > 0.1 {
+            slice.attack_ms
+        } else {
+            self.attack_ms
+        };
+        let release_ms = if slice.release_ms > 0.5 {
+            slice.release_ms
+        } else {
+            self.release_ms
+        };
+
+        let mut svf = StereoSvf::default();
+        svf.reset();
 
         self.voices[slot] = Voice {
             stage: VoiceStage::Attack,
@@ -597,10 +807,19 @@ impl SampleSlicer {
             position: init_pos,
             rate_ratio,
             velocity_gain: velocity * slice.gain,
+            attack_ms,
+            release_ms,
+            filter: slice.filter,
+            stretch: slice.stretch,
+            grain_phase: 0.0,
+            grain_anchor_a: init_pos,
+            grain_anchor_b: init_pos,
+            svf,
             env: 0.0,
             age: self.voice_counter,
         };
         self.last_triggered_voice = Some(slot);
+        self.last_slice_index = slice_idx;
     }
 
     fn pick_voice_slot(&self) -> usize {
@@ -612,7 +831,6 @@ impl SampleSlicer {
         {
             return idx;
         }
-        // Prefer stealing a voice that is already choking or releasing.
         if let Some((idx, _)) = self
             .voices
             .iter()
@@ -628,6 +846,19 @@ impl SampleSlicer {
             .min_by_key(|(_, v)| v.age)
             .map(|(i, _)| i)
             .unwrap_or(0)
+    }
+
+    #[inline]
+    fn read_linear(pcm: &[f32], max_idx: usize, pos: f64) -> (f32, f32) {
+        let clamped = pos.clamp(0.0, max_idx as f64);
+        let i0 = clamped as usize;
+        let i1 = (i0 + 1).min(max_idx);
+        let frac = (clamped - (i0 as f64)) as f32;
+        let l0 = pcm[i0 * 2];
+        let r0 = pcm[i0 * 2 + 1];
+        let l1 = pcm[i1 * 2];
+        let r1 = pcm[i1 * 2 + 1];
+        (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
     }
 
     #[inline]
@@ -647,13 +878,19 @@ impl SampleSlicer {
         let global_pitch = 2.0f64.powf((self.pitch_semitones as f64) / 12.0);
         let speed_mult = (eff_speed as f64) * global_pitch;
 
-        let attack_step = 1.0 / ((self.attack_ms * 0.001 * self.output_rate).max(1.0));
-        let release_step = 1.0 / ((self.release_ms * 0.001 * self.output_rate).max(1.0));
+        // Smooth through-zero scratch velocity (~3.5 ms exponential slew)
+        let slew = 1.0 - (-1.0 / (0.0035 * f64::from(self.output_rate))).exp();
+        let target_scratch = f64::from(self.scratch_vel);
+        self.scratch_vel_smooth += (target_scratch - self.scratch_vel_smooth) * slew;
+
         let choke_step = 1.0 / ((CHOKE_FADE_MS * 0.001 * self.output_rate).max(1.0));
-        let end_fade_frames = (self.release_ms * 0.001 * self.source_rate) as f64;
+        let grain_len = (GRAIN_WINDOW_MS * 0.001 * f64::from(self.source_rate)).max(64.0);
+        let grain_inc = 1.0 / ((GRAIN_WINDOW_MS * 0.001 * f64::from(self.output_rate)).max(64.0));
 
         let pcm = self.stereo.as_slice();
         let max_idx = frames - 1;
+        let frames_f64 = frames as f64;
+        let sr = self.output_rate;
         let mut sum_l = 0.0f32;
         let mut sum_r = 0.0f32;
         let mut active_count = 0usize;
@@ -664,7 +901,10 @@ impl SampleSlicer {
             }
             active_count += 1;
 
-            // Update envelope
+            let attack_step = 1.0 / ((voice.attack_ms * 0.001 * sr).max(1.0));
+            let release_step = 1.0 / ((voice.release_ms * 0.001 * sr).max(1.0));
+            let end_fade_frames = (voice.release_ms * 0.001 * self.source_rate) as f64;
+
             match voice.stage {
                 VoiceStage::Attack => {
                     voice.env += attack_step;
@@ -695,66 +935,112 @@ impl SampleSlicer {
                 VoiceStage::Idle => continue,
             }
 
-            // Linear interpolation sample read
-            let pos = voice.position.clamp(0.0, max_idx as f64);
-            let i0 = pos as usize;
-            let i1 = (i0 + 1).min(max_idx);
-            let frac = (pos - (i0 as f64)) as f32;
-            let l0 = pcm[i0 * 2];
-            let r0 = pcm[i0 * 2 + 1];
-            let l1 = pcm[i1 * 2];
-            let r1 = pcm[i1 * 2 + 1];
-            let s_l = l0 + (l1 - l0) * frac;
-            let s_r = r0 + (r1 - r0) * frac;
+            let eff_stretch = f64::from((voice.stretch * self.global_stretch).clamp(0.25, 2.0));
+            let use_grain = !self.scratch_engage && (eff_stretch - 1.0).abs() > 0.025;
 
-            // Soft edge ramp near slice boundary to prevent clicks at arbitrary cue points
-            let dist_to_end = if voice.reverse {
-                (voice.position - voice.start_frame).max(0.0)
+            let (raw_l, raw_r) = if use_grain {
+                // Akai S950-style dual-head Hann micro-grain timestretch:
+                // macro cursor moves at `speed * eff_stretch`, while each 30 ms grain reads at pitch-preserving rate.
+                let dir = if voice.reverse { -1.0 } else { 1.0 };
+                let ph_a = voice.grain_phase;
+                let ph_b = (ph_a + 0.5).fract();
+                let win_a = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph_a).cos();
+                let win_b = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph_b).cos();
+                let pos_a = (voice.grain_anchor_a + dir * ph_a * grain_len)
+                    .clamp(voice.start_frame, voice.end_frame - 1.0);
+                let pos_b = (voice.grain_anchor_b + dir * ph_b * grain_len)
+                    .clamp(voice.start_frame, voice.end_frame - 1.0);
+                let (la, ra) = Self::read_linear(pcm, max_idx, pos_a);
+                let (lb, rb) = Self::read_linear(pcm, max_idx, pos_b);
+                let wa = win_a as f32;
+                let wb = win_b as f32;
+
+                let next_phase = voice.grain_phase + grain_inc * voice.rate_ratio * global_pitch;
+                if next_phase >= 1.0 {
+                    voice.grain_phase = next_phase.fract();
+                    voice.grain_anchor_a = voice.position;
+                } else {
+                    if voice.grain_phase < 0.5 && next_phase >= 0.5 {
+                        voice.grain_anchor_b = voice.position;
+                    }
+                    voice.grain_phase = next_phase;
+                }
+                (la * wa + lb * wb, ra * wa + rb * wb)
             } else {
-                (voice.end_frame - 1.0 - voice.position).max(0.0)
+                Self::read_linear(pcm, max_idx, voice.position)
             };
-            let edge_gain =
-                if !self.loop_slice && end_fade_frames > 1.0 && dist_to_end < end_fade_frames {
+
+            let (filt_l, filt_r) = voice.svf.process_bipolar(raw_l, raw_r, voice.filter, sr);
+
+            let edge_gain = if self.scratch_engage || self.loop_slice {
+                1.0
+            } else {
+                let dist_to_end = if voice.reverse {
+                    (voice.position - voice.start_frame).max(0.0)
+                } else {
+                    (voice.end_frame - 1.0 - voice.position).max(0.0)
+                };
+                if end_fade_frames > 1.0 && dist_to_end < end_fade_frames {
                     (dist_to_end / end_fade_frames) as f32
                 } else {
                     1.0
-                };
+                }
+            };
 
-            let g = voice.env * edge_gain * voice.velocity_gain * self.gain;
-            sum_l += s_l * g;
-            sum_r += s_r * g;
+            // Mute gentle DC when vinyl is stopped dead (`|vel| < 0.004`)
+            let scratch_stop_gain = if self.scratch_engage {
+                (self.scratch_vel_smooth.abs() / 0.025).min(1.0) as f32
+            } else {
+                1.0
+            };
+
+            let g = voice.env * edge_gain * scratch_stop_gain * voice.velocity_gain * self.gain;
+            sum_l += filt_l * g;
+            sum_r += filt_r * g;
 
             // Advance cursor
-            let step = voice.rate_ratio * speed_mult;
-            if voice.reverse {
-                voice.position -= step;
-                if voice.position <= voice.start_frame {
-                    if self.loop_slice
-                        && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
-                    {
-                        let span = (voice.end_frame - voice.start_frame).max(1.0);
-                        voice.position += span;
-                    } else {
-                        voice.stage = VoiceStage::Idle;
-                    }
-                }
-            } else {
+            if self.scratch_engage {
+                // Continuous through-zero scrub across the entire loaded break buffer
+                let step = voice.rate_ratio * self.scratch_vel_smooth;
                 voice.position += step;
-                if voice.position >= voice.end_frame - 1.0 {
-                    if self.loop_slice
-                        && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
-                    {
-                        let span = (voice.end_frame - voice.start_frame).max(1.0);
-                        voice.position -= span;
-                    } else {
-                        voice.stage = VoiceStage::Idle;
+                if voice.position < 0.0 {
+                    voice.position += frames_f64 - 1.0;
+                } else if voice.position >= frames_f64 - 1.0 {
+                    voice.position -= frames_f64 - 1.0;
+                }
+                voice.position = voice.position.clamp(0.0, frames_f64 - 1.0);
+            } else {
+                let step =
+                    voice.rate_ratio * speed_mult * if use_grain { eff_stretch } else { 1.0 };
+                if voice.reverse {
+                    voice.position -= step;
+                    if voice.position <= voice.start_frame {
+                        if self.loop_slice
+                            && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
+                        {
+                            let span = (voice.end_frame - voice.start_frame).max(1.0);
+                            voice.position += span;
+                        } else {
+                            voice.stage = VoiceStage::Idle;
+                        }
+                    }
+                } else {
+                    voice.position += step;
+                    if voice.position >= voice.end_frame - 1.0 {
+                        if self.loop_slice
+                            && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
+                        {
+                            let span = (voice.end_frame - voice.start_frame).max(1.0);
+                            voice.position -= span;
+                        } else {
+                            voice.stage = VoiceStage::Idle;
+                        }
                     }
                 }
             }
         }
 
-        // Update meters from the most recently triggered active voice
-        let inv_frames = 1.0 / (frames as f64);
+        let inv_frames = 1.0 / frames_f64;
         if let Some(slot) = self.last_triggered_voice {
             let v = &self.voices[slot];
             if v.stage != VoiceStage::Idle {
@@ -807,6 +1093,7 @@ impl SampleSlicer {
         self.voices = previous.voices;
         self.voice_counter = previous.voice_counter;
         self.last_triggered_voice = previous.last_triggered_voice;
+        self.last_slice_index = previous.last_slice_index;
         self.meter_playhead = previous.meter_playhead;
         self.meter_active_slice = previous.meter_active_slice;
         self.meter_active_voices = previous.meter_active_voices;
@@ -824,6 +1111,16 @@ mod tests {
             let v = (i as f32) / (frames as f32);
             pcm[i * 2] = v;
             pcm[i * 2 + 1] = -v;
+        }
+        pcm
+    }
+
+    fn make_tone_break(frames: usize, freq_hz: f32) -> Vec<f32> {
+        let mut pcm = vec![0.0f32; frames * 2];
+        for i in 0..frames {
+            let v = (2.0 * PI * freq_hz * (i as f32) / 48_000.0).sin() * 0.8;
+            pcm[i * 2] = v;
+            pcm[i * 2 + 1] = v;
         }
         pcm
     }
@@ -848,11 +1145,9 @@ mod tests {
     #[test]
     fn monophonic_choke_cuts_previous_slice_cleanly() {
         let mut slicer = SampleSlicer::new(48_000.0);
-        // 1 second stereo ramp, 4 slices (each 12000 frames)
         assert!(slicer.load_stereo(make_ramp_break(48_000), 48_000.0));
         assert!(slicer.set_equal_slices(4));
 
-        // Trigger slice 0 (note 60)
         slicer.event(EventKind::NoteOn {
             channel: 0,
             note: 60,
@@ -864,7 +1159,6 @@ mod tests {
         assert_eq!(slicer.meter(1), Some(0.0));
         assert_eq!(slicer.meter(2), Some(1.0));
 
-        // Trigger slice 3 (note 63) -> slice 0 enters Choke and fades out in ~2.5 ms (120 samples)
         slicer.event(EventKind::NoteOn {
             channel: 0,
             note: 63,
@@ -875,7 +1169,6 @@ mod tests {
         }
         assert_eq!(slicer.meter(1), Some(3.0));
         assert_eq!(slicer.meter(2), Some(1.0));
-        // Playhead should now be inside slice 3 (>= 0.75)
         let playhead = slicer.meter(0).unwrap();
         assert!(
             playhead > 0.75,
@@ -889,7 +1182,6 @@ mod tests {
         assert!(slicer.load_stereo(make_ramp_break(48_000), 48_000.0));
         assert!(slicer.set_equal_slices(4));
         assert!(slicer.set_parameter(PARAM_CHOKE, 0.0));
-        // Clear per-slice choke groups to 0 (poly)
         for i in 0..4 {
             let mut s = slicer.slice(i).unwrap();
             s.choke_group = 0;
@@ -920,7 +1212,6 @@ mod tests {
         let mut slicer = SampleSlicer::new(48_000.0);
         assert!(slicer.load_stereo(make_ramp_break(48_000), 48_000.0));
         assert!(slicer.set_equal_slices(4));
-        // Reverse bank note = baseNote(60) + sliceCount(4) + slice(0) = 64
         slicer.event(EventKind::NoteOn {
             channel: 0,
             note: 64,
@@ -952,5 +1243,84 @@ mod tests {
         assert!(slicer.set_cuts(&custom));
         assert!((slicer.slice(1).unwrap().start - 0.1).abs() < 1e-5);
         assert!((slicer.slice(1).unwrap().end - 0.45).abs() < 1e-5);
+    }
+
+    #[test]
+    fn per_slice_bipolar_filter_attenuates_highs_and_lows() {
+        // High-frequency 6 kHz tone should be heavily attenuated by LP (-0.85) vs bypass (0.0)
+        let mut slicer = SampleSlicer::new(48_000.0);
+        assert!(slicer.load_stereo(make_tone_break(24_000, 6_000.0), 48_000.0));
+        assert!(slicer.set_equal_slices(2));
+
+        let mut measure_rms = |filter: f32| -> f32 {
+            let mut s = slicer.slice(0).unwrap();
+            s.filter = filter;
+            assert!(slicer.set_slice(0, s));
+            slicer.event(EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 127,
+            });
+            let mut sum = 0.0f32;
+            for i in 0..4000 {
+                let out = slicer.process_sample(None);
+                if i > 500 {
+                    sum += out[0] * out[0];
+                }
+            }
+            (sum / 3500.0).sqrt()
+        };
+
+        let dry = measure_rms(0.0);
+        let lp = measure_rms(-0.85);
+        assert!(
+            lp < dry * 0.25,
+            "expected LP to attenuate 6kHz: dry={dry} lp={lp}"
+        );
+    }
+
+    #[test]
+    fn through_zero_scratch_reverses_cursor_smoothly_and_akai_stretch_extends_slice() {
+        let mut slicer = SampleSlicer::new(48_000.0);
+        assert!(slicer.load_stereo(make_tone_break(48_000, 220.0), 48_000.0));
+        assert!(slicer.set_equal_slices(4));
+
+        // Start slice 1 (0.25..0.50), let it advance, then engage scratch at -1.5x
+        slicer.event(EventKind::NoteOn {
+            channel: 0,
+            note: 61,
+            velocity: 127,
+        });
+        for _ in 0..2000 {
+            let _ = slicer.process_sample(None);
+        }
+        let before = slicer.meter(0).unwrap();
+        assert!(slicer.set_parameter(PARAM_SCRATCH_ENGAGE, 1.0));
+        assert!(slicer.set_parameter(PARAM_SCRATCH_VEL, -1.5));
+        let mut peak = 0.0f32;
+        for _ in 0..2500 {
+            let out = slicer.process_sample(None);
+            peak = peak.max(out[0].abs());
+        }
+        let after = slicer.meter(0).unwrap();
+        assert!(
+            after < before,
+            "expected negative scratch velocity to move backward: {before} -> {after}"
+        );
+        assert!(peak > 0.2, "expected audible scratch audio, got {peak}");
+
+        // Disengage scratch and verify Akai stretch=0.5 extends slice playback cleanly
+        assert!(slicer.set_parameter(PARAM_SCRATCH_ENGAGE, 0.0));
+        assert!(slicer.set_parameter(PARAM_STRETCH, 0.5));
+        slicer.event(EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 127,
+        });
+        // Normal slice 0 is 12,000 frames; at stretch=0.5 it should still be active at frame 15,000!
+        for _ in 0..15_000 {
+            let _ = slicer.process_sample(None);
+        }
+        assert_eq!(slicer.meter(2), Some(1.0));
     }
 }

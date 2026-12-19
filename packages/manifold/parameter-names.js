@@ -489,6 +489,9 @@ export const PARAMETER_NAMES = {
     9: 'gain',
     10: 'loopSlice',
     11: 'playStart',
+    12: 'scratchVelocity',
+    13: 'scratchEngage',
+    14: 'stretch',
   },
   granulator: {
     0: 'grainSize',
