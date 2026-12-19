@@ -55,6 +55,7 @@ export interface StartedDevice
     | 'sendCommand'
     | 'exportResource'
     | 'snapshotLoop'
+    | 'captureWindow'
     | 'readTap'
     | 'close'
   > {
