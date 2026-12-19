@@ -442,6 +442,20 @@ export class BrowserDeviceHost {
     return this.#host.sendNodeCommand(nodeId, opcode, args);
   }
 
+  /** Export a generic `manifold-node-v1` resource slice (`CustomNode::export_resource`) from a processor. */
+  async exportResource(processorOrKey, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'exportResource');
+    return this.#host.exportNodeResource(nodeId, { slot, kind, offset, maxMeta, maxData });
+  }
+
+  /** Copy a stopped `loopCapture` / `loopLayer` stereo PCM take through the bounded chunked snapshot path. */
+  async snapshotLoop(processorOrKey) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'snapshotLoop');
+    return this.#host.snapshotLoop(nodeId);
+  }
+
   /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
   async readTap(processorOrKey, frames = 512) {
     this.#requireReady();
