@@ -492,6 +492,7 @@ export const PARAMETER_NAMES = {
     12: 'scratchVelocity',
     13: 'scratchEngage',
     14: 'stretch',
+    15: 'stretchMode',
   },
   granulator: {
     0: 'grainSize',

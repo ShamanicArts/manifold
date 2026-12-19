@@ -703,6 +703,7 @@ const NODE_PRESENTATION = {
       { id: 12, label: 'Scratch velocity', unit: 'x' },
       { id: 13, label: 'Scratch engage', choices: ['Off', 'Scratch'] },
       { id: 14, label: 'Stretch', unit: 'x' },
+      { id: 15, label: 'Stretch mode', choices: ['Akai', 'Beats', 'WSOLA', 'Texture', 'Tape'] },
     ],
   },
   granulator: {
