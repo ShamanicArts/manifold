@@ -136,8 +136,142 @@ impl SineBank {
             1.0
         };
         let reference_fundamental = self.partials.fundamental.max(1.0);
-        let sync_on = self.target[10] >= 0.5;
-        for frame in 0..left.len() {
+        let sync_on = self.target[10] >= 0.5 && sync.is_some();
+        let frames = left.len();
+
+        // Hoist drive transfer normalization once per block (depends only on target[6..=9]).
+        let drive = self.target[6];
+        let drive_shape = self.target[7] as u32;
+        let drive_bias = self.target[8];
+        let drive_mix = self.target[9];
+        let drive_active = drive > 0.0001 && drive_mix > 0.0001;
+        let drive_offset = drive_bias * 0.75;
+        let (drive_center, drive_inv_norm) = if drive_active {
+            let center = apply_drive_transfer(drive_offset, drive, drive_shape);
+            let pos = (apply_drive_transfer(1.0 + drive_offset, drive, drive_shape) - center).abs();
+            let neg =
+                (apply_drive_transfer(-1.0 + drive_offset, drive, drive_shape) - center).abs();
+            (center, 1.0 / pos.max(neg).max(1e-6))
+        } else {
+            (0.0, 1.0)
+        };
+
+        // Fast path when no hard-sync is active and frequency/detune/unison/partials have settled:
+        // advance each active partial with a block-seeded QuadraturePhasor (0 libm sin() per sample!).
+        let settled = !sync_on
+            && (self.target[0] - self.current_frequency).abs() < 1e-3
+            && (self.target[1] - self.current_amplitude).abs() < 1e-5
+            && (self.target[5] - self.current_detune).abs() < 1e-4
+            && (self.target[3] - self.current_spread).abs() < 1e-4
+            && self.last_requested_unison == target_unison
+            && (0..voice_limit).all(|v| {
+                let tgt = if v < target_unison { 1.0 } else { 0.0 };
+                (tgt - self.unison_gains[v]).abs() < 1e-4
+            })
+            && (0..active).all(|i| {
+                (self.partials.partials[i].amplitude - self.current_partial_amplitudes[i]).abs()
+                    < 1e-5
+            });
+
+        if settled {
+            if self.current_amplitude <= 1e-6 {
+                left.fill(0.0);
+                right.fill(0.0);
+                return;
+            }
+            left.fill(0.0);
+            right.fill(0.0);
+            let pitch_ratio = self.current_frequency.max(1.0) as f64 / reference_fundamental as f64;
+            let inv_sr = 1.0 / self.sample_rate;
+            let nyquist = self.sample_rate * 0.5;
+            let mut contributing = 0usize;
+            for voice in 0..voice_limit {
+                let voice_gain = self.unison_gains[voice];
+                if voice_gain <= 1e-4 {
+                    continue;
+                }
+                contributing += 1;
+                let voice_offset = voice as f32 - placement_center;
+                let detune_semitones = voice_offset * self.current_detune / 100.0;
+                let detune_ratio = 2.0f64.powf(detune_semitones as f64 / 12.0);
+                let pan = if layout_unison > 1 {
+                    (0.5 + voice_offset * (self.current_spread / (layout_unison - 1) as f32))
+                        .clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                let pan_l = (1.0 - pan).sqrt() * voice_gain;
+                let pan_r = pan.sqrt() * voice_gain;
+
+                // Seed per-partial quadrature phasors once per block for this voice.
+                let mut phasors =
+                    [manifold_node::dsp_math::QuadraturePhasor::new(0.0, 0.0); MAX_PARTIALS];
+                let mut amps = [0.0f32; MAX_PARTIALS];
+                let mut n_active = 0usize;
+                for index in 0..active {
+                    let amp = self.current_partial_amplitudes[index];
+                    if amp <= 1e-6 {
+                        continue;
+                    }
+                    let rendered_frequency =
+                        self.partials.partials[index].frequency as f64 * pitch_ratio * detune_ratio;
+                    if rendered_frequency <= 0.0 || rendered_frequency >= nyquist {
+                        continue;
+                    }
+                    let inc = TAU * rendered_frequency * inv_sr;
+                    let start_phase = self.running_phases[voice][index];
+                    phasors[n_active] =
+                        manifold_node::dsp_math::QuadraturePhasor::new(start_phase, inc);
+                    amps[n_active] = amp;
+                    self.running_phases[voice][index] =
+                        manifold_node::dsp_math::wrap_tau_f64(start_phase + inc * frames as f64);
+                    n_active += 1;
+                }
+
+                for frame in 0..frames {
+                    let mut voice_sample = 0.0f32;
+                    for slot in 0..n_active {
+                        let (s, _) = phasors[slot].step();
+                        voice_sample += s as f32 * amps[slot];
+                    }
+                    voice_sample *= bank_normalizer;
+                    if drive_active {
+                        let wet = ((apply_drive_transfer(
+                            voice_sample + drive_offset,
+                            drive,
+                            drive_shape,
+                        ) - drive_center)
+                            * drive_inv_norm)
+                            .clamp(-1.0, 1.0);
+                        voice_sample =
+                            (voice_sample + (wet - voice_sample) * drive_mix).clamp(-1.0, 1.0);
+                    } else {
+                        voice_sample = voice_sample.clamp(-1.0, 1.0);
+                    }
+                    if !voice_sample.is_finite() {
+                        voice_sample = 0.0;
+                    }
+                    left[frame] += voice_sample * pan_l;
+                    right[frame] += voice_sample * pan_r;
+                }
+            }
+            let scale = if contributing > 0 {
+                self.current_amplitude / (contributing as f32).sqrt()
+            } else {
+                0.0
+            };
+            for frame in 0..frames {
+                let l = left[frame] * scale;
+                let r = right[frame] * scale;
+                left[frame] = if l.is_finite() { l } else { 0.0 };
+                right[frame] = if r.is_finite() { r } else { 0.0 };
+            }
+            return;
+        }
+
+        let inv_sr = 1.0 / self.sample_rate;
+        let inv_tau = 1.0 / std::f32::consts::TAU;
+        for frame in 0..frames {
             if sync_on && let Some(sync) = sync {
                 let sample = sync[frame];
                 if self.previous_sync <= 0.0 && sample > 0.0 {
@@ -174,7 +308,8 @@ impl SineBank {
                 contributing += 1;
                 let voice_offset = voice as f32 - placement_center;
                 let detune_semitones = voice_offset * self.current_detune / 100.0;
-                let detune_ratio = 2.0f64.powf(detune_semitones as f64 / 12.0);
+                let detune_ratio =
+                    manifold_node::dsp_math::fast_exp2(detune_semitones * (1.0 / 12.0)) as f64;
                 let mut voice_sample = 0.0f32;
                 for index in 0..active {
                     let partial_amplitude = self.current_partial_amplitudes[index];
@@ -187,23 +322,24 @@ impl SineBank {
                         continue;
                     }
                     let phase = &mut self.running_phases[voice][index];
-                    voice_sample += (phase.sin() * partial_amplitude as f64) as f32;
-                    *phase += TAU * rendered_frequency / self.sample_rate;
-                    while *phase >= TAU {
-                        *phase -= TAU;
-                    }
-                    while *phase < 0.0 {
-                        *phase += TAU;
-                    }
+                    let s = manifold_node::dsp_math::fast_sin_unit(*phase as f32 * inv_tau);
+                    voice_sample += s * partial_amplitude;
+                    *phase = manifold_node::dsp_math::wrap_tau_f64(
+                        *phase + TAU * rendered_frequency * inv_sr,
+                    );
                 }
                 voice_sample *= bank_normalizer;
-                voice_sample = apply_drive(
-                    voice_sample,
-                    self.target[6],
-                    self.target[7] as u32,
-                    self.target[8],
-                    self.target[9],
-                );
+                if drive_active {
+                    let wet =
+                        ((apply_drive_transfer(voice_sample + drive_offset, drive, drive_shape)
+                            - drive_center)
+                            * drive_inv_norm)
+                            .clamp(-1.0, 1.0);
+                    voice_sample =
+                        (voice_sample + (wet - voice_sample) * drive_mix).clamp(-1.0, 1.0);
+                } else {
+                    voice_sample = voice_sample.clamp(-1.0, 1.0);
+                }
                 if !voice_sample.is_finite() {
                     voice_sample = 0.0;
                 }
@@ -278,23 +414,10 @@ fn apply_drive_transfer(sample: f32, drive: f32, shape: u32) -> f32 {
         }
         _ => {
             let gain = 1.0 + drive * 0.85;
-            (sample * gain).tanh() / gain.tanh()
+            manifold_node::dsp_math::fast_tanh(sample * gain)
+                / manifold_node::dsp_math::fast_tanh(gain).max(1e-6)
         }
     }
-}
-
-fn apply_drive(sample: f32, drive: f32, shape: u32, bias: f32, mix: f32) -> f32 {
-    if drive <= 0.0001 || mix <= 0.0001 {
-        return sample.clamp(-1.0, 1.0);
-    }
-    let offset = bias * 0.75;
-    let center = apply_drive_transfer(offset, drive, shape);
-    let positive = (apply_drive_transfer(1.0 + offset, drive, shape) - center).abs();
-    let negative = (apply_drive_transfer(-1.0 + offset, drive, shape) - center).abs();
-    let normalizer = positive.max(negative).max(1e-6);
-    let wet = ((apply_drive_transfer(sample + offset, drive, shape) - center) / normalizer)
-        .clamp(-1.0, 1.0);
-    (sample + (wet - sample) * mix).clamp(-1.0, 1.0)
 }
 
 #[cfg(test)]

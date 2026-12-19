@@ -46,6 +46,8 @@ export interface MsegHandle {
   readonly element: HTMLElement;
   paint(): void;
   getPoints(): MsegPoint[];
+  /** Pack breakpoints directly for `player.uploadResource(key, mseg.toResourceData())` (`NODE_RESOURCE.MSEG_POINTS`). */
+  toResourceData(): { slot: number; kind: number; meta: Float32Array; data: Float32Array };
   setPoints(next: readonly MsegPoint[]): void;
   setSnap(snap: boolean): void;
   setGrid(divs: number): void;

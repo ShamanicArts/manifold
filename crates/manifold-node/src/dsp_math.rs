@@ -170,6 +170,24 @@ pub fn fast_sin_unit(p: f32) -> f32 {
     u * (std::f32::consts::FRAC_PI_2 + u2 * (-0.645_964_1 + u2 * (0.079_692_6 - u2 * 0.004_681_8)))
 }
 
+/// Flush subnormal floats to zero (critical on `wasm32`, which lacks hardware FTZ/DAZ).
+#[inline(always)]
+pub fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1.0e-20 { 0.0 } else { x }
+}
+
+/// Fast `u^exp` for `u in [0, 1]` and `exp > 0`, exact at endpoints `0` and `1`.
+#[inline(always)]
+pub fn fast_powf_unit(u: f32, exp: f32) -> f32 {
+    if u <= 0.0 {
+        0.0
+    } else if u >= 1.0 {
+        1.0
+    } else {
+        fast_exp2(exp * fast_log2(u)).clamp(0.0, 1.0)
+    }
+}
+
 /// Block-accurate quadrature sine/cosine oscillator (0 libm calls per sample).
 /// Seed once per block from `(phase).sin_cos()` and `(inc).sin_cos()`.
 #[derive(Clone, Copy, Debug)]

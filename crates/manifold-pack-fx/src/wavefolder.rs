@@ -59,7 +59,7 @@ fn triangle_fold(x: f32) -> f32 {
 }
 
 #[inline]
-fn fold_sample(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
+fn fold_raw(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
     let biased = x * folds + symmetry * 0.85;
     match topology {
         1 => {
@@ -69,7 +69,7 @@ fn fold_sample(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
         2 => {
             // Chebyshev harmonic polynomial mix driven continuously by `folds` (1..8)
             let u = (x + symmetry * 0.45).clamp(-1.5, 1.5);
-            let u_clamped = u.tanh();
+            let u_clamped = fast_tanh(u);
             let t1 = u_clamped;
             let t2 = 2.0 * u_clamped * u_clamped - 1.0;
             let t3 = 4.0 * u_clamped * u_clamped * u_clamped - 3.0 * u_clamped;
@@ -81,7 +81,7 @@ fn fold_sample(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
                 + t3 * (0.65 * k)
                 + t5 * (0.55 * k * k)
                 + (t2 * 0.45 + t4 * 0.35 * k) * even;
-            out.tanh()
+            fast_tanh(out)
         }
         3 => {
             // Asymmetric octave-doubling rectifier + sinusoidal fold
@@ -96,6 +96,11 @@ fn fold_sample(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
             s1 * (1.0 - extra * 0.5) + s2 * (extra * 0.5)
         }
     }
+}
+
+#[inline]
+fn fold_sample(topology: usize, x: f32, folds: f32, symmetry: f32, zero_offset: f32) -> f32 {
+    fold_raw(topology, x, folds, symmetry) - zero_offset
 }
 
 pub struct Wavefolder {
@@ -149,6 +154,30 @@ impl Wavefolder {
         self.mix <= 1e-5 && self.target[4] <= 1e-5
     }
 
+    pub fn is_state_silent(&self) -> bool {
+        self.dc_x.iter().all(|v| v.abs() < 1e-7)
+            && self.dc_y.iter().all(|v| v.abs() < 1e-7)
+            && self.lp.iter().all(|v| v.abs() < 1e-7)
+    }
+
+    pub fn snap_idle(&mut self) {
+        self.folds = self.target[1];
+        self.symmetry = self.target[2];
+        self.mix = self.target[4];
+        self.dc_x = [0.0; 2];
+        self.dc_y = [0.0; 2];
+        self.lp = [0.0; 2];
+    }
+
+    #[inline]
+    fn flush_states(&mut self) {
+        for ch in 0..2 {
+            self.dc_x[ch] = manifold_node::dsp_math::flush_denormal(self.dc_x[ch]);
+            self.dc_y[ch] = manifold_node::dsp_math::flush_denormal(self.dc_y[ch]);
+            self.lp[ch] = manifold_node::dsp_math::flush_denormal(self.lp[ch]);
+        }
+    }
+
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         set_value(&mut self.target, id, value)
     }
@@ -187,10 +216,12 @@ impl Wavefolder {
         self.mix += (self.target[4] - self.mix) * self.smooth;
 
         let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
+        // Subtract the DC image of 0.0 so nonzero `symmetry` never injects a startup/silence thump.
+        let zero_offset = fold_raw(topology, 0.0, self.folds, self.symmetry);
         let inputs = [in_l, in_r];
         let mut outs = [0.0f32; 2];
         for ch in 0..2 {
-            let folded = fold_sample(topology, inputs[ch], self.folds, self.symmetry);
+            let folded = fold_sample(topology, inputs[ch], self.folds, self.symmetry, zero_offset);
             // 5 Hz DC blocker removes asymmetry DC offset cleanly
             let dc = folded - self.dc_x[ch] + self.dc_r * self.dc_y[ch];
             self.dc_x[ch] = folded;
@@ -205,17 +236,80 @@ impl Wavefolder {
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let frames = output[0].len().min(output[1].len());
+        let frames = output[0]
+            .len()
+            .min(output[1].len())
+            .min(input[0].len())
+            .min(input[1].len());
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+        if self.is_bypassed() {
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.snap_idle();
+            return;
+        }
+        if self.is_state_silent() {
+            let mut in_peak = 0.0f32;
+            for i in 0..frames {
+                let a = in_l[i].abs().max(in_r[i].abs());
+                if a > in_peak {
+                    in_peak = a;
+                }
+            }
+            if in_peak <= 1e-7 {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                self.snap_idle();
+                return;
+            }
+        }
+        if (self.target[3] - self.cached_damp_hz).abs() > 1.0 {
+            self.cached_damp_hz = self.target[3];
+            self.lp_k = Self::lp_coeff(self.cached_damp_hz, self.sample_rate);
+        }
+        let smooth_needed = (self.target[1] - self.folds).abs() > 1e-5
+            || (self.target[2] - self.symmetry).abs() > 1e-5
+            || (self.target[4] - self.mix).abs() > 1e-5;
+        if !smooth_needed {
+            let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
+            let folds = self.folds;
+            let sym = self.symmetry;
+            let mix = self.mix;
+            let dry = 1.0 - mix;
+            let dc_r = self.dc_r;
+            let lp_k = self.lp_k;
+            let zero_offset = fold_raw(topology, 0.0, folds, sym);
+            for i in 0..frames {
+                let xl = in_l[i];
+                let xr = in_r[i];
+                let fl = fold_sample(topology, xl, folds, sym, zero_offset);
+                let dcl = fl - self.dc_x[0] + dc_r * self.dc_y[0];
+                self.dc_x[0] = fl;
+                self.dc_y[0] = dcl;
+                let vl = (dcl - self.lp[0]) * lp_k;
+                let dl = vl + self.lp[0];
+                self.lp[0] = dl + vl;
+                out_l[i] = xl * dry + dl * mix;
+
+                let fr = fold_sample(topology, xr, folds, sym, zero_offset);
+                let dcr = fr - self.dc_x[1] + dc_r * self.dc_y[1];
+                self.dc_x[1] = fr;
+                self.dc_y[1] = dcr;
+                let vr = (dcr - self.lp[1]) * lp_k;
+                let dr = vr + self.lp[1];
+                self.lp[1] = dr + vr;
+                out_r[i] = xr * dry + dr * mix;
+            }
+            self.flush_states();
+            return;
+        }
         for i in 0..frames {
-            let (ol, or) = self.process_frame(
-                in_l.get(i).copied().unwrap_or(0.0),
-                in_r.get(i).copied().unwrap_or(0.0),
-            );
+            let (ol, or) = self.process_frame(in_l[i], in_r[i]);
             out_l[i] = ol;
             out_r[i] = or;
         }
+        self.flush_states();
     }
 }
 
@@ -270,5 +364,25 @@ mod tests {
             h2_sym1 > h2_sym0 * 20.0,
             "symmetry=0.5 must inject strong even 2nd harmonic: sym0={h2_sym0}, sym0.5={h2_sym1}"
         );
+    }
+
+    #[test]
+    fn symmetry_on_silence_emits_zero_thump_across_all_topologies() {
+        let sr = 48_000.0;
+        let silence = vec![0.0f32; 1024];
+        let mut ol = vec![0.0f32; 1024];
+        let mut or = vec![0.0f32; 1024];
+        for topo in 0..NUM_TOPOLOGIES {
+            let mut wf = Wavefolder::new(sr, [topo as f32, 4.0, 0.45, 14_000.0, 1.0]);
+            wf.process_planar([&silence, &silence], [&mut ol, &mut or]);
+            let peak = ol
+                .iter()
+                .chain(or.iter())
+                .fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(
+                peak < 1e-6,
+                "topology {topo} emitted silence thump with nonzero symmetry: peak={peak}"
+            );
+        }
     }
 }

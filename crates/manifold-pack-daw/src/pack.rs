@@ -352,7 +352,7 @@ impl CustomNode for ClipPlayerNode {
         None
     }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-        if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
+        if (slot != 0 && slot != 1) || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
         }
         self.0.load_stereo_interleaved(data, meta[0])

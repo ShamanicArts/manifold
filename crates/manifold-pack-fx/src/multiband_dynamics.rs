@@ -49,6 +49,22 @@ impl Biquad2 {
         self.z2 = [0.0; 2];
     }
 
+    #[inline]
+    fn flush_denormals(&mut self) {
+        for ch in 0..2 {
+            self.z1[ch] = manifold_node::dsp_math::flush_denormal(self.z1[ch]);
+            self.z2[ch] = manifold_node::dsp_math::flush_denormal(self.z2[ch]);
+        }
+    }
+
+    #[inline]
+    fn is_silent(&self) -> bool {
+        self.z1[0].abs() < 1e-7
+            && self.z1[1].abs() < 1e-7
+            && self.z2[0].abs() < 1e-7
+            && self.z2[1].abs() < 1e-7
+    }
+
     fn set_butterworth_lp(&mut self, sr: f32, freq: f32) {
         let w0 = 2.0 * PI * freq.clamp(25.0, sr * 0.45) / sr;
         let (s, c) = w0.sin_cos();
@@ -120,6 +136,19 @@ impl Lr4Split {
     }
 
     #[inline]
+    fn flush_denormals(&mut self) {
+        self.lp1.flush_denormals();
+        self.lp2.flush_denormals();
+        self.hp1.flush_denormals();
+        self.hp2.flush_denormals();
+    }
+
+    #[inline]
+    fn is_silent(&self) -> bool {
+        self.lp1.is_silent() && self.lp2.is_silent() && self.hp1.is_silent() && self.hp2.is_silent()
+    }
+
+    #[inline]
     fn split(&mut self, l: f32, r: f32) -> ((f32, f32), (f32, f32)) {
         let (ll1, lr1) = self.lp1.process(l, r);
         let lo = self.lp2.process(ll1, lr1);
@@ -145,11 +174,16 @@ pub struct MultibandDynamics {
     xover_hi: Lr4Split,
     env: [f32; 3],
     gr_db: [f32; 3],
+    atk_coeff: f32,
+    rel_coeff: f32,
+    band_lin: [f32; 3],
 }
 
 impl MultibandDynamics {
     pub fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(8_000.0);
+        let atk_coeff = 1.0 - (-1.0 / ((8.0 * 0.001) * sr).max(1.0)).exp();
+        let rel_coeff = 1.0 - (-1.0 / ((90.0 * 0.001) * sr).max(1.0)).exp();
         Self {
             sample_rate: sr,
             low_xover_hz: 160.0,
@@ -165,6 +199,9 @@ impl MultibandDynamics {
             xover_hi: Lr4Split::new(sr, 2_500.0),
             env: [1e-5; 3],
             gr_db: [0.0; 3],
+            atk_coeff,
+            rel_coeff,
+            band_lin: [1.0; 3],
         }
     }
 
@@ -184,11 +221,28 @@ impl MultibandDynamics {
             PARAM_THRESHOLD_DB => self.threshold_db = value.clamp(-48.0, 0.0),
             PARAM_DOWN_RATIO => self.down_ratio = value.clamp(1.0, 20.0),
             PARAM_UP_DEPTH => self.up_depth = value.clamp(0.0, 1.0),
-            PARAM_ATTACK_MS => self.attack_ms = value.clamp(0.5, 100.0),
-            PARAM_RELEASE_MS => self.release_ms = value.clamp(10.0, 800.0),
-            PARAM_LOW_GAIN_DB => self.band_gains_db[0] = value.clamp(-18.0, 18.0),
-            PARAM_MID_GAIN_DB => self.band_gains_db[1] = value.clamp(-18.0, 18.0),
-            PARAM_HIGH_GAIN_DB => self.band_gains_db[2] = value.clamp(-18.0, 18.0),
+            PARAM_ATTACK_MS => {
+                self.attack_ms = value.clamp(0.5, 100.0);
+                self.atk_coeff =
+                    1.0 - (-1.0 / ((self.attack_ms * 0.001) * self.sample_rate).max(1.0)).exp();
+            }
+            PARAM_RELEASE_MS => {
+                self.release_ms = value.clamp(10.0, 800.0);
+                self.rel_coeff =
+                    1.0 - (-1.0 / ((self.release_ms * 0.001) * self.sample_rate).max(1.0)).exp();
+            }
+            PARAM_LOW_GAIN_DB => {
+                self.band_gains_db[0] = value.clamp(-18.0, 18.0);
+                self.band_lin[0] = 10.0_f32.powf(self.band_gains_db[0] / 20.0);
+            }
+            PARAM_MID_GAIN_DB => {
+                self.band_gains_db[1] = value.clamp(-18.0, 18.0);
+                self.band_lin[1] = 10.0_f32.powf(self.band_gains_db[1] / 20.0);
+            }
+            PARAM_HIGH_GAIN_DB => {
+                self.band_gains_db[2] = value.clamp(-18.0, 18.0);
+                self.band_lin[2] = 10.0_f32.powf(self.band_gains_db[2] / 20.0);
+            }
             PARAM_MIX => self.mix = value.clamp(0.0, 1.0),
             _ => return false,
         }
@@ -224,22 +278,49 @@ impl MultibandDynamics {
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let frames = input[0].len();
+        let frames = input[0]
+            .len()
+            .min(input[1].len())
+            .min(output[0].len())
+            .min(output[1].len());
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
 
-        let sr = self.sample_rate;
-        let atk = 1.0 - (-1.0 / ((self.attack_ms * 0.001) * sr).max(1.0)).exp();
-        let rel = 1.0 - (-1.0 / ((self.release_ms * 0.001) * sr).max(1.0)).exp();
+        // Fast dry bypass when wet mix is 0.
+        if self.mix <= 1e-5 {
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.gr_db = [0.0; 3];
+            return;
+        }
+
+        // Silent-sleep when input and LR4 crossover states are quiet.
+        if self.xover_lo.is_silent()
+            && self.xover_hi.is_silent()
+            && self.env.iter().all(|e| *e <= 2e-5)
+        {
+            let mut in_peak = 0.0f32;
+            for i in 0..frames {
+                let a = in_l[i].abs().max(in_r[i].abs());
+                if a > in_peak {
+                    in_peak = a;
+                }
+            }
+            if in_peak <= 1e-7 {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                self.gr_db = [0.0; 3];
+                return;
+            }
+        }
+
+        let atk = self.atk_coeff;
+        let rel = self.rel_coeff;
         let thresh = self.threshold_db;
         let up_thresh = thresh - 14.0; // OTT upward band sits 14 dB below downward threshold
         let slope_down = 1.0 - 1.0 / self.down_ratio.max(1.0);
         let up_slope = 0.65 * self.up_depth;
-        let band_lin = [
-            10.0_f32.powf(self.band_gains_db[0] / 20.0),
-            10.0_f32.powf(self.band_gains_db[1] / 20.0),
-            10.0_f32.powf(self.band_gains_db[2] / 20.0),
-        ];
+        let band_lin = self.band_lin;
         let wet = self.mix;
         let dry = 1.0 - wet;
 
@@ -274,6 +355,11 @@ impl MultibandDynamics {
 
             out_l[i] = il * dry + sum_l * wet;
             out_r[i] = ir * dry + sum_r * wet;
+        }
+        self.xover_lo.flush_denormals();
+        self.xover_hi.flush_denormals();
+        for e in &mut self.env {
+            *e = e.max(1e-5);
         }
     }
 }

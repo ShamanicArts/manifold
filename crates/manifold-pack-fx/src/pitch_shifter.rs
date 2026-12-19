@@ -32,6 +32,7 @@ pub struct PitchShifter {
     write_index: usize,
     heads: [[Head; 2]; 2],
     dormant_bypass: bool,
+    silent_samples: usize,
 }
 
 impl PitchShifter {
@@ -57,6 +58,7 @@ impl PitchShifter {
             write_index: 0,
             heads: [[Head::default(); 2]; 2],
             dormant_bypass: false,
+            silent_samples: size,
         };
         node.reset_state();
         node
@@ -69,6 +71,7 @@ impl PitchShifter {
             self.generation = 1;
         }
         self.write_index = 0;
+        self.silent_samples = self.stamps.len();
         let window = (self.current[1] * 0.001 * self.sample_rate)
             .clamp(32.0, (self.stamps.len() / 4) as f32);
         for heads in &mut self.heads {
@@ -152,13 +155,37 @@ impl PitchShifter {
             self.dormant_bypass = false;
         }
         let size = self.stamps.len();
-        for frame in 0..in_l.len() {
-            for id in 0..PARAM_COUNT {
-                self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let mut in_peak = 0.0f32;
+        for i in 0..frames {
+            let a = in_l[i].abs().max(in_r[i].abs());
+            if a > in_peak {
+                in_peak = a;
+            }
+        }
+        if in_peak <= 1e-7 && self.silent_samples >= size {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.current = self.target;
+            return;
+        }
+
+        let smooth_needed =
+            (0..PARAM_COUNT).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
+        let mut cached_ratio = manifold_node::dsp_math::fast_exp2(self.current[0] * (1.0 / 12.0));
+        let mut out_peak = 0.0f32;
+        let size_f = size as f32;
+        for frame in 0..frames {
+            if smooth_needed {
+                for id in 0..PARAM_COUNT {
+                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+                }
+                cached_ratio = manifold_node::dsp_math::fast_exp2(self.current[0] * (1.0 / 12.0));
             }
             let window =
                 (self.current[1] * 0.001 * self.sample_rate).clamp(32.0, (size / 4) as f32);
-            let ratio = 2.0_f32.powf(self.current[0] / 12.0);
+            let inv_window = 1.0 / window;
+            let ratio = cached_ratio;
             let dry = [in_l[frame], in_r[frame]];
             let mut wet_channels = [0.0; 2];
             for ch in 0..2 {
@@ -170,7 +197,7 @@ impl PitchShifter {
                         head.age -= window;
                         head.read_pos = self.write_index as f32 - window;
                     }
-                    let normalized_age = head.age / window;
+                    let normalized_age = head.age * inv_window;
                     let envelope = 1.0 - (2.0 * normalized_age.clamp(0.0, 1.0) - 1.0).abs();
                     let position = head.read_pos;
                     let sample = self.read_delay(ch, position);
@@ -178,11 +205,11 @@ impl PitchShifter {
                     gain_sum += envelope;
                     let head = &mut self.heads[ch][h];
                     head.read_pos += ratio;
-                    while head.read_pos >= size as f32 {
-                        head.read_pos -= size as f32;
+                    while head.read_pos >= size_f {
+                        head.read_pos -= size_f;
                     }
                     while head.read_pos < 0.0 {
-                        head.read_pos += size as f32;
+                        head.read_pos += size_f;
                     }
                     head.age += 1.0;
                 }
@@ -193,10 +220,21 @@ impl PitchShifter {
                 wet_channels[ch] = wet;
             }
             self.stamps[self.write_index] = self.generation;
-            self.write_index = (self.write_index + 1) % size;
+            self.write_index += 1;
+            if self.write_index >= size {
+                self.write_index = 0;
+            }
             let dry_mix = 1.0 - self.current[3];
-            out_l[frame] = dry[0] * dry_mix + wet_channels[0] * self.current[3];
-            out_r[frame] = dry[1] * dry_mix + wet_channels[1] * self.current[3];
+            let ol = dry[0] * dry_mix + wet_channels[0] * self.current[3];
+            let or = dry[1] * dry_mix + wet_channels[1] * self.current[3];
+            out_l[frame] = ol;
+            out_r[frame] = or;
+            out_peak = out_peak.max(ol.abs().max(or.abs()));
+        }
+        if in_peak > 1e-7 || out_peak > 1e-7 {
+            self.silent_samples = 0;
+        } else {
+            self.silent_samples = self.silent_samples.saturating_add(frames).min(size);
         }
     }
 }

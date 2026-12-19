@@ -938,25 +938,41 @@ export class PreparedGraphRuntime {
   }
   async captureWindow(nodeId, window = 1) {
     const timing = typeof window === 'number' ? { windowSeconds: window } : window;
-    // Seconds windows are implemented here. Unsupported transport/free modes
-    // reject explicitly until the same timed service is available in this host.
-    if (
-      !this.ready ||
-      this.closed ||
-      !Number.isInteger(nodeId) ||
-      !timing ||
-      Object.keys(timing).some((key) => key !== 'windowSeconds') ||
-      !Number.isFinite(timing.windowSeconds) ||
-      timing.windowSeconds <= 0
+    const isBars = timing && typeof timing === 'object' && 'windowBars' in timing;
+    let windowSeconds = Number.NaN;
+    if (isBars) {
+      const allowedKeys = new Set(['windowBars', 'tempoBpm', 'beatsPerBar']);
+      const beatsPerBar = timing.beatsPerBar ?? 4;
+      if (
+        !Object.keys(timing).some((key) => !allowedKeys.has(key)) &&
+        Number.isFinite(timing.windowBars) &&
+        timing.windowBars > 0 &&
+        Number.isFinite(timing.tempoBpm) &&
+        timing.tempoBpm >= 20 &&
+        timing.tempoBpm <= 300 &&
+        Number.isFinite(beatsPerBar) &&
+        beatsPerBar > 0
+      ) {
+        windowSeconds = (timing.windowBars * beatsPerBar * 60) / timing.tempoBpm;
+      }
+    } else if (
+      timing &&
+      typeof timing === 'object' &&
+      !Object.keys(timing).some((key) => key !== 'windowSeconds') &&
+      Number.isFinite(timing.windowSeconds) &&
+      timing.windowSeconds > 0
     ) {
-      throw new Error('Prepared capture requires a valid seconds window');
+      windowSeconds = timing.windowSeconds;
+    }
+    if (!this.ready || this.closed || !Number.isInteger(nodeId) || !(windowSeconds > 0)) {
+      throw new Error('Prepared capture requires a valid seconds or bar-synced window');
     }
     if (this.capturePending) throw new Error('A capture window is already being exported');
     const graph = GraphWorkspace.fromProject(this.adoptPublished().project);
     const captureCaps = nodeCapabilities(graph.find(nodeId));
     if (!captureCaps.captureRing || captureCaps.acceptsPcmAsset)
       throw new Error('Target is not a retrospective capture');
-    const frames = Math.max(1, Math.round(timing.windowSeconds * this.context.sampleRate));
+    const frames = Math.max(1, Math.round(windowSeconds * this.context.sampleRate));
     this.capturePending = true;
     let snapshot;
     try {

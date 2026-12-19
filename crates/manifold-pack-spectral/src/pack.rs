@@ -123,6 +123,51 @@ macro_rules! stereo_node {
             }
         }
     };
+    // Same adapter, marked `always_active` so side-branch analyzers/meters are never pruned.
+    ($node:ident, $inner:ty, $factory:ident, $make:expr, meter = $meter:expr, target = $target:expr, always_active = true) => {
+        struct $node($inner);
+        impl CustomNode for $node {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let Some(input) = ctx.input_audio(0) else {
+                    return;
+                };
+                let Some(output) = ctx.output_audio(0) else {
+                    return;
+                };
+                self.0.process_planar(input, output);
+            }
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                self.0.set_parameter(id, value)
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                ($target)(&self.0, id)
+            }
+            fn meter(&self, band: usize) -> Option<f32> {
+                ($meter)(&self.0, band)
+            }
+            fn reset(&mut self) {
+                self.0.reset();
+            }
+        }
+        pub struct $factory(CustomNodeSpec);
+        impl CustomNodeFactory for $factory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn always_active(&self) -> bool {
+                true
+            }
+            fn prepare(
+                &self,
+                config: &CustomNodeConfig,
+                sr: f32,
+                max_frames: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                let make: fn(&CustomNodeConfig, f32, usize) -> $inner = $make;
+                Ok(Box::new($node(make(config, sr, max_frames))))
+            }
+        }
+    };
     // Same adapter, plus identity-matched live-edit carry of the filter history.
     ($node:ident, $inner:ty, $factory:ident, $make:expr, meter = $meter:expr, target = $target:expr, live = $live:expr) => {
         struct $node($inner);
@@ -294,7 +339,8 @@ stereo_node!(
         c.get_f32("floorDb").unwrap_or(-72.0),
     ),
     meter = |a: &SpectrumAnalyzer, band: usize| a.band(band),
-    target = |a: &SpectrumAnalyzer, id: u32| a.target_parameter(id)
+    target = |a: &SpectrumAnalyzer, id: u32| a.target_parameter(id),
+    always_active = true
 );
 
 pub fn spectrum_analyzer_factory() -> SpectrumAnalyzerFactory {
@@ -319,7 +365,8 @@ stereo_node!(
         c.get_f32("floorDb").unwrap_or(-72.0),
     ),
     meter = |a: &FftSpectrum, band: usize| a.meter(band),
-    target = |a: &FftSpectrum, id: u32| a.target_parameter(id)
+    target = |a: &FftSpectrum, id: u32| a.target_parameter(id),
+    always_active = true
 );
 
 pub fn fft_spectrum_factory() -> FftSpectrumFactory {

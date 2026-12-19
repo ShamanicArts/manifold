@@ -81,9 +81,13 @@ export function declareControl(device, state, key, parameter, options) {
     fail('Control groups must be non-empty text');
   if (
     merged.widget !== undefined &&
-    !['slider', 'knob', 'toggle', 'segmented', 'numberbox'].includes(merged.widget)
+    !['slider', 'knob', 'fader', 'donut', 'toggle', 'segmented', 'numberbox', 'dropdown'].includes(
+      merged.widget,
+    )
   )
-    fail('Control widget must be "slider", "knob", "toggle", "segmented" or "numberbox"');
+    fail(
+      'Control widget must be "slider", "knob", "fader", "donut", "toggle", "segmented", "numberbox" or "dropdown"',
+    );
   if (
     merged.palette !== undefined &&
     (typeof merged.palette !== 'string' || !merged.palette.trim())

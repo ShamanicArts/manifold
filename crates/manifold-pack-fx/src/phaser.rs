@@ -58,40 +58,100 @@ impl Phaser {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_left, in_right] = input;
         let [out_left, out_right] = output;
-        debug_assert_eq!(in_left.len(), out_left.len());
-        debug_assert_eq!(in_right.len(), out_right.len());
-        for frame in 0..in_left.len() {
-            self.current[0] += (self.target[0] - self.current[0]) * self.smooth;
-            self.current[1] += (self.target[1] - self.current[1]) * self.smooth;
-            self.current[2] += (self.target[3] - self.current[2]) * self.smooth;
-            self.current[3] += (self.target[4] - self.current[3]) * self.smooth;
-            self.phase += self.current[0] / self.sample_rate;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
+        let frames = in_left
+            .len()
+            .min(in_right.len())
+            .min(out_left.len())
+            .min(out_right.len());
+
+        // Silent-sleep when input and all-pass states are quiet.
+        let states_silent = self.feedback_state.iter().all(|v| v.abs() < 1e-7)
+            && self.z1.iter().all(|ch| ch.iter().all(|v| v.abs() < 1e-7));
+        if states_silent {
+            let mut in_peak = 0.0f32;
+            for i in 0..frames {
+                let a = in_left[i].abs().max(in_right[i].abs());
+                if a > in_peak {
+                    in_peak = a;
+                }
             }
-            let spread_phase = self.current[3] / 360.0;
-            let stages = if self.target[2] >= 9.0 { 12 } else { 6 };
-            let input_frame = [in_left[frame], in_right[frame]];
-            let mut output_frame = [0.0; 2];
-            for channel in 0..2 {
-                let phase = self.phase + if channel == 0 { 0.0 } else { spread_phase };
-                let lfo = (2.0 * std::f32::consts::PI * phase).sin();
-                let frequency = (900.0 + lfo * 700.0 * self.current[1]).clamp(80.0, 4000.0);
-                let g = (std::f32::consts::PI * frequency / self.sample_rate).tan();
-                let a = (g - 1.0) / (g + 1.0);
-                let mut x = input_frame[channel] + self.feedback_state[channel] * self.current[2];
-                // `stages` is 6 or 12; `z1` holds 12, so `take` visits the same slots as `0..stages`.
-                for z1 in self.z1[channel].iter_mut().take(stages) {
+            if in_peak <= 1e-7 {
+                out_left[..frames].fill(0.0);
+                out_right[..frames].fill(0.0);
+                self.current = [
+                    self.target[0],
+                    self.target[1],
+                    self.target[3],
+                    self.target[4],
+                ];
+                self.phase = manifold_node::dsp_math::wrap_unit_f32(
+                    self.phase + (self.current[0] / self.sample_rate) * frames as f32,
+                );
+                return;
+            }
+        }
+
+        let stages = if self.target[2] >= 9.0 { 12 } else { 6 };
+        let inv_sr = 1.0 / self.sample_rate;
+        let pi_inv_sr = std::f32::consts::PI * inv_sr;
+
+        // LFO is <= 10 Hz, so recomputing all-pass coefficients every 8 samples (6 kHz control rate)
+        // is audibly identical while cutting trig/tan calls by 8x.
+        for start in (0..frames).step_by(8) {
+            let end = (start + 8).min(frames);
+            let n = (end - start) as f32;
+            let step_smooth = (1.0 - (1.0 - self.smooth).powi(end as i32 - start as i32)).min(1.0);
+            self.current[0] += (self.target[0] - self.current[0]) * step_smooth;
+            self.current[1] += (self.target[1] - self.current[1]) * step_smooth;
+            self.current[2] += (self.target[3] - self.current[2]) * step_smooth;
+            self.current[3] += (self.target[4] - self.current[3]) * step_smooth;
+
+            let spread_phase = self.current[3] * (1.0 / 360.0);
+            let mid_phase = self.phase + self.current[0] * inv_sr * (0.5 * n);
+            let mut a_coeff = [0.0f32; 2];
+            for (ch, coeff) in a_coeff.iter_mut().enumerate() {
+                let p = mid_phase + if ch == 0 { 0.0 } else { spread_phase };
+                let lfo = manifold_node::dsp_math::fast_sin_unit(p);
+                let freq = (900.0 + lfo * 700.0 * self.current[1]).clamp(80.0, 4000.0);
+                let g = manifold_node::dsp_math::fast_tan(pi_inv_sr * freq);
+                *coeff = (g - 1.0) / (g + 1.0);
+            }
+            self.phase =
+                manifold_node::dsp_math::wrap_unit_f32(self.phase + self.current[0] * inv_sr * n);
+
+            let fb = self.current[2];
+            let a_l = a_coeff[0];
+            let a_r = a_coeff[1];
+            for frame in start..end {
+                let xl = in_left[frame];
+                let mut x = xl + self.feedback_state[0] * fb;
+                for z1 in self.z1[0].iter_mut().take(stages) {
                     let z = *z1;
-                    let y = -a * x + z;
-                    *z1 = x + a * y;
+                    let y = -a_l * x + z;
+                    *z1 = x + a_l * y;
                     x = y;
                 }
-                self.feedback_state[channel] = x;
-                output_frame[channel] = 0.5 * input_frame[channel] + 0.5 * x;
+                self.feedback_state[0] = x;
+                out_left[frame] = 0.5 * (xl + x);
+
+                let xr = in_right[frame];
+                let mut x = xr + self.feedback_state[1] * fb;
+                for z1 in self.z1[1].iter_mut().take(stages) {
+                    let z = *z1;
+                    let y = -a_r * x + z;
+                    *z1 = x + a_r * y;
+                    x = y;
+                }
+                self.feedback_state[1] = x;
+                out_right[frame] = 0.5 * (xr + x);
             }
-            out_left[frame] = output_frame[0];
-            out_right[frame] = output_frame[1];
+        }
+        for ch in 0..2 {
+            self.feedback_state[ch] =
+                manifold_node::dsp_math::flush_denormal(self.feedback_state[ch]);
+            for z1 in &mut self.z1[ch] {
+                *z1 = manifold_node::dsp_math::flush_denormal(*z1);
+            }
         }
     }
 }

@@ -139,7 +139,7 @@ impl CustomNode for LoopCapturePackNode {
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-        if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
+        if (slot != 0 && slot != 1) || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
         }
         self.node
@@ -413,7 +413,7 @@ impl CustomNode for LoopLayerPackNode {
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-        if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
+        if (slot != 0 && slot != 1) || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
         }
         self.node

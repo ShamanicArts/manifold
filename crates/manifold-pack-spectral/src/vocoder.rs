@@ -45,6 +45,12 @@ impl Bandpass {
         self.z2 = 0.0;
     }
 
+    #[inline]
+    fn flush_denormals(&mut self) {
+        self.z1 = manifold_node::dsp_math::flush_denormal(self.z1);
+        self.z2 = manifold_node::dsp_math::flush_denormal(self.z2);
+    }
+
     fn set(&mut self, sr: f32, freq: f32, q: f32) {
         let w0 = 2.0 * PI * freq.clamp(40.0, sr * 0.44) / sr;
         let (s, c) = w0.sin_cos();
@@ -82,11 +88,17 @@ pub struct Vocoder {
     env: [f32; NUM_BANDS],
     sib_hp: f32,
     sib_x1: f32,
+    atk_coeff: f32,
+    rel_coeff: f32,
+    sib_r: f32,
 }
 
 impl Vocoder {
     pub fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(8_000.0);
+        let atk_coeff = 1.0 - (-1.0 / ((8.0 * 0.001) * sr).max(1.0)).exp();
+        let rel_coeff = 1.0 - (-1.0 / ((45.0 * 0.001) * sr).max(1.0)).exp();
+        let sib_r = (-2.0 * PI * 4_500.0 / sr).exp();
         let mut s = Self {
             sample_rate: sr,
             formant_shift: 0.0,
@@ -102,6 +114,9 @@ impl Vocoder {
             env: [0.0; NUM_BANDS],
             sib_hp: 0.0,
             sib_x1: 0.0,
+            atk_coeff,
+            rel_coeff,
+            sib_r,
         };
         s.update_bands();
         s
@@ -131,8 +146,16 @@ impl Vocoder {
                 self.formant_shift = value.clamp(-12.0, 12.0);
                 self.update_bands();
             }
-            PARAM_ATTACK_MS => self.attack_ms = value.clamp(1.0, 80.0),
-            PARAM_RELEASE_MS => self.release_ms = value.clamp(5.0, 400.0),
+            PARAM_ATTACK_MS => {
+                self.attack_ms = value.clamp(1.0, 80.0);
+                self.atk_coeff =
+                    1.0 - (-1.0 / ((self.attack_ms * 0.001) * self.sample_rate).max(1.0)).exp();
+            }
+            PARAM_RELEASE_MS => {
+                self.release_ms = value.clamp(5.0, 400.0);
+                self.rel_coeff =
+                    1.0 - (-1.0 / ((self.release_ms * 0.001) * self.sample_rate).max(1.0)).exp();
+            }
             PARAM_BANDWIDTH => {
                 self.bandwidth = value.clamp(0.3, 2.5);
                 self.update_bands();
@@ -175,15 +198,56 @@ impl Vocoder {
         modulator: Option<[&[f32]; 2]>,
         output: [&mut [f32]; 2],
     ) {
-        let frames = carrier[0].len();
+        let frames = carrier[0]
+            .len()
+            .min(carrier[1].len())
+            .min(output[0].len())
+            .min(output[1].len());
         let [cl, cr] = carrier;
         let [ol, or] = output;
-        let sr = self.sample_rate;
-        let atk = 1.0 - (-1.0 / ((self.attack_ms * 0.001) * sr).max(1.0)).exp();
-        let rel = 1.0 - (-1.0 / ((self.release_ms * 0.001) * sr).max(1.0)).exp();
-        let sib_r = (-2.0 * PI * 4_500.0 / sr).exp();
         let wet = self.mix;
+        if wet <= 1e-5 {
+            ol[..frames].copy_from_slice(&cl[..frames]);
+            or[..frames].copy_from_slice(&cr[..frames]);
+            return;
+        }
         let dry = 1.0 - wet;
+
+        // Fast path when modulator is silent and all band envelopes have decayed.
+        let env_silent = self.env.iter().all(|e| *e < 1e-6)
+            && self.sib_hp.abs() < 1e-6
+            && self.sib_x1.abs() < 1e-6;
+        if env_silent {
+            let mut mod_peak = 0.0f32;
+            match modulator {
+                Some([ml, mr]) => {
+                    for i in 0..frames {
+                        mod_peak = mod_peak.max(ml[i].abs().max(mr[i].abs()));
+                    }
+                }
+                None => {
+                    for i in 0..frames {
+                        mod_peak = mod_peak.max(cl[i].abs().max(cr[i].abs()));
+                    }
+                }
+            }
+            if mod_peak <= 1e-7 {
+                if dry <= 1e-5 {
+                    ol[..frames].fill(0.0);
+                    or[..frames].fill(0.0);
+                } else {
+                    for i in 0..frames {
+                        ol[i] = cl[i] * dry;
+                        or[i] = cr[i] * dry;
+                    }
+                }
+                return;
+            }
+        }
+
+        let atk = self.atk_coeff;
+        let rel = self.rel_coeff;
+        let sib_r = self.sib_r;
         let lvl = self.level;
         let sib = self.sibilance;
 
@@ -208,10 +272,17 @@ impl Vocoder {
                 sum_l += self.car_bp_l[k].process(car_l) * e;
                 sum_r += self.car_bp_r[k].process(car_r) * e;
             }
-            let wl = (sum_l * lvl + hp * sib * 0.45).tanh();
-            let wr = (sum_r * lvl + hp * sib * 0.45).tanh();
+            let wl = manifold_node::dsp_math::fast_tanh(sum_l * lvl + hp * sib * 0.45);
+            let wr = manifold_node::dsp_math::fast_tanh(sum_r * lvl + hp * sib * 0.45);
             ol[i] = car_l * dry + wl * wet;
             or[i] = car_r * dry + wr * wet;
+        }
+        self.sib_hp = manifold_node::dsp_math::flush_denormal(self.sib_hp);
+        for k in 0..NUM_BANDS {
+            self.mod_bp[k].flush_denormals();
+            self.car_bp_l[k].flush_denormals();
+            self.car_bp_r[k].flush_denormals();
+            self.env[k] = manifold_node::dsp_math::flush_denormal(self.env[k]);
         }
     }
 }

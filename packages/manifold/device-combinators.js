@@ -257,13 +257,36 @@ export function addModulate(
   const sourcePort = hasKey ? sourceOrTarget : keyOrSource;
   const targetPort = hasKey ? targetOrOpts : sourceOrTarget;
   const options = hasKey ? maybeOpts : (targetOrOpts ?? {});
-  const shaper = device.add(key, attenuverterBias, {
-    amount: options.amount ?? 1,
-    bias: options.bias ?? 0,
+  const amount = options.amount ?? 1;
+  const bias = options.bias ?? 0;
+  // Normalized [-1..1] modulation stays on compact attenuverterBias; engineering-unit
+  // scaling (Hz, semitones, ms, dB) lowers cleanly through unbounded cvMath nodes.
+  if (Math.abs(amount) <= 1 && Math.abs(bias) <= 1) {
+    const shaper = device.add(key, attenuverterBias, { amount, bias });
+    device.connect(sourcePort, shaper.inputs.cv);
+    device.connect(shaper.outputs.out, targetPort);
+    return shaper;
+  }
+  const mul = device.add(`${key}_scale`, cvMath, {
+    operation: 'Multiply',
+    constant: amount,
   });
-  device.connect(sourcePort, shaper.inputs.cv);
-  device.connect(shaper.outputs.out, targetPort);
-  return shaper;
+  const add = device.add(`${key}_bias`, cvMath, {
+    operation: 'Add',
+    constant: bias,
+  });
+  device.connect(sourcePort, mul.inputs.a);
+  device.connect(mul.outputs.out, add.inputs.a);
+  device.connect(add.outputs.out, targetPort);
+  return Object.freeze({
+    key,
+    inputs: mul.inputs,
+    outputs: add.outputs,
+    parameters: Object.freeze({
+      amount: mul.parameters.constant,
+      bias: add.parameters.constant,
+    }),
+  });
 }
 
 /**

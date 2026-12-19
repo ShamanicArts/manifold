@@ -124,7 +124,18 @@ function plistXml(manifest, ext) {
 `;
 }
 
-const PACK_FEATURES = ['fx', 'synth', 'spectral', 'main', 'sampler', 'looper', 'tape'];
+const PACK_FEATURES = [
+  'fx',
+  'synth',
+  'spatial',
+  'daw',
+  'compose',
+  'spectral',
+  'main',
+  'sampler',
+  'looper',
+  'tape',
+];
 
 /** `pack-*` Cargo features to link, or null for the default (every pack). */
 function packFeatures(choice, graph) {

@@ -52,19 +52,34 @@ impl Default for Grain {
     }
 }
 
+const HANN_LUT_SIZE: usize = 256;
+
+fn build_hann_lut() -> [f32; HANN_LUT_SIZE + 1] {
+    let mut lut = [0.0f32; HANN_LUT_SIZE + 1];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let t = i as f32 / HANN_LUT_SIZE as f32;
+        *slot = 0.5 - 0.5 * (std::f32::consts::TAU * t).cos();
+    }
+    lut
+}
+
 pub struct Granulator {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; 6],
     smooth: f32,
     ring: [Vec<f32>; 2],
+    ring_mask: usize,
     source: Option<Vec<f32>>,
     stamps: Vec<u64>,
     generation: u64,
     write_index: usize,
+    captured_frames: usize,
+    silent_frames: usize,
     grains: [Grain; 64],
     spawn_counter: i32,
     random_seed: u64,
+    hann_lut: [f32; HANN_LUT_SIZE + 1],
 }
 
 impl Granulator {
@@ -74,7 +89,8 @@ impl Granulator {
         } else {
             44_100.0
         };
-        let size = (rate * 4.0) as usize + max_frames.max(16);
+        let min_size = (rate * 4.0) as usize + max_frames.max(16);
+        let size = min_size.next_power_of_two();
         let mut target = DEFAULTS;
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut target, id as u32, value);
@@ -85,13 +101,17 @@ impl Granulator {
             current: target[..6].try_into().unwrap(),
             smooth: (1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32,
             ring: [vec![0.0; size], vec![0.0; size]],
+            ring_mask: size - 1,
             source: None,
             stamps: vec![0; size],
             generation: 1,
             write_index: 0,
+            captured_frames: 0,
+            silent_frames: size,
             grains: [Grain::default(); 64],
             spawn_counter: 0,
             random_seed: 12345,
+            hann_lut: build_hann_lut(),
         }
     }
 
@@ -111,6 +131,8 @@ impl Granulator {
             self.generation = 1;
         }
         self.write_index = 0;
+        self.captured_frames = 0;
+        self.silent_frames = self.stamps.len();
         self.clear_grains();
         // The seed deliberately continues through reset, as the C++ random stream does.
     }
@@ -149,6 +171,8 @@ impl Granulator {
         std::mem::swap(&mut self.stamps, &mut previous.stamps);
         self.generation = previous.generation;
         self.write_index = previous.write_index;
+        self.captured_frames = previous.captured_frames;
+        self.silent_frames = previous.silent_frames;
         self.grains = previous.grains;
         self.spawn_counter = previous.spawn_counter;
         self.random_seed = previous.random_seed;
@@ -223,12 +247,18 @@ impl Granulator {
                 region_start as f32,
             )
         } else {
-            let max_offset = (self.stamps.len() as i32 - length - 1).max(1) as f32;
-            (
-                (self.current[2] * max_offset).clamp(0.0, max_offset),
-                max_offset,
-                0.0,
-            )
+            // In live Capture mode, scale `position` across the actually-captured
+            // history behind the write head so `position = 0.5` produces live grains
+            // immediately instead of reading unwritten zeros for 2 seconds.
+            let max_cap = self.captured_frames.min(self.stamps.len()) as i32;
+            let max_offset = (max_cap - length - 1).max(0) as f32;
+            let lag = if max_offset > 0.0 {
+                (self.current[2] * max_offset).clamp(0.0, max_offset)
+            } else {
+                // Before a full grain has filled, anchor near the start of captured history.
+                (max_cap.saturating_sub(1) as f32 * self.current[2]).max(0.0)
+            };
+            (lag, max_offset.max(1.0), 0.0)
         };
         let spray_range = self.current[4] * 0.2 * max_offset;
         let spray = (self.next_float() * 2.0 - 1.0) * spray_range;
@@ -238,84 +268,172 @@ impl Granulator {
             read_pos: if source_len > 1 {
                 start
             } else {
-                self.write_index as f32 - start
+                // Offset at least `length` behind write head when possible so a forward
+                // grain at pitch=0 reads valid captured samples rather than overtaking write_index.
+                let min_lag = (length as f32).min(self.captured_frames.saturating_sub(1) as f32);
+                self.write_index as f32 - start.max(min_lag)
             },
-            increment: 2.0_f32.powf(self.current[3] / 12.0),
+            increment: manifold_node::dsp_math::fast_exp2(self.current[3] * (1.0 / 12.0)),
             age: 0,
             length,
         };
     }
 
-    fn read_ring(&self, channel: usize, pos: f32) -> f32 {
+    #[inline(always)]
+    fn read_ring_stereo(&self, pos: f32) -> (f32, f32) {
         let size = self.stamps.len();
+        let mask = self.ring_mask;
+        let size_f = size as f32;
         let mut wrapped = pos;
-        while wrapped < 0.0 {
-            wrapped += size as f32;
+        if wrapped < 0.0 {
+            wrapped += size_f;
+            if wrapped < 0.0 {
+                wrapped = wrapped.rem_euclid(size_f);
+            }
+        } else if wrapped >= size_f {
+            wrapped -= size_f;
+            if wrapped >= size_f {
+                wrapped = wrapped.rem_euclid(size_f);
+            }
         }
-        while wrapped >= size as f32 {
-            wrapped -= size as f32;
-        }
-        let i0 = wrapped as usize;
-        let i1 = (i0 + 1) % size;
-        let frac = wrapped - i0 as f32;
-        let a = if self.stamps[i0] == self.generation {
-            self.ring[channel][i0]
-        } else {
-            0.0
-        };
-        let b = if self.stamps[i1] == self.generation {
-            self.ring[channel][i1]
-        } else {
-            0.0
-        };
-        a + (b - a) * frac
+        let i0 = wrapped as usize & mask;
+        let i1 = (i0 + 1) & mask;
+        let frac = wrapped - (wrapped as usize) as f32;
+        let generation = self.generation;
+        let a_valid = self.stamps[i0] == generation;
+        let b_valid = self.stamps[i1] == generation;
+        let al = if a_valid { self.ring[0][i0] } else { 0.0 };
+        let bl = if b_valid { self.ring[0][i1] } else { 0.0 };
+        let ar = if a_valid { self.ring[1][i0] } else { 0.0 };
+        let br = if b_valid { self.ring[1][i1] } else { 0.0 };
+        (al + (bl - al) * frac, ar + (br - ar) * frac)
     }
 
-    fn read_source(&self, channel: usize, pos: f32) -> f32 {
+    #[inline(always)]
+    fn read_source_stereo(&self, pos: f32) -> (f32, f32) {
         let Some(source) = &self.source else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         let size = source.len() / 2;
         let wrapped = pos.rem_euclid(size as f32);
-        let i0 = (wrapped.floor() as usize) % size;
-        let i1 = (i0 + 1) % size;
-        let frac = (wrapped - wrapped.floor()).clamp(0.0, 1.0);
-        let a = source[i0 * 2 + channel];
-        let b = source[i1 * 2 + channel];
-        a + (b - a) * frac
+        let i0 = (wrapped as usize) % size;
+        let i1 = if i0 + 1 < size { i0 + 1 } else { 0 };
+        let frac = (wrapped - i0 as f32).clamp(0.0, 1.0);
+        let al = source[i0 * 2];
+        let ar = source[i0 * 2 + 1];
+        let bl = source[i1 * 2];
+        let br = source[i1 * 2 + 1];
+        (al + (bl - al) * frac, ar + (br - ar) * frac)
     }
 
-    fn envelope(&self, grain: &Grain) -> f32 {
+    #[inline(always)]
+    fn envelope(&self, grain: &Grain, env_mode: u32) -> f32 {
         let t = grain.age as f32 / grain.length.max(1) as f32;
         let pi = std::f32::consts::PI;
-        match self.target[7] as u32 {
+        match env_mode {
             1 => 1.0 - (2.0 * t - 1.0).abs(),
             2 => 0.42 - 0.5 * (2.0 * pi * t).cos() + 0.08 * (4.0 * pi * t).cos(),
-            3 if t < 0.25 => 0.5 - 0.5 * (pi * t / 0.25).cos(),
-            3 if t > 0.75 => 0.5 - 0.5 * (pi * ((1.0 - t) / 0.25)).cos(),
+            3 if t < 0.25 => {
+                let idx =
+                    ((t * 2.0) * HANN_LUT_SIZE as f32).clamp(0.0, HANN_LUT_SIZE as f32) as usize;
+                self.hann_lut[idx]
+            }
+            3 if t > 0.75 => {
+                let idx = (((1.0 - t) * 2.0) * HANN_LUT_SIZE as f32)
+                    .clamp(0.0, HANN_LUT_SIZE as f32) as usize;
+                self.hann_lut[idx]
+            }
             3 | 4 => 1.0,
-            _ => 0.5 - 0.5 * (2.0 * pi * t).cos(),
+            _ => {
+                let fidx = (t * HANN_LUT_SIZE as f32).clamp(0.0, HANN_LUT_SIZE as f32);
+                let i0 = fidx as usize;
+                let i1 = (i0 + 1).min(HANN_LUT_SIZE);
+                let frac = fidx - i0 as f32;
+                self.hann_lut[i0] + (self.hann_lut[i1] - self.hann_lut[i0]) * frac
+            }
         }
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         if self.target[8] < 0.5 {
-            out_l.fill(0.0);
-            out_r.fill(0.0);
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
             self.clear_grains();
             return;
         }
-        for i in 0..in_l.len() {
-            for id in 0..6 {
-                self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+
+        let frozen = self.target[6] >= 0.5;
+        let has_source = self.source.is_some();
+        let ring_len = self.stamps.len();
+        let ring_mask = self.ring_mask;
+
+        // Fast dry bypass when wetMix has settled at 0: still keep live capture ring warm so
+        // ramping wetMix or engaging Freeze later sounds seamless, but skip all 64 grains!
+        if self.target[5] <= 1e-5 && self.current[5] <= 1e-5 {
+            if !frozen && !has_source {
+                let mut peak = 0.0f32;
+                for i in 0..frames {
+                    let l = in_l[i];
+                    let r = in_r[i];
+                    peak = peak.max(l.abs().max(r.abs()));
+                    let w = self.write_index;
+                    self.ring[0][w] = l;
+                    self.ring[1][w] = r;
+                    self.stamps[w] = self.generation;
+                    self.write_index = (w + 1) & ring_mask;
+                }
+                self.captured_frames = self.captured_frames.saturating_add(frames).min(ring_len);
+                if peak > 1e-7 {
+                    self.silent_frames = 0;
+                } else {
+                    self.silent_frames = self.silent_frames.saturating_add(frames).min(ring_len);
+                }
             }
-            if self.target[6] < 0.5 && self.source.is_none() {
-                self.ring[0][self.write_index] = in_l[i];
-                self.ring[1][self.write_index] = in_r[i];
-                self.stamps[self.write_index] = self.generation;
-                self.write_index = (self.write_index + 1) % self.stamps.len();
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.current.copy_from_slice(&self.target[..6]);
+            self.clear_grains();
+            return;
+        }
+
+        // Silent-sleep in live Capture mode when ring is completely silent and not frozen.
+        let mut in_peak = 0.0f32;
+        if !has_source {
+            for i in 0..frames {
+                let a = in_l[i].abs().max(in_r[i].abs());
+                if a > in_peak {
+                    in_peak = a;
+                }
+            }
+            if in_peak <= 1e-7 && !frozen && self.silent_frames >= ring_len {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                self.current.copy_from_slice(&self.target[..6]);
+                self.clear_grains();
+                return;
+            }
+        }
+
+        let env_mode = self.target[7] as u32;
+        let smooth_needed = (0..6).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
+        for i in 0..frames {
+            if smooth_needed {
+                for id in 0..6 {
+                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+                }
+            }
+            if !frozen && !has_source {
+                let w = self.write_index;
+                self.ring[0][w] = in_l[i];
+                self.ring[1][w] = in_r[i];
+                self.stamps[w] = self.generation;
+                self.write_index = (w + 1) & ring_mask;
+                if self.captured_frames < ring_len {
+                    self.captured_frames += 1;
+                }
             }
             let interval = (self.sample_rate / self.current[1].max(1.0)) as i32;
             self.spawn_counter += 1;
@@ -323,23 +441,21 @@ impl Granulator {
                 self.spawn_counter = 0;
                 self.spawn_grain();
             }
-            let mut wet = [0.0; 2];
+            let mut wet_l = 0.0f32;
+            let mut wet_r = 0.0f32;
             for index in 0..self.grains.len() {
                 let grain = self.grains[index];
                 if !grain.active {
                     continue;
                 }
-                let env = self.envelope(&grain);
-                wet[0] += if self.source.is_some() {
-                    self.read_source(0, grain.read_pos)
+                let env = self.envelope(&grain, env_mode);
+                let (gl, gr) = if has_source {
+                    self.read_source_stereo(grain.read_pos)
                 } else {
-                    self.read_ring(0, grain.read_pos)
-                } * env;
-                wet[1] += if self.source.is_some() {
-                    self.read_source(1, grain.read_pos)
-                } else {
-                    self.read_ring(1, grain.read_pos)
-                } * env;
+                    self.read_ring_stereo(grain.read_pos)
+                };
+                wet_l += gl * env;
+                wet_r += gr * env;
                 let grain = &mut self.grains[index];
                 grain.read_pos += grain.increment;
                 grain.age += 1;
@@ -347,9 +463,17 @@ impl Granulator {
                     grain.active = false;
                 }
             }
-            let dry = 1.0 - self.current[5];
-            out_l[i] = in_l[i] * dry + wet[0] * self.current[5];
-            out_r[i] = in_r[i] * dry + wet[1] * self.current[5];
+            let wet_mix = self.current[5];
+            let dry = 1.0 - wet_mix;
+            out_l[i] = in_l[i] * dry + wet_l * wet_mix;
+            out_r[i] = in_r[i] * dry + wet_r * wet_mix;
+        }
+        if !has_source {
+            if in_peak > 1e-7 || frozen {
+                self.silent_frames = 0;
+            } else {
+                self.silent_frames = self.silent_frames.saturating_add(frames).min(ring_len);
+            }
         }
     }
 }
@@ -456,6 +580,24 @@ mod tests {
         assert!(
             last_peak > 0.01,
             "frozen ring fell silent: peak {last_peak}"
+        );
+    }
+
+    #[test]
+    fn capture_mode_default_position_sounds_immediately() {
+        let mut node = Granulator::new(48_000.0, 128, DEFAULTS);
+        let input = [0.5f32; 128];
+        let mut left = [0.0f32; 128];
+        let mut right = [0.0f32; 128];
+        let mut peak = 0.0f32;
+        // 0.25 seconds = ~94 blocks of 128 @ 48 kHz
+        for _ in 0..96 {
+            node.process_planar([&input, &input], [&mut left, &mut right]);
+            peak = peak.max(left.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+        }
+        assert!(
+            peak > 0.1,
+            "live capture at default position=0.5 must sound within 0.25s, got peak={peak}"
         );
     }
 }

@@ -513,6 +513,39 @@ impl FdnTank {
                 }
             }
         }
+        // Fast dry bypass when wet mix is settled at 0 and neither freeze nor external insert loop is active.
+        if t_mix <= 1e-5
+            && self.mix <= 1e-5
+            && t_frz < 0.5
+            && self.freeze_amt < 1e-4
+            && t_ins <= 1e-5
+            && self.insert_mix <= 1e-5
+        {
+            if self.tank_active {
+                self.reset();
+            }
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            if let Some(ref mut send_bus) = send {
+                let n0 = frames.min(send_bus[0].len());
+                let n1 = frames.min(send_bus[1].len());
+                send_bus[0][..n0].fill(0.0);
+                send_bus[1][..n1].fill(0.0);
+            }
+            self.size = t_size;
+            self.warp = t_warp;
+            self.tank_diffuse = t_tdiff;
+            self.pre_delay_ms = t_pre;
+            self.mod_depth = t_mod;
+            self.drift = t_drift;
+            self.width = t_width;
+            self.ducking = t_duck;
+            self.insert_mix = t_ins;
+            self.freeze_amt = t_frz;
+            self.mix = t_mix;
+            self.lfo_phase = (self.lfo_phase + mod_inc * frames as f64) % TAU;
+            return;
+        }
         if in_peak > 1e-7 || ins_peak > 1e-7 || t_frz >= 0.5 || self.freeze_amt > 1e-4 {
             self.tank_active = true;
             self.silent_samples = 0;

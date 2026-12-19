@@ -114,6 +114,7 @@ pub struct PhaseVocoder {
     stretch_write: usize,
     stretch_read: f32,
     until_hop: usize,
+    silent_frames: usize,
 }
 
 impl PhaseVocoder {
@@ -140,6 +141,7 @@ impl PhaseVocoder {
         self.until_hop = self.hop;
         self.current_pitch = self.target[1];
         self.current_mix = self.target[3];
+        self.silent_frames = self.size * 8;
     }
 
     pub fn target_parameter(&self, id: usize) -> f32 {
@@ -190,6 +192,7 @@ impl PhaseVocoder {
             stretch_write: 0,
             stretch_read: 0.0,
             until_hop: hop,
+            silent_frames: size * 8,
         }
     }
 
@@ -222,19 +225,56 @@ impl PhaseVocoder {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [left, right] = input;
         let [out_left, out_right] = output;
-        debug_assert_eq!(left.len(), right.len());
-        debug_assert_eq!(left.len(), out_left.len());
-        debug_assert_eq!(left.len(), out_right.len());
-        if self.target[3] < 0.001 {
-            out_left.copy_from_slice(left);
-            out_right.copy_from_slice(right);
+        let frames = left
+            .len()
+            .min(right.len())
+            .min(out_left.len())
+            .min(out_right.len());
+        if self.target[3] < 0.001 && self.current_mix < 0.001 {
+            out_left[..frames].copy_from_slice(&left[..frames]);
+            out_right[..frames].copy_from_slice(&right[..frames]);
+            self.current_pitch = self.target[1];
+            self.current_mix = self.target[3];
             return;
         }
-        for frame in 0..left.len() {
-            self.current_pitch += (self.target[1] - self.current_pitch) * self.smoothing;
-            self.current_mix += (self.target[3] - self.current_mix) * self.smoothing;
+        let mut in_peak = 0.0f32;
+        for i in 0..frames {
+            let a = left[i].abs().max(right[i].abs());
+            if a > in_peak {
+                in_peak = a;
+            }
+        }
+        let mode = self.target[0] as usize;
+        let sleep_threshold = if mode == 0 {
+            self.size * 2
+        } else {
+            self.size * 8
+        };
+        if in_peak <= 1e-7 && self.silent_frames >= sleep_threshold {
+            out_left[..frames].fill(0.0);
+            out_right[..frames].fill(0.0);
+            self.current_pitch = self.target[1];
+            self.current_mix = self.target[3];
+            return;
+        }
+
+        let ring_mask = self.size * 2 - 1;
+        let stretch_mask = self.size * 8 - 1;
+        let stretch_len_f = (self.size * 8) as f32;
+        let smooth_needed = (self.target[1] - self.current_pitch).abs() > 1e-4
+            || (self.target[3] - self.current_mix).abs() > 1e-5;
+        let mut pitch_ratio = manifold_node::dsp_math::fast_exp2(self.current_pitch * (1.0 / 12.0));
+        let mut out_peak = 0.0f32;
+
+        for frame in 0..frames {
+            if smooth_needed {
+                self.current_pitch += (self.target[1] - self.current_pitch) * self.smoothing;
+                self.current_mix += (self.target[3] - self.current_mix) * self.smoothing;
+                pitch_ratio = manifold_node::dsp_math::fast_exp2(self.current_pitch * (1.0 / 12.0));
+            }
             let dry = [left[frame], right[frame]];
-            let mode = self.target[0] as usize;
+            let dry_g = 1.0 - self.current_mix;
+            let wet_g = self.current_mix;
             for channel in 0..2 {
                 self.channels[channel].input[self.input_write] = if dry[channel].is_finite() {
                     dry[channel]
@@ -246,45 +286,52 @@ impl PhaseVocoder {
                     self.channels[channel].output[self.output_read] = 0.0;
                     sample
                 } else {
-                    let index = self.stretch_read as usize % self.channels[channel].stretch.len();
+                    let index = self.stretch_read as usize & stretch_mask;
                     let sample = self.channels[channel].stretch[index];
                     self.channels[channel].stretch[index] = 0.0;
                     sample
                 };
-                let rendered = dry[channel] * (1.0 - self.current_mix) + wet * self.current_mix;
+                let rendered = dry[channel] * dry_g + wet * wet_g;
+                out_peak = out_peak.max(rendered.abs());
                 if channel == 0 {
                     out_left[frame] = rendered;
                 } else {
                     out_right[frame] = rendered;
                 }
             }
-            self.input_write = (self.input_write + 1) % (self.size * 2);
+            self.input_write = (self.input_write + 1) & ring_mask;
             if mode == 0 {
-                self.output_read = (self.output_read + 1) % (self.size * 2);
+                self.output_read = (self.output_read + 1) & ring_mask;
             } else {
-                self.stretch_read += 2.0_f32.powf(self.current_pitch / 12.0);
-                if self.stretch_read >= (self.size * 8) as f32 {
-                    self.stretch_read -= (self.size * 8) as f32;
+                self.stretch_read += pitch_ratio;
+                if self.stretch_read >= stretch_len_f {
+                    self.stretch_read -= stretch_len_f;
                 }
             }
             self.until_hop -= 1;
             if self.until_hop == 0 {
-                let pitch_ratio = 2.0_f32.powf(self.current_pitch / 12.0);
-                self.process_hop(mode, pitch_ratio);
+                let exact_ratio = 2.0_f32.powf(self.current_pitch / 12.0);
+                self.process_hop(mode, exact_ratio);
                 self.until_hop = self.hop;
             }
+        }
+        if in_peak > 1e-7 || out_peak > 1e-7 {
+            self.silent_frames = 0;
+        } else {
+            self.silent_frames = self.silent_frames.saturating_add(frames).min(self.size * 8);
         }
     }
 
     fn process_hop(&mut self, mode: usize, pitch_ratio: f32) {
-        let ring_size = self.size * 2;
-        let read_start = (self.input_write + ring_size - self.size) % ring_size;
+        let ring_mask = self.size * 2 - 1;
+        let stretch_mask = self.size * 8 - 1;
+        let read_start = self.input_write.wrapping_sub(self.size) & ring_mask;
         let bins = self.size / 2 + 1;
         let omega_factor = std::f32::consts::TAU * self.hop as f32 / self.size as f32;
         let stretch_ratio = (pitch_ratio * self.target[2]).clamp(0.0625, 16.0);
         for channel in 0..2 {
             for index in 0..self.size {
-                let position = (read_start + index) % ring_size;
+                let position = (read_start + index) & ring_mask;
                 self.real[index] = self.channels[channel].input[position] * self.window[index];
                 self.imag[index] = 0.0;
             }
@@ -300,7 +347,7 @@ impl PhaseVocoder {
                 let phase = imag.atan2(real);
                 let omega = bin as f32 * omega_factor;
                 let raw = phase - self.channels[channel].previous_phase[bin];
-                self.analysis_mag[bin] = real.hypot(imag);
+                self.analysis_mag[bin] = (real * real + imag * imag).sqrt();
                 self.analysis_freq[bin] = omega + principal(raw - omega);
                 self.channels[channel].previous_phase[bin] = phase;
             }
@@ -351,19 +398,19 @@ impl PhaseVocoder {
             for index in 0..self.size {
                 let sample = self.real[index] * self.window[index] * gain;
                 if mode == 0 {
-                    let position = (self.hop_write + index) % (self.size * 2);
+                    let position = (self.hop_write + index) & ring_mask;
                     self.channels[channel].output[position] += sample;
                 } else {
-                    let position = (self.stretch_write + index) % (self.size * 8);
+                    let position = (self.stretch_write + index) & stretch_mask;
                     self.channels[channel].stretch[position] += sample;
                 }
             }
         }
         if mode == 0 {
-            self.hop_write = (self.hop_write + self.hop) % (self.size * 2);
+            self.hop_write = (self.hop_write + self.hop) & ring_mask;
         } else {
             self.stretch_write =
-                (self.stretch_write + (self.hop as f32 * stretch_ratio) as usize) % (self.size * 8);
+                (self.stretch_write + (self.hop as f32 * stretch_ratio) as usize) & stretch_mask;
         }
     }
 

@@ -420,12 +420,12 @@ export const NODE_METADATA = {
   'spectrum-analyzer': {
     category: 'Sound analysis',
     description:
-      'Passes audio through and measures eight frequency bands. Per-node graph meters are not yet available.',
+      'Passes audio through and measures eight frequency bands readable via readMeters(key, 8). Always active even when wired as a side-branch tap.',
   },
   'fft-spectrum': {
     category: 'Sound analysis',
     description:
-      'Passes audio through and measures its FFT spectrum. Per-node graph meters are not yet available.',
+      'Passes audio through and measures a 32-band logarithmic FFT spectrum readable via readMeters(key, 32). Always active even when wired as a side-branch tap.',
   },
   'envelope-follower': {
     category: 'Sound analysis',
