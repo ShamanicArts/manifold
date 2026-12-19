@@ -14,23 +14,50 @@ const fail = (message, details) => {
   throw new GraphContractError('invalid-control', message, details);
 };
 
+function flattenViewParameters(view, out = [], seen = new Set()) {
+  for (const component of view ?? []) {
+    if (!component) continue;
+    if (component.type === 'parameter' && component.path && !seen.has(component.path)) {
+      seen.add(component.path);
+      out.push(component);
+    }
+    if (Array.isArray(component.children)) {
+      flattenViewParameters(component.children, out, seen);
+    }
+    if (Array.isArray(component.tabs)) {
+      for (const tab of component.tabs) {
+        if (Array.isArray(tab?.children)) flattenViewParameters(tab.children, out, seen);
+      }
+    }
+  }
+  return out;
+}
+
 // Every published control of a lowered Device, by name: a root control keeps
 // its own name ('cutoff'), a nested Device's control its path ('voice/cutoff').
 function controlTable(device, { graph, project, view }) {
   const entries = [];
-  for (const component of view) {
-    if (component.type !== 'parameter') continue;
-    const endpoint = graph.findParameter(component.path);
+  const viewParams = flattenViewParameters(view);
+  const byPath = new Map(viewParams.map((c) => [c.path, c]));
+  // Preserve authored presentation order first, then include any declared endpoint
+  // omitted from a custom present() face so player.setControl() never drops it.
+  const orderedPaths = viewParams.map((c) => c.path);
+  for (const ep of project.endpoints ?? []) {
+    if (ep?.path && !byPath.has(ep.path)) orderedPaths.push(ep.path);
+  }
+  for (const path of orderedPaths) {
+    const component = byPath.get(path) ?? { type: 'parameter', path };
+    const endpoint = graph.findParameter(path);
     if (!endpoint) continue;
     const description = graph
       .describeNode(graph.find(endpoint.nodeId))
       .parameters.find((parameter) => parameter.id === endpoint.id);
-    const name = component.path.slice(1);
+    const name = path.slice(1);
     const choices = description?.choices ?? component.choices;
     const choiceValues = description?.choiceValues ?? component.choiceValues;
     const meta = Object.freeze({
       id: name,
-      path: component.path,
+      path,
       label: component.label ?? name,
       min: endpoint.min,
       max: endpoint.max,
@@ -51,7 +78,7 @@ function controlTable(device, { graph, project, view }) {
       meta,
       endpoint,
       control: device.controls[name] ?? meta,
-      value: parameterValue(project, component.path),
+      value: parameterValue(project, path),
     });
   }
   return entries;
