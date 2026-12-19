@@ -3,6 +3,7 @@ name = "manifold-web"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Thin WebAssembly AudioWorklet ABI adapter for manifold-core."
 repository = "https://github.com/ShamanicArts/manifold"
 keywords = ["audio", "dsp", "wasm", "audioworklet", "webaudio"]

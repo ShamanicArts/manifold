@@ -247,7 +247,7 @@ impl GraphDescription {
                     .map(|port| self.nodes[index].kind.input_signal(port))
                     .collect(),
                 output_signals: (0..self.nodes[index].kind.output_port_count())
-                    .map(|port| self.nodes[index].kind.output_port_signal(port).unwrap())
+                    .filter_map(|port| self.nodes[index].kind.output_port_signal(port))
                     .collect(),
                 active: live[index],
                 always_active: is_always_active(&self.nodes[index].kind),

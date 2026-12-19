@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "Lightweight real-time-safe node contract and manifold-node-v1 dynamic Wasm ABI for Manifold DSP nodes and packs."
 repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "README.md"
 keywords = ["audio", "dsp", "wasm", "plugin", "manifold"]
 categories = ["multimedia::audio", "wasm"]
 

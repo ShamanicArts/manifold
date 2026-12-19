@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "M-201 TapeDeck pack for Manifold — manifold/tape-deck CustomNode over manifold-node-v1."
 repository = "https://github.com/ShamanicArts/manifold"
-keywords = ["audio", "dsp", "wasm", "manifold"]
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "dsp", "wasm", "tape", "manifold"]
 categories = ["multimedia::audio", "wasm"]
 
 [lib]

@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "Zero-WebView native plug-in view: the standard Manifold egui ProjectView drawn straight into a host plug-in window."
 repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
 keywords = ["audio", "plugin", "egui", "clap", "vst3"]
 categories = ["multimedia::audio", "gui"]
 

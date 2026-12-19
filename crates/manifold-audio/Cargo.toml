@@ -1,0 +1,76 @@
+[package]
+name = "manifold-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "One-line entry point to the Manifold MIT-licensed audio engine: real-time graph core, custom-node contract, and optional DSP packs."
+repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "README.md"
+keywords = ["audio", "dsp", "synthesizer", "plugin", "realtime"]
+categories = ["multimedia::audio"]
+
+[features]
+default = ["all-packs"]
+
+# Enable all 10 official DSP node packs (fx, synth, spatial, daw, compose,
+# spectral, main, sampler, looper, tape).
+all-packs = [
+    "fx",
+    "synth",
+    "spatial",
+    "daw",
+    "compose",
+    "spectral",
+    "main",
+    "sampler",
+    "looper",
+    "tape",
+]
+
+# Full pure-Rust stack (all DSP packs + Faust adapter + native host runtime +
+# OSC/Link services). Does not pull in desktop GUI headers so it compiles cleanly
+# on headless Linux, macOS, Windows, and docs.rs.
+full = ["all-packs", "faust", "native", "services"]
+
+fx = ["dep:manifold-pack-fx"]
+synth = ["dep:manifold-pack-synth"]
+spatial = ["dep:manifold-pack-spatial"]
+daw = ["dep:manifold-pack-daw"]
+compose = ["dep:manifold-pack-compose"]
+spectral = ["dep:manifold-pack-spectral"]
+main = ["dep:manifold-pack-main"]
+sampler = ["dep:manifold-pack-sampler"]
+looper = ["dep:manifold-pack-looper"]
+tape = ["dep:manifold-pack-tape"]
+
+faust = ["dep:manifold-faust"]
+native = ["dep:manifold-native"]
+services = ["dep:manifold-services"]
+project-js = ["dep:manifold-project-js"]
+plugin-host = ["dep:manifold-plugin-host"]
+ui = ["dep:manifold-ui"]
+native-gui = ["dep:manifold-native-gui"]
+
+[dependencies]
+manifold-node = { version = "0.2.5", path = "../manifold-node" }
+manifold-core = { version = "0.2.5", path = "../manifold-core" }
+
+manifold-pack-fx = { version = "0.2.5", path = "../manifold-pack-fx", default-features = false, optional = true }
+manifold-pack-synth = { version = "0.2.5", path = "../manifold-pack-synth", default-features = false, optional = true }
+manifold-pack-spatial = { version = "0.2.5", path = "../manifold-pack-spatial", default-features = false, optional = true }
+manifold-pack-daw = { version = "0.2.5", path = "../manifold-pack-daw", default-features = false, optional = true }
+manifold-pack-compose = { version = "0.2.5", path = "../manifold-pack-compose", default-features = false, optional = true }
+manifold-pack-spectral = { version = "0.2.5", path = "../manifold-pack-spectral", default-features = false, optional = true }
+manifold-pack-main = { version = "0.2.5", path = "../manifold-pack-main", default-features = false, optional = true }
+manifold-pack-sampler = { version = "0.2.5", path = "../manifold-pack-sampler", default-features = false, optional = true }
+manifold-pack-looper = { version = "0.2.5", path = "../manifold-pack-looper", default-features = false, optional = true }
+manifold-pack-tape = { version = "0.2.5", path = "../manifold-pack-tape", default-features = false, optional = true }
+
+manifold-faust = { version = "0.2.5", path = "../manifold-faust", optional = true }
+manifold-native = { version = "0.2.5", path = "../manifold-native", default-features = false, optional = true }
+manifold-services = { version = "0.2.5", path = "../manifold-services", optional = true }
+manifold-project-js = { version = "0.2.5", path = "../manifold-project-js", optional = true }
+manifold-plugin-host = { version = "0.2.5", path = "../manifold-plugin-host", optional = true }
+manifold-ui = { version = "0.2.5", path = "../manifold-ui", default-features = false, optional = true }
+manifold-native-gui = { version = "0.2.5", path = "../manifold-native-gui", optional = true }

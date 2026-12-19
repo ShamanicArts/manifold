@@ -3,7 +3,12 @@ name = "manifold-faust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure-MIT opt-in adapter bridging Faust-compiled Rust DSP (faust -lang rust) into Manifold CustomNode / manifold-node-v1"
+description = "Pure-MIT opt-in adapter bridging Faust-compiled Rust DSP (faust -lang rust) into Manifold CustomNode / manifold-node-v1."
+repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "README.md"
+keywords = ["audio", "dsp", "faust", "wasm", "manifold"]
+categories = ["multimedia::audio"]
 
 [dependencies]
 manifold-node = { version = "0.2.5", path = "../manifold-node" }

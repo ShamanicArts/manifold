@@ -3,6 +3,7 @@ name = "manifold-auv3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 build = "../../build/plugin-export.rs"
 description = "MIT-licensed Apple Audio Unit v3 (AUv3) staticlib runtime and zero-WebView native UI bridge for Manifold."
 repository = "https://github.com/ShamanicArts/manifold"
