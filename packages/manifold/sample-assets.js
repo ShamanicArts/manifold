@@ -36,12 +36,21 @@ function rememberPayload(payload) {
   validatedPayloadBytes += bytes;
 }
 
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 4;
+const HAS_UINT8_TO_BASE64 = typeof Uint8Array.prototype.toBase64 === 'function';
+const HAS_UINT8_FROM_BASE64 = typeof Uint8Array.fromBase64 === 'function';
+
 function encodedBytes(bytes) {
+  if (HAS_UINT8_TO_BASE64) return bytes.toBase64();
   const parts = [];
   for (let start = 0; start < bytes.length; start += 8190) {
     const chunk = bytes.subarray(start, start + 8190);
-    if (typeof btoa === 'function') parts.push(btoa(String.fromCharCode(...chunk)));
-    else {
+    if (typeof btoa === 'function') {
+      let bin = '';
+      for (let i = 0; i < chunk.length; i++) bin += String.fromCharCode(chunk[i]);
+      parts.push(btoa(bin));
+    } else {
       const encoded = new Uint8Array(4 * Math.ceil(chunk.length / 3));
       let position = 0;
       for (let index = 0; index < chunk.length; index += 3) {
@@ -52,7 +61,6 @@ function encodedBytes(bytes) {
         encoded[position++] = index + 1 < chunk.length ? BASE64.charCodeAt((value >>> 6) & 63) : 61;
         encoded[position++] = index + 2 < chunk.length ? BASE64.charCodeAt(value & 63) : 61;
       }
-      // Keep argument lists bounded in native JS engines as well as browsers.
       let part = '';
       for (let offset = 0; offset < encoded.length; offset += 8190) {
         part += String.fromCharCode(...encoded.subarray(offset, offset + 8190));
@@ -63,7 +71,6 @@ function encodedBytes(bytes) {
   return parts.join('');
 }
 
-const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function validMetadata({ sourceRate, frames, label }) {
   return (
     Number.isInteger(sourceRate) &&
@@ -80,36 +87,40 @@ export function encodePcmBase64(samples) {
   let values;
   if (samples instanceof Float32Array) {
     values = samples;
+    for (let index = 0; index < values.length; index++) {
+      if (!Number.isFinite(values[index])) {
+        throw new TypeError('encodePcmBase64: samples must be finite');
+      }
+    }
   } else if (Array.isArray(samples)) {
     values = new Float32Array(samples.length);
     for (let index = 0; index < samples.length; index++) {
-      if (typeof samples[index] !== 'number') {
+      const sample = samples[index];
+      if (typeof sample !== 'number') {
         throw new TypeError('encodePcmBase64: expected numbers');
       }
-      values[index] = samples[index];
+      if (!Number.isFinite(sample)) {
+        throw new TypeError('encodePcmBase64: samples must be finite');
+      }
+      values[index] = sample;
     }
   } else {
     throw new TypeError('encodePcmBase64: expected a Float32Array or an array of numbers');
   }
+  if (IS_LITTLE_ENDIAN) {
+    return encodedBytes(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
+  }
   const bytes = new Uint8Array(values.length * 4);
   const view = new DataView(bytes.buffer);
   for (let index = 0; index < values.length; index++) {
-    const sample = values[index];
-    if (!Number.isFinite(sample)) {
-      throw new TypeError('encodePcmBase64: samples must be finite');
-    }
-    view.setFloat32(index * 4, sample, true);
+    view.setFloat32(index * 4, values[index], true);
   }
   return encodedBytes(bytes);
 }
 
 export function encodeSampleAsset(nodeId, stereo, sourceRate, label) {
   const frames = stereo?.length / 2;
-  if (
-    !(stereo instanceof Float32Array) ||
-    !validMetadata({ sourceRate, frames, label }) ||
-    stereo.some((sample) => !Number.isFinite(sample))
-  ) {
+  if (!(stereo instanceof Float32Array) || !validMetadata({ sourceRate, frames, label })) {
     throw new TypeError('Invalid decoded stereo sample');
   }
   return { nodeId, sourceRate, frames, label, pcmF32Base64: encodePcmBase64(stereo) };
@@ -149,21 +160,50 @@ function checkAssetMetadata(asset) {
   return value;
 }
 
+function hasCanonicalBase64Padding(str) {
+  const len = str.length;
+  if (len === 0 || (len & 3) !== 0) return false;
+  if (str.charCodeAt(len - 1) === 61) {
+    if (str.charCodeAt(len - 2) === 61) {
+      const idx = BASE64.indexOf(str[len - 3]);
+      if (idx < 0 || (idx & 0x0f) !== 0) return false;
+    } else {
+      const idx = BASE64.indexOf(str[len - 2]);
+      if (idx < 0 || (idx & 0x03) !== 0) return false;
+    }
+  }
+  return true;
+}
+
 function decodeBytes(asset, knownValid) {
-  if (!knownValid && !/^[A-Za-z0-9+/]*={0,2}$/.test(asset.pcmF32Base64)) {
-    throw new TypeError('Invalid portable sample asset');
+  const b64 = asset.pcmF32Base64;
+  const expectedBytes = asset.frames * 8;
+  if (!knownValid) {
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
+      throw new TypeError('Invalid portable sample asset');
+    }
+    if (!hasCanonicalBase64Padding(b64)) {
+      throw new TypeError('Noncanonical PCM encoding');
+    }
   }
   let bytes;
   if (typeof atob === 'function') {
-    const binary = atob(asset.pcmF32Base64);
-    if (binary.length !== asset.frames * 8) throw new TypeError('Invalid PCM byte count');
+    const binary = atob(b64);
+    if (binary.length !== expectedBytes) throw new TypeError('Invalid PCM byte count');
     bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  } else if (HAS_UINT8_FROM_BASE64) {
+    try {
+      bytes = Uint8Array.fromBase64(b64, { lastChunkHandling: 'strict' });
+    } catch {
+      throw new TypeError('Invalid portable sample asset');
+    }
+    if (bytes.length !== expectedBytes) throw new TypeError('Invalid PCM byte count');
   } else {
-    bytes = new Uint8Array(asset.frames * 8);
+    bytes = new Uint8Array(expectedBytes);
     let position = 0;
-    for (let index = 0; index < asset.pcmF32Base64.length; index += 4) {
-      const part = asset.pcmF32Base64.slice(index, index + 4);
+    for (let index = 0; index < b64.length; index += 4) {
+      const part = b64.slice(index, index + 4);
       const value =
         (BASE64.indexOf(part[0]) << 18) |
         (BASE64.indexOf(part[1]) << 12) |
@@ -175,9 +215,6 @@ function decodeBytes(asset, knownValid) {
     }
     if (position !== bytes.length) throw new TypeError('Invalid PCM byte count');
   }
-  if (!knownValid && encodedBytes(bytes) !== asset.pcmF32Base64) {
-    throw new TypeError('Noncanonical PCM encoding');
-  }
   return bytes;
 }
 
@@ -187,10 +224,18 @@ export function validateSampleAsset(asset) {
   asset = checkAssetMetadata(asset);
   if (validatedPayloads.has(asset.pcmF32Base64)) return asset;
   const bytes = decodeBytes(asset, false);
-  const view = new DataView(bytes.buffer);
-  for (let index = 0; index < asset.frames * 2; index++) {
-    if (!Number.isFinite(view.getFloat32(index * 4, true)))
-      throw new TypeError('Nonfinite PCM sample');
+  const count = asset.frames * 2;
+  if (IS_LITTLE_ENDIAN && (bytes.byteOffset & 3) === 0) {
+    const floats = new Float32Array(bytes.buffer, bytes.byteOffset, count);
+    for (let index = 0; index < count; index++) {
+      if (!Number.isFinite(floats[index])) throw new TypeError('Nonfinite PCM sample');
+    }
+  } else {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let index = 0; index < count; index++) {
+      if (!Number.isFinite(view.getFloat32(index * 4, true)))
+        throw new TypeError('Nonfinite PCM sample');
+    }
   }
   rememberPayload(asset.pcmF32Base64);
   return asset;
@@ -200,12 +245,23 @@ export function decodeSampleAsset(asset) {
   asset = checkAssetMetadata(asset);
   const knownValid = validatedPayloads.has(asset.pcmF32Base64);
   const bytes = decodeBytes(asset, knownValid);
-  const view = new DataView(bytes.buffer);
-  const stereo = new Float32Array(asset.frames * 2);
-  for (let index = 0; index < stereo.length; index++) {
-    const value = view.getFloat32(index * 4, true);
-    if (!Number.isFinite(value)) throw new TypeError('Nonfinite PCM sample');
-    stereo[index] = value;
+  const count = asset.frames * 2;
+  let stereo;
+  if (IS_LITTLE_ENDIAN && (bytes.byteOffset & 3) === 0 && bytes.byteLength === count * 4) {
+    stereo = new Float32Array(bytes.buffer, bytes.byteOffset, count);
+    if (!knownValid) {
+      for (let index = 0; index < count; index++) {
+        if (!Number.isFinite(stereo[index])) throw new TypeError('Nonfinite PCM sample');
+      }
+    }
+  } else {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    stereo = new Float32Array(count);
+    for (let index = 0; index < count; index++) {
+      const value = view.getFloat32(index * 4, true);
+      if (!Number.isFinite(value)) throw new TypeError('Nonfinite PCM sample');
+      stereo[index] = value;
+    }
   }
   rememberPayload(asset.pcmF32Base64);
   return { nodeId: asset.nodeId, sourceRate: asset.sourceRate, stereo };

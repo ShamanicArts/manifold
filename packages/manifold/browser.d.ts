@@ -96,6 +96,9 @@ export function startEffect(
 /** Connect named audio sources to a Device with an output named "audio". */
 export function startEffect(effect: Device, options: NamedEffectOptions): Promise<StartedDevice>;
 
+/** Pre-fetch and compile core + required pack Wasm modules before a user gesture so startInstrument/startEffect starts with minimal latency. */
+export function preloadDevice(device: Device, options?: BrowserDeviceOptions): Promise<void>;
+
 /** Decode a mono or stereo sample for processor.sample(). Defaults to 48 kHz. */
 export function loadSample(
   source: string | URL | ArrayBuffer,

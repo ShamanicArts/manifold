@@ -54,6 +54,9 @@ export {
 export { NodeHandle, ParameterRef } from './workspace-handles.js';
 export { LiveGraphSession, createLiveGraphSession } from './workspace-session.js';
 
+const describedNodes = new WeakMap();
+const ENDPOINT_PATH_RE = /^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
+
 export class GraphWorkspace {
   #nodes = new Map();
   #edges = new Map();
@@ -793,11 +796,16 @@ export class GraphWorkspace {
   describeNode(handle) {
     this.assertHandle(handle);
     const node = this.#nodes.get(handle.id);
-    return stable({
-      ...copy(node),
-      ...copy(nodePorts(node)),
-      parameters: copy(nodeParameters(node)),
-    });
+    let described = describedNodes.get(node);
+    if (!described) {
+      described = stable({
+        ...copy(node),
+        ...copy(nodePorts(node)),
+        parameters: copy(nodeParameters(node)),
+      });
+      describedNodes.set(node, described);
+    }
+    return described;
   }
 
   #assertPort(ref, direction) {
@@ -1074,7 +1082,57 @@ export class GraphWorkspace {
     this.assertHandle(handle);
     if (this.#controls.has(path))
       fail('duplicate-endpoint', `Path already belongs to a project control: ${path}`);
-    const endpoint = {
+    if (
+      typeof path !== 'string' ||
+      !ENDPOINT_PATH_RE.test(path) ||
+      !Number.isInteger(handle.id) ||
+      !Number.isInteger(id) ||
+      !Number.isFinite(min) ||
+      !Number.isFinite(max) ||
+      !Number.isFinite(defaultValue) ||
+      Math.fround(min) >= Math.fround(max) ||
+      defaultValue < min ||
+      defaultValue > max
+    ) {
+      fail('invalid-endpoint', 'Parameter endpoint has an invalid path, shape, or range');
+    }
+    const target = `${handle.id}:${id}`;
+    const node = this.#nodes.get(handle.id);
+    const spec = node && nodeParameters(node).find((parameter) => parameter.id === id);
+    const param = this.#parameters.get(target);
+    if (!spec || !param) {
+      fail('invalid-endpoint-target', `Endpoint ${path} targets missing parameter ${target}`);
+    }
+    if (min < spec.min || max > spec.max) {
+      fail(
+        'invalid-endpoint-target',
+        `Endpoint ${path} range [${min}, ${max}] is outside ${node.type}.${spec.name ?? spec.id} allowed range [${spec.min}, ${spec.max}]`,
+      );
+    }
+    if (
+      Math.fround(param.value) < Math.fround(min) ||
+      Math.fround(param.value) > Math.fround(max)
+    ) {
+      fail(
+        'invalid-endpoint-target',
+        `Endpoint ${path} initial value ${param.value} is outside [${min}, ${max}]`,
+      );
+    }
+    if (spec.discrete && [min, max, defaultValue].some((value) => !Number.isInteger(value))) {
+      fail(
+        'invalid-endpoint-target',
+        `Endpoint ${path} targets discrete parameter ${node.type}.${spec.name ?? spec.id}; min, max, and default must be integers`,
+      );
+    }
+    if (this.#endpoints.has(path)) {
+      fail('duplicate-endpoint', 'Endpoint paths and parameter targets must be unique');
+    }
+    for (const existing of this.#endpoints.values()) {
+      if (existing.nodeId === handle.id && existing.id === id) {
+        fail('duplicate-endpoint', 'Endpoint paths and parameter targets must be unique');
+      }
+    }
+    const endpoint = stable({
       path,
       kind: 'parameter',
       nodeId: handle.id,
@@ -1082,12 +1140,8 @@ export class GraphWorkspace {
       min,
       max,
       default: defaultValue,
-    };
-    const checked = validateParameterEndpoints(this.snapshot(), [
-      ...this.#endpoints.values(),
-      endpoint,
-    ]);
-    this.#endpoints = new Map(checked.map((entry) => [entry.path, entry]));
+    });
+    this.#endpoints.set(path, endpoint);
     this.#revision++;
     return this;
   }
@@ -1101,11 +1155,21 @@ export class GraphWorkspace {
 
   registerInstance(path, handle) {
     this.assertHandle(handle);
-    const checked = validateNamedInstances(this.snapshot(), [
-      ...this.listInstances(),
-      { path, nodeId: handle.id },
-    ]);
-    this.#instances = new Map(checked.map((entry) => [entry.path, entry.nodeId]));
+    if (
+      typeof path !== 'string' ||
+      !ENDPOINT_PATH_RE.test(path) ||
+      !Number.isInteger(handle.id) ||
+      !this.#nodes.has(handle.id) ||
+      this.#instances.has(path)
+    ) {
+      fail('invalid-instance', 'Named instance must bind one unique path to one existing node');
+    }
+    for (const nodeId of this.#instances.values()) {
+      if (nodeId === handle.id) {
+        fail('invalid-instance', 'Named instance must bind one unique path to one existing node');
+      }
+    }
+    this.#instances.set(path, handle.id);
     this.#revision++;
     return this;
   }
@@ -1133,17 +1197,36 @@ export class GraphWorkspace {
 
   bindHostSlot(slot, handle, id) {
     this.assertHandle(handle);
-    const candidate = { slot, nodeId: handle.id, id };
-    const checked = validateHostBindings(this.snapshot(), [
-      ...this.#hostBindings.values(),
-      candidate,
-    ]);
-    const endpoint = this.listParameters().find((p) => p.nodeId === handle.id && p.id === id);
+    if (
+      !Number.isInteger(slot) ||
+      slot < 0 ||
+      slot > 0xffffffff - 0x01000000 ||
+      !Number.isInteger(handle.id) ||
+      !Number.isInteger(id)
+    ) {
+      fail('invalid-host-binding', 'Host binding has invalid fields');
+    }
+    const target = `${handle.id}:${id}`;
+    if (!this.#parameters.has(target) || this.#hostBindings.has(slot)) {
+      fail('invalid-host-binding', 'Host slot and graph parameter must each be unique');
+    }
+    for (const existing of this.#hostBindings.values()) {
+      if (existing.nodeId === handle.id && existing.id === id) {
+        fail('invalid-host-binding', 'Host slot and graph parameter must each be unique');
+      }
+    }
+    let endpoint = null;
+    for (const entry of this.#endpoints.values()) {
+      if (entry.nodeId === handle.id && entry.id === id) {
+        endpoint = entry;
+        break;
+      }
+    }
     if (endpoint) this.reserveHostSlots([{ slot, path: endpoint.path }]);
     else if (this.#hostAssignments.has(slot))
       fail('reserved-host-slot', 'Automation slot is reserved');
     this.#explicitHostBindings = true;
-    this.#hostBindings = new Map(checked.map((entry) => [entry.slot, entry]));
+    this.#hostBindings.set(slot, stable({ slot, nodeId: handle.id, id }));
     this.#revision++;
     return this;
   }
@@ -1172,15 +1255,23 @@ export class GraphWorkspace {
   }
 
   reserveHostSlots(assignments) {
-    const merged = new Map(this.#hostAssignments);
-    for (const entry of validateHostAssignments(assignments)) {
-      const previous = merged.get(entry.slot);
+    const incoming = validateHostAssignments(assignments);
+    for (const entry of incoming) {
+      const previous = this.#hostAssignments.get(entry.slot);
       if (previous && previous.path !== entry.path)
         fail('reserved-host-slot', `Automation slot belongs to ${previous.path}`);
-      merged.set(entry.slot, entry);
+      if (entry.path !== undefined) {
+        for (const existing of this.#hostAssignments.values()) {
+          if (existing.path === entry.path && existing.slot !== entry.slot) {
+            fail(
+              'invalid-host-assignment',
+              'Host assignments need unique slots and authored paths',
+            );
+          }
+        }
+      }
     }
-    const checked = validateHostAssignments([...merged.values()]);
-    this.#hostAssignments = new Map(checked.map((entry) => [entry.slot, entry]));
+    for (const entry of incoming) this.#hostAssignments.set(entry.slot, entry);
     this.#explicitHostBindings = true;
     return this;
   }
