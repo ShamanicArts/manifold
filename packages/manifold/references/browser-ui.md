@@ -271,12 +271,22 @@ mountSettingsPanel(tabs.getPanel('sync'), {
 const view = mountDeviceView(document.getElementById('sound'), synth, player);
 ```
 
+### Hardware Faceplate, Not a Webpage (Advisory Craft Guide)
+
+Unless the user explicitly asks for written documentation, lore, or a tutorial overlay, treat an instrument or effect UI as a **hardware/DAW faceplate**, not a marketing webpage:
+- **Prefer `device.present(ui, live)` first** (and run `npx manifold inspect device.js --propose-layouts` to start from a balanced, prose-free chassis that renders 1:1 in Browser and Native `egui`).
+- **Keep faceplates prose-free by default:** avoid unsolicited explanatory paragraphs under preset bars or control cards (`"Use the preset drawer to..."`, `"Every voice runs..."`), bulleted `SIGNAL CHAIN` recaps used to pad a short column, and website `<footer>` banners enumerating widgets or specs. Concise technical labels (`CUTOFF`, `480 Hz`, `FDN 4.5s`) carry the faceplate.
+- **Balance uneven columns structurally, not with text or `margin-top: auto` voids:** if one group has 2–3 controls next to an 8-control group, pair it with a compact live visualizer (`ui.scope`, `ui.meter`, `ui.adsr`) in the same column or run it as a full-width horizontal control strip (`columns: 3`).
+- **Keep controls high in the viewport:** dock passive scopes/FFT in a side rail or keep them compact rather than letting tall monitors push primary controls below the fold.
+- **Keep label ink legible across bright track fills** (avoid white text directly over bright amber/yellow slider fills).
+
 ### Visual Verification Checklist (Before Handing Off a UI)
 
-1. Zero unstyled native browser controls (`<input type="range">`, raw radios, blue checkboxes, raw number spinners) anywhere on the page.
-2. Toggles are visually distinct from momentary action buttons (`led` / `switch` vs push button).
-3. Panels form a tight cohesive chassis with deliberate gutters — hero playable/DSP surfaces get hero space, config lives in compact tabs.
-4. No layout jumps when values change (fixed widget heights, tabular numerals).
+1. Run **`npx manifold inspect <device.js | index.html | dir> --ui`** (pure zero-browser Node, `< 10 ms`) to inspect the compact semantic `<svg>` wireframe, area breakdown, column imbalance ratio, dead voids, and advisory hints (`faceplate-prose`, `bullet-spec-list`, `footer-chrome`, `dead-void`, `column-imbalance`, `raw-html-control`).
+2. Zero unstyled native browser controls (`<input type="range">`, raw radios, blue checkboxes, raw number spinners) anywhere on the page.
+3. Toggles are visually distinct from momentary action buttons (`led` / `switch` vs push button).
+4. Panels form a tight cohesive chassis with deliberate gutters — hero playable/DSP surfaces get hero space, config lives in compact tabs.
+5. No layout jumps when values change (fixed widget heights, tabular numerals).
 
 ## 5. Interactive Live-Scripting Surfaces (`LiveProjectRuntime`)
 

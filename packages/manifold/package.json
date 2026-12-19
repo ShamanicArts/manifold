@@ -92,6 +92,14 @@
       "types": "./rack.d.ts",
       "default": "./rack.js"
     },
+    "./ui-perception": {
+      "types": "./ui-perception.d.ts",
+      "default": "./ui-perception.js"
+    },
+    "./ui-propose": {
+      "types": "./ui-propose.d.ts",
+      "default": "./ui-propose.js"
+    },
     "./SKILL.md": "./SKILL.md"
   },
   "files": [
@@ -206,7 +214,11 @@
     "confined-runner.js",
     "confined-runner.d.ts",
     "confined-source.js",
-    "confined-bundle.generated.js"
+    "confined-bundle.generated.js",
+    "ui-perception.js",
+    "ui-perception.d.ts",
+    "ui-propose.js",
+    "ui-propose.d.ts"
   ],
   "dependencies": {
     "acorn": "8.15.0"
