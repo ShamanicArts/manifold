@@ -202,10 +202,21 @@ export async function cmdInspect(positionals, flags) {
   const boundInNodes = new Set(
     (graph.io?.inputBindings ?? []).filter((b) => b.channels?.some(Boolean)).map((b) => b.nodeId),
   );
+  const TERMINAL_OBSERVATION_SINKS = new Set([
+    'midi-output',
+    'audio-tap',
+    'spectrum-analyzer',
+    'fft-spectrum',
+    'loudness-meter',
+    'tempo-inference',
+    'retrospective-capture',
+  ]);
   for (const node of graph.nodes) {
     if (['input.raw', 'input.sidechain', 'output'].includes(node.type)) continue;
     const hasOut = (outDegree.get(node.id) ?? 0) > 0 || boundOutNodes.has(node.id);
+    const hasIn = (inDegree.get(node.id) ?? 0) > 0 || boundInNodes.has(node.id);
     if (!hasOut) {
+      if (hasIn && TERMINAL_OBSERVATION_SINKS.has(node.type)) continue;
       warnings.push(`Node #${node.id} (${node.type}) has no downstream audio/control connection`);
     }
   }

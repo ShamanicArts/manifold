@@ -791,6 +791,9 @@ export const WORKSPACE_TYPES = Object.fromEntries(
       return { ...contract, ...display, name };
     });
     if (!NODE_METADATA[id]) throw new Error(`Missing node description for ${id}`);
+    const signalInputNames = new Set(
+      ports.inputs.filter((port) => port.parameter === undefined).map((port) => port.name),
+    );
     return [
       id,
       {
@@ -803,9 +806,14 @@ export const WORKSPACE_TYPES = Object.fromEntries(
         configuration: ports.configuration,
         inputs: ports.inputs.map((port) => port.signal),
         // Parameter ports carry the author name of the parameter they modulate.
-        inputNames: ports.inputs.map((port) =>
-          port.parameter === undefined ? port.name : PARAMETER_NAMES[id][port.parameter],
-        ),
+        // If a signal port already owns that name (e.g. compressor.sidechain,
+        // noise-gate.sidechain, sine-bank.sync), keep the signal port addressable
+        // by name and address the parameter modulation port via `parameter:<id>`.
+        inputNames: ports.inputs.map((port) => {
+          if (port.parameter === undefined) return port.name;
+          const paramName = PARAMETER_NAMES[id][port.parameter];
+          return signalInputNames.has(paramName) ? `parameter:${port.parameter}` : paramName;
+        }),
         inputParameters: ports.inputs.map((port) => port.parameter ?? null),
         output: ports.outputs[0]?.signal ?? null,
         outputs: ports.outputs.map((port) => port.signal),
