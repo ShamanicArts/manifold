@@ -206,7 +206,7 @@ export function mountToggle(element, spec = {}) {
         0,
         Math.max(0, w - (sx + swW + 10)),
         h,
-        value ? theme.ink.text : theme.ink.muted,
+        value || hovered ? theme.ink.text : (theme.ink.wellMuted ?? theme.ink.muted),
         'left',
         fontSize,
       );
@@ -234,7 +234,7 @@ export function mountToggle(element, spec = {}) {
       0,
       Math.max(0, w - 27),
       h,
-      value ? theme.ink.text : theme.ink.muted,
+      value || hovered ? theme.ink.text : (theme.ink.wellMuted ?? theme.ink.muted),
       'left',
       fontSize,
     );
@@ -376,7 +376,9 @@ export function mountSegmented(element, spec = {}) {
         ? theme.ink.dim
         : isSel
           ? (selectedTextOverride ?? theme.ink.accentInk)
-          : theme.ink.muted;
+          : isHov
+            ? theme.ink.text
+            : (theme.ink.wellMuted ?? theme.ink.muted);
       drawText(ctx, opt.label, x + 2, 0, Math.max(0, sw - 4), h, ink, 'center', fontSize);
     }
     strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.border, 1);
@@ -538,7 +540,11 @@ export function mountRadio(element, spec = {}) {
         0,
         Math.max(0, sw - 24),
         h,
-        opt.disabled ? theme.ink.dim : isSel ? theme.ink.text : theme.ink.muted,
+        opt.disabled
+          ? theme.ink.dim
+          : isSel || isHov
+            ? theme.ink.text
+            : (theme.ink.wellMuted ?? theme.ink.muted),
         'left',
         fontSize,
       );
@@ -672,20 +678,12 @@ export function mountNumberBox(element, spec = {}) {
     drawText(ctx, '−', 1, 0, btnW - 1, h, theme.ink.muted, 'center', 12);
     drawText(ctx, '+', w - btnW, 0, btnW - 1, h, theme.ink.muted, 'center', 12);
 
+    const wellText = theme.ink.wellText ?? theme.ink.text;
+    const wellMuted = theme.ink.wellMuted ?? theme.ink.muted;
     const centerX = btnW + 2;
     const centerW = Math.max(10, w - btnW * 2 - 4);
     if (label && centerW >= 62) {
-      drawText(
-        ctx,
-        label,
-        centerX + 2,
-        0,
-        Math.floor(centerW * 0.48),
-        h,
-        theme.ink.muted,
-        'left',
-        10,
-      );
+      drawText(ctx, label, centerX + 2, 0, Math.floor(centerW * 0.48), h, wellMuted, 'left', 10);
       drawText(
         ctx,
         fmtVal(),
@@ -693,22 +691,12 @@ export function mountNumberBox(element, spec = {}) {
         0,
         Math.ceil(centerW * 0.54) - 2,
         h,
-        dragging ? theme.accent : theme.ink.text,
+        dragging ? theme.accent : wellText,
         'right',
         11,
       );
     } else if (label) {
-      drawText(
-        ctx,
-        label,
-        centerX,
-        1,
-        centerW,
-        Math.floor(h * 0.42),
-        theme.ink.muted,
-        'center',
-        8.5,
-      );
+      drawText(ctx, label, centerX, 1, centerW, Math.floor(h * 0.42), wellMuted, 'center', 8.5);
       drawText(
         ctx,
         fmtVal(),
@@ -716,7 +704,7 @@ export function mountNumberBox(element, spec = {}) {
         Math.floor(h * 0.36),
         centerW,
         Math.ceil(h * 0.62),
-        dragging ? theme.accent : theme.ink.text,
+        dragging ? theme.accent : wellText,
         'center',
         10.5,
       );
@@ -728,7 +716,7 @@ export function mountNumberBox(element, spec = {}) {
         0,
         centerW,
         h,
-        dragging ? theme.accent : theme.ink.text,
+        dragging ? theme.accent : wellText,
         'center',
         11,
       );
