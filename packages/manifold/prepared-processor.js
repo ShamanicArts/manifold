@@ -959,6 +959,43 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             requestId: data.requestId,
             accepted,
           });
+        } else if (data.type === 'node-resource-upload') {
+          if (!this.active) throw new Error('Graph host is not ready');
+          const meta =
+            data.meta instanceof Float32Array ? data.meta : Float32Array.from(data.meta ?? []);
+          const payload =
+            data.data instanceof Float32Array ? data.data : Float32Array.from(data.data ?? []);
+          let accepted = false;
+          if (
+            typeof this.wasm.manifold_prepared_resource_begin === 'function' &&
+            typeof this.wasm.manifold_prepared_resource_commit === 'function'
+          ) {
+            const ptr = this.wasm.manifold_prepared_resource_begin(
+              this.active.handle,
+              data.nodeId,
+              data.slot | 0,
+              data.kind | 0,
+              meta.length,
+              payload.length,
+            );
+            if (ptr || meta.length + payload.length === 0) {
+              if (meta.length + payload.length > 0) {
+                const view = new Float32Array(
+                  this.memory.buffer,
+                  ptr,
+                  meta.length + payload.length,
+                );
+                if (meta.length) view.set(meta, 0);
+                if (payload.length) view.set(payload, meta.length);
+              }
+              accepted = this.wasm.manifold_prepared_resource_commit(this.active.handle) === 1;
+            }
+          }
+          this.port.postMessage({
+            type: 'node-resource-uploaded',
+            requestId: data.requestId,
+            accepted,
+          });
         } else if (data.type === 'midi-trace') {
           if (!this.active) throw new Error('Graph host is not ready');
           const count = this.wasm.manifold_prepared_midi_trace_count(this.active.handle);

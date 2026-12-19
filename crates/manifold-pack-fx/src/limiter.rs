@@ -93,6 +93,8 @@ pub struct Limiter {
     deque_head: usize,
     deque_len: usize,
     sample_counter: u64,
+    active: bool,
+    silent_samples: usize,
 }
 
 impl Limiter {
@@ -191,6 +193,8 @@ impl Limiter {
             deque_head: 0,
             deque_len: 0,
             sample_counter: 0,
+            active: false,
+            silent_samples: 0,
         }
     }
 
@@ -221,6 +225,8 @@ impl Limiter {
         self.deque_head = 0;
         self.deque_len = 0;
         self.sample_counter = 0;
+        self.active = false;
+        self.silent_samples = 0;
     }
 
     #[inline]
@@ -295,14 +301,20 @@ impl Limiter {
                 self.deque_len -= 1;
             }
             while self.deque_len > 0 {
-                let tail = (self.deque_head + self.deque_len - 1) % cap;
+                let mut tail = self.deque_head + self.deque_len - 1;
+                if tail >= cap {
+                    tail -= cap;
+                }
                 if self.deque_val[tail] <= in_peak {
                     self.deque_len -= 1;
                 } else {
                     break;
                 }
             }
-            let push_pos = (self.deque_head + self.deque_len) % cap;
+            let mut push_pos = self.deque_head + self.deque_len;
+            if push_pos >= cap {
+                push_pos -= cap;
+            }
             self.deque_idx[push_pos] = now;
             self.deque_val[push_pos] = in_peak;
             self.deque_len += 1;
@@ -341,8 +353,9 @@ impl Limiter {
         let mut wet = [dry[0] * self.gain * makeup, dry[1] * self.gain * makeup];
         if soft_clip > 0.0001 {
             let drive = 1.0 + soft_clip * 6.0;
-            wet[0] = (wet[0] * drive).tanh() / drive;
-            wet[1] = (wet[1] * drive).tanh() / drive;
+            let inv_drive = 1.0 / drive;
+            wet[0] = manifold_node::dsp_math::fast_tanh(wet[0] * drive) * inv_drive;
+            wet[1] = manifold_node::dsp_math::fast_tanh(wet[1] * drive) * inv_drive;
         }
         [
             dry[0] * (1.0 - mix) + wet[0] * mix,
@@ -353,19 +366,62 @@ impl Limiter {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [left, right] = input;
         let [out_left, out_right] = output;
+        let frames = left
+            .len()
+            .min(right.len())
+            .min(out_left.len())
+            .min(out_right.len());
+
+        let mut in_peak = 0.0_f32;
+        for i in 0..frames {
+            let p = left[i].abs().max(right[i].abs());
+            if p > in_peak {
+                in_peak = p;
+            }
+        }
+        if in_peak > 1e-7 {
+            self.active = true;
+            self.silent_samples = 0;
+        }
+        if !self.active {
+            // Settle parameter targets cleanly while sleeping on silent input.
+            self.current = self.target;
+            out_left[..frames].fill(0.0);
+            out_right[..frames].fill(0.0);
+            self.reduction_db = 0.0;
+            return;
+        }
+
         let mut gain_sum = 0.0f32;
-        for frame in 0..left.len() {
+        for frame in 0..frames {
             let value = self.process_sample([left[frame], right[frame]]);
             out_left[frame] = value[0];
             out_right[frame] = value[1];
             gain_sum += self.gain;
         }
-        self.reduction_db = if left.is_empty() {
+        self.reduction_db = if frames == 0 {
             0.0
         } else {
-            let avg_gain = (gain_sum / left.len() as f32).max(0.000_001);
+            let avg_gain = (gain_sum / frames as f32).max(0.000_001);
             -20.0 * avg_gain.log10()
         };
+
+        if in_peak <= 1e-7 && self.gain >= 0.999_99 {
+            self.silent_samples += frames;
+            let flush_len = self.lookahead_samples + if self.true_peak { TP_TAPS } else { 0 } + 4;
+            if self.silent_samples > flush_len {
+                self.tp_hist_l.fill(0.0);
+                self.tp_hist_r.fill(0.0);
+                self.delay_l.fill(0.0);
+                self.delay_r.fill(0.0);
+                self.peak_ring.fill(0.0);
+                self.deque_head = 0;
+                self.deque_len = 0;
+                self.gain = 1.0;
+                self.reduction_db = 0.0;
+                self.active = false;
+            }
+        }
     }
 
     pub fn gain_reduction_db(&self) -> f32 {

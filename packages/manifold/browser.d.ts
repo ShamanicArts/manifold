@@ -57,6 +57,8 @@ export interface StartedDevice
     | 'onControl'
     | 'readMeters'
     | 'sendCommand'
+    | 'uploadResource'
+    | 'replaceSample'
     | 'exportResource'
     | 'snapshotLoop'
     | 'captureWindow'

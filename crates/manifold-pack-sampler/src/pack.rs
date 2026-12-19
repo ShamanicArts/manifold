@@ -543,6 +543,20 @@ struct SampleSlicerNode {
 impl CustomNode for SampleSlicerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames().min(self.pos_buf.len());
+        if !self.slicer.has_active_voices() {
+            self.slicer.advance_idle_block(frames);
+            if let Some([left, right]) = ctx.output_audio(0) {
+                left[..frames].fill(0.0);
+                right[..frames].fill(0.0);
+            }
+            if let Some(position) = ctx.output_control(1) {
+                position[..frames].fill(self.slicer.meter(0).unwrap_or(0.0));
+            }
+            if let Some(active_slice) = ctx.output_control(2) {
+                active_slice[..frames].fill(-1.0);
+            }
+            return;
+        }
         let speed_cv = ctx.input_control(1);
         if let Some([left, right]) = ctx.output_audio(0) {
             for frame in 0..frames {

@@ -72,6 +72,22 @@ export class BrowserDeviceHost {
     opcode: number,
     args?: readonly number[] | Float32Array,
   ): Promise<boolean>;
+  /** Upload a generic `manifold-node-v1` resource (`CustomNode::receive_resource`) into a running processor without rebuilding the graph. */
+  uploadResource(
+    processorOrKey: string | number | { readonly name: string },
+    options: {
+      slot?: number;
+      kind: number;
+      meta?: readonly number[] | Float32Array;
+      data?: readonly number[] | Float32Array;
+    },
+  ): Promise<boolean>;
+  /** Hot-swap stereo interleaved Float32 PCM into a running sampler/slicer processor (`slot = 1`, `STEREO_PCM`) with zero graph rebuild. */
+  replaceSample(
+    processorOrKey: string | number | { readonly name: string },
+    pcm: readonly number[] | Float32Array,
+    sourceRate?: number,
+  ): Promise<boolean>;
   /** Export a generic `manifold-node-v1` resource slice (`CustomNode::export_resource`) from a processor. */
   exportResource(
     processorOrKey: string | number | { readonly name: string },

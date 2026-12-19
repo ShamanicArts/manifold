@@ -340,11 +340,12 @@ export class PreparedGraphRuntime {
       this.requests.set(id, { resolve, reject, timeout });
     });
   }
-  send(target, message) {
+  send(target, message, transfer = []) {
     const requestId = this.nextRequest++;
     const done = this.wait(requestId);
     try {
-      target.postMessage({ ...message, requestId });
+      if (transfer.length) target.postMessage({ ...message, requestId }, transfer);
+      else target.postMessage({ ...message, requestId });
     } catch (error) {
       this.receive({ type: 'error', requestId, message: error.message });
     }
@@ -883,6 +884,25 @@ export class PreparedGraphRuntime {
       opcode: opcode | 0,
       args: Array.from(args, Number),
     });
+    return Boolean(res?.accepted);
+  }
+  async uploadNodeResource(nodeId, { slot = 0, kind, meta = [], data = [] }) {
+    if (!this.ready || this.closed || !Number.isInteger(nodeId))
+      throw new Error('Prepared graph host is not ready');
+    const metaArr = meta instanceof Float32Array ? new Float32Array(meta) : Float32Array.from(meta);
+    const dataArr = data instanceof Float32Array ? new Float32Array(data) : Float32Array.from(data);
+    const res = await this.send(
+      this.node.port,
+      {
+        type: 'node-resource-upload',
+        nodeId,
+        slot: slot | 0,
+        kind: kind | 0,
+        meta: metaArr,
+        data: dataArr,
+      },
+      [metaArr.buffer, dataArr.buffer],
+    );
     return Boolean(res?.accepted);
   }
   async snapshotLoop(nodeId) {

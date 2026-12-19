@@ -418,6 +418,62 @@ pub unsafe extern "C" fn manifold_prepared_resource_export_ptr(handle: *mut c_vo
         .map_or(std::ptr::null(), |p| p.engine.resource_export.as_ptr())
 }
 
+/// Stage a typed resource upload (`CustomNode::receive_resource`) on a prepared engine
+/// between audio callbacks (control path only; never called inside `process`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_prepared_resource_begin(
+    handle: *mut c_void,
+    node_id: u32,
+    slot: u32,
+    kind: u32,
+    meta_len: u32,
+    data_len: u32,
+) -> *mut f32 {
+    const MAX_RESOURCE_FLOATS: usize = 48_000 * 600 * 2;
+    let Some(total) = (meta_len as usize).checked_add(data_len as usize) else {
+        return std::ptr::null_mut();
+    };
+    if total > MAX_RESOURCE_FLOATS {
+        return std::ptr::null_mut();
+    }
+    let Some(prepared) = (unsafe { handle.cast::<PreparedEngine>().as_mut() }) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(payload) = super::prepare_planar_buffer(1, total) else {
+        return std::ptr::null_mut();
+    };
+    let upload = prepared
+        .engine
+        .resource_upload
+        .insert(super::ResourceUpload {
+            node: node_id,
+            slot,
+            kind,
+            meta_len: meta_len as usize,
+            payload,
+        });
+    upload.payload.as_mut_ptr()
+}
+
+/// Deliver the staged resource to its prepared node between audio callbacks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_prepared_resource_commit(handle: *mut c_void) -> u32 {
+    let Some(prepared) = (unsafe { handle.cast::<PreparedEngine>().as_mut() }) else {
+        return 0;
+    };
+    let Some(upload) = prepared.engine.resource_upload.take() else {
+        return 0;
+    };
+    let (meta, data) = upload.payload.split_at(upload.meta_len);
+    u32::from(prepared.engine.plan.load_node_resource(
+        upload.node.into(),
+        upload.slot,
+        upload.kind,
+        meta,
+        data,
+    ))
+}
+
 // Test-only instrumentation: count the actual Rust allocator calls through the
 // `env.manifold_allocation_probe` import. Reading these counters allocates
 // nothing. They do not measure JavaScript allocations. Release builds keep the

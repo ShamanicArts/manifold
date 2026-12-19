@@ -115,21 +115,66 @@ impl Stutter {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         let size = self.stamps.len();
         let pattern = self.target[5] as i32;
         let bpm = self.target[6];
-        for frame in 0..in_l.len() {
-            for id in [0, 1, 2, 3, 4, 7] {
-                self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+        let beat_sec = 60.0 / bpm.max(20.0);
+
+        // Fast dry pass when mix has settled at 0: still records the rolling ring so
+        // engaging stutter later catches live history with zero gap, while skipping
+        // segment playback, lowpass, and 64-bit modulo indexing.
+        if self.target[7] <= 1e-6 && self.current[7] <= 1e-6 {
+            self.current[7] = 0.0;
+            for id in [0, 1, 2, 3, 4] {
+                self.current[id] = self.target[id];
+            }
+            let seg_len = ((beat_sec * self.current[0] * self.sample_rate) as i32).max(8);
+            self.segment_length = seg_len;
+            let generation = self.generation;
+            let mut w = self.write_index;
+            for frame in 0..frames {
+                let dl = in_l[frame];
+                let dr = in_r[frame];
+                self.ring[0][w] = dl;
+                self.ring[1][w] = dr;
+                self.stamps[w] = generation;
+                out_l[frame] = dl;
+                out_r[frame] = dr;
+                w += 1;
+                if w == size {
+                    w = 0;
+                }
+            }
+            self.write_index = w;
+            self.segment_age -= frames as i32;
+            while self.segment_age <= 0 {
+                let pattern_on = ((pattern >> (self.step_counter & 7)) & 1) != 0;
+                let random_on = self.next_random_float() <= self.current[4];
+                self.active = pattern_on && random_on;
+                self.read_start = w;
+                self.segment_age += seg_len;
+                self.step_counter += 1;
+            }
+            return;
+        }
+
+        let smooth_needed = [0, 1, 2, 3, 4, 7]
+            .iter()
+            .any(|&id| (self.target[id] - self.current[id]).abs() > 1e-6);
+
+        for frame in 0..frames {
+            if smooth_needed {
+                for id in [0, 1, 2, 3, 4, 7] {
+                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+                }
             }
             let dry = [in_l[frame], in_r[frame]];
             self.ring[0][self.write_index] = dry[0];
             self.ring[1][self.write_index] = dry[1];
             self.stamps[self.write_index] = self.generation;
 
-            self.segment_length =
-                ((60.0 / bpm.max(20.0)) * self.current[0] * self.sample_rate) as i32;
-            self.segment_length = self.segment_length.max(8);
+            self.segment_length = ((beat_sec * self.current[0] * self.sample_rate) as i32).max(8);
             if self.segment_age <= 0 {
                 let pattern_on = ((pattern >> (self.step_counter & 7)) & 1) != 0;
                 let random_on = self.next_random_float() <= self.current[4];
@@ -146,9 +191,18 @@ impl Stutter {
                 if elapsed < gated {
                     let progress = elapsed as f32 / self.segment_length as f32;
                     let pitch_factor = (1.0 - self.current[3] * progress).max(0.5);
-                    let read_offset = (elapsed as f32 * pitch_factor) as i32;
-                    let idx = (self.read_start as i64 - read_offset as i64).rem_euclid(size as i64)
-                        as usize;
+                    let read_offset = (elapsed as f32 * pitch_factor) as usize;
+                    let idx = if self.read_start >= read_offset {
+                        self.read_start - read_offset
+                    } else {
+                        let rem = read_offset - self.read_start;
+                        if rem <= size {
+                            size - rem
+                        } else {
+                            size - (rem % size)
+                        }
+                    };
+                    let idx = if idx == size { 0 } else { idx };
                     let decay = 1.0 - self.current[2] * progress;
                     for ch in 0..2 {
                         wet[ch] = if self.stamps[idx] == self.generation {
@@ -166,7 +220,10 @@ impl Stutter {
             let dry_mix = 1.0 - self.current[7];
             out_l[frame] = dry[0] * dry_mix + wet[0] * self.current[7];
             out_r[frame] = dry[1] * dry_mix + wet[1] * self.current[7];
-            self.write_index = (self.write_index + 1) % size;
+            self.write_index += 1;
+            if self.write_index == size {
+                self.write_index = 0;
+            }
             self.segment_age -= 1;
         }
     }
