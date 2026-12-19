@@ -35,6 +35,32 @@ export function withAlpha(hex, alpha) {
   return `rgba(${r},${g},${b},${clamp(alpha, 0, 1)})`;
 }
 
+export function relativeLuminance(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  const lin = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function isLightColor(hex) {
+  return relativeLuminance(hex) > 0.32;
+}
+
+export function contrastInk(bgHex, theme) {
+  const lightBg = isLightColor(bgHex);
+  if (theme) {
+    if (lightBg) {
+      return isLightColor(theme.ink.text) ? '#14171c' : theme.ink.text;
+    }
+    return isLightColor(theme.ink.wellText ?? theme.ink.text)
+      ? (theme.ink.wellText ?? theme.ink.text)
+      : '#f2f5fa';
+  }
+  return lightBg ? '#14171c' : '#f2f5fa';
+}
+
 /** Invoke an optional `spec.onMount(handle)` lifecycle hook (used by `createBindings`). */
 export function finishMount(handle, spec) {
   if (typeof spec?.onMount === 'function') spec.onMount(handle);
@@ -331,19 +357,47 @@ const EURORACK_RENDERERS = Object.freeze({
   },
 });
 
-// ── 5 Curated Built-In Manifold Theme Presets (generated from ui-spec.json) ──
+// ── Curated Built-In Manifold Theme Presets (generated from ui-spec.json) ────
 
 function buildThemePreset(raw, renderers = {}) {
+  const mode = raw.mode ?? 'dark';
+  const wellLight = isLightColor(raw.surfaces.well);
+  const panelLight = isLightColor(raw.surfaces.panel);
+  const elevated =
+    raw.surfaces.elevated ?? mixHex(raw.surfaces.panel, '#ffffff', panelLight ? 0.4 : 0.05);
+  const borderSubtle =
+    raw.surfaces.borderSubtle ?? mixHex(raw.surfaces.panel, raw.surfaces.border, 0.55);
+  const wellText =
+    raw.ink.wellText ??
+    (wellLight === panelLight ? raw.ink.text : wellLight ? '#14171c' : '#eef3f8');
+  const wellMuted =
+    raw.ink.wellMuted ??
+    (wellLight === panelLight ? raw.ink.muted : wellLight ? '#4a505c' : '#a4b5c4');
+  const inverse = raw.ink.inverse ?? '#ffffff';
+  const meter = raw.meter ?? {
+    low: raw.status.live,
+    mid: raw.status.warn,
+    hot: raw.status.err,
+  };
+  const bands = raw.bands ?? {
+    low: raw.palette.red?.colour ?? raw.status.err,
+    mid: raw.palette.green?.colour ?? raw.status.live,
+    high: raw.palette.cyan?.colour ?? raw.accent,
+  };
   return Object.freeze({
     id: raw.id,
     name: raw.name,
-    mode: raw.mode,
+    category: raw.category ?? 'studio',
+    mode,
     description: raw.description,
-    surfaces: Object.freeze({ ...raw.surfaces }),
-    ink: Object.freeze({ ...raw.ink }),
+    surfaces: Object.freeze({ ...raw.surfaces, elevated, borderSubtle }),
+    ink: Object.freeze({ ...raw.ink, wellText, wellMuted, inverse }),
     accent: raw.accent,
     accentAlt: raw.accentAlt,
     status: Object.freeze({ ...raw.status }),
+    glow: typeof raw.glow === 'number' ? raw.glow : mode === 'light' ? 0.08 : 0.22,
+    meter: Object.freeze({ ...meter }),
+    bands: Object.freeze({ ...bands }),
     radii: Object.freeze({ ...raw.radii }),
     spacing: Object.freeze({ ...raw.spacing }),
     typography: Object.freeze({ ...raw.typography }),
@@ -366,6 +420,16 @@ export const THEME_PRESETS = Object.freeze(
   ),
 );
 
+const customThemes = new Map();
+
+export function registerTheme(id, spec, overrides = {}) {
+  const key = String(id ?? '').trim();
+  if (!key) throw new Error('registerTheme requires a non-empty theme id');
+  const resolved = createTheme(spec, { ...overrides, id: key });
+  customThemes.set(key, Object.freeze(resolved));
+  return customThemes.get(key);
+}
+
 let defaultTheme = THEME_PRESETS[DEFAULT_THEME_ID];
 const themeListeners = new Set();
 
@@ -376,11 +440,13 @@ function normalizeOverrides(overrides = {}) {
     'canvas',
     'panel',
     'panelAlt',
+    'elevated',
     'well',
     'control',
     'controlHover',
     'controlActive',
     'border',
+    'borderSubtle',
     'borderStrong',
     'grid',
   ]) {
@@ -391,6 +457,9 @@ function normalizeOverrides(overrides = {}) {
   if (typeof overrides.textMuted === 'string') ink.muted = overrides.textMuted;
   if (typeof overrides.textDim === 'string') ink.dim = overrides.textDim;
   if (typeof overrides.accentInk === 'string') ink.accentInk = overrides.accentInk;
+  if (typeof overrides.wellText === 'string') ink.wellText = overrides.wellText;
+  if (typeof overrides.wellMuted === 'string') ink.wellMuted = overrides.wellMuted;
+  if (typeof overrides.inkInverse === 'string') ink.inverse = overrides.inkInverse;
   const radii = { ...(overrides.radii ?? {}) };
   if (typeof overrides.radius === 'number') {
     radii.card = overrides.radius;
@@ -433,12 +502,38 @@ function mergeTheme(base, rawOverrides = {}) {
         };
     }
   }
+  const nextSurfaces = { ...base.surfaces, ...overrides.surfaces };
+  const nextInk = { ...base.ink, ...overrides.ink };
+  if (overrides.surfaces.well && !overrides.ink.wellText) {
+    const wellLight = isLightColor(nextSurfaces.well);
+    const panelLight = isLightColor(nextSurfaces.panel);
+    nextInk.wellText = wellLight === panelLight ? nextInk.text : wellLight ? '#14171c' : '#eef3f8';
+  }
+  if (overrides.surfaces.well && !overrides.ink.wellMuted) {
+    const wellLight = isLightColor(nextSurfaces.well);
+    const panelLight = isLightColor(nextSurfaces.panel);
+    nextInk.wellMuted =
+      wellLight === panelLight ? nextInk.muted : wellLight ? '#4a505c' : '#a4b5c4';
+  }
+  const nextStatus = { ...base.status, ...(overrides.status ?? {}) };
   return {
     ...base,
     ...overrides,
-    surfaces: { ...base.surfaces, ...overrides.surfaces },
-    ink: { ...base.ink, ...overrides.ink },
-    status: { ...base.status, ...(overrides.status ?? {}) },
+    surfaces: nextSurfaces,
+    ink: nextInk,
+    status: nextStatus,
+    meter: {
+      ...(base.meter ?? { low: nextStatus.live, mid: nextStatus.warn, hot: nextStatus.err }),
+      ...(overrides.meter ?? {}),
+    },
+    bands: {
+      ...(base.bands ?? {
+        low: mergedPalette.red?.colour ?? nextStatus.err,
+        mid: mergedPalette.green?.colour ?? nextStatus.live,
+        high: mergedPalette.cyan?.colour ?? base.accent,
+      }),
+      ...(overrides.bands ?? {}),
+    },
     radii: { ...base.radii, ...overrides.radii },
     spacing: { ...base.spacing, ...overrides.spacing },
     typography: { ...base.typography, ...(overrides.typography ?? {}) },
@@ -447,28 +542,34 @@ function mergeTheme(base, rawOverrides = {}) {
   };
 }
 
+function lookupPreset(name) {
+  return customThemes.get(name) ?? THEME_PRESETS[name];
+}
+
 export function createTheme(baseOrName = DEFAULT_THEME_ID, overrides = {}) {
   if (typeof baseOrName === 'string') {
-    const base = THEME_PRESETS[baseOrName] ?? THEME_PRESETS[DEFAULT_THEME_ID];
+    const base = lookupPreset(baseOrName) ?? THEME_PRESETS[DEFAULT_THEME_ID];
     return mergeTheme(base, overrides);
   }
   if (baseOrName && typeof baseOrName === 'object') {
     const baseKey =
       typeof baseOrName.base === 'string'
         ? baseOrName.base
-        : typeof baseOrName.id === 'string' && THEME_PRESETS[baseOrName.id]
+        : typeof baseOrName.id === 'string' && lookupPreset(baseOrName.id)
           ? baseOrName.id
           : DEFAULT_THEME_ID;
-    const base = THEME_PRESETS[baseKey] ?? THEME_PRESETS[DEFAULT_THEME_ID];
+    const base = lookupPreset(baseKey) ?? THEME_PRESETS[DEFAULT_THEME_ID];
     return mergeTheme(mergeTheme(base, baseOrName), overrides);
   }
   return mergeTheme(THEME_PRESETS[DEFAULT_THEME_ID], overrides);
 }
 
 export function listThemes() {
-  return Object.values(THEME_PRESETS).map((t) => ({
+  const all = [...Object.values(THEME_PRESETS), ...customThemes.values()];
+  return all.map((t) => ({
     id: t.id,
     name: t.name,
+    category: t.category ?? 'studio',
     mode: t.mode,
     description: t.description,
   }));
@@ -477,25 +578,85 @@ export function listThemes() {
 function writeCssTokens(element, theme) {
   if (!element?.style?.setProperty) return;
   const s = element.style;
+  const isLight = theme.mode === 'light';
+  const glow = typeof theme.glow === 'number' ? theme.glow : isLight ? 0.08 : 0.22;
+  const pal = theme.palette ?? THEME_PRESETS[DEFAULT_THEME_ID].palette;
+  const meter = theme.meter ?? {
+    low: theme.status.live,
+    mid: theme.status.warn,
+    hot: theme.status.err,
+  };
+  const bands = theme.bands ?? {
+    low: pal.red?.colour ?? theme.status.err,
+    mid: pal.green?.colour ?? theme.status.live,
+    high: pal.cyan?.colour ?? theme.accent,
+  };
+
+  // Core surfaces & borders
   s.setProperty('--mf-bg', theme.surfaces.canvas);
   s.setProperty('--mf-surface', theme.surfaces.panel);
   s.setProperty('--mf-surface-alt', theme.surfaces.panelAlt);
+  s.setProperty('--mf-surface-elevated', theme.surfaces.elevated ?? theme.surfaces.panel);
   s.setProperty('--mf-surface-well', theme.surfaces.well);
   s.setProperty('--mf-control', theme.surfaces.control);
   s.setProperty('--mf-control-hover', theme.surfaces.controlHover);
   s.setProperty('--mf-control-active', theme.surfaces.controlActive);
   s.setProperty('--mf-border', theme.surfaces.border);
+  s.setProperty(
+    '--mf-border-subtle',
+    theme.surfaces.borderSubtle ?? mixHex(theme.surfaces.panel, theme.surfaces.border, 0.55),
+  );
   s.setProperty('--mf-border-strong', theme.surfaces.borderStrong);
   s.setProperty('--mf-grid', theme.surfaces.grid);
+
+  // Ink (panel + contrast-safe well ink + inverse ink)
   s.setProperty('--mf-text', theme.ink.text);
   s.setProperty('--mf-text-muted', theme.ink.muted);
   s.setProperty('--mf-text-dim', theme.ink.dim);
+  s.setProperty('--mf-well-text', theme.ink.wellText ?? contrastInk(theme.surfaces.well, theme));
+  s.setProperty('--mf-well-text-muted', theme.ink.wellMuted ?? theme.ink.muted);
+  s.setProperty('--mf-ink-inverse', theme.ink.inverse ?? '#ffffff');
+
+  // Accents, selection, focus & elevation
   s.setProperty('--mf-accent', theme.accent);
   s.setProperty('--mf-accent-alt', theme.accentAlt);
   s.setProperty('--mf-accent-ink', theme.ink.accentInk);
+  s.setProperty('--mf-accent-soft', withAlpha(theme.accent, isLight ? 0.14 : 0.16));
+  s.setProperty('--mf-accent-glow', withAlpha(theme.accent, glow));
+  s.setProperty('--mf-selection', withAlpha(theme.accent, isLight ? 0.16 : 0.2));
+  s.setProperty('--mf-selection-border', withAlpha(theme.accent, 0.45));
+  s.setProperty('--mf-focus', withAlpha(theme.accent, 0.62));
+  s.setProperty('--mf-shadow', isLight ? 'rgba(15,18,24,0.14)' : 'rgba(0,0,0,0.42)');
+  s.setProperty('--mf-shadow-lg', isLight ? 'rgba(15,18,24,0.22)' : 'rgba(0,0,0,0.58)');
+
+  // Status + semantic aliases
   s.setProperty('--mf-green', theme.status.live);
   s.setProperty('--mf-amber', theme.status.warn);
   s.setProperty('--mf-red', theme.status.err);
+  s.setProperty('--mf-live', theme.status.live);
+  s.setProperty('--mf-warn', theme.status.warn);
+  s.setProperty('--mf-err', theme.status.err);
+
+  // Full 7-color semantic palette + tinted backgrounds
+  for (const key of ['blue', 'cyan', 'violet', 'pink', 'amber', 'green', 'red']) {
+    const pair = pal[key];
+    if (!pair) continue;
+    if (key === 'blue' || key === 'cyan' || key === 'violet' || key === 'pink') {
+      s.setProperty(`--mf-${key}`, pair.colour);
+    }
+    s.setProperty(`--mf-palette-${key}`, pair.colour);
+    s.setProperty(`--mf-${key}-bg`, pair.bg);
+  }
+
+  // Audio visualization tokens (VU/LUFS meters + 3-band spectral waveforms)
+  s.setProperty('--mf-meter-low', meter.low);
+  s.setProperty('--mf-meter-mid', meter.mid);
+  s.setProperty('--mf-meter-hot', meter.hot);
+  s.setProperty('--mf-band-low', bands.low);
+  s.setProperty('--mf-band-mid', bands.mid);
+  s.setProperty('--mf-band-high', bands.high);
+
+  // Geometry & typography
   s.setProperty('--mf-radius-card', `${theme.radii.card}px`);
   s.setProperty('--mf-radius-control', `${theme.radii.control}px`);
   s.setProperty('--mf-radius-well', `${theme.radii.well}px`);

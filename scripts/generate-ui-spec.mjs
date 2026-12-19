@@ -71,9 +71,48 @@ function emitRust() {
   const aliases = Object.entries(spec.paletteAliases);
   const groupPals = spec.groupPalettes;
 
+  const enumVariants = themeEntries.map((t) => `    ${t.rustEnum},`).join('\n');
+  const allEntries = themeEntries.map((t) => `        ThemeId::${t.rustEnum},`).join('\n');
+  const idStrArms = themeEntries
+    .map((t) => `            ThemeId::${t.rustEnum} => ${JSON.stringify(t.id)},`)
+    .join('\n');
+  const labelArms = themeEntries
+    .map((t) => `            ThemeId::${t.rustEnum} => ${JSON.stringify(t.name)},`)
+    .join('\n');
+  const categoryArms = themeEntries
+    .map(
+      (t) => `            ThemeId::${t.rustEnum} => ${JSON.stringify(t.category ?? 'studio')},`,
+    )
+    .join('\n');
+
+  const extraNameAliases = {
+    'studio-charcoal': ['charcoal'],
+    eurorack: ['hardware'],
+    'daylight-lab': ['daylight', 'light'],
+    phosphor: ['terminal'],
+    'mpc-cream': ['mpc', 'mpc-2000xl'],
+    'neve-console': ['console-1073', '1073'],
+    'braun-field': ['field-aluminium', 'field'],
+    risograph: ['risograph-94'],
+    'arrakis-sand': ['arrakis', 'fludruid'],
+    'stilltent-night': ['stilltent', 'fludruid-dark'],
+  };
+  const fromNameArms = themeEntries
+    .map((t) => {
+      const names = [t.id, ...(extraNameAliases[t.id] ?? [])];
+      return `            ${names.map((n) => JSON.stringify(n)).join(' | ')} => ThemeId::${t.rustEnum},`;
+    })
+    .join('\n');
+
   const presetArms = themeEntries
     .map((t) => {
       const p = t.palette;
+      const meter = t.meter ?? { low: t.status.live, mid: t.status.warn, hot: t.status.err };
+      const bands = t.bands ?? {
+        low: p.red.colour,
+        mid: p.green.colour,
+        high: p.cyan.colour,
+      };
       const pair = (k) =>
         `PalettePair {\n                    colour: ${rgbRust(p[k].colour)},\n                    bg: ${rgbRust(p[k].bg)},\n                }`;
       return `        ThemeId::${t.rustEnum} => Theme {
@@ -82,22 +121,34 @@ function emitRust() {
             canvas: ${rgbRust(t.surfaces.canvas)},
             panel: ${rgbRust(t.surfaces.panel)},
             panel_alt: ${rgbRust(t.surfaces.panelAlt)},
+            elevated: ${rgbRust(t.surfaces.elevated ?? t.surfaces.panel)},
             well: ${rgbRust(t.surfaces.well)},
             control: ${rgbRust(t.surfaces.control)},
             control_hover: ${rgbRust(t.surfaces.controlHover)},
             control_active: ${rgbRust(t.surfaces.controlActive)},
             border: ${rgbRust(t.surfaces.border)},
+            border_subtle: ${rgbRust(t.surfaces.borderSubtle ?? t.surfaces.border)},
             border_strong: ${rgbRust(t.surfaces.borderStrong)},
             grid: ${rgbRust(t.surfaces.grid)},
             text: ${rgbRust(t.ink.text)},
             text_muted: ${rgbRust(t.ink.muted)},
             text_dim: ${rgbRust(t.ink.dim)},
+            well_text: ${rgbRust(t.ink.wellText ?? t.ink.text)},
+            well_text_muted: ${rgbRust(t.ink.wellMuted ?? t.ink.muted)},
+            ink_inverse: ${rgbRust(t.ink.inverse ?? '#ffffff')},
             accent: ${rgbRust(t.accent)},
             accent_alt: ${rgbRust(t.accentAlt)},
             accent_ink: ${rgbRust(t.ink.accentInk)},
             live: ${rgbRust(t.status.live)},
             warn: ${rgbRust(t.status.warn)},
             err: ${rgbRust(t.status.err)},
+            glow: ${Number(t.glow ?? 0.2).toFixed(2)},
+            meter_low: ${rgbRust(meter.low)},
+            meter_mid: ${rgbRust(meter.mid)},
+            meter_hot: ${rgbRust(meter.hot)},
+            band_low: ${rgbRust(bands.low)},
+            band_mid: ${rgbRust(bands.mid)},
+            band_high: ${rgbRust(bands.high)},
             card_radius: ${Number(t.radii.card).toFixed(1)},
             control_radius: ${Number(t.radii.control).toFixed(1)},
             well_radius: ${Number(t.radii.well).toFixed(1)},
@@ -128,7 +179,43 @@ function emitRust() {
 
 use egui::Color32;
 
-use crate::theme::{Palette, PalettePair, Theme, ThemeId, ToggleStyle, TrackStyle};
+use crate::theme::{Palette, PalettePair, Theme, ToggleStyle, TrackStyle};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeId {
+${enumVariants}
+}
+
+impl ThemeId {
+    pub const ALL: [ThemeId; ${themeEntries.length}] = [
+${allEntries}
+    ];
+
+    pub const fn id_str(self) -> &'static str {
+        match self {
+${idStrArms}
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+${labelArms}
+        }
+    }
+
+    pub const fn category(self) -> &'static str {
+        match self {
+${categoryArms}
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+${fromNameArms}
+            _ => ThemeId::ManifoldSlate,
+        }
+    }
+}
 
 pub const GROUP_PALETTES: [&str; ${groupPals.length}] = [${groupPals.map((g) => `"${g}"`).join(', ')}];
 

@@ -9,12 +9,15 @@ export { imagePixelPoint, imagePixelRect, followTelemetry } from './diegetic.js'
 export {
   THEME_PRESETS,
   createTheme,
+  registerTheme,
   listThemes,
   setDefaultTheme,
   applyTheme,
   resolveTheme,
   onThemeChange,
   resolvePalettePair,
+  isLightColor,
+  contrastInk,
 } from './theme.js';
 export {
   MANIFOLD_PALETTE,

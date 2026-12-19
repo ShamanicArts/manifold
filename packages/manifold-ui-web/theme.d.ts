@@ -1,9 +1,34 @@
+export type ThemeCategory = 'studio' | 'hardware' | 'editor' | 'editorial';
+
 export type ThemeId =
   | 'manifold-slate'
   | 'studio-charcoal'
   | 'eurorack'
   | 'daylight-lab'
   | 'phosphor'
+  | 'tokyo-night'
+  | 'synthwave'
+  | 'dracula'
+  | 'monokai'
+  | 'gruvbox'
+  | 'nord'
+  | 'cyberpunk'
+  | 'solarized-dark'
+  | 'solarized-light'
+  | 'palenight'
+  | 'one-dark-pro'
+  | 'kanagawa'
+  | 'rose-pine'
+  | 'ember'
+  | 'everforest'
+  | 'dub-plate'
+  | 'mpc-cream'
+  | 'neve-console'
+  | 'vfd-rack'
+  | 'braun-field'
+  | 'risograph'
+  | 'arrakis-sand'
+  | 'stilltent-night'
   | (string & {});
 
 export interface PalettePair {
@@ -15,11 +40,13 @@ export interface ThemeSurfaces {
   readonly canvas: string;
   readonly panel: string;
   readonly panelAlt: string;
+  readonly elevated: string;
   readonly well: string;
   readonly control: string;
   readonly controlHover: string;
   readonly controlActive: string;
   readonly border: string;
+  readonly borderSubtle: string;
   readonly borderStrong: string;
   readonly grid: string;
 }
@@ -29,6 +56,9 @@ export interface ThemeInk {
   readonly muted: string;
   readonly dim: string;
   readonly accentInk: string;
+  readonly wellText: string;
+  readonly wellMuted: string;
+  readonly inverse: string;
 }
 
 export interface ThemeRadii {
@@ -55,6 +85,7 @@ export interface ThemeRenderers {
 export interface ManifoldTheme {
   readonly id: ThemeId;
   readonly name: string;
+  readonly category: ThemeCategory;
   readonly mode: 'dark' | 'light';
   readonly description: string;
   readonly surfaces: ThemeSurfaces;
@@ -65,6 +96,17 @@ export interface ManifoldTheme {
     readonly live: string;
     readonly warn: string;
     readonly err: string;
+  };
+  readonly glow: number;
+  readonly meter: {
+    readonly low: string;
+    readonly mid: string;
+    readonly hot: string;
+  };
+  readonly bands: {
+    readonly low: string;
+    readonly mid: string;
+    readonly high: string;
   };
   readonly radii: ThemeRadii;
   readonly spacing: ThemeSpacing;
@@ -85,21 +127,21 @@ export type ThemeOverrides = {
     : ManifoldTheme[K];
 };
 
-export const THEME_PRESETS: Readonly<{
-  'manifold-slate': ManifoldTheme;
-  'studio-charcoal': ManifoldTheme;
-  eurorack: ManifoldTheme;
-  'daylight-lab': ManifoldTheme;
-  phosphor: ManifoldTheme;
-}>;
+export const THEME_PRESETS: Readonly<Record<string, ManifoldTheme>>;
 
 export function createTheme(
   baseOrName?: ThemeId | ThemeOverrides,
   overrides?: ThemeOverrides,
 ): ManifoldTheme;
+export function registerTheme(
+  id: string,
+  spec: ThemeId | ThemeOverrides,
+  overrides?: ThemeOverrides,
+): ManifoldTheme;
 export function listThemes(): ReadonlyArray<{
   readonly id: ThemeId;
   readonly name: string;
+  readonly category: ThemeCategory;
   readonly mode: 'dark' | 'light';
   readonly description: string;
 }>;
@@ -120,3 +162,6 @@ export function resolvePalettePair(
 ): PalettePair;
 export function mixHex(a: string, b: string, t: number): string;
 export function withAlpha(hex: string, alpha: number): string;
+export function relativeLuminance(hex: string): number;
+export function isLightColor(hex: string): boolean;
+export function contrastInk(bgHex: string, theme?: ManifoldTheme): string;

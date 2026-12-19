@@ -1,7 +1,13 @@
 // Direct browser port of manifold/ui/widgets/slider.lua's compact retained
 // display list and mouse mapping, upgraded to react live to Manifold themes
 // and optional skin renderer hooks (`theme.renderers.slider`).
-import { onThemeChange, resolvePalettePair, resolveTheme, finishMount } from './theme.js';
+import {
+  isLightColor,
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+  finishMount,
+} from './theme.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const round = (value) => Math.floor(value + 0.5);
@@ -173,12 +179,12 @@ export function mountCompactSlider(element, spec = {}) {
     }
 
     const r = theme.radii.control;
-    const isLight = theme.mode === 'light';
+    const trackIsLight = isLightColor(style.bg);
     fillRoundedRect(ctx, 0, 0, width, height, r, style.bg);
     const fill = dragging
-      ? brighten(style.colour, isLight ? -16 : 20)
+      ? brighten(style.colour, trackIsLight ? -16 : 20)
       : hovered
-        ? brighten(style.colour, isLight ? -8 : 10)
+        ? brighten(style.colour, trackIsLight ? -8 : 10)
         : style.colour;
 
     if (spec.bidirectional) {
@@ -195,13 +201,13 @@ export function mountCompactSlider(element, spec = {}) {
         r,
         fill,
       );
-      ctx.fillStyle = isLight ? 'rgba(26,28,32,0.45)' : rgba(0x70e2e8f0);
+      ctx.fillStyle = trackIsLight ? 'rgba(26,28,32,0.45)' : rgba(0x70e2e8f0);
       ctx.fillRect(Math.max(0, centerX - 1), 2, 2, Math.max(1, height - 4));
     } else {
       fillRoundedRect(ctx, 0, 0, Math.max(0, round(width * baseT)), height, r, fill);
     }
 
-    if (isLight) {
+    if (trackIsLight) {
       strokeRoundedRect(
         ctx,
         0.5,
@@ -228,9 +234,9 @@ export function mountCompactSlider(element, spec = {}) {
       }
     }
 
-    const textColor = style.text ?? (isLight ? '#14161a' : '#f4f7fb');
-    const valColor = style.text ?? (isLight ? '#1a1c20' : '#e4eaf3');
-    const shadowColor = isLight ? 'rgba(255,255,255,0.55)' : 0x90000000;
+    const textColor = style.text ?? (trackIsLight ? '#14161a' : '#f4f7fb');
+    const valColor = style.text ?? (trackIsLight ? '#1a1c20' : '#e4eaf3');
+    const shadowColor = trackIsLight ? 'rgba(255,255,255,0.55)' : 0x90000000;
 
     if (label) {
       let caption = label,
@@ -244,11 +250,12 @@ export function mountCompactSlider(element, spec = {}) {
           caption += '…';
         }
       }
-      if (!isLight) drawText(ctx, caption, 4, 1, labelWidth, height, shadowColor, 'left', fontSize);
+      if (!trackIsLight)
+        drawText(ctx, caption, 4, 1, labelWidth, height, shadowColor, 'left', fontSize);
       drawText(ctx, caption, 3, 0, labelWidth, height, textColor, 'left', fontSize);
     }
     if (valueText) {
-      if (!isLight)
+      if (!trackIsLight)
         drawText(
           ctx,
           valueText,

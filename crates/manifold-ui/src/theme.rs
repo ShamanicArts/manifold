@@ -4,36 +4,8 @@
 
 use egui::Color32;
 
+pub use crate::spec_generated::ThemeId;
 use crate::spec_generated::{canonical_palette_name, theme_preset};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThemeId {
-    ManifoldSlate,
-    StudioCharcoal,
-    Eurorack,
-    DaylightLab,
-    Phosphor,
-}
-
-impl ThemeId {
-    pub const ALL: [ThemeId; 5] = [
-        ThemeId::ManifoldSlate,
-        ThemeId::StudioCharcoal,
-        ThemeId::Eurorack,
-        ThemeId::DaylightLab,
-        ThemeId::Phosphor,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            ThemeId::ManifoldSlate => "Manifold Slate",
-            ThemeId::StudioCharcoal => "Studio Charcoal",
-            ThemeId::Eurorack => "Eurorack",
-            ThemeId::DaylightLab => "Daylight Lab",
-            ThemeId::Phosphor => "Phosphor",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToggleStyle {
@@ -73,22 +45,34 @@ pub struct Theme {
     pub canvas: Color32,
     pub panel: Color32,
     pub panel_alt: Color32,
+    pub elevated: Color32,
     pub well: Color32,
     pub control: Color32,
     pub control_hover: Color32,
     pub control_active: Color32,
     pub border: Color32,
+    pub border_subtle: Color32,
     pub border_strong: Color32,
     pub grid: Color32,
     pub text: Color32,
     pub text_muted: Color32,
     pub text_dim: Color32,
+    pub well_text: Color32,
+    pub well_text_muted: Color32,
+    pub ink_inverse: Color32,
     pub accent: Color32,
     pub accent_alt: Color32,
     pub accent_ink: Color32,
     pub live: Color32,
     pub warn: Color32,
     pub err: Color32,
+    pub glow: f32,
+    pub meter_low: Color32,
+    pub meter_mid: Color32,
+    pub meter_hot: Color32,
+    pub band_low: Color32,
+    pub band_mid: Color32,
+    pub band_high: Color32,
     pub card_radius: f32,
     pub control_radius: f32,
     pub well_radius: f32,
@@ -99,6 +83,22 @@ pub struct Theme {
     pub track_style: TrackStyle,
     pub toggle_style: ToggleStyle,
     pub palette: Palette,
+}
+
+pub fn relative_luminance(c: Color32) -> f32 {
+    let lin = |ch: u8| {
+        let s = f32::from(ch) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+pub fn is_light_color(c: Color32) -> bool {
+    relative_luminance(c) > 0.32
 }
 
 impl Default for Theme {
@@ -163,14 +163,22 @@ impl Theme {
         }
     }
 
-    pub fn from_name(name: &str) -> Self {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "studio-charcoal" | "charcoal" => Self::preset(ThemeId::StudioCharcoal),
-            "eurorack" | "hardware" => Self::preset(ThemeId::Eurorack),
-            "daylight-lab" | "daylight" | "light" => Self::preset(ThemeId::DaylightLab),
-            "phosphor" | "terminal" => Self::preset(ThemeId::Phosphor),
-            _ => Self::preset(ThemeId::ManifoldSlate),
+    pub fn contrast_ink(&self, bg: Color32) -> Color32 {
+        if is_light_color(bg) {
+            if is_light_color(self.text) {
+                Color32::from_rgb(20, 23, 28)
+            } else {
+                self.text
+            }
+        } else if is_light_color(self.well_text) {
+            self.well_text
+        } else {
+            Color32::from_rgb(242, 245, 250)
         }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        Self::preset(ThemeId::from_name(name))
     }
 
     /// Resolve a theme from either a preset string (`"daylight-lab"`) or a
@@ -222,8 +230,13 @@ impl Theme {
         if let Some(c) = pick_color(obj, Some("surfaces"), "panelAlt") {
             t.panel_alt = c;
         }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "elevated") {
+            t.elevated = c;
+        }
+        let mut well_overridden = false;
         if let Some(c) = pick_color(obj, Some("surfaces"), "well") {
             t.well = c;
+            well_overridden = true;
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "control") {
             t.control = c;
@@ -236,6 +249,9 @@ impl Theme {
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "border") {
             t.border = c;
+        }
+        if let Some(c) = pick_color(obj, Some("surfaces"), "borderSubtle") {
+            t.border_subtle = c;
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "borderStrong") {
             t.border_strong = c;
@@ -256,6 +272,37 @@ impl Theme {
         {
             t.text_dim = c;
         }
+        if let Some(c) = pick_color(obj, Some("ink"), "wellText") {
+            t.well_text = c;
+        } else if well_overridden {
+            let well_light = is_light_color(t.well);
+            let panel_light = is_light_color(t.panel);
+            t.well_text = if well_light == panel_light {
+                t.text
+            } else if well_light {
+                Color32::from_rgb(20, 23, 28)
+            } else {
+                Color32::from_rgb(238, 243, 248)
+            };
+        }
+        if let Some(c) = pick_color(obj, Some("ink"), "wellMuted") {
+            t.well_text_muted = c;
+        } else if well_overridden {
+            let well_light = is_light_color(t.well);
+            let panel_light = is_light_color(t.panel);
+            t.well_text_muted = if well_light == panel_light {
+                t.text_muted
+            } else if well_light {
+                Color32::from_rgb(74, 80, 92)
+            } else {
+                Color32::from_rgb(164, 181, 196)
+            };
+        }
+        if let Some(c) =
+            pick_color(obj, Some("ink"), "inverse").or_else(|| pick_color(obj, None, "inkInverse"))
+        {
+            t.ink_inverse = c;
+        }
         if let Some(c) = pick_color(obj, Some("ink"), "accentInk") {
             t.accent_ink = c;
         }
@@ -273,6 +320,27 @@ impl Theme {
         }
         if let Some(c) = pick_color(obj, Some("status"), "err") {
             t.err = c;
+        }
+        if let Some(g) = obj.get("glow").and_then(|v| v.as_f64()) {
+            t.glow = g.clamp(0.0, 1.0) as f32;
+        }
+        if let Some(c) = pick_color(obj, Some("meter"), "low") {
+            t.meter_low = c;
+        }
+        if let Some(c) = pick_color(obj, Some("meter"), "mid") {
+            t.meter_mid = c;
+        }
+        if let Some(c) = pick_color(obj, Some("meter"), "hot") {
+            t.meter_hot = c;
+        }
+        if let Some(c) = pick_color(obj, Some("bands"), "low") {
+            t.band_low = c;
+        }
+        if let Some(c) = pick_color(obj, Some("bands"), "mid") {
+            t.band_mid = c;
+        }
+        if let Some(c) = pick_color(obj, Some("bands"), "high") {
+            t.band_high = c;
         }
 
         if let Some(r) = obj.get("radius").and_then(|v| v.as_f64()) {
