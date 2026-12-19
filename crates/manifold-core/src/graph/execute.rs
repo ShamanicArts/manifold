@@ -232,7 +232,9 @@ impl ExecutionPlan {
     }
 
     pub(super) fn dispatch_event(&mut self, target: NodeId, event: EventKind, offset: usize) {
-        let index = self.find_node(target).unwrap();
+        let Some(index) = self.find_node(target) else {
+            return;
+        };
         let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
         let mut split_out = SplitEvents::new();
         let mut is_split = false;
@@ -490,8 +492,7 @@ impl ExecutionPlan {
 
     /// `frames` may be smaller than prepared capacity. Buffers are planar stereo.
     pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        self.process_with_events(input, output, &[])
-            .expect("empty event list is valid");
+        let _ = self.process_with_events(input, output, &[]);
     }
 
     pub fn process_with_sidechain(
@@ -500,8 +501,7 @@ impl ExecutionPlan {
         sidechain: [&[f32]; 2],
         output: [&mut [f32]; 2],
     ) {
-        self.process_with_events_sidechain(input, Some(sidechain), output, &[])
-            .expect("empty event list is valid");
+        let _ = self.process_with_events_sidechain(input, Some(sidechain), output, &[]);
     }
 
     pub(super) fn next_arpeggiator_deadline(&self) -> Option<u64> {
@@ -654,10 +654,10 @@ impl ExecutionPlan {
                     current.kernel.set_parameter(id, value);
                 }
             }
-            let host_input = if let Some(buses) = io_input {
+            let host_input = if let (Some(buses), Some(io)) = (io_input, self.io.as_ref()) {
                 current.host_input.unwrap_or([None; 2]).map(|route| {
                     route
-                        .and_then(|r| buses.channel(r, &self.io.as_ref().unwrap().input_offsets))
+                        .and_then(|r| buses.channel(r, &io.input_offsets))
                         .map(|samples| &samples[input_offset..input_offset + frames])
                         .unwrap_or(&self.silence[..frames])
                 })
@@ -1568,8 +1568,7 @@ impl ExecutionPlan {
             }
             bus.write = (bus.write + frames) & bus.mask;
         }
-        if let Some(output) = output {
-            let out_node = self.output_index.expect("legacy stereo output");
+        if let (Some(output), Some(out_node)) = (output, self.output_index) {
             let result = &self.scratch_pool[self.nodes[out_node].scratch_slot];
             output[0].copy_from_slice(&result[..frames]);
             output[1].copy_from_slice(&result[self.max_frames..self.max_frames + frames]);

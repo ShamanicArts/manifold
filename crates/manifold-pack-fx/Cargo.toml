@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "Modular FX DSP pack for Manifold (reverb, shimmer, delays, modulation, dynamics, saturation) — links statically in native or loads dynamically as manifold-fx.wasm."
 repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
 keywords = ["audio", "dsp", "wasm", "fx", "manifold"]
 categories = ["multimedia::audio", "wasm"]
 

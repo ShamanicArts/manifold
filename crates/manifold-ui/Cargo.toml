@@ -3,6 +3,12 @@ name = "manifold-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Presentation-only egui client (ProjectView) for Manifold audio instruments and effects."
+repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "ui", "egui", "plugin", "manifold"]
+categories = ["multimedia::audio", "gui"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

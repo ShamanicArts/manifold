@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "Off-audio-thread OSC, OSCQuery, UDP/TCP, and MIT Link clock services for Manifold hosts."
 repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "README.md"
 keywords = ["audio", "osc", "oscquery", "link", "networking"]
 categories = ["multimedia::audio", "network-programming"]
 

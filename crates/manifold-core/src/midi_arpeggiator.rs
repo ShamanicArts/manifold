@@ -411,8 +411,8 @@ fn insert_note(notes: &mut [Note; VOICES], note: Note) {
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, slot)| slot.stamp)
-                .unwrap()
-                .0
+                .map(|(idx, _)| idx)
+                .unwrap_or(0)
         });
     notes[index] = note;
 }

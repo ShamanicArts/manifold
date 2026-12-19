@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Dynamically loadable manifold-node-v1 pack hosting the Main additive/sample voice bank."
+repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "dsp", "wasm", "synthesizer", "manifold"]
+categories = ["multimedia::audio", "wasm"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

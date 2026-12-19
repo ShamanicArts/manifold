@@ -116,8 +116,8 @@ impl MidiNoteRouter {
                         .iter()
                         .enumerate()
                         .min_by_key(|(_, entry)| entry.stamp)
-                        .expect("fixed voice slots")
-                        .0
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0)
                 });
                 let mut count = 0;
                 if existing.is_none()

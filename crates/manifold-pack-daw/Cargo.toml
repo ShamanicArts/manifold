@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "DAW, timeline, arrangement, mixing, and broadcast metering DSP pack for Manifold — channel strip, 8-bus summing mixer, tempo-warped clip player, polyphonic MIDI clip, PPQ automation lane, EBU R128 loudness meter, and A/B/C/D monitor router."
 repository = "https://github.com/ShamanicArts/manifold"
-keywords = ["audio", "dsp", "wasm", "daw", "mixer", "lufs", "timeline", "manifold"]
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "dsp", "daw", "mixer", "lufs"]
 categories = ["multimedia::audio", "wasm"]
 
 [lib]

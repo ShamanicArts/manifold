@@ -212,8 +212,8 @@ impl VoiceSynth {
                             .iter()
                             .enumerate()
                             .min_by_key(|(_, voice)| voice.serial)
-                            .unwrap()
-                            .0
+                            .map(|(idx, _)| idx)
+                            .unwrap_or(0)
                     });
                 let prev = self.voices[slot];
                 if prev.stage != Stage::Off && active_before > 0 {

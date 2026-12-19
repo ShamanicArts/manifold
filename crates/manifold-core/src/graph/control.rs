@@ -130,24 +130,25 @@ impl ExecutionPlan {
                     at - position,
                 );
                 self.advance_transport(at - position);
-                let io = self.io.as_ref().unwrap();
-                let mut route_index = 0;
-                for (bus, declared) in io.layout.outputs.iter().enumerate() {
-                    for channel in 0..declared.channels {
-                        let destination = &mut outputs.channel(bus, channel, route_index)
-                            [range.start + position..range.start + at];
-                        if let Some((node, port, lane)) = io.outputs[route_index] {
-                            let source = if port == 0 {
-                                &self.scratch_pool[self.nodes[node].scratch_slot]
+                if let Some(io) = self.io.as_ref() {
+                    let mut route_index = 0;
+                    for (bus, declared) in io.layout.outputs.iter().enumerate() {
+                        for channel in 0..declared.channels {
+                            let destination = &mut outputs.channel(bus, channel, route_index)
+                                [range.start + position..range.start + at];
+                            if let Some((node, port, lane)) = io.outputs[route_index] {
+                                let source = if port == 0 {
+                                    &self.scratch_pool[self.nodes[node].scratch_slot]
+                                } else {
+                                    &self.nodes[node].additional_outputs[port - 1]
+                                };
+                                let start = lane * self.max_frames;
+                                destination.copy_from_slice(&source[start..start + at - position]);
                             } else {
-                                &self.nodes[node].additional_outputs[port - 1]
-                            };
-                            let start = lane * self.max_frames;
-                            destination.copy_from_slice(&source[start..start + at - position]);
-                        } else {
-                            destination.fill(0.0);
+                                destination.fill(0.0);
+                            }
+                            route_index += 1;
                         }
-                        route_index += 1;
                     }
                 }
             }
@@ -855,7 +856,9 @@ impl ExecutionPlan {
         source_index: Option<(usize, usize)>,
     ) -> Result<(), GraphError> {
         let count = self.nodes.len();
-        let scratch = self.route_scratch.as_mut().expect("patchable plan scratch");
+        let Some(scratch) = self.route_scratch.as_mut() else {
+            return Err(GraphError::RouteChangeUnavailable);
+        };
         scratch.indegree.fill(0);
         scratch.ready.clear();
         scratch.order.clear();
@@ -918,7 +921,9 @@ impl ExecutionPlan {
             scratch.slots[index] = Some(node);
         }
         for &old in &scratch.order {
-            self.nodes.push(scratch.slots[old].take().unwrap());
+            if let Some(node) = scratch.slots[old].take() {
+                self.nodes.push(node);
+            }
         }
         for node in &mut self.nodes {
             for source in node.sources.iter_mut().flatten() {

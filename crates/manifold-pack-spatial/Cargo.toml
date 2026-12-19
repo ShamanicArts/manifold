@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Spatial audio and First-Order Ambisonics (ACN/SN3D) DSP pack for Manifold — FOA encoder, 3D rotator, binaural HRTF decoder, speaker decoder, 4-bus FOA mixer, 3D FDN Ambisonic reverb, and 3D object panner."
 repository = "https://github.com/ShamanicArts/manifold"
-keywords = ["audio", "dsp", "wasm", "ambisonics", "spatial", "binaural", "manifold"]
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "dsp", "ambisonics", "spatial", "binaural"]
 categories = ["multimedia::audio", "wasm"]
 
 [lib]

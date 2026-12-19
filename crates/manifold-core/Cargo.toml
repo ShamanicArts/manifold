@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Real-time-safe Rust audio DSP kernels and shared graph contract for native and WebAssembly hosts; official packs plug in through the manifold-node-v1 CustomNode port."
 repository = "https://github.com/ShamanicArts/manifold"
+homepage = "https://github.com/ShamanicArts/manifold"
+readme = "README.md"
+exclude = ["examples/"]
 keywords = ["audio", "dsp", "wasm", "synthesizer", "looper"]
 categories = ["multimedia::audio"]
 
@@ -16,14 +19,15 @@ manifold-node = { version = "0.2.5", path = "../manifold-node" }
 serde_json = "1"
 
 # Official packs only for the catalog generator and workspace render examples.
-# manifold-core itself links zero pack crates.
+# manifold-core itself links zero pack crates. Path-only so Cargo strips them on
+# crates.io publish (avoiding a circular dev-dep with manifold-pack-main).
 [dev-dependencies]
-manifold-pack-fx = { version = "0.2.5", path = "../manifold-pack-fx", default-features = false }
-manifold-pack-synth = { version = "0.2.5", path = "../manifold-pack-synth", default-features = false }
-manifold-pack-spatial = { version = "0.2.5", path = "../manifold-pack-spatial", default-features = false }
-manifold-pack-daw = { version = "0.2.5", path = "../manifold-pack-daw", default-features = false }
-manifold-pack-compose = { version = "0.2.5", path = "../manifold-pack-compose", default-features = false }
-manifold-pack-spectral = { version = "0.2.5", path = "../manifold-pack-spectral", default-features = false }
-manifold-pack-main = { version = "0.2.5", path = "../manifold-pack-main", default-features = false }
-manifold-pack-sampler = { version = "0.2.5", path = "../manifold-pack-sampler", default-features = false }
-manifold-pack-looper = { version = "0.2.5", path = "../manifold-pack-looper", default-features = false }
+manifold-pack-fx = { path = "../manifold-pack-fx", default-features = false }
+manifold-pack-synth = { path = "../manifold-pack-synth", default-features = false }
+manifold-pack-spatial = { path = "../manifold-pack-spatial", default-features = false }
+manifold-pack-daw = { path = "../manifold-pack-daw", default-features = false }
+manifold-pack-compose = { path = "../manifold-pack-compose", default-features = false }
+manifold-pack-spectral = { path = "../manifold-pack-spectral", default-features = false }
+manifold-pack-main = { path = "../manifold-pack-main", default-features = false }
+manifold-pack-sampler = { path = "../manifold-pack-sampler", default-features = false }
+manifold-pack-looper = { path = "../manifold-pack-looper", default-features = false }
