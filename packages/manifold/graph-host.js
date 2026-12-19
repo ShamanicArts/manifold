@@ -1,7 +1,7 @@
 import { PORT_CATALOG } from './catalog.generated.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { configuredWorkspaceType } from './workspace-types.js';
-import { PreparedGraphRuntime } from './prepared-runtime.js';
+import { PreparedGraphRuntime, loadCachedWasmBytes } from './prepared-runtime.js';
 import { decodeSampleAsset, encodePcmBase64 } from './sample-assets.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
 import { createSharedControlRing } from './sab-ring.js';
@@ -132,28 +132,24 @@ export class BrowserGraphHost {
     if (this.#node) throw new Error('Graph host is already prepared');
     GraphWorkspace.fromProject(project).captureRingBytes(this.#context.sampleRate);
     const samples = (project.assets ?? []).map(decodeSampleAsset);
-    await this.#context.audioWorklet.addModule(this.#workletUrl);
-    const response = await fetch(this.#wasmUrl);
-    if (!response.ok) throw new Error(`Wasm fetch failed: ${response.status}`);
-    const wasmBytes = await response.arrayBuffer();
-    const nodeModules = [];
-    for (const packUrl of resolveRequiredPackUrls(project.signal)) {
-      const packRes = await fetch(packUrl);
-      if (!packRes.ok)
-        throw new Error(`Pack module Wasm fetch failed (${packUrl}): ${packRes.status}`);
-      nodeModules.push(await packRes.arrayBuffer());
-    }
-    for (const mod of this.#modules) {
-      if (mod instanceof ArrayBuffer) {
-        nodeModules.push(mod.slice(0));
-      } else if (ArrayBuffer.isView(mod)) {
-        nodeModules.push(mod.buffer.slice(mod.byteOffset, mod.byteOffset + mod.byteLength));
-      } else {
-        const modRes = await fetch(mod);
-        if (!modRes.ok) throw new Error(`Node module Wasm fetch failed (${mod}): ${modRes.status}`);
-        nodeModules.push(await modRes.arrayBuffer());
-      }
-    }
+    const packUrls = resolveRequiredPackUrls(project.signal);
+    const [, coreBytes, loadedPacks, loadedUser] = await Promise.all([
+      this.#context.audioWorklet.addModule(this.#workletUrl),
+      loadCachedWasmBytes(this.#wasmUrl),
+      Promise.all(packUrls.map((packUrl) => loadCachedWasmBytes(packUrl))),
+      Promise.all(
+        this.#modules.map(async (mod) => {
+          if (mod instanceof ArrayBuffer) return mod.slice(0);
+          if (ArrayBuffer.isView(mod)) {
+            return mod.buffer.slice(mod.byteOffset, mod.byteOffset + mod.byteLength);
+          }
+          const loaded = await loadCachedWasmBytes(mod);
+          return loaded.slice(0);
+        }),
+      ),
+    ]);
+    const wasmBytes = coreBytes.slice(0);
+    const nodeModules = [...loadedPacks.map((bytes) => bytes.slice(0)), ...loadedUser];
     const io = project.signal.io ?? null;
     const ioBytes = io ? new TextEncoder().encode(JSON.stringify(io)) : null;
     const node = new AudioWorkletNode(

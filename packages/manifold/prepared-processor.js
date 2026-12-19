@@ -482,7 +482,7 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       try {
         if (this.closed && data.type !== 'close') throw new Error('Prepared audio owner is closed');
         if (data.type === 'load-modules') {
-          for (const entry of data.modules) await this.nodeModules.load(entry.index, entry);
+          await Promise.all(data.modules.map((entry) => this.nodeModules.load(entry.index, entry)));
           this.port.postMessage({ type: 'modules-loaded', requestId: data.requestId });
         } else if (data.type === 'release-nodes') {
           for (const handle of data.handles) this.nodeModules.release(handle);

@@ -1,5 +1,7 @@
 import { BrowserDeviceHost } from './device-browser.js';
-import { isDevice } from './device.js';
+import { isDevice, lowerDevice } from './device.js';
+import { loadCachedWasm } from './prepared-runtime.js';
+import { resolveRequiredPackUrls } from './pack-manifest.js';
 
 export * from './graph-host.js';
 export * from './sab-ring.js';
@@ -162,6 +164,28 @@ export async function startEffect(effect, { input, inputs, ...options } = {}) {
       await host.replaceDevice(next);
     },
   });
+}
+
+/** Pre-fetch and compile core + required pack Wasm binaries for a Device before the user gesture. */
+export async function preloadDevice(device, options = {}) {
+  if (!isDevice(device)) throw new TypeError('Expected a Manifold Device');
+  const execution =
+    options.execution ??
+    (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
+      ? 'prepared'
+      : 'worklet');
+  const coreUrl =
+    execution === 'prepared'
+      ? (options.preparedWasmUrl ?? new URL('./runtime/manifold-prepared.wasm', import.meta.url))
+      : (options.wasmUrl ?? new URL('./runtime/manifold.wasm', import.meta.url));
+  const { project } = lowerDevice(device);
+  const packUrls = resolveRequiredPackUrls(project.signal);
+  const userUrls = (options.modules ?? []).filter((m) => typeof m === 'string' || m instanceof URL);
+  await Promise.all([
+    loadCachedWasm(coreUrl),
+    ...packUrls.map((url) => loadCachedWasm(url)),
+    ...userUrls.map((url) => loadCachedWasm(url)),
+  ]);
 }
 
 // Decode off the playback path so a sample can be prepared before the first gesture.

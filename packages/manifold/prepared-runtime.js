@@ -17,6 +17,45 @@ function disconnectOwnedRoute(source, destination, ...ports) {
 // execution refuses only the host-internal variants that are not authored.
 const LIVE_KINDS = new Set(Object.keys(WORKSPACE_TYPES).filter((kind) => kind !== 'input.monitor'));
 const modules = new WeakMap();
+const wasmBytesCache = new Map();
+const wasmModuleCache = new Map();
+
+/** Fetch a Wasm binary once per resolved URL across hosts and restarts. */
+export function loadCachedWasmBytes(url) {
+  const key = String(url);
+  let pending = wasmBytesCache.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Wasm fetch failed (${key}): HTTP ${response.status}`);
+      return response.arrayBuffer();
+    })().catch((error) => {
+      wasmBytesCache.delete(key);
+      throw error;
+    });
+    wasmBytesCache.set(key, pending);
+  }
+  return pending;
+}
+
+/** Fetch and compile a Wasm module once per resolved URL across hosts and restarts. */
+export function loadCachedWasm(url) {
+  const key = String(url);
+  let pending = wasmModuleCache.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const bytes = await loadCachedWasmBytes(url);
+      const module = await WebAssembly.compile(bytes);
+      return { module, bytes };
+    })().catch((error) => {
+      wasmModuleCache.delete(key);
+      throw error;
+    });
+    wasmModuleCache.set(key, pending);
+  }
+  return pending;
+}
+
 const pause = () => new Promise((resolve) => setTimeout(resolve, 2));
 const ioShape = (project) =>
   project.signal.io
@@ -334,36 +373,43 @@ export class PreparedGraphRuntime {
     )
       throw new Error('Prepared execution does not yet support this graph state/resource kind');
   }
-  /** Fetch/compile any newly required node modules and load them into both owners. */
-  async ensureNodeModules(project) {
+  /** Fetch/compile any newly required node modules in parallel (cached per URL). */
+  async resolvePendingNodeModules(project) {
     const sources = [
       ...this.userModules.map((source, index) => [`user:${index}`, source]),
       ...resolveRequiredPackUrls(project.signal).map((url) => [String(url), url]),
     ];
+    const missing = sources.filter(([key]) => !this.nodeModuleKeys.has(key));
+    if (!missing.length) return [];
+    return Promise.all(
+      missing.map(async ([key, source]) => {
+        let module;
+        let bytes = null;
+        if (source instanceof WebAssembly.Module) {
+          module = source;
+        } else if (source instanceof ArrayBuffer) {
+          bytes = source.slice(0);
+          module = await WebAssembly.compile(bytes);
+        } else if (ArrayBuffer.isView(source)) {
+          bytes = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+          module = await WebAssembly.compile(bytes);
+        } else {
+          ({ module, bytes } = await loadCachedWasm(source));
+        }
+        return { key, module, bytes, user: key.startsWith('user:') };
+      }),
+    );
+  }
+  /** Load newly required node modules into both compiler Worker and AudioWorklet in parallel. */
+  async ensureNodeModules(project, preloaded = null) {
+    const resolved = preloaded ?? (await this.resolvePendingNodeModules(project));
     const added = [];
-    for (const [key, source] of sources) {
-      if (this.nodeModuleKeys.has(key)) continue;
-      let module;
-      let bytes = null;
-      if (source instanceof WebAssembly.Module) {
-        module = source;
-      } else if (source instanceof ArrayBuffer) {
-        bytes = source.slice(0);
-        module = await WebAssembly.compile(bytes);
-      } else if (ArrayBuffer.isView(source)) {
-        bytes = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
-        module = await WebAssembly.compile(bytes);
-      } else {
-        const response = await fetch(source);
-        if (!response.ok)
-          throw new Error(`Node module Wasm fetch failed (${source}): ${response.status}`);
-        bytes = await response.arrayBuffer();
-        module = await WebAssembly.compile(bytes);
-      }
+    for (const entry of resolved) {
+      if (this.nodeModuleKeys.has(entry.key)) continue;
       const index = this.nodeModules.length;
-      this.nodeModules.push(module);
-      this.nodeModuleKeys.set(key, index);
-      added.push({ index, module, bytes, user: key.startsWith('user:') });
+      this.nodeModules.push(entry.module);
+      this.nodeModuleKeys.set(entry.key, index);
+      added.push({ index, module: entry.module, bytes: entry.bytes, user: entry.user });
     }
     if (!added.length) return;
     const compilerModules = added.map(({ index, module }) => ({ index, module }));
@@ -372,11 +418,10 @@ export class PreparedGraphRuntime {
     const audioModules = added.map(({ index, module, bytes }) =>
       bytes ? { index, bytes } : { index, module },
     );
-    const { manifests } = await this.send(this.compiler, {
-      type: 'load-modules',
-      modules: compilerModules,
-    });
-    await this.send(this.node.port, { type: 'load-modules', modules: audioModules });
+    const [{ manifests }] = await Promise.all([
+      this.send(this.compiler, { type: 'load-modules', modules: compilerModules }),
+      this.send(this.node.port, { type: 'load-modules', modules: audioModules }),
+    ]);
     for (const { index, manifest } of manifests) {
       for (const spec of manifest.nodes ?? []) this.externalTypes.add(spec.typeId);
       // User nodes join the authoring registry; official packs stay catalog types.
@@ -394,10 +439,6 @@ export class PreparedGraphRuntime {
     if (!globalThis.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')
       throw new Error('Prepared execution requires an isolated document and compiler Worker');
     try {
-      const response = await fetch(this.wasmUrl);
-      if (!response.ok) throw new Error(`Prepared Wasm HTTP ${response.status}`);
-      this.module = await WebAssembly.compile(await response.arrayBuffer());
-      this.memory = new WebAssembly.Memory({ initial: 256, maximum: 8192, shared: true });
       let urls = modules.get(this.context);
       if (!urls) {
         urls = new Map();
@@ -412,8 +453,34 @@ export class PreparedGraphRuntime {
             throw error;
           }),
         );
-      await urls.get(url);
-      const audioReady = this.wait('initialized');
+
+      // Wave 1: spawn compiler Worker, register AudioWorklet module, fetch+compile
+      // core prepared.wasm AND all required pack modules simultaneously.
+      this.compiler = this.compilerUrl
+        ? new Worker(this.compilerUrl, { type: 'module' })
+        : new Worker(new URL('./prepared-compiler.js', import.meta.url), { type: 'module' });
+      this.compiler.onmessage = ({ data }) => this.receive(data);
+      this.compiler.onmessageerror = () => {
+        this.compilerFailed = true;
+        this.failRequests(new Error('Prepared graph compiler message deserialization failed'));
+      };
+      this.compiler.onerror = (event) => {
+        event.preventDefault();
+        this.compilerFailed = true;
+        this.failRequests(new Error(`Prepared graph compiler failed: ${event.message}`));
+      };
+
+      const [{ module: coreModule }, , preloadedPacks] = await Promise.all([
+        loadCachedWasm(this.wasmUrl),
+        urls.get(url),
+        this.resolvePendingNodeModules(project),
+      ]);
+      this.module = coreModule;
+      this.memory = new WebAssembly.Memory({ initial: 256, maximum: 8192, shared: true });
+
+      // Wave 2: initialize AudioWorklet and compiler Worker simultaneously.
+      const audioReady = this.wait('audio-init');
+      const compilerReady = this.wait('compiler-init');
       const io = project.signal.io;
       this.ioShape = ioShape(project);
       this.node = new AudioWorkletNode(this.context, 'manifold-prepared-graph', {
@@ -430,7 +497,13 @@ export class PreparedGraphRuntime {
           controlRing: this.controlRing?.buffer ?? null,
         },
       });
-      this.node.port.onmessage = ({ data }) => this.receive(data);
+      this.node.port.onmessage = ({ data }) => {
+        if (data.type === 'initialized' && !data.requestId) {
+          this.receive({ ...data, requestId: 'audio-init' });
+        } else {
+          this.receive(data);
+        }
+      };
       this.node.port.onmessageerror = () => {
         this.processorFailed = true;
         this.ready = false;
@@ -442,25 +515,19 @@ export class PreparedGraphRuntime {
         this.failRequests(new Error('Prepared graph AudioWorklet failed'));
       };
       if (!io) this.node.connect(this.context.destination);
-      await audioReady;
-      this.compiler = this.compilerUrl
-        ? new Worker(this.compilerUrl, { type: 'module' })
-        : new Worker(new URL('./prepared-compiler.js', import.meta.url), { type: 'module' });
-      this.compiler.onmessage = ({ data }) => this.receive(data);
-      this.compiler.onmessageerror = () => {
-        this.compilerFailed = true;
-        this.failRequests(new Error('Prepared graph compiler message deserialization failed'));
+
+      this.compiler.onmessage = ({ data }) => {
+        if (data.type === 'initialized' && !data.requestId) {
+          this.receive({ ...data, requestId: 'compiler-init' });
+        } else {
+          this.receive(data);
+        }
       };
-      this.compiler.onerror = (event) => {
-        event.preventDefault();
-        this.compilerFailed = true;
-        this.failRequests(new Error(`Prepared graph compiler failed: ${event.message}`));
-      };
-      const compilerReady = this.wait('initialized');
       this.compiler.postMessage({ type: 'init', module: this.module, memory: this.memory });
-      const { customManifest } = await compilerReady;
+
+      const [, { customManifest }] = await Promise.all([audioReady, compilerReady]);
       if (customManifest) registerCustomManifest(customManifest);
-      await this.replaceGraph(project);
+      await this.replaceGraph(project, { preloadedPacks, validated: true });
       this.ready = true;
       return this;
     } catch (error) {
@@ -498,7 +565,7 @@ export class PreparedGraphRuntime {
     }
     throw new Error('Prepared parameter snapshot changed during readback');
   }
-  async replaceGraph(project) {
+  async replaceGraph(project, { preloadedPacks = null, validated = false } = {}) {
     if (this.busy || this.routePending || this.closed || this.compilerFailed)
       throw new Error('Prepared graph replacement unavailable');
     this.busy = true;
@@ -506,8 +573,8 @@ export class PreparedGraphRuntime {
     let candidate = null;
     let claimed = false;
     try {
-      await this.ensureNodeModules(project);
-      this.validate(project);
+      await this.ensureNodeModules(project, preloadedPacks);
+      if (!validated) this.validate(project);
       // Capture the accepted authoring baseline; later scalar automation is
       // read from Rust at publication, never from this frozen snapshot.
       if (this.ready) this.readPublishedParameters();

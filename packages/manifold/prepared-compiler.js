@@ -347,9 +347,12 @@ self.onmessage = async ({ data }) => {
       wasm.__stack_pointer.value = stack + 1048576;
       postMessage({ type: 'initialized', customManifest: discoverCustomNodes() });
     } else if (data.type === 'load-modules') {
-      const manifests = [];
-      for (const { index, module } of data.modules)
-        manifests.push({ index, manifest: await loadNodeModule(index, module) });
+      const manifests = await Promise.all(
+        data.modules.map(async ({ index, module }) => ({
+          index,
+          manifest: await loadNodeModule(index, module),
+        })),
+      );
       postMessage({ type: 'modules-loaded', requestId: data.requestId, manifests });
     } else if (data.type === 'prepare') {
       const started = performance.now();
