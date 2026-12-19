@@ -131,6 +131,7 @@ export const ringModulator: AuthorPrimitive<'ring-modulator'>;
 export const sampleHold: AuthorPrimitive<'sample-hold'>;
 export const sampleInstrument: AuthorPrimitive<'sample-instrument'>;
 export const sampleRegion: AuthorPrimitive<'sample-region'>;
+export const sampleSlicer: AuthorPrimitive<'sample-slicer'>;
 export const shimmer: AuthorPrimitive<'shimmer'>;
 export const signalAnalysis: AuthorPrimitive<'signal-analysis'>;
 export const sineBank: AuthorPrimitive<'sine-bank'>;

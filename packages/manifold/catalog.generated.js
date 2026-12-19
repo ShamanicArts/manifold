@@ -12260,6 +12260,186 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "sample-slicer": {
+    "args": {},
+    "capabilities": {
+      "acceptsPcmAsset": true,
+      "supportsSampleSharing": true,
+      "transfersState": true
+    },
+    "code": 160,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "midi",
+        "signal": "midi"
+      },
+      {
+        "name": "speed",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      },
+      {
+        "name": "position",
+        "signal": "control"
+      },
+      {
+        "name": "active-slice",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 4.0,
+        "min": 0.125
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 24.0,
+        "min": -24.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 16.0,
+        "discrete": true,
+        "id": 5,
+        "max": 32.0,
+        "min": 1.0
+      },
+      {
+        "default": 60.0,
+        "discrete": true,
+        "id": 6,
+        "max": 96.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.5,
+        "discrete": false,
+        "id": 7,
+        "max": 50.0,
+        "min": 0.2
+      },
+      {
+        "default": 6.0,
+        "discrete": false,
+        "id": 8,
+        "max": 200.0,
+        "min": 1.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 9,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 10,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 11,
+        "max": 0.95,
+        "min": 0.0
+      }
+    ]
+  },
   "shimmer": {
     "args": {},
     "code": 50,

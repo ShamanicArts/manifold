@@ -915,7 +915,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             data.stereo instanceof Float32Array &&
             data.stereo.length >= 2 &&
             data.stereo.length % 2 === 0 &&
-            (sourceType === 'sample-region' || sourceType === 'sample-instrument') &&
+            (sourceType === 'sample-region' ||
+              sourceType === 'sample-instrument' ||
+              sourceType === 'sample-slicer') &&
             Array.isArray(bindingTargets) &&
             bindingTargets.length <= 127 &&
             bindingTargets.every(
@@ -923,10 +925,8 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             ) &&
             new Set(bindingTargets).size === bindingTargets.length &&
             (bindingTargets.length === 0 ||
-              (sourceType === 'sample-region' &&
-                bindingTargets.every(
-                  (nodeId) => this.nodeTypes.get(nodeId) === 'sample-region',
-                ))) &&
+              ((sourceType === 'sample-region' || sourceType === 'sample-slicer') &&
+                bindingTargets.every((nodeId) => this.nodeTypes.get(nodeId) === sourceType))) &&
             this.sendCommand(data.nodeId, 1, [data.stereo.length / 2, data.sourceRate]);
           if (accepted) {
             this.sampleReplace = {

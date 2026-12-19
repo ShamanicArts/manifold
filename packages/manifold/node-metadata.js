@@ -36,6 +36,11 @@ export const NODE_METADATA = {
     category: 'Sources & voices',
     description: 'Plays an addressed region of prepared sample audio.',
   },
+  'sample-slicer': {
+    category: 'Sources & voices',
+    description:
+      'Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain, live cue commands, and transient auto-slicing.',
+  },
   'sine-bank': {
     category: 'Sources & voices',
     description:

@@ -685,6 +685,23 @@ const NODE_PRESENTATION = {
       { id: 11, label: 'Spread' },
     ],
   },
+  'sample-slicer': {
+    label: 'Sample slicer',
+    parameters: [
+      { id: 0, label: 'Speed', unit: 'x' },
+      { id: 1, label: 'Pitch', unit: 'st' },
+      { id: 2, label: 'Reverse', choices: ['Forward', 'Reverse'] },
+      { id: 3, label: 'Choke', choices: ['Poly', 'Mono'] },
+      { id: 4, label: 'One shot', choices: ['Gate', 'One shot'] },
+      { id: 5, label: 'Slices', discrete: true },
+      { id: 6, label: 'Base note', discrete: true },
+      { id: 7, label: 'Attack', unit: 'ms' },
+      { id: 8, label: 'Release', unit: 'ms' },
+      { id: 9, label: 'Gain' },
+      { id: 10, label: 'Loop slice', choices: ['Off', 'Loop'] },
+      { id: 11, label: 'Play start' },
+    ],
+  },
   granulator: {
     label: 'Granulator',
     parameters: [

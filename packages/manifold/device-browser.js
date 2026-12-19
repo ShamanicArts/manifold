@@ -318,16 +318,16 @@ export class BrowserDeviceHost {
     this.#latestControlSeq.set(entry.name, seq);
     this.#publish([[entry, edit.value]]);
     try {
-      const accepted = await this.#session.parameterPath(
+      const result = await this.#session.setParameterPathFast(
         entry.meta.path,
         edit.value,
         () => this.#latestControlSeq.get(entry.name) !== seq,
       );
       if (this.#latestControlSeq.get(entry.name) === seq) {
         this.#latestControlSeq.delete(entry.name);
-        this.#accept(accepted, [entry]);
+        if (!result.skipped) this.#publish([[entry, result.value]]);
       }
-      return parameterValue(accepted, entry.meta.path);
+      return this.#values.get(entry.name);
     } catch (error) {
       if (this.#latestControlSeq.get(entry.name) === seq) {
         this.#latestControlSeq.delete(entry.name);
@@ -350,26 +350,28 @@ export class BrowserDeviceHost {
     for (const { entry } of edits) this.#latestControlSeq.set(entry.name, seq);
     this.#publish(edits.map(({ entry, value }) => [entry, value]));
     try {
-      const accepted =
+      const acceptedValues =
         edits.length === 1
-          ? await this.#session.parameterPath(edits[0].entry.meta.path, edits[0].value)
-          : await this.#session.parameters(
+          ? [
+              (await this.#session.setParameterPathFast(edits[0].entry.meta.path, edits[0].value))
+                .value,
+            ]
+          : await this.#session.setParametersFast(
               edits.map(({ entry, value }) => ({
                 nodeId: entry.endpoint.nodeId,
                 id: entry.endpoint.id,
                 value,
               })),
             );
-      const currentEntries = edits
-        .map((edit) => edit.entry)
-        .filter((entry) => {
-          if (this.#latestControlSeq.get(entry.name) === seq) {
-            this.#latestControlSeq.delete(entry.name);
-            return true;
-          }
-          return false;
-        });
-      if (currentEntries.length) this.#accept(accepted, currentEntries);
+      const pairs = [];
+      for (let i = 0; i < edits.length; i++) {
+        const entry = edits[i].entry;
+        if (this.#latestControlSeq.get(entry.name) === seq) {
+          this.#latestControlSeq.delete(entry.name);
+          pairs.push([entry, acceptedValues[i]]);
+        }
+      }
+      if (pairs.length) this.#publish(pairs);
       return this.#snapshot;
     } catch (error) {
       const project = this.#session.toProject();
