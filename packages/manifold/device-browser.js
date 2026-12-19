@@ -456,6 +456,13 @@ export class BrowserDeviceHost {
     return this.#host.snapshotLoop(nodeId);
   }
 
+  /** Capture a rolling time window (seconds) from a `retrospectiveCapture` node through the bounded staging path. */
+  async captureWindow(processorOrKey, window = 1) {
+    this.#requireReady();
+    const nodeId = this.#resolveNodeId(processorOrKey, 'captureWindow');
+    return this.#host.captureWindow(nodeId, window);
+  }
+
   /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
   async readTap(processorOrKey, frames = 512) {
     this.#requireReady();

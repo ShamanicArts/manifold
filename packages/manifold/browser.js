@@ -84,6 +84,7 @@ function player(context, host, close, extra = {}) {
     sendCommand: (processorOrKey, opcode, args) => host.sendCommand(processorOrKey, opcode, args),
     exportResource: (processorOrKey, options) => host.exportResource(processorOrKey, options),
     snapshotLoop: (processorOrKey) => host.snapshotLoop(processorOrKey),
+    captureWindow: (processorOrKey, window) => host.captureWindow(processorOrKey, window),
     readTap: (processorOrKey, frames) => host.readTap(processorOrKey, frames),
     ...extra,
     close,

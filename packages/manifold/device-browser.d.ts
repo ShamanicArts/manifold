@@ -87,6 +87,11 @@ export class BrowserDeviceHost {
   snapshotLoop(
     processorOrKey: string | number | { readonly name: string },
   ): Promise<{ readonly sourceRate: number; readonly stereo: Float32Array }>;
+  /** Capture a rolling time window (seconds) from a `retrospectiveCapture` node through the bounded staging path. */
+  captureWindow(
+    processorOrKey: string | number | { readonly name: string },
+    window?: number | { readonly windowSeconds: number },
+  ): Promise<{ readonly sourceRate: number; readonly stereo: Float32Array }>;
   /** Read the latest chronological stereo PCM window + stereo RMS/peak/correlation from an `audioTap` probe node. */
   readTap(
     processorOrKey: string | number | { readonly name: string },
