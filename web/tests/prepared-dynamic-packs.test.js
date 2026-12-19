@@ -235,3 +235,49 @@ test('BrowserDeviceHost.replaceDevice hot-swaps synths across packs with zero ca
     assert.equal(host.diagnostics.rustCallbackAllocations, 0);
   } finally { await host.close(); }
 });
+
+test('BrowserDeviceHost exposes and sets controls nested inside ui.group / ui.row / ui.tabs in device.present()', async () => {
+  installBrowserShells();
+  const { createInstrument, extendedOscillator, modulatedSvf, gain } = await import(
+    '../../packages/manifold/index.js'
+  );
+  const synth = createInstrument({ id: 'nested-present-host', name: 'Nested Present Host' });
+  const osc = synth.add('osc', extendedOscillator, { waveform: 'saw', frequency: 220, level: 0.4 });
+  const filt = synth.add('filt', modulatedSvf, { cutoff: 1200, resonance: 0.35 });
+  const out = synth.add('out', gain, { level: 0.8 });
+  synth.chain(osc, filt, out, synth.outputs.audio);
+  synth.control('cutoff', filt.parameters.cutoff, { group: 'Filter', label: 'Cutoff' });
+  synth.control('resonance', filt.parameters.resonance, { group: 'Filter', label: 'Resonance' });
+  synth.control('level', out.parameters.level, { group: 'Output', label: 'Level' });
+  synth.present((ui) => {
+    ui.row(() => {
+      ui.group('Filter', () => {
+        ui.control('cutoff');
+        ui.control('resonance');
+      });
+      ui.tabs([
+        {
+          id: 'out',
+          label: 'Output',
+          build: () => {
+            ui.group('Master', () => {
+              ui.control('level');
+            });
+          },
+        },
+      ]);
+    });
+  });
+
+  const host = new BrowserDeviceHost(fakeContext());
+  try {
+    await host.prepare(synth);
+    assert.deepEqual(Object.keys(host.controls).sort(), ['cutoff', 'level', 'resonance']);
+    await host.setControl('cutoff', 3200);
+    await host.setControl('level', 0.55);
+    assert.equal(host.getControl('cutoff'), 3200);
+    assert.ok(Math.abs(host.getControl('level') - 0.55) < 1e-4);
+  } finally {
+    await host.close();
+  }
+});

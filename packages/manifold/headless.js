@@ -658,7 +658,24 @@ export async function renderDevice(
     const paramMeta = node
       ? getPrimitive(node.type)?.parameters?.find((p) => p.id === endpoint.id)
       : null;
-    const viewMeta = lowered?.view?.find((v) => v.type === 'parameter' && v.path === path);
+    const findViewParam = (nodes) => {
+      for (const v of nodes ?? []) {
+        if (!v) continue;
+        if (v.type === 'parameter' && v.path === path) return v;
+        if (Array.isArray(v.children)) {
+          const hit = findViewParam(v.children);
+          if (hit) return hit;
+        }
+        if (Array.isArray(v.tabs)) {
+          for (const tab of v.tabs) {
+            const hit = findViewParam(tab?.children);
+            if (hit) return hit;
+          }
+        }
+      }
+      return null;
+    };
+    const viewMeta = findViewParam(lowered?.view);
     const desc = {
       min: endpoint.min,
       max: endpoint.max,

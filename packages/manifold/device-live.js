@@ -13,9 +13,17 @@ import {
   normalizeScaleId,
 } from './ui-compose.js';
 
-// Host adapters resolve an actual authored reference, never a lookalike object.
+// Host adapters resolve an actual authored reference (or declared control name/path),
+// never a forged lookalike object.
 export function deviceControlPath(device, control) {
   const state = devices.get(device);
+  if (typeof control === 'string' && state) {
+    const normalized = control.startsWith('/') ? control : `/${control}`;
+    const byName = state.controls.get(control.replace(/^\//, ''));
+    if (byName) return byName.control.path;
+    const byPath = [...state.controls.values()].find((entry) => entry.control.path === normalized);
+    if (byPath) return byPath.control.path;
+  }
   if (state && [...state.controls.values()].some((entry) => entry.control === control))
     return control.path;
   const ref = references.get(control);

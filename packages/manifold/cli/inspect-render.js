@@ -221,12 +221,23 @@ export async function cmdInspect(positionals, flags) {
     warnings.push('Declared audio input bus is not connected to any processor or output');
   }
 
-  const viewOrder = new Map(
-    (lowered?.view ?? []).filter((v) => v.type === 'parameter').map((v, idx) => [v.path, idx]),
-  );
+  const flatViewParams = [];
+  const collectViewParams = (nodes) => {
+    for (const v of nodes ?? []) {
+      if (!v) continue;
+      if (v.type === 'parameter' && v.path) flatViewParams.push(v);
+      if (Array.isArray(v.children)) collectViewParams(v.children);
+      if (Array.isArray(v.tabs)) {
+        for (const tab of v.tabs) collectViewParams(tab?.children);
+      }
+    }
+  };
+  collectViewParams(lowered?.view);
+  const viewOrder = new Map(flatViewParams.map((v, idx) => [v.path, idx]));
+  const viewByPath = new Map(flatViewParams.map((v) => [v.path, v]));
   const controls = (project.endpoints ?? [])
     .map((e) => {
-      const viewEntry = lowered?.view?.find((v) => v.path === e.path);
+      const viewEntry = viewByPath.get(e.path);
       const initial = graph.initialParameters?.find(
         (p) => p.nodeId === e.nodeId && p.id === e.id,
       )?.value;
