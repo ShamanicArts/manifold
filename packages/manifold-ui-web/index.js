@@ -81,3 +81,4 @@ export {
   mountChordPads,
   mountPerformanceDeck,
 } from './chord-pads.js';
+export { buildAuditionBuffer, mountAuditionBar } from './audition-bar.js';

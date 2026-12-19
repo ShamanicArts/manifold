@@ -71,6 +71,10 @@
       "types": "./chord-pads.d.ts",
       "default": "./chord-pads.js"
     },
+    "./audition-bar": {
+      "types": "./audition-bar.d.ts",
+      "default": "./audition-bar.js"
+    },
     "./bind": {
       "types": "./bind.d.ts",
       "default": "./bind.js"
@@ -153,6 +157,8 @@
     "daw-widgets.d.ts",
     "chord-pads.js",
     "chord-pads.d.ts",
+    "audition-bar.js",
+    "audition-bar.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",
