@@ -72,7 +72,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#09111a",
       "wellText": "#e6edf6",
       "wellMuted": "#8ea0b8",
-      "inverse": "#0b0d10"
+      "inverse": "#0b0d10",
+      "accentText": "#38bdf8",
+      "wellAccent": "#38bdf8"
     },
     "accent": "#38bdf8",
     "accentAlt": "#a78bfa",
@@ -169,7 +171,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#121214",
       "wellText": "#f0f0f3",
       "wellMuted": "#9b9ba4",
-      "inverse": "#0b0d10"
+      "inverse": "#0b0d10",
+      "accentText": "#f59e0b",
+      "wellAccent": "#f59e0b"
     },
     "accent": "#f59e0b",
     "accentAlt": "#5b8ec9",
@@ -266,7 +270,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#121417",
       "wellText": "#eef1f6",
       "wellMuted": "#a4adb9",
-      "inverse": "#0b0d10"
+      "inverse": "#0b0d10",
+      "accentText": "#ff8a2a",
+      "wellAccent": "#ff8a2a"
     },
     "accent": "#ff8a2a",
     "accentAlt": "#3ec7b8",
@@ -363,7 +369,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#ffffff",
       "wellText": "#1a1c20",
       "wellMuted": "#575b63",
-      "inverse": "#ffffff"
+      "inverse": "#ffffff",
+      "accentText": "#b53f24",
+      "wellAccent": "#953722"
     },
     "accent": "#d94826",
     "accentAlt": "#2463a6",
@@ -460,7 +468,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#060808",
       "wellText": "#e8f0ec",
       "wellMuted": "#7f9390",
-      "inverse": "#0b0d10"
+      "inverse": "#0b0d10",
+      "accentText": "#ffb000",
+      "wellAccent": "#ffb000"
     },
     "accent": "#ffb000",
     "accentAlt": "#1ee6c2",
@@ -558,7 +568,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#0f111a",
       "wellText": "#c0caf5",
       "wellMuted": "#8c96bf",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#7aa2f7",
+      "wellAccent": "#7aa2f7"
     },
     "accent": "#7aa2f7",
     "accentAlt": "#bb9af7",
@@ -655,7 +667,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#181122",
       "wellText": "#f4eee4",
       "wellMuted": "#b8accf",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#ff7edb",
+      "wellAccent": "#ff7edb"
     },
     "accent": "#ff7edb",
     "accentAlt": "#36f9f6",
@@ -752,7 +766,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#191a21",
       "wellText": "#f8f8f2",
       "wellMuted": "#b2bad6",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#ff79c6",
+      "wellAccent": "#ff79c6"
     },
     "accent": "#ff79c6",
     "accentAlt": "#bd93f9",
@@ -849,7 +865,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#ffffff",
       "wellText": "#f8f8f2",
       "wellMuted": "#b5b3a2",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#f86199",
+      "wellAccent": "#f93b80"
     },
     "accent": "#f92672",
     "accentAlt": "#a6e22e",
@@ -946,7 +964,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#1d2021",
       "wellText": "#ebdbb2",
       "wellMuted": "#c2b397",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#fe8019",
+      "wellAccent": "#fe8019"
     },
     "accent": "#fe8019",
     "accentAlt": "#8ec07c",
@@ -1043,7 +1063,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#1e222a",
       "wellText": "#eceff4",
       "wellMuted": "#bcc7d9",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#88c0d0",
+      "wellAccent": "#88c0d0"
     },
     "accent": "#88c0d0",
     "accentAlt": "#81a1c1",
@@ -1140,7 +1162,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#05051b",
       "wellText": "#0fff95",
       "wellMuted": "#95a3f0",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#ff00ff",
+      "wellAccent": "#ff00ff"
     },
     "accent": "#ff00ff",
     "accentAlt": "#00ffff",
@@ -1237,7 +1261,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#001a22",
       "wellText": "#c4d2d2",
       "wellMuted": "#89a0a6",
-      "inverse": "#ffffff"
+      "inverse": "#ffffff",
+      "accentText": "#36a69e",
+      "wellAccent": "#2aa198"
     },
     "accent": "#2aa198",
     "accentAlt": "#268bd2",
@@ -1334,7 +1360,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#ffffff",
       "wellText": "#2e4046",
       "wellMuted": "#4d6167",
-      "inverse": "#ffffff"
+      "inverse": "#ffffff",
+      "accentText": "#216fa6",
+      "wellAccent": "#1e5e8c"
     },
     "accent": "#268bd2",
     "accentAlt": "#2aa198",
@@ -1431,7 +1459,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#1a1d2a",
       "wellText": "#d6dcfa",
       "wellMuted": "#9ea7cc",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#c792ea",
+      "wellAccent": "#c792ea"
     },
     "accent": "#c792ea",
     "accentAlt": "#89ddff",
@@ -1528,7 +1558,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#1b1f24",
       "wellText": "#dcdfe4",
       "wellMuted": "#a5adbc",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#61afef",
+      "wellAccent": "#61afef"
     },
     "accent": "#61afef",
     "accentAlt": "#c678dd",
@@ -1625,7 +1657,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#16161d",
       "wellText": "#dcd7ba",
       "wellMuted": "#aba68f",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#e6c384",
+      "wellAccent": "#e6c384"
     },
     "accent": "#e6c384",
     "accentAlt": "#7e9cd8",
@@ -1722,7 +1756,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#191724",
       "wellText": "#e0def4",
       "wellMuted": "#a29ebd",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#ebbcba",
+      "wellAccent": "#ebbcba"
     },
     "accent": "#ebbcba",
     "accentAlt": "#c4a7e7",
@@ -1819,7 +1855,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#16110f",
       "wellText": "#f1ded0",
       "wellMuted": "#bfa797",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#e7ae52",
+      "wellAccent": "#e7ae52"
     },
     "accent": "#e7ae52",
     "accentAlt": "#9bb7d9",
@@ -1916,7 +1954,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#1c2226",
       "wellText": "#dfd3b8",
       "wellMuted": "#adb8ae",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#a7c080",
+      "wellAccent": "#a7c080"
     },
     "accent": "#a7c080",
     "accentAlt": "#7fbbb3",
@@ -2013,7 +2053,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#12100d",
       "wellText": "#f2eadc",
       "wellMuted": "#b8ac98",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#e8a825",
+      "wellAccent": "#e8a825"
     },
     "accent": "#e8a825",
     "accentAlt": "#38b86a",
@@ -2110,7 +2152,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#ffffff",
       "wellText": "#e8f1f5",
       "wellMuted": "#a4bcc9",
-      "inverse": "#ffffff"
+      "inverse": "#ffffff",
+      "accentText": "#ab3526",
+      "wellAccent": "#de6e61"
     },
     "accent": "#d63e2a",
     "accentAlt": "#2e5f87",
@@ -2207,7 +2251,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#12181f",
       "wellText": "#ece7dc",
       "wellMuted": "#aab9c6",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#f0a63a",
+      "wellAccent": "#f0a63a"
     },
     "accent": "#f0a63a",
     "accentAlt": "#d45266",
@@ -2304,7 +2350,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#040a0a",
       "wellText": "#ddf7f5",
       "wellMuted": "#8bb3b8",
-      "inverse": "#111318"
+      "inverse": "#111318",
+      "accentText": "#32f5e4",
+      "wellAccent": "#32f5e4"
     },
     "accent": "#32f5e4",
     "accentAlt": "#ffaa22",
@@ -2401,7 +2449,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#ffffff",
       "wellText": "#14171c",
       "wellMuted": "#474e59",
-      "inverse": "#ffffff"
+      "inverse": "#ffffff",
+      "accentText": "#ae3b09",
+      "wellAccent": "#92340c"
     },
     "accent": "#ff4f00",
     "accentAlt": "#2563eb",
@@ -2498,7 +2548,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#f5f0e6",
       "wellText": "#14131a",
       "wellMuted": "#464352",
-      "inverse": "#ffffff"
+      "inverse": "#ffffff",
+      "accentText": "#1d4ed8",
+      "wellAccent": "#1c4bcd"
     },
     "accent": "#1d4ed8",
     "accentAlt": "#e03131",
@@ -2573,7 +2625,7 @@ export const THEME_SPEC = Object.freeze({
     "name": "Arrakis Sand",
     "category": "editorial",
     "mode": "light",
-    "description": "Sand + signal: muted desert sandstone slabs, deep brown-black ink, sacred water-blue signal and stilltent dark well.",
+    "description": "Sand + signal: sandstone slabs, deep brown-black ink, water-blue signal fills and Deep Water readable text accents.",
     "surfaces": {
       "canvas": "#a88455",
       "panel": "#c8aa72",
@@ -2595,7 +2647,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#24180f",
       "wellText": "#f0dfbd",
       "wellMuted": "#d9c394",
-      "inverse": "#ffffff"
+      "inverse": "#ffffff",
+      "accentText": "#154050",
+      "wellAccent": "#00c4ff"
     },
     "accent": "#00c4ff",
     "accentAlt": "#255f74",
@@ -2670,7 +2724,7 @@ export const THEME_SPEC = Object.freeze({
     "name": "Stilltent Night",
     "category": "editorial",
     "mode": "dark",
-    "description": "Arrakis dark mode: stilltent espresso-brown panels, warm cream relief, sacred water-blue signal and spice rust.",
+    "description": "Arrakis dark mode: stilltent espresso panels, cream relief, water-blue signal fills and warm Alert Gold text highlights.",
     "surfaces": {
       "canvas": "#24180f",
       "panel": "#382717",
@@ -2692,7 +2746,9 @@ export const THEME_SPEC = Object.freeze({
       "accentInk": "#24180f",
       "wellText": "#f0dfbd",
       "wellMuted": "#d9c394",
-      "inverse": "#24180f"
+      "inverse": "#24180f",
+      "accentText": "#e6b958",
+      "wellAccent": "#00c4ff"
     },
     "accent": "#00c4ff",
     "accentAlt": "#d7a63d",

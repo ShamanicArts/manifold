@@ -178,7 +178,7 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
   - **Editorial / Brand:** `'braun-field'`, `'risograph'`, `'arrakis-sand'`, `'stilltent-night'`.
 - **Full general CSS custom properties** emitted automatically by `applyTheme()`:
   - Surfaces & borders: `--mf-bg`, `--mf-surface`, `--mf-surface-alt`, `--mf-surface-elevated`, `--mf-surface-well`, `--mf-control`, `--mf-control-hover`, `--mf-control-active`, `--mf-border`, `--mf-border-subtle`, `--mf-border-strong`, `--mf-grid`.
-  - Surface-aware ink: `--mf-text`, `--mf-text-muted`, `--mf-text-dim`, `--mf-well-text`, `--mf-well-text-muted`, `--mf-ink-inverse`, `--mf-accent-ink`.
+  - Surface-aware ink: `--mf-text`, `--mf-text-muted`, `--mf-text-dim`, `--mf-well-text`, `--mf-well-text-muted`, `--mf-accent-text`, `--mf-well-accent`, `--mf-ink-inverse`, `--mf-accent-ink`.
   - Interaction & elevation: `--mf-accent`, `--mf-accent-alt`, `--mf-accent-soft`, `--mf-accent-glow`, `--mf-selection`, `--mf-selection-border`, `--mf-focus`, `--mf-shadow`, `--mf-shadow-lg`.
   - Full 7-color semantic palette + track backgrounds: `--mf-blue`, `--mf-cyan`, `--mf-violet`, `--mf-pink`, `--mf-amber`, `--mf-green`, `--mf-red`, `--mf-palette-*`, `--mf-*-bg`, plus status aliases `--mf-live`, `--mf-warn`, `--mf-err`.
   - Audio visualization tokens: `--mf-meter-low`, `--mf-meter-mid`, `--mf-meter-hot`, `--mf-band-low`, `--mf-band-mid`, `--mf-band-high`.

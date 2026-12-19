@@ -9,7 +9,11 @@ export { BrowserDeviceHost };
 
 // An AudioNode already identifies its context. Only a standalone instrument
 // needs a new one, and only that instrument may close it.
-async function start(device, { context, output, ...options }, inputs = []) {
+async function start(
+  device,
+  { context, output, latencyHint = 'playback', sampleRate, ...options },
+  inputs = [],
+) {
   const shared = context ?? inputs[0]?.source.context ?? output?.context;
   if (
     inputs.some(({ source }) => source.context !== shared) ||
@@ -17,7 +21,10 @@ async function start(device, { context, output, ...options }, inputs = []) {
   )
     throw new TypeError('Use the same AudioContext for the input, output and device');
 
-  const audio = shared ?? new AudioContext();
+  const contextOptions = {};
+  if (latencyHint !== undefined) contextOptions.latencyHint = latencyHint;
+  if (sampleRate !== undefined) contextOptions.sampleRate = sampleRate;
+  const audio = shared ?? new AudioContext(contextOptions);
   let host, closing;
   async function dispose() {
     try {

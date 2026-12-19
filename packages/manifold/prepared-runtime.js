@@ -5,6 +5,12 @@ import { WORKSPACE_TYPES, configuredWorkspaceType } from './workspace-types.js';
 import { resourceTransfers } from './resource-history.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
 import { createSharedControlRing } from './sab-ring.js';
+import {
+  createTelemetryBank,
+  readMeterSlot,
+  readTapSlot,
+  resetTelemetryBank,
+} from './sab-telemetry.js';
 // The caller owns its source and may already have disconnected this exact route.
 function disconnectOwnedRoute(source, destination, ...ports) {
   try {
@@ -272,6 +278,7 @@ export class PreparedGraphRuntime {
     this.commandTail = Promise.resolve();
     this.control = new Int32Array(new SharedArrayBuffer(18 * 4));
     this.controlRing = createSharedControlRing(512);
+    this.telemetry = createTelemetryBank();
     this.closePromise = null;
     this.compilerFailed = false;
     this.processorFailed = false;
@@ -495,6 +502,7 @@ export class PreparedGraphRuntime {
           memory: this.memory,
           control: this.control.buffer,
           controlRing: this.controlRing?.buffer ?? null,
+          telemetry: this.telemetry?.buffer ?? null,
         },
       });
       this.node.port.onmessage = ({ data }) => {
@@ -540,6 +548,7 @@ export class PreparedGraphRuntime {
     if (this.pendingPublication?.requestId === published) {
       this.current = this.pendingPublication;
       this.pendingPublication = null;
+      resetTelemetryBank(this.telemetry);
     }
     return this.current;
   }
@@ -830,8 +839,22 @@ export class PreparedGraphRuntime {
   async readNodeMeters(nodeId, count = 8) {
     if (!this.ready || this.closed || !Number.isInteger(nodeId))
       throw new Error('Prepared graph host is not ready');
+    if (this.telemetry) {
+      const fast = readMeterSlot(this.telemetry, nodeId, count, Atomics.load(this.control, 0));
+      if (fast) return fast;
+    }
     const res = await this.send(this.node.port, { type: 'node-meters', nodeId, count });
     return Float32Array.from(res?.values ?? []);
+  }
+  readAudioTap(nodeId, frames = 512) {
+    if (!this.ready || this.closed || !Number.isInteger(nodeId) || !this.telemetry) return null;
+    return readTapSlot(
+      this.telemetry,
+      nodeId,
+      frames,
+      Atomics.load(this.control, 0),
+      this.context?.sampleRate || 48000,
+    );
   }
   async exportNodeResource(nodeId, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
     if (!this.ready || this.closed || !Number.isInteger(nodeId))

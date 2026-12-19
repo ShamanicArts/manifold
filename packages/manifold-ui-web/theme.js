@@ -373,6 +373,8 @@ function buildThemePreset(raw, renderers = {}) {
   const wellMuted =
     raw.ink.wellMuted ??
     (wellLight === panelLight ? raw.ink.muted : wellLight ? '#4a505c' : '#a4b5c4');
+  const accentText = raw.ink.accentText ?? raw.accent;
+  const wellAccent = raw.ink.wellAccent ?? raw.accent;
   const inverse = raw.ink.inverse ?? '#ffffff';
   const meter = raw.meter ?? {
     low: raw.status.live,
@@ -391,7 +393,7 @@ function buildThemePreset(raw, renderers = {}) {
     mode,
     description: raw.description,
     surfaces: Object.freeze({ ...raw.surfaces, elevated, borderSubtle }),
-    ink: Object.freeze({ ...raw.ink, wellText, wellMuted, inverse }),
+    ink: Object.freeze({ ...raw.ink, wellText, wellMuted, accentText, wellAccent, inverse }),
     accent: raw.accent,
     accentAlt: raw.accentAlt,
     status: Object.freeze({ ...raw.status }),
@@ -457,6 +459,8 @@ function normalizeOverrides(overrides = {}) {
   if (typeof overrides.textMuted === 'string') ink.muted = overrides.textMuted;
   if (typeof overrides.textDim === 'string') ink.dim = overrides.textDim;
   if (typeof overrides.accentInk === 'string') ink.accentInk = overrides.accentInk;
+  if (typeof overrides.accentText === 'string') ink.accentText = overrides.accentText;
+  if (typeof overrides.wellAccent === 'string') ink.wellAccent = overrides.wellAccent;
   if (typeof overrides.wellText === 'string') ink.wellText = overrides.wellText;
   if (typeof overrides.wellMuted === 'string') ink.wellMuted = overrides.wellMuted;
   if (typeof overrides.inkInverse === 'string') ink.inverse = overrides.inkInverse;
@@ -621,6 +625,8 @@ function writeCssTokens(element, theme) {
   s.setProperty('--mf-accent', theme.accent);
   s.setProperty('--mf-accent-alt', theme.accentAlt);
   s.setProperty('--mf-accent-ink', theme.ink.accentInk);
+  s.setProperty('--mf-accent-text', theme.ink.accentText ?? theme.accent);
+  s.setProperty('--mf-well-accent', theme.ink.wellAccent ?? theme.accent);
   s.setProperty('--mf-accent-soft', withAlpha(theme.accent, isLight ? 0.14 : 0.16));
   s.setProperty('--mf-accent-glow', withAlpha(theme.accent, glow));
   s.setProperty('--mf-selection', withAlpha(theme.accent, isLight ? 0.16 : 0.2));

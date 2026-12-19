@@ -468,6 +468,8 @@ export class BrowserDeviceHost {
     this.#requireReady();
     const nodeId = this.#resolveNodeId(processorOrKey, 'readTap');
     const clampedFrames = Math.max(16, Math.min(1024, Math.round(frames)));
+    const fast = this.#host.readAudioTap?.(nodeId, clampedFrames);
+    if (fast) return fast;
     const offset = Math.max(0, 1024 - clampedFrames);
     const [meters, exported] = await Promise.all([
       this.#host.readNodeMeters(nodeId, 5),

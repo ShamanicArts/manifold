@@ -3,6 +3,23 @@
 // allocation happen only in port.onmessage, never inside process().
 const CAPACITY = 2048;
 
+// Lock-free SAB telemetry layout (must match packages/manifold/sab-telemetry.js)
+const TELEMETRY_HEADER_WORDS = 4;
+const METER_SLOT_COUNT = 16;
+const METER_MAX_BANDS = 32;
+const METER_SLOT_HEADER_WORDS = 4;
+const METER_SLOT_WORDS = METER_SLOT_HEADER_WORDS + METER_MAX_BANDS * 2;
+const TAP_SLOT_COUNT = 4;
+const TAP_MAX_FRAMES = 1024;
+const TAP_META_FLOATS = 8;
+const TAP_HALF_FLOATS = TAP_META_FLOATS + TAP_MAX_FRAMES * 2;
+const TAP_SLOT_HEADER_WORDS = 4;
+const TAP_SLOT_WORDS = TAP_SLOT_HEADER_WORDS + TAP_HALF_FLOATS * 2;
+const METER_BASE_WORD = TELEMETRY_HEADER_WORDS;
+const TAP_BASE_WORD = METER_BASE_WORD + METER_SLOT_COUNT * METER_SLOT_WORDS;
+const TELEMETRY_ACTIVE_WINDOW_BLOCKS = 180;
+const TELEMETRY_PUBLISH_STRIDE = 4;
+
 let multiMemModuleUnshared = undefined;
 let multiMemModuleShared = undefined;
 function makeMultiMemCopier(coreMem, modMem) {
@@ -422,10 +439,16 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.processAllocations = 0;
     this.processDeallocations = 0;
     this.memory = options.processorOptions.memory;
+    this.memBuffer = null;
+    this.memF32 = null;
     this.control = new Int32Array(options.processorOptions.control);
     const ringBuf = options.processorOptions.controlRing;
     this.ringWords = ringBuf ? new Int32Array(ringBuf) : null;
     this.ringMask = this.ringWords ? (this.ringWords[2] | 0) - 1 : 0;
+    const telBuf = options.processorOptions.telemetry;
+    this.telemetryI32 = telBuf ? new Int32Array(telBuf) : null;
+    this.telemetryF32 = telBuf ? new Float32Array(telBuf) : null;
+    this.telemetryTick = 0;
     this.ringScratchF32 = new Float32Array(1);
     this.ringScratchI32 = new Int32Array(this.ringScratchF32.buffer);
     this.eventCapacity = 256;
@@ -891,7 +914,7 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             const ptr = this.wasm.manifold_prepared_resource_export_ptr(handle) >>> 2;
             const metaLen = this.wasm.manifold_prepared_resource_export_meta_len(handle) >>> 0;
             const dataLen = this.wasm.manifold_prepared_resource_export_data_len(handle) >>> 0;
-            const mem = new Float32Array(this.memory.buffer);
+            const mem = this.syncMem();
             const meta = mem.slice(ptr, ptr + metaLen);
             const out = mem.slice(ptr + metaLen, ptr + metaLen + dataLen);
             this.port.postMessage(
@@ -1022,6 +1045,76 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.eventNotes[to] = this.eventNotes[from];
     this.eventVelocities[to] = this.eventVelocities[from];
     this.eventValues[to] = this.eventValues[from];
+  }
+  syncMem() {
+    const buf = this.memory.buffer;
+    if (buf !== this.memBuffer) {
+      this.memBuffer = buf;
+      this.memF32 = new Float32Array(buf);
+    }
+    return this.memF32;
+  }
+  publishTelemetry(active, audioBlock) {
+    const i32 = this.telemetryI32;
+    const f32 = this.telemetryF32;
+    if (!i32 || !f32 || !active) return;
+    const handle = active.handle;
+    const wasm = this.wasm;
+
+    for (let s = 0; s < METER_SLOT_COUNT; s++) {
+      const base = METER_BASE_WORD + s * METER_SLOT_WORDS;
+      const nodeId = Atomics.load(i32, base);
+      if (nodeId <= 0) continue;
+      const lastRead = Atomics.load(i32, base + 2);
+      if (audioBlock - lastRead > TELEMETRY_ACTIVE_WINDOW_BLOCKS) continue;
+      let count = Atomics.load(i32, base + 1);
+      if (count < 1) continue;
+      if (count > METER_MAX_BANDS) count = METER_MAX_BANDS;
+      const nextSeq = ((Atomics.load(i32, base + 3) >>> 0) + 1) >>> 0 || 1;
+      const halfOffset = base + METER_SLOT_HEADER_WORDS + (nextSeq & 1) * METER_MAX_BANDS;
+      for (let b = 0; b < count; b++) {
+        f32[halfOffset + b] = wasm.manifold_prepared_node_meter(handle, nodeId, b);
+      }
+      Atomics.store(i32, base + 3, nextSeq | 0);
+    }
+
+    for (let s = 0; s < TAP_SLOT_COUNT; s++) {
+      const base = TAP_BASE_WORD + s * TAP_SLOT_WORDS;
+      const nodeId = Atomics.load(i32, base);
+      if (nodeId <= 0) continue;
+      const lastRead = Atomics.load(i32, base + 2);
+      if (audioBlock - lastRead > TELEMETRY_ACTIVE_WINDOW_BLOCKS) continue;
+      let reqFrames = Atomics.load(i32, base + 1);
+      if (reqFrames < 16) reqFrames = 16;
+      if (reqFrames > TAP_MAX_FRAMES) reqFrames = TAP_MAX_FRAMES;
+      const offset = TAP_MAX_FRAMES - reqFrames;
+      const ok =
+        wasm.manifold_prepared_resource_export(handle, nodeId, 0, 1, offset, 3, reqFrames * 2) ===
+        1;
+      if (!ok) continue;
+      const ptr = wasm.manifold_prepared_resource_export_ptr(handle) >>> 2;
+      const metaLen = wasm.manifold_prepared_resource_export_meta_len(handle) >>> 0;
+      const dataLen = wasm.manifold_prepared_resource_export_data_len(handle) >>> 0;
+      const mem = this.syncMem();
+      const availFrames = dataLen >>> 1 < reqFrames ? dataLen >>> 1 : reqFrames;
+      const nextSeq = ((Atomics.load(i32, base + 3) >>> 0) + 1) >>> 0 || 1;
+      const halfBase = base + TAP_SLOT_HEADER_WORDS + (nextSeq & 1) * TAP_HALF_FLOATS;
+      f32[halfBase] = metaLen > 0 ? mem[ptr] : 0;
+      f32[halfBase + 1] = wasm.manifold_prepared_node_meter(handle, nodeId, 0) || 0;
+      f32[halfBase + 2] = wasm.manifold_prepared_node_meter(handle, nodeId, 1) || 0;
+      f32[halfBase + 3] = wasm.manifold_prepared_node_meter(handle, nodeId, 2) || 0;
+      f32[halfBase + 4] = wasm.manifold_prepared_node_meter(handle, nodeId, 3) || 0;
+      f32[halfBase + 5] = wasm.manifold_prepared_node_meter(handle, nodeId, 4) || 0;
+      f32[halfBase + 6] = availFrames;
+      f32[halfBase + 7] = 0;
+      const srcBase = ptr + metaLen;
+      const dstBase = halfBase + TAP_META_FLOATS;
+      const samples = availFrames * 2;
+      for (let i = 0; i < samples; i++) {
+        f32[dstBase + i] = mem[srcBase + i];
+      }
+      Atomics.store(i32, base + 3, nextSeq | 0);
+    }
   }
   publishParameters(active) {
     const sequence = (Atomics.load(active.parameterControl, 0) + 1) >>> 0;
@@ -1252,6 +1345,10 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       }
       Atomics.add(this.control, 8, 1);
       if (succeeded) {
+        this.telemetryTick++;
+        if (this.telemetryI32 && this.telemetryTick % TELEMETRY_PUBLISH_STRIDE === 0) {
+          this.publishTelemetry(active, Atomics.load(this.control, 0) + 1);
+        }
         if (this.deglitchArmed) {
           let offset = 0;
           let flatCh = 0;

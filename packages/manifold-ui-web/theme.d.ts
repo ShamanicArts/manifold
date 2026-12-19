@@ -56,8 +56,10 @@ export interface ThemeInk {
   readonly muted: string;
   readonly dim: string;
   readonly accentInk: string;
+  readonly accentText: string;
   readonly wellText: string;
   readonly wellMuted: string;
+  readonly wellAccent: string;
   readonly inverse: string;
 }
 
