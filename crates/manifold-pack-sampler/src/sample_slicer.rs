@@ -431,14 +431,26 @@ impl SampleSlicer {
             release_ms: slice.release_ms.clamp(0.0, 400.0),
             stretch: slice.stretch.clamp(0.25, 2.0),
         };
-        // Live-update sounding voices playing this slice so dragging filter/pitch/stretch responds immediately
+        // Live-update sounding voices playing this slice so dragging filter/pitch/stretch/env responds immediately
         let pitch_ratio = 2.0f64.powf((self.slices[index].pitch_semitones as f64) / 12.0);
         let rate_ratio = (self.source_rate as f64 / self.output_rate as f64) * pitch_ratio;
+        let attack_ms = if self.slices[index].attack_ms > 0.1 {
+            self.slices[index].attack_ms
+        } else {
+            self.attack_ms
+        };
+        let release_ms = if self.slices[index].release_ms > 0.5 {
+            self.slices[index].release_ms
+        } else {
+            self.release_ms
+        };
         for v in &mut self.voices {
             if v.stage != VoiceStage::Idle && v.slice_index == index {
                 v.filter = self.slices[index].filter;
                 v.stretch = self.slices[index].stretch;
                 v.rate_ratio = rate_ratio;
+                v.attack_ms = attack_ms;
+                v.release_ms = release_ms;
             }
         }
         true
@@ -483,11 +495,15 @@ impl SampleSlicer {
         }
         let pitch_ratio = 2.0f64.powf((p as f64) / 12.0);
         let rate_ratio = (self.source_rate as f64 / self.output_rate as f64) * pitch_ratio;
+        let live_attack = if a > 0.1 { a } else { self.attack_ms };
+        let live_release = if r > 0.5 { r } else { self.release_ms };
         for v in &mut self.voices {
             if v.stage != VoiceStage::Idle {
                 v.filter = f;
                 v.stretch = st;
                 v.rate_ratio = rate_ratio;
+                v.attack_ms = live_attack;
+                v.release_ms = live_release;
             }
         }
         true
@@ -969,7 +985,7 @@ impl SampleSlicer {
 
             let attack_step = 1.0 / ((voice.attack_ms * 0.001 * sr).max(1.0));
             let release_step = 1.0 / ((voice.release_ms * 0.001 * sr).max(1.0));
-            let end_fade_frames = (voice.release_ms * 0.001 * self.source_rate) as f64;
+            let buf_edge_frames = (1.5 * 0.001 * self.source_rate) as f64;
 
             match voice.stage {
                 VoiceStage::Attack => {
@@ -1019,8 +1035,14 @@ impl SampleSlicer {
                 let mode_grain_len = ((mode_grain_ms * 0.001) * f64::from(sr)).max(64.0);
                 let mode_grain_inc = 1.0 / mode_grain_len;
                 let dir = if voice.reverse { -1.0 } else { 1.0 };
-                let lo = voice.start_frame;
-                let hi = (voice.end_frame - 1.0).max(lo);
+                let (lo, hi) = if matches!(voice.stage, VoiceStage::Release | VoiceStage::Choke) {
+                    (0.0, (frames_f64 - 1.0).max(0.0))
+                } else {
+                    (
+                        voice.start_frame,
+                        (voice.end_frame - 1.0).max(voice.start_frame),
+                    )
+                };
 
                 let ph_a = voice.grain_phase;
                 let ph_b = (ph_a + 0.5).fract();
@@ -1113,13 +1135,13 @@ impl SampleSlicer {
             let edge_gain = if self.scratch_engage || self.loop_slice {
                 1.0
             } else {
-                let dist_to_end = if voice.reverse {
-                    (voice.position - voice.start_frame).max(0.0)
+                let dist_to_buf_end = if voice.reverse {
+                    voice.position.max(0.0)
                 } else {
-                    (voice.end_frame - 1.0 - voice.position).max(0.0)
+                    (frames_f64 - 1.0 - voice.position).max(0.0)
                 };
-                if end_fade_frames > 1.0 && dist_to_end < end_fade_frames {
-                    (dist_to_end / end_fade_frames) as f32
+                if buf_edge_frames > 1.0 && dist_to_buf_end < buf_edge_frames {
+                    (dist_to_buf_end / buf_edge_frames) as f32
                 } else {
                     1.0
                 }
@@ -1158,26 +1180,32 @@ impl SampleSlicer {
                 let step = voice.rate_ratio * speed_mult * cursor_scale;
                 if voice.reverse {
                     voice.position -= step;
-                    if voice.position <= voice.start_frame {
-                        if self.loop_slice
-                            && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
-                        {
+                    if voice.position <= 0.0 {
+                        voice.position = 0.0;
+                        voice.stage = VoiceStage::Idle;
+                    } else if voice.position <= voice.start_frame
+                        && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
+                    {
+                        if self.loop_slice {
                             let span = (voice.end_frame - voice.start_frame).max(1.0);
                             voice.position += span;
                         } else {
-                            voice.stage = VoiceStage::Idle;
+                            voice.stage = VoiceStage::Release;
                         }
                     }
                 } else {
                     voice.position += step;
-                    if voice.position >= voice.end_frame - 1.0 {
-                        if self.loop_slice
-                            && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
-                        {
+                    if voice.position >= frames_f64 - 1.0 {
+                        voice.position = frames_f64 - 1.0;
+                        voice.stage = VoiceStage::Idle;
+                    } else if voice.position >= voice.end_frame - 1.0
+                        && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
+                    {
+                        if self.loop_slice {
                             let span = (voice.end_frame - voice.start_frame).max(1.0);
                             voice.position -= span;
                         } else {
-                            voice.stage = VoiceStage::Idle;
+                            voice.stage = VoiceStage::Release;
                         }
                     }
                 }
@@ -1496,5 +1524,58 @@ mod tests {
             }
             assert!(peak > 0.15, "mode {mode} produced silent output: {peak}");
         }
+    }
+
+    #[test]
+    fn longer_release_produces_longer_audible_tail_past_slice_end() {
+        // 16 equal slices on a 1.6s 48kHz tone => each slice is 4,800 frames (100 ms).
+        let measure = |release_ms: f32| -> (f32, f32, f32) {
+            let mut slicer = SampleSlicer::new(48_000.0);
+            assert!(slicer.load_stereo(make_tone_break(76_800, 330.0), 48_000.0));
+            assert!(slicer.set_equal_slices(16));
+            assert!(slicer.set_all_slices_sculpt(0.0, 1.0, release_ms, 1.0, 0.0, 1.0));
+            slicer.event(EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 127,
+            });
+            let mut body_sq = 0.0f32;
+            let mut tail_sq = 0.0f32;
+            let mut body_n = 0usize;
+            let mut tail_n = 0usize;
+            for i in 0..12_000 {
+                let [l, _] = slicer.process_sample(None);
+                if (480..4_500).contains(&i) {
+                    body_sq += l * l;
+                    body_n += 1;
+                } else if (6_000..9_600).contains(&i) {
+                    tail_sq += l * l;
+                    tail_n += 1;
+                }
+            }
+            let body_rms = (body_sq / body_n as f32).sqrt();
+            let tail_rms = (tail_sq / tail_n as f32).sqrt();
+            let active_after_250ms = slicer.meter(2).unwrap_or(0.0);
+            (body_rms, tail_rms, active_after_250ms)
+        };
+
+        let (short_body, short_tail, short_active) = measure(5.0);
+        let (long_body, long_tail, long_active) = measure(250.0);
+
+        // Long release must NOT attenuate the slice body!
+        assert!(
+            (long_body - short_body).abs() < 0.02,
+            "long release attenuated slice body: short={short_body} long={long_body}"
+        );
+        // Short release (5 ms) must already be completely silent 25..100 ms past slice end.
+        assert!(
+            short_tail < 1e-4 && short_active == 0.0,
+            "short release did not end cleanly: tail={short_tail} active={short_active}"
+        );
+        // Long release (250 ms) must ring strongly past slice end and still be active at 250 ms total (150 ms into tail).
+        assert!(
+            long_tail > 0.25 && long_active == 1.0,
+            "long release did not sustain tail past slice end: tail={long_tail} active={long_active}"
+        );
     }
 }
