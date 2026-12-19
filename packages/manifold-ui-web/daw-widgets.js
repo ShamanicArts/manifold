@@ -314,10 +314,10 @@ export function mountTimeline(element, spec = {}) {
     const panelAlt = theme.surfaces.panelAlt;
     const border = theme.surfaces.border;
     const gridCol = theme.surfaces.grid;
-    const text = theme.ink.text;
-    const muted = theme.ink.muted;
+    const text = theme.ink.wellText ?? theme.ink.text;
+    const muted = theme.ink.wellMuted ?? theme.ink.muted;
     const accent = theme.accent || resolveColor(theme, 'cyan', '#38bdf8');
-    const playheadCol = isLight ? theme.ink.text : '#f8fafc';
+    const playheadCol = text;
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, lay.width, lay.height);
@@ -848,9 +848,9 @@ export function mountAutomationCurve(element, spec = {}) {
     const bg = theme.surfaces.well;
     const border = theme.surfaces.border;
     const gridCol = theme.surfaces.grid;
-    const muted = theme.ink.muted;
+    const muted = theme.ink.wellMuted ?? theme.ink.muted;
     const col = resolveColor(theme, spec.palette, theme.accent || '#38bdf8');
-    const playheadCol = isLight ? theme.ink.text : '#ffffff';
+    const playheadCol = theme.ink.wellText ?? theme.ink.text;
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);

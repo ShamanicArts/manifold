@@ -1728,7 +1728,8 @@ impl ProjectView {
                     };
                     let track_bg = color(&component.style.background, default_track);
                     let fill_col = pair.colour;
-                    let text_color = color(&component.style.text, self.theme.text);
+                    let text_color =
+                        color(&component.style.text, self.theme.contrast_ink(track_bg));
                     painter.rect_filled(rect, r, track_bg);
                     let t = widgets::value_to_norm(value, parameter.min, parameter.max, &component.scale);
                     if self.theme.track_style == theme::TrackStyle::Grooved {

@@ -214,7 +214,7 @@ export function mountSpectrum(element, spec = {}) {
     ctx.strokeStyle = theme.surfaces.grid;
     ctx.lineWidth = 1;
     ctx.font = `500 8.5px ${theme.typography.mono}`;
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     for (const f of freqs) {
@@ -251,7 +251,7 @@ export function mountSpectrum(element, spec = {}) {
         ctx.moveTo(padL, gy);
         ctx.lineTo(w - padR, gy);
         ctx.stroke();
-        ctx.fillStyle = theme.ink.dim;
+        ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
         ctx.fillText(String(db), padL - 4, gy);
       }
 
@@ -311,7 +311,7 @@ export function mountSpectrum(element, spec = {}) {
       const u = (hoverX - padL) / gw;
       const hz = xToFreq(hoverX - padL, gw);
       const db = sampleSmoothedAtLog(u);
-      ctx.strokeStyle = withAlpha(theme.ink.text, 0.45);
+      ctx.strokeStyle = withAlpha(theme.ink.wellText ?? theme.ink.text, 0.45);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(hoverX + 0.5, padT);
@@ -328,7 +328,7 @@ export function mountSpectrum(element, spec = {}) {
     ctx.fillStyle = primary;
     ctx.fillText(title, 6, 4);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(readout, w - 6, 4);
     ctx.textAlign = 'left';
 
@@ -475,7 +475,7 @@ export function mountVectorscope(element, spec = {}) {
 
     // Axis corner markers (L / R / M)
     ctx.font = `600 8px ${theme.typography.mono}`;
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('L', cx - diag - 7, cy - diag - 3);
@@ -532,23 +532,23 @@ export function mountVectorscope(element, spec = {}) {
         corrCol,
       );
     }
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.fillRect(Math.round(midX), barY - 1, 1, barH + 2);
 
     ctx.font = `600 8px ${theme.typography.mono}`;
     ctx.textBaseline = 'top';
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.textAlign = 'left';
     ctx.fillText('-1', barX, barY + barH + 1);
     ctx.textAlign = 'center';
-    ctx.fillStyle = hasSignal ? corrCol : theme.ink.dim;
+    ctx.fillStyle = hasSignal ? corrCol : (theme.ink.wellMuted ?? theme.ink.dim);
     ctx.fillText(
       hasSignal ? `Φ ${correlation >= 0 ? '+' : ''}${correlation.toFixed(2)}` : 'Φ 0.00',
       midX,
       barY + barH + 1,
     );
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.fillText('+1', barX + barW, barY + barH + 1);
 
     // Header
@@ -558,7 +558,7 @@ export function mountVectorscope(element, spec = {}) {
     ctx.fillStyle = primary;
     ctx.fillText(title, 6, 4);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(hasSignal ? `W ${Math.round(widthPct)}%` : 'IDLE', w - 6, 4);
     ctx.textAlign = 'left';
 
@@ -691,13 +691,16 @@ export function mountDynamicsHistory(element, spec = {}) {
       ctx.moveTo(padL, gy);
       ctx.lineTo(padL + gw, gy);
       ctx.stroke();
-      ctx.fillStyle = theme.ink.dim;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
       ctx.fillText(String(db), padL - 4, gy);
     }
 
     // Input silhouette (subtle background)
     const bottomY = padT + gh;
-    ctx.fillStyle = withAlpha(theme.ink.muted, theme.mode === 'light' ? 0.18 : 0.14);
+    ctx.fillStyle = withAlpha(
+      theme.ink.wellMuted ?? theme.ink.muted,
+      theme.mode === 'light' ? 0.18 : 0.14,
+    );
     ctx.beginPath();
     ctx.moveTo(padL, bottomY);
     for (let i = 0; i < capacity; i++) {
@@ -736,7 +739,7 @@ export function mountDynamicsHistory(element, spec = {}) {
 
     // Threshold / ceiling dashed line
     const threshY = Math.round(dbToY(thresholdDb)) + 0.5;
-    ctx.strokeStyle = withAlpha(theme.ink.muted, 0.55);
+    ctx.strokeStyle = withAlpha(theme.ink.wellMuted ?? theme.ink.muted, 0.55);
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.moveTo(padL, threshY);
@@ -780,8 +783,8 @@ export function mountDynamicsHistory(element, spec = {}) {
       ctx.stroke();
 
       const rows = [
-        ['LUFS-M', `${lufsM.toFixed(1)}`, theme.ink.text],
-        ['LUFS-S', `${lufsS.toFixed(1)}`, theme.ink.muted],
+        ['LUFS-M', `${lufsM.toFixed(1)}`, theme.ink.wellText ?? theme.ink.text],
+        ['LUFS-S', `${lufsS.toFixed(1)}`, theme.ink.wellMuted ?? theme.ink.muted],
         [
           'TRUE PK',
           `${truePeakDb.toFixed(1)}`,
@@ -795,7 +798,7 @@ export function mountDynamicsHistory(element, spec = {}) {
         const [lbl, val, col] = rows[i];
         const ry = padT + i * stepY + 2;
         ctx.font = `600 7.5px ${theme.typography.mono}`;
-        ctx.fillStyle = theme.ink.dim;
+        ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
         ctx.textBaseline = 'top';
         ctx.fillText(lbl, rx + 2, ry);
         ctx.font = `700 10.5px ${theme.typography.mono}`;
@@ -811,7 +814,7 @@ export function mountDynamicsHistory(element, spec = {}) {
     ctx.fillStyle = grCol;
     ctx.fillText(title, 6, 4);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(`THR ${thresholdDb.toFixed(1)} dB`, padL + gw, 4);
     ctx.textAlign = 'left';
 

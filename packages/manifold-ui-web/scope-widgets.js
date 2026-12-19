@@ -146,7 +146,7 @@ export function mountOscilloscope(element, spec = {}) {
 
     // Y-axis amplitude labels (+1, 0, -1)
     ctx.font = `600 8px ${theme.typography.mono}`;
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.fillText('+1.0', padL - 4, padT + 4);
@@ -227,7 +227,7 @@ export function mountOscilloscope(element, spec = {}) {
     ctx.fillStyle = colA;
     ctx.fillText(frozen ? `${title} · HOLD` : title, 8, 12);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     const hzText = hz > 15 ? `${hz.toFixed(0)} Hz · ` : '';
     const rightText =
       hasSignal && peak > 1e-4 ? `${hzText}PK ${peak.toFixed(2)} · ${zoom.toFixed(1)}×` : 'IDLE';
@@ -335,7 +335,7 @@ export function mountLoudnessMeter(element, spec = {}) {
     ctx.fillStyle = colAccent;
     ctx.fillText(title, 8, 12);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.fillText(`TARGET ${targetLufs.toFixed(0)} LUFS · LRA ${lra.toFixed(1)} LU`, w - 8, 12);
     ctx.textAlign = 'left';
 
@@ -380,7 +380,7 @@ export function mountLoudnessMeter(element, spec = {}) {
       ctx.lineWidth = 1;
       ctx.strokeRect(bx + 0.5, topY + 0.5, barW - 1, meterH - 1);
 
-      ctx.fillStyle = theme.ink.muted;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
       ctx.font = `700 8.5px ${theme.typography.mono}`;
       ctx.textAlign = 'center';
       ctx.fillText(b.key, bx + barW / 2, botY + 11);
@@ -446,7 +446,7 @@ export function mountLoudnessMeter(element, spec = {}) {
       ctx.stroke();
 
       ctx.font = `700 7.5px ${theme.typography.mono}`;
-      ctx.fillStyle = theme.ink.dim;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
       ctx.fillText(row.label, rx + 5, ry + rowH * 0.36);
 
       ctx.font = `700 12px ${theme.typography.mono}`;
@@ -549,7 +549,7 @@ export function mountTransferPlot(element, spec = {}) {
       ctx.stroke();
 
       if ([20, 100, 500, 1000, 5000, 20000].includes(f)) {
-        ctx.fillStyle = theme.ink.dim;
+        ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
         ctx.textAlign = 'center';
         ctx.fillText(f >= 1000 ? `${f / 1000}k` : String(f), x, padT + gh + 10);
       }
@@ -569,7 +569,7 @@ export function mountTransferPlot(element, spec = {}) {
     const steps = 128;
     if (mode === 'bode') {
       // Y-axis dB labels (+18, 0, -36 dB)
-      ctx.fillStyle = theme.ink.dim;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
       ctx.textAlign = 'right';
       ctx.fillText('+18', padL - 4, padT + 4);
       ctx.fillText('  0', padL - 4, padT + gh * 0.35);
@@ -618,7 +618,7 @@ export function mountTransferPlot(element, spec = {}) {
     } else {
       // 3-band FDN RT60 decay seconds vs frequency
       const maxSec = Math.max(6, Math.ceil(Math.max(rt60Low, rt60Mid, rt60High) + 1));
-      ctx.fillStyle = theme.ink.dim;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
       ctx.textAlign = 'right';
       ctx.fillText(`${maxSec}s`, padL - 4, padT + 4);
       ctx.fillText(`${(maxSec / 2).toFixed(1)}s`, padL - 4, padT + gh / 2);
@@ -652,7 +652,7 @@ export function mountTransferPlot(element, spec = {}) {
     ctx.fillStyle = mode === 'bode' ? colMag : theme.accentAlt;
     ctx.fillText(title, 8, 12);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(
       mode === 'bode'
         ? `MAG + PHASE · FC ${Math.round(cutoffHz)} Hz · Q ${(0.5 + resonance * 7.5).toFixed(1)}`

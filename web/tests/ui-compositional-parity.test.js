@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import { createInstrument, oscillator, svf, gain, eq8, foaEncoder, foaBinaural } from '@shamanicarts/manifold';
 import { lowerDevice } from '@shamanicarts/manifold/graph';
 import { buildDiatonicChordPads } from '../../packages/manifold/ui-compose.js';
-import { createTheme, THEME_PRESETS } from '@shamanicarts/manifold-ui-web/theme';
+import {
+  contrastInk,
+  createTheme,
+  isLightColor,
+  listThemes,
+  registerTheme,
+  THEME_PRESETS,
+} from '@shamanicarts/manifold-ui-web/theme';
 import { THEME_SPEC, UI_METRICS } from '../../packages/manifold-ui-web/ui-spec.generated.js';
 
 function walkTree(list, fn) {
@@ -141,4 +148,33 @@ test('generated UI spec and custom theme overrides match canonical tokens', () =
   const pads = buildDiatonicChordPads({ root: 'F#', scale: 'dorian', chordSet: 'extended-11ths' });
   assert.equal(pads.length, 7);
   assert.equal(pads[0].degree, 'i');
+
+  // Contrast-safe well & hybrid light-shell + dark-well theme parity (e.g. mpc-cream, arrakis-sand)
+  for (const id of Object.keys(THEME_PRESETS)) {
+    const t = THEME_PRESETS[id];
+    assert.ok(t.ink.wellText && t.ink.wellMuted, `${id} has wellText and wellMuted`);
+    assert.ok(t.bands?.low && t.bands?.mid && t.bands?.high, `${id} has 3-band tokens`);
+    assert.ok(t.meter?.low && t.meter?.mid && t.meter?.hot, `${id} has meter tokens`);
+    assert.notEqual(
+      isLightColor(t.ink.wellText),
+      isLightColor(t.surfaces.well),
+      `${id} wellText contrasts with well`,
+    );
+  }
+  const mpc = THEME_PRESETS['mpc-cream'];
+  assert.equal(mpc.mode, 'light');
+  assert.equal(isLightColor(mpc.surfaces.well), false, 'mpc-cream keeps a dark LCD well');
+  assert.equal(isLightColor(mpc.ink.wellText), true, 'mpc-cream wellText is bright backlit ink');
+  assert.equal(
+    isLightColor(contrastInk(mpc.palette.cyan.bg, mpc)),
+    false,
+    'mpc-cream light tinted tracks get crisp dark ink',
+  );
+  const arrakis = THEME_PRESETS['arrakis-sand'];
+  assert.equal(arrakis.mode, 'light');
+  assert.equal(isLightColor(arrakis.ink.wellText), true, 'arrakis-sand dark well uses cream ink');
+
+  registerTheme('test-custom-brand', 'studio-charcoal', { name: 'Test Brand', accent: '#00c4ff' });
+  assert.equal(createTheme('test-custom-brand').accent, '#00c4ff');
+  assert.ok(listThemes().some((item) => item.id === 'test-custom-brand'));
 });

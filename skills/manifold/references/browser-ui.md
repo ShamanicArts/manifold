@@ -171,13 +171,18 @@ If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl,
 
 Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates/manifold-ui/src/theme.rs`) reads from a live `ManifoldTheme` token layer plus optional per-primitive skin renderer hooks (`theme.renderers`):
 
-- **5 built-in starter themes** (`THEME_PRESETS`, switchable live via `applyTheme(document.documentElement, id)` or scoped to any container):
-  - `'manifold-slate'` *(default)* — tight machined slate chassis, `2px` controls, paired tinted parameter tracks, LED-indicator toggles.
-  - `'studio-charcoal'` — matte neutral charcoal DAW desk (`#19191b` / `#232326` / `#121214`), warm amber active accent, recessed wells.
-  - `'eurorack'` — tactile skeuomorphic hardware pack (anodized aluminum faceplates with corner screws, grooved metallic fader caps, knurled tick-ring knobs, glowing recessed LEDs via `theme.renderers`).
-  - `'daylight-lab'` — warm industrial stone/alabaster light theme (`#e3dfd6` / `#f4f1ea`), graphite ink, physical slide switches, Rams accents.
-  - `'phosphor'` — pure obsidian `#08090a` experimental terminal, razor `0px` corners, hairline grid dividers, phosphor amber/cyan traces.
-- **Custom themes & skeuomorphic skins:** derive a custom theme or plug in custom `renderers: { slider, knob, toggle, button }` via `createTheme('eurorack', { ... })` without reimplementing pointer capture, keyboard navigation, accessibility, or monotonic DSP sync.
+- **28 built-in contrast-audited themes** (`THEME_PRESETS`, grouped by `category`: `'studio'`, `'hardware'`, `'editor'`, `'editorial'`, switchable live via `applyTheme(document.documentElement, id)` or scoped to any container):
+  - **Studio:** `'manifold-slate'` *(default)*, `'studio-charcoal'`, `'daylight-lab'`, `'phosphor'`.
+  - **Hardware:** `'eurorack'` (tactile skeuomorphic pack via `theme.renderers`), `'mpc-cream'` (off-white shell + dark backlit LCD well), `'dub-plate'`, `'neve-console'`, `'vfd-rack'`.
+  - **Code Editor:** `'tokyo-night'`, `'synthwave'`, `'dracula'`, `'monokai'`, `'gruvbox'`, `'nord'`, `'cyberpunk'`, `'solarized-dark'`, `'solarized-light'`, `'palenight'`, `'one-dark-pro'`, `'kanagawa'`, `'rose-pine'`, `'ember'`, `'everforest'`.
+  - **Editorial / Brand:** `'braun-field'`, `'risograph'`, `'arrakis-sand'`, `'stilltent-night'`.
+- **Full general CSS custom properties** emitted automatically by `applyTheme()`:
+  - Surfaces & borders: `--mf-bg`, `--mf-surface`, `--mf-surface-alt`, `--mf-surface-elevated`, `--mf-surface-well`, `--mf-control`, `--mf-control-hover`, `--mf-control-active`, `--mf-border`, `--mf-border-subtle`, `--mf-border-strong`, `--mf-grid`.
+  - Surface-aware ink: `--mf-text`, `--mf-text-muted`, `--mf-text-dim`, `--mf-well-text`, `--mf-well-text-muted`, `--mf-ink-inverse`, `--mf-accent-ink`.
+  - Interaction & elevation: `--mf-accent`, `--mf-accent-alt`, `--mf-accent-soft`, `--mf-accent-glow`, `--mf-selection`, `--mf-selection-border`, `--mf-focus`, `--mf-shadow`, `--mf-shadow-lg`.
+  - Full 7-color semantic palette + track backgrounds: `--mf-blue`, `--mf-cyan`, `--mf-violet`, `--mf-pink`, `--mf-amber`, `--mf-green`, `--mf-red`, `--mf-palette-*`, `--mf-*-bg`, plus status aliases `--mf-live`, `--mf-warn`, `--mf-err`.
+  - Audio visualization tokens: `--mf-meter-low`, `--mf-meter-mid`, `--mf-meter-hot`, `--mf-band-low`, `--mf-band-mid`, `--mf-band-high`.
+- **Custom themes & skeuomorphic skins:** derive/register custom themes via `createTheme(base, overrides)` / `registerTheme(id, spec)` or plug in custom `renderers: { slider, knob, toggle, button }` without reimplementing pointer capture, keyboard navigation, accessibility, or monotonic DSP sync. Use `contrastInk(bgHex, theme)` / `isLightColor(hex)` when drawing text on arbitrary colored surfaces.
 - **Layout craft:** give the instrument's primary interactive focus (pad surface, sequencer, XY/visualizer, synth deck) the hero footprint; tile panels tightly (`var(--mf-gutter)`) instead of floating rounded boxes in empty voids; tuck low-frequency setup into `mountTabs`.
 
 ### Complete Primitive Catalog (Never Fall Back to Raw HTML Inputs)
