@@ -8,6 +8,7 @@ set -euo pipefail
 #   ./scripts/publish-crates.sh --package-check   # Local tarball + verify check (no network publish)
 #   ./scripts/publish-crates.sh --dry-run         # Run cargo publish --dry-run on root crates
 #   ./scripts/publish-crates.sh                   # Publish all crates to crates.io (skips already-published versions)
+#   ./scripts/publish-crates.sh --no-verify       # Skip local verification build (use after verifying on build host)
 #   ./scripts/publish-crates.sh --no-wait         # Do not sleep on crates.io new-crate rate limits
 #
 # Notes:
@@ -22,13 +23,15 @@ cd "$ROOT"
 
 MODE="publish"
 AUTO_WAIT=1
+SKIP_VERIFY=0
 for arg in "$@"; do
   case "$arg" in
     --package-check) MODE="package" ;;
     --dry-run) MODE="dry-run" ;;
     --no-wait) AUTO_WAIT=0 ;;
+    --no-verify) SKIP_VERIFY=1 ;;
     -h|--help)
-      sed -n '3,20p' "$0"
+      sed -n '3,21p' "$0"
       exit 0
       ;;
     *)
@@ -40,29 +43,31 @@ done
 
 VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
 
-# Exact topological wave order across all 21 publishable library crates.
+# Exact topological wave order across all 21 publishable library crates,
+# front-loading the core Rust SDK so the initial crates.io burst publishes
+# manifold-node, manifold-core, manifold-faust, manifold-pack-fx, manifold-pack-synth first.
 CRATES=(
-  # Wave 1: zero internal workspace dependencies
+  # Priority burst (topologically valid: core + node + faust + flagship packs)
   manifold-node
-  manifold-services
-  manifold-ui
-  manifold-editor
-  # Wave 2: depend only on Wave 1
   manifold-core
-  manifold-native-gui
+  manifold-faust
   manifold-pack-fx
   manifold-pack-synth
+  # Remaining standalone DSP packs (depend only on manifold-node)
   manifold-pack-spatial
   manifold-pack-daw
   manifold-pack-compose
   manifold-pack-sampler
   manifold-pack-looper
-  # Wave 3: depend on Waves 1-2
-  manifold-faust
+  # Dependent DSP packs (depend on sampler / looper / core)
   manifold-pack-spectral
   manifold-pack-tape
   manifold-pack-main
-  # Wave 4: host runtimes and one-liner umbrella crate
+  # Host services, UI, native runtime, and one-liner umbrella crate
+  manifold-services
+  manifold-ui
+  manifold-editor
+  manifold-native-gui
   manifold-native
   manifold-project-js
   manifold-plugin-host
@@ -124,7 +129,7 @@ for crate in "${CRATES[@]}"; do
   fi
 
   extra_flags=()
-  if needs_no_verify "$crate"; then
+  if [ "$SKIP_VERIFY" -eq 1 ] || needs_no_verify "$crate"; then
     extra_flags+=(--no-verify)
   fi
 
