@@ -683,6 +683,20 @@ export function inspectDeviceUi(lowered, options = {}) {
   const controlCount = ctx.leaves.filter(
     (l) => l.type === 'parameter' || l.type === 'control',
   ).length;
+  const unlabeledControls = ctx.leaves.filter(
+    (l) =>
+      (l.type === 'parameter' || l.type === 'control' || l.type === 'button') &&
+      !String(l.label ?? '').trim(),
+  );
+  if (unlabeledControls.length > 0) {
+    hints.push({
+      code: 'a11y-unlabeled-control',
+      severity: 'warn',
+      nodeId: unlabeledControls[0].id,
+      message: `${unlabeledControls.length} control(s) have no accessible label — screen readers and DAW parameter lists will fall back to raw IDs.`,
+      suggestion: 'Give every control and button a concise human-readable `label`.',
+    });
+  }
   if (!hasPresentFace && controlCount >= 4) {
     hints.push({
       code: 'missing-present-face',
@@ -1077,6 +1091,77 @@ export function inspectHtmlUi(htmlSource, options = {}) {
     });
   }
 
+  // 5h. Accessibility audit (unlabeled icon buttons, unlabeled canvases, non-focusable ARIA widgets, document lang)
+  let a11yIssueCount = 0;
+  const unlabeledButtons = [];
+  for (const m of body.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)) {
+    const attrs = m[1] ?? '';
+    const innerText = stripTags(m[2] ?? '');
+    const hasAccessibleName =
+      innerText.length > 0 ||
+      /\b(?:aria-label|aria-labelledby|title)\s*=\s*["'][^"']+["']/i.test(attrs);
+    if (!hasAccessibleName) unlabeledButtons.push(m[0].slice(0, 60));
+  }
+  if (unlabeledButtons.length > 0) {
+    a11yIssueCount += unlabeledButtons.length;
+    hints.push({
+      code: 'a11y-unlabeled-button',
+      severity: 'warn',
+      nodeId: 'html:button',
+      message: `Found ${unlabeledButtons.length} icon-only <button> without text, aria-label, or title — screen readers announce it as an unlabeled button.`,
+      suggestion: 'Add `aria-label="..."` (or pass `label` to `mountButton`) on every icon button.',
+    });
+  }
+
+  const unlabeledCanvases = [];
+  for (const m of body.matchAll(/<canvas\b([^>]*)>/gi)) {
+    const attrs = m[1] ?? '';
+    const hidden = /\baria-hidden\s*=\s*["']true["']/i.test(attrs);
+    const labeled = /\b(?:aria-label|aria-labelledby|role)\s*=\s*["'][^"']+["']/i.test(attrs);
+    if (!hidden && !labeled) unlabeledCanvases.push(m[0].slice(0, 60));
+  }
+  if (unlabeledCanvases.length > 0) {
+    a11yIssueCount += unlabeledCanvases.length;
+    hints.push({
+      code: 'a11y-unlabeled-canvas',
+      severity: 'info',
+      nodeId: 'html:canvas',
+      message: `Found ${unlabeledCanvases.length} standalone <canvas> without aria-label or aria-hidden="true".`,
+      suggestion:
+        'Add `aria-label="..."` + keyboard handling for interactive canvases, or `aria-hidden="true"` for purely decorative visuals.',
+    });
+  }
+
+  const unfocusableAria = [
+    ...body.matchAll(
+      /<(?:div|span)\b(?![^>]*\btabindex\s*=)[^>]*\brole\s*=\s*["'](?:button|slider|tab|switch|checkbox|combobox)["'][^>]*>/gi,
+    ),
+  ];
+  if (unfocusableAria.length > 0) {
+    a11yIssueCount += unfocusableAria.length;
+    hints.push({
+      code: 'a11y-unfocusable-interactive',
+      severity: 'warn',
+      nodeId: 'html:aria-role',
+      message: `Found ${unfocusableAria.length} custom ARIA interactive element(s) without tabindex — keyboard and screen-reader users cannot focus them.`,
+      suggestion:
+        'Add `tabindex="0"` and keyboard handlers, or use native/Manifold UI Kit controls.',
+    });
+  }
+
+  const hasHtmlTag = /<html\b([^>]*)>/i.exec(html);
+  if (hasHtmlTag && !/\blang\s*=\s*["'][a-z]{2}/i.test(hasHtmlTag[1] ?? '')) {
+    a11yIssueCount += 1;
+    hints.push({
+      code: 'a11y-missing-lang',
+      severity: 'info',
+      nodeId: 'html:lang',
+      message: 'Document <html> element is missing a `lang` attribute (e.g. `lang="en"`).',
+      suggestion:
+        'Set `<html lang="en">` so screen readers choose the right speech synthesizer voice.',
+    });
+  }
+
   // 6. Count Manifold widget mounts in JS
   const mountedWidgets = {};
   for (const m of js.matchAll(/\b(mount[A-Z][A-Za-z0-9]*)\s*\(/g)) {
@@ -1241,6 +1326,8 @@ export function inspectHtmlUi(htmlSource, options = {}) {
   if (emojiMatches.length > 0) score -= 10;
   if (pillRules.length >= 2) score -= 10;
   if (!usesMfAppClass && !hasUserSelectNone && css.trim().length > 0) score -= 8;
+  if (unlabeledButtons.length > 0) score -= Math.min(12, unlabeledButtons.length * 4);
+  if (unfocusableAria.length > 0) score -= Math.min(12, unfocusableAria.length * 4);
   score = Math.max(0, Math.min(100, score));
 
   return {
@@ -1253,6 +1340,7 @@ export function inspectHtmlUi(htmlSource, options = {}) {
       bulletListCount,
       hasFooter,
       rawHtmlControlCount: rawInputs.length + rawSelects.length,
+      a11yIssueCount,
       mountedWidgets,
     },
     hints,

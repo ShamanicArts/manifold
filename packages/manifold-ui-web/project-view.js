@@ -160,9 +160,14 @@ export function mountProjectView(
       if (Number.isFinite(component.gap)) section.style.gap = `${component.gap}px`;
 
       let heading = null;
-      if (component.label) {
+      if (component.landmark || component.label) {
         section.setAttribute('role', 'region');
-        section.setAttribute('aria-label', component.label);
+        section.setAttribute('aria-label', component.landmark ?? component.label);
+      }
+      if (component.description) {
+        section.setAttribute('aria-description', component.description);
+      }
+      if (component.label) {
         heading = document.createElement('h3');
         heading.textContent = component.label;
         section.append(heading);
@@ -251,6 +256,8 @@ export function mountProjectView(
 
       const bar = document.createElement('div');
       bar.className = 'manifold-tabs-bar';
+      bar.setAttribute('role', 'tablist');
+      if (component.label) bar.setAttribute('aria-label', component.label);
       const tabs = component.tabs ?? [];
       let activeId =
         activeTabById.get(component.id) ?? component.defaultTab ?? tabs[0]?.id ?? 'tab-0';
@@ -260,7 +267,7 @@ export function mountProjectView(
       const panels = new Map();
       const buttons = new Map();
 
-      const selectTab = (id) => {
+      const selectTab = (id, { focus = false } = {}) => {
         activeId = id;
         activeTabById.set(component.id, id);
         const tabAccent =
@@ -268,20 +275,31 @@ export function mountProjectView(
         for (const [tid, btn] of buttons) {
           const on = tid === id;
           btn.classList.toggle('active', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
+          btn.tabIndex = on ? 0 : -1;
           btn.style.backgroundColor = on ? tabAccent : '';
           btn.style.borderColor = on ? tabAccent : '';
+          if (on && focus) btn.focus?.({ preventScroll: true });
         }
         for (const [tid, panel] of panels) panel.hidden = tid !== id;
         for (const b of outBindings) b.paint?.();
       };
 
+      const tabIds = tabs.map((t) => t.id);
       for (const tab of tabs) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'manifold-tab-btn';
+        btn.setAttribute('role', 'tab');
+        const tabBtnId = `mf-tab-${component.id}-${tab.id}`;
+        const panelId = `mf-panel-${component.id}-${tab.id}`;
+        btn.id = tabBtnId;
+        btn.setAttribute('aria-controls', panelId);
         btn.textContent = tab.label;
         const on = tab.id === activeId;
         btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        btn.tabIndex = on ? 0 : -1;
         if (on) {
           const tabAccent =
             component.style?.accent ?? resolvePalettePair(resolveTheme(element), palKey).colour;
@@ -289,11 +307,31 @@ export function mountProjectView(
           btn.style.borderColor = tabAccent;
         }
         btn.addEventListener('click', () => selectTab(tab.id));
+        btn.addEventListener('keydown', (e) => {
+          const idx = tabIds.indexOf(tab.id);
+          if (idx < 0) return;
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            selectTab(tabIds[(idx + 1) % tabIds.length], { focus: true });
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            selectTab(tabIds[(idx - 1 + tabIds.length) % tabIds.length], { focus: true });
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            selectTab(tabIds[0], { focus: true });
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            selectTab(tabIds[tabIds.length - 1], { focus: true });
+          }
+        });
         bar.append(btn);
         buttons.set(tab.id, btn);
 
         const panel = document.createElement('div');
+        panel.id = panelId;
         panel.className = 'manifold-tabs-panel';
+        panel.setAttribute('role', 'tabpanel');
+        panel.setAttribute('aria-labelledby', tabBtnId);
         panel.hidden = tab.id !== activeId;
         for (const child of tab.children ?? []) {
           panel.append(mountLeafOrContainer(child, state, palKey, outBindings, groupCounter));
@@ -601,7 +639,18 @@ export function mountProjectView(
         const row = document.createElement('div');
         row.className = 'manifold-knob';
         row.dataset.parameterPath = component.path;
+        if (component.description) row.setAttribute('aria-description', component.description);
         applyPortableStyle(row, component.style);
+        const formatVal =
+          typeof component.valueFormatter === 'function'
+            ? (v) => String(component.valueFormatter(v))
+            : (v) =>
+                formatControlValue(v, {
+                  min: endpoint.min,
+                  max: endpoint.max,
+                  discrete: endpoint.discrete,
+                  unit: component.unit ?? '',
+                });
         const knob = mountKnob(row, {
           label: component.label ?? component.path.slice(1),
           min: endpoint.min,
@@ -610,13 +659,7 @@ export function mountProjectView(
           step: endpoint.discrete ? 1 : 0,
           scale: component.scale ?? 'linear',
           unit: component.unit ?? '',
-          format: (v) =>
-            formatControlValue(v, {
-              min: endpoint.min,
-              max: endpoint.max,
-              discrete: endpoint.discrete,
-              unit: component.unit ?? '',
-            }),
+          format: formatVal,
           palette: component.style?.accent ? undefined : palKey,
           ...(component.style?.accent
             ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
@@ -638,7 +681,18 @@ export function mountProjectView(
       const row = document.createElement('div');
       row.className = 'manifold-slider';
       row.dataset.parameterPath = component.path;
+      if (component.description) row.setAttribute('aria-description', component.description);
       applyPortableStyle(row, component.style);
+      const formatSliderVal =
+        typeof component.valueFormatter === 'function'
+          ? (v) => String(component.valueFormatter(v))
+          : (v) =>
+              formatControlValue(v, {
+                min: endpoint.min,
+                max: endpoint.max,
+                discrete: endpoint.discrete,
+                unit: component.unit ?? '',
+              });
       const slider = mountCompactSlider(row, {
         label: component.label ?? component.path,
         min: endpoint.min,
@@ -646,13 +700,7 @@ export function mountProjectView(
         value: endpoint.default,
         step: endpoint.discrete ? 1 : 0,
         scale: component.scale ?? 'linear',
-        format: (v) =>
-          formatControlValue(v, {
-            min: endpoint.min,
-            max: endpoint.max,
-            discrete: endpoint.discrete,
-            unit: component.unit ?? '',
-          }),
+        format: formatSliderVal,
         palette: component.style?.accent ? undefined : palKey,
         ...(component.style?.accent
           ? {
@@ -936,7 +984,7 @@ export function mountProjectView(
         return Number.isFinite(v) ? v : fb;
       };
       const adsrHandle = mountAdsr(adsrEl, {
-        title: component.title ?? component.label ?? 'ENVELOPE',
+        title: component.title ?? component.label ?? '',
         palette: palKey,
         height: component.height ?? UI_METRICS.adsrHeight,
         attack: readVal(state, component.attackPath, 0.02),

@@ -70,7 +70,29 @@ export class BrowserDeviceHost {
   readMeters(
     processorOrKey: string | number | { readonly name: string },
     count?: number,
-  ): Promise<readonly number[]>;
+  ): Promise<Float32Array>;
+  /** Read bounded DSP meters for many processors in one batched call (lock-free SAB in prepared mode; single MessagePort round-trip fallback). */
+  readMetersBatch(
+    entries: readonly (
+      | string
+      | number
+      | { readonly name: string }
+      | readonly [string | number | { readonly name: string }, number?]
+      | Readonly<{ processor: string | number | { readonly name: string }; count?: number }>
+    )[],
+  ): Promise<Float32Array[]>;
+  readMetersBatch<K extends string>(
+    entries: Readonly<
+      Record<
+        K,
+        | number
+        | string
+        | { readonly name: string }
+        | readonly [string | number | { readonly name: string }, number?]
+        | Readonly<{ processor: string | number | { readonly name: string }; count?: number }>
+      >
+    >,
+  ): Promise<Record<K, Float32Array>>;
   /** Apply a node-defined command (`CustomNode::apply_command`) between audio blocks. */
   sendCommand(
     processorOrKey: string | number | { readonly name: string },

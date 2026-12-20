@@ -76,3 +76,23 @@ test('SAB telemetry bank round-trips meter bands and audio-tap snapshots lock-fr
   assert.equal(readMeterSlot(main, 42, 4, 120), null);
   assert.equal(readTapSlot(main, 21, 64, 120, 48000), null);
 });
+
+test('SAB telemetry bank supports 32+ simultaneous DAW meter slots without eviction', () => {
+  const main = createTelemetryBank();
+  const worklet = attachTelemetryBank(main.buffer);
+  for (let i = 0; i < 32; i++) {
+    assert.equal(readMeterSlot(main, 100 + i, 4, 10), null);
+  }
+  for (let i = 0; i < 32; i++) {
+    const base = METER_BASE_WORD + i * (METER_SLOT_HEADER_WORDS + METER_MAX_BANDS * 2);
+    assert.equal(Atomics.load(worklet.i32, base), 100 + i);
+    const half = base + METER_SLOT_HEADER_WORDS + METER_MAX_BANDS;
+    worklet.f32[half] = (i + 1) / 32;
+    Atomics.store(worklet.i32, base + 3, 1);
+  }
+  for (let i = 0; i < 32; i++) {
+    const out = readMeterSlot(main, 100 + i, 4, 12);
+    assert.ok(out instanceof Float32Array, `slot ${i} should not have been evicted`);
+    assert.ok(Math.abs(out[0] - (i + 1) / 32) < 1e-5);
+  }
+});

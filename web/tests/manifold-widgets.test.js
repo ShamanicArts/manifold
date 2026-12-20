@@ -198,6 +198,7 @@ function installMiniDom() {
         lineTo() {},
         bezierCurveTo() {},
         translate() {},
+        rotate() {},
         closePath() {},
         setLineDash() {},
         createLinearGradient: () => ({ addColorStop() {} }),
@@ -967,4 +968,125 @@ test('createRack cross-module patches lower into real Device connections and sur
   assert.equal(compiled.id, 'patch-test');
   const cleared = rack.setPatches([]);
   assert.equal(cleared.patches.length, 0);
+});
+
+test('studio canvases expose ARIA roles, valuetext, and keyboard editing across ADSR, EQ, MSEG, Slicer, Automation, Piano Roll, and Patchbay', async () => {
+  const { mountAutomationCurve } = await import('../../packages/manifold-ui-web/daw-widgets.js');
+  const dom = installMiniDom();
+  try {
+    // 1. ADSR keyboard stage stepping + value edits
+    const adsrEl = dom.createElement('div');
+    const adsrChanges = [];
+    const adsr = mountAdsr(adsrEl, {
+      attack: 0.05,
+      decay: 0.2,
+      sustain: 0.6,
+      release: 0.4,
+      onChange: (v) => adsrChanges.push(v),
+    });
+    assert.equal(adsrEl.getAttribute('role'), 'application');
+    assert.ok(adsrEl.getAttribute('aria-valuetext')?.includes('Attack'));
+    adsrEl.dispatch('keydown', { key: '3' }); // select Sustain
+    adsrEl.dispatch('keydown', { key: 'ArrowUp' });
+    assert.ok(adsr.getValues().sustain > 0.6);
+    assert.ok(adsrChanges.length >= 1);
+    adsr.destroy();
+
+    // 2. EQ keyboard band selection + gain/freq/mute edits
+    const eqEl = dom.createElement('div');
+    const eq = mountEq(eqEl);
+    const b0Before = eq.getBands()[0].gain;
+    eqEl.dispatch('keydown', { key: '1' });
+    eqEl.dispatch('keydown', { key: 'ArrowUp' });
+    assert.ok(eq.getBands()[0].gain > b0Before);
+    eqEl.dispatch('keydown', { key: 'm' });
+    assert.equal(eq.getBands()[0].enabled, false);
+    eq.destroy();
+
+    // 3. MSEG keyboard breakpoint stepping + level edit
+    const msegEl = dom.createElement('div');
+    const mseg = mountMseg(msegEl);
+    msegEl.dispatch('keydown', { key: ']' });
+    const yBefore = mseg.getPoints()[1].y;
+    msegEl.dispatch('keydown', { key: 'ArrowDown' });
+    assert.ok(mseg.getPoints()[1].y < yBefore);
+    mseg.destroy();
+
+    // 4. Sample Slicer keyboard slice stepping + Enter audition
+    const slicerEl = dom.createElement('div');
+    const triggered = [];
+    const slicer = mountSampleSlicer(slicerEl, {
+      onTriggerSlice: (info) => triggered.push(info.index),
+    });
+    const slicerCanvas = slicerEl.children[0];
+    assert.equal(slicerCanvas.tabIndex, 0);
+    slicerCanvas.dispatch('keydown', { key: 'ArrowRight' });
+    slicerCanvas.dispatch('keydown', { key: 'Enter' });
+    assert.deepEqual(triggered, [1]);
+    slicer.destroy();
+
+    // 5. Automation Curve keyboard value & curve-shape cycling
+    const autoEl = dom.createElement('div');
+    const auto = mountAutomationCurve(autoEl);
+    const autoCanvas = autoEl.children[0];
+    const p0Before = auto.getPoints()[0].value;
+    autoCanvas.dispatch('keydown', { key: 'ArrowUp' });
+    assert.ok(auto.getPoints()[0].value > p0Before);
+    auto.destroy();
+
+    // 6. Piano Roll keyboard note stepping + transpose
+    const prEl = dom.createElement('div');
+    const pr = mountPianoRoll(prEl, {
+      notes: [{ id: 'n1', note: 60, start: 0, duration: 1, velocity: 0.8 }],
+    });
+    const prCanvas = prEl.children[0];
+    prCanvas.dispatch('keydown', { key: 'ArrowUp' });
+    assert.equal(pr.getNotes()[0].note, 61);
+    pr.destroy();
+
+    // 7. Patchbay keyboard jack navigation + Enter patching
+    const pbEl = dom.createElement('div');
+    const pb = mountPatchbay(pbEl, {
+      jacks: [
+        { id: 'out1', label: 'OUT 1', direction: 'out', signal: 'cv' },
+        { id: 'in1', label: 'IN 1', direction: 'in', signal: 'cv' },
+      ],
+      connections: [],
+    });
+    const pbCanvas = pbEl.children[0];
+    pbCanvas.dispatch('keydown', { key: 'Enter' }); // select out1
+    pbCanvas.dispatch('keydown', { key: 'ArrowDown' }); // move to in1
+    pbCanvas.dispatch('keydown', { key: 'Enter' }); // patch out1 -> in1
+    assert.equal(pb.getConnections().length, 1);
+    assert.equal(pb.getConnections()[0].from, 'out1');
+    assert.equal(pb.getConnections()[0].to, 'in1');
+    pb.destroy();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('Device control description & valueFormatter lower cleanly into presentation view', async () => {
+  const { createEffect, gain } = await import('../../packages/manifold/index.js');
+  const fx = createEffect({ id: 'a11y-meta-fx', name: 'Meta FX' });
+  const g = fx.add('g', gain, { level: 0.5 });
+  const lvl = fx.control('level', g.parameters.level, {
+    label: 'Level',
+    description: 'Output stage gain level',
+    valueFormatter: (v) => `${Math.round(v * 100)} percent`,
+  });
+  fx.chain(fx.inputs.audio, g, fx.outputs.audio);
+  fx.present((ui) => {
+    ui.group('Output', (grp) => grp.knob(lvl), {
+      landmark: 'Output stage controls',
+      description: 'Master output section',
+    });
+  });
+  const lowered = fx.toPresentation();
+  const groupNode = lowered.view[0];
+  assert.equal(groupNode.landmark, 'Output stage controls');
+  assert.equal(groupNode.description, 'Master output section');
+  const ctrlNode = groupNode.children[0];
+  assert.equal(ctrlNode.description, 'Output stage gain level');
+  assert.equal(ctrlNode.valueFormatter(0.5), '50 percent');
 });

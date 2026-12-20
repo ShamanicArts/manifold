@@ -17,6 +17,8 @@ export function declareControl(device, state, key, parameter, options) {
     fail('Control options must be an object');
   const allowedKeys = [
     'label',
+    'description',
+    'valueFormatter',
     'min',
     'max',
     'default',
@@ -75,6 +77,13 @@ export function declareControl(device, state, key, parameter, options) {
   if (merged.default !== undefined && typeof merged.default !== 'number')
     merged.default = resolveParameterValue(readable, merged.default, `Control "${key}" default`);
   if (typeof merged.label !== 'string' || !merged.label.trim()) fail('Give the control a label');
+  if (
+    merged.description !== undefined &&
+    (typeof merged.description !== 'string' || !merged.description.trim())
+  )
+    fail('Control description must be non-empty text');
+  if (merged.valueFormatter !== undefined && typeof merged.valueFormatter !== 'function')
+    fail('Control valueFormatter must be a function');
   if (merged.unit !== undefined && typeof merged.unit !== 'string')
     fail('Control units must be text');
   if (merged.group !== undefined && (typeof merged.group !== 'string' || !merged.group.trim()))

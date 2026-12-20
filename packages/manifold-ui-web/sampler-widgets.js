@@ -5,6 +5,7 @@
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
 import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
+import { getSharedAnnouncer } from './a11y.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -94,6 +95,20 @@ export function mountSampleSlicer(element, spec = {}) {
   const BADGE_H = 18;
   let dragIdx = -1;
   let hoverIdx = -1;
+
+  canvas.tabIndex = 0;
+  canvas.setAttribute('role', 'application');
+  canvas.setAttribute('aria-roledescription', 'beat slicer');
+  canvas.setAttribute('aria-label', `${title} beat slicer`);
+
+  function syncSliceAria(announce = false) {
+    const start = markers[selectedSlice] ?? 0;
+    const end = selectedSlice + 1 < markers.length ? markers[selectedSlice + 1] : 1;
+    const text = `Slice ${selectedSlice + 1} of ${markers.length}, ${noteName(baseNote + selectedSlice)}, ${Math.round(start * 100)}% to ${Math.round(end * 100)}%`;
+    canvas.setAttribute('aria-valuetext', text);
+    if (announce) getSharedAnnouncer(element).announce(text);
+  }
+  syncSliceAria(false);
 
   function emit() {
     onChange({
@@ -353,7 +368,52 @@ export function mountSampleSlicer(element, spec = {}) {
       }
     }
     draw();
+    syncSliceAria(false);
     emit();
+  });
+
+  canvas.addEventListener('keydown', (e) => {
+    if (!markers.length) return;
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.shiftKey) {
+      e.preventDefault();
+      selectedSlice = clamp(
+        selectedSlice + (e.key === 'ArrowRight' ? 1 : -1),
+        0,
+        markers.length - 1,
+      );
+      draw();
+      syncSliceAria(true);
+      emit();
+      return;
+    }
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.shiftKey && selectedSlice >= 1) {
+      e.preventDefault();
+      const lo = markers[selectedSlice - 1] + 0.025;
+      const hi = (selectedSlice + 1 < markers.length ? markers[selectedSlice + 1] : 1) - 0.025;
+      markers[selectedSlice] = clamp(
+        markers[selectedSlice] + (e.key === 'ArrowRight' ? 0.005 : -0.005),
+        lo,
+        hi,
+      );
+      draw();
+      syncSliceAria(true);
+      emit();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const start = markers[selectedSlice];
+      const end = selectedSlice + 1 < markers.length ? markers[selectedSlice + 1] : 1;
+      playhead = start;
+      onTriggerSlice({
+        index: selectedSlice,
+        note: baseNote + selectedSlice,
+        start,
+        end,
+      });
+      draw();
+      syncSliceAria(true);
+    }
   });
 
   const unsub = onThemeChange(draw);

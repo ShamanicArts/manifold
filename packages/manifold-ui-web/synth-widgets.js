@@ -4,6 +4,7 @@
 // Zero dependencies, live-reactive to Manifold ThemeTokens.
 import { fillRoundedRect, mountCompactSlider, strokeRoundedRect } from './compact-slider.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { getSharedAnnouncer } from './a11y.js';
 import { mountDropdown } from './dropdown.js';
 import { mountButton, mountToggle } from './widgets.js';
 import {
@@ -306,14 +307,27 @@ export function mountMseg(element, spec = {}) {
   let playhead = -1; // 0..1 live playhead phase (<0 hides cursor)
   let dragMode = ''; // 'point' | 'curve'
   let dragIdx = -1;
+  let selectedIdx = 0;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
   if (spec.height) element.style.height = `${spec.height}px`;
   else element.style.height = '178px';
   element.style.touchAction = 'none';
   element.tabIndex = 0;
-  element.setAttribute('role', 'group');
+  element.setAttribute('role', 'application');
+  element.setAttribute('aria-roledescription', 'multi-segment envelope');
   element.setAttribute('aria-label', `${title} multi-segment envelope`);
+
+  const syncMsegAria = (announce = false) => {
+    selectedIdx = clamp(selectedIdx, 0, Math.max(0, points.length - 1));
+    const p = points[selectedIdx];
+    const text = p
+      ? `Point ${selectedIdx + 1} of ${points.length}, time ${Math.round(p.x * 100)}%, level ${Math.round(p.y * 100)}%, curve ${p.curve.toFixed(2)}`
+      : `${points.length} points`;
+    element.setAttribute('aria-valuetext', text);
+    if (announce) getSharedAnnouncer(element).announce(`${title}: ${text}`);
+  };
+  syncMsegAria(false);
 
   const padL = 8;
   const padR = 8;
@@ -502,7 +516,7 @@ export function mountMseg(element, spec = {}) {
     // Breakpoint nodes
     points.forEach((p, i) => {
       const pos = ptToPx(p, w, h);
-      const active = dragMode === 'point' && dragIdx === i;
+      const active = (dragMode === 'point' && dragIdx === i) || i === selectedIdx;
       ctx.fillStyle = active ? col : theme.surfaces.well;
       ctx.strokeStyle = i === loopStart || i === loopEnd ? loopCol : col;
       ctx.lineWidth = 1.8;
@@ -624,7 +638,70 @@ export function mountMseg(element, spec = {}) {
     points.push({ x: nx, y: ny, curve: 0 });
     points.sort((a, b) => a.x - b.x);
     paint();
+    syncMsegAria(false);
     onChange(points.map((p) => ({ ...p })));
+  });
+
+  element.addEventListener('keydown', (e) => {
+    if (!points.length) return;
+    selectedIdx = clamp(selectedIdx, 0, points.length - 1);
+    const fine = e.shiftKey;
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx + (e.key === ']' ? 1 : points.length - 1)) % points.length;
+      paint();
+      syncMsegAria(true);
+      return;
+    }
+    const p = points[selectedIdx];
+    let changed = false;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const step = fine ? 0.01 : 0.05;
+      p.y = clamp(p.y + (e.key === 'ArrowUp' ? step : -step), 0, 1);
+      changed = true;
+    } else if (
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+      selectedIdx > 0 &&
+      selectedIdx < points.length - 1
+    ) {
+      const step = snap ? 1 / gridDivs : fine ? 0.01 : 0.04;
+      const lo = points[selectedIdx - 1].x + 0.015;
+      const hi = points[selectedIdx + 1].x - 0.015;
+      let nx = p.x + (e.key === 'ArrowRight' ? step : -step);
+      if (snap) nx = Math.round(nx * gridDivs) / gridDivs;
+      p.x = clamp(nx, lo, hi);
+      changed = true;
+    } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
+      const step = fine ? 0.02 : 0.1;
+      const dir = e.key === '+' || e.key === '=' ? 1 : -1;
+      p.curve = clamp(p.curve + dir * step, -1, 1);
+      changed = true;
+    } else if (e.key === 'Insert' && points.length < 16) {
+      const nextIdx = Math.min(points.length - 1, selectedIdx + 1);
+      const prevIdx = nextIdx === selectedIdx ? Math.max(0, selectedIdx - 1) : selectedIdx;
+      const a = points[prevIdx];
+      const b = points[nextIdx];
+      const nx = clamp((a.x + b.x) * 0.5, 0.02, 0.98);
+      const ny = clamp((a.y + b.y) * 0.5, 0, 1);
+      points.push({ x: nx, y: ny, curve: 0 });
+      points.sort((u, v) => u.x - v.x);
+      selectedIdx = points.findIndex((pt) => pt.x === nx && pt.y === ny);
+      changed = true;
+    } else if (
+      (e.key === 'Delete' || e.key === 'Backspace') &&
+      selectedIdx > 0 &&
+      selectedIdx < points.length - 1
+    ) {
+      points.splice(selectedIdx, 1);
+      selectedIdx = Math.min(selectedIdx, points.length - 1);
+      loopEnd = Math.min(loopEnd, points.length - 1);
+      changed = true;
+    }
+    if (!changed) return;
+    e.preventDefault();
+    paint();
+    syncMsegAria(true);
+    onChange(points.map((pt) => ({ ...pt })));
   });
 
   paint();

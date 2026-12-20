@@ -96,6 +96,24 @@ export function mountPianoRoll(element, spec = {}) {
   let selectedId = null;
   let hoverNoteId = null;
 
+  canvas.tabIndex = 0;
+  canvas.setAttribute('role', 'application');
+  canvas.setAttribute('aria-roledescription', 'piano roll');
+  canvas.setAttribute('aria-label', `${spec.title ?? 'MIDI'} piano roll`);
+
+  function sortedNotes() {
+    return [...notes].sort((a, b) => a.start - b.start || a.note - b.note);
+  }
+  function syncPianoAria(announce = false) {
+    const sel = notes.find((n) => n.id === selectedId) ?? sortedNotes()[0] ?? null;
+    const text = sel
+      ? `${noteLabel(sel.note)} at beat ${sel.start.toFixed(2)}, length ${sel.duration.toFixed(2)}, velocity ${Math.round(sel.velocity * 100)}% (${notes.length} notes)`
+      : `Empty piano roll, press Insert to add a note`;
+    canvas.setAttribute('aria-valuetext', text);
+    if (announce) getSharedAnnouncer(element).announce(text);
+  }
+  syncPianoAria(false);
+
   function emit() {
     onChange(notes.map((n) => ({ ...n })));
   }
@@ -486,6 +504,101 @@ export function mountPianoRoll(element, spec = {}) {
 
   canvas.addEventListener('pointerup', () => {
     drag = null;
+    syncPianoAria(false);
+  });
+
+  canvas.addEventListener('keydown', (e) => {
+    const ordered = sortedNotes();
+    if (e.key === 'Insert') {
+      e.preventDefault();
+      const ref = notes.find((n) => n.id === selectedId) ?? ordered[ordered.length - 1];
+      const start = ref
+        ? clamp(snapBeat(ref.start + ref.duration), 0, totalBeats - 1 / subdivisions)
+        : 0;
+      const midi = ref ? ref.note : clamp(60, lowNote, highNote);
+      const created = {
+        id: `n-${nextId++}`,
+        note: midi,
+        start,
+        duration: Math.min((1 / subdivisions) * 2, totalBeats - start),
+        velocity: 0.82,
+      };
+      notes.push(created);
+      selectedId = created.id;
+      onAudition(created.note, created.velocity);
+      draw();
+      syncPianoAria(true);
+      emit();
+      return;
+    }
+    if (!ordered.length) return;
+    let curIdx = ordered.findIndex((n) => n.id === selectedId);
+    if (curIdx < 0) {
+      curIdx = 0;
+      selectedId = ordered[0].id;
+    }
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      const next = ordered[(curIdx + (e.key === ']' ? 1 : ordered.length - 1)) % ordered.length];
+      selectedId = next.id;
+      onAudition(next.note, next.velocity);
+      draw();
+      syncPianoAria(true);
+      return;
+    }
+    const sel = ordered[curIdx];
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onAudition(sel.note, sel.velocity);
+      syncPianoAria(true);
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      notes = notes.filter((n) => n.id !== sel.id);
+      const rem = sortedNotes();
+      selectedId = rem[Math.min(curIdx, rem.length - 1)]?.id ?? null;
+      draw();
+      syncPianoAria(true);
+      emit();
+      return;
+    }
+    let changed = false;
+    const step = 1 / subdivisions;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const semi = e.shiftKey ? 12 : 1;
+      const nextMidi = clamp(sel.note + (e.key === 'ArrowUp' ? semi : -semi), lowNote, highNote);
+      if (nextMidi !== sel.note) {
+        sel.note = nextMidi;
+        onAudition(sel.note, sel.velocity);
+        changed = true;
+      }
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      sel.start = clamp(
+        snapBeat(sel.start + (e.key === 'ArrowRight' ? step : -step)),
+        0,
+        totalBeats - sel.duration,
+      );
+      changed = true;
+    } else if (e.key === '+' || e.key === '=') {
+      sel.duration = clamp(sel.duration + step, step, totalBeats - sel.start);
+      changed = true;
+    } else if (e.key === '-' || e.key === '_') {
+      sel.duration = clamp(sel.duration - step, step, totalBeats - sel.start);
+      changed = true;
+    } else if (e.key === 'v' || e.key === 'V') {
+      sel.velocity = clamp(
+        Math.round((sel.velocity + (e.key === 'V' ? -0.05 : 0.05)) * 100) / 100,
+        0.05,
+        1,
+      );
+      changed = true;
+    }
+    if (!changed) return;
+    e.preventDefault();
+    draw();
+    syncPianoAria(true);
+    emit();
   });
   canvas.addEventListener('dblclick', (e) => {
     const { width: w, height: h } = measure();
@@ -594,6 +707,34 @@ export function mountPatchbay(element, spec = {}) {
 
   let dragCable = null;
   let hoverJackId = null;
+  let focusedJackIdx = 0;
+  let pendingFromId = null;
+
+  canvas.tabIndex = 0;
+  canvas.setAttribute('role', 'application');
+  canvas.setAttribute('aria-roledescription', 'modular patchbay');
+  canvas.setAttribute('aria-label', `${spec.title ?? 'Modular'} patchbay`);
+
+  function describeJack(j) {
+    if (!j) return `${jacks.length} jacks`;
+    const attached = connections
+      .filter((c) => c.from === j.id || c.to === j.id)
+      .map((c) => {
+        const otherId = c.from === j.id ? c.to : c.from;
+        return jacks.find((x) => x.id === otherId)?.label ?? otherId;
+      });
+    const pending = pendingFromId === j.id ? ', patching source selected' : '';
+    const connText = attached.length ? `, patched to ${attached.join(', ')}` : ', unpatched';
+    return `${j.label} ${j.direction === 'out' ? 'output' : 'input'} (${j.signal})${connText}${pending}`;
+  }
+  function syncPatchAria(announce = false) {
+    focusedJackIdx = clamp(focusedJackIdx, 0, Math.max(0, jacks.length - 1));
+    const j = jacks[focusedJackIdx];
+    const text = describeJack(j);
+    canvas.setAttribute('aria-valuetext', text);
+    if (announce) getSharedAnnouncer(element).announce(text);
+  }
+  syncPatchAria(false);
 
   function emit() {
     onChange(connections.map((c) => ({ ...c })));
@@ -757,9 +898,15 @@ export function mountPatchbay(element, spec = {}) {
     // Draw jacks first (under cables)
     for (const j of posMap.values()) {
       const col = signalColour(theme, j.signal);
-      const hovered = j.id === hoverJackId;
+      const kbFocused = jacks[focusedJackIdx]?.id === j.id;
+      const hovered = j.id === hoverJackId || kbFocused || j.id === pendingFromId;
       const validDrop =
-        dragCable && dragCable.fromJack.direction !== j.direction && dragCable.fromJack.id !== j.id;
+        (dragCable &&
+          dragCable.fromJack.direction !== j.direction &&
+          dragCable.fromJack.id !== j.id) ||
+        (pendingFromId &&
+          pendingFromId !== j.id &&
+          jacks.find((x) => x.id === pendingFromId)?.direction !== j.direction);
 
       // Eurorack convention: filled badge behind outputs, outlined behind inputs
       ctx.font = `700 8px ${theme.typography.mono}`;
@@ -907,6 +1054,91 @@ export function mountPatchbay(element, spec = {}) {
       emit();
     }
     draw();
+    syncPatchAria(false);
+  });
+
+  canvas.addEventListener('keydown', (e) => {
+    if (!jacks.length) return;
+    focusedJackIdx = clamp(focusedJackIdx, 0, jacks.length - 1);
+    const cur = jacks[focusedJackIdx];
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      focusedJackIdx =
+        (focusedJackIdx + (e.key === 'ArrowRight' ? 1 : jacks.length - 1)) % jacks.length;
+      draw();
+      syncPatchAria(true);
+      return;
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const targetDir = e.key === 'ArrowUp' ? 'out' : 'in';
+      const idx = jacks.findIndex((j) => j.direction === targetDir);
+      if (idx >= 0) focusedJackIdx = idx;
+      draw();
+      syncPatchAria(true);
+      return;
+    }
+    if (e.key === 'Escape' && pendingFromId) {
+      e.preventDefault();
+      pendingFromId = null;
+      draw();
+      getSharedAnnouncer(element).announce('Patch cancelled');
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      const before = connections.length;
+      connections = connections.filter((c) => c.from !== cur.id && c.to !== cur.id);
+      if (connections.length !== before) {
+        draw();
+        emit();
+        getSharedAnnouncer(element).announce(`Unplugged ${cur.label}`);
+      }
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (!pendingFromId) {
+        pendingFromId = cur.id;
+        draw();
+        getSharedAnnouncer(element).announce(
+          `Selected ${cur.label}. Move to an ${cur.direction === 'out' ? 'input' : 'output'} jack and press Enter to patch.`,
+        );
+      } else if (pendingFromId === cur.id) {
+        pendingFromId = null;
+        draw();
+        getSharedAnnouncer(element).announce('Patch cancelled');
+      } else {
+        const start = jacks.find((j) => j.id === pendingFromId);
+        pendingFromId = null;
+        if (start && start.direction !== cur.direction) {
+          const from = start.direction === 'out' ? start : cur;
+          const to = start.direction === 'in' ? start : cur;
+          const exists = connections.some((c) => c.from === from.id && c.to === to.id);
+          if (exists) {
+            connections = connections.filter((c) => !(c.from === from.id && c.to === to.id));
+            getSharedAnnouncer(element).announce(`Disconnected ${from.label} from ${to.label}`);
+          } else {
+            const paletteBySignal = { audio: 'cyan', cv: 'violet', gate: 'amber', clock: 'green' };
+            connections = connections.filter((c) => c.to !== to.id);
+            connections.push({
+              from: from.id,
+              to: to.id,
+              colour: paletteBySignal[from.signal] ?? 'cyan',
+            });
+            getSharedAnnouncer(element).announce(`Patched ${from.label} to ${to.label}`);
+          }
+          draw();
+          syncPatchAria(false);
+          emit();
+        } else {
+          draw();
+          getSharedAnnouncer(element).announce(
+            'Select an opposite direction jack to complete patch',
+          );
+        }
+      }
+    }
   });
 
   const unsub = onThemeChange(draw);

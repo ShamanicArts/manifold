@@ -280,6 +280,22 @@ export class BrowserGraphHost {
               data.accepted ? null : new Error('Node meters unavailable'),
               data.meters,
             );
+          } else if (data.type === 'node-meters-batch-result') {
+            if (!data.accepted) {
+              this.#finish(data.requestId, new Error('Node meters batch unavailable'));
+            } else {
+              const packed =
+                data.packed instanceof Float32Array ? data.packed : new Float32Array(0);
+              const counts = data.counts ?? [];
+              const out = new Array(counts.length);
+              let offset = 0;
+              for (let i = 0; i < counts.length; i++) {
+                const count = counts[i] ?? 0;
+                out[i] = packed.slice(offset, offset + count);
+                offset += count;
+              }
+              this.#finish(data.requestId, null, out);
+            }
           } else if (
             data.type === 'route-applied' ||
             data.type === 'parameter-applied' ||
@@ -812,6 +828,21 @@ export class BrowserGraphHost {
     if (this.#preparedRuntime) return this.#preparedRuntime.readNodeMeters(nodeId, count);
     if (!this.#ready) return Promise.reject(new Error('Graph host is not ready'));
     return this.#request('node-meters', { nodeId, count });
+  }
+
+  readNodeMetersBatch(entries) {
+    if (this.#preparedRuntime) return this.#preparedRuntime.readNodeMetersBatch(entries);
+    if (!this.#ready) return Promise.reject(new Error('Graph host is not ready'));
+    if (!Array.isArray(entries))
+      return Promise.reject(new TypeError('Expected an array of meter requests'));
+    if (entries.length === 0) return Promise.resolve([]);
+    const normalized = entries.map((entry) => {
+      if (!Number.isInteger(entry?.nodeId)) {
+        throw new TypeError('Meter batch entry requires integer nodeId');
+      }
+      return { nodeId: entry.nodeId, count: entry.count ?? 8 };
+    });
+    return this.#request('node-meters-batch', { entries: normalized });
   }
 
   sendNodeCommand(nodeId, opcode, args = []) {

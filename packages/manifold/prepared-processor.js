@@ -938,6 +938,40 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             nodeId: data.nodeId,
             values,
           });
+        } else if (data.type === 'node-meters-batch') {
+          if (!this.active) throw new Error('Graph host is not ready');
+          const entries = Array.isArray(data.entries) ? data.entries : [];
+          const counts = new Uint16Array(entries.length);
+          let total = 0;
+          for (let i = 0; i < entries.length; i++) {
+            const count = Math.min(Math.max(0, (entries[i]?.count ?? 8) | 0), 32);
+            counts[i] = count;
+            total += count;
+          }
+          const packed = new Float32Array(total);
+          let offset = 0;
+          for (let i = 0; i < entries.length; i++) {
+            const nodeId = entries[i]?.nodeId | 0;
+            const count = counts[i];
+            for (let band = 0; band < count; band++) {
+              packed[offset + band] = this.wasm.manifold_prepared_node_meter(
+                this.active.handle,
+                nodeId,
+                band,
+              );
+            }
+            offset += count;
+          }
+          this.port.postMessage(
+            {
+              type: 'node-meters-batch',
+              requestId: data.requestId,
+              publicationId: this.active.requestId,
+              counts,
+              packed,
+            },
+            [counts.buffer, packed.buffer],
+          );
         } else if (data.type === 'node-resource-export') {
           if (!this.active) throw new Error('Graph host is not ready');
           const handle = this.active.handle;

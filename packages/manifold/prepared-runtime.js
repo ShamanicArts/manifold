@@ -899,6 +899,42 @@ export class PreparedGraphRuntime {
     const res = await this.send(this.node.port, { type: 'node-meters', nodeId, count });
     return Float32Array.from(res?.values ?? []);
   }
+  async readNodeMetersBatch(entries) {
+    if (!this.ready || this.closed) throw new Error('Prepared graph host is not ready');
+    if (!Array.isArray(entries)) throw new TypeError('Expected an array of meter requests');
+    if (entries.length === 0) return [];
+    const results = new Array(entries.length);
+    const missing = [];
+    const missingIdx = [];
+    const block = this.telemetry ? Atomics.load(this.control, 0) : 0;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const nodeId = entry?.nodeId;
+      const count = entry?.count ?? 8;
+      if (!Number.isInteger(nodeId))
+        throw new TypeError('Meter batch entry requires integer nodeId');
+      if (this.telemetry) {
+        const fast = readMeterSlot(this.telemetry, nodeId, count, block);
+        if (fast) {
+          results[i] = fast;
+          continue;
+        }
+      }
+      missing.push({ nodeId, count });
+      missingIdx.push(i);
+    }
+    if (missing.length === 0) return results;
+    const res = await this.send(this.node.port, { type: 'node-meters-batch', entries: missing });
+    const packed = res?.packed instanceof Float32Array ? res.packed : new Float32Array(0);
+    const counts = res?.counts ?? [];
+    let offset = 0;
+    for (let i = 0; i < missingIdx.length; i++) {
+      const count = counts[i] ?? 0;
+      results[missingIdx[i]] = packed.slice(offset, offset + count);
+      offset += count;
+    }
+    return results;
+  }
   readAudioTap(nodeId, frames = 512) {
     if (!this.ready || this.closed || !Number.isInteger(nodeId) || !this.telemetry) return null;
     return readTapSlot(
