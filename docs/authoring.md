@@ -1,25 +1,33 @@
 # Authoring Plug-ins & Instruments with Manifold
 
-This guide is for developers building audio instruments, effects, web audio tools, or native DAW plug-ins (**CLAP, VST3, AUv2, AUv3**) on top of Manifold.
+Manifold lets you author an audio instrument or effect **once** as an ES module (`.js` / `.ts`) and run that exact same DSP graph across **web browsers (desktop & mobile)**, **headless Node tests**, and **native DAW plug-ins (CLAP, VST3, AUv2, AUv3)**.
 
-Everything in Manifold centers on one idea: **author a `Device` once** — its lock-free Rust DSP graph, typed controls, factory presets, and semantic UI presentation — and run that exact same module in browsers, headless tests, and native DAWs without rewriting your audio engine.
-
----
-
-## 1. The Mental Model
-
-A Manifold `Device` is an ordinary ES module (`.js` or `.ts`) made of four parts:
-
-1. **Signal graph:** Typed audio, MIDI, control (CV), partial, and Ambisonics buses connecting Rust DSP primitives (from the lean core + 11 on-demand `.wasm` packs or your own custom Rust `.wasm` nodes). All DSP executes lock-free off the JS main thread.
-2. **Controls:** Named parameters bound to internal DSP nodes with explicit `min`, `max`, `default`, `unit`, `scale`, `discrete`, and `choices`. Every control becomes a first-class DAW host parameter (CLAP/VST3/AUv3) as well as a browser/UI binding.
-3. **Presets:** Validated snapshots of control values (and optional resources) available everywhere via `player.loadPreset()`, `mountDeviceView()`, native plug-in menus, and headless CLI renders.
-4. **Presentation (`device.present(ui)`):** An optional declarative UI tree (`group`, `row`, `column`, `tabs`, `knob`, `slider`, `dropdown`, `toggle`, `adsr`, `scope`, `keyboard`, …) that renders 1:1 in both the browser (`@shamanicarts/manifold-ui-web`) and zero-WebView native Rust `egui` plug-in windows — or you can attach a completely custom Web UI (`device.webView(...)` or your own frontend).
+All audio executes lock-free inside Rust/WebAssembly — never on the JS main thread. Your JavaScript declares the topology, typed controls, presets, and optional interface.
 
 ---
 
-## 2. Quick Start: Your First Instrument
+## Core Mental Model
 
-Install the packages (or scaffold a runnable project with `npx manifold init my-synth --instrument --web`):
+Every Manifold `Device` has four clean boundaries:
+
+1. **DSP Graph** — Typed `audio`, `midi`, `control` (CV), `partials`, and `ambisonics` ports connecting built-in Rust primitives (lean core + 11 on-demand `.wasm` packs) or your own custom Rust nodes.
+2. **Controls** — Named parameters with explicit ranges, units, scales (`linear`/`log`/`exp`), discrete choices, and optional accessible descriptions/formatters. Every control exports as a first-class DAW host parameter and browser control automatically.
+3. **Presets** — Validated snapshots of control values usable via `player.loadPreset()`, `mountDeviceView()`, native plug-in menus, and CLI renders.
+4. **Interface** — Either a portable declarative face (`device.present(ui)`) that renders 1:1 in both the browser and native zero-WebView `egui`, **or** a custom web UI (`@shamanicarts/manifold-ui-web`, React/Solid/Canvas/WebGL, or `device.webView(...)`).
+
+To scaffold a working starter in one command:
+
+```sh
+npx manifold init my-synth --instrument --web
+# or for an audio effect:
+npx manifold init my-effect --effect --web
+```
+
+---
+
+## 1. Building a Device (DSP, Controls & Presets)
+
+Use `createInstrument({ id, name, idleSleep: true })` for MIDI instruments or `createEffect({ id, name, idleSleep: true })` for audio processors (effects can also add an optional `fx.input('midi', midi.events)` for vocoders, harmonizers, or sidechain triggers).
 
 ```js
 // my-synth.js
@@ -36,7 +44,7 @@ import {
 const synth = createInstrument({
   id: 'glass-keys',
   name: 'Glass Keys',
-  idleSleep: true, // automatically sleeps silent voices & dry FX branches
+  idleSleep: true, // sleeps silent voices & dry FX branches automatically
 });
 
 // 1. Polyphonic voice bank (6 voices, automatic voice stealing via amp level)
@@ -49,7 +57,7 @@ const voices = synth.poly('voices', 6, (v) => {
     level: 0.7,
   });
   const filter = v.add('filter', modulatedSvf, {
-    mode: 'lowpass',
+    mode: 'lowpass', // discrete parameters accept case-insensitive choice names
     cutoff: 2200,
     resonance: 0.35,
     cvDepthHz: 2400,
@@ -78,7 +86,17 @@ const voices = synth.poly('voices', 6, (v) => {
     detune: [osc.parameters.detuneCents, { label: 'Detune', unit: 'ct', default: 10 }],
   });
   v.expose('Filter', {
-    cutoff: [filter.parameters.cutoff, { label: 'Cutoff', min: 60, max: 14000, default: 2200, unit: 'Hz' }],
+    cutoff: [
+      filter.parameters.cutoff,
+      {
+        label: 'Cutoff',
+        description: 'Low-pass filter cutoff frequency',
+        min: 60,
+        max: 14000,
+        default: 2200,
+        unit: 'Hz',
+      },
+    ],
     resonance: [filter.parameters.resonance, { label: 'Reso', min: 0.05, max: 0.92, default: 0.35 }],
   });
   v.expose('Envelope', {
@@ -101,7 +119,7 @@ const hall = synth.add('hall', createReverbEngine({ preset: 'hall', mix: 0.22 })
 
 synth.chain(synth.inputs.midi, voices, echo, hall, synth.outputs.audio);
 
-// 3. Expose top-level controls (ranges, labels & units inherit automatically)
+// 3. Top-level controls (ranges, labels & units inherit automatically)
 const morph = synth.control('morph', voices.controls.morph, { palette: 'cyan' });
 const detune = synth.control('detune', voices.controls.detune, { palette: 'cyan' });
 const cutoff = synth.control('cutoff', voices.controls.cutoff, { palette: 'amber' });
@@ -113,11 +131,35 @@ const release = synth.control('release', voices.controls.release, { palette: 'vi
 const echoMix = synth.control('echoMix', echo.parameters.mix, { label: 'Echo', group: 'Space', palette: 'green' });
 const hallMix = synth.control('hallMix', hall.controls.mix, { label: 'Hall', group: 'Space', palette: 'green' });
 
-// 4. Factory presets (validated immediately against control ranges)
+// 4. Factory presets (validated immediately against declared ranges)
 synth.preset('Glass Electric', { morph: 0.35, cutoff: 2600, resonance: 0.32, echoMix: 0.25, hallMix: 0.22 });
 synth.preset('Warm Felt', { morph: 0.1, cutoff: 1100, resonance: 0.18, attack: 0.04, release: 0.9, hallMix: 0.35 });
 
-// 5. Portable face (renders 1:1 in Browser mountDeviceView AND Native egui)
+export default synth;
+```
+
+### Key Composition Patterns
+
+- **Discover available DSP nodes & parameter ranges:**
+  ```sh
+  npx manifold packs                  # list lean core + 11 on-demand packs
+  npx manifold describe analog-filter # inspect exact ports, ranges, defaults & choices
+  ```
+- **Nested devices:** Any `Device` drops inside another via `parent.add('delay', myDelayDevice)` and forwards controls cleanly (`parent.control('feedback', delay.controls.feedback)`).
+- **Audio-thread macros:** `device.macro('bloom', [[voices.controls.cutoff, 300, 9500], [hall.controls.mix, 0.1, 0.5]])` compiles straight into Rust CV math with zero JS polling.
+- **Idle CPU sleep:** Pass `idleSleep: true` (or toggle at runtime with `player.setIdleSleep(true)`) on multi-slot FX racks, poly synths, and multi-track hosts so silent/dry branches sleep automatically.
+
+---
+
+## 2. Designing the Interface
+
+Manifold supports two interface paths. Start with **Path A** if you want instant browser + native plug-in parity; use **Path B** when building a bespoke studio canvas or web app.
+
+### Path A: Portable Face (`device.present(ui)`)
+
+Declare a layout directly on the `Device`. Both `@shamanicarts/manifold-ui-web` (`mountDeviceView`) and Manifold's zero-WebView native Rust `egui` renderer draw the exact same tree:
+
+```js
 synth.theme('manifold-slate');
 synth.present((ui) => {
   ui.row((r) => {
@@ -125,13 +167,16 @@ synth.present((ui) => {
       g.knob(morph, { palette: 'cyan' });
       g.knob(detune, { palette: 'cyan' });
     }, { columns: 2, palette: 'cyan' });
+
     r.group('Filter', (g) => {
       g.knob(cutoff, { palette: 'amber' });
       g.knob(resonance, { palette: 'amber' });
     }, { columns: 2, palette: 'amber' });
+
     r.group('Envelope', (g) => {
       g.adsr({ attack, decay, sustain, release, palette: 'violet' });
     }, { palette: 'violet' });
+
     r.group('Space', (g) => {
       g.control(echoMix, { palette: 'green' });
       g.control(hallMix, { palette: 'green' });
@@ -139,111 +184,98 @@ synth.present((ui) => {
   });
   ui.keyboard({ octaves: 2, span: 'full' });
 });
-
-export default synth;
 ```
 
-For an **audio effect**, use `createEffect({ id, name })` instead of `createInstrument(...)` — it gives you stereo `fx.inputs.audio` and `fx.outputs.audio` (and you can add an optional `fx.input('midi', midi.events)` for MIDI-controlled effects like vocoders or vocal harmonizers).
+### Path B: Custom Web UI (`@shamanicarts/manifold-ui-web` or Any Framework)
+
+The UI kit is completely optional — `player.values` keeps reference identity until a control changes (so it plugs straight into React `useSyncExternalStore`, Solid, Svelte, WebGL, or plain DOM).
+
+If you build on `@shamanicarts/manifold-ui-web`:
+- Import `@shamanicarts/manifold-ui-web/manifold-ui.css` + `project-view.css` and add `class="mf-app"` to your root container to get theme-aware slim scrollbars, `user-select: none` on chrome, and `:focus-visible` keyboard outlines automatically.
+- Use `applyTheme(...)` across the 28 built-in `THEME_PRESETS` and functional `palette` props (`cyan`, `amber`, `violet`, `pink`, `green`, `blue`).
+- Import crisp monochrome SVG icons from `@shamanicarts/manifold-ui-web/icons` (`iconSvg`, `createIcon`, or `mountButton({ icon: 'play' })`) instead of Unicode emoji.
+- Read live DSP telemetry from the audio thread — never fake playheads or meters with `Date.now()`:
+  - **Single node:** `await player.readMeters('meterKey', 4)`
+  - **Multi-track / multi-slot batch:** `const meters = await player.readMetersBatch({ master: 6, drums: 4, bass: 4 })` (zero-IPC lock-free SAB reads in `prepared` mode, single MessagePort round-trip in `worklet` mode)
+  - **Waveforms & scopes:** `await player.readTap('scopeTap', 512)`
+  - **Transport playhead:** `player.getTransport()` (64-bit audio-thread PPQ via SAB seqlock)
 
 ---
 
-## 3. Useful Building Blocks
-
-- **Discover primitives from the CLI:**
-  ```sh
-  npx manifold packs                 # list core + 11 modular DSP packs
-  npx manifold describe analog-filter # inspect ports, parameters, ranges & choices
-  ```
-- **Nested composition:** Any `Device` can be added inside another `Device` (`parent.add('delay', myDelayDevice)`). Child controls forward cleanly via `parent.control('feedback', delay.controls.feedback)`.
-- **Rust-side macros:** `device.macro('bloom', [[voices.controls.cutoff, 300, 9500], [hall.controls.mix, 0.1, 0.5]])` compiles directly into real-time CV math in Rust — no JS loop needed.
-- **Readable choice values:** Anywhere a discrete parameter is set (`add`, `preset`, `setControl`), you can pass case-insensitive choice names (`mode: 'lowpass'`, `pingPong: true`) instead of raw indices.
-- **Idle CPU sleep:** Pass `idleSleep: true` on `createEffect` / `createInstrument` for multi-slot FX chains, multi-track hosts, or heavy poly synths so silent branches sleep automatically on the audio thread.
-
----
-
-## 4. Running in the Browser (Desktop & Mobile)
+## 3. Running in the Browser (Desktop & Mobile)
 
 ```js
 import '@shamanicarts/manifold-ui-web/manifold-ui.css';
 import '@shamanicarts/manifold-ui-web/project-view.css';
-import { startInstrument, preloadDevice } from '@shamanicarts/manifold/browser';
+import { createAudioSession } from '@shamanicarts/manifold/browser';
 import { mountDeviceView } from '@shamanicarts/manifold-ui-web';
 import synth from './my-synth.js';
 
-// Pre-compile WASM packs before the user clicks Play (keeps mobile startup snappy)
-preloadDevice(synth);
+const session = createAudioSession();
 
+// Pre-fetch and compile WASM packs before the first user click (snappy mobile boot)
+session.preload(synth);
+
+// Always boot audio inside a trusted `click`, `touchend`, or `keydown` handler
+// (avoid touch `pointerdown`, which Android Chrome does not treat as user activation).
 playButton.addEventListener('click', async () => {
-  // Always start audio inside a trusted `click`, `touchend`, or `keydown` gesture
-  // (avoid touch `pointerdown`, which Android Chrome does not treat as user activation).
-  const player = await startInstrument(synth);
+  const player = await session.startInstrument(synth);
   mountDeviceView(document.getElementById('app'), synth, player);
 });
 ```
 
-- **Execution modes:** On pages with COOP/COEP headers (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp` or `credentialless`), Manifold automatically uses **`prepared` mode** (off-thread graph compilation + lock-free `SharedArrayBuffer` ring + click-free `player.replaceDevice()` hot-swapping). On plain static pages or iframes without those headers, it automatically falls back to **`worklet` mode** with the exact same API.
-- **UI Kit vs. Custom Frontend:** `@shamanicarts/manifold-ui-web` is optional. You can drive `player.values`, `player.onControl(...)`, and `player.setControl(...)` from React (`useSyncExternalStore`), Solid, Svelte, WebGL, or plain DOM. If you do use `@shamanicarts/manifold-ui-web`, put `class="mf-app"` on your root element to automatically get themed slim scrollbars, `user-select: none` on chrome, and `:focus-visible` keyboard outlines, and import monochrome geometric SVG icons from `@shamanicarts/manifold-ui-web/icons`.
-- **Effects auditioning:** Use `mountAuditionBar` from `@shamanicarts/manifold-ui-web/audition-bar` during development to feed synthetic drum breaks, chord progressions, vocals, or live mic input through your effect without baking test oscillators into `device.js`.
+- **Automatic execution modes:** On cross-origin isolated pages (`Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: require-corp` or `credentialless`), Manifold automatically uses **`prepared` mode** (off-thread graph compiler Worker + lock-free `SharedArrayBuffer` ring + click-free `player.replaceDevice()`). On plain static hosts or iframes without those headers, it transparently falls back to **`worklet` mode** with the same API.
+- **Auditioning effects during development:** Mount `mountAuditionBar` from `@shamanicarts/manifold-ui-web/audition-bar` (passing `onBeforePlay`) to route drum breaks, chord progressions, vocals, or live mic input through your effect without baking test generators into `device.js`.
 
 ---
 
-## 5. Inspect, Render & Preview from the CLI
+## 4. Inspecting, Rendering & Previewing (`manifold` CLI)
 
-Before opening a DAW, you can validate your graph, check audio output offline, and preview live in the browser:
+Validate graphs, check audio output deterministically, and preview live before opening a DAW:
 
 ```sh
-# 1. Static graph + UI audit (catches disconnected nodes, dead controls, CSS token typos)
+# 1. Static graph + UI audit (disconnected nodes, CSS token typos, a11y checks)
 npx manifold inspect my-synth.js --ui
 
-# 2. Offline deterministic WAV render & acoustic metrics (RMS, peak, NaN, CPU/block)
+# 2. Deterministic offline WAV render & acoustic metrics (RMS, peak, NaN, CPU/block)
 npx manifold render my-synth.js --seconds 3 --out test.wav
 npx manifold render my-synth.js --preset "Warm Felt" --json
 
-# 3. Live local browser preview (auto free port, correct application/wasm MIME; add --isolated for SAB)
+# 3. Local browser preview (auto free port, WASM MIME types; --isolated enables SAB)
 npx manifold preview my-synth.js --isolated
 ```
 
 ---
 
-## 6. Exporting to Native DAW Plug-ins (CLAP, VST3, AUv2, AUv3)
+## 5. Exporting Native Plug-ins & Custom Rust DSP
 
-The same `my-synth.js` exports straight into native plug-in bundles:
+### Native DAW Bundles (CLAP, VST3, AUv2, AUv3)
 
 ```sh
-# Portable package manifest (can be hosted by Manifold DAW or re-imported)
+# Portable package manifest (hostable in Manifold DAW or re-importable)
 npx manifold package my-synth.js --out ./dist-pkg
 
-# Native CLAP / VST3 / AUv2 / macOS AUv3 plug-in bundles
+# Native DAW plug-in bundles
 npx manifold export my-synth.js --format clap --out ./dist-plugin --repo /path/to/manifold
 npx manifold export my-synth.js --format vst3 --out ./dist-plugin --repo /path/to/manifold
 ```
 
-- **Zero-WebView Native GUI (`--editor native`, default):** Renders your `device.present(ui)` face directly inside the DAW's plug-in window (`NSView` on macOS, `HWND` on Windows, X11 on Linux) using Manifold's CPU-rasterized Rust `egui` client (`manifold-ui` + `manifold-native-gui`) — no WebView, no Chromium, no GTK dependency.
-- **Custom Bundled WebView Face:** If your instrument needs a bespoke HTML/Canvas/WebGL interface inside the DAW, declare `device.webView({ role: 'instrument', source, dependencies, height })` on the Device. See [`docs/plugin-export.md`](plugin-export.md) for details.
+- **Native GUI (`--editor native`, default):** Draws `device.present(ui)` directly inside the host's native window (`NSView`, `HWND`, X11) via Manifold's CPU-rasterized Rust `egui` client (`manifold-ui` + `manifold-native-gui`) with zero WebView/Chromium/GTK dependency.
+- **Custom WebView Face:** Declare `device.webView({ role: 'instrument', source, dependencies, height })` to bundle a custom HTML/Canvas/WebGL UI inside the native plug-in. See [`docs/plugin-export.md`](plugin-export.md).
+
+### Custom Rust DSP Nodes
+
+When built-in primitives aren't enough, implement `CustomNode` against `manifold-node` (`manifold-node-v1`) and compile it to a dynamic `.wasm` module (`export_node_module!`) or link it natively. Custom nodes run across the exact same port as Manifold's official packs. See [`docs/custom-nodes.md`](custom-nodes.md) and [`examples/custom-tape-saturator/`](../examples/custom-tape-saturator/).
 
 ---
 
-## 7. Writing Custom Rust DSP Nodes
+## 6. Accessibility & Screen-Reader Support
 
-When built-in primitives aren't enough, implement `CustomNode` against the lightweight `manifold-node` crate (`manifold-node-v1` ABI) and compile it to a standalone `.wasm` module (`export_node_module!`) or link it natively. Custom nodes run through the exact same port as Manifold's official packs.
+Because Manifold separates a `Device`'s semantic declaration (`controls` + `present(ui)`) from its pixels, accessibility works across every target without per-platform rewrites:
 
-See [`docs/custom-nodes.md`](custom-nodes.md) and [`examples/custom-tape-saturator/`](../examples/custom-tape-saturator/).
-
----
-
-## 8. Accessibility & Screen-Reader Architecture
-
-Accessibility in Manifold is anchored to the **shared semantic declaration** inside every `Device` (`controls` + `present(ui)`), rather than bolted onto raw pixels after the fact. Screen-reader access lives across three coordinated layers:
-
-1. **DAW Host Parameter Layer (`manifold-clap`, `manifold-vst3`, `manifold-auv3`):**
-   Every declared `Device` control exports as a typed native host parameter with label, unit, min/max range, and discrete choice names. Producers using **REAPER + OSARA**, **Logic Pro + VoiceOver**, or **Ableton Live + NVDA** can inspect, edit, and automate every parameter natively through the host's parameter UI without even opening the plug-in window.
-2. **Browser & WebView Faces (`@shamanicarts/manifold-ui-web`):**
-   - Core controls (`mountCompactSlider`, `mountKnob`, `mountDropdown`, `mountToggle`, `mountButton`, `mountXYPad`) expose semantic ARIA roles (`slider`, `combobox`, `checkbox`, `button`), formatted `aria-valuetext` (speaking `"2.20 kHz"` or `"-4.5 dB"` rather than raw floats), and keyboard navigation (`Arrow`, `Shift+Arrow` fine step, `PageUp`/`PageDown`, `Home`/`End`, `Backspace`/`Delete` reset to default).
-   - `@shamanicarts/manifold-ui-web/a11y` provides `createAnnouncer()` / `getSharedAnnouncer()` (`aria-live` polite & assertive regions for preset switches, bypass toggles, and transport changes) and `bindDialogFocus()` (`role="dialog"`, `aria-modal="true"`, Escape-to-close, Tab trapping, focus restoration) used by `mountPresetBar` and `mountDropdown`.
-   - `mountProjectView` / `mountDeviceView` wrap control groups in `role="region"` landmarks labeled by group name.
-   - *Active roadmap:* expanding keyboard & screen-reader traversal into complex canvas surfaces (`mountPianoRoll`, `mountMseg`, `mountEq`, `mountSampleSlicer`, `mountTimeline`).
-3. **Native Zero-WebView Plug-in Windows (`manifold-ui` + `manifold-native-gui`):**
-   - `manifold-ui` emits semantic `AccessKit` tree metadata (`Role::Slider`, `Role::CheckBox`, `Role::Button`, labels, formatted values, numeric bounds, and `Increment`/`Decrement`/`SetValue` actions) directly from `ProjectView`, and `PluginView` exposes `Frame.accesskit_update` + `handle_accesskit_action()`.
-   - *Active roadmap:* wiring the OS-level AccessKit adapters (`accesskit_macos` on `NSView`, `accesskit_windows` on `HWND`, `accesskit_unix` on X11) inside `manifold-native-gui` so VoiceOver, NVDA/JAWS, and Orca can read and drive the native plug-in window directly.
-
-If you are building an accessible instrument on Manifold and hit a gap in any of these three layers, open an issue describing your screen reader, DAW/browser, and interaction workflow — fixing it at the framework level benefits every plug-in built on Manifold.
+- **DAW Host Parameters (`manifold-clap`, `manifold-vst3`, `manifold-auv3`):** Every declared control exports as a typed native parameter (name, unit, range, discrete choices), working directly with **REAPER + OSARA**, **Logic Pro + VoiceOver**, and **Ableton Live + NVDA**.
+- **Web Faces (`@shamanicarts/manifold-ui-web`):**
+  - Core widgets (`mountKnob`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountButton`, `mountXYPad`) and studio canvases (`mountAdsr`, `mountEq`, `mountMseg`, `mountSampleSlicer`, `mountAutomationCurve`, `mountPianoRoll`, `mountPatchbay`) expose ARIA roles, formatted `aria-valuetext`, keyboard stepping, and shared `aria-live` announcements (`@shamanicarts/manifold-ui-web/a11y`).
+  - `mountDeviceView` wraps `ui.group()` in `role="region"` landmarks, wires WAI-ARIA `tablist`/`tab`/`tabpanel` keyboard navigation on `ui.tabs()`, and honors `description`, `valueFormatter`, and `landmark` options declared on your `Device`.
+  - `npx manifold inspect <file> --ui` checks for unlabeled controls/buttons, unfocusable custom ARIA widgets, and missing document `lang`.
+- **Native Plug-in Windows (`manifold-ui` + `manifold-native-gui`):** `manifold-ui` emits semantic `AccessKit` tree metadata and action handlers directly from `ProjectView`; wiring the OS window adapters (`accesskit_macos`, `accesskit_windows`, `accesskit_unix`) inside `manifold-native-gui` is the next milestone on the native roadmap.

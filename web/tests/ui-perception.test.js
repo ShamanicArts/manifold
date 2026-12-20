@@ -109,7 +109,7 @@ test('inspectHtmlUi catches tutorial prose, bullet spec lists, website footers, 
   assert.ok(codes.has('spacer-void-css'));
   assert.ok(sloppy.score < 50, `expected low score on sloppy HTML, got ${sloppy.score}`);
 
-  const cleanHtml = `<!doctype html><html><head><title>Clean Synth</title></head><body>
+  const cleanHtml = `<!doctype html><html lang="en"><head><title>Clean Synth</title></head><body>
   <header>Clean</header>
   <section class="mf-card"><h2>Voice</h2><div id="cutoff"></div></section>
   <script>mountCompactSlider(cutoff, {});</script>
@@ -117,4 +117,28 @@ test('inspectHtmlUi catches tutorial prose, bullet spec lists, website footers, 
   const clean = inspectHtmlUi(cleanHtml);
   assert.equal(clean.hints.length, 0);
   assert.equal(clean.score, 100);
+});
+
+test('inspectHtmlUi accessibility pass flags unlabeled buttons, unfocusable ARIA roles, unlabeled canvases, and missing lang', () => {
+  const inaccessible = `<!doctype html><html><head><title>A11y Audit</title></head><body>
+    <button><svg viewBox="0 0 24 24"></svg></button>
+    <div role="button">Trigger</div>
+    <canvas id="scope"></canvas>
+  </body></html>`;
+  const report = inspectHtmlUi(inaccessible);
+  const codes = new Set(report.hints.map((h) => h.code));
+  assert.ok(codes.has('a11y-unlabeled-button'));
+  assert.ok(codes.has('a11y-unfocusable-interactive'));
+  assert.ok(codes.has('a11y-unlabeled-canvas'));
+  assert.ok(codes.has('a11y-missing-lang'));
+  assert.ok(report.metrics.a11yIssueCount >= 4);
+
+  const accessible = `<!doctype html><html lang="en"><head><title>A11y Clean</title></head><body class="mf-app">
+    <button aria-label="Play"><svg viewBox="0 0 24 24"></svg></button>
+    <div role="button" tabindex="0">Trigger</div>
+    <canvas id="scope" aria-label="Waveform scope"></canvas>
+  </body></html>`;
+  const ok = inspectHtmlUi(accessible);
+  assert.equal(ok.metrics.a11yIssueCount, 0);
+  assert.equal(ok.score, 100);
 });

@@ -56,6 +56,7 @@ export interface StartedDevice
     | 'getControl'
     | 'onControl'
     | 'readMeters'
+    | 'readMetersBatch'
     | 'sendCommand'
     | 'uploadResource'
     | 'replaceSample'

@@ -3,6 +3,7 @@
 // Zero dependencies, bound cleanly to any Manifold Device, and live-reactive to ThemeTokens.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { getSharedAnnouncer } from './a11y.js';
 import {
   onThemeChange,
   resolvePalettePair,
@@ -71,18 +72,38 @@ export function mountAdsr(element, spec = {}) {
     sustain: clamp(Number(spec.sustain ?? 0.65), 0, 1),
     release: clamp(Number(spec.release ?? 0.45), 0.001, 10),
   };
-  const title = spec.title ?? 'ADSR';
+  const title = spec.title ?? '';
+  const ariaTitle = title || 'Envelope';
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : 'pink';
   const colourOverride = spec.colour ?? null;
   let dragIdx = -1;
+  let selectedStage = 0; // 0: Attack, 1: Decay, 2: Sustain, 3: Release
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
   if (spec.height) element.style.height = `${spec.height}px`;
   else element.style.height = '110px';
   element.style.touchAction = 'none';
   element.tabIndex = 0;
-  element.setAttribute('role', 'group');
-  element.setAttribute('aria-label', `${title} envelope editor`);
+  element.setAttribute('role', 'application');
+  element.setAttribute('aria-roledescription', 'ADSR envelope editor');
+  element.setAttribute('aria-label', `${ariaTitle} envelope editor`);
+
+  const fmtMs = (s) => (s < 1 ? `${Math.round(s * 1000)}ms` : `${s.toFixed(2)}s`);
+  const stageLabel = () => {
+    const names = [
+      `Attack ${fmtMs(state.attack)}`,
+      `Decay ${fmtMs(state.decay)}`,
+      `Sustain ${Math.round(state.sustain * 100)}%`,
+      `Release ${fmtMs(state.release)}`,
+    ];
+    return `${names[selectedStage]} (${names.join(', ')})`;
+  };
+  const syncAria = (announce = false) => {
+    const text = stageLabel();
+    element.setAttribute('aria-valuetext', text);
+    if (announce) getSharedAnnouncer(element).announce(`${ariaTitle}: ${text}`);
+  };
+  syncAria(false);
 
   function computePoints(w, h) {
     const pad = 8;
@@ -157,8 +178,10 @@ export function mountAdsr(element, spec = {}) {
 
     ctx.font = `600 9.5px ${theme.typography.mono}`;
     ctx.textBaseline = 'top';
-    const fmtMs = (s) => (s < 1 ? `${Math.round(s * 1000)}ms` : `${s.toFixed(2)}s`);
-    const readout = `A ${fmtMs(state.attack)} · D ${fmtMs(state.decay)} · S ${Math.round(state.sustain * 100)}% · R ${fmtMs(state.release)}`;
+    let readout = `A ${fmtMs(state.attack)} · D ${fmtMs(state.decay)} · S ${Math.round(state.sustain * 100)}% · R ${fmtMs(state.release)}`;
+    if (ctx.measureText(readout).width + 12 > w) {
+      readout = `A${fmtMs(state.attack)} D${fmtMs(state.decay)} S${Math.round(state.sustain * 100)}% R${fmtMs(state.release)}`;
+    }
     const showTitle =
       Boolean(title) && ctx.measureText(title).width + ctx.measureText(readout).width + 20 <= w;
     if (showTitle) {
@@ -168,7 +191,7 @@ export function mountAdsr(element, spec = {}) {
     }
     ctx.fillStyle = theme.ink.muted;
     ctx.textAlign = 'right';
-    ctx.fillText(readout, w - 6, 5);
+    ctx.fillText(readout, w - 6, 5, Math.max(20, w - 12));
     ctx.textAlign = 'left';
 
     strokeRoundedRect(
@@ -229,9 +252,57 @@ export function mountAdsr(element, spec = {}) {
       if (dragIdx >= 0) {
         dragIdx = -1;
         paint();
+        syncAria(false);
       }
     });
   }
+
+  element.addEventListener('keydown', (e) => {
+    const fine = e.shiftKey;
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      selectedStage = (selectedStage + (e.key === ']' ? 1 : 3)) % 4;
+      syncAria(true);
+      paint();
+      return;
+    }
+    if (e.key >= '1' && e.key <= '4') {
+      e.preventDefault();
+      selectedStage = Number(e.key) - 1;
+      syncAria(true);
+      paint();
+      return;
+    }
+    let dir = 0;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') dir = 1;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') dir = -1;
+    else if (e.key === 'PageUp') dir = 4;
+    else if (e.key === 'PageDown') dir = -4;
+    else if (e.key !== 'Home' && e.key !== 'End') return;
+
+    e.preventDefault();
+    const keys = ['attack', 'decay', 'sustain', 'release'];
+    const bounds = [
+      [0.001, 5],
+      [0.001, 5],
+      [0, 1],
+      [0.001, 10],
+    ];
+    const k = keys[selectedStage];
+    const [lo, hi] = bounds[selectedStage];
+    let nextVal = state[k];
+    if (e.key === 'Home') nextVal = lo;
+    else if (e.key === 'End') nextVal = hi;
+    else if (k === 'sustain') nextVal = clamp(nextVal + dir * (fine ? 0.01 : 0.05), lo, hi);
+    else {
+      const mult = Math.pow(fine ? 1.03 : 1.15, dir);
+      nextVal = clamp(nextVal * mult, lo, hi);
+    }
+    state = { ...state, [k]: nextVal };
+    paint();
+    syncAria(true);
+    onChange({ ...state });
+  });
 
   paint();
   return finishMount(
@@ -312,8 +383,24 @@ export function mountEq(element, spec = {}) {
   else element.style.height = '118px';
   element.style.touchAction = 'none';
   element.tabIndex = 0;
-  element.setAttribute('role', 'group');
+  element.setAttribute('role', 'application');
+  element.setAttribute('aria-roledescription', 'parametric EQ');
   element.setAttribute('aria-label', `${title} parametric EQ`);
+
+  const describeBand = (idx) => {
+    const b = bands[idx];
+    if (!b) return `${bands.length} bands`;
+    const fTxt = b.freq >= 1000 ? `${(b.freq / 1000).toFixed(2)} kHz` : `${Math.round(b.freq)} Hz`;
+    const gTxt = `${b.gain >= 0 ? '+' : ''}${b.gain.toFixed(1)} dB`;
+    return `Band ${idx + 1}${b.enabled ? '' : ' muted'}, ${fTxt}, ${gTxt}, Q ${b.q.toFixed(1)}`;
+  };
+  const syncEqAria = (announce = false) => {
+    const idx = selected >= 0 ? selected : 0;
+    const text = describeBand(idx);
+    element.setAttribute('aria-valuetext', text);
+    if (announce) getSharedAnnouncer(element).announce(`${title}: ${text}`);
+  };
+  syncEqAria(false);
 
   const freqToX = (f, w) => (Math.log(clamp(f, 20, 20000) / 20) / Math.log(1000)) * (w - 16) + 8;
   const xToFreq = (x, w) => 20 * Math.pow(1000, clamp((x - 8) / Math.max(1, w - 16), 0, 1));
@@ -467,6 +554,62 @@ export function mountEq(element, spec = {}) {
     const b = bands[selected];
     b.q = clamp(b.q * (e.deltaY < 0 ? 1.12 : 0.89), 0.25, 10);
     paint();
+    syncEqAria(false);
+    onChange(
+      selected,
+      { ...b },
+      bands.map((item) => ({ ...item })),
+    );
+  });
+
+  element.addEventListener('keydown', (e) => {
+    if (!bands.length) return;
+    if (selected < 0) selected = 0;
+    const fine = e.shiftKey;
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      selected = (selected + (e.key === ']' ? 1 : bands.length - 1)) % bands.length;
+      paint();
+      syncEqAria(true);
+      return;
+    }
+    if (e.key >= '1' && e.key <= '9') {
+      const idx = Number(e.key) - 1;
+      if (idx < bands.length) {
+        e.preventDefault();
+        selected = idx;
+        paint();
+        syncEqAria(true);
+      }
+      return;
+    }
+    const b = bands[selected];
+    let changed = false;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      const factor = e.key === 'ArrowRight' ? (fine ? 1.01 : 1.06) : fine ? 1 / 1.01 : 1 / 1.06;
+      b.freq = clamp(b.freq * factor, 20, 20000);
+      changed = true;
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const step = fine ? 0.25 : 1.0;
+      b.gain = clamp(b.gain + (e.key === 'ArrowUp' ? step : -step), -18, 18);
+      changed = true;
+    } else if (e.key === '+' || e.key === '=' || e.key === 'q') {
+      b.q = clamp(b.q * (fine ? 1.04 : 1.15), 0.25, 10);
+      changed = true;
+    } else if (e.key === '-' || e.key === '_' || e.key === 'Q') {
+      b.q = clamp(b.q / (fine ? 1.04 : 1.15), 0.25, 10);
+      changed = true;
+    } else if (e.key === ' ' || e.key === 'm' || e.key === 'M') {
+      b.enabled = !b.enabled;
+      changed = true;
+    } else if (e.key === '0' || e.key === 'Backspace' || e.key === 'Delete') {
+      b.gain = 0;
+      changed = true;
+    }
+    if (!changed) return;
+    e.preventDefault();
+    paint();
+    syncEqAria(true);
     onChange(
       selected,
       { ...b },

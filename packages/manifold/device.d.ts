@@ -222,6 +222,10 @@ export interface DeviceThemeOverrides {
 }
 export interface DeviceControlOptions {
   readonly label?: string;
+  /** Accessible description spoken by screen readers and exposed in tooltips/AccessKit. */
+  readonly description?: string;
+  /** Optional custom value formatter for browser UI readouts and `aria-valuetext`. */
+  readonly valueFormatter?: (value: number) => string;
   readonly min?: number;
   readonly max?: number;
   /** A number, a choice name or true/false for two-state parameters. */
@@ -602,7 +606,16 @@ export interface DeviceSurface {
   group(
     label: string,
     build: (ui: DeviceSurface) => void,
-    options?: Readonly<Record<string, unknown>>,
+    options?: Readonly<{
+      readonly columns?: number;
+      readonly gap?: number;
+      readonly palette?: string;
+      readonly span?: 'full' | number;
+      readonly landmark?: string;
+      readonly description?: string;
+      readonly style?: PortableStyle;
+      readonly [key: string]: unknown;
+    }>,
   ): void;
   row(build: (ui: DeviceSurface) => void, options?: Readonly<Record<string, unknown>>): void;
   column(build: (ui: DeviceSurface) => void, options?: Readonly<Record<string, unknown>>): void;

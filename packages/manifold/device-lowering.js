@@ -386,6 +386,10 @@ export function lowerDevice(device, { previous } = {}) {
         type: 'parameter',
         path,
         label: control.label,
+        ...(control.description ? { description: control.description } : {}),
+        ...(typeof control.valueFormatter === 'function'
+          ? { valueFormatter: control.valueFormatter }
+          : {}),
         ...(control.discrete ? { discrete: true } : {}),
         ...(choices
           ? {

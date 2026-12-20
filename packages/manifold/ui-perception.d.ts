@@ -44,6 +44,7 @@ export interface HtmlUiReport {
     bulletListCount: number;
     hasFooter: boolean;
     rawHtmlControlCount: number;
+    a11yIssueCount: number;
     mountedWidgets: Record<string, number>;
   };
   hints: UiHint[];

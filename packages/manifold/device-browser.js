@@ -435,6 +435,56 @@ export class BrowserDeviceHost {
     return this.#host.readNodeMeters(nodeId, count);
   }
 
+  /** Read bounded DSP meters for many processors in one batched call (lock-free SAB in prepared mode; single MessagePort round-trip fallback). */
+  async readMetersBatch(entries) {
+    this.#requireReady();
+    if (Array.isArray(entries)) {
+      const normalized = entries.map((entry) => {
+        if (Array.isArray(entry)) {
+          return {
+            nodeId: this.#resolveNodeId(entry[0], 'readMetersBatch'),
+            count: entry[1] ?? 8,
+          };
+        }
+        if (entry && typeof entry === 'object' && 'processor' in entry) {
+          return {
+            nodeId: this.#resolveNodeId(entry.processor, 'readMetersBatch'),
+            count: entry.count ?? 8,
+          };
+        }
+        return {
+          nodeId: this.#resolveNodeId(entry, 'readMetersBatch'),
+          count: 8,
+        };
+      });
+      return this.#host.readNodeMetersBatch(normalized);
+    }
+    if (entries && typeof entries === 'object') {
+      const keys = Object.keys(entries);
+      const normalized = keys.map((key) => {
+        const spec = entries[key];
+        if (typeof spec === 'number') {
+          return { nodeId: this.#resolveNodeId(key, 'readMetersBatch'), count: spec };
+        }
+        if (Array.isArray(spec)) {
+          return { nodeId: this.#resolveNodeId(spec[0], 'readMetersBatch'), count: spec[1] ?? 8 };
+        }
+        if (spec && typeof spec === 'object' && 'processor' in spec) {
+          return {
+            nodeId: this.#resolveNodeId(spec.processor, 'readMetersBatch'),
+            count: spec.count ?? 8,
+          };
+        }
+        return { nodeId: this.#resolveNodeId(spec, 'readMetersBatch'), count: 8 };
+      });
+      const values = await this.#host.readNodeMetersBatch(normalized);
+      const out = {};
+      for (let i = 0; i < keys.length; i++) out[keys[i]] = values[i];
+      return out;
+    }
+    fail('readMetersBatch expects an array of processor requests or a { [key]: count } map');
+  }
+
   /** Apply a bounded node-defined command (`CustomNode::apply_command`, e.g. updating `midiClip` notes or `automationLane` breakpoints live). */
   async sendCommand(processorOrKey, opcode, args = []) {
     this.#requireReady();

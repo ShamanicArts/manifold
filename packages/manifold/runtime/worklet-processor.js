@@ -1352,6 +1352,35 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             },
             [meters.buffer],
           );
+        } else if (data.type === 'node-meters-batch' && this.engine) {
+          const entries = Array.isArray(data.entries) ? data.entries : [];
+          const counts = new Uint16Array(entries.length);
+          let total = 0;
+          for (let i = 0; i < entries.length; i++) {
+            const count = Math.max(0, Math.min(64, Math.floor(entries[i]?.count ?? 8)));
+            counts[i] = count;
+            total += count;
+          }
+          const packed = new Float32Array(total);
+          let offset = 0;
+          for (let i = 0; i < entries.length; i++) {
+            const nodeId = entries[i]?.nodeId | 0;
+            const count = counts[i];
+            for (let band = 0; band < count; band++) {
+              packed[offset + band] = this.engine.manifold_get_node_meter(nodeId, band);
+            }
+            offset += count;
+          }
+          this.port.postMessage(
+            {
+              type: 'node-meters-batch-result',
+              requestId: data.requestId,
+              accepted: true,
+              counts,
+              packed,
+            },
+            [counts.buffer, packed.buffer],
+          );
         } else if (data.type === 'set-idle-sleep' && this.engine) {
           if (typeof this.engine.manifold_set_idle_sleep === 'function') {
             this.engine.manifold_set_idle_sleep(data.enabled ? 1 : 0);

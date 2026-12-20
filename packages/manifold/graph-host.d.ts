@@ -115,6 +115,9 @@ export class BrowserGraphHost {
   replaceGraph(project: GraphWorkspaceProject): Promise<void>;
   encodePcmBase64(samples: Float32Array | readonly number[]): string;
   readNodeMeters(nodeId: number, count?: number): Promise<Float32Array>;
+  readNodeMetersBatch(
+    entries: readonly Readonly<{ nodeId: number; count?: number }>[],
+  ): Promise<Float32Array[]>;
   sendNodeCommand(nodeId: number, opcode: number, args?: ArrayLike<number>): Promise<boolean>;
   uploadNodeResource(
     nodeId: number,

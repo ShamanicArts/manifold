@@ -99,6 +99,7 @@ function player(context, host, close, extra = {}) {
     getControl: (control) => host.getControl(control),
     onControl: (listener) => host.onControl(listener),
     readMeters: (processorOrKey, count) => host.readMeters(processorOrKey, count),
+    readMetersBatch: (entries) => host.readMetersBatch(entries),
     sendCommand: (processorOrKey, opcode, args) => host.sendCommand(processorOrKey, opcode, args),
     uploadResource: (processorOrKey, options) => host.uploadResource(processorOrKey, options),
     replaceSample: (processorOrKey, pcm, sourceRate) =>

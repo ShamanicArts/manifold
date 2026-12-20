@@ -18,6 +18,7 @@ import { mountCompactSlider } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
 import { mountFader } from './mixing-widgets.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { getSharedAnnouncer } from './a11y.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -812,6 +813,25 @@ export function mountAutomationCurve(element, spec = {}) {
     .sort((a, b) => a.beat - b.beat);
   let playhead = 0;
   let dragIdx = -1;
+  let selectedIdx = 0;
+
+  canvas.tabIndex = 0;
+  canvas.setAttribute('role', 'application');
+  canvas.setAttribute('aria-roledescription', 'automation curve');
+  canvas.setAttribute('aria-label', `${title} automation curve`);
+
+  function syncAutoAria(announce = false) {
+    selectedIdx = clamp(selectedIdx, 0, Math.max(0, points.length - 1));
+    const pt = points[selectedIdx];
+    const scaled = pt ? minOut + pt.value * (maxOut - minOut) : minOut;
+    const valStr = `${scaled.toFixed(maxOut > 100 ? 0 : 2)}${unit ? ' ' + unit : ''}`;
+    const text = pt
+      ? `Point ${selectedIdx + 1} of ${points.length}, beat ${pt.beat.toFixed(2)}, ${valStr}, ${CURVE_NAMES[pt.curve] || 'LIN'}`
+      : `${points.length} points`;
+    canvas.setAttribute('aria-valuetext', text);
+    if (announce) getSharedAnnouncer(element).announce(`${title}: ${text}`);
+  }
+  syncAutoAria(false);
 
   const PAD = { l: 10, r: 10, t: 22, b: 18 };
 
@@ -955,9 +975,10 @@ export function mountAutomationCurve(element, spec = {}) {
     // Breakpoint handles
     points.forEach((pt, idx) => {
       const p = toXY(pt, w, h);
-      ctx.fillStyle = idx === dragIdx ? playheadCol : col;
+      const active = idx === dragIdx || idx === selectedIdx;
+      ctx.fillStyle = active ? playheadCol : col;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, idx === dragIdx ? 5.5 : 4.5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, active ? 5.5 : 4.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = theme.surfaces.panel;
       ctx.lineWidth = 1.5;
@@ -1066,6 +1087,65 @@ export function mountAutomationCurve(element, spec = {}) {
     }
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  canvas.addEventListener('keydown', (e) => {
+    if (!points.length) return;
+    selectedIdx = clamp(selectedIdx, 0, points.length - 1);
+    const fine = e.shiftKey;
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx + (e.key === ']' ? 1 : points.length - 1)) % points.length;
+      paint();
+      syncAutoAria(true);
+      return;
+    }
+    const pt = points[selectedIdx];
+    let changed = false;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const step = fine ? 0.01 : 0.05;
+      pt.value = clamp(pt.value + (e.key === 'ArrowUp' ? step : -step), 0, 1);
+      changed = true;
+    } else if (
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+      selectedIdx > 0 &&
+      selectedIdx < points.length - 1
+    ) {
+      const step = fine ? 0.0625 : 0.25;
+      const minB = points[selectedIdx - 1].beat + 0.05;
+      const maxB = points[selectedIdx + 1].beat - 0.05;
+      pt.beat = clamp(pt.beat + (e.key === 'ArrowRight' ? step : -step), minB, maxB);
+      changed = true;
+    } else if (e.key === 'c' || e.key === 'C') {
+      pt.curve = ((pt.curve | 0) + 1) % 4;
+      changed = true;
+    } else if (e.key === 'Insert' && points.length < 64) {
+      const nextIdx = Math.min(points.length - 1, selectedIdx + 1);
+      const prevIdx = nextIdx === selectedIdx ? Math.max(0, selectedIdx - 1) : selectedIdx;
+      const nb = clamp(
+        0.5 * (points[prevIdx].beat + points[nextIdx].beat),
+        0.05,
+        lengthBeats - 0.05,
+      );
+      const nv = evalAutomationAt(points, nb);
+      points.push({ beat: nb, value: nv, curve: 2 });
+      points.sort((a, b) => a.beat - b.beat);
+      selectedIdx = points.findIndex((p) => p.beat === nb && p.value === nv);
+      changed = true;
+    } else if (
+      (e.key === 'Delete' || e.key === 'Backspace') &&
+      selectedIdx > 0 &&
+      selectedIdx < points.length - 1
+    ) {
+      points.splice(selectedIdx, 1);
+      selectedIdx = Math.min(selectedIdx, points.length - 1);
+      changed = true;
+    }
+    if (!changed) return;
+    e.preventDefault();
+    paint();
+    syncAutoAria(true);
+    emitChange();
+  });
 
   const unobs = observeResize(element, paint);
   const untheme = onThemeChange(paint);

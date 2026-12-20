@@ -5,10 +5,10 @@
 // Layout (all 4-byte aligned, single SharedArrayBuffer):
 //   Header (4 i32):
 //     [0] generation (bumped by main thread on graph publication; worklet echoes)
-//     [1] meterSlots (16)
+//     [1] meterSlots (64)
 //     [2] tapSlots (4)
 //     [3] reserved
-//   Meter slots (16 × METER_SLOT_WORDS):
+//   Meter slots (64 × METER_SLOT_WORDS):
 //     Header (4 i32): [nodeId, count, lastReadBlock, seq]
 //     Payload (2 × 32 f32): double-buffered meter bands
 //   Tap slots (4 × TAP_SLOT_WORDS):
@@ -18,7 +18,7 @@
 //       interleaved stereo PCM f32[8..8+2048]
 
 export const TELEMETRY_HEADER_WORDS = 4;
-export const METER_SLOT_COUNT = 16;
+export const METER_SLOT_COUNT = 64;
 export const METER_MAX_BANDS = 32;
 export const METER_SLOT_HEADER_WORDS = 4;
 export const METER_SLOT_WORDS = METER_SLOT_HEADER_WORDS + METER_MAX_BANDS * 2;
