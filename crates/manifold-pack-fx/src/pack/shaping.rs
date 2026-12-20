@@ -109,6 +109,12 @@ impl CustomNode for DistortionNode {
                     (ol, or)
                 });
             }
+            OversampleStage::X8(os) => {
+                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
         }
         self.inner.settle([in_l, in_r]);
     }
@@ -155,7 +161,7 @@ impl CustomNodeFactory for DistortionFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = max_frames;
-        let oversample = OversampleStage::from_config(config);
+        let oversample = OversampleStage::from_config_default_x2(config);
         let eff_sr = sr * oversample.rate_multiplier();
         Ok(Box::new(DistortionNode {
             inner: crate::distortion::Distortion::new(eff_sr, 4.0, 0.7, 0.8),
@@ -217,6 +223,12 @@ impl CustomNode for WaveShaperNode {
                     (ol, or)
                 });
             }
+            OversampleStage::X8(os) => {
+                os.process_block(input, output, |l, r| {
+                    let [ol, or] = self.inner.process_sample([l, r]);
+                    (ol, or)
+                });
+            }
         }
         self.inner.settle(input);
     }
@@ -262,7 +274,7 @@ impl CustomNodeFactory for WaveShaperFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = max_frames;
-        let oversample = OversampleStage::from_config(config);
+        let oversample = OversampleStage::from_config_default_x2(config);
         let eff_sr = sr * oversample.rate_multiplier();
         Ok(Box::new(WaveShaperNode {
             inner: crate::waveshaper::WaveShaper::new(eff_sr, crate::waveshaper::DEFAULTS),
@@ -342,6 +354,9 @@ impl CustomNode for WavefolderNode {
             OversampleStage::X4(os) => {
                 os.process_block(input, output, |l, r| self.inner.process_frame(l, r));
             }
+            OversampleStage::X8(os) => {
+                os.process_block(input, output, |l, r| self.inner.process_frame(l, r));
+            }
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -386,7 +401,7 @@ impl CustomNodeFactory for WavefolderFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = max_frames;
-        let oversample = OversampleStage::from_config(config);
+        let oversample = OversampleStage::from_config_default_x2(config);
         let eff_sr = sr * oversample.rate_multiplier();
         Ok(Box::new(WavefolderNode {
             inner: crate::wavefolder::Wavefolder::new(eff_sr, crate::wavefolder::DEFAULTS),

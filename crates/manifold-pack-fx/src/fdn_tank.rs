@@ -38,10 +38,16 @@ const MAX_MOD_MS: f64 = 2.4;
 const WARP_PIVOT_MS: f64 = 55.0;
 
 /// Mutually prime / exponentially spread base tank lengths in milliseconds (`size = 1.0, warp = 0.0`).
-const BASE_DELAY_MS: [f64; NUM_CHANNELS] = [31.13, 37.97, 45.19, 53.47, 62.69, 71.87, 81.91, 91.27];
+const BASE_DELAY_MS: [f64; NUM_CHANNELS] = [21.13, 27.97, 35.19, 43.47, 52.69, 62.87, 73.91, 86.27];
 
 /// Mutually prime internal structural allpass lengths (ms) per channel for `tankDiffuse`.
 const TANK_AP_MS: [f64; NUM_CHANNELS] = [2.71, 3.53, 4.39, 5.23, 6.31, 7.43, 8.59, 9.77];
+
+/// 4-stage stereo input pre-diffuser allpass lengths (ms) applied after pre-delay so early
+/// percussion transients bloom into a smooth Gaussian diffuse field (`t_mix < 60 ms`) without
+/// perturbing the tank's Jot RT60 loop lengths.
+const INPUT_DIFF_MS: [[f32; 4]; 2] = [[2.31, 4.97, 8.17, 13.43], [2.71, 4.57, 8.83, 12.61]];
+const INPUT_DIFF_GAINS: [f32; 4] = [0.68, 0.66, 0.62, 0.56];
 
 pub const DEFAULTS: [f32; PARAM_COUNT] = [
     0.0,    // 0: topology (0=Hadamard, 1=Householder, 2=Plate)
@@ -201,6 +207,7 @@ pub struct FdnTank {
     pre: [Ring; 2],
     pre_clock: Clock,
     pre_delay: f32,
+    input_diff: [[BlockAllpass; 4]; 2],
     lines: DelayBank,
     /// Lossless structural allpasses inside the loop (`tankDiffuse`).
     diffusers: [BlockAllpass; LINES],
@@ -234,8 +241,11 @@ impl FdnTank {
         let pre_reach = (MAX_PRE_DELAY_MS * ms) as usize + 8;
         let diffusers =
             TANK_AP_MS.map(|length| BlockAllpass::new((length as f32 * ms).round() as usize));
+        let input_diff = INPUT_DIFF_MS
+            .map(|side| side.map(|length| BlockAllpass::new((length * ms).round() as usize)));
         let chunk = diffusers
             .iter()
+            .chain(input_diff.iter().flatten())
             .map(BlockAllpass::len)
             .fold(CHUNK, usize::min);
         Self {
@@ -246,6 +256,7 @@ impl FdnTank {
             pre: [Ring::new(pre_reach), Ring::new(pre_reach)],
             pre_clock: Clock::default(),
             pre_delay: target[9] * ms,
+            input_diff,
             lines: DelayBank::new(longest),
             diffusers,
             chunk,
@@ -287,6 +298,10 @@ impl FdnTank {
             ring.seal(self.pre_clock);
         }
         self.lines.clear();
+        self.input_diff
+            .iter_mut()
+            .flatten()
+            .for_each(BlockAllpass::clear);
         self.diffusers.iter_mut().for_each(BlockAllpass::clear);
         self.high_state = [0.0; LINES];
         self.low_state = [0.0; LINES];
@@ -306,6 +321,7 @@ impl FdnTank {
             return false;
         }
         std::mem::swap(&mut self.pre, &mut previous.pre);
+        std::mem::swap(&mut self.input_diff, &mut previous.input_diff);
         std::mem::swap(&mut self.lines, &mut previous.lines);
         std::mem::swap(&mut self.diffusers, &mut previous.diffusers);
         self.pre_clock = previous.pre_clock;
@@ -414,7 +430,13 @@ impl FdnTank {
     ) -> [Row; 2] {
         let frames = dry[0].len();
         let ms = 0.001 * self.sample_rate;
-        let injected = self.pre_delay_chunk(dry);
+        let mut injected = self.pre_delay_chunk(dry);
+        for side in 0..2 {
+            let row = &mut injected[side][..frames];
+            for (allpass, gain) in self.input_diff[side].iter_mut().zip(INPUT_DIFF_GAINS) {
+                allpass.process(row, gain, 0.0);
+            }
+        }
 
         let nyquist = 0.45 * self.sample_rate;
         self.decay.resolve(
@@ -441,7 +463,16 @@ impl FdnTank {
                 allpass.process(&mut row[..frames], g0, step);
             }
         }
-        let wet = collect(&rows);
+        let mut wet = collect(&rows);
+        // Subtle diffused early cloud bridges the gap before the first tank return.
+        if self.glides.freeze < 0.5 {
+            let early_scale = 0.22 * (1.0 - self.glides.freeze);
+            for side in 0..2 {
+                for i in 0..frames {
+                    wet[side][i] += early_scale * injected[side][i];
+                }
+            }
+        }
 
         match self.target[0] as usize {
             1 => scatter_householder(&mut rows),

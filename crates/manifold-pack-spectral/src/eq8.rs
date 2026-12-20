@@ -246,15 +246,61 @@ impl Eq8 {
         let a = 10.0f32.powf(band.gain / 40.0);
         match band.kind {
             0 => {
-                let alpha = sin / (2.0 * q);
-                Coeffs::normalized(
-                    1.0 + alpha * a,
-                    -2.0 * cos,
-                    1.0 - alpha * a,
-                    1.0 + alpha / a,
-                    -2.0 * cos,
-                    1.0 - alpha / a,
-                )
+                // Vicanek (2016) Matched Second-Order Peaking EQ ("Matched One-Pole and
+                // Two-Pole Digital Filters") — eliminates bilinear Nyquist cramping at
+                // 10–14 kHz with zero extra CPU or latency, and uses exact pole/zero
+                // inversion for symmetrical boost/cut behavior.
+                if band.gain.abs() < 1e-4 {
+                    return Coeffs::normalized(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+                }
+                let is_cut = band.gain < 0.0;
+                let g_lin = 10.0f64.powf(f64::from(band.gain.abs()) / 20.0);
+                let w0 = 2.0 * std::f64::consts::PI * f64::from(f) / f64::from(self.sample_rate);
+                let q64 = f64::from(q);
+                let q_d = q64 * g_lin.sqrt();
+                let inv_2qd = 1.0 / (2.0 * q_d);
+                let r = (-w0 * inv_2qd).exp();
+                let a1 = if inv_2qd <= 1.0 {
+                    -2.0 * r * (w0 * (1.0 - inv_2qd * inv_2qd).sqrt()).cos()
+                } else {
+                    -2.0 * r * (w0 * (inv_2qd * inv_2qd - 1.0).sqrt()).cosh()
+                };
+                let a2 = r * r;
+
+                let s_half = (0.5 * w0).sin();
+                let phi1 = s_half * s_half;
+                let phi0 = 1.0 - phi1;
+                let phi2 = 4.0 * phi0 * phi1;
+
+                let cap_a0 = (1.0 + a1 + a2).powi(2);
+                let cap_a1 = (1.0 - a1 + a2).powi(2);
+                let cap_a2 = -4.0 * a2;
+
+                // Match exact analog prototype magnitude at Nyquist as well as DC and w0.
+                let f_ratio = (0.5 * f64::from(self.sample_rate)) / f64::from(f);
+                let term = (1.0 - f_ratio * f_ratio).powi(2);
+                let q_sq = q64 * q64;
+                let g_nyq_sq = (term + (g_lin * f_ratio * f_ratio) / q_sq)
+                    / (term + (f_ratio * f_ratio) / (q_sq * g_lin));
+
+                let cap_b0 = cap_a0;
+                let cap_b1 = cap_a1 * g_nyq_sq;
+                let r1 = g_lin * g_lin * (cap_a0 * phi0 + cap_a1 * phi1 + cap_a2 * phi2);
+                let cap_b2 = (r1 - cap_b0 * phi0 - cap_b1 * phi1) / phi2.max(1e-12);
+
+                let s0 = cap_b0.max(0.0).sqrt();
+                let s1 = cap_b1.max(0.0).sqrt();
+                let w_sum = 0.5 * (s0 + s1);
+                let disc = (w_sum * w_sum + cap_b2).max(0.0);
+                let b0 = 0.5 * (w_sum + disc.sqrt());
+                let b1 = 0.5 * (s0 - s1);
+                let b2 = w_sum - b0;
+
+                if is_cut {
+                    Coeffs::normalized(1.0, a1 as f32, a2 as f32, b0 as f32, b1 as f32, b2 as f32)
+                } else {
+                    Coeffs::normalized(b0 as f32, b1 as f32, b2 as f32, 1.0, a1 as f32, a2 as f32)
+                }
             }
             1 => {
                 let alpha = sin / 2.0 * a.sqrt();

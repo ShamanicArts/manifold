@@ -228,20 +228,56 @@ impl PluckedString {
             return;
         }
 
-        // Loop lowpass coefficient: 1.0 = fully open (bright), 0.15 = heavily damped (warm)
-        let lp_a = 0.12 + 0.85 * self.brightness * self.brightness;
-        // One-pole lowpass group delay at DC is approximately (1 - a) / a samples.
-        let lp_delay = ((1.0 - lp_a) / lp_a).clamp(0.0, 6.0);
-        // First-order allpass coefficient for stiffness dispersion: H(z) = (c + z^-1)/(1 + c z^-1)
+        let f0 = self.freq_hz.clamp(20.0, self.sample_rate * 0.42);
+        let raw_period = self.sample_rate / f0;
+        let w0 = std::f64::consts::TAU * f0 / self.sample_rate;
+
+        // Analytical T60 feedback gain per round-trip at f0: g_f0^(f0 * T60) = 10^-3.
+        let cycles_for_t60 = (f0 * self.decay_sec).max(1.0);
+        let target_g_f0 = 10f64.powf(-3.0 / cycles_for_t60).clamp(0.5, 0.9997);
+
+        // Frequency-compensated 1-pole loop lowpass (Karjalainen, Valimaki & Tolonen 1998):
+        // guarantee |H_lp(w0)| >= sqrt(target_g_f0) so high notes (G6..C7) honor `decaySec`
+        // while keeping the loop strictly passive (<= 1.0 at DC) and damping upper harmonics.
+        let base_lp_a = 0.12 + 0.85 * self.brightness * self.brightness;
+        let r_min = target_g_f0.sqrt();
+        let c_w = 2.0 * (1.0 - w0.cos()).max(0.0);
+        let q_r = (r_min * r_min) / (1.0 - r_min * r_min).max(1e-9);
+        let qc = q_r * c_w;
+        let a_min = if qc > 1e-12 {
+            (0.5 * (-qc + (qc * qc + 4.0 * qc).sqrt())).clamp(0.05, 0.999)
+        } else {
+            0.05
+        };
+        let lp_a = base_lp_a.max(a_min).clamp(0.05, 0.999);
+        let lp_b = 1.0 - lp_a;
+        let lp_mag_f0 = (lp_a
+            / (1.0 + lp_b * lp_b - 2.0 * lp_b * w0.cos())
+                .max(1e-12)
+                .sqrt())
+        .clamp(0.01, 1.0);
+        let loop_gain = (target_g_f0 / lp_mag_f0).clamp(0.5, 0.9997);
+
+        // Exact phase delay of 1-pole LP and 1st-order stiffness allpass at f0.
+        let lp_delay = if w0 > 1e-5 {
+            ((lp_b * w0.sin()).atan2(1.0 - lp_b * w0.cos()) / w0).clamp(0.0, 6.0)
+        } else {
+            (lp_b / lp_a).clamp(0.0, 6.0)
+        };
         let ap_c = (self.stiffness * 0.72).clamp(0.0, 0.72);
-        let ap_delay = (1.0 - ap_c) / (1.0 + ap_c);
+        let ap_delay = if ap_c > 1e-4 && w0 > 1e-5 {
+            let phase_num = (-w0.sin()).atan2(ap_c + w0.cos());
+            let phase_den = (-ap_c * w0.sin()).atan2(1.0 + ap_c * w0.cos());
+            let mut dp = phase_den - phase_num;
+            if dp < 0.0 {
+                dp += std::f64::consts::TAU;
+            }
+            (dp / w0).clamp(0.0, 2.0)
+        } else {
+            (1.0 - ap_c) / (1.0 + ap_c)
+        };
 
-        let raw_period = self.sample_rate / self.freq_hz.clamp(20.0, self.sample_rate * 0.42);
         let loop_delay = (raw_period - lp_delay - ap_delay).clamp(2.0, (DELAY_SIZE - 8) as f64);
-
-        // Analytical T60 feedback gain per round-trip: g^(f * T60) = 10^-3 => g = 10^(-3 / (f * T60))
-        let cycles_for_t60 = (self.freq_hz * self.decay_sec).max(1.0);
-        let loop_gain = 10f64.powf(-3.0 / cycles_for_t60).clamp(0.5, 0.9997);
 
         let pick_offset =
             ((raw_period * self.pick_position).round() as usize).clamp(1, PICK_BUF_SIZE - 2);

@@ -459,6 +459,7 @@ impl Granulator {
             }
             let mut wet_l = 0.0f32;
             let mut wet_r = 0.0f32;
+            let mut sum_w = 0.0f32;
             for index in 0..self.grains.len() {
                 let grain = self.grains[index];
                 if !grain.active {
@@ -472,6 +473,7 @@ impl Granulator {
                 };
                 wet_l += gl * env;
                 wet_r += gr * env;
+                sum_w += env;
                 let grain = &mut self.grains[index];
                 grain.read_pos += grain.increment;
                 grain.age += 1;
@@ -479,13 +481,30 @@ impl Granulator {
                     grain.active = false;
                 }
             }
-            // Scattered grains add up in power, so dense clouds keep one loudness.
+            // In live neutral pass-through (pitch=0, position=0, spray=0, !frozen), all
+            // active grains read phase-coherently; exact window normalization removes the
+            // Hann overlap-add ripple. Smoothly crossfade to constant-power cloud scaling
+            // as pitch, spray, or position scatter the grains.
             let overlap = self.current[0] * 0.001 * self.current[1];
-            if overlap > FREE_OVERLAP {
-                let gain = (FREE_OVERLAP / overlap).sqrt();
-                wet_l *= gain;
-                wet_r *= gain;
-            }
+            let cloud_gain = if overlap > FREE_OVERLAP {
+                (FREE_OVERLAP / overlap).sqrt()
+            } else {
+                1.0
+            };
+            let coherent = if !has_source && !frozen {
+                let dev = (self.current[3].abs() * 2.0).max(self.current[4] * 10.0);
+                (1.0 - dev).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let coherent_gain = if sum_w > 1e-4 {
+                (1.0 / sum_w).min(4.0)
+            } else {
+                0.0
+            };
+            let gain = cloud_gain * (1.0 - coherent) + coherent_gain * coherent;
+            wet_l *= gain;
+            wet_r *= gain;
             let wet_mix = self.current[5];
             let dry = 1.0 - wet_mix;
             out_l[i] = in_l[i] * dry + wet_l * wet_mix;

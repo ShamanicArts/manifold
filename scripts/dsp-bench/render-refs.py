@@ -7,6 +7,8 @@ Runs outside Manifold's dependency tree via `uv run --with pedalboard,soundfile,
 
 import argparse
 import json
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -180,6 +182,62 @@ def main():
                 })
             except Exception as exc:
                 print(f"[Ref VST3] {fname} skipped: {exc}")
+
+    # 3) Rubber Band R3 CLI (if installed on host) -> Family 5 Pitch/Spectral reference
+    rb_bin = shutil.which("rubberband-r3") or shutil.which("rubberband")
+    if rb_bin is not None and "spectral" in manifest.get("families", {}):
+        print(f"[Ref CLI] Running {Path(rb_bin).name} for Family 5 Pitch reference...")
+        try:
+            def run_rb(in_rel: str, out_rel: str, semitones: float, formant: bool = False):
+                in_p = out_dir / in_rel
+                out_p = raw_dir / f"{out_rel}.wav"
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                cmd = [rb_bin, "-q", "-p", str(semitones)]
+                if formant:
+                    cmd.append("-F")
+                cmd += [str(in_p), str(out_p)]
+                t0 = time.perf_counter()
+                subprocess.run(cmd, check=True)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                d, s = sf.read(str(out_p), dtype="float32", always_2d=True)
+                cpu_rt = (elapsed_ms / 1000.0) / max(len(d) / s, 1e-6) * 100.0
+                return f"raw/{out_rel}.wav", cpu_rt
+
+            nc_w, nc_cpu = run_rb("raw/ref/dry_chords.wav", "f5/ref_rb_r3_neutral_chords", 0)
+            nb_w, _ = run_rb("raw/ref/dry_break.wav", "f5/ref_rb_r3_neutral_break", 0)
+            uc_w, uc_cpu = run_rb("raw/ref/dry_chords.wav", "f5/ref_rb_r3_up7_chords", 7)
+            ub_w, _ = run_rb("raw/ref/dry_break.wav", "f5/ref_rb_r3_up7_break", 7)
+            uv_w, _ = run_rb("raw/ref/dry_vowel.wav", "f5/ref_rb_r3_up7_vowel", 7, formant=True)
+            dv_w, _ = run_rb("raw/ref/dry_vowel.wav", "f5/ref_rb_r3_dn12_vowel", -12, formant=True)
+
+            manifest["families"]["spectral"]["pitchProcessors"].append({
+                "key": "ref_rubberband_r3",
+                "label": "REF: Rubber Band R3 (Studio Pitch)",
+                "neutralChords": {"wav": nc_w, "perf": {"cpuPctOfRealtime": nc_cpu}},
+                "neutralBreak": {"wav": nb_w, "perf": {"cpuPctOfRealtime": nc_cpu}},
+                "up7Chords": {"wav": uc_w, "perf": {"cpuPctOfRealtime": uc_cpu}},
+                "up7Break": {"wav": ub_w, "perf": {"cpuPctOfRealtime": uc_cpu}},
+                "up7Vowel": {"wav": uv_w, "perf": {"cpuPctOfRealtime": uc_cpu}},
+                "dn12Vowel": {"wav": dv_w, "perf": {"cpuPctOfRealtime": uc_cpu}},
+            })
+            manifest["audition"].append({
+                "family": "spectral",
+                "key": "f5_ref_rb_r3_chords",
+                "label": "REF: Rubber Band R3 (+7 st Chords)",
+                "dryRef": "raw/ref/dry_chords.wav",
+                "wetRaw": uc_w,
+                "stimulus": "chords",
+            })
+            manifest["audition"].append({
+                "family": "spectral",
+                "key": "f5_ref_rb_r3_break",
+                "label": "REF: Rubber Band R3 (+7 st Break)",
+                "dryRef": "raw/ref/dry_break.wav",
+                "wetRaw": ub_w,
+                "stimulus": "break",
+            })
+        except Exception as exc:
+            print(f"[Ref CLI] Rubber Band skipped: {exc}")
 
     manifest_path.write_text(json.dumps(manifest, indent=2))
     print("[Ref VST3] Updated render-manifest.json with reference baselines.")

@@ -2,21 +2,34 @@
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomParamSpec, GraphError, NodeCapabilities, NodeRegistry,
-    Oversampler2x, Oversampler4x,
+    Oversampler2x, Oversampler4x, Oversampler8x,
 };
 
 pub(super) enum OversampleStage {
     Off,
     X2(Box<Oversampler2x>),
     X4(Box<Oversampler4x>),
+    X8(Box<Oversampler8x>),
 }
 
 impl OversampleStage {
     pub(super) fn from_config(config: &CustomNodeConfig) -> Self {
         match config.get_f32("oversample").map(|v| v.round() as i32) {
+            Some(8) => Self::X8(Box::new(Oversampler8x::new())),
             Some(4) => Self::X4(Box::new(Oversampler4x::new())),
             Some(2) => Self::X2(Box::new(Oversampler2x::new())),
             _ => Self::Off,
+        }
+    }
+
+    /// Saturators (`distortion`, `wave-shaper`, `wavefolder`) default to 2x linear-phase
+    /// oversampling out of the box, with explicit `{ oversample: 1 }` opt-out.
+    pub(super) fn from_config_default_x2(config: &CustomNodeConfig) -> Self {
+        match config.get_f32("oversample").map(|v| v.round() as i32) {
+            Some(8) => Self::X8(Box::new(Oversampler8x::new())),
+            Some(4) => Self::X4(Box::new(Oversampler4x::new())),
+            Some(1) => Self::Off,
+            _ => Self::X2(Box::new(Oversampler2x::new())),
         }
     }
 
@@ -25,6 +38,7 @@ impl OversampleStage {
             Self::Off => 1.0,
             Self::X2(_) => 2.0,
             Self::X4(_) => 4.0,
+            Self::X8(_) => 8.0,
         }
     }
 
@@ -33,6 +47,7 @@ impl OversampleStage {
             Self::Off => 0,
             Self::X2(os) => os.latency_samples(),
             Self::X4(os) => os.latency_samples(),
+            Self::X8(os) => os.latency_samples(),
         }
     }
 
@@ -41,6 +56,7 @@ impl OversampleStage {
             Self::Off => {}
             Self::X2(os) => os.reset(),
             Self::X4(os) => os.reset(),
+            Self::X8(os) => os.reset(),
         }
     }
 
@@ -53,6 +69,10 @@ impl OversampleStage {
                 true
             }
             (Self::X4(dst), Self::X4(src)) => {
+                **dst = (**src).clone();
+                true
+            }
+            (Self::X8(dst), Self::X8(src)) => {
                 **dst = (**src).clone();
                 true
             }
@@ -241,8 +261,16 @@ mod oversample_fx_tests {
     #[test]
     fn waveshaper_and_distortion_oversampling_reports_exact_pdc_and_suppresses_aliasing() {
         let ws_f = wave_shaper_factory();
-        let mut ws1 = ws_f
+        let ws_default = ws_f
             .prepare(&CustomNodeConfig::new(), 48_000.0, 4096)
+            .unwrap();
+        assert_eq!(ws_default.latency_samples(), 29);
+        let mut ws1 = ws_f
+            .prepare(
+                &CustomNodeConfig::new().with("oversample", 1.0),
+                48_000.0,
+                4096,
+            )
             .unwrap();
         let mut ws2 = ws_f
             .prepare(
@@ -295,8 +323,16 @@ mod oversample_fx_tests {
         assert_eq!(d4.latency_samples(), 36);
 
         let wf_f = wavefolder_factory();
-        let mut wf1 = wf_f
+        let wf_default = wf_f
             .prepare(&CustomNodeConfig::new(), 48_000.0, 4096)
+            .unwrap();
+        assert_eq!(wf_default.latency_samples(), 29);
+        let mut wf1 = wf_f
+            .prepare(
+                &CustomNodeConfig::new().with("oversample", 1.0),
+                48_000.0,
+                4096,
+            )
             .unwrap();
         let mut wf2 = wf_f
             .prepare(
@@ -312,9 +348,17 @@ mod oversample_fx_tests {
                 4096,
             )
             .unwrap();
+        let wf8 = wf_f
+            .prepare(
+                &CustomNodeConfig::new().with("oversample", 8.0),
+                48_000.0,
+                4096,
+            )
+            .unwrap();
         assert_eq!(wf1.latency_samples(), 0);
         assert_eq!(wf2.latency_samples(), 29);
         assert_eq!(wf4.latency_samples(), 36);
+        assert_eq!(wf8.latency_samples(), 38);
         for n in [&mut wf1, &mut wf2, &mut wf4] {
             n.set_parameter(0, 1.0); // Serge sharp fold
             n.set_parameter(1, 6.0); // 6x folds

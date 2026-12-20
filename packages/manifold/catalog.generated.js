@@ -234,7 +234,7 @@ export const PORT_CATALOG = {
       "oversample": {
         "argument": "a",
         "default": 1.0,
-        "max": 4.0,
+        "max": 8.0,
         "min": 1.0
       }
     },
@@ -3352,7 +3352,7 @@ export const PORT_CATALOG = {
   },
   "distortion": {
     "args": {
-      "a": 1.0,
+      "a": 2.0,
       "b": 0.7
     },
     "capabilities": {
@@ -3362,8 +3362,8 @@ export const PORT_CATALOG = {
     "configuration": {
       "oversample": {
         "argument": "a",
-        "default": 1.0,
-        "max": 4.0,
+        "default": 2.0,
+        "max": 8.0,
         "min": 1.0
       }
     },
@@ -6546,20 +6546,20 @@ export const PORT_CATALOG = {
   },
   "limiter": {
     "args": {
-      "a": 0.0,
-      "b": 0.0
+      "a": 2.0,
+      "b": 1.0
     },
     "code": 25,
     "configuration": {
       "lookaheadMs": {
         "argument": "a",
-        "default": 0.0,
+        "default": 2.0,
         "max": 10.0,
         "min": 0.0
       },
       "truePeak": {
         "argument": "b",
-        "default": 0.0,
+        "default": 1.0,
         "max": 1.0,
         "min": 0.0
       }
@@ -15646,7 +15646,7 @@ export const PORT_CATALOG = {
   },
   "wave-shaper": {
     "args": {
-      "a": 1.0
+      "a": 2.0
     },
     "capabilities": {
       "transfersLiveState": true
@@ -15655,8 +15655,8 @@ export const PORT_CATALOG = {
     "configuration": {
       "oversample": {
         "argument": "a",
-        "default": 1.0,
-        "max": 4.0,
+        "default": 2.0,
+        "max": 8.0,
         "min": 1.0
       }
     },
@@ -15761,7 +15761,7 @@ export const PORT_CATALOG = {
   },
   "wavefolder": {
     "args": {
-      "a": 1.0
+      "a": 2.0
     },
     "capabilities": {
       "transfersLiveState": true
@@ -15770,8 +15770,8 @@ export const PORT_CATALOG = {
     "configuration": {
       "oversample": {
         "argument": "a",
-        "default": 1.0,
-        "max": 4.0,
+        "default": 2.0,
+        "max": 8.0,
         "min": 1.0
       }
     },

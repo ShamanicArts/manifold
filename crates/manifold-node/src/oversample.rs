@@ -51,6 +51,8 @@ const STAGE1_SIDE: usize = 15;
 const STAGE1_ATTENUATION_DB: f64 = 110.0;
 const STAGE2_SIDE: usize = 7;
 const STAGE2_ATTENUATION_DB: f64 = 110.0;
+const STAGE3_SIDE: usize = 5;
+const STAGE3_ATTENUATION_DB: f64 = 110.0;
 
 /// Zeroth-order modified Bessel function of the first kind, by power series.
 fn bessel_i0(x: f64) -> f64 {
@@ -440,6 +442,193 @@ impl Oversampler4x {
     }
 }
 
+/// Stereo 8x oversampler: three cascaded half-band stages; the kernel runs at
+/// eight times the host sample rate with exact integer host-rate PDC latency.
+#[derive(Clone)]
+pub struct Oversampler8x {
+    up1: Interpolator,
+    up2: Interpolator,
+    up3: Interpolator,
+    down3: Decimator,
+    down2: Decimator,
+    down1: Decimator,
+    /// One 4x-rate sample of delay in front of stage 3 so total latency is a
+    /// whole number of host-rate samples (`c1 + (c2 + (c3 + 1) / 2) / 2 = 38`).
+    align4: [f32; 2],
+}
+
+impl Default for Oversampler8x {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Oversampler8x {
+    pub const FACTOR: usize = 8;
+
+    pub fn new() -> Self {
+        let stage1 = HalfBandTaps::design(STAGE1_SIDE, STAGE1_ATTENUATION_DB);
+        let stage2 = HalfBandTaps::design(STAGE2_SIDE, STAGE2_ATTENUATION_DB);
+        let stage3 = HalfBandTaps::design(STAGE3_SIDE, STAGE3_ATTENUATION_DB);
+        Self {
+            up1: Interpolator::new(stage1),
+            up2: Interpolator::new(stage2),
+            up3: Interpolator::new(stage3),
+            down3: Decimator::new(stage3),
+            down2: Decimator::new(stage2),
+            down1: Decimator::new(stage1),
+            align4: [0.0; 2],
+        }
+    }
+
+    pub fn factor(&self) -> usize {
+        Self::FACTOR
+    }
+
+    /// Exact delay, in host-rate samples, between input and kernel output.
+    pub fn latency_samples(&self) -> usize {
+        let stage3_at_2x = self.up3.taps.centre().div_ceil(2);
+        let stage2_and_3_at_1x = (self.up2.taps.centre() + stage3_at_2x) / 2;
+        self.up1.taps.centre() + stage2_and_3_at_1x
+    }
+
+    /// Clear all filter history.
+    pub fn reset(&mut self) {
+        self.up1.reset();
+        self.up2.reset();
+        self.up3.reset();
+        self.down3.reset();
+        self.down2.reset();
+        self.down1.reset();
+        self.align4 = [0.0; 2];
+    }
+
+    #[inline]
+    fn process_4x_sample(
+        &mut self,
+        sample: [f32; 2],
+        kernel: &mut impl FnMut(f32, f32) -> (f32, f32),
+    ) -> [f32; 2] {
+        let delayed = std::mem::replace(&mut self.align4, sample);
+        let [first, second] = self.up3.process(delayed);
+        let first = run_kernel(kernel, first);
+        let second = run_kernel(kernel, second);
+        self.down3.process(first, second)
+    }
+
+    #[inline]
+    fn process_2x_sample(
+        &mut self,
+        sample: [f32; 2],
+        kernel: &mut impl FnMut(f32, f32) -> (f32, f32),
+    ) -> [f32; 2] {
+        let [first, second] = self.up2.process(sample);
+        let first = self.process_4x_sample(first, kernel);
+        let second = self.process_4x_sample(second, kernel);
+        self.down2.process(first, second)
+    }
+
+    /// Oversample one stereo host-rate frame through `kernel`.
+    #[inline]
+    pub fn process_frame(
+        &mut self,
+        left: f32,
+        right: f32,
+        mut kernel: impl FnMut(f32, f32) -> (f32, f32),
+    ) -> (f32, f32) {
+        let [first, second] = self.up1.process([left, right]);
+        let first = self.process_2x_sample(first, &mut kernel);
+        let second = self.process_2x_sample(second, &mut kernel);
+        let [out_left, out_right] = self.down1.process(first, second);
+        (out_left, out_right)
+    }
+
+    /// Oversample a planar stereo block through `kernel`. Allocation-free and
+    /// valid for any block length.
+    pub fn process_block(
+        &mut self,
+        input: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        mut kernel: impl FnMut(f32, f32) -> (f32, f32),
+    ) {
+        process_planar(input, output, |left, right| {
+            self.process_frame(left, right, &mut kernel)
+        });
+    }
+}
+
+/// Stereo 2x-to-1x linear-phase half-band decimator for synthesis oscillators
+/// and waveguides that generate 2x-rate samples directly without upsampling.
+#[derive(Clone)]
+pub struct Decimator2x {
+    down1: Decimator,
+}
+
+impl Default for Decimator2x {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Decimator2x {
+    pub fn new() -> Self {
+        let stage1 = HalfBandTaps::design(STAGE1_SIDE, STAGE1_ATTENUATION_DB);
+        Self {
+            down1: Decimator::new(stage1),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.down1.reset();
+    }
+
+    /// Decimate two consecutive 2x-rate stereo samples into one host-rate frame.
+    #[inline]
+    pub fn process(&mut self, samples: [[f32; 2]; 2]) -> [f32; 2] {
+        self.down1.process(samples[0], samples[1])
+    }
+}
+
+/// Stereo 4x-to-1x linear-phase half-band decimator for synthesis oscillators
+/// that generate 4x-rate samples directly without needing an upsampling stage.
+/// Uses the same 110 dB Kaiser-windowed polyphase half-band cascade as
+/// [`Oversampler4x`] with zero heap allocation.
+#[derive(Clone)]
+pub struct Decimator4x {
+    down2: Decimator,
+    down1: Decimator,
+}
+
+impl Default for Decimator4x {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Decimator4x {
+    pub fn new() -> Self {
+        let stage1 = HalfBandTaps::design(STAGE1_SIDE, STAGE1_ATTENUATION_DB);
+        let stage2 = HalfBandTaps::design(STAGE2_SIDE, STAGE2_ATTENUATION_DB);
+        Self {
+            down2: Decimator::new(stage2),
+            down1: Decimator::new(stage1),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.down2.reset();
+        self.down1.reset();
+    }
+
+    /// Decimate four consecutive 4x-rate stereo samples into one host-rate frame.
+    #[inline]
+    pub fn process(&mut self, samples: [[f32; 2]; 4]) -> [f32; 2] {
+        let m0 = self.down2.process(samples[0], samples[1]);
+        let m1 = self.down2.process(samples[2], samples[3]);
+        self.down1.process(m0, m1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,5 +903,25 @@ mod tests {
         let mut out = ([1.0f32; 256], [1.0f32; 256]);
         blocks.process_block([&silence, &silence], [&mut out.0, &mut out.1], kernel);
         assert!(out.0.iter().chain(out.1.iter()).all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn oversampler_8x_matches_reported_latency_and_unity_dc() {
+        let mut os = Oversampler8x::new();
+        assert_eq!(os.latency_samples(), 38);
+        let mut input = vec![0.0f32; 256];
+        input[10] = 1.0;
+        let mut out_l = vec![0.0f32; 256];
+        let mut out_r = vec![0.0f32; 256];
+        os.process_block([&input, &input], [&mut out_l, &mut out_r], |l, r| (l, r));
+        let (peak_idx, peak_val) = out_l
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        assert_eq!(peak_idx, 10 + os.latency_samples());
+        assert!(*peak_val > 0.90 && *peak_val <= 1.0, "peak={peak_val}");
+        let dc_sum: f32 = out_l.iter().sum();
+        assert!((dc_sum - 1.0).abs() < 1e-4, "dc_sum={dc_sum}");
     }
 }
