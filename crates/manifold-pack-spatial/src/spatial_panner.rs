@@ -21,11 +21,18 @@ pub const PARAM_SP_OCCLUSION: u32 = 5;
 pub const PARAM_SP_DOPPLER: u32 = 6;
 pub const PARAM_SP_BINAURAL: u32 = 7;
 
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-24 { 0.0 } else { x }
+}
+
 pub struct SpatialPanner {
     sample_rate: f32,
     encoder: FoaEncoder,
     binaural: FoaBinaural,
     occlusion: f32,
+    cur_occlusion: f32,
+    occ_smooth: f32,
     binaural_amt: f32,
     occ_lp_l: f32,
     occ_lp_r: f32,
@@ -40,12 +47,15 @@ pub struct SpatialPanner {
 
 impl SpatialPanner {
     pub fn new(sample_rate: f32, max_frames: usize) -> Self {
+        let sr = sample_rate.max(8_000.0);
         let cap = max_frames.max(64);
         Self {
-            sample_rate: sample_rate.max(8_000.0),
-            encoder: FoaEncoder::new(sample_rate),
-            binaural: FoaBinaural::new(sample_rate),
+            sample_rate: sr,
+            encoder: FoaEncoder::new(sr),
+            binaural: FoaBinaural::new(sr),
             occlusion: 0.0,
+            cur_occlusion: 0.0,
+            occ_smooth: 1.0 - (-1.0 / (0.008 * sr)).exp(),
             binaural_amt: 1.0,
             occ_lp_l: 0.0,
             occ_lp_r: 0.0,
@@ -99,6 +109,7 @@ impl SpatialPanner {
     pub fn reset(&mut self) {
         self.encoder.reset();
         self.binaural.reset();
+        self.cur_occlusion = self.occlusion;
         self.occ_lp_l = 0.0;
         self.occ_lp_r = 0.0;
     }
@@ -108,24 +119,49 @@ impl SpatialPanner {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
 
-        // Apply acoustic occlusion (LPF 18 kHz -> 350 Hz + level attenuation up to -12 dB)
-        let occ = self.occlusion;
-        if occ > 1e-4 {
-            let cutoff = (18_000.0 * (350.0 / 18_000.0_f32).powf(occ)).clamp(250.0, 18_000.0);
-            let alpha = (1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.01, 1.0);
-            let gain = 10.0_f32.powf((-12.0 * occ) / 20.0);
-            for i in 0..frames {
-                self.occ_lp_l += (in_l[i] - self.occ_lp_l) * alpha;
-                self.occ_lp_r += (in_r[i] - self.occ_lp_r) * alpha;
-                self.occ_l[i] = self.occ_lp_l * gain;
-                self.occ_r[i] = self.occ_lp_r * gain;
-            }
-        } else {
+        // Smoothed acoustic occlusion (LPF 18 kHz -> 350 Hz + level attenuation up to -12 dB)
+        let target_occ = self.occlusion;
+        let moving = (target_occ - self.cur_occlusion).abs() > 1e-5;
+        if !moving && target_occ <= 1e-4 {
+            self.cur_occlusion = 0.0;
             self.occ_l[..frames].copy_from_slice(&in_l[..frames]);
             self.occ_r[..frames].copy_from_slice(&in_r[..frames]);
             if frames > 0 {
                 self.occ_lp_l = in_l[frames - 1];
                 self.occ_lp_r = in_r[frames - 1];
+            }
+        } else if !moving {
+            self.cur_occlusion = target_occ;
+            let cutoff =
+                (18_000.0 * (350.0 / 18_000.0_f32).powf(target_occ)).clamp(250.0, 18_000.0);
+            let alpha = (1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.01, 1.0);
+            let gain = 10.0_f32.powf((-12.0 * target_occ) / 20.0);
+            for i in 0..frames {
+                self.occ_lp_l = flush_denormal(self.occ_lp_l + (in_l[i] - self.occ_lp_l) * alpha);
+                self.occ_lp_r = flush_denormal(self.occ_lp_r + (in_r[i] - self.occ_lp_r) * alpha);
+                self.occ_l[i] = self.occ_lp_l * gain;
+                self.occ_r[i] = self.occ_lp_r * gain;
+            }
+        } else {
+            // Sub-block coefficient update during smooth occlusion transitions.
+            let smooth = self.occ_smooth;
+            let mut i = 0;
+            while i < frames {
+                let end = (i + 16).min(frames);
+                let occ = self.cur_occlusion;
+                let cutoff = (18_000.0 * (350.0 / 18_000.0_f32).powf(occ)).clamp(250.0, 18_000.0);
+                let alpha = (1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.01, 1.0);
+                for j in i..end {
+                    self.cur_occlusion += (target_occ - self.cur_occlusion) * smooth;
+                    let gain = 10.0_f32.powf((-12.0 * self.cur_occlusion) / 20.0);
+                    self.occ_lp_l =
+                        flush_denormal(self.occ_lp_l + (in_l[j] - self.occ_lp_l) * alpha);
+                    self.occ_lp_r =
+                        flush_denormal(self.occ_lp_r + (in_r[j] - self.occ_lp_r) * alpha);
+                    self.occ_l[j] = self.occ_lp_l * gain;
+                    self.occ_r[j] = self.occ_lp_r * gain;
+                }
+                i = end;
             }
         }
 

@@ -1,15 +1,12 @@
-//! Saturating distortion: anti-aliased tanh with a touch of even harmonics.
+//! Saturating distortion: anti-aliased asymmetric tube saturation with DC blocking.
 //!
-//! The drive stage sits slightly off centre, as a real single-ended stage does,
-//! which adds second harmonic; a DC blocker removes the offset that asymmetry
-//! and DC-laden input would otherwise leave behind.
+//! Uses first-order antiderivative anti-aliasing (Parker et al., DAFx-16) on an
+//! asymmetric zero-crossing tube curve (`Curve::Tube`) for musical even-harmonic
+//! warmth without a resting-point step, followed by a soft ceiling and post-ceiling
+//! DC blocker so neither asymmetric clipping nor ceiling compression leaves DC.
 
 use crate::adaa::{Curve, Shaper};
 use crate::tail::{DcBlocker, SleepGate, block_peak, glide, glide_coefficient, soft_ceiling};
-use manifold_node::dsp_math::fast_tanh;
-
-/// Operating-point shift of the drive stage.
-const WARMTH: f32 = 0.12;
 
 pub struct Distortion {
     current: [f32; 3],
@@ -18,8 +15,8 @@ pub struct Distortion {
     shapers: [Shaper; 2],
     /// Keeps offset input from skewing the clipper's duty cycle.
     input_dc: [DcBlocker; 2],
+    /// Post-ceiling DC blocker removes offset from asymmetric tube & ceiling clipping.
     dc: [DcBlocker; 2],
-    rest_level: f32,
     gate: SleepGate,
 }
 
@@ -35,9 +32,8 @@ impl Distortion {
             target: values,
             smoothing: glide_coefficient(sample_rate, 0.01),
             shapers: [Shaper::new(); 2],
-            input_dc: [DcBlocker::new(sample_rate, 5.0); 2],
-            dc: [DcBlocker::new(sample_rate, 5.0); 2],
-            rest_level: fast_tanh(WARMTH),
+            input_dc: [DcBlocker::new(sample_rate, 15.0); 2],
+            dc: [DcBlocker::new(sample_rate, 20.0); 2],
             gate: SleepGate::new(),
         };
         node.clear_history();
@@ -60,7 +56,6 @@ impl Distortion {
     fn clear_history(&mut self) {
         for shaper in &mut self.shapers {
             shaper.reset();
-            shaper.settle_at(WARMTH);
         }
         self.input_dc
             .iter_mut()
@@ -113,10 +108,14 @@ impl Distortion {
         for channel in 0..2 {
             let x = input[channel];
             let centred = self.input_dc[channel].process(x);
-            let shaped = self.shapers[channel].process(Curve::Tanh, centred, drive, WARMTH);
-            let wet = self.dc[channel].process(shaped - self.rest_level);
-            let blended = (x + (wet - x) * mix) * output;
-            out[channel] = soft_ceiling(blended, 0.85, 1.0);
+            let shaped = self.shapers[channel].process(Curve::Tube, centred, drive, 0.0);
+            let blended = (x + (shaped - x) * mix) * output;
+            let bounded = soft_ceiling(blended, 0.85, 1.0);
+            out[channel] = if mix > 1e-5 {
+                self.dc[channel].process(bounded).clamp(-1.0, 1.0)
+            } else {
+                bounded
+            };
         }
         out
     }
@@ -142,8 +141,26 @@ mod tests {
         );
         let tail = &out[48_000..];
         let mean = tail.iter().sum::<f32>() / tail.len() as f32;
-        assert!(mean.abs() < 2e-3, "dc {mean}");
+        assert!(mean.abs() < 1e-4, "dc {mean}");
         assert!(out.iter().all(|s| s.abs() <= 1.0));
+    }
+
+    #[test]
+    fn high_drive_sine_stays_dc_centered_below_1e4() {
+        let mut node = Distortion::new(48_000.0, 12.0, 1.0, 1.0);
+        let out = render(
+            &mut node,
+            |i| 0.5 * (std::f32::consts::TAU * 5_000.0 * i as f32 / 48_000.0).sin(),
+            48_000,
+        );
+        // Causal 20 Hz DC blocker settles in ~50 ms; steady-state DC must stay well under 1e-5
+        // and the full 1-second mean (including onset transient) well under 1e-3.
+        let full_dc = (out.iter().sum::<f32>() / out.len() as f32).abs();
+        let steady_dc = (out[12_000..].iter().sum::<f32>() / (out.len() - 12_000) as f32).abs();
+        assert!(
+            full_dc < 1e-3 && steady_dc < 1e-5,
+            "high-drive DC too high: full={full_dc}, steady={steady_dc}"
+        );
     }
 
     #[test]

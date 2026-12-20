@@ -21,6 +21,11 @@ pub const PARAM_AIR_ABSORPTION: u32 = 5;
 pub const PARAM_DOPPLER: u32 = 6;
 pub const PARAM_ORDER_WEIGHT: u32 = 7;
 
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-24 { 0.0 } else { x }
+}
+
 pub struct FoaEncoder {
     sample_rate: f32,
     azimuth_deg: f32,
@@ -52,6 +57,9 @@ pub struct FoaEncoder {
     delay_r: Vec<f32>,
     delay_mask: usize,
     write_pos: usize,
+
+    idle_frames: usize,
+    sleeping: bool,
 }
 
 impl FoaEncoder {
@@ -86,6 +94,8 @@ impl FoaEncoder {
             delay_r: vec![0.0; cap],
             delay_mask: cap - 1,
             write_pos: 0,
+            idle_frames: cap,
+            sleeping: true,
         }
     }
 
@@ -134,6 +144,8 @@ impl FoaEncoder {
         self.cur_gain = self.distance_gain(self.distance_m);
         self.cur_order = self.order_weight;
         self.cur_delay_samples = self.target_delay_samples();
+        self.idle_frames = self.delay_mask + 1;
+        self.sleeping = true;
     }
 
     #[inline]
@@ -173,94 +185,235 @@ impl FoaEncoder {
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 4]) {
         let frames = input[0].len();
+        let [in_l, in_r] = input;
+        let [out_w, out_y, out_z, out_x] = output;
+
+        // Idle silence fast-path once Doppler ring and air-absorption LPF have drained.
+        let mut peak = 0.0f32;
+        for i in 0..frames {
+            peak = peak.max(in_l[i].abs()).max(in_r[i].abs());
+        }
+        let target_delay = self.target_delay_samples();
+        let use_doppler = self.doppler > 1e-4 || self.cur_delay_samples > 0.5;
+        let drain_limit = if use_doppler {
+            (self.cur_delay_samples.max(target_delay).ceil() as usize) + 128
+        } else {
+            128
+        };
+        if peak < 1e-7 {
+            if self.sleeping {
+                out_w[..frames].fill(0.0);
+                out_y[..frames].fill(0.0);
+                out_z[..frames].fill(0.0);
+                out_x[..frames].fill(0.0);
+                return;
+            }
+            self.idle_frames = self.idle_frames.saturating_add(frames);
+        } else {
+            self.idle_frames = 0;
+            self.sleeping = false;
+        }
+
         let target_az = self.azimuth_deg.to_radians();
         let target_el = self.elevation_deg.to_radians();
         let target_spread = self.spread_deg.to_radians();
         let target_gain = self.distance_gain(self.distance_m);
-        let target_delay = self.target_delay_samples();
-        let use_doppler = self.doppler > 1e-4 || self.cur_delay_samples > 0.5;
         let mask = self.delay_mask;
 
-        let [in_l, in_r] = input;
-        let [out_w, out_y, out_z, out_x] = output;
+        let mut az_diff0 = target_az - self.cur_az_rad;
+        while az_diff0 > PI {
+            az_diff0 -= 2.0 * PI;
+        }
+        while az_diff0 < -PI {
+            az_diff0 += 2.0 * PI;
+        }
+        let settled = az_diff0.abs() < 1e-6
+            && (target_el - self.cur_el_rad).abs() < 1e-6
+            && (target_spread - self.cur_spread_rad).abs() < 1e-6
+            && (self.distance_m - self.cur_dist_m).abs() < 1e-5
+            && (target_gain - self.cur_gain).abs() < 1e-6
+            && (self.order_weight - self.cur_order).abs() < 1e-6
+            && (target_delay - self.cur_delay_samples).abs() < 1e-4;
 
-        for i in 0..frames {
-            // Shortest-angle wrap for smooth 360-degree azimuth orbits.
-            let mut az_diff = target_az - self.cur_az_rad;
-            while az_diff > PI {
-                az_diff -= 2.0 * PI;
-            }
-            while az_diff < -PI {
-                az_diff += 2.0 * PI;
-            }
-            self.cur_az_rad += az_diff * self.smooth_coeff;
-            if self.cur_az_rad > PI {
-                self.cur_az_rad -= 2.0 * PI;
-            } else if self.cur_az_rad < -PI {
-                self.cur_az_rad += 2.0 * PI;
-            }
+        if settled {
+            self.cur_az_rad = target_az;
+            self.cur_el_rad = target_el;
+            self.cur_spread_rad = target_spread;
+            self.cur_dist_m = self.distance_m;
+            self.cur_gain = target_gain;
+            self.cur_order = self.order_weight;
+            self.cur_delay_samples = target_delay;
 
-            self.cur_el_rad += (target_el - self.cur_el_rad) * self.smooth_coeff;
-            self.cur_spread_rad += (target_spread - self.cur_spread_rad) * self.smooth_coeff;
-            self.cur_dist_m += (self.distance_m - self.cur_dist_m) * self.smooth_coeff;
-            self.cur_gain += (target_gain - self.cur_gain) * self.smooth_coeff;
-            self.cur_order += (self.order_weight - self.cur_order) * self.smooth_coeff;
-            self.cur_delay_samples += (target_delay - self.cur_delay_samples) * self.doppler_coeff;
-
-            let wp = self.write_pos;
-            self.delay_l[wp] = in_l[i];
-            self.delay_r[wp] = in_r[i];
-
-            let (mut sl, mut sr) = if use_doppler {
-                (
-                    Self::read_cubic(&self.delay_l, mask, wp, self.cur_delay_samples),
-                    Self::read_cubic(&self.delay_r, mask, wp, self.cur_delay_samples),
-                )
-            } else {
-                (in_l[i], in_r[i])
-            };
-            self.write_pos = (wp + 1) & mask;
-
-            // Distance-coupled air absorption LPF
             let air = self.air_absorption * ((self.cur_dist_m - 1.0).max(0.0) / 49.0);
-            if air > 1e-4 {
+            let air_alpha = if air > 1e-4 {
                 let cutoff = (20_000.0 * (1.0 - air * 0.92)).clamp(900.0, 20_000.0);
-                let alpha = (1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.02, 1.0);
-                self.lp_l += (sl - self.lp_l) * alpha;
-                self.lp_r += (sr - self.lp_r) * alpha;
-                sl = self.lp_l;
-                sr = self.lp_r;
+                Some((1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.02, 1.0))
             } else {
-                self.lp_l = sl;
-                self.lp_r = sr;
-            }
-
-            sl *= self.cur_gain;
-            sr *= self.cur_gain;
-
-            let cos_el = self.cur_el_rad.cos();
-            let sin_el = self.cur_el_rad.sin();
+                None
+            };
+            let (sin_el, cos_el) = self.cur_el_rad.sin_cos();
             let ord = self.cur_order;
+            let gain = self.cur_gain;
 
             if self.cur_spread_rad <= 1e-4 {
-                let mono = 0.5 * (sl + sr);
-                let sin_az = self.cur_az_rad.sin();
-                let cos_az = self.cur_az_rad.cos();
-                out_w[i] = mono;
-                out_y[i] = mono * sin_az * cos_el * ord;
-                out_z[i] = mono * sin_el * ord;
-                out_x[i] = mono * cos_az * cos_el * ord;
+                let (sin_az, cos_az) = self.cur_az_rad.sin_cos();
+                let wy = sin_az * cos_el * ord;
+                let wz = sin_el * ord;
+                let wx = cos_az * cos_el * ord;
+                for i in 0..frames {
+                    let wp = self.write_pos;
+                    self.delay_l[wp] = in_l[i];
+                    self.delay_r[wp] = in_r[i];
+                    let (mut sl, mut sr) = if use_doppler {
+                        (
+                            Self::read_cubic(&self.delay_l, mask, wp, self.cur_delay_samples),
+                            Self::read_cubic(&self.delay_r, mask, wp, self.cur_delay_samples),
+                        )
+                    } else {
+                        (in_l[i], in_r[i])
+                    };
+                    self.write_pos = (wp + 1) & mask;
+                    if let Some(alpha) = air_alpha {
+                        self.lp_l = flush_denormal(self.lp_l + (sl - self.lp_l) * alpha);
+                        self.lp_r = flush_denormal(self.lp_r + (sr - self.lp_r) * alpha);
+                        sl = self.lp_l;
+                        sr = self.lp_r;
+                    } else {
+                        self.lp_l = sl;
+                        self.lp_r = sr;
+                    }
+                    let mono = 0.5 * (sl + sr) * gain;
+                    out_w[i] = mono;
+                    out_y[i] = mono * wy;
+                    out_z[i] = mono * wz;
+                    out_x[i] = mono * wx;
+                }
             } else {
                 let half = 0.5 * self.cur_spread_rad;
-                let az_l = self.cur_az_rad + half;
-                let az_r = self.cur_az_rad - half;
-                let l = 0.5 * sl;
-                let r = 0.5 * sr;
-                out_w[i] = l + r;
-                out_y[i] = (l * az_l.sin() + r * az_r.sin()) * cos_el * ord;
-                out_z[i] = (l + r) * sin_el * ord;
-                out_x[i] = (l * az_l.cos() + r * az_r.cos()) * cos_el * ord;
+                let (sin_l, cos_l) = (self.cur_az_rad + half).sin_cos();
+                let (sin_r, cos_r) = (self.cur_az_rad - half).sin_cos();
+                let yl = sin_l * cos_el * ord;
+                let yr = sin_r * cos_el * ord;
+                let xl = cos_l * cos_el * ord;
+                let xr = cos_r * cos_el * ord;
+                let wz = sin_el * ord;
+                for i in 0..frames {
+                    let wp = self.write_pos;
+                    self.delay_l[wp] = in_l[i];
+                    self.delay_r[wp] = in_r[i];
+                    let (mut sl, mut sr) = if use_doppler {
+                        (
+                            Self::read_cubic(&self.delay_l, mask, wp, self.cur_delay_samples),
+                            Self::read_cubic(&self.delay_r, mask, wp, self.cur_delay_samples),
+                        )
+                    } else {
+                        (in_l[i], in_r[i])
+                    };
+                    self.write_pos = (wp + 1) & mask;
+                    if let Some(alpha) = air_alpha {
+                        self.lp_l = flush_denormal(self.lp_l + (sl - self.lp_l) * alpha);
+                        self.lp_r = flush_denormal(self.lp_r + (sr - self.lp_r) * alpha);
+                        sl = self.lp_l;
+                        sr = self.lp_r;
+                    } else {
+                        self.lp_l = sl;
+                        self.lp_r = sr;
+                    }
+                    let l = 0.5 * sl * gain;
+                    let r = 0.5 * sr * gain;
+                    out_w[i] = l + r;
+                    out_y[i] = l * yl + r * yr;
+                    out_z[i] = (l + r) * wz;
+                    out_x[i] = l * xl + r * xr;
+                }
             }
+        } else {
+            for i in 0..frames {
+                // Shortest-angle wrap for smooth 360-degree azimuth orbits.
+                let mut az_diff = target_az - self.cur_az_rad;
+                while az_diff > PI {
+                    az_diff -= 2.0 * PI;
+                }
+                while az_diff < -PI {
+                    az_diff += 2.0 * PI;
+                }
+                self.cur_az_rad += az_diff * self.smooth_coeff;
+                if self.cur_az_rad > PI {
+                    self.cur_az_rad -= 2.0 * PI;
+                } else if self.cur_az_rad < -PI {
+                    self.cur_az_rad += 2.0 * PI;
+                }
+
+                self.cur_el_rad += (target_el - self.cur_el_rad) * self.smooth_coeff;
+                self.cur_spread_rad += (target_spread - self.cur_spread_rad) * self.smooth_coeff;
+                self.cur_dist_m += (self.distance_m - self.cur_dist_m) * self.smooth_coeff;
+                self.cur_gain += (target_gain - self.cur_gain) * self.smooth_coeff;
+                self.cur_order += (self.order_weight - self.cur_order) * self.smooth_coeff;
+                self.cur_delay_samples +=
+                    (target_delay - self.cur_delay_samples) * self.doppler_coeff;
+
+                let wp = self.write_pos;
+                self.delay_l[wp] = in_l[i];
+                self.delay_r[wp] = in_r[i];
+
+                let (mut sl, mut sr) = if use_doppler {
+                    (
+                        Self::read_cubic(&self.delay_l, mask, wp, self.cur_delay_samples),
+                        Self::read_cubic(&self.delay_r, mask, wp, self.cur_delay_samples),
+                    )
+                } else {
+                    (in_l[i], in_r[i])
+                };
+                self.write_pos = (wp + 1) & mask;
+
+                // Distance-coupled air absorption LPF
+                let air = self.air_absorption * ((self.cur_dist_m - 1.0).max(0.0) / 49.0);
+                if air > 1e-4 {
+                    let cutoff = (20_000.0 * (1.0 - air * 0.92)).clamp(900.0, 20_000.0);
+                    let alpha =
+                        (1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.02, 1.0);
+                    self.lp_l = flush_denormal(self.lp_l + (sl - self.lp_l) * alpha);
+                    self.lp_r = flush_denormal(self.lp_r + (sr - self.lp_r) * alpha);
+                    sl = self.lp_l;
+                    sr = self.lp_r;
+                } else {
+                    self.lp_l = sl;
+                    self.lp_r = sr;
+                }
+
+                sl *= self.cur_gain;
+                sr *= self.cur_gain;
+
+                let (sin_el, cos_el) = self.cur_el_rad.sin_cos();
+                let ord = self.cur_order;
+
+                if self.cur_spread_rad <= 1e-4 {
+                    let mono = 0.5 * (sl + sr);
+                    let (sin_az, cos_az) = self.cur_az_rad.sin_cos();
+                    out_w[i] = mono;
+                    out_y[i] = mono * sin_az * cos_el * ord;
+                    out_z[i] = mono * sin_el * ord;
+                    out_x[i] = mono * cos_az * cos_el * ord;
+                } else {
+                    let half = 0.5 * self.cur_spread_rad;
+                    let (sin_l, cos_l) = (self.cur_az_rad + half).sin_cos();
+                    let (sin_r, cos_r) = (self.cur_az_rad - half).sin_cos();
+                    let l = 0.5 * sl;
+                    let r = 0.5 * sr;
+                    out_w[i] = l + r;
+                    out_y[i] = (l * sin_l + r * sin_r) * cos_el * ord;
+                    out_z[i] = (l + r) * sin_el * ord;
+                    out_x[i] = (l * cos_l + r * cos_r) * cos_el * ord;
+                }
+            }
+        }
+
+        if self.idle_frames >= drain_limit {
+            self.delay_l.fill(0.0);
+            self.delay_r.fill(0.0);
+            self.lp_l = 0.0;
+            self.lp_r = 0.0;
+            self.sleeping = true;
         }
     }
 }

@@ -1173,7 +1173,21 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+manifold_node::export_node_module!(
+    crate::warm::warm(loop_capture_factory),
+    crate::warm::warm(retrospective_capture_factory),
+    crate::warm::warm(loop_layer_factory),
+    crate::warm::warm(playback_gate_factory),
+    crate::warm::warm(transport_state_factory),
+    crate::warm::warm(record_state_factory),
+    crate::warm::warm(record_mode_policy_factory),
+    crate::warm::warm(musical_quantizer_factory),
+    crate::warm::warm(tempo_inference_factory),
+    crate::warm::warm(forward_commit_scheduler_factory),
+);
+
+#[cfg(all(feature = "module", not(target_arch = "wasm32")))]
 manifold_node::export_node_module!(
     loop_capture_factory,
     retrospective_capture_factory,

@@ -7,3 +7,5 @@ pub mod loop_capture;
 pub mod loop_layer;
 pub mod looper_control;
 pub mod pack;
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+mod warm;

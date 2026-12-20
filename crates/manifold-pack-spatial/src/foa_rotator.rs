@@ -110,6 +110,56 @@ impl FoaRotator {
         let [iw, iy, iz, ix] = input;
         let [ow, oy, oz, ox] = output;
 
+        // Settled fast-path: compute the orthogonal 3x3 rotation matrix once per block
+        // instead of 6 trig calls per sample.
+        let mut yaw_diff = t_yaw - self.cur_yaw;
+        while yaw_diff > PI {
+            yaw_diff -= 2.0 * PI;
+        }
+        while yaw_diff < -PI {
+            yaw_diff += 2.0 * PI;
+        }
+        let mut roll_diff = t_roll - self.cur_roll;
+        while roll_diff > PI {
+            roll_diff -= 2.0 * PI;
+        }
+        while roll_diff < -PI {
+            roll_diff += 2.0 * PI;
+        }
+        let settled = yaw_diff.abs() < 1e-6
+            && (t_pitch - self.cur_pitch).abs() < 1e-6
+            && roll_diff.abs() < 1e-6;
+        if settled {
+            self.cur_yaw = t_yaw;
+            self.cur_pitch = t_pitch;
+            self.cur_roll = t_roll;
+            let (sy, cy) = t_yaw.sin_cos();
+            let (sp, cp) = t_pitch.sin_cos();
+            let (sr, cr) = t_roll.sin_cos();
+
+            // Pre-compose R = R_roll(X) * R_pitch(Y) * R_yaw(Z)
+            let m_xx = cy * cp;
+            let m_xy = -sy * cp;
+            let m_xz = -sp;
+            let m_yx = sy * cr - cy * sp * sr;
+            let m_yy = cy * cr + sy * sp * sr;
+            let m_yz = -cp * sr;
+            let m_zx = sy * sr + cy * sp * cr;
+            let m_zy = cy * sr - sy * sp * cr;
+            let m_zz = cp * cr;
+
+            for i in 0..frames {
+                let x = ix[i];
+                let y = iy[i];
+                let z = iz[i];
+                ow[i] = iw[i];
+                ox[i] = m_xx * x + m_xy * y + m_xz * z;
+                oy[i] = m_yx * x + m_yy * y + m_yz * z;
+                oz[i] = m_zx * x + m_zy * y + m_zz * z;
+            }
+            return;
+        }
+
         for i in 0..frames {
             Self::wrap_step(&mut self.cur_yaw, t_yaw, c);
             self.cur_pitch += (t_pitch - self.cur_pitch) * c;

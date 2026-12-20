@@ -80,11 +80,18 @@ impl SineBank {
             return false;
         }
         let previous_count = self.partials.count;
+        let previous_partials = self.partials.partials;
         self.partials = next;
         for index in previous_count..next.count {
             for voice in &mut self.running_phases {
                 voice[index] = next.partials[index].phase as f64;
             }
+        }
+        // Preserve retiring partials' frequency while fading their amplitude to 0
+        // so reducing `count` never causes a single-sample step click.
+        for index in next.count..previous_count {
+            self.partials.partials[index] = previous_partials[index];
+            self.partials.partials[index].amplitude = 0.0;
         }
         true
     }
@@ -107,7 +114,20 @@ impl SineBank {
         if let Some(sync) = sync {
             assert_eq!(sync.len(), left.len());
         }
-        let active = self.partials.count;
+        // Keep rendering any retiring partials until their smoothed amplitude finishes fading out.
+        let mut active = self.partials.count;
+        for (index, amp) in self
+            .current_partial_amplitudes
+            .iter_mut()
+            .enumerate()
+            .skip(self.partials.count)
+        {
+            if *amp > 1e-5 {
+                active = index + 1;
+            } else {
+                *amp = 0.0;
+            }
+        }
         if self.target[2] < 0.5 || active == 0 {
             left.fill(0.0);
             right.fill(0.0);
@@ -218,11 +238,18 @@ impl SineBank {
                     if rendered_frequency <= 0.0 || rendered_frequency >= nyquist {
                         continue;
                     }
+                    // Smooth Nyquist fade over 0.45..0.495 sr prevents pop on pitch sweeps.
+                    let nyq_taper = if rendered_frequency > self.sample_rate * 0.45 {
+                        ((nyquist - rendered_frequency) / (self.sample_rate * 0.05)).clamp(0.0, 1.0)
+                            as f32
+                    } else {
+                        1.0
+                    };
                     let inc = TAU * rendered_frequency * inv_sr;
                     let start_phase = self.running_phases[voice][index];
                     phasors[n_active] =
                         manifold_node::dsp_math::QuadraturePhasor::new(start_phase, inc);
-                    amps[n_active] = amp;
+                    amps[n_active] = amp * nyq_taper;
                     self.running_phases[voice][index] =
                         manifold_node::dsp_math::wrap_tau_f64(start_phase + inc * frames as f64);
                     n_active += 1;
@@ -321,9 +348,15 @@ impl SineBank {
                     if rendered_frequency <= 0.0 || rendered_frequency >= self.sample_rate * 0.5 {
                         continue;
                     }
+                    let nyq_taper = if rendered_frequency > self.sample_rate * 0.45 {
+                        ((self.sample_rate * 0.5 - rendered_frequency) / (self.sample_rate * 0.05))
+                            .clamp(0.0, 1.0) as f32
+                    } else {
+                        1.0
+                    };
                     let phase = &mut self.running_phases[voice][index];
                     let s = manifold_node::dsp_math::fast_sin_unit(*phase as f32 * inv_tau);
-                    voice_sample += s * partial_amplitude;
+                    voice_sample += s * partial_amplitude * nyq_taper;
                     *phase = manifold_node::dsp_math::wrap_tau_f64(
                         *phase + TAU * rendered_frequency * inv_sr,
                     );

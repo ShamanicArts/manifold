@@ -10,6 +10,8 @@ pub mod microtonal_mapper;
 pub mod scales;
 pub mod step_sequencer;
 pub mod turing_machine;
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+mod warm;
 
 pub mod pack;
 pub use pack::register_all;
