@@ -106,10 +106,10 @@ body.mf-app {
 /* ── Theme-aware slim scrollbars ────────────────────────────────────────────
  * Chrome 121+ disables all ::-webkit-scrollbar rules whenever standard
  * `scrollbar-width`/`scrollbar-color` are set, falling back to native stepper
- * arrows. Gate standard properties to engines without ::-webkit-scrollbar
- * (Firefox) so Chromium/Safari render the crisp arrow-free 5px track. */
+ * arrows. Gate standard properties strictly to Firefox via `-moz-appearance`
+ * so every Chromium/Electron/Safari version renders the crisp arrow-free 5px track. */
 
-@supports not selector(::-webkit-scrollbar) {
+@supports (-moz-appearance: none) {
   html,
   body,
   .mf-app,
