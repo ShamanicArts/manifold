@@ -151,8 +151,12 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
   writeWav(path.join(rawDir, 'ref/stim_ladder.wav'), ladder.channels);
   writeWav(path.join(rawDir, 'ref/stim_dyn_burst.wav'), dynBurst);
 
+  const pkgVersion = JSON.parse(
+    fs.readFileSync(new URL('../../packages/manifold/package.json', import.meta.url), 'utf8'),
+  ).version;
+
   const manifest = {
-    version: '0.2.17',
+    version: pkgVersion,
     sampleRate: SAMPLE_RATE,
     breakSource: breakAsset.source,
     ladderStepsDb: ladder.stepsDb,
