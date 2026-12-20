@@ -910,7 +910,14 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+manifold_node::export_node_module!(
+    crate::warm::warm(sample_region_factory),
+    crate::warm::warm(sample_instrument_factory),
+    crate::warm::warm(sample_slicer_factory),
+);
+
+#[cfg(all(feature = "module", not(target_arch = "wasm32")))]
 manifold_node::export_node_module!(
     sample_region_factory,
     sample_instrument_factory,

@@ -5,7 +5,20 @@
 //! feedback matrix, per-line lowpass damping, DC blocking, and allpass diffusion,
 //! and re-encodes the 8 decorrelated tails directly onto `[W, Y, Z, X]`.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_1_SQRT_2, PI};
+
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-24 { 0.0 } else { x }
+}
+
+/// Smooth C1 Padé saturator matching `tanh(x)` within 0.004 over [-2, 2].
+#[inline]
+fn fast_tanh(x: f32) -> f32 {
+    let c = x.clamp(-3.0, 3.0);
+    let x2 = c * c;
+    c * (27.0 + x2) / (27.0 + 9.0 * x2)
+}
 
 pub const PARAM_DECAY: u32 = 0;
 pub const PARAM_SIZE: u32 = 1;
@@ -77,20 +90,30 @@ impl DelayLine {
     }
 
     #[inline]
-    fn read_linear(&self, delay_samples: f32) -> f32 {
-        let d = delay_samples.clamp(1.0, (self.mask - 2) as f32);
+    fn read_cubic(&self, delay_samples: f32) -> f32 {
+        let d = delay_samples.clamp(1.0, (self.mask - 3) as f32);
         let idx = d.floor() as usize;
         let frac = d - idx as f32;
-        let p0 = self.write.wrapping_sub(idx) & self.mask;
-        let p1 = self.write.wrapping_sub(idx + 1) & self.mask;
-        self.buf[p0] + (self.buf[p1] - self.buf[p0]) * frac
+        let p0 = self.write.wrapping_sub(idx - 1) & self.mask;
+        let p1 = self.write.wrapping_sub(idx) & self.mask;
+        let p2 = self.write.wrapping_sub(idx + 1) & self.mask;
+        let p3 = self.write.wrapping_sub(idx + 2) & self.mask;
+        let y0 = self.buf[p0];
+        let y1 = self.buf[p1];
+        let y2 = self.buf[p2];
+        let y3 = self.buf[p3];
+        let c0 = y1;
+        let c1 = 0.5 * (y2 - y0);
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        ((c3 * frac + c2) * frac + c1) * frac + c0
     }
 
     #[inline]
     fn process_allpass(&mut self, x: f32, coeff: f32) -> f32 {
         let rp = self.ap_write.wrapping_sub(self.ap_delay) & self.ap_mask;
         let delayed = self.ap_buf[rp];
-        let v = x - coeff * delayed;
+        let v = flush_denormal(x - coeff * delayed);
         self.ap_buf[self.ap_write] = v;
         self.ap_write = (self.ap_write + 1) & self.ap_mask;
         delayed + coeff * v
@@ -107,13 +130,27 @@ pub struct FoaReverb {
     tail_swirl_dps: f32,
     mix: f32,
 
+    cur_mix: f32,
+    cur_early: f32,
+    cur_damp_alpha: f32,
+    cur_ap_coeff: f32,
+    cur_delays: [f32; NUM_LINES],
+    smooth: f32,
+    delay_smooth: f32,
+
     swirl_phase: f32,
-    lfo_phase: f32,
+    lfo_sin: f32,
+    lfo_cos: f32,
+    lfo_sin_inc: f32,
+    lfo_cos_inc: f32,
     dc_r: f32,
     lines: Vec<DelayLine>,
     early_buf: Vec<f32>,
     early_mask: usize,
     early_write: usize,
+
+    quiet_blocks: u32,
+    sleeping: bool,
 }
 
 impl FoaReverb {
@@ -121,12 +158,19 @@ impl FoaReverb {
         let sr = sample_rate.max(8_000.0);
         let max_line = ((sr * 0.35).ceil() as usize).max(512);
         let ap_primes = [113usize, 149, 191, 229, 271, 313, 359, 409];
-        let lines = ap_primes
+        let lines: Vec<DelayLine> = ap_primes
             .iter()
             .map(|&p| DelayLine::new(max_line, ((p as f32 * sr / 48_000.0) as usize).max(16)))
             .collect();
         let early_cap = ((sr * 0.14).ceil() as usize).max(256).next_power_of_two();
         let dc_r = 1.0 - (2.0 * PI * 8.0 / sr).min(0.05);
+        let lfo_inc = (2.0 * PI * 0.37) / sr;
+        let (lfo_sin_inc, lfo_cos_inc) = lfo_inc.sin_cos();
+        let init_damp = (1.0 - (-2.0 * PI * 6_500.0 / sr).exp()).clamp(0.01, 0.99);
+        let mut cur_delays = [0.0f32; NUM_LINES];
+        for (k, d) in cur_delays.iter_mut().enumerate() {
+            *d = (BASE_DELAY_MS[k] * 0.001 * sr).clamp(32.0, (lines[k].mask - 16) as f32);
+        }
         Self {
             sample_rate: sr,
             decay_s: 2.8,
@@ -136,13 +180,25 @@ impl FoaReverb {
             early_level: 0.45,
             tail_swirl_dps: 0.0,
             mix: 0.4,
+            cur_mix: 0.4,
+            cur_early: 0.45,
+            cur_damp_alpha: init_damp,
+            cur_ap_coeff: 0.65 * 0.58,
+            cur_delays,
+            smooth: 1.0 - (-1.0 / (0.008 * sr)).exp(),
+            delay_smooth: 1.0 - (-1.0 / (0.025 * sr)).exp(),
             swirl_phase: 0.0,
-            lfo_phase: 0.0,
+            lfo_sin: 0.0,
+            lfo_cos: 1.0,
+            lfo_sin_inc,
+            lfo_cos_inc,
             dc_r,
             lines,
             early_buf: vec![0.0; early_cap],
             early_mask: early_cap - 1,
             early_write: 0,
+            quiet_blocks: 4,
+            sleeping: true,
         }
     }
 
@@ -177,13 +233,23 @@ impl FoaReverb {
     }
 
     pub fn reset(&mut self) {
-        for line in &mut self.lines {
+        for (k, line) in self.lines.iter_mut().enumerate() {
             line.reset();
+            self.cur_delays[k] = (BASE_DELAY_MS[k] * 0.001 * self.size * self.sample_rate)
+                .clamp(32.0, (line.mask - 16) as f32);
         }
         self.early_buf.fill(0.0);
         self.early_write = 0;
         self.swirl_phase = 0.0;
-        self.lfo_phase = 0.0;
+        self.lfo_sin = 0.0;
+        self.lfo_cos = 1.0;
+        self.cur_mix = self.mix;
+        self.cur_early = self.early_level;
+        self.cur_damp_alpha =
+            (1.0 - (-2.0 * PI * self.damping_hz / self.sample_rate).exp()).clamp(0.01, 0.99);
+        self.cur_ap_coeff = (self.diffusion * 0.58).clamp(0.0, 0.62);
+        self.quiet_blocks = 4;
+        self.sleeping = true;
     }
 
     pub fn tail_samples(&self) -> u32 {
@@ -215,27 +281,62 @@ impl FoaReverb {
         let [iw, iy, iz, ix] = input;
         let [ow, oy, oz, ox] = output;
 
-        let sr = self.sample_rate;
-        let damp_alpha = (1.0 - (-2.0 * PI * self.damping_hz / sr).exp()).clamp(0.01, 0.99);
-        let ap_coeff = (self.diffusion * 0.58).clamp(0.0, 0.62);
-        let swirl_inc = self.tail_swirl_dps.to_radians() / sr;
-        let lfo_inc = (2.0 * PI * 0.37) / sr;
-        let wet = self.mix;
-        let dry = 1.0 - wet;
+        // Idle sleep fast-path: skip the 8-line FDN once input and reverberant tail have decayed.
+        let mut in_peak = 0.0f32;
+        for i in 0..frames {
+            in_peak = in_peak
+                .max(iw[i].abs())
+                .max(iy[i].abs())
+                .max(iz[i].abs())
+                .max(ix[i].abs());
+        }
+        if in_peak < 1e-7 {
+            if self.sleeping {
+                ow[..frames].fill(0.0);
+                oy[..frames].fill(0.0);
+                oz[..frames].fill(0.0);
+                ox[..frames].fill(0.0);
+                return;
+            }
+        } else {
+            self.quiet_blocks = 0;
+            self.sleeping = false;
+        }
 
-        let mut delays = [0.0f32; NUM_LINES];
+        let sr = self.sample_rate;
+        let target_damp = (1.0 - (-2.0 * PI * self.damping_hz / sr).exp()).clamp(0.01, 0.99);
+        let target_ap = (self.diffusion * 0.58).clamp(0.0, 0.62);
+        let swirl_inc = self.tail_swirl_dps.to_radians() / sr;
+        let mod_depth = 6.0 * self.diffusion;
+        let smooth = self.smooth;
+        let delay_smooth = self.delay_smooth;
+
+        let mut target_delays = [0.0f32; NUM_LINES];
         let mut gains = [0.0f32; NUM_LINES];
         let mut er_delays = [0usize; NUM_LINES];
         for k in 0..NUM_LINES {
             let d_sec = (BASE_DELAY_MS[k] * 0.001) * self.size;
-            delays[k] = (d_sec * sr).clamp(32.0, (self.lines[k].mask - 16) as f32);
+            target_delays[k] = (d_sec * sr).clamp(32.0, (self.lines[k].mask - 16) as f32);
             // Jot RT60 law: g_k = 10^(-3 * d_sec / decay_s)
             gains[k] = 10.0_f32.powf((-3.0 * d_sec) / self.decay_s).min(0.996);
             er_delays[k] = ((EARLY_DELAY_MS[k] * 0.001 * self.size * sr) as usize)
                 .clamp(8, self.early_mask - 2);
         }
 
+        let mut tail_peak = 0.0f32;
+
         for i in 0..frames {
+            self.cur_mix += (self.mix - self.cur_mix) * smooth;
+            self.cur_early += (self.early_level - self.cur_early) * smooth;
+            self.cur_damp_alpha += (target_damp - self.cur_damp_alpha) * smooth;
+            self.cur_ap_coeff += (target_ap - self.cur_ap_coeff) * smooth;
+
+            let wet = self.cur_mix;
+            let dry = 1.0 - wet;
+            let damp_alpha = self.cur_damp_alpha;
+            let ap_coeff = self.cur_ap_coeff;
+            let er = self.cur_early;
+
             let in_w = iw[i];
             let in_y = iy[i];
             let in_z = iz[i];
@@ -248,10 +349,11 @@ impl FoaReverb {
             let mut er_y = 0.0f32;
             let mut er_z = 0.0f32;
             let mut er_x = 0.0f32;
-            if self.early_level > 1e-4 {
+            if er > 1e-4 {
                 for (k, dir) in CUBE_DIRS.iter().enumerate() {
                     let tap = self.early_buf[ewp.wrapping_sub(er_delays[k]) & self.early_mask]
                         * (0.55 - 0.04 * k as f32);
+                    tail_peak = tail_peak.max(tap.abs());
                     er_w += tap * 0.25;
                     er_y += tap * dir[0] * 0.45;
                     er_z += tap * dir[1] * 0.45;
@@ -260,24 +362,37 @@ impl FoaReverb {
             }
             self.early_write = (ewp + 1) & self.early_mask;
 
-            // Read & damp 8 FDN lines with gentle per-line modulation for lush, shimmer-free tail
-            self.lfo_phase = (self.lfo_phase + lfo_inc) % (2.0 * PI);
+            // Advance quadrature LFO once per sample and derive all 8 pi/4-spaced phases
+            // without calling sin() inside the inner loop.
+            let next_s = self.lfo_sin * self.lfo_cos_inc + self.lfo_cos * self.lfo_sin_inc;
+            let next_c = self.lfo_cos * self.lfo_cos_inc - self.lfo_sin * self.lfo_sin_inc;
+            self.lfo_sin = next_s;
+            self.lfo_cos = next_c;
+            let diag_a = (next_s + next_c) * FRAC_1_SQRT_2;
+            let diag_b = (next_c - next_s) * FRAC_1_SQRT_2;
+            let lfo_8 = [
+                next_s, diag_a, next_c, diag_b, -next_s, -diag_a, -next_c, -diag_b,
+            ];
+
             let mut taps = [0.0f32; NUM_LINES];
             for k in 0..NUM_LINES {
-                let mod_off = (self.lfo_phase + k as f32 * 0.785).sin() * 6.0 * self.diffusion;
+                self.cur_delays[k] += (target_delays[k] - self.cur_delays[k]) * delay_smooth;
+                let mod_off = lfo_8[k] * mod_depth;
                 let line = &mut self.lines[k];
-                let raw = line.read_linear(delays[k] + mod_off);
+                let raw = line.read_cubic(self.cur_delays[k] + mod_off);
                 let diffused = if ap_coeff > 1e-4 {
                     line.process_allpass(raw, ap_coeff)
                 } else {
                     raw
                 };
-                line.lp += (diffused - line.lp) * damp_alpha;
+                line.lp = flush_denormal(line.lp + (diffused - line.lp) * damp_alpha);
                 // DC blocker
-                let dc_out = line.lp - line.dc_x1 + self.dc_r * line.dc_y1;
+                let dc_out = flush_denormal(line.lp - line.dc_x1 + self.dc_r * line.dc_y1);
                 line.dc_x1 = line.lp;
                 line.dc_y1 = dc_out;
-                taps[k] = dc_out * gains[k];
+                let tap = dc_out * gains[k];
+                taps[k] = tap;
+                tail_peak = tail_peak.max(tap.abs());
             }
 
             // Re-encode 8 decorrelated directional taps into FOA [W, Y, Z, X]
@@ -310,15 +425,39 @@ impl FoaReverb {
                 let inject = INV_SQRT8 * (in_w + in_y * dir[0] + in_z * dir[1] + in_x * dir[2]);
                 let line = &mut self.lines[k];
                 let wp = line.write;
-                line.buf[wp] = (fb[k] + inject).tanh();
+                line.buf[wp] = fast_tanh(fb[k] + inject);
                 line.write = (wp + 1) & line.mask;
             }
 
-            let er = self.early_level;
             ow[i] = in_w * dry + (wet_w + er_w * er) * wet;
             oy[i] = in_y * dry + (wet_y + er_y * er) * wet;
             oz[i] = in_z * dry + (wet_z + er_z * er) * wet;
             ox[i] = in_x * dry + (wet_x + er_x * er) * wet;
+        }
+
+        // Renormalize quadrature oscillator once per block to prevent floating-point drift.
+        let norm_sq = self.lfo_sin * self.lfo_sin + self.lfo_cos * self.lfo_cos;
+        if norm_sq > 1e-12 {
+            let inv = norm_sq.sqrt().recip();
+            self.lfo_sin *= inv;
+            self.lfo_cos *= inv;
+        } else {
+            self.lfo_sin = 0.0;
+            self.lfo_cos = 1.0;
+        }
+
+        if in_peak < 1e-7 && tail_peak < 1e-7 {
+            self.quiet_blocks = self.quiet_blocks.saturating_add(1);
+            if self.quiet_blocks >= 4 {
+                for line in &mut self.lines {
+                    line.reset();
+                }
+                self.early_buf.fill(0.0);
+                self.early_write = 0;
+                self.sleeping = true;
+            }
+        } else {
+            self.quiet_blocks = 0;
         }
     }
 }

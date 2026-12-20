@@ -10,6 +10,8 @@ pub mod clip_player;
 pub mod crossfade_router;
 pub mod loudness_meter;
 pub mod midi_clip;
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+mod warm;
 
 pub mod pack;
 pub use pack::register_all;

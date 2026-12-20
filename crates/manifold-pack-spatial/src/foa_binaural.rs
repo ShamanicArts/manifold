@@ -28,6 +28,11 @@ const VSPEAKERS: [(f32, f32); NUM_VSPEAKERS] = [
     (0.0, -72.0),  // Down (Nadir)
 ];
 
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-24 { 0.0 } else { x }
+}
+
 #[derive(Clone, Copy)]
 struct Biquad {
     b0: f32,
@@ -60,12 +65,13 @@ impl Biquad {
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
+        self.z1 = flush_denormal(self.b1 * x - self.a1 * y + self.z2);
+        self.z2 = flush_denormal(self.b2 * x - self.a2 * y);
         y
     }
 
-    fn high_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
+    /// Updates high-shelf coefficients in place without zeroing `z1`/`z2` state.
+    fn set_high_shelf(&mut self, sr: f32, freq: f32, gain_db: f32) {
         let a = 10.0_f32.powf(gain_db / 40.0);
         let w0 = 2.0 * PI * freq.clamp(100.0, sr * 0.45) / sr;
         let (sin_w, cos_w) = w0.sin_cos();
@@ -78,18 +84,15 @@ impl Biquad {
         let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w);
         let a2 = (a + 1.0) - (a - 1.0) * cos_w - two_sqrt_a_alpha;
         let inv = 1.0 / a0;
-        Self {
-            b0: b0 * inv,
-            b1: b1 * inv,
-            b2: b2 * inv,
-            a1: a1 * inv,
-            a2: a2 * inv,
-            z1: 0.0,
-            z2: 0.0,
-        }
+        self.b0 = b0 * inv;
+        self.b1 = b1 * inv;
+        self.b2 = b2 * inv;
+        self.a1 = a1 * inv;
+        self.a2 = a2 * inv;
     }
 
-    fn peaking(sr: f32, freq: f32, q: f32, gain_db: f32) -> Self {
+    /// Updates peaking EQ coefficients in place without zeroing `z1`/`z2` state.
+    fn set_peaking(&mut self, sr: f32, freq: f32, q: f32, gain_db: f32) {
         let a = 10.0_f32.powf(gain_db / 40.0);
         let w0 = 2.0 * PI * freq.clamp(100.0, sr * 0.45) / sr;
         let (sin_w, cos_w) = w0.sin_cos();
@@ -101,15 +104,11 @@ impl Biquad {
         let a1 = -2.0 * cos_w;
         let a2 = 1.0 - alpha / a;
         let inv = 1.0 / a0;
-        Self {
-            b0: b0 * inv,
-            b1: b1 * inv,
-            b2: b2 * inv,
-            a1: a1 * inv,
-            a2: a2 * inv,
-            z1: 0.0,
-            z2: 0.0,
-        }
+        self.b0 = b0 * inv;
+        self.b1 = b1 * inv;
+        self.b2 = b2 * inv;
+        self.a1 = a1 * inv;
+        self.a2 = a2 * inv;
     }
 }
 
@@ -117,8 +116,10 @@ struct EarPath {
     delay: Vec<f32>,
     mask: usize,
     write: usize,
-    delay_samples: f32,
-    gain: f32,
+    target_delay: f32,
+    cur_delay: f32,
+    target_gain: f32,
+    cur_gain: f32,
     shadow: Biquad,
     pinna: Biquad,
 }
@@ -130,8 +131,10 @@ impl EarPath {
             delay: vec![0.0; cap],
             mask: cap - 1,
             write: 0,
-            delay_samples: 0.0,
-            gain: 1.0,
+            target_delay: 0.0,
+            cur_delay: 0.0,
+            target_gain: 1.0,
+            cur_gain: 1.0,
             shadow: Biquad::bypass(),
             pinna: Biquad::bypass(),
         }
@@ -140,23 +143,44 @@ impl EarPath {
     fn reset(&mut self) {
         self.delay.fill(0.0);
         self.write = 0;
+        self.cur_delay = self.target_delay;
+        self.cur_gain = self.target_gain;
         self.shadow.reset();
         self.pinna.reset();
     }
 
     #[inline]
-    fn process(&mut self, x: f32) -> f32 {
+    fn process(&mut self, x: f32, smooth: f32) -> f32 {
+        self.cur_delay += (self.target_delay - self.cur_delay) * smooth;
+        self.cur_gain += (self.target_gain - self.cur_gain) * smooth;
         let wp = self.write;
         self.delay[wp] = x;
-        let d = self.delay_samples.clamp(0.0, (self.mask - 2) as f32);
-        let idx = d.floor() as usize;
-        let frac = d - idx as f32;
-        let p0 = wp.wrapping_sub(idx) & self.mask;
-        let p1 = wp.wrapping_sub(idx + 1) & self.mask;
-        let delayed = self.delay[p0] + (self.delay[p1] - self.delay[p0]) * frac;
+        let d = self.cur_delay.clamp(0.0, (self.mask - 3) as f32);
+        // 4-point Catmull-Rom cubic interpolation for d >= 1.0 preserves high-frequency
+        // ITD accuracy; d < 1.0 uses linear interpolation so we never read stale `wp + 1`.
+        let delayed = if d < 1.0 {
+            let p1 = wp.wrapping_sub(1) & self.mask;
+            self.delay[wp] + (self.delay[p1] - self.delay[wp]) * d
+        } else {
+            let idx = d.floor() as usize;
+            let frac = d - idx as f32;
+            let p0 = wp.wrapping_sub(idx - 1) & self.mask;
+            let p1 = wp.wrapping_sub(idx) & self.mask;
+            let p2 = wp.wrapping_sub(idx + 1) & self.mask;
+            let p3 = wp.wrapping_sub(idx + 2) & self.mask;
+            let y0 = self.delay[p0];
+            let y1 = self.delay[p1];
+            let y2 = self.delay[p2];
+            let y3 = self.delay[p3];
+            let c0 = y1;
+            let c1 = 0.5 * (y2 - y0);
+            let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+            let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+            ((c3 * frac + c2) * frac + c1) * frac + c0
+        };
         self.write = (wp + 1) & self.mask;
         let s = self.shadow.process(delayed);
-        self.pinna.process(s) * self.gain
+        self.pinna.process(s) * self.cur_gain
     }
 }
 
@@ -174,9 +198,20 @@ pub struct FoaBinaural {
     near_field: f32,
     mix: f32,
 
+    cur_head_width: f32,
+    cur_pinna_depth: f32,
+    cur_near_field: f32,
+    cur_mix: f32,
+    smooth: f32,
+    block_smooth: f32,
+
     xover_alpha: f32,
     lp: [f32; 4],
     speakers: Vec<VirtualSpeaker>,
+
+    idle_limit: usize,
+    idle_frames: usize,
+    sleeping: bool,
 }
 
 impl FoaBinaural {
@@ -199,24 +234,36 @@ impl FoaBinaural {
                 right: EarPath::new(sr),
             });
         }
+        let smooth = 1.0 - (-1.0 / (0.008 * sr)).exp();
+        let block_smooth = 1.0 - (-16.0 / (0.012 * sr)).exp();
+        let idle_limit = ((sr * 0.025) as usize).max(256);
         let mut s = Self {
             sample_rate: sr,
             head_width: 1.0,
             pinna_depth: 0.7,
             near_field: 0.5,
             mix: 1.0,
+            cur_head_width: 1.0,
+            cur_pinna_depth: 0.7,
+            cur_near_field: 0.5,
+            cur_mix: 1.0,
+            smooth,
+            block_smooth,
             xover_alpha: (1.0 - (-2.0 * PI * 380.0 / sr).exp()).clamp(0.001, 0.99),
             lp: [0.0; 4],
             speakers,
+            idle_limit,
+            idle_frames: idle_limit,
+            sleeping: true,
         };
-        s.update_hrtf_filters();
+        s.update_hrtf_filters(true);
         s
     }
 
-    fn update_hrtf_filters(&mut self) {
+    fn update_hrtf_filters(&mut self, snap: bool) {
         let sr = self.sample_rate;
-        let radius = HEAD_RADIUS_M * self.head_width;
-        let pinna = self.pinna_depth;
+        let radius = HEAD_RADIUS_M * self.cur_head_width;
+        let pinna = self.cur_pinna_depth;
 
         for (i, &(az_deg, el_deg)) in VSPEAKERS.iter().enumerate() {
             let az = az_deg.to_radians();
@@ -247,33 +294,37 @@ impl FoaBinaural {
             let min_d = dl.min(dr);
 
             let sp = &mut self.speakers[i];
-            sp.left.delay_samples = dl - min_d;
-            sp.right.delay_samples = dr - min_d;
+            sp.left.target_delay = dl - min_d;
+            sp.right.target_delay = dr - min_d;
 
             // Contralateral head-shadowing shelf + broadband ILD
             let shadow_db_l = (-8.5 * ((1.0 - cos_l) * 0.5).powf(1.3)) * (0.5 + 0.5 * pinna);
             let shadow_db_r = (-8.5 * ((1.0 - cos_r) * 0.5).powf(1.3)) * (0.5 + 0.5 * pinna);
-            sp.left.gain = 10.0_f32.powf((-2.5 * ((1.0 - cos_l) * 0.5)) / 20.0);
-            sp.right.gain = 10.0_f32.powf((-2.5 * ((1.0 - cos_r) * 0.5)) / 20.0);
-            sp.left.shadow = Biquad::high_shelf(sr, 1_450.0, shadow_db_l);
-            sp.right.shadow = Biquad::high_shelf(sr, 1_450.0, shadow_db_r);
+            sp.left.target_gain = 10.0_f32.powf((-2.5 * ((1.0 - cos_l) * 0.5)) / 20.0);
+            sp.right.target_gain = 10.0_f32.powf((-2.5 * ((1.0 - cos_r) * 0.5)) / 20.0);
+            if snap {
+                sp.left.cur_delay = sp.left.target_delay;
+                sp.right.cur_delay = sp.right.target_delay;
+                sp.left.cur_gain = sp.left.target_gain;
+                sp.right.cur_gain = sp.right.target_gain;
+            }
+            sp.left.shadow.set_high_shelf(sr, 1_450.0, shadow_db_l);
+            sp.right.shadow.set_high_shelf(sr, 1_450.0, shadow_db_r);
 
-            // Pinna front/back & elevation coloration
-            let pinna_filter = if dz > 0.4 {
-                // Elevated source: subtle 8.5 kHz boost (pinna zenith cue)
-                Biquad::peaking(sr, 8_500.0, 1.6, 4.5 * pinna)
+            // Pinna front/back & elevation coloration (updated in place to keep filter state)
+            if dz > 0.4 {
+                sp.left.pinna.set_peaking(sr, 8_500.0, 1.6, 4.5 * pinna);
+                sp.right.pinna.set_peaking(sr, 8_500.0, 1.6, 4.5 * pinna);
             } else if dz < -0.4 {
-                // Low source: chest/shoulder 3.2 kHz dip + 6.5 kHz notch
-                Biquad::peaking(sr, 6_500.0, 2.0, -5.5 * pinna)
+                sp.left.pinna.set_peaking(sr, 6_500.0, 2.0, -5.5 * pinna);
+                sp.right.pinna.set_peaking(sr, 6_500.0, 2.0, -5.5 * pinna);
             } else if dx < 0.0 {
-                // Rear hemisphere: front-back pinna shading (-4.5 dB around 3.8 kHz)
-                Biquad::peaking(sr, 3_800.0, 1.2, -4.5 * pinna)
+                sp.left.pinna.set_peaking(sr, 3_800.0, 1.2, -4.5 * pinna);
+                sp.right.pinna.set_peaking(sr, 3_800.0, 1.2, -4.5 * pinna);
             } else {
-                // Front hemisphere: slight 3.2 kHz presence clarity
-                Biquad::peaking(sr, 3_200.0, 1.1, 2.0 * pinna)
-            };
-            sp.left.pinna = pinna_filter;
-            sp.right.pinna = pinna_filter;
+                sp.left.pinna.set_peaking(sr, 3_200.0, 1.1, 2.0 * pinna);
+                sp.right.pinna.set_peaking(sr, 3_200.0, 1.1, 2.0 * pinna);
+            }
         }
     }
 
@@ -282,14 +333,8 @@ impl FoaBinaural {
             return false;
         }
         match id {
-            PARAM_HEAD_WIDTH => {
-                self.head_width = value.clamp(0.5, 1.5);
-                self.update_hrtf_filters();
-            }
-            PARAM_PINNA_DEPTH => {
-                self.pinna_depth = value.clamp(0.0, 1.0);
-                self.update_hrtf_filters();
-            }
+            PARAM_HEAD_WIDTH => self.head_width = value.clamp(0.5, 1.5),
+            PARAM_PINNA_DEPTH => self.pinna_depth = value.clamp(0.0, 1.0),
             PARAM_NEAR_FIELD => self.near_field = value.clamp(0.0, 1.0),
             PARAM_MIX => self.mix = value.clamp(0.0, 1.0),
             _ => return false,
@@ -309,52 +354,117 @@ impl FoaBinaural {
 
     pub fn reset(&mut self) {
         self.lp = [0.0; 4];
+        self.cur_head_width = self.head_width;
+        self.cur_pinna_depth = self.pinna_depth;
+        self.cur_near_field = self.near_field;
+        self.cur_mix = self.mix;
+        self.update_hrtf_filters(true);
         for sp in &mut self.speakers {
             sp.left.reset();
             sp.right.reset();
         }
+        self.idle_frames = self.idle_limit;
+        self.sleeping = true;
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 4], output: [&mut [f32]; 2]) {
         let frames = input[0].len();
         let [iw, iy, iz, ix] = input;
         let [out_l, out_r] = output;
-        let alpha = self.xover_alpha;
-        let wet = self.mix;
-        let dry = 1.0 - wet;
-        // Subtle near-field proximity boost on dipole channels
-        let nf_boost = 1.0 + 0.18 * self.near_field;
 
+        // Idle silence fast-path once ITD delays and biquads have settled.
+        let mut peak = 0.0f32;
         for i in 0..frames {
-            let raw = [iw[i], iy[i], iz[i], ix[i]];
-            let mut ch = [0.0f32; 4];
-            for k in 0..4 {
-                self.lp[k] += (raw[k] - self.lp[k]) * alpha;
-                let lo = self.lp[k];
-                let hi = raw[k] - lo;
-                ch[k] = if k == 0 {
-                    raw[k]
-                } else {
-                    lo * nf_boost + hi * MAX_RE_FOA
-                };
+            peak = peak
+                .max(iw[i].abs())
+                .max(iy[i].abs())
+                .max(iz[i].abs())
+                .max(ix[i].abs());
+        }
+        if peak < 1e-7 {
+            if self.sleeping {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                return;
+            }
+            self.idle_frames = self.idle_frames.saturating_add(frames);
+        } else {
+            self.idle_frames = 0;
+            self.sleeping = false;
+        }
+
+        let alpha = self.xover_alpha;
+        let smooth = self.smooth;
+        let block_smooth = self.block_smooth;
+
+        let mut i = 0;
+        while i < frames {
+            let hrtf_moving = (self.head_width - self.cur_head_width).abs() > 1e-5
+                || (self.pinna_depth - self.cur_pinna_depth).abs() > 1e-5;
+            let chunk_end = if hrtf_moving {
+                (i + 16).min(frames)
+            } else {
+                frames
+            };
+            if hrtf_moving {
+                self.cur_head_width += (self.head_width - self.cur_head_width) * block_smooth;
+                self.cur_pinna_depth += (self.pinna_depth - self.cur_pinna_depth) * block_smooth;
+                if (self.head_width - self.cur_head_width).abs() <= 1e-5 {
+                    self.cur_head_width = self.head_width;
+                }
+                if (self.pinna_depth - self.cur_pinna_depth).abs() <= 1e-5 {
+                    self.cur_pinna_depth = self.pinna_depth;
+                }
+                self.update_hrtf_filters(false);
             }
 
-            let mut sum_l = 0.0f32;
-            let mut sum_r = 0.0f32;
+            for j in i..chunk_end {
+                self.cur_near_field += (self.near_field - self.cur_near_field) * smooth;
+                self.cur_mix += (self.mix - self.cur_mix) * smooth;
+                let wet = self.cur_mix;
+                let dry = 1.0 - wet;
+                let nf_boost = 1.0 + 0.18 * self.cur_near_field;
+
+                let raw = [iw[j], iy[j], iz[j], ix[j]];
+                let mut ch = [0.0f32; 4];
+                for k in 0..4 {
+                    self.lp[k] = flush_denormal(self.lp[k] + (raw[k] - self.lp[k]) * alpha);
+                    let lo = self.lp[k];
+                    let hi = raw[k] - lo;
+                    ch[k] = if k == 0 {
+                        raw[k]
+                    } else {
+                        lo * nf_boost + hi * MAX_RE_FOA
+                    };
+                }
+
+                let mut sum_l = 0.0f32;
+                let mut sum_r = 0.0f32;
+                for sp in &mut self.speakers {
+                    let feed = sp.weights[0] * ch[0]
+                        + sp.weights[1] * ch[1]
+                        + sp.weights[2] * ch[2]
+                        + sp.weights[3] * ch[3];
+                    sum_l += sp.left.process(feed, smooth);
+                    sum_r += sp.right.process(feed, smooth);
+                }
+
+                // Simple mid-side dry reference when mix < 1
+                let dry_l = FRAC_1_SQRT_2 * (raw[0] + FRAC_1_SQRT_2 * raw[1]);
+                let dry_r = FRAC_1_SQRT_2 * (raw[0] - FRAC_1_SQRT_2 * raw[1]);
+                out_l[j] = sum_l * wet * 0.68 + dry_l * dry;
+                out_r[j] = sum_r * wet * 0.68 + dry_r * dry;
+            }
+            i = chunk_end;
+        }
+
+        if self.idle_frames >= self.idle_limit {
+            self.lp = [0.0; 4];
             for sp in &mut self.speakers {
-                let feed = sp.weights[0] * ch[0]
-                    + sp.weights[1] * ch[1]
-                    + sp.weights[2] * ch[2]
-                    + sp.weights[3] * ch[3];
-                sum_l += sp.left.process(feed);
-                sum_r += sp.right.process(feed);
+                sp.left.reset();
+                sp.right.reset();
             }
-
-            // Simple mid-side dry reference when mix < 1
-            let dry_l = FRAC_1_SQRT_2 * (raw[0] + FRAC_1_SQRT_2 * raw[1]);
-            let dry_r = FRAC_1_SQRT_2 * (raw[0] - FRAC_1_SQRT_2 * raw[1]);
-            out_l[i] = sum_l * wet * 0.68 + dry_l * dry;
-            out_r[i] = sum_r * wet * 0.68 + dry_r * dry;
+            self.sleeping = true;
         }
     }
 }
@@ -390,6 +500,50 @@ mod tests {
         assert!(
             rms_l > rms_r * 1.4,
             "expected left ear ({rms_l}) significantly louder than right ear ({rms_r}) for +90° source"
+        );
+    }
+
+    #[test]
+    fn automating_head_width_and_pinna_depth_is_click_free() {
+        let sr = 48_000.0;
+        let mut bin = FoaBinaural::new(sr);
+        let mut prev_l = 0.0f32;
+        let mut max_step = 0.0f32;
+        for blk in 0..40 {
+            let mut w = [0.0f32; 128];
+            let mut y = [0.0f32; 128];
+            let z = [0.0f32; 128];
+            let mut x = [0.0f32; 128];
+            for i in 0..128 {
+                let t = (blk * 128 + i) as f32 / sr;
+                let s = (2.0 * PI * 440.0 * t).sin() * 0.4;
+                w[i] = s;
+                y[i] = s * 0.707;
+                x[i] = s * 0.707;
+            }
+            if blk == 10 {
+                bin.set_parameter(PARAM_HEAD_WIDTH, 1.4);
+                bin.set_parameter(PARAM_PINNA_DEPTH, 1.0);
+            } else if blk == 20 {
+                bin.set_parameter(PARAM_HEAD_WIDTH, 0.6);
+                bin.set_parameter(PARAM_PINNA_DEPTH, 0.1);
+            }
+            let mut l = [0.0f32; 128];
+            let mut r = [0.0f32; 128];
+            bin.process_planar([&w, &y, &z, &x], [&mut l, &mut r]);
+            if blk >= 5 {
+                for &v in &l {
+                    assert!(v.is_finite());
+                    max_step = max_step.max((v - prev_l).abs());
+                    prev_l = v;
+                }
+            } else {
+                prev_l = l[127];
+            }
+        }
+        assert!(
+            max_step < 0.08,
+            "expected smooth HRTF automation without state-reset clicks, got max_step={max_step}"
         );
     }
 }

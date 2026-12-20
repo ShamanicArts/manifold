@@ -14,6 +14,8 @@
 
 use std::f32::consts::{PI, TAU};
 
+use crate::tail::DcBlocker;
+
 pub const PARAM_COUNT: usize = 8;
 pub const NUM_MODES: usize = 16;
 pub const BUILTIN_GEOMETRIES: usize = 6;
@@ -179,6 +181,7 @@ pub struct ModalBank {
     gain_r: [f32; NUM_MODES],
     active_modes: usize,
     cached_key: [f32; 7],
+    exc_dc: DcBlocker,
 }
 
 impl ModalBank {
@@ -210,6 +213,7 @@ impl ModalBank {
             gain_r: [0.0; NUM_MODES],
             active_modes: NUM_MODES,
             cached_key: [f32::NAN; 7],
+            exc_dc: DcBlocker::new(sr, 15.0),
         };
         bank.recompute_modes();
         bank
@@ -260,6 +264,7 @@ impl ModalBank {
         self.stereo_spread = self.target[6];
         self.mix = self.target[7];
         self.cached_key[0] = f32::NAN;
+        self.exc_dc.reset();
         self.recompute_modes();
     }
 
@@ -318,14 +323,24 @@ impl ModalBank {
             };
             let fm = self.freq_hz * r;
             if fm >= max_f || fm < 15.0 {
+                // Gently damp out modes that move above Nyquist rather than hard-zeroing
+                // their state in a single sample (prevents sweep clicks).
                 self.radius[m] = 0.0;
                 self.gain_l[m] = 0.0;
                 self.gain_r[m] = 0.0;
                 continue;
             }
+            // Smooth Nyquist roll-off taper between 0.40*sr and 0.45*sr eliminates sweep pops.
+            let nyq_start = self.sample_rate * 0.40;
+            let nyq_fade = if fm > nyq_start {
+                ((max_f - fm) / (max_f - nyq_start)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             let w = TAU * fm / self.sample_rate;
-            self.cos_w[m] = w.cos();
-            self.sin_w[m] = w.sin();
+            let (sin_w, cos_w) = w.sin_cos();
+            self.cos_w[m] = cos_w;
+            self.sin_w[m] = sin_w;
 
             // Brightness tilts both high-mode decay time and excitation amplitude
             let order_norm = (m as f32) / (NUM_MODES as f32 - 1.0);
@@ -342,7 +357,7 @@ impl ModalBank {
             let bright_amp = (0.08 + 0.92 * bright).powf(order_norm * 2.4);
             // Energy normalization scaled gently by bandwidth so long decays don't clip
             let exc_scale = ((1.0 - rad).sqrt() * 2.4).clamp(0.02, 0.85);
-            let amp = table.amps[m] * nodal * bright_amp * exc_scale * 0.45;
+            let amp = table.amps[m] * nodal * bright_amp * exc_scale * nyq_fade * 0.45;
 
             // Alternate odd/even modes across stereo field for natural physical body width
             let pan = if (m & 1) == 0 { -spread } else { spread };
@@ -426,7 +441,7 @@ impl ModalBank {
             for i in start..end {
                 let xl = in_l[i];
                 let xr = in_r[i];
-                let exc = 0.5 * (xl + xr);
+                let exc = self.exc_dc.process(0.5 * (xl + xr));
 
                 let mut sum_l = 0.0f32;
                 let mut sum_r = 0.0f32;

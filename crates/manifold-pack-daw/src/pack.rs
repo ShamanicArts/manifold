@@ -880,7 +880,18 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+manifold_node::export_node_module!(
+    crate::warm::warm(channel_strip_factory),
+    crate::warm::warm(bus_mixer_factory),
+    crate::warm::warm(clip_player_factory),
+    crate::warm::warm(midi_clip_factory),
+    crate::warm::warm(automation_lane_factory),
+    crate::warm::warm(loudness_meter_factory),
+    crate::warm::warm(crossfade_router_factory),
+);
+
+#[cfg(all(feature = "module", not(target_arch = "wasm32")))]
 manifold_node::export_node_module!(
     channel_strip_factory,
     bus_mixer_factory,

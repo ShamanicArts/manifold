@@ -723,7 +723,18 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+manifold_node::export_node_module!(
+    crate::warm::warm(foa_encoder_factory),
+    crate::warm::warm(foa_rotator_factory),
+    crate::warm::warm(foa_binaural_factory),
+    crate::warm::warm(foa_decoder_factory),
+    crate::warm::warm(foa_mixer_factory),
+    crate::warm::warm(foa_reverb_factory),
+    crate::warm::warm(spatial_panner_factory),
+);
+
+#[cfg(all(feature = "module", not(target_arch = "wasm32")))]
 manifold_node::export_node_module!(
     foa_encoder_factory,
     foa_rotator_factory,

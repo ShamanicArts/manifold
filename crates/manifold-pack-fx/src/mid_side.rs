@@ -3,6 +3,8 @@
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
+use crate::tail::block_peak;
+
 pub struct MidSide {
     mode: u32,
     width_target: f32,
@@ -69,7 +71,36 @@ impl MidSide {
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [left, right] = output;
-        for frame in 0..left.len().min(right.len()) {
+        let frames = left
+            .len()
+            .min(right.len())
+            .min(input[0].len())
+            .min(input[1].len());
+        if frames == 0 {
+            return;
+        }
+        if block_peak([&input[0][..frames], &input[1][..frames]]) <= 1e-7 {
+            left[..frames].fill(0.0);
+            right[..frames].fill(0.0);
+            self.width = self.width_target;
+            return;
+        }
+        if (self.width - self.width_target).abs() < 1e-6 {
+            self.width = self.width_target;
+            let side_scale = if self.mode == 0 {
+                FRAC_1_SQRT_2 * self.width
+            } else {
+                FRAC_1_SQRT_2
+            };
+            for frame in 0..frames {
+                let a = input[0][frame];
+                let b = input[1][frame];
+                left[frame] = (a + b) * FRAC_1_SQRT_2;
+                right[frame] = (a - b) * side_scale;
+            }
+            return;
+        }
+        for frame in 0..frames {
             let out = self.process_sample([input[0][frame], input[1][frame]]);
             left[frame] = out[0];
             right[frame] = out[1];

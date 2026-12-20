@@ -108,12 +108,14 @@ pub fn interpolate_temporal_frames(
         } else {
             Partial::default()
         };
+        // On partial birth or death, hold the active partial's pitch while its
+        // amplitude fades smoothly from/to zero (avoids 0 Hz siren pitch sweeps).
         let frequency = if pa.frequency <= 0.01 && pb.frequency <= 0.01 {
             0.0
         } else if pa.frequency <= 0.01 {
-            pb.frequency * frac
+            pb.frequency
         } else if pb.frequency <= 0.01 {
-            pa.frequency * (1.0 - frac)
+            pa.frequency
         } else {
             (pa.frequency.ln() + (pb.frequency.ln() - pa.frequency.ln()) * frac).exp()
         };
@@ -123,13 +125,18 @@ pub fn interpolate_temporal_frames(
         } else {
             0.0
         };
+        let gate_thresh = (0.006 - contrast * 0.002).max(1e-4);
+        let gated_amplitude = if contrast_amplitude <= gate_thresh * 0.5 {
+            0.0
+        } else if contrast_amplitude < gate_thresh {
+            let t = (contrast_amplitude - gate_thresh * 0.5) / (gate_thresh * 0.5);
+            contrast_amplitude * t * t * (3.0 - 2.0 * t)
+        } else {
+            contrast_amplitude
+        };
         out.partials[index] = Partial {
             frequency,
-            amplitude: if contrast_amplitude < 0.006 - contrast * 0.002 {
-                0.0
-            } else {
-                contrast_amplitude
-            },
+            amplitude: gated_amplitude,
             phase: pa.phase + (pb.phase - pa.phase) * frac,
             decay_rate: pa.decay_rate + (pb.decay_rate - pa.decay_rate) * frac,
         };

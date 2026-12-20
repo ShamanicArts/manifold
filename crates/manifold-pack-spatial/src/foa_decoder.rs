@@ -16,6 +16,11 @@ pub const PARAM_GAIN_DB: u32 = 3;
 
 const MAX_RE_FOA: f32 = 0.577_350_26; // 1 / sqrt(3)
 
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-24 { 0.0 } else { x }
+}
+
 pub struct FoaDecoder {
     layout: u32,
     width: f32,
@@ -104,7 +109,7 @@ impl FoaDecoder {
             let hi_dir_scale = 1.0 + (MAX_RE_FOA - 1.0) * self.cur_max_re;
             let mut ch = [0.0f32; 4];
             for k in 0..4 {
-                self.lp[k] += (raw[k] - self.lp[k]) * alpha;
+                self.lp[k] = flush_denormal(self.lp[k] + (raw[k] - self.lp[k]) * alpha);
                 let lo = self.lp[k];
                 let hi = raw[k] - lo;
                 ch[k] = if k == 0 {

@@ -1,5 +1,7 @@
 //! Scalar stereo port of the original BitCrusherNode, including optional bus B logic modes.
 
+use crate::tail::block_peak;
+
 pub const PARAM_COUNT: usize = 5;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [8.0, 4.0, 1.0, 0.8, 0.0];
 
@@ -100,6 +102,23 @@ impl BitCrusher {
             self.current[2] = 0.0;
             out_l[..frames].copy_from_slice(&in_l[..frames]);
             out_r[..frames].copy_from_slice(&in_r[..frames]);
+            return;
+        }
+
+        // Fast idle skip when input, optional bus B, and held sample are all silent.
+        if self.held[0] == 0.0
+            && self.held[1] == 0.0
+            && block_peak([&in_l[..frames], &in_r[..frames]]) <= 1e-7
+            && bus_b.is_none_or(|b| block_peak([&b[0][..frames], &b[1][..frames]]) <= 1e-7)
+        {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.current = [
+                self.target[0],
+                self.target[1],
+                self.target[2],
+                self.target[3],
+            ];
             return;
         }
 

@@ -7,6 +7,8 @@
 
 use std::f64::consts::PI;
 
+use crate::tail::{SleepGate, block_peak, glide_coefficient};
+
 pub const DEFAULTS: [f32; 7] = [0.0, 120.0, 1.0, 0.0, 0.0, 450.0, 1.0];
 
 /// 4.0 seconds max stereo circular history (covers 1 bar @ 60 BPM or 4 beats @ 60 BPM).
@@ -36,6 +38,10 @@ pub struct TimeShaper {
 
     // HalfTime / Reverse dual-head phase (0..1 within window)
     window_phase: f64,
+    // Smoothed wet mix to prevent zipper clicks on mix automation
+    cur_mix: f32,
+    mix_smooth: f32,
+    gate: SleepGate,
 }
 
 impl TimeShaper {
@@ -60,10 +66,14 @@ impl TimeShaper {
             tape_speed: 1.0,
             tape_lag: 0.0,
             window_phase: 0.0,
+            cur_mix: 1.0,
+            mix_smooth: glide_coefficient(sr as f32, 0.008),
+            gate: SleepGate::new(),
         };
         for (id, &val) in params.iter().enumerate() {
             s.set_parameter(id as u32, val);
         }
+        s.cur_mix = s.mix as f32;
         s
     }
 
@@ -125,16 +135,31 @@ impl TimeShaper {
         self.tape_speed = 1.0;
         self.tape_lag = 0.0;
         self.window_phase = 0.0;
+        self.cur_mix = self.mix as f32;
+        self.gate.reset();
     }
 
     #[inline]
     fn read_cubic(&self, delay_samples: f64) -> (f32, f32) {
         let max_lag = (self.mask - 4) as f64;
         let d = delay_samples.clamp(0.0, max_lag);
+        // Never look ahead of `write_pos`: `write_pos + 1` holds 4-second-old stale audio!
+        if d < 1.0 {
+            let i0 = self.write_pos & self.mask;
+            if d < 1e-5 {
+                return (self.buf_l[i0], self.buf_r[i0]);
+            }
+            let i1 = i0.wrapping_sub(1) & self.mask;
+            let frac = d as f32;
+            return (
+                self.buf_l[i0] + (self.buf_l[i1] - self.buf_l[i0]) * frac,
+                self.buf_r[i0] + (self.buf_r[i1] - self.buf_r[i0]) * frac,
+            );
+        }
         let d_int = d.floor() as usize;
         let frac = (d - d_int as f64) as f32;
 
-        // Read position = write_pos - d (with 4-point Hermite interpolation)
+        // Read position = write_pos - d (with 4-point Hermite interpolation; d >= 1 guarantees im1 <= write_pos)
         let i0 = self.write_pos.wrapping_sub(d_int) & self.mask;
         let im1 = i0.wrapping_add(1) & self.mask;
         let i1 = i0.wrapping_sub(1) & self.mask;
@@ -178,6 +203,18 @@ impl TimeShaper {
             (&mut output[0][..frames], None)
         };
 
+        let in_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        if self.gate.skip(in_peak) {
+            out_l.fill(0.0);
+            if let Some(ref mut r) = out_r {
+                r.fill(0.0);
+            }
+            self.cur_mix = self.mix as f32;
+            self.tape_speed = 1.0;
+            self.tape_lag = 0.0;
+            return;
+        }
+
         let beat_samples = (60.0 / self.tempo) * self.sample_rate;
         let max_buf = (self.mask - 8) as f64;
         let window_samples = (beat_samples * self.window_beats).clamp(256.0, max_buf * 0.48);
@@ -186,9 +223,9 @@ impl TimeShaper {
         let spinup_rate = brake_rate * 2.5;
         let curve_slew = 1.0 - (-1.0 / (0.004 * self.sample_rate)).exp();
 
-        let mix = self.mix as f32;
-        let dry = 1.0 - mix;
-        let bypassed = mix <= 1e-5;
+        let target_mix = self.mix as f32;
+        let bypassed = target_mix <= 1e-5 && self.cur_mix <= 1e-5;
+        let mut out_peak = 0.0f32;
 
         for i in 0..frames {
             let xl = in_l[i];
@@ -200,6 +237,7 @@ impl TimeShaper {
 
             if bypassed {
                 // Keep tape/phase states idle while maintaining live history ring
+                self.cur_mix = 0.0;
                 self.tape_speed = 1.0;
                 self.tape_lag = 0.0;
                 out_l[i] = xl;
@@ -208,6 +246,10 @@ impl TimeShaper {
                 }
                 continue;
             }
+
+            self.cur_mix += (target_mix - self.cur_mix) * self.mix_smooth;
+            let mix = self.cur_mix;
+            let dry = 1.0 - mix;
 
             let (wl, wr) = match self.mode {
                 0 => {
@@ -271,10 +313,22 @@ impl TimeShaper {
                 }
             };
 
-            out_l[i] = dry * xl + mix * wl;
+            let ol = dry * xl + mix * wl;
+            out_l[i] = ol;
+            out_peak = out_peak.max(ol.abs());
             if let Some(ref mut r) = out_r {
-                r[i] = dry * xr + mix * wr;
+                let or = dry * xr + mix * wr;
+                r[i] = or;
+                out_peak = out_peak.max(or.abs());
             }
+        }
+        let memory = (self.mask + 1).min((self.sample_rate * MAX_BUFFER_SECONDS) as usize);
+        if self.gate.settle(in_peak.max(out_peak), frames, memory) {
+            self.buf_l.fill(0.0);
+            self.buf_r.fill(0.0);
+            self.smoothed_delay = 0.0;
+            self.tape_speed = 1.0;
+            self.tape_lag = 0.0;
         }
     }
 }
@@ -347,5 +401,25 @@ mod tests {
                 "mode {mode} produced silent output ({tail_rms})"
             );
         }
+    }
+
+    #[test]
+    fn zero_delay_does_not_leak_stale_ring_buffer_audio() {
+        let sr = 48_000.0;
+        let mut ts = TimeShaper::new(sr, [0.0, 120.0, 1.0, 0.0, 0.0, 450.0, 1.0]);
+        // Plant a loud sentinel in the slot right ahead of write_pos (4s stale slot).
+        ts.buf_l[2] = 1.0;
+        ts.buf_r[2] = 1.0;
+        let zero = [0.0f32; 4];
+        let mut ol = [0.0f32; 4];
+        let mut or = [0.0f32; 4];
+        {
+            let mut outs = [&mut ol[..], &mut or[..]];
+            ts.process_planar(&[&zero, &zero], None, None, &mut outs);
+        }
+        assert!(
+            ol.iter().all(|v| v.abs() < 1e-6),
+            "delay=0 leaked stale ring audio: {ol:?}"
+        );
     }
 }

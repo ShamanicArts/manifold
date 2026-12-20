@@ -44,6 +44,34 @@ impl FoaMixer {
     pub fn process_planar(&mut self, inputs: [Option<[&[f32]; 4]>; 4], output: [&mut [f32]; 4]) {
         let frames = output[0].len();
         let [ow, oy, oz, ox] = output;
+        let settled = (0..5).all(|k| (self.targets[k] - self.current[k]).abs() < 1e-6);
+        if settled {
+            self.current = self.targets;
+            let master = self.current[4];
+            let g0 = self.current[0] * master;
+            let g1 = self.current[1] * master;
+            let g2 = self.current[2] * master;
+            let g3 = self.current[3] * master;
+            let gains = [g0, g1, g2, g3];
+            ow[..frames].fill(0.0);
+            oy[..frames].fill(0.0);
+            oz[..frames].fill(0.0);
+            ox[..frames].fill(0.0);
+            for (bus_idx, bus) in inputs.iter().enumerate() {
+                if let Some([bw, by, bz, bx]) = bus {
+                    let g = gains[bus_idx];
+                    if g > 1e-7 {
+                        for i in 0..frames {
+                            ow[i] += bw[i] * g;
+                            oy[i] += by[i] * g;
+                            oz[i] += bz[i] * g;
+                            ox[i] += bx[i] * g;
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let c = self.smooth;
         for i in 0..frames {
             for k in 0..5 {

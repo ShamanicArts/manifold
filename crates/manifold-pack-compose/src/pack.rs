@@ -785,7 +785,17 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+manifold_node::export_node_module!(
+    crate::warm::warm(euclidean_seq_factory),
+    crate::warm::warm(step_sequencer_factory),
+    crate::warm::warm(turing_machine_factory),
+    crate::warm::warm(chord_engine_factory),
+    crate::warm::warm(markov_melody_factory),
+    crate::warm::warm(microtonal_mapper_factory),
+);
+
+#[cfg(all(feature = "module", not(target_arch = "wasm32")))]
 manifold_node::export_node_module!(
     euclidean_seq_factory,
     step_sequencer_factory,

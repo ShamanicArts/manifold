@@ -378,20 +378,32 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
     let Ok(output) = manifold_core::io::prepare_planar_buffer(output_channels, capacity) else {
         return 0;
     };
+    // Mutated inside the wasm32 off-clock warm-up block below.
+    #[allow(unused_mut)]
+    let mut engine = WorkletEngine {
+        plan,
+        capacity,
+        input,
+        output,
+        events: Vec::with_capacity(256),
+        live_state: vec![LiveStateRecord::default(); description.nodes.len()],
+        resource_upload: None,
+        resource_export: vec![0.0; capacity * 2 + 16],
+        resource_export_meta_len: 0,
+        resource_export_data_len: 0,
+        command_args: vec![0.0; 1024],
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Trigger lazy Wasm/JS-bridge JIT compilation of the core process loop
+        // once off-clock at prepare time so the first audio callback never spikes.
+        let warm_frames = 128.min(engine.capacity) as u32;
+        process_engine(&mut engine, warm_frames);
+        engine.plan.reset_processing();
+        engine.output.fill(0.0);
+    }
     ENGINE.with(|slot| {
-        *slot.borrow_mut() = Some(WorkletEngine {
-            plan,
-            capacity,
-            input,
-            output,
-            events: Vec::with_capacity(256),
-            live_state: vec![LiveStateRecord::default(); description.nodes.len()],
-            resource_upload: None,
-            resource_export: vec![0.0; capacity * 2 + 16],
-            resource_export_meta_len: 0,
-            resource_export_data_len: 0,
-            command_args: vec![0.0; 1024],
-        });
+        *slot.borrow_mut() = Some(engine);
     });
     1
 }
