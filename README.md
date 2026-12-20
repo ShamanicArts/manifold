@@ -128,6 +128,13 @@ Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/ma
 
 ---
 
+## Documentation & Guides
+
+- **[Authoring Plug-ins & Instruments](docs/authoring.md)** — Human-focused developer guide covering `Device` authoring, polyphonic synths & effects, browser/mobile hosting, CLI testing, native CLAP/VST3/AUv2/AUv3 export, custom Rust nodes, and screen-reader accessibility.
+- **[Custom Rust DSP Nodes](docs/custom-nodes.md)** — Implementing `CustomNode` against `manifold-node-v1` and compiling dynamic `.wasm` modules.
+- **[Plug-in Export](docs/plugin-export.md)** — Packaging and exporting native CLAP, VST3, AUv2, and AUv3 bundles.
+- **[Architecture](docs/architecture.md)** — Lock-free audio thread invariants, graph compilation, and crate boundaries.
+
 ## For Coding Agents
 
 Don't grep the whole repo — start at the right door:
