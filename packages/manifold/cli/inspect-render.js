@@ -156,9 +156,33 @@ export async function cmdInspect(positionals, flags) {
       const text = await tryReadLocal(m[1]);
       if (text) cssParts.push(text);
     }
+    const seenJs = new Set();
+    const collectLocalJs = async (entryPath, depth = 0) => {
+      if (depth > 3 || seenJs.has(entryPath) || entryPath.includes('node_modules')) return;
+      if (!existsSync(entryPath)) return;
+      seenJs.add(entryPath);
+      let text;
+      try {
+        text = await readFile(entryPath, 'utf8');
+      } catch {
+        return;
+      }
+      jsParts.push(text);
+      const dir = dirname(entryPath);
+      for (const imp of text.matchAll(
+        /(?:import\s+(?:[^'"]*from\s+)?|import\s*\(\s*)['"](\.\.?\/[^'"]+\.(?:js|mjs))['"]/g,
+      )) {
+        const nextPath = resolve(dir, imp[1]);
+        await collectLocalJs(nextPath, depth + 1);
+      }
+    };
     for (const m of html.matchAll(/<script\b[^>]*src=["']([^"']+)["'][^>]*>/gi)) {
-      const text = await tryReadLocal(m[1]);
-      if (text) jsParts.push(text);
+      const clean = String(m[1] ?? '')
+        .split(/[?#]/)[0]
+        .trim();
+      if (!clean || /^(?:https?:|data:|\/\/)/.test(clean) || clean.includes('node_modules'))
+        continue;
+      await collectLocalJs(resolve(baseDir, clean), 0);
     }
     return inspectHtmlUi(html, {
       ...viewport,
