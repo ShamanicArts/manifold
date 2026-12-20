@@ -609,6 +609,7 @@ pub fn phase_vocoder_factory() -> PhaseVocoderFactory {
             param(2, "timeStretch", 0.25, 4.0, 1.0, false),
             param(3, "wetMix", 0.0, 1.0, 0.0, false),
             param(4, "fftOrder", 9.0, 12.0, 11.0, true),
+            param(5, "formantPreserve", 0.0, 1.0, 0.0, false),
         ],
     ))
 }

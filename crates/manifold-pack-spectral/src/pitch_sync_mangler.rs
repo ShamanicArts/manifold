@@ -69,6 +69,14 @@ pub struct PitchSyncMangler {
     sample_rate: f64,
     buf_l: Vec<f32>,
     buf_r: Vec<f32>,
+    /// 2-pole ~550 Hz low-passed mono sidechain for ripple-free pitch-epoch tracking.
+    lp_buf: Vec<f32>,
+    lp_s1: f32,
+    lp_s2: f32,
+    lp_alpha: f32,
+    lp_delay: f64,
+    last_epoch_pos: f64,
+    epoch_initialized: bool,
     mask: usize,
     write_abs: u64,
 
@@ -106,10 +114,20 @@ impl PitchSyncMangler {
         let cap = ((sr * RING_SECONDS).ceil() as usize)
             .next_power_of_two()
             .max(16_384);
+        let lp_alpha = (1.0 - (-2.0 * PI * 550.0 / sr).exp()).clamp(0.005, 0.5) as f32;
+        // Phase delay of the 2-pole 550 Hz LP across vocal fundamentals (100-350 Hz)
+        let lp_delay = 2.0 * f64::from(1.0 - lp_alpha) / f64::from(lp_alpha) * 0.90;
         let mut s = Self {
             sample_rate: sr,
             buf_l: vec![0.0; cap],
             buf_r: vec![0.0; cap],
+            lp_buf: vec![0.0; cap],
+            lp_s1: 0.0,
+            lp_s2: 0.0,
+            lp_alpha,
+            lp_delay,
+            last_epoch_pos: 0.0,
+            epoch_initialized: false,
             mask: cap - 1,
             write_abs: 0,
             pitch_semitones: 0.0,
@@ -207,6 +225,11 @@ impl PitchSyncMangler {
     pub fn reset(&mut self) {
         self.buf_l.fill(0.0);
         self.buf_r.fill(0.0);
+        self.lp_buf.fill(0.0);
+        self.lp_s1 = 0.0;
+        self.lp_s2 = 0.0;
+        self.last_epoch_pos = 0.0;
+        self.epoch_initialized = false;
         self.write_abs = 0;
         self.grains = [Grain::default(); MAX_GRAINS];
         self.spawn_countdown = 0.0;
@@ -229,25 +252,39 @@ impl PitchSyncMangler {
         }
     }
 
-    /// Anchor a TD-PSOLA Hann grain center to the parabolic-interpolated
-    /// strongest local positive peak (glottal pulse epoch) within one source
-    /// period around `center_pos`. Centering the Hann peak (`win = 1.0`) on the
-    /// waveform energy peak preserves maximum amplitude even at +24 st and
-    /// phase-locks overlapping grains with sub-sample accuracy.
+    /// Sequentially track the fundamental glottal-pulse epoch on the 550 Hz low-passed
+    /// sidechain (`lp_buf`) so high-frequency vowel formants (`F1/F2/F3`) never cause
+    /// adjacent TD-PSOLA grains to jump between formant crests and inject sub-harmonic buzz.
     #[inline]
-    fn find_pitch_epoch(&self, center_pos: f64, period: f64) -> f64 {
-        let half_win = (period * 0.5).clamp(12.0, 512.0) as isize;
-        let base = center_pos.round() as isize;
+    fn find_pitch_epoch(&mut self, desired_center: f64, period: f64) -> f64 {
         let cap = (self.mask + 1) as isize;
-        let sample_at = |pos: isize| -> f32 {
+        let lp_at = |pos: isize| -> f32 {
             let idx = pos.rem_euclid(cap) as usize;
-            0.5 * (self.buf_l[idx] + self.buf_r[idx])
+            self.lp_buf[idx]
         };
+
+        let (search_center, half_win) = if self.epoch_initialized
+            && (desired_center - self.last_epoch_pos).abs() <= period * 2.5
+        {
+            let steps = ((desired_center - self.last_epoch_pos) / period).round();
+            let predicted = self.last_epoch_pos + steps * period;
+            (
+                predicted + self.lp_delay,
+                (period * 0.22).clamp(6.0, 220.0) as isize,
+            )
+        } else {
+            (
+                desired_center + self.lp_delay,
+                (period * 0.50).clamp(12.0, 512.0) as isize,
+            )
+        };
+
+        let base = search_center.round() as isize;
         let mut peak_off = 0isize;
         let mut best_val = f32::NEG_INFINITY;
         let mut off = -half_win;
         while off <= half_win {
-            let v = sample_at(base + off);
+            let v = lp_at(base + off);
             if v > best_val {
                 best_val = v;
                 peak_off = off;
@@ -255,17 +292,22 @@ impl PitchSyncMangler {
             off += 1;
         }
         let peak_pos = base + peak_off;
-        // Parabolic sub-sample refinement around the local positive peak
-        let ym1 = sample_at(peak_pos - 1);
-        let y0 = sample_at(peak_pos);
-        let yp1 = sample_at(peak_pos + 1);
+        // Parabolic sub-sample refinement around the local positive fundamental crest,
+        // then compensate the 2-pole LP phase delay so the Hann grain centers directly
+        // on the raw glottal impulse (preserving H1-H5 harmonic energy without formant jumps).
+        let ym1 = lp_at(peak_pos - 1);
+        let y0 = lp_at(peak_pos);
+        let yp1 = lp_at(peak_pos + 1);
         let denom = ym1 - 2.0 * y0 + yp1;
         let frac = if denom.abs() > 1e-7 {
             (0.5 * (ym1 - yp1) / denom).clamp(-0.5, 0.5)
         } else {
             0.0
         };
-        peak_pos as f64 + f64::from(frac)
+        let epoch = peak_pos as f64 + f64::from(frac) - self.lp_delay;
+        self.last_epoch_pos = epoch;
+        self.epoch_initialized = true;
+        epoch
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -350,6 +392,10 @@ impl PitchSyncMangler {
                     let w_idx = (self.write_abs as usize) & self.mask;
                     self.buf_l[w_idx] = xl;
                     self.buf_r[w_idx] = xr;
+                    let mono = 0.5 * (xl + xr);
+                    self.lp_s1 += (mono - self.lp_s1) * self.lp_alpha;
+                    self.lp_s2 += (self.lp_s1 - self.lp_s2) * self.lp_alpha;
+                    self.lp_buf[w_idx] = self.lp_s2;
                     out_l[i] = xl;
                     if let Some(ref mut r) = out_r {
                         r[i] = xr;
@@ -367,6 +413,10 @@ impl PitchSyncMangler {
             let w_idx = (self.write_abs as usize) & self.mask;
             self.buf_l[w_idx] = xl;
             self.buf_r[w_idx] = xr;
+            let mono = 0.5 * (xl + xr);
+            self.lp_s1 += (mono - self.lp_s1) * self.lp_alpha;
+            self.lp_s2 += (self.lp_s1 - self.lp_s2) * self.lp_alpha;
+            self.lp_buf[w_idx] = self.lp_s2;
 
             if bypassed {
                 out_l[i] = xl;
@@ -423,6 +473,7 @@ impl PitchSyncMangler {
                     g.active = false;
                 }
                 self.smear_initialized = false;
+                self.epoch_initialized = false;
                 out_l[i] = xl;
                 if let Some(ref mut r) = out_r {
                     r[i] = xr;
@@ -447,7 +498,7 @@ impl PitchSyncMangler {
             let overlap_now = 2.0 + f64::from(self.smooth_grains) * 0.35 + smear * 1.2;
             let max_grain_dur = (src_period_now * overlap_now).clamp(64.0, self.sample_rate * 0.12);
             let safety_lag = (max_grain_dur * formant_rate_now).max(src_period_now * 2.0) + 24.0;
-            let epoch_margin = 0.65 * src_period_now;
+            let epoch_margin = 0.85 * src_period_now;
             let write_f = self.write_abs as f64;
             let live_cursor = write_f - safety_lag - epoch_margin;
             let max_lag = (self.mask - 64) as f64;

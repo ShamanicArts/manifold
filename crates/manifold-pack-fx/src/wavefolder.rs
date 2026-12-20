@@ -127,6 +127,87 @@ fn fold_between(topology: usize, from: f32, to: f32, folds: f32, symmetry: f32) 
     sum / points as f32
 }
 
+/// Closed-form 2nd-order antiderivative anti-aliasing (Parker, Zavalishin & Le Bivic,
+/// DAFx-16) for `f(u) = sin(u * PI / 2)` (Buchla 259 sinusoidal folder).
+///
+/// Uses `f64` antiderivatives `F1(u) = -cos(w*u)/w` and `F2(u) = -sin(w*u)/w^2` so
+/// second-order finite differences stay numerically exact down to `|du| < 1e-5` with
+/// zero extra latency beyond 1 sample and no brute-force quadrature loop.
+#[derive(Clone, Copy, Default)]
+struct QuarterSineAdaa2 {
+    x1: f64,
+    x2: f64,
+    f2_1: f64,
+    d1_prev: f64,
+    primed: bool,
+}
+
+impl QuarterSineAdaa2 {
+    const W: f64 = std::f64::consts::FRAC_PI_2;
+    const INV_W: f64 = std::f64::consts::FRAC_2_PI;
+    const INV_W2: f64 = Self::INV_W * Self::INV_W;
+
+    #[inline(always)]
+    fn process(&mut self, u: f32) -> f32 {
+        let x0 = f64::from(u);
+        let (s0, c0) = (Self::W * x0).sin_cos();
+        let f2_0 = -s0 * Self::INV_W2;
+        if !self.primed {
+            self.primed = true;
+            self.x1 = x0;
+            self.x2 = x0;
+            self.f2_1 = f2_0;
+            self.d1_prev = -c0 * Self::INV_W;
+            return s0 as f32;
+        }
+        let dx1 = x0 - self.x1;
+        let d1_0 = if dx1.abs() > 1e-5 {
+            (f2_0 - self.f2_1) / dx1
+        } else {
+            let mid = 0.5 * (x0 + self.x1);
+            -(Self::W * mid).cos() * Self::INV_W
+        };
+        let dx2 = x0 - self.x2;
+        let out = if dx2.abs() > 1e-5 {
+            2.0 * (d1_0 - self.d1_prev) / dx2
+        } else if dx1.abs() > 1e-5 {
+            let f1_1 = -(Self::W * self.x1).cos() * Self::INV_W;
+            2.0 * (f2_0 - self.f2_1 - dx1 * f1_1) / (dx1 * dx1)
+        } else {
+            (Self::W * self.x1).sin()
+        };
+        self.x2 = self.x1;
+        self.x1 = x0;
+        self.f2_1 = f2_0;
+        self.d1_prev = d1_0;
+        out as f32
+    }
+}
+
+/// Two-stage cascaded Buchla 259 sinusoidal folder with closed-form ADAA2 on both stages
+/// and 1-sample phase alignment between stage 1 and stage 2.
+#[derive(Clone, Copy, Default)]
+struct BuchlaAdaa2 {
+    stage1: QuarterSineAdaa2,
+    stage2: QuarterSineAdaa2,
+    s1_prev: f32,
+    primed: bool,
+}
+
+impl BuchlaAdaa2 {
+    #[inline(always)]
+    fn process(&mut self, x: f32, folds: f32, symmetry: f32) -> f32 {
+        let biased = x * folds + symmetry * 0.85;
+        let s1 = self.stage1.process(biased);
+        let extra = ((folds - 1.0) * 0.12).clamp(0.0, 0.85);
+        let s2 = self.stage2.process(s1 * (1.0 + extra * 1.6));
+        let s1_aligned = if self.primed { self.s1_prev } else { s1 };
+        self.s1_prev = s1;
+        self.primed = true;
+        s1_aligned * (1.0 - extra * 0.5) + s2 * (extra * 0.5)
+    }
+}
+
 pub struct Wavefolder {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
@@ -136,6 +217,7 @@ pub struct Wavefolder {
     smooth: f32,
     emphasis: [Emphasis; 2],
     previous: [f32; 2],
+    buchla: [BuchlaAdaa2; 2],
     dc_x: [f32; 2],
     dc_y: [f32; 2],
     dc_r: f32,
@@ -163,6 +245,7 @@ impl Wavefolder {
             smooth,
             emphasis: [Emphasis::default(); 2],
             previous: [0.0; 2],
+            buchla: [BuchlaAdaa2::default(); 2],
             dc_x: [0.0; 2],
             dc_y: [0.0; 2],
             dc_r,
@@ -184,6 +267,7 @@ impl Wavefolder {
 
     pub fn is_state_silent(&self) -> bool {
         self.previous.iter().all(|v| v.abs() < 1e-7)
+            && self.buchla.iter().all(|b| b.s1_prev.abs() < 1e-7)
             && self.dc_x.iter().all(|v| v.abs() < 1e-7)
             && self.dc_y.iter().all(|v| v.abs() < 1e-7)
             && self.lp.iter().all(|v| v.abs() < 1e-7)
@@ -195,6 +279,7 @@ impl Wavefolder {
         self.mix = self.target[4];
         self.emphasis = [Emphasis::default(); 2];
         self.previous = [0.0; 2];
+        self.buchla = [BuchlaAdaa2::default(); 2];
         self.dc_x = [0.0; 2];
         self.dc_y = [0.0; 2];
         self.lp = [0.0; 2];
@@ -223,6 +308,7 @@ impl Wavefolder {
     pub fn reset(&mut self) {
         self.emphasis = [Emphasis::default(); 2];
         self.previous = [0.0; 2];
+        self.buchla = [BuchlaAdaa2::default(); 2];
         self.dc_x = [0.0; 2];
         self.dc_y = [0.0; 2];
         self.lp = [0.0; 2];
@@ -237,6 +323,7 @@ impl Wavefolder {
         }
         self.emphasis = previous.emphasis;
         self.previous = previous.previous;
+        self.buchla = previous.buchla;
         self.dc_x = previous.dc_x;
         self.dc_y = previous.dc_y;
         self.lp = previous.lp;
@@ -246,6 +333,9 @@ impl Wavefolder {
     /// Anti-aliased fold of one channel's next sample, resting at zero.
     #[inline(always)]
     fn fold(&mut self, channel: usize, x: f32, topology: usize, rest_level: f32) -> f32 {
+        if topology == 0 {
+            return self.buchla[channel].process(x, self.folds, self.symmetry) - rest_level;
+        }
         let to = self.emphasis[channel].process(x);
         let from = std::mem::replace(&mut self.previous[channel], to);
         fold_between(topology, from, to, self.folds, self.symmetry) - rest_level

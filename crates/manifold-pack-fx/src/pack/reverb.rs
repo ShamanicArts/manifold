@@ -556,11 +556,15 @@ impl CustomNode for ConvolverNode {
     fn tail_samples(&self) -> Option<u32> {
         Some(self.0.tail_samples())
     }
-    fn receive_resource(&mut self, slot: u32, kind: u32, _meta: &[f32], data: &[f32]) -> bool {
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != manifold_node::resource::STEREO_PCM {
             return false;
         }
-        self.0.load_stereo_interleaved(data)
+        if meta.get(1).copied().unwrap_or(2.0).round() as u32 == 4 {
+            self.0.load_true_stereo_interleaved(data)
+        } else {
+            self.0.load_stereo_interleaved(data)
+        }
     }
 }
 

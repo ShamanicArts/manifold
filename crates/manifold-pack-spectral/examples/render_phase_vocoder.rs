@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args[8].parse()?,
         args[9].parse()?,
         args[10].parse()?,
+        0.0,
     ];
     let mut node = PhaseVocoder::new(rate, params);
     let mut rendered = Vec::with_capacity(bytes.len());

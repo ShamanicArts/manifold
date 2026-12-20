@@ -10,6 +10,7 @@ pub mod events;
 pub mod node_abi;
 pub mod oversample;
 pub mod protocol;
+pub mod simd;
 
 /// Resource kinds accepted by [`CustomNode::receive_resource`] and
 /// [`CustomNode::export_resource`].

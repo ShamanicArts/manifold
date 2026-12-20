@@ -6,6 +6,7 @@
 //! straight vector loops.
 
 use crate::ring::{Clock, MAX_CHUNK, Ring};
+use manifold_node::simd::Simd4;
 
 pub const LINES: usize = 8;
 pub const CHUNK: usize = MAX_CHUNK;
@@ -83,16 +84,25 @@ impl DelayBank {
 #[inline(always)]
 fn butterfly(rows: &mut Rows, a: usize, b: usize) {
     let [first, second] = rows.get_disjoint_mut([a, b]).unwrap();
-    for (x, y) in first.iter_mut().zip(second.iter_mut()) {
-        (*x, *y) = (*x + *y, *x - *y);
+    for (x, y) in first
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(second.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let vx = Simd4::load(x);
+        let vy = Simd4::load(y);
+        (vx + vy).store(x);
+        (vx - vy).store(y);
     }
 }
 
 #[inline(always)]
 fn scale(rows: &mut Rows, gain: f32) {
+    let g = Simd4::splat(gain);
     for row in rows {
-        for sample in row {
-            *sample *= gain;
+        for chunk in row.as_chunks_mut::<4>().0 {
+            (Simd4::load(chunk) * g).store(chunk);
         }
     }
 }
@@ -117,13 +127,24 @@ pub fn scatter_hadamard(rows: &mut Rows) {
 pub fn scatter_householder(rows: &mut Rows) {
     let mut sum: Row = [0.0; CHUNK];
     for row in rows.iter() {
-        for (total, &sample) in sum.iter_mut().zip(row) {
-            *total += sample;
+        for (total, sample) in sum
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(row.as_chunks::<4>().0)
+        {
+            (Simd4::load(total) + Simd4::load(sample)).store(total);
         }
     }
+    let quarter = Simd4::splat(0.25);
     for row in rows {
-        for (sample, &total) in row.iter_mut().zip(&sum) {
-            *sample = 0.25 * total - *sample;
+        for (sample, total) in row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(sum.as_chunks::<4>().0)
+        {
+            (quarter * Simd4::load(total) - Simd4::load(sample)).store(sample);
         }
     }
 }
@@ -151,9 +172,24 @@ pub fn scatter_plate(rows: &mut Rows) {
 pub fn collect(rows: &Rows) -> [Row; 2] {
     let mut out = [[0.0; CHUNK]; 2];
     for pair in 0..4 {
-        for i in 0..CHUNK {
-            out[0][i] += 0.5 * LEFT_SIGNS[pair] * rows[2 * pair][i];
-            out[1][i] += 0.5 * RIGHT_SIGNS[pair] * rows[2 * pair + 1][i];
+        let gl = Simd4::splat(0.5 * LEFT_SIGNS[pair]);
+        let gr = Simd4::splat(0.5 * RIGHT_SIGNS[pair]);
+        let [out_l, out_r] = &mut out;
+        for (dst, src) in out_l
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(rows[2 * pair].as_chunks::<4>().0)
+        {
+            gl.mul_add(Simd4::load(src), Simd4::load(dst)).store(dst);
+        }
+        for (dst, src) in out_r
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(rows[2 * pair + 1].as_chunks::<4>().0)
+        {
+            gr.mul_add(Simd4::load(src), Simd4::load(dst)).store(dst);
         }
     }
     out

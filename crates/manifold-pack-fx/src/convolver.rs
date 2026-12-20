@@ -14,6 +14,7 @@
 use std::f32::consts::PI;
 
 use manifold_node::dsp_math::flush_denormal;
+use manifold_node::simd::Simd4;
 
 use crate::tail::{SleepGate, block_peak};
 
@@ -26,7 +27,7 @@ pub const PARAM_MIX: u32 = 4;
 const BLOCK_SIZE: usize = 256;
 const FFT_SIZE: usize = BLOCK_SIZE * 2;
 const BINS: usize = BLOCK_SIZE + 1;
-const MAX_PARTITIONS: usize = 64;
+const MAX_PARTITIONS: usize = 256;
 const PRESETS: usize = 4;
 /// Longest run convolved in one go, so inputs and taps stay in cache.
 const CHUNK: usize = 32;
@@ -134,23 +135,77 @@ impl Spectrum {
         fft.run(im, re);
     }
 
+    #[inline]
+    fn accumulate_channel(
+        yr: &mut [f32; BINS],
+        yi: &mut [f32; BINS],
+        xr: &[f32; BINS],
+        xi: &[f32; BINS],
+        hr: &[f32; BINS],
+        hi: &[f32; BINS],
+    ) {
+        let ((yr_c, yr_rem), (yi_c, yi_rem)) = (yr.as_chunks_mut::<4>(), yi.as_chunks_mut::<4>());
+        let ((xr_c, xr_rem), (xi_c, xi_rem)) = (xr.as_chunks::<4>(), xi.as_chunks::<4>());
+        let ((hr_c, hr_rem), (hi_c, hi_rem)) = (hr.as_chunks::<4>(), hi.as_chunks::<4>());
+        for i in 0..yr_c.len() {
+            let vxr = Simd4::load(&xr_c[i]);
+            let vxi = Simd4::load(&xi_c[i]);
+            let vhr = Simd4::load(&hr_c[i]);
+            let vhi = Simd4::load(&hi_c[i]);
+            let vyr = Simd4::load(&yr_c[i]);
+            let vyi = Simd4::load(&yi_c[i]);
+            (vyr + (vxr * vhr - vxi * vhi)).store(&mut yr_c[i]);
+            (vyi + (vxr * vhi + vxi * vhr)).store(&mut yi_c[i]);
+        }
+        for i in 0..yr_rem.len() {
+            yr_rem[i] += xr_rem[i] * hr_rem[i] - xi_rem[i] * hi_rem[i];
+            yi_rem[i] += xr_rem[i] * hi_rem[i] + xi_rem[i] * hr_rem[i];
+        }
+    }
+
     fn accumulate(&mut self, input: &Self, response: &Self) {
         for channel in 0..2 {
-            let (xr, xi) = (&input.re[channel], &input.im[channel]);
-            let (hr, hi) = (&response.re[channel], &response.im[channel]);
-            let (yr, yi) = (&mut self.re[channel], &mut self.im[channel]);
-            for k in 0..BINS {
-                yr[k] += xr[k] * hr[k] - xi[k] * hi[k];
-                yi[k] += xr[k] * hi[k] + xi[k] * hr[k];
-            }
+            Self::accumulate_channel(
+                &mut self.re[channel],
+                &mut self.im[channel],
+                &input.re[channel],
+                &input.im[channel],
+                &response.re[channel],
+                &response.im[channel],
+            );
         }
+    }
+
+    /// True-stereo cross-feed accumulation:
+    /// `out_L += in_R * cross[0]` (`RL`) and `out_R += in_L * cross[1]` (`LR`).
+    fn accumulate_cross(&mut self, input: &Self, cross: &Self) {
+        Self::accumulate_channel(
+            &mut self.re[0],
+            &mut self.im[0],
+            &input.re[1],
+            &input.im[1],
+            &cross.re[0],
+            &cross.im[0],
+        );
+        Self::accumulate_channel(
+            &mut self.re[1],
+            &mut self.im[1],
+            &input.re[0],
+            &input.im[0],
+            &cross.re[1],
+            &cross.im[1],
+        );
     }
 }
 
-/// An impulse response ready to convolve with.
+/// An impulse response ready to convolve with (2-channel stereo or 4-channel true-stereo).
 struct Response {
+    /// Direct paths `[LL, RR]`.
     head: [[f32; BLOCK_SIZE]; 2],
     tail: Vec<Spectrum>,
+    /// Optional true-stereo cross paths `[RL (inR->outL), LR (inL->outR)]`.
+    cross_head: Option<[[f32; BLOCK_SIZE]; 2]>,
+    cross_tail: Vec<Spectrum>,
     partitions: usize,
 }
 
@@ -159,6 +214,8 @@ impl Response {
         Self {
             head: [[0.0; BLOCK_SIZE]; 2],
             tail: Vec::new(),
+            cross_head: None,
+            cross_tail: Vec::new(),
             partitions: 1,
         }
     }
@@ -172,6 +229,8 @@ impl Response {
         self.head[1][..first].copy_from_slice(&right[..first]);
         self.tail.clear();
         self.tail.resize(self.partitions - 1, Spectrum::ZERO);
+        self.cross_head = None;
+        self.cross_tail.clear();
         // The inverse transform is unscaled, so its 1/N lives here.
         let scale = 1.0 / FFT_SIZE as f32;
         for (p, spectrum) in self.tail.iter_mut().enumerate() {
@@ -181,22 +240,62 @@ impl Response {
         }
     }
 
+    /// Load a 4-channel true-stereo impulse response:
+    /// `ll` (inL->outL), `rr` (inR->outR), `rl` (inR->outL), `lr` (inL->outR).
+    fn load_true_stereo(&mut self, fft: &Fft, ll: &[f32], rr: &[f32], rl: &[f32], lr: &[f32]) {
+        let frames = ll
+            .len()
+            .min(rr.len())
+            .min(rl.len())
+            .min(lr.len())
+            .min(BLOCK_SIZE * MAX_PARTITIONS);
+        self.partitions = frames.div_ceil(BLOCK_SIZE).max(1);
+        self.head = [[0.0; BLOCK_SIZE]; 2];
+        let mut cross_head = [[0.0; BLOCK_SIZE]; 2];
+        let first = frames.min(BLOCK_SIZE);
+        self.head[0][..first].copy_from_slice(&ll[..first]);
+        self.head[1][..first].copy_from_slice(&rr[..first]);
+        cross_head[0][..first].copy_from_slice(&rl[..first]);
+        cross_head[1][..first].copy_from_slice(&lr[..first]);
+        self.cross_head = Some(cross_head);
+        self.tail.clear();
+        self.tail.resize(self.partitions - 1, Spectrum::ZERO);
+        self.cross_tail.clear();
+        self.cross_tail.resize(self.partitions - 1, Spectrum::ZERO);
+        let scale = 1.0 / FFT_SIZE as f32;
+        for p in 0..self.tail.len() {
+            let start = (p + 1) * BLOCK_SIZE;
+            let end = (start + BLOCK_SIZE).min(frames);
+            self.tail[p].analyse(fft, [&ll[start..end], &rr[start..end]], scale);
+            self.cross_tail[p].analyse(fft, [&rl[start..end], &lr[start..end]], scale);
+        }
+    }
+
     fn samples(&self) -> usize {
         self.partitions * BLOCK_SIZE
     }
 }
 
-/// Author one built-in impulse response.
-fn builtin_response(preset: u32, sample_rate: f32) -> [Vec<f32>; 2] {
+/// Author one built-in impulse response: direct `[LL, RR]` plus optional true-stereo
+/// cross-room reflections `[RL (inR->outL), LR (inL->outR)]`.
+fn builtin_response(preset: u32, sample_rate: f32) -> ([Vec<f32>; 2], Option<[Vec<f32>; 2]>) {
     let sr = sample_rate;
     let len = match preset {
+        1 => ((sr * 1.25) as usize).clamp(4096, BLOCK_SIZE * MAX_PARTITIONS), // 1.25s true-stereo hall
+        2 => ((sr * 1.10) as usize).clamp(4096, BLOCK_SIZE * MAX_PARTITIONS), // 1.10s true-stereo plate
+        3 => ((sr * 0.85) as usize).clamp(2048, BLOCK_SIZE * MAX_PARTITIONS), // 0.85s spring tank
         4 => ((sr * 0.045) as usize).clamp(256, 4096), // 45ms tight 4x12 guitar cab
         _ => ((sr * 0.32) as usize).clamp(1024, BLOCK_SIZE * MAX_PARTITIONS),
     };
-    let mut ir_l = vec![0.0f32; len];
-    let mut ir_r = vec![0.0f32; len];
-    let mut seed_l = 0x1357_9BDFu32;
-    let mut seed_r = 0x2468_ACE1u32;
+    let mut ir_ll = vec![0.0f32; len];
+    let mut ir_rr = vec![0.0f32; len];
+    let mut ir_rl = vec![0.0f32; len];
+    let mut ir_lr = vec![0.0f32; len];
+    let mut has_cross = false;
+    let mut seed_ll = 0x1357_9BDFu32;
+    let mut seed_rr = 0x2468_ACE1u32;
+    let mut seed_rl = 0x5A3C_96E5u32;
+    let mut seed_lr = 0xA5C3_691Bu32;
     let next_noise = |seed: &mut u32| -> f32 {
         let mut x = *seed;
         x ^= x << 13;
@@ -207,42 +306,80 @@ fn builtin_response(preset: u32, sample_rate: f32) -> [Vec<f32>; 2] {
     };
 
     match preset {
-        // 1: ConcertHall — warm diffuse stereo hall
+        // 1: ConcertHall — warm diffuse true-stereo hall (1.25s tail, 12ms cross-wall delay)
         1 => {
-            let mut lp_l = 0.0f32;
-            let mut lp_r = 0.0f32;
+            has_cross = true;
+            let cross_delay = ((sr * 0.012) as usize).min(len / 4);
+            let mut lp_ll = 0.0f32;
+            let mut lp_rr = 0.0f32;
+            let mut lp_rl = 0.0f32;
+            let mut lp_lr = 0.0f32;
             for i in 0..len {
                 let t = i as f32 / sr;
-                let env = (-t * 14.0).exp() * (1.0 - (-t * 120.0).exp());
-                let nl = next_noise(&mut seed_l) * env;
-                let nr = next_noise(&mut seed_r) * env;
-                lp_l += (nl - lp_l) * 0.35;
-                lp_r += (nr - lp_r) * 0.35;
-                ir_l[i] = lp_l;
-                ir_r[i] = lp_r;
+                let env = (-t * 5.2).exp() * (1.0 - (-t * 95.0).exp());
+                let nll = next_noise(&mut seed_ll) * env;
+                let nrr = next_noise(&mut seed_rr) * env;
+                lp_ll += (nll - lp_ll) * 0.35;
+                lp_rr += (nrr - lp_rr) * 0.35;
+                ir_ll[i] = lp_ll;
+                ir_rr[i] = lp_rr;
+                if i >= cross_delay {
+                    let tc = (i - cross_delay) as f32 / sr;
+                    let c_env = (-tc * 5.0).exp() * (1.0 - (-tc * 70.0).exp()) * 0.58;
+                    let nrl = next_noise(&mut seed_rl) * c_env;
+                    let nlr = next_noise(&mut seed_lr) * c_env;
+                    lp_rl += (nrl - lp_rl) * 0.28;
+                    lp_lr += (nlr - lp_lr) * 0.28;
+                    ir_rl[i] = lp_rl;
+                    ir_lr[i] = lp_lr;
+                }
             }
-            ir_l[0] += 0.35;
-            ir_r[0] += 0.35;
+            ir_ll[0] += 0.35;
+            ir_rr[0] += 0.35;
         }
-        // 2: StudioPlate — dense bright plate
+        // 2: StudioPlate — dense bright true-stereo EMT plate (1.10s tail, 4ms plate transit)
         2 => {
+            has_cross = true;
+            let cross_delay = ((sr * 0.004) as usize).min(len / 8);
+            let mut lp_rl = 0.0f32;
+            let mut lp_lr = 0.0f32;
             for i in 0..len {
                 let t = i as f32 / sr;
-                let env = (-t * 11.0).exp();
-                ir_l[i] = next_noise(&mut seed_l) * env * 0.7;
-                ir_r[i] = next_noise(&mut seed_r) * env * 0.7;
+                let env = (-t * 5.8).exp();
+                ir_ll[i] = next_noise(&mut seed_ll) * env * 0.7;
+                ir_rr[i] = next_noise(&mut seed_rr) * env * 0.7;
+                if i >= cross_delay {
+                    let tc = (i - cross_delay) as f32 / sr;
+                    let c_env = (-tc * 5.8).exp() * 0.52;
+                    let nrl = next_noise(&mut seed_rl) * c_env;
+                    let nlr = next_noise(&mut seed_lr) * c_env;
+                    lp_rl += (nrl - lp_rl) * 0.65;
+                    lp_lr += (nlr - lp_lr) * 0.65;
+                    ir_rl[i] = lp_rl;
+                    ir_lr[i] = lp_lr;
+                }
             }
         }
-        // 3: SpringTank — dispersive chirped spring resonance
+        // 3: SpringTank — dispersive chirped spring tank with mechanical cross-coupling
         3 => {
+            has_cross = true;
+            let cross_delay = ((sr * 0.005) as usize).min(len / 8);
             for i in 0..len {
                 let t = i as f32 / sr;
-                let env = (-t * 13.0).exp();
+                let env = (-t * 7.2).exp();
                 let chirp = (2.0 * PI * (420.0 * t + 1400.0 * t * t)).sin();
-                ir_l[i] = (chirp * 0.45 + next_noise(&mut seed_l) * 0.35) * env;
-                ir_r[i] = ((2.0 * PI * (435.0 * t + 1350.0 * t * t)).sin() * 0.45
-                    + next_noise(&mut seed_r) * 0.35)
+                ir_ll[i] = (chirp * 0.45 + next_noise(&mut seed_ll) * 0.35) * env;
+                ir_rr[i] = ((2.0 * PI * (435.0 * t + 1350.0 * t * t)).sin() * 0.45
+                    + next_noise(&mut seed_rr) * 0.35)
                     * env;
+                if i >= cross_delay {
+                    let tc = (i - cross_delay) as f32 / sr;
+                    let c_env = (-tc * 7.5).exp() * 0.40;
+                    let c_rl = (2.0 * PI * (448.0 * tc + 1310.0 * tc * tc)).sin();
+                    let c_lr = (2.0 * PI * (412.0 * tc + 1460.0 * tc * tc)).sin();
+                    ir_rl[i] = (c_rl * 0.40 + next_noise(&mut seed_rl) * 0.35) * c_env;
+                    ir_lr[i] = (c_lr * 0.40 + next_noise(&mut seed_lr) * 0.35) * c_env;
+                }
             }
         }
         // 4: GuitarCab4x12 — resonant woody cone & cabinet modes (120Hz, 420Hz, 1.8kHz, 3.6kHz)
@@ -253,16 +390,16 @@ fn builtin_response(preset: u32, sample_rate: f32) -> [Vec<f32>; 2] {
                     + 0.35 * (-t * 140.0).exp() * (2.0 * PI * 430.0 * t).sin()
                     + 0.40 * (-t * 260.0).exp() * (2.0 * PI * 1_850.0 * t).sin()
                     + 0.25 * (-t * 420.0).exp() * (2.0 * PI * 3_550.0 * t).sin();
-                let air = next_noise(&mut seed_l) * (-t * 300.0).exp() * 0.12;
-                ir_l[i] = body + air;
-                ir_r[i] = body + next_noise(&mut seed_r) * (-t * 300.0).exp() * 0.12;
+                let air = next_noise(&mut seed_ll) * (-t * 300.0).exp() * 0.12;
+                ir_ll[i] = body + air;
+                ir_rr[i] = body + next_noise(&mut seed_rr) * (-t * 300.0).exp() * 0.12;
             }
-            ir_l[0] += 0.2;
-            ir_r[0] += 0.2;
+            ir_ll[0] += 0.2;
+            ir_rr[0] += 0.2;
         }
         _ => {
-            ir_l[0] = 1.0;
-            ir_r[0] = 1.0;
+            ir_ll[0] = 1.0;
+            ir_rr[0] = 1.0;
         }
     }
 
@@ -271,23 +408,37 @@ fn builtin_response(preset: u32, sample_rate: f32) -> [Vec<f32>; 2] {
     let fade = len / 3;
     for i in 0..fade {
         let gain = 0.5 - 0.5 * (PI * i as f32 / fade as f32).cos();
-        ir_l[len - 1 - i] *= gain;
-        ir_r[len - 1 - i] *= gain;
+        ir_ll[len - 1 - i] *= gain;
+        ir_rr[len - 1 - i] *= gain;
+        if has_cross {
+            ir_rl[len - 1 - i] *= gain;
+            ir_lr[len - 1 - i] *= gain;
+        }
     }
 
-    // Normalize total IR energy to ~unity RMS
-    let energy: f32 = ir_l
-        .iter()
-        .zip(&ir_r)
-        .map(|(a, b)| 0.5 * (a * a + b * b))
-        .sum::<f32>()
-        .sqrt()
-        .max(1e-4);
-    let scale = 0.85 / energy;
-    for sample in ir_l.iter_mut().chain(&mut ir_r) {
+    // Normalize total stereo IR energy to ~unity RMS
+    let mut energy = 0.0f32;
+    for i in 0..len {
+        let direct = ir_ll[i] * ir_ll[i] + ir_rr[i] * ir_rr[i];
+        let cross = if has_cross {
+            ir_rl[i] * ir_rl[i] + ir_lr[i] * ir_lr[i]
+        } else {
+            0.0
+        };
+        energy += 0.5 * (direct + cross);
+    }
+    let scale = 0.85 / energy.sqrt().max(1e-4);
+    for sample in ir_ll.iter_mut().chain(&mut ir_rr) {
         *sample *= scale;
     }
-    [ir_l, ir_r]
+    if has_cross {
+        for sample in ir_rl.iter_mut().chain(&mut ir_lr) {
+            *sample *= scale;
+        }
+        ([ir_ll, ir_rr], Some([ir_rl, ir_lr]))
+    } else {
+        ([ir_ll, ir_rr], None)
+    }
 }
 
 pub struct Convolver {
@@ -327,9 +478,13 @@ impl Convolver {
         let fft = Fft::new();
         let mut responses = vec![Response::empty()];
         for preset in 1..=PRESETS as u32 {
-            let [left, right] = builtin_response(preset, sample_rate);
+            let ([ll, rr], cross) = builtin_response(preset, sample_rate);
             let mut response = Response::empty();
-            response.load(&fft, &left, &right);
+            if let Some([rl, lr]) = cross {
+                response.load_true_stereo(&fft, &ll, &rr, &rl, &lr);
+            } else {
+                response.load(&fft, &ll, &rr);
+            }
             responses.push(response);
         }
         let mut node = Self {
@@ -391,6 +546,45 @@ impl Convolver {
             }
         }
         self.responses[0].load(&self.fft, &left, &right);
+        self.preset = 0;
+        self.active = 0;
+        self.clear_signal();
+        true
+    }
+
+    /// Install a 4-channel true-stereo user response packed as `[LL, LR, RL, RR, ...]`.
+    /// Runs in the host's resource delivery, not `process`.
+    pub fn load_true_stereo_interleaved(&mut self, data: &[f32]) -> bool {
+        if data.len() < 4 || !data.len().is_multiple_of(4) {
+            return false;
+        }
+        let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+        let frames = (data.len() / 4).min(BLOCK_SIZE * MAX_PARTITIONS);
+        let mut ll = Vec::with_capacity(frames);
+        let mut lr = Vec::with_capacity(frames);
+        let mut rl = Vec::with_capacity(frames);
+        let mut rr = Vec::with_capacity(frames);
+        let mut energy = 0.0f32;
+        for quad in data.as_chunks::<4>().0.iter().take(frames) {
+            let (a, b, c, d) = (
+                finite(quad[0]),
+                finite(quad[1]),
+                finite(quad[2]),
+                finite(quad[3]),
+            );
+            ll.push(a);
+            lr.push(b);
+            rl.push(c);
+            rr.push(d);
+            energy += 0.5 * (a * a + b * b + c * c + d * d);
+        }
+        if energy > 4.0 {
+            let gain = 1.0 / energy.sqrt();
+            for sample in ll.iter_mut().chain(&mut lr).chain(&mut rl).chain(&mut rr) {
+                *sample *= gain;
+            }
+        }
+        self.responses[0].load_true_stereo(&self.fft, &ll, &rr, &rl, &lr);
         self.preset = 0;
         self.active = 0;
         self.clear_signal();
@@ -469,37 +663,66 @@ impl Convolver {
         self.responses[self.active].samples() as u32
     }
 
-    /// Direct convolution with the head, for `frames` inputs already in `input`.
-    fn head(&self, channel: usize, wet: &mut [f32]) {
-        let start = BLOCK_SIZE + self.position;
-        let input = &self.input[channel];
-        for (group, taps) in self.responses[self.active].head[channel]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-        {
+    #[inline]
+    fn head_convolve(
+        input: &[f32; BLOCK_SIZE * 2],
+        head: &[f32; BLOCK_SIZE],
+        start: usize,
+        wet: &mut [f32],
+    ) {
+        let frames = wet.len();
+        for (group, taps) in head.as_chunks::<4>().0.iter().enumerate() {
             let newest = start - group * 4;
-            let frames = wet.len();
             let x0 = &input[newest..newest + frames];
             let x1 = &input[newest - 1..newest - 1 + frames];
             let x2 = &input[newest - 2..newest - 2 + frames];
             let x3 = &input[newest - 3..newest - 3 + frames];
-            for i in 0..frames {
-                wet[i] += taps[0] * x0[i] + taps[1] * x1[i] + taps[2] * x2[i] + taps[3] * x3[i];
+            let t0 = Simd4::splat(taps[0]);
+            let t1 = Simd4::splat(taps[1]);
+            let t2 = Simd4::splat(taps[2]);
+            let t3 = Simd4::splat(taps[3]);
+            let (wet_chunks, wet_rem) = wet.as_chunks_mut::<4>();
+            for (ci, dst) in wet_chunks.iter_mut().enumerate() {
+                let off = ci * 4;
+                let acc = Simd4::load(dst);
+                let s0 = t0.mul_add(Simd4::load_slice(&x0[off..]), acc);
+                let s1 = t1.mul_add(Simd4::load_slice(&x1[off..]), s0);
+                let s2 = t2.mul_add(Simd4::load_slice(&x2[off..]), s1);
+                t3.mul_add(Simd4::load_slice(&x3[off..]), s2).store(dst);
             }
+            let base = wet_chunks.len() * 4;
+            for (ri, dst) in wet_rem.iter_mut().enumerate() {
+                let i = base + ri;
+                *dst += taps[0] * x0[i] + taps[1] * x1[i] + taps[2] * x2[i] + taps[3] * x3[i];
+            }
+        }
+    }
+
+    /// Direct convolution with the head (and optional true-stereo cross-head),
+    /// for `frames` inputs already in `input`.
+    fn head(&self, channel: usize, wet: &mut [f32]) {
+        let start = BLOCK_SIZE + self.position;
+        let response = &self.responses[self.active];
+        Self::head_convolve(&self.input[channel], &response.head[channel], start, wet);
+        if let Some(cross_head) = &response.cross_head {
+            Self::head_convolve(&self.input[1 - channel], &cross_head[channel], start, wet);
         }
     }
 
     /// Bring `pending` up to `count` of the partitions that only need past blocks.
     fn accumulate_until(&mut self, count: usize) {
-        let tail = &self.responses[self.active].tail;
+        let response = &self.responses[self.active];
+        let tail = &response.tail;
+        let cross_tail = &response.cross_tail;
         // Partition 1 needs the block still being filled; it waits for the boundary.
         let available = tail.len().saturating_sub(1);
         while self.accumulated < count.min(available) {
             let age = self.accumulated;
             let slot = (self.newest + MAX_PARTITIONS - age) % MAX_PARTITIONS;
             self.pending.accumulate(&self.history[slot], &tail[age + 1]);
+            if let Some(cross) = cross_tail.get(age + 1) {
+                self.pending.accumulate_cross(&self.history[slot], cross);
+            }
             self.accumulated += 1;
         }
     }
@@ -513,8 +736,13 @@ impl Convolver {
             [&left[BLOCK_SIZE..], &right[BLOCK_SIZE..]],
             1.0,
         );
-        if let Some(first) = self.responses[self.active].tail.first() {
+        let response = &self.responses[self.active];
+        if let Some(first) = response.tail.first() {
             self.pending.accumulate(&self.history[self.newest], first);
+        }
+        if let Some(first_cross) = response.cross_tail.first() {
+            self.pending
+                .accumulate_cross(&self.history[self.newest], first_cross);
         }
         let mut re = [0.0; FFT_SIZE];
         let mut im = [0.0; FFT_SIZE];
@@ -574,6 +802,8 @@ impl Convolver {
                     let sample = input[channel][start + i];
                     self.input[channel][at + i] = if sample.is_finite() { sample } else { 0.0 };
                 }
+            }
+            for channel in 0..2 {
                 let tail = &self.block_out[channel][self.position..self.position + run];
                 wet[channel][..run].copy_from_slice(tail);
                 self.head(channel, &mut wet[channel][..run]);
@@ -712,5 +942,69 @@ mod tests {
         }
         assert_eq!(left, silence);
         assert!(node.sleep.skip(0.0));
+    }
+
+    #[test]
+    fn true_stereo_cross_feeds_left_impulse_into_right_channel_and_matches_direct() {
+        // 1) Built-in ConcertHall must bloom a hard-left impulse into the right channel.
+        let mut hall = Convolver::new(48_000.0);
+        hall.set_parameter(PARAM_PRESET, 1.0);
+        hall.set_parameter(PARAM_MIX, 1.0);
+        hall.reset();
+        let mut dry_l = vec![0.0f32; 4_096];
+        let dry_r = vec![0.0f32; 4_096];
+        dry_l[0] = 1.0;
+        let mut out_l = vec![0.0f32; 4_096];
+        let mut out_r = vec![0.0f32; 4_096];
+        hall.process_planar([&dry_l, &dry_r], [&mut out_l, &mut out_r]);
+        let energy_l: f32 = out_l.iter().map(|v| v * v).sum();
+        let energy_r: f32 = out_r.iter().map(|v| v * v).sum();
+        assert!(
+            energy_l > 0.1,
+            "expected direct left hall energy, got {energy_l}"
+        );
+        assert!(
+            energy_r > 0.01 * energy_l,
+            "expected true-stereo cross-feed into right channel, got {energy_r} vs {energy_l}"
+        );
+
+        // 2) Custom 4-channel true-stereo IR [LL, LR, RL, RR] matches exact direct convolution.
+        let mut seed = 19;
+        let frames = 700;
+        let ir4: Vec<f32> = (0..frames * 4)
+            .map(|i| 0.015 * noise(&mut seed) * (-(i as f32) / 1_200.0).exp())
+            .collect();
+        let in_l: Vec<f32> = (0..1_600).map(|_| 0.4 * noise(&mut seed)).collect();
+        let in_r: Vec<f32> = (0..1_600).map(|_| 0.4 * noise(&mut seed)).collect();
+        let mut node = Convolver::new(48_000.0);
+        assert!(node.load_true_stereo_interleaved(&ir4));
+        node.set_parameter(PARAM_MIX, 1.0);
+        node.set_parameter(PARAM_HIGH_CUT_HZ, 20_000.0);
+        node.high_cut = 1.0;
+        node.reset();
+        let mut y_l = vec![0.0; 1_600];
+        let mut y_r = vec![0.0; 1_600];
+        for start in (0..1_600).step_by(97) {
+            let end = (start + 97).min(1_600);
+            node.process_planar(
+                [&in_l[start..end], &in_r[start..end]],
+                [&mut y_l[start..end], &mut y_r[start..end]],
+            );
+        }
+        for n in (0..1_600).step_by(53) {
+            let mut exp_l = 0.0f32;
+            let mut exp_r = 0.0f32;
+            for k in 0..frames.min(n + 1) {
+                let (ll, lr, rl, rr) = (ir4[k * 4], ir4[k * 4 + 1], ir4[k * 4 + 2], ir4[k * 4 + 3]);
+                exp_l += ll * in_l[n - k] + rl * in_r[n - k];
+                exp_r += lr * in_l[n - k] + rr * in_r[n - k];
+            }
+            assert!(
+                (y_l[n] - exp_l).abs() < 2e-4 && (y_r[n] - exp_r).abs() < 2e-4,
+                "sample {n}: got ({}, {}), expected ({exp_l}, {exp_r})",
+                y_l[n],
+                y_r[n]
+            );
+        }
     }
 }
