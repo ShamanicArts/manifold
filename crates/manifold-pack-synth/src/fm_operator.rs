@@ -15,6 +15,7 @@
 //! - Ratio (`freqHz * ratio + detuneHz`) or Fixed frequency (`fixedHz`) mode.
 //! - Zero heap allocations in `process`.
 
+use manifold_node::oversample::Decimator4x;
 use std::f32::consts::TAU;
 
 pub const PARAM_COUNT: usize = 9;
@@ -135,6 +136,9 @@ pub struct FmOperator {
     fb_prev1: [f32; 2],
     fb_prev2: [f32; 2],
     prev_sync: f32,
+    prev_pm: [f32; 2],
+    decimator: Decimator4x,
+    was_oversampled: bool,
 }
 
 impl FmOperator {
@@ -160,6 +164,9 @@ impl FmOperator {
             fb_prev1: [0.0; 2],
             fb_prev2: [0.0; 2],
             prev_sync: 0.0,
+            prev_pm: [0.0; 2],
+            decimator: Decimator4x::new(),
+            was_oversampled: false,
         }
     }
 
@@ -176,6 +183,9 @@ impl FmOperator {
         self.fb_prev1 = [0.0; 2];
         self.fb_prev2 = [0.0; 2];
         self.prev_sync = 0.0;
+        self.prev_pm = [0.0; 2];
+        self.decimator.reset();
+        self.was_oversampled = false;
         self.freq_hz = self.target[1];
         self.ratio = self.target[2];
         self.detune_hz = self.target[3];
@@ -232,10 +242,21 @@ impl FmOperator {
             return;
         }
 
+        let use_os4 = wf != 0
+            || self.feedback > 1e-4
+            || self.target[8] > 1e-4
+            || sync.is_some()
+            || (pm.is_some() && (self.pm_index > 1e-4 || self.target[7] > 1e-4));
+        if use_os4 != self.was_oversampled {
+            self.decimator.reset();
+            self.was_oversampled = use_os4;
+        }
+
         let mono_eval = pm.is_none()
             && (self.fb_prev1[0] - self.fb_prev1[1]).abs() < 1e-7
             && (self.fb_prev2[0] - self.fb_prev2[1]).abs() < 1e-7;
 
+        let inv_sr4 = inv_sr * 0.25;
         for i in 0..frames {
             self.freq_hz += (self.target[1] - self.freq_hz) * self.smooth;
             self.ratio += (self.target[2] - self.ratio) * self.smooth;
@@ -245,13 +266,14 @@ impl FmOperator {
             self.pm_index += (self.target[7] - self.pm_index) * self.smooth;
             self.feedback += (self.target[8] - self.feedback) * self.smooth;
 
-            if let Some([sync_l, _]) = sync {
+            let sync_reset = if let Some([sync_l, _]) = sync {
                 let s = sync_l.get(i).copied().unwrap_or(0.0);
-                if self.prev_sync <= 0.0 && s > 0.0 {
-                    self.phase = 0.0;
-                }
+                let triggered = self.prev_sync <= 0.0 && s > 0.0;
                 self.prev_sync = s;
-            }
+                triggered
+            } else {
+                false
+            };
 
             let op_freq = if fixed_mode {
                 self.fixed_hz
@@ -259,44 +281,76 @@ impl FmOperator {
                 (self.freq_hz * self.ratio + self.detune_hz).clamp(0.1, max_f)
             };
 
-            let base_p = self.phase as f32;
-            // DX7-style 2-sample averaged self-PM prevents Nyquist hunting at high feedback
-            let fb_scale = self.feedback * 0.48;
-
-            if mono_eval {
-                let fb = fb_scale * 0.5 * (self.fb_prev1[0] + self.fb_prev2[0]);
-                let raw = eval_tx81z(wf, base_p + fb);
+            if !use_os4 {
+                if sync_reset {
+                    self.phase = 0.0;
+                }
+                let raw = eval_tx81z(0, self.phase as f32);
                 self.fb_prev2 = self.fb_prev1;
                 self.fb_prev1 = [raw, raw];
                 let out = raw * self.level;
                 out_l[i] = out;
                 out_r[i] = out;
-            } else {
-                let (pm_l, pm_r) = match pm {
-                    Some([a, b]) => (
-                        a.get(i).copied().unwrap_or(0.0),
-                        b.get(i).copied().unwrap_or(0.0),
-                    ),
-                    None => (0.0, 0.0),
-                };
-                let pm_scale = self.pm_index * inv_tau;
-                let fb_l = fb_scale * 0.5 * (self.fb_prev1[0] + self.fb_prev2[0]);
-                let fb_r = fb_scale * 0.5 * (self.fb_prev1[1] + self.fb_prev2[1]);
-
-                let raw_l = eval_tx81z(wf, base_p + pm_l * pm_scale + fb_l);
-                let raw_r = eval_tx81z(wf, base_p + pm_r * pm_scale + fb_r);
-
-                self.fb_prev2[0] = self.fb_prev1[0];
-                self.fb_prev1[0] = raw_l;
-                self.fb_prev2[1] = self.fb_prev1[1];
-                self.fb_prev1[1] = raw_r;
-
-                out_l[i] = raw_l * self.level;
-                out_r[i] = raw_r * self.level;
+                self.phase = manifold_node::dsp_math::wrap_unit_f64(
+                    self.phase + f64::from(op_freq) * inv_sr,
+                );
+                continue;
             }
 
-            self.phase =
-                manifold_node::dsp_math::wrap_unit_f64(self.phase + f64::from(op_freq) * inv_sr);
+            // High-register feedback taper prevents >96 kHz harmonic foldback at C6..C7
+            // while keeping full DX7 sawtooth brightness across bass through upper-mid registers.
+            let fb_taper = 1.0 - ((op_freq / self.sample_rate - 0.009) * 20.0).clamp(0.0, 0.74);
+            let fb_scale = self.feedback * 0.48 * fb_taper;
+            let (pm_l, pm_r) = match pm {
+                Some([a, b]) => (
+                    a.get(i).copied().unwrap_or(0.0),
+                    b.get(i).copied().unwrap_or(0.0),
+                ),
+                None => (0.0, 0.0),
+            };
+            let pm_scale = self.pm_index * inv_tau;
+            let pm_start = self.prev_pm;
+            let pm_delta = [pm_l - pm_start[0], pm_r - pm_start[1]];
+            self.prev_pm = [pm_l, pm_r];
+            let level = self.level;
+
+            let mut sub = [[0.0f32; 2]; 4];
+            for (step, slot) in sub.iter_mut().enumerate() {
+                if step == 0 && sync_reset {
+                    self.phase = 0.0;
+                }
+                let base_p = self.phase as f32;
+                if mono_eval {
+                    let fb = fb_scale * 0.5 * (self.fb_prev1[0] + self.fb_prev2[0]);
+                    let raw = eval_tx81z(wf, base_p + fb);
+                    self.fb_prev2 = self.fb_prev1;
+                    self.fb_prev1 = [raw, raw];
+                    let out = raw * level;
+                    *slot = [out, out];
+                } else {
+                    let frac = (step + 1) as f32 * 0.25;
+                    let pml = pm_start[0] + pm_delta[0] * frac;
+                    let pmr = pm_start[1] + pm_delta[1] * frac;
+                    let fb_l = fb_scale * 0.5 * (self.fb_prev1[0] + self.fb_prev2[0]);
+                    let fb_r = fb_scale * 0.5 * (self.fb_prev1[1] + self.fb_prev2[1]);
+
+                    let raw_l = eval_tx81z(wf, base_p + pml * pm_scale + fb_l);
+                    let raw_r = eval_tx81z(wf, base_p + pmr * pm_scale + fb_r);
+
+                    self.fb_prev2[0] = self.fb_prev1[0];
+                    self.fb_prev1[0] = raw_l;
+                    self.fb_prev2[1] = self.fb_prev1[1];
+                    self.fb_prev1[1] = raw_r;
+
+                    *slot = [raw_l * level, raw_r * level];
+                }
+                self.phase = manifold_node::dsp_math::wrap_unit_f64(
+                    self.phase + f64::from(op_freq) * inv_sr4,
+                );
+            }
+            let [dl, dr] = self.decimator.process(sub);
+            out_l[i] = dl;
+            out_r[i] = dr;
         }
     }
 }

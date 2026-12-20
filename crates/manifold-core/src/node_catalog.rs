@@ -20,7 +20,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 164] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
-        a: 1.0,
+        a: 2.0,
         b: 0.0,
         arg_count: 1,
     },
@@ -69,7 +69,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 164] = [
     WorkspaceType {
         id: "distortion",
         code: 17,
-        a: 1.0,
+        a: 2.0,
         b: 0.7,
         arg_count: 2,
     },
@@ -566,8 +566,8 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 164] = [
     WorkspaceType {
         id: "limiter",
         code: 25,
-        a: 0.0,
-        b: 0.0,
+        a: 2.0,
+        b: 1.0,
         arg_count: 2,
     },
     WorkspaceType {
@@ -874,7 +874,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 164] = [
     WorkspaceType {
         id: "wavefolder",
         code: 127,
-        a: 1.0,
+        a: 2.0,
         b: 0.0,
         arg_count: 1,
     },
@@ -1342,7 +1342,7 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             name: "oversample",
             argument: 0,
             min: 1.0,
-            max: Some(4.0),
+            max: Some(8.0),
         }],
         "limiter" => &[
             ConstructorField {

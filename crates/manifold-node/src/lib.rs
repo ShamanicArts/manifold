@@ -145,4 +145,4 @@ pub use custom_node::{
     MAX_CUSTOM_PORTS, NodeCapabilities, NodeRegistry,
 };
 pub use events::{EventError, EventKind, TimedEvent};
-pub use oversample::{Oversampler2x, Oversampler4x};
+pub use oversample::{Decimator2x, Decimator4x, Oversampler2x, Oversampler4x, Oversampler8x};

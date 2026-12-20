@@ -7,7 +7,7 @@
 
 use std::f32::consts::PI;
 
-use manifold_node::EventKind;
+use manifold_node::{Decimator2x, EventKind};
 
 pub const PARAM_FREQ_HZ: u32 = 0;
 pub const PARAM_BOW_FORCE: u32 = 1; // 0.5..8.0 (stick-slip friction slope)
@@ -19,7 +19,7 @@ pub const PARAM_VIBRATO_RATE: u32 = 6; // 0.5..10 Hz
 pub const PARAM_VIBRATO_DEPTH: u32 = 7; // 0..1 (semitones)
 pub const PARAM_LEVEL: u32 = 8;
 
-const MAX_DELAY: usize = 2048;
+const MAX_DELAY: usize = 4096;
 
 struct FracDelay {
     buf: Vec<f32>,
@@ -136,6 +136,7 @@ pub struct BowedString {
     body_a: BodyResonator, // ~280 Hz air cavity
     body_b: BodyResonator, // ~510 Hz main wood
     body_c: BodyResonator, // ~1450 Hz bridge hill
+    decimator: Decimator2x,
     vib_phase: f32,
     gate_env: f32,
     midi_gate: bool,
@@ -148,6 +149,7 @@ pub struct BowedString {
 impl BowedString {
     pub fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(8_000.0);
+        let sr2 = sr * 2.0;
         Self {
             sample_rate: sr,
             freq_hz: 220.0,
@@ -164,10 +166,11 @@ impl BowedString {
             bridge_lp: 0.0,
             dc_x1: 0.0,
             dc_y1: 0.0,
-            dc_r: 1.0 - (2.0 * PI * 15.0 / sr).min(0.05),
-            body_a: BodyResonator::new(sr, 280.0, 5.5),
-            body_b: BodyResonator::new(sr, 510.0, 4.5),
-            body_c: BodyResonator::new(sr, 1_450.0, 3.8),
+            dc_r: 1.0 - (2.0 * PI * 15.0 / sr2).min(0.05),
+            body_a: BodyResonator::new(sr2, 280.0, 5.5),
+            body_b: BodyResonator::new(sr2, 510.0, 4.5),
+            body_c: BodyResonator::new(sr2, 1_450.0, 3.8),
+            decimator: Decimator2x::new(),
             vib_phase: 0.0,
             gate_env: 0.0,
             midi_gate: false,
@@ -183,7 +186,7 @@ impl BowedString {
             return false;
         }
         match id {
-            PARAM_FREQ_HZ => self.freq_hz = value.clamp(32.0, 2_000.0),
+            PARAM_FREQ_HZ => self.freq_hz = value.clamp(32.0, 4_200.0),
             PARAM_BOW_FORCE => self.bow_force = value.clamp(0.5, 8.0),
             PARAM_BOW_VELOCITY => self.bow_velocity = value.clamp(0.0, 1.0),
             PARAM_BOW_POSITION => self.bow_position = value.clamp(0.05, 0.45),
@@ -250,6 +253,7 @@ impl BowedString {
         self.body_a.reset();
         self.body_b.reset();
         self.body_c.reset();
+        self.decimator.reset();
         self.gate_env = 0.0;
         self.midi_gate = false;
         self.active_note = None;
@@ -268,13 +272,14 @@ impl BowedString {
         let frames = output[0].len();
         let [ol, or] = output;
         let sr = self.sample_rate;
+        let sr2 = sr * 2.0;
         let vib_inc = 2.0 * PI * self.vibrato_rate / sr;
         let atk = 1.0 - (-1.0 / (0.045 * sr)).exp();
         let rel = 1.0 - (-1.0 / (0.14 * sr)).exp();
-        let lp_alpha = (0.18 + 0.74 * self.brightness).clamp(0.1, 0.95);
-        // Compensate one-pole bridge lowpass group delay so pitch stays accurate
-        // across all brightness settings.
-        let lp_delay = ((1.0 - lp_alpha) / lp_alpha).clamp(0.0, 5.0);
+        let lp_alpha_1x = (0.18 + 0.74 * self.brightness).clamp(0.1, 0.95);
+        // Equivalent 1-pole bridge damping cutoff at 2x internal waveguide rate.
+        let lp_b = (1.0 - lp_alpha_1x).sqrt();
+        let lp_alpha = 1.0 - lp_b;
         let target_gate = if self.midi_gate { self.midi_vel } else { 0.0 };
         let sleep_threshold = (sr * 0.25) as usize;
 
@@ -304,48 +309,59 @@ impl BowedString {
             } else {
                 1.0
             };
-            let total_delay =
-                (sr / (self.freq_hz * vib_mul).max(30.0) - lp_delay).clamp(12.0, 1800.0);
-            let d_bridge = (total_delay * self.bow_position).max(3.0);
-            let d_nut = (total_delay - d_bridge).max(3.0);
-
-            // Subtle rosin hair micro-roughness to ignite Helmholtz oscillation immediately
-            let mut r = self.rng;
-            r ^= r << 13;
-            r ^= r >> 17;
-            r ^= r << 5;
-            self.rng = r;
-            let rosin = ((r as f32 / u32::MAX as f32) - 0.5) * 0.004;
-
-            let nut_out = -self.nut.read(d_nut);
-            let bridge_raw = self.bridge.read(d_bridge);
-            self.bridge_lp += (bridge_raw - self.bridge_lp) * lp_alpha;
-            let bridge_out = -self.bridge_lp * 0.992;
-
-            let string_vel = nut_out + bridge_out;
+            let f0 = (self.freq_hz * vib_mul).max(30.0);
+            // Exact frequency-dependent phase delay of the 1-pole bridge lowpass at 2x rate
+            // plus small low-register Helmholtz stick-slip flattening compensation.
+            let w0 = (2.0 * PI * f0 / sr2).clamp(1e-4, PI * 0.9);
+            let (sin_w, cos_w) = w0.sin_cos();
+            let lp_delay = ((lp_b * sin_w).atan2(1.0 - lp_b * cos_w) / w0).clamp(0.0, 8.0);
+            let helmholtz_pull = (1.0 - 0.010 * (67.0 / f0).min(1.15).powi(8)).clamp(0.975, 1.0);
+            let total_delay = (sr2 / f0 * helmholtz_pull - lp_delay + 0.04).clamp(16.0, 3800.0);
+            let d_bridge = (total_delay * self.bow_position).max(4.0);
+            let d_nut = (total_delay - d_bridge).max(4.0);
             let bow_v = self.bow_velocity * self.gate_env * 0.32;
-            let delta_v = bow_v - string_vel + rosin * self.gate_env;
-            let new_vel = delta_v * Self::bow_table(delta_v, self.bow_force);
 
-            self.nut
-                .write_sample((bridge_out + new_vel).clamp(-2.0, 2.0));
-            self.bridge
-                .write_sample((nut_out + new_vel).clamp(-2.0, 2.0));
+            // Step the nonlinear stick-slip waveguide + body + output soft-clip at 2x rate
+            // and decimate with a 110 dB Kaiser half-band FIR to suppress high-register aliasing.
+            let mut sub = [[0.0f32; 2]; 2];
+            for slot in &mut sub {
+                let mut r = self.rng;
+                r ^= r << 13;
+                r ^= r >> 17;
+                r ^= r << 5;
+                self.rng = r;
+                let rosin = ((r as f32 / u32::MAX as f32) - 0.5) * 0.004;
 
-            let raw = bridge_out;
-            let dc = raw - self.dc_x1 + self.dc_r * self.dc_y1;
-            self.dc_x1 = raw;
-            self.dc_y1 = dc;
+                let nut_out = -self.nut.read(d_nut);
+                let bridge_raw = self.bridge.read(d_bridge);
+                self.bridge_lp += (bridge_raw - self.bridge_lp) * lp_alpha;
+                let bridge_out = -self.bridge_lp * 0.992;
 
-            let body = self.body_a.process(dc) * 1.4
-                + self.body_b.process(dc) * 1.1
-                + self.body_c.process(dc) * 0.7;
-            let mixed = dc * (1.0 - 0.5 * self.body_resonance) + body * self.body_resonance;
-            let out_s = manifold_node::dsp_math::fast_tanh(mixed * self.level * 1.8);
-            // Subtle stereo acoustic body spread
-            let out_r = manifold_node::dsp_math::fast_tanh(
-                out_s * 0.94 + body * self.body_resonance * 0.14 * self.level,
-            );
+                let string_vel = nut_out + bridge_out;
+                let delta_v = bow_v - string_vel + rosin * self.gate_env;
+                let new_vel = delta_v * Self::bow_table(delta_v, self.bow_force);
+
+                self.nut
+                    .write_sample((bridge_out + new_vel).clamp(-2.0, 2.0));
+                self.bridge
+                    .write_sample((nut_out + new_vel).clamp(-2.0, 2.0));
+
+                let raw = bridge_out;
+                let dc = raw - self.dc_x1 + self.dc_r * self.dc_y1;
+                self.dc_x1 = raw;
+                self.dc_y1 = dc;
+
+                let body = self.body_a.process(dc) * 1.4
+                    + self.body_b.process(dc) * 1.1
+                    + self.body_c.process(dc) * 0.7;
+                let mixed = dc * (1.0 - 0.5 * self.body_resonance) + body * self.body_resonance;
+                let out_s = manifold_node::dsp_math::fast_tanh(mixed * self.level * 1.8);
+                let out_r = manifold_node::dsp_math::fast_tanh(
+                    out_s * 0.94 + body * self.body_resonance * 0.14 * self.level,
+                );
+                *slot = [out_s, out_r];
+            }
+            let [out_s, out_r] = self.decimator.process(sub);
             ol[i] = out_s;
             or[i] = out_r;
             block_peak = block_peak.max(out_s.abs()).max(out_r.abs());
@@ -366,6 +382,7 @@ impl BowedString {
                 self.body_a.reset();
                 self.body_b.reset();
                 self.body_c.reset();
+                self.decimator.reset();
                 self.gate_env = 0.0;
             }
         } else {

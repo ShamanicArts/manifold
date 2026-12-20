@@ -152,7 +152,7 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
   writeWav(path.join(rawDir, 'ref/stim_dyn_burst.wav'), dynBurst);
 
   const manifest = {
-    version: '0.2.16',
+    version: '0.2.17',
     sampleRate: SAMPLE_RATE,
     breakSource: breakAsset.source,
     ladderStepsDb: ladder.stepsDb,
@@ -191,11 +191,10 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
       },
       {
         key: 'distortion_2x',
-        label: 'distortion (2x OS, drive=8)',
+        label: 'distortion (default 2x OS, drive=8)',
         build: () =>
           makeSimpleEffect('f1-dist-2x', (fx) =>
             fx.add('d', distortion, {
-              config: { oversample: 2 },
               drive: 8,
               wetMix: 1,
               output: 0.9,
@@ -216,12 +215,11 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
           ),
       },
       {
-        key: 'waveshaper_soft_1x',
-        label: 'waveShaper Soft clip (1x OS, 20 dB)',
+        key: 'waveshaper_soft_default',
+        label: 'waveShaper Soft clip (default 2x OS, 20 dB)',
         build: () =>
-          makeSimpleEffect('f1-ws-soft-1x', (fx) =>
+          makeSimpleEffect('f1-ws-soft-2x', (fx) =>
             fx.add('ws', waveShaper, {
-              config: { oversample: 1 },
               curve: 'Soft clip',
               driveDb: 20,
               wetMix: 1,
@@ -322,12 +320,41 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
           ),
       },
       {
+        key: 'wavefolder_buchla_default',
+        label: 'wavefolder Buchla (default 2x OS, folds=4.5)',
+        build: () =>
+          makeSimpleEffect('f1-wf-buchla-2x', (fx) =>
+            fx.add('wf', wavefolder, {
+              topology: 'Buchla',
+              folds: 4.5,
+              symmetry: 0.25,
+              dampHz: 18_000,
+              mix: 1,
+            }),
+          ),
+      },
+      {
         key: 'wavefolder_buchla_4x',
         label: 'wavefolder Buchla (4x OS, folds=4.5)',
         build: () =>
           makeSimpleEffect('f1-wf-buchla-4x', (fx) =>
             fx.add('wf', wavefolder, {
               config: { oversample: 4 },
+              topology: 'Buchla',
+              folds: 4.5,
+              symmetry: 0.25,
+              dampHz: 18_000,
+              mix: 1,
+            }),
+          ),
+      },
+      {
+        key: 'wavefolder_buchla_8x',
+        label: 'wavefolder Buchla (8x OS, folds=4.5)',
+        build: () =>
+          makeSimpleEffect('f1-wf-buchla-8x', (fx) =>
+            fx.add('wf', wavefolder, {
+              config: { oversample: 8 },
               topology: 'Buchla',
               folds: 4.5,
               symmetry: 0.25,
@@ -858,11 +885,10 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
       },
       {
         key: 'limiter_default',
-        label: 'limiter (default 0ms LA, TP=off, ceil=-1 dB)',
+        label: 'limiter (default 2ms LA, TP=on, ceil=-1 dB)',
         build: () =>
           makeSimpleEffect('f4-lim-def', (fx) =>
             fx.add('l', limiter, {
-              config: { lookaheadMs: 0, truePeak: 0 },
               thresholdDb: -1.0,
               releaseMs: 60,
               makeupDb: 0,

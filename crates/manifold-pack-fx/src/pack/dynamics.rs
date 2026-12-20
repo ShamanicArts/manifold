@@ -116,8 +116,11 @@ impl CustomNodeFactory for LimiterFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = max_frames;
-        let lookahead_ms = config.get_f32("lookaheadMs").unwrap_or(0.0);
-        let true_peak = config.get_f32("truePeak").unwrap_or(0.0) >= 0.5;
+        // Default to studio true-peak lookahead protection (2 ms + 4x ITU-R BS.1770 ISP detector)
+        // so inter-sample peaks never leak past ceiling; zero-latency tracking can explicitly set
+        // `{ lookaheadMs: 0, truePeak: 0 }`.
+        let lookahead_ms = config.get_f32("lookaheadMs").unwrap_or(2.0);
+        let true_peak = config.get_f32("truePeak").unwrap_or(1.0) >= 0.5;
         Ok(Box::new(LimiterNode(
             crate::limiter::Limiter::with_options(
                 sr,

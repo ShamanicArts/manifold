@@ -42,6 +42,11 @@ pub enum Curve {
 
 /// Where the tube curve's negative half settles.
 const TUBE_FLOOR: f32 = 0.8;
+/// Asymmetric silicon/germanium diode positive and negative saturation ceilings
+/// (index 6 `"Diode"` in the waveshaper catalog). Unity slope through 0 with strong
+/// musical even harmonics (H2/H4) and zero DC offset at silence.
+const DIODE_POS: f32 = 0.95;
+const DIODE_NEG: f32 = 0.42;
 
 impl Curve {
     pub fn from_index(index: usize) -> Self {
@@ -74,14 +79,8 @@ impl Curve {
                 folded.copysign(x) * if folded < 0.0 { -1.0 } else { 1.0 }
             }
             Self::Algebraic => x / (1.0 + x * x).sqrt(),
-            Self::SoftKnee => {
-                let magnitude = x.abs();
-                if magnitude <= 0.5 {
-                    x
-                } else {
-                    (0.5 + 0.5 * fast_tanh(2.0 * magnitude - 1.0)).copysign(x)
-                }
-            }
+            Self::SoftKnee if x >= 0.0 => DIODE_POS * fast_tanh(x * (1.0 / DIODE_POS)),
+            Self::SoftKnee => DIODE_NEG * fast_tanh(x * (1.0 / DIODE_NEG)),
         }
     }
 
@@ -115,14 +114,10 @@ impl Curve {
                 }
             }
             Self::Algebraic => (1.0 + x * x).sqrt(),
-            Self::SoftKnee => {
-                let magnitude = x.abs();
-                if magnitude <= 0.5 {
-                    0.5 * x * x
-                } else {
-                    0.5 * magnitude - 0.125 + 0.25 * tanh_integral(2.0 * magnitude - 1.0)
-                }
+            Self::SoftKnee if x >= 0.0 => {
+                DIODE_POS * DIODE_POS * tanh_integral(x * (1.0 / DIODE_POS))
             }
+            Self::SoftKnee => DIODE_NEG * DIODE_NEG * tanh_integral(x * (1.0 / DIODE_NEG)),
         }
     }
 

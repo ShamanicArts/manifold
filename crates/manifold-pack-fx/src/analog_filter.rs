@@ -134,7 +134,7 @@ impl AnalogFilter {
         self.mix = self.target[7];
         let fc = self.cutoff_hz.clamp(18.0, self.sample_rate * 0.45);
         self.cached_fc = fc;
-        self.cached_g = fast_tan(PI * fc / self.sample_rate);
+        self.cached_g = (PI * fc / self.sample_rate).tan();
     }
 
     pub fn is_bypassed(&self) -> bool {
@@ -185,29 +185,28 @@ impl AnalogFilter {
         bass_comp: f32,
         morph: f32,
     ) -> f32 {
+        // Exact Zavalishin §5.3 4-pole TPT transistor ladder (note the `1 - cap_g` factor on
+        // every state in `s_sum` — omitting it inflates high-frequency feedback by 1+g and
+        // causes 1x OS chaotic blowup above 6 kHz).
         let cap_g = g / (1.0 + g);
+        let one_minus_g = 1.0 - cap_g;
         let g2 = cap_g * cap_g;
         let g3 = g2 * cap_g;
         let g4 = g2 * g2;
-        let s_sum = g3 * st.s[0] + g2 * st.s[1] + cap_g * st.s[2] + st.s[3];
-        // Self-oscillation threshold for 4-pole ladder is k = 4.0; allow up to ~4.45
-        // stabilized smoothly by transistor tanh saturation with musical headroom.
-        let k = res * 4.25;
-        // Classic Moog/Jupiter bass-compensation: subtracting bass_comp * x from the
-        // feedback path cancels the 1/(1+k) DC attenuation smoothly up to unity at 1.0.
+        let s_sum = one_minus_g * (g3 * st.s[0] + g2 * st.s[1] + cap_g * st.s[2] + st.s[3]);
+        // Self-oscillation threshold for 4-pole ladder is k = 4.0; allow up to ~4.35
+        // stabilized smoothly by input transistor tanh saturation.
+        let k = res * 4.15;
         let comp = 1.0 + k * bass_comp;
         let u = (x * comp - k * s_sum) / (1.0 + k * g4);
-        let mut sig = fast_tanh(u * 0.45) * (1.0 / 0.45);
+        let mut sig = fast_tanh(u * 0.5) * 2.0;
         let mut y = [0.0f32; 4];
-        const STAGE_SCALE: f32 = 0.55;
-        const INV_STAGE_SCALE: f32 = 1.0 / STAGE_SCALE;
         for (slot, state) in y.iter_mut().zip(st.s.iter_mut()) {
             let v = (sig - *state) * cap_g;
             let out = v + *state;
             *state = out + v;
-            // Subtle transistor stage saturation preserves warm self-oscillation ceiling
-            sig = fast_tanh(out * STAGE_SCALE) * INV_STAGE_SCALE;
-            *slot = sig;
+            sig = out;
+            *slot = out;
         }
         // Morph smoothly between 24 dB (4-pole) and 12 dB (2-pole)
         y[3] * (1.0 - morph) + y[1] * morph
@@ -215,72 +214,83 @@ impl AnalogFilter {
 
     #[inline]
     fn process_diode303(st: &mut ChannelState, x: f32, g: f32, res: f32, bass_comp: f32) -> f32 {
-        // Zavalishin coupled 4-stage TPT diode ladder (TB-303 / EMS topology).
-        let g_clamped = g.min(10.0);
-        let a = g_clamped / (1.0 + g_clamped);
-        let g4 = 0.5 * a / (1.0 + a - 0.5 * a);
-        let g3 = 0.5 * a / (1.0 + a - 0.5 * a * g4);
-        let g2 = 0.5 * a / (1.0 + a - 0.5 * a * g3);
-        let g1 = a / (1.0 + a - a * g2);
+        // Exact Zavalishin §5.4 coupled 4-stage TPT diode ladder (open-top TB-303/EMS topology,
+        // unity DC passband, critical resonance k = 17). Scaling g by 1.56 calibrates both the
+        // -3 dB cutoff and resonant peak cleanly onto `cutoffHz` at 1x and 4x OS.
+        const DIODE_CUTOFF_SCALE: f32 = 1.52;
+        let gd = (g * DIODE_CUTOFF_SCALE).min(24.0);
+        let h = 0.5 * gd;
 
-        let s4 = st.s[3] / (1.0 + a);
-        let s3 = (st.s[2] + a * s4) / (1.0 + a - 0.5 * a * g4);
-        let s2 = (st.s[1] + a * s3) / (1.0 + a - 0.5 * a * g3);
-        let s1 = (st.s[0] + a * s2) / (1.0 + a - a * g2);
+        let g4 = h / (1.0 + h);
+        let s4 = st.s[3] / (1.0 + h);
+
+        let d3 = 1.0 / (1.0 + 2.0 * h - h * g4);
+        let g3 = h * d3;
+        let s3 = (st.s[2] + h * s4) * d3;
+
+        let d2 = 1.0 / (1.0 + 2.0 * h - h * g3);
+        let g2 = h * d2;
+        let s2 = (st.s[1] + h * s3) * d2;
+
+        let d1 = 1.0 / (1.0 + 3.0 * h - h * g2);
+        let g1 = gd * d1;
+        let s1 = (st.s[0] + h * s2) * d1;
 
         let big_g = g1 * g2 * g3 * g4;
         let big_s = g4 * (g3 * (g2 * s1 + s2) + s3) + s4;
 
-        // Diode ladder self-oscillation occurs near k = 17; asymmetric diode squelch
-        let k = res * 16.5;
-        let comp = 1.0 + res * bass_comp * 1.4;
-        let u_raw = (x * comp - k * big_s) / (1.0 + k * big_g);
-        let u = fast_tanh(u_raw + 0.14) - 0.139_092;
+        let k = res * 17.5;
+        let comp = 1.0 + k * bass_comp;
+        let u = (x * comp - k * big_s) / (1.0 + k * big_g);
+        // Zero-DC asymmetric acid-303 diode saturation (unity small-signal slope).
+        const ASYM_DC_OFFSET: f32 = 0.079_957_36; // 2.0 * fast_tanh(0.04)
+        let u_sat = fast_tanh((u + 0.08) * 0.5) * 2.0 - ASYM_DC_OFFSET;
 
-        // Forward pass through the 4 coupled stages
-        let mut y1 = (a * u + st.s[0]) / (1.0 + a);
-        let mut y2 = (0.5 * a * y1 + st.s[1]) / (1.0 + a);
-        let mut y3 = (0.5 * a * y2 + st.s[2]) / (1.0 + a);
-        let y4 = (0.5 * a * y3 + st.s[3]) / (1.0 + a);
-
-        // Coupled backward correction
-        y3 = (0.5 * a * (y2 + y4) + st.s[2]) / (1.0 + a);
-        y2 = (0.5 * a * (y1 + y3) + st.s[1]) / (1.0 + a);
-        y1 = (a * (u + 0.5 * y2) + st.s[0]) / (1.0 + a);
+        // Exact coupled forward solve matching the tridiagonal backward elimination above.
+        let y1 = g1 * u_sat + s1;
+        let y2 = g2 * y1 + s2;
+        let y3 = g3 * y2 + s3;
+        let y4 = g4 * y3 + s4;
 
         st.s[0] = 2.0 * y1 - st.s[0];
         st.s[1] = 2.0 * y2 - st.s[1];
         st.s[2] = 2.0 * y3 - st.s[2];
         st.s[3] = 2.0 * y4 - st.s[3];
 
-        // Soft diode output ceiling + level normalization (~2x gain restores unity passband)
-        fast_tanh(y4 * 2.2)
+        y4
     }
 
     #[inline]
     fn process_sallen_key(st: &mut ChannelState, x: f32, g: f32, res: f32, morph: f32) -> f32 {
-        // Korg MS-20 Sallen-Key ZDF with screaming asymmetric diode resonance clipper.
+        // Exact Zavalishin §5.5 implicit ZDF Korg MS-20 Sallen-Key LP/HP with nonlinear
+        // diode resonance feedback clipping (`1 - k*G*(1-G)` positive feedback denominator).
         let cap_g = g / (1.0 + g);
-        let k = res * 2.05;
-        // Blend LP input (morph=0) and HP input (morph=1)
-        let hp_in = x * morph;
-        let lp_in = x * (1.0 - morph);
+        let one_minus_g = 1.0 - cap_g;
+        let k = res * 2.02;
 
-        let fb_est = st.s[0] - st.s[1];
-        let u_lp =
-            (lp_in + k * fast_tanh(fb_est * 1.6) * 0.625) / (1.0 + k * cap_g * (1.0 - cap_g));
-        let v1 = (u_lp - st.s[0]) * cap_g;
-        let y1 = v1 + st.s[0];
-        st.s[0] = y1 + v1;
+        let s1 = one_minus_g * st.s[0];
+        let s2 = one_minus_g * st.s[1];
 
-        let bp_fb = fast_tanh((y1 - st.s[1]) * 1.5) * 0.666_666_7;
-        let v2 = (y1 + k * bp_fb * 0.5 - st.s[1]) * cap_g;
-        let y2 = v2 + st.s[1];
-        st.s[1] = y2 + v2;
+        let denom = (1.0 - k * cap_g * one_minus_g).max(0.15);
+        let y1_lin = (cap_g * x + s1 - k * cap_g * s2) / denom;
+        let y_bp_lin = one_minus_g * y1_lin - s2;
+        // Nonlinear MS-20 diode clipper in feedback (unity small-signal slope, warm self-osc ceiling).
+        const INV_CLIP_SCALE: f32 = 1.0 / 0.65;
+        let fb = k * fast_tanh(y_bp_lin * 0.65) * INV_CLIP_SCALE;
 
-        // High-pass complement derived cleanly from input minus LP
-        let hp_out = hp_in - y2 * morph + (y1 - y2) * k * 0.35 * morph;
-        fast_tanh(y2 * (1.0 - morph) + hp_out)
+        let y1 = cap_g * (x + fb) + s1;
+        let y2 = cap_g * y1 + s2;
+        st.s[0] = 2.0 * y1 - st.s[0];
+        st.s[1] = 2.0 * y2 - st.s[1];
+
+        if morph <= 1e-5 {
+            y2
+        } else {
+            let y_bp = y1 - y2;
+            let damping = (2.0 - k).max(0.0);
+            let hp = x - damping * y_bp - y2;
+            y2 * (1.0 - morph) + hp * morph
+        }
     }
 
     #[inline]
@@ -418,7 +428,7 @@ impl AnalogFilter {
             let fc = self.cutoff_hz.clamp(18.0, max_fc);
             if (fc - self.cached_fc).abs() > 0.05 {
                 self.cached_fc = fc;
-                self.cached_g = fast_tan(PI * fc / self.sample_rate);
+                self.cached_g = (PI * fc / self.sample_rate).tan();
             }
             let g = self.cached_g;
             let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
@@ -432,17 +442,16 @@ impl AnalogFilter {
             // Hoisted Ladder24 fast path: precompute block invariants once instead of 256x/block.
             if topology == 0 {
                 let cap_g = g / (1.0 + g);
+                let one_minus_g = 1.0 - cap_g;
                 let g2 = cap_g * cap_g;
                 let g3 = g2 * cap_g;
                 let g4 = g2 * g2;
-                let k = res * 4.25;
+                let k = res * 4.15;
+                let k_one_minus_g = k * one_minus_g;
                 let comp = 1.0 + k * bc;
                 let inv_denom = 1.0 / (1.0 + k * g4);
                 let one_minus_morph = 1.0 - morph;
                 let full_wet = mix >= 0.999_99;
-                const STAGE_SCALE: f32 = 0.55;
-                const INV_STAGE_SCALE: f32 = 1.0 / STAGE_SCALE;
-                const INV_INPUT_SCALE: f32 = 1.0 / 0.45;
 
                 let mut ch0 = self.channels[0];
                 let mut ch1 = self.channels[1];
@@ -450,24 +459,20 @@ impl AnalogFilter {
                     let xl = in_l[i];
                     let dl = xl * drive;
                     let s_sum_l = g3 * ch0.s[0] + g2 * ch0.s[1] + cap_g * ch0.s[2] + ch0.s[3];
-                    let ul = (dl * comp - k * s_sum_l) * inv_denom;
-                    let mut sig = fast_tanh(ul * 0.45) * INV_INPUT_SCALE;
+                    let ul = (dl * comp - k_one_minus_g * s_sum_l) * inv_denom;
+                    let sig = fast_tanh(ul * 0.5) * 2.0;
                     let v0 = (sig - ch0.s[0]) * cap_g;
                     let o0 = v0 + ch0.s[0];
                     ch0.s[0] = o0 + v0;
-                    sig = fast_tanh(o0 * STAGE_SCALE) * INV_STAGE_SCALE;
-                    let v1 = (sig - ch0.s[1]) * cap_g;
-                    let o1 = v1 + ch0.s[1];
-                    ch0.s[1] = o1 + v1;
-                    let y1 = fast_tanh(o1 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v1 = (o0 - ch0.s[1]) * cap_g;
+                    let y1 = v1 + ch0.s[1];
+                    ch0.s[1] = y1 + v1;
                     let v2 = (y1 - ch0.s[2]) * cap_g;
                     let o2 = v2 + ch0.s[2];
                     ch0.s[2] = o2 + v2;
-                    sig = fast_tanh(o2 * STAGE_SCALE) * INV_STAGE_SCALE;
-                    let v3 = (sig - ch0.s[3]) * cap_g;
-                    let o3 = v3 + ch0.s[3];
-                    ch0.s[3] = o3 + v3;
-                    let y3 = fast_tanh(o3 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v3 = (o2 - ch0.s[3]) * cap_g;
+                    let y3 = v3 + ch0.s[3];
+                    ch0.s[3] = y3 + v3;
                     let wl = y3 * one_minus_morph + y1 * morph;
                     out_l[i] = if full_wet {
                         wl
@@ -478,24 +483,20 @@ impl AnalogFilter {
                     let xr = in_r[i];
                     let dr = xr * drive;
                     let s_sum_r = g3 * ch1.s[0] + g2 * ch1.s[1] + cap_g * ch1.s[2] + ch1.s[3];
-                    let ur = (dr * comp - k * s_sum_r) * inv_denom;
-                    let mut sig = fast_tanh(ur * 0.45) * INV_INPUT_SCALE;
+                    let ur = (dr * comp - k_one_minus_g * s_sum_r) * inv_denom;
+                    let sig = fast_tanh(ur * 0.5) * 2.0;
                     let v0 = (sig - ch1.s[0]) * cap_g;
                     let o0 = v0 + ch1.s[0];
                     ch1.s[0] = o0 + v0;
-                    sig = fast_tanh(o0 * STAGE_SCALE) * INV_STAGE_SCALE;
-                    let v1 = (sig - ch1.s[1]) * cap_g;
-                    let o1 = v1 + ch1.s[1];
-                    ch1.s[1] = o1 + v1;
-                    let y1 = fast_tanh(o1 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v1 = (o0 - ch1.s[1]) * cap_g;
+                    let y1 = v1 + ch1.s[1];
+                    ch1.s[1] = y1 + v1;
                     let v2 = (y1 - ch1.s[2]) * cap_g;
                     let o2 = v2 + ch1.s[2];
                     ch1.s[2] = o2 + v2;
-                    sig = fast_tanh(o2 * STAGE_SCALE) * INV_STAGE_SCALE;
-                    let v3 = (sig - ch1.s[3]) * cap_g;
-                    let o3 = v3 + ch1.s[3];
-                    ch1.s[3] = o3 + v3;
-                    let y3 = fast_tanh(o3 * STAGE_SCALE) * INV_STAGE_SCALE;
+                    let v3 = (o2 - ch1.s[3]) * cap_g;
+                    let y3 = v3 + ch1.s[3];
+                    ch1.s[3] = y3 + v3;
                     let wr = y3 * one_minus_morph + y1 * morph;
                     out_r[i] = if full_wet {
                         wr

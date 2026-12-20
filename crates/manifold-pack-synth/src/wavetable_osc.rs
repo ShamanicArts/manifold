@@ -14,13 +14,14 @@
 //! - Audio-rate linear phase modulation (`pm` input port 0, `pmIndex`).
 //! - Zero heap allocations in `process`.
 
+use manifold_node::oversample::Decimator4x;
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
 pub const PARAM_COUNT: usize = 11;
-pub const TABLE_SIZE: usize = 256;
+pub const TABLE_SIZE: usize = 1024;
 pub const TABLE_MASK: usize = TABLE_SIZE - 1;
-pub const NUM_MIPS: usize = 8;
+pub const NUM_MIPS: usize = 10;
 pub const BUILTIN_FRAMES: usize = 8;
 pub const BUILTIN_TABLES: usize = 8;
 pub const CUSTOM_TABLE_INDEX: usize = 8;
@@ -137,10 +138,11 @@ impl MipFrame {
             let mut re = [0.0f32; TABLE_SIZE];
             let mut im = [0.0f32; TABLE_SIZE];
             let limit = max_h.clamp(1, TABLE_SIZE / 2 - 1);
+            let taper_start = (limit * 3) / 4;
             for k in 1..=limit {
-                // Gentle Gibbs-suppressing Lanczos window near mip cutoff for clean transitions
-                let sigma = if limit > 4 && k > limit / 2 {
-                    let t = (k - limit / 2) as f32 / (limit - limit / 2) as f32;
+                // Gentle Gibbs-suppressing Lanczos taper on the top 25% of each mip band.
+                let sigma = if limit > 4 && k > taper_start {
+                    let t = (k - taper_start) as f32 / (limit - taper_start) as f32;
                     0.5 * (1.0 + (PI * t).cos())
                 } else {
                     1.0
@@ -443,9 +445,11 @@ fn builtin_bank() -> &'static BuiltInBank {
 }
 
 /// Apply one of the 7 wavetable synth phase warp functions to phase `p` in `[0, 1)`.
-/// Returns `(warped_phase, amplitude_window)` (Sync uses a smooth cycle-wrap window).
+/// `dt` is the normalized per-sample phase increment at the evaluation sample rate
+/// (used so hard-sync cycle-wrap crossfades stay anti-aliased even at high notes).
+/// Returns `(warped_phase, amplitude_window)`.
 #[inline]
-fn apply_warp(mode: usize, p: f32, warp: f32) -> (f32, f32) {
+fn apply_warp(mode: usize, p: f32, warp: f32, dt: f32) -> (f32, f32) {
     let w = warp.clamp(-1.0, 1.0);
     if mode == 0 || w.abs() < 1e-4 {
         return (p, 1.0);
@@ -461,12 +465,16 @@ fn apply_warp(mode: usize, p: f32, warp: f32) -> (f32, f32) {
             };
             (wp, 1.0)
         }
-        // 2: Sync — hard oscillator sync ratio 1x..7x with smooth raised-cosine wrap window
+        // 2: Sync — hard oscillator sync ratio 1x..7x with symmetric bandlimited raised-cosine wrap
         2 => {
             let ratio = 1.0 + w.abs() * 6.0;
             let wp = (p * ratio).fract();
-            let win = if p > 0.97 {
-                let u = ((1.0 - p) / 0.03).clamp(0.0, 1.0);
+            let win_w = 0.06_f32.max(10.0 * dt).min(0.45);
+            let win = if p > 1.0 - win_w {
+                let u = ((1.0 - p) / win_w).clamp(0.0, 1.0);
+                0.5 - 0.5 * (PI * u).cos()
+            } else if p < win_w {
+                let u = (p / win_w).clamp(0.0, 1.0);
                 0.5 - 0.5 * (PI * u).cos()
             } else {
                 1.0
@@ -489,10 +497,14 @@ fn apply_warp(mode: usize, p: f32, warp: f32) -> (f32, f32) {
             let wp = if p < pivot { p } else { (1.0 - p).max(0.0) };
             (wp, 1.0)
         }
-        // 5: Fold — sinusoidal phase folding (West-Coast wavetable twist)
+        // 5: Fold — C-infinity periodic integer-harmonic phase fold (zero cycle-wrap discontinuity)
         5 => {
             let depth = 1.0 + w.abs() * 2.5;
-            let wp = 0.5 + 0.5 * (TAU * p * depth - std::f32::consts::FRAC_PI_2).sin();
+            let n0 = depth.floor();
+            let frac = depth - n0;
+            let s0 = (TAU * p * n0 - std::f32::consts::FRAC_PI_2).sin();
+            let s1 = (TAU * p * (n0 + 1.0) - std::f32::consts::FRAC_PI_2).sin();
+            let wp = 0.5 + 0.5 * (s0 + (s1 - s0) * frac);
             (wp, 1.0)
         }
         // 6: Quantize — PPG / C64 phase stairstep quantization
@@ -517,6 +529,9 @@ pub struct WavetableOsc {
     smooth: f32,
     phases: [f64; MAX_UNISON],
     custom_table: Option<Wavetable>,
+    decimator: Decimator4x,
+    prev_pm: f32,
+    was_oversampled: bool,
 }
 
 impl WavetableOsc {
@@ -542,6 +557,9 @@ impl WavetableOsc {
             smooth,
             phases: [0.0; MAX_UNISON],
             custom_table: None,
+            decimator: Decimator4x::new(),
+            prev_pm: 0.0,
+            was_oversampled: false,
         };
         osc.seed_phases();
         osc
@@ -604,6 +622,9 @@ impl WavetableOsc {
         self.spread = self.target[7];
         self.pm_index = self.target[9];
         self.level = self.target[10];
+        self.decimator.reset();
+        self.prev_pm = 0.0;
+        self.was_oversampled = false;
         self.seed_phases();
     }
 
@@ -661,7 +682,18 @@ impl WavetableOsc {
         }
 
         let max_vf = self.sample_rate * 0.45;
-        let table_over_sr = TABLE_SIZE as f32 / self.sample_rate;
+        let use_os4 = (warp_mode != 0 && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4))
+            || (pm.is_some() && (self.pm_index > 1e-4 || self.target[9] > 1e-4));
+        if use_os4 != self.was_oversampled {
+            self.decimator.reset();
+            self.was_oversampled = use_os4;
+        }
+        let eval_sr = if use_os4 {
+            self.sample_rate * 4.0
+        } else {
+            self.sample_rate
+        };
+        let table_over_sr = TABLE_SIZE as f32 / eval_sr;
         let mut voice_mip = [0.0f32; MAX_UNISON];
         let mut last_mip_key = -1.0f32;
 
@@ -672,11 +704,13 @@ impl WavetableOsc {
             self.pm_index += (self.target[9] - self.pm_index) * self.smooth;
             self.level += (self.target[10] - self.level) * self.smooth;
 
-            // Account for Sync / Fold phase-stretch multipliers so warped partials
-            // pick bandlimited mipmaps instead of folding above Nyquist.
+            // Account for phase-warp peak slope so warped partials select bandlimited mipmaps
+            // below the evaluation Nyquist (2*sr for 4x OS; decimator strips 20..96 kHz by 110 dB).
             let warp_stretch = match warp_mode {
-                2 => 1.0 + self.warp.abs() * 6.0,
-                5 => 1.0 + self.warp.abs() * 2.5,
+                1 => 1.0 / (1.0 - 0.88 * self.warp.abs()).max(0.12),
+                2 => 1.45 * (1.0 + self.warp.abs() * 6.0),
+                3 => 1.0 + self.warp.abs() * 5.0,
+                5 => PI * ((1.0 + self.warp.abs() * 2.5).floor() + 1.0),
                 _ => 1.0,
             };
             let base_f = self.freq_hz;
@@ -686,8 +720,10 @@ impl WavetableOsc {
                 for v in 0..unison {
                     let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
                     let cycles_per_table = (vf * warp_stretch) * table_over_sr;
-                    voice_mip[v] =
-                        (cycles_per_table.max(1.0).log2() + 1.0).clamp(0.0, (NUM_MIPS - 1) as f32);
+                    voice_mip[v] = (cycles_per_table * 2.0)
+                        .max(1.0)
+                        .log2()
+                        .clamp(0.0, (NUM_MIPS - 1) as f32);
                 }
             }
 
@@ -699,24 +735,54 @@ impl WavetableOsc {
                 None => (0.0, 0.0),
             };
             let pm_mono = 0.5 * (pm_l + pm_r) * self.pm_index * inv_tau;
-
-            let mut acc_l = 0.0f32;
-            let mut acc_r = 0.0f32;
-
-            for v in 0..unison {
-                let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
-                let raw_p = manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_mono);
-                let (wp, win) = apply_warp(warp_mode, raw_p, self.warp);
-                let sample = wt.sample(wp, self.table_pos, voice_mip[v]) * win;
-                acc_l += sample * voice_pan_l[v];
-                acc_r += sample * voice_pan_r[v];
-                self.phases[v] =
-                    manifold_node::dsp_math::wrap_unit_f64(self.phases[v] + f64::from(vf) * inv_sr);
-            }
-
             let gain = voice_norm * self.level;
-            out_l[i] = acc_l * gain;
-            out_r[i] = acc_r * gain;
+
+            if !use_os4 {
+                let mut acc_l = 0.0f32;
+                let mut acc_r = 0.0f32;
+                for v in 0..unison {
+                    let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
+                    let raw_p =
+                        manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_mono);
+                    let sample = wt.sample(raw_p, self.table_pos, voice_mip[v]);
+                    acc_l += sample * voice_pan_l[v];
+                    acc_r += sample * voice_pan_r[v];
+                    self.phases[v] = manifold_node::dsp_math::wrap_unit_f64(
+                        self.phases[v] + f64::from(vf) * inv_sr,
+                    );
+                }
+                self.prev_pm = pm_mono;
+                out_l[i] = acc_l * gain;
+                out_r[i] = acc_r * gain;
+            } else {
+                let inv_sr4 = inv_sr * 0.25;
+                let pm_start = self.prev_pm;
+                let pm_delta = pm_mono - pm_start;
+                self.prev_pm = pm_mono;
+                let mut sub = [[0.0f32; 2]; 4];
+                for (step, slot) in sub.iter_mut().enumerate() {
+                    let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
+                    let mut acc_l = 0.0f32;
+                    let mut acc_r = 0.0f32;
+                    for v in 0..unison {
+                        let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
+                        let dt_os = (f64::from(vf) * inv_sr4) as f32;
+                        let raw_p =
+                            manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_sub);
+                        let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, dt_os);
+                        let sample = wt.sample(wp, self.table_pos, voice_mip[v]) * win;
+                        acc_l += sample * voice_pan_l[v];
+                        acc_r += sample * voice_pan_r[v];
+                        self.phases[v] = manifold_node::dsp_math::wrap_unit_f64(
+                            self.phases[v] + f64::from(vf) * inv_sr4,
+                        );
+                    }
+                    *slot = [acc_l * gain, acc_r * gain];
+                }
+                let [dl, dr] = self.decimator.process(sub);
+                out_l[i] = dl;
+                out_r[i] = dr;
+            }
         }
     }
 }

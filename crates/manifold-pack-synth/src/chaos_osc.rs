@@ -142,22 +142,29 @@ impl ChaosOsc {
     fn step_attractor(&mut self, sr: f32) -> (f32, f32, f32) {
         match self.mode {
             // 0: Lorenz attractor (sigma=10, rho=18..34, beta=8/3)
+            // Characteristic orbital period is ~0.75 dimensionless units; subdivide dt into
+            // stable RK2 sub-steps (<= 0.006 each) so rateHz tracks cleanly into the kHz range.
             0 => {
                 let sigma = 10.0;
                 let rho = 18.0 + self.chaos * 16.0;
                 let beta = 8.0 / 3.0;
-                let dt = (self.rate_hz * 0.045 / sr).clamp(1e-5, 0.008);
-                let dx1 = sigma * (self.y - self.x);
-                let dy1 = self.x * (rho - self.z) - self.y;
-                let dz1 = self.x * self.y - beta * self.z;
-                let xm = self.x + 0.5 * dt * dx1;
-                let ym = self.y + 0.5 * dt * dy1;
-                let zm = self.z + 0.5 * dt * dz1;
-                self.x += dt * sigma * (ym - xm);
-                self.y += dt * (xm * (rho - zm) - ym);
-                self.z += dt * (xm * ym - beta * zm);
-                if !self.x.is_finite() || self.x.abs() > 100.0 {
-                    self.reset();
+                let dt_total = (self.rate_hz * 0.75 / sr).clamp(1e-5, 0.14);
+                let steps = ((dt_total / 0.006).ceil() as usize).clamp(1, 24);
+                let dt = dt_total / steps as f32;
+                for _ in 0..steps {
+                    let dx1 = sigma * (self.y - self.x);
+                    let dy1 = self.x * (rho - self.z) - self.y;
+                    let dz1 = self.x * self.y - beta * self.z;
+                    let xm = self.x + 0.5 * dt * dx1;
+                    let ym = self.y + 0.5 * dt * dy1;
+                    let zm = self.z + 0.5 * dt * dz1;
+                    self.x += dt * sigma * (ym - xm);
+                    self.y += dt * (xm * (rho - zm) - ym);
+                    self.z += dt * (xm * ym - beta * zm);
+                    if !self.x.is_finite() || self.x.abs() > 100.0 {
+                        self.reset();
+                        break;
+                    }
                 }
                 (
                     manifold_node::dsp_math::fast_tanh(self.x / 22.0),

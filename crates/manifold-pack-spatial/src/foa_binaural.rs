@@ -16,16 +16,20 @@ pub const PARAM_MIX: u32 = 3;
 const MAX_RE_FOA: f32 = 0.577_350_26;
 const HEAD_RADIUS_M: f32 = 0.0875;
 const SPEED_OF_SOUND_MPS: f32 = 343.0;
-const NUM_VSPEAKERS: usize = 6;
+const NUM_VSPEAKERS: usize = 8;
+const CUBE_EL_DEG: f32 = 35.264_39;
 
-// 6 symmetric octahedron virtual speakers: (az_deg, el_deg)
+// 8 symmetric cube-vertex virtual speakers (uniform spherical 2-design for FOA, zero median-plane collapse):
+// (az_deg, el_deg)
 const VSPEAKERS: [(f32, f32); NUM_VSPEAKERS] = [
-    (45.0, 0.0),   // Front-Left
-    (-45.0, 0.0),  // Front-Right
-    (135.0, 0.0),  // Rear-Left
-    (-135.0, 0.0), // Rear-Right
-    (0.0, 72.0),   // Up (Zenith)
-    (0.0, -72.0),  // Down (Nadir)
+    (45.0, CUBE_EL_DEG),    // Front-Left-Up
+    (-45.0, CUBE_EL_DEG),   // Front-Right-Up
+    (45.0, -CUBE_EL_DEG),   // Front-Left-Down
+    (-45.0, -CUBE_EL_DEG),  // Front-Right-Down
+    (135.0, CUBE_EL_DEG),   // Rear-Left-Up
+    (-135.0, CUBE_EL_DEG),  // Rear-Right-Up
+    (135.0, -CUBE_EL_DEG),  // Rear-Left-Down
+    (-135.0, -CUBE_EL_DEG), // Rear-Right-Down
 ];
 
 #[inline]
@@ -221,12 +225,16 @@ impl FoaBinaural {
         for &(az_deg, el_deg) in &VSPEAKERS {
             let az = az_deg.to_radians();
             let el = el_deg.to_radians();
-            let scale = 1.0 / (NUM_VSPEAKERS as f32).sqrt();
+            // Exact ACN/SN3D Moore-Penrose pseudoinverse on the 8-vertex spherical 2-design cube:
+            // D_i = (1/8) * [1, 3*y_i, 3*z_i, 3*x_i]. Combined with `MAX_RE_FOA = 1/sqrt(3)` above
+            // 380 Hz, this yields exact zero-contralateral-bleed cardioid decoding.
+            let w0 = 1.0 / (NUM_VSPEAKERS as f32);
+            let w1 = 3.0 * w0;
             let weights = [
-                scale,
-                scale * az.sin() * el.cos(),
-                scale * el.sin(),
-                scale * az.cos() * el.cos(),
+                w0,
+                w1 * az.sin() * el.cos(),
+                w1 * el.sin(),
+                w1 * az.cos() * el.cos(),
             ];
             speakers.push(VirtualSpeaker {
                 weights,
@@ -297,11 +305,11 @@ impl FoaBinaural {
             sp.left.target_delay = dl - min_d;
             sp.right.target_delay = dr - min_d;
 
-            // Contralateral head-shadowing shelf + broadband ILD
-            let shadow_db_l = (-8.5 * ((1.0 - cos_l) * 0.5).powf(1.3)) * (0.5 + 0.5 * pinna);
-            let shadow_db_r = (-8.5 * ((1.0 - cos_r) * 0.5).powf(1.3)) * (0.5 + 0.5 * pinna);
-            sp.left.target_gain = 10.0_f32.powf((-2.5 * ((1.0 - cos_l) * 0.5)) / 20.0);
-            sp.right.target_gain = 10.0_f32.powf((-2.5 * ((1.0 - cos_r) * 0.5)) / 20.0);
+            // Contralateral head-shadowing shelf + broadband ILD (spherical-head acoustic diffraction)
+            let shadow_db_l = (-10.5 * ((1.0 - cos_l) * 0.5).powf(1.25)) * (0.5 + 0.5 * pinna);
+            let shadow_db_r = (-10.5 * ((1.0 - cos_r) * 0.5).powf(1.25)) * (0.5 + 0.5 * pinna);
+            sp.left.target_gain = 10.0_f32.powf((-3.8 * ((1.0 - cos_l) * 0.5)) / 20.0);
+            sp.right.target_gain = 10.0_f32.powf((-3.8 * ((1.0 - cos_r) * 0.5)) / 20.0);
             if snap {
                 sp.left.cur_delay = sp.left.target_delay;
                 sp.right.cur_delay = sp.right.target_delay;
@@ -452,8 +460,8 @@ impl FoaBinaural {
                 // Simple mid-side dry reference when mix < 1
                 let dry_l = FRAC_1_SQRT_2 * (raw[0] + FRAC_1_SQRT_2 * raw[1]);
                 let dry_r = FRAC_1_SQRT_2 * (raw[0] - FRAC_1_SQRT_2 * raw[1]);
-                out_l[j] = sum_l * wet * 0.68 + dry_l * dry;
-                out_r[j] = sum_r * wet * 0.68 + dry_r * dry;
+                out_l[j] = sum_l * wet * 1.12 + dry_l * dry;
+                out_r[j] = sum_r * wet * 1.12 + dry_r * dry;
             }
             i = chunk_end;
         }

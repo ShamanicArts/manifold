@@ -183,6 +183,21 @@ impl CustomNode for AnalogFilterNode {
                     self.inner.process_frame(l, r, fl, fr)
                 });
             }
+            OversampleStage::X8(os) => {
+                let mut step = 0usize;
+                os.process_block(input, output, |l, r| {
+                    let idx = step >> 3;
+                    step += 1;
+                    let (fl, fr) = match fm {
+                        Some([a, b]) => (
+                            a.get(idx).copied().unwrap_or(0.0),
+                            b.get(idx).copied().unwrap_or(0.0),
+                        ),
+                        None => (0.0, 0.0),
+                    };
+                    self.inner.process_frame(l, r, fl, fr)
+                });
+            }
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {

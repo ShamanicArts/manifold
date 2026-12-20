@@ -42,8 +42,8 @@ impl NoiseGate {
             hold_samples: (sr * 0.03).round() as usize,
             hold_counter: 0,
             open: false,
-            gain: 1.0,
-            meter_db: 0.0,
+            gain: 10.0_f32.powf(-60.0 * 0.05),
+            meter_db: -60.0,
         };
         node.refresh_timings();
         node
@@ -97,8 +97,8 @@ impl NoiseGate {
     pub fn reset(&mut self) {
         self.hold_counter = 0;
         self.open = false;
-        self.gain = 1.0;
-        self.meter_db = 0.0;
+        self.gain = 10.0_f32.powf(self.range_db * 0.05);
+        self.meter_db = self.range_db;
     }
 
     pub fn gain_reduction_db(&self) -> f32 {
