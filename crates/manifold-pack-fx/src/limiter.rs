@@ -1,6 +1,8 @@
 //! Scalar stereo port of the legacy LimiterNode, including its block-averaged
 //! gain-reduction meter. All processing state is owned by the prepared graph.
 
+use crate::tail::soft_ceiling;
+
 pub const PARAM_COUNT: usize = 5;
 
 pub fn defaults() -> [f32; PARAM_COUNT] {
@@ -352,10 +354,12 @@ impl Limiter {
         }
         let mut wet = [dry[0] * self.gain * makeup, dry[1] * self.gain * makeup];
         if soft_clip > 0.0001 {
-            let drive = 1.0 + soft_clip * 6.0;
-            let inv_drive = 1.0 / drive;
-            wet[0] = manifold_node::dsp_math::fast_tanh(wet[0] * drive) * inv_drive;
-            wet[1] = manifold_node::dsp_math::fast_tanh(wet[1] * drive) * inv_drive;
+            // Round off the last stretch below the ceiling the limiter already
+            // enforces. Everything under the knee passes at unity, so the control
+            // changes peak texture, not loudness.
+            let ceiling = threshold * makeup;
+            let knee = ceiling * (1.0 - 0.75 * soft_clip);
+            wet = wet.map(|sample| soft_ceiling(sample, knee, ceiling));
         }
         [
             dry[0] * (1.0 - mix) + wet[0] * mix,
@@ -530,6 +534,24 @@ mod tests {
         assert!(
             tp_isp <= ceiling + 0.015,
             "true-peak limiter must hold 4x ISP <= ceiling ({ceiling:.4}), got {tp_isp:.4}"
+        );
+    }
+
+    #[test]
+    fn soft_clip_keeps_quiet_audio_untouched_and_loud_audio_near_the_ceiling() {
+        let render = |level: f32| {
+            let mut limiter = Limiter::new(48_000.0, [-1.0, 60.0, 0.0, 0.2, 1.0]);
+            (0..9600)
+                .map(|i| limiter.process_sample([level * (i as f32 * 0.05).sin(); 2])[0])
+                .skip(4800)
+                .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+        };
+        assert!((render(0.25) / 0.25 - 1.0).abs() < 0.01);
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        let loud = render(1.5);
+        assert!(
+            loud <= ceiling && loud > 0.9 * ceiling,
+            "{loud} against {ceiling}"
         );
     }
 }

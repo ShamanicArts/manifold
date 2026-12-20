@@ -45,11 +45,7 @@ impl CustomNodeFactory for MultitapDelayFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(MultitapDelayNode(
-            crate::multitap_delay::MultitapDelay::new(
-                sr,
-                max_frames,
-                crate::multitap_delay::DEFAULTS,
-            ),
+            crate::multitap_delay::MultitapDelay::new(sr, crate::multitap_delay::DEFAULTS),
             tail_for_seconds(sr, 4.0),
         )))
     }
@@ -134,7 +130,7 @@ impl CustomNodeFactory for ReverseDelayFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(ReverseDelayNode(
-            crate::reverse_delay::ReverseDelay::new(sr, max_frames, crate::reverse_delay::DEFAULTS),
+            crate::reverse_delay::ReverseDelay::new(sr, crate::reverse_delay::DEFAULTS),
             tail_for_seconds(sr, 4.0),
         )))
     }
@@ -347,7 +343,10 @@ impl CustomNode for ModDelayNode {
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         sibling::<Self>(previous)
-            .is_some_and(|prev| self.delay.transfer_processing_state_from(&prev.delay))
+            .is_some_and(|prev| self.delay.transfer_processing_state_from(&mut prev.delay))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 

@@ -6,7 +6,7 @@
 //! - Host transport tempo sync (`1/32`..`1/1`, dotted, triplet)
 //! - Quadrature stereo LFO modulation, ping-pong cross-feedback, TPT low-cut & high-cut damping,
 //!   tape soft-saturation, 5 Hz DC blocker, and click-free freeze.
-//! - Pre-allocated power-of-two rings: zero heap allocations in `process`.
+//! - Pre-allocated rings cleared in O(1): no allocation and no multi-megabyte `fill` in `process`.
 
 use std::f64::consts::TAU;
 
@@ -72,7 +72,9 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-use manifold_node::dsp_math::{QuadraturePhasor, fast_tanh, read_cubic_delay, wrap_tau_f64};
+use crate::ring::{Clock, Ring};
+use crate::tail::{SILENCE, SleepGate, block_peak};
+use manifold_node::dsp_math::{QuadraturePhasor, fast_tanh, wrap_tau_f64};
 
 pub struct ModDelay {
     sample_rate: f32,
@@ -97,10 +99,9 @@ pub struct ModDelay {
     xfade_pos: [f32; 2],
     xfade_step: f32,
     // Pre-allocated stereo delay rings
-    ring_l: Vec<f32>,
-    ring_r: Vec<f32>,
-    mask: usize,
-    write: usize,
+    ring_l: Ring,
+    ring_r: Ring,
+    clock: Clock,
     // Quadrature LFO + organic tape wow/flutter drift
     lfo_phase: f64,
     flutter_phase: f64,
@@ -119,8 +120,7 @@ pub struct ModDelay {
     cached_lp_hz: f32,
     cached_lp_g: f32,
     host_bpm: f64,
-    delay_active: bool,
-    silent_samples: usize,
+    gate: SleepGate,
 }
 
 impl ModDelay {
@@ -142,7 +142,6 @@ impl ModDelay {
         target[0] = target[0].min(max_ms);
         target[1] = target[1].min(max_ms);
         let max_samples = ((f64::from(max_ms + 20.0) * 0.001 * f64::from(sr)).ceil() as usize) + 16;
-        let cap = max_samples.next_power_of_two().max(64);
         let init_l = f64::from(target[0]) * 0.001 * f64::from(sr);
         let init_r = f64::from(target[1]) * 0.001 * f64::from(sr);
         let hp_g = Self::one_pole_g(target[7], sr);
@@ -165,10 +164,9 @@ impl ModDelay {
             xfade_to: [init_l, init_r],
             xfade_pos: [1.0, 1.0],
             xfade_step: 1.0 / (0.020 * sr).max(1.0),
-            ring_l: vec![0.0; cap],
-            ring_r: vec![0.0; cap],
-            mask: cap - 1,
-            write: 0,
+            ring_l: Ring::new(max_samples),
+            ring_r: Ring::new(max_samples),
+            clock: Clock::default(),
             lfo_phase: 0.0,
             flutter_phase: 0.0,
             rng: [0x1357_2468, 0x9BDF_ACE1],
@@ -185,8 +183,7 @@ impl ModDelay {
             cached_lp_hz: target[8],
             cached_lp_g: lp_g,
             host_bpm: 120.0,
-            delay_active: false,
-            silent_samples: 0,
+            gate: SleepGate::new(),
             target,
         }
     }
@@ -219,17 +216,11 @@ impl ModDelay {
     }
 
     pub fn reset(&mut self) {
-        self.ring_l.fill(0.0);
-        self.ring_r.fill(0.0);
-        self.write = 0;
+        self.clear_history();
         self.lfo_phase = 0.0;
         self.flutter_phase = 0.0;
         self.wander1 = [0.0; 2];
         self.wander2 = [0.0; 2];
-        self.hp_state = [0.0; 2];
-        self.lp_state = [0.0; 2];
-        self.dc_x = [0.0; 2];
-        self.dc_y = [0.0; 2];
         let desired = self.desired_delay_samples();
         self.tape_delay_samples = desired;
         self.xfade_from = desired;
@@ -243,17 +234,32 @@ impl ModDelay {
         self.freeze_mix = self.target[13];
         self.insert_mix = self.target[15];
         self.drift = self.target[16];
-        self.delay_active = false;
-        self.silent_samples = 0;
+        self.gate.reset();
     }
 
-    pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
-        if self.sample_rate != previous.sample_rate || self.ring_l.len() != previous.ring_l.len() {
+    /// Empty the echo memory in O(1).
+    fn clear_history(&mut self) {
+        self.clock.clear();
+        self.ring_l.seal(self.clock);
+        self.ring_r.seal(self.clock);
+        self.hp_state = [0.0; 2];
+        self.lp_state = [0.0; 2];
+        self.dc_x = [0.0; 2];
+        self.dc_y = [0.0; 2];
+    }
+
+    /// Take over the retiring node's echoes. The rings are swapped, not copied.
+    pub fn transfer_processing_state_from(&mut self, previous: &mut Self) -> bool {
+        if self.sample_rate != previous.sample_rate
+            || self.ring_l.capacity() != previous.ring_l.capacity()
+        {
             return false;
         }
-        self.ring_l.copy_from_slice(&previous.ring_l);
-        self.ring_r.copy_from_slice(&previous.ring_r);
-        self.write = previous.write;
+        std::mem::swap(&mut self.ring_l, &mut previous.ring_l);
+        std::mem::swap(&mut self.ring_r, &mut previous.ring_r);
+        self.clock = previous.clock;
+        self.gate = previous.gate;
+        self.host_bpm = previous.host_bpm;
         self.lfo_phase = previous.lfo_phase;
         self.flutter_phase = previous.flutter_phase;
         self.rng = previous.rng;
@@ -282,7 +288,7 @@ impl ModDelay {
     fn desired_delay_samples(&self) -> [f64; 2] {
         let sr = f64::from(self.sample_rate);
         let max_s =
-            (f64::from(self.max_delay_ms) * 0.001 * sr).min((self.ring_l.len() - 16) as f64);
+            (f64::from(self.max_delay_ms) * 0.001 * sr).min(f64::from(self.ring_l.max_delay()));
         let (ms_l, ms_r) = if self.target[10] >= 0.5 {
             let beat_ms = 60_000.0 / self.host_bpm.clamp(20.0, 300.0);
             let dl = DIVISIONS_BEATS[self.target[11] as usize] * beat_ms;
@@ -327,40 +333,19 @@ impl ModDelay {
         let lfo_inc = TAU * f64::from(self.target[5]) / f64::from(self.sample_rate);
         let flutter_inc = TAU * 5.7 / f64::from(self.sample_rate);
         let sr_ms = f64::from(self.sample_rate) * 0.001;
-        let max_s = (self.ring_l.len() - 8) as f64;
-        let mask = self.mask;
+        let max_s = f64::from(self.ring_l.max_delay());
         let wk = self.wander_k;
 
         // Silent-delay sleep check: skip cubic Hermite taps, feedback filters, and modulation
         // when input is silent and the delay rings contain no live tail energy.
-        let mut in_peak = 0.0f32;
-        for (&l, &r) in input[0][..frames].iter().zip(&input[1][..frames]) {
-            let p = l.abs().max(r.abs());
-            if p > in_peak {
-                in_peak = p;
-            }
-        }
-        let mut ins_peak = 0.0f32;
+        let mut input_peak = block_peak([&input[0][..frames], &input[1][..frames]]);
         if self.target[15] > 1e-5
-            && let Some([il, ir]) = insert
+            && let Some([left, right]) = insert
         {
-            for i in 0..frames {
-                let p = il
-                    .get(i)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .abs()
-                    .max(ir.get(i).copied().unwrap_or(0.0).abs());
-                if p > ins_peak {
-                    ins_peak = p;
-                }
-            }
+            input_peak = input_peak.max(block_peak([left, right]));
         }
-        if in_peak > 1e-7 || ins_peak > 1e-7 || self.target[13] >= 0.5 || self.freeze_mix > 1e-4 {
-            self.delay_active = true;
-            self.silent_samples = 0;
-        }
-        if !self.delay_active {
+        let frozen = self.target[13] >= 0.5 || self.freeze_mix > 1e-4;
+        if self.gate.skip(if frozen { 1.0 } else { input_peak }) {
             output[0][..frames].fill(0.0);
             output[1][..frames].fill(0.0);
             if let Some(ref mut send_bus) = send {
@@ -459,8 +444,8 @@ impl ModDelay {
                 let dl = (self.tape_delay_samples[0] + mod_l).clamp(2.0, max_s) as f32;
                 let dr = (self.tape_delay_samples[1] + mod_r).clamp(2.0, max_s) as f32;
                 (
-                    read_cubic_delay(&self.ring_l, mask, self.write, dl),
-                    read_cubic_delay(&self.ring_r, mask, self.write, dr),
+                    self.ring_l.read(self.clock, dl),
+                    self.ring_r.read(self.clock, dr),
                 )
             } else {
                 // De-zippered crossfade mode: smoothly crossfade to new tap without pitch sweep.
@@ -477,46 +462,34 @@ impl ModDelay {
                 let t_l = self.xfade_pos[0];
                 let t_r = self.xfade_pos[1];
                 let read_l = if t_l < 1.0 {
-                    let a = read_cubic_delay(
-                        &self.ring_l,
-                        mask,
-                        self.write,
+                    let a = self.ring_l.read(
+                        self.clock,
                         (self.xfade_from[0] + mod_l).clamp(2.0, max_s) as f32,
                     );
-                    let b = read_cubic_delay(
-                        &self.ring_l,
-                        mask,
-                        self.write,
+                    let b = self.ring_l.read(
+                        self.clock,
                         (self.xfade_to[0] + mod_l).clamp(2.0, max_s) as f32,
                     );
                     a + (b - a) * t_l
                 } else {
-                    read_cubic_delay(
-                        &self.ring_l,
-                        mask,
-                        self.write,
+                    self.ring_l.read(
+                        self.clock,
                         (self.xfade_to[0] + mod_l).clamp(2.0, max_s) as f32,
                     )
                 };
                 let read_r = if t_r < 1.0 {
-                    let a = read_cubic_delay(
-                        &self.ring_r,
-                        mask,
-                        self.write,
+                    let a = self.ring_r.read(
+                        self.clock,
                         (self.xfade_from[1] + mod_r).clamp(2.0, max_s) as f32,
                     );
-                    let b = read_cubic_delay(
-                        &self.ring_r,
-                        mask,
-                        self.write,
+                    let b = self.ring_r.read(
+                        self.clock,
                         (self.xfade_to[1] + mod_r).clamp(2.0, max_s) as f32,
                     );
                     a + (b - a) * t_r
                 } else {
-                    read_cubic_delay(
-                        &self.ring_r,
-                        mask,
-                        self.write,
+                    self.ring_r.read(
+                        self.clock,
                         (self.xfade_to[1] + mod_r).clamp(2.0, max_s) as f32,
                     )
                 };
@@ -588,9 +561,9 @@ impl ModDelay {
             self.dc_x = [raw_l, raw_r];
             self.dc_y = [dc_l, dc_r];
 
-            self.ring_l[self.write] = if dc_l.is_finite() { dc_l } else { 0.0 };
-            self.ring_r[self.write] = if dc_r.is_finite() { dc_r } else { 0.0 };
-            self.write = (self.write + 1) & mask;
+            self.ring_l.put(self.clock, dc_l);
+            self.ring_r.put(self.clock, dc_r);
+            self.clock.advance(1);
 
             let m = self.mix;
             output[0][i] = in_l * (1.0 - m) + wet_l * m;
@@ -604,31 +577,20 @@ impl ModDelay {
         self.lfo_phase = wrap_tau_f64(self.lfo_phase + lfo_inc * frames as f64);
         self.flutter_phase = wrap_tau_f64(self.flutter_phase + flutter_inc * frames as f64);
 
-        if in_peak <= 1e-7 && ins_peak <= 1e-7 && self.target[13] < 0.5 && self.freeze_mix <= 1e-4 {
+        if !frozen && input_peak <= SILENCE {
             let state_peak = self
                 .hp_state
                 .iter()
                 .chain(self.lp_state.iter())
                 .chain(self.dc_y.iter())
-                .fold(0.0f32, |m, &v| m.max(v.abs()));
-            if block_wet_peak < 1e-7 && state_peak < 1e-7 {
-                self.silent_samples += frames;
-                let max_d = self.tape_delay_samples[0]
-                    .max(self.tape_delay_samples[1])
-                    .max(desired[0])
-                    .max(desired[1]) as usize
-                    + 128;
-                if self.silent_samples > max_d {
-                    self.ring_l.fill(0.0);
-                    self.ring_r.fill(0.0);
-                    self.hp_state = [0.0; 2];
-                    self.lp_state = [0.0; 2];
-                    self.dc_x = [0.0; 2];
-                    self.dc_y = [0.0; 2];
-                    self.delay_active = false;
-                }
-            } else {
-                self.silent_samples = 0;
+                .fold(block_wet_peak, |m, &v| m.max(v.abs()));
+            let memory = self.tape_delay_samples[0]
+                .max(self.tape_delay_samples[1])
+                .max(desired[0])
+                .max(desired[1]) as usize
+                + 1024;
+            if self.gate.settle(state_peak, frames, memory) {
+                self.clear_history();
             }
         }
     }
@@ -698,5 +660,44 @@ mod tests {
             send_l[240],
             out_l[340]
         );
+    }
+
+    #[test]
+    fn sleeping_forgets_old_audio_even_when_the_delay_grows() {
+        let mut d = ModDelay::new(48_000.0, 5000.0, DEFAULTS);
+        for (id, value) in [
+            (0, 20.0),
+            (1, 20.0),
+            (2, 0.0),
+            (6, 0.0),
+            (14, 1.0),
+            (16, 0.0),
+        ] {
+            assert!(d.set_parameter(id, value));
+        }
+        d.reset();
+        let loud = [0.5f32; 128];
+        let quiet = [0.0f32; 128];
+        let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+        for _ in 0..100 {
+            d.process_planar([&loud, &loud], None, [&mut l, &mut r], None);
+        }
+        for _ in 0..400 {
+            d.process_planar([&quiet, &quiet], None, [&mut l, &mut r], None);
+        }
+        assert!(d.gate.skip(0.0), "a drained delay must sleep");
+        // 4 s reaches back into the loud passage that was never overwritten.
+        d.set_parameter(0, 4000.0);
+        d.set_parameter(1, 4000.0);
+        let mut click = quiet;
+        click[0] = 1e-3;
+        for block in 0..1600 {
+            let input = if block == 0 { &click } else { &quiet };
+            d.process_planar([input, input], None, [&mut l, &mut r], None);
+            assert!(
+                l.iter().chain(&r).all(|s| s.abs() < 2e-3),
+                "stale echo in block {block}"
+            );
+        }
     }
 }

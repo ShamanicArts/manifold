@@ -1466,25 +1466,36 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
 manifold_node::export_node_module!(
-    eq8_factory,
-    fft_spectrum_factory,
-    granulator_factory,
-    harmonic_fm_shifter_factory,
-    partial_drive_factory,
-    partial_morph_factory,
-    partial_set_factory,
-    partial_shape_factory,
-    phase_vocoder_factory,
-    pitch_detector_factory,
-    pitch_sync_mangler_factory,
-    sine_bank_factory,
-    spectral_smear_factory,
-    spectrum_analyzer_factory,
-    temporal_resynth_factory,
-    three_band_eq_factory,
-    vocoder_factory,
+    crate::warm::warm(eq8_factory),
+    crate::warm::warm(fft_spectrum_factory),
+    crate::warm::warm(granulator_factory),
+    crate::warm::warm_with(harmonic_fm_shifter_factory, |n| {
+        n.set_parameter(0, 7.0);
+        n.set_parameter(2, 0.25);
+    }),
+    crate::warm::warm(partial_drive_factory),
+    crate::warm::warm(partial_morph_factory),
+    crate::warm::warm(partial_set_factory),
+    crate::warm::warm(partial_shape_factory),
+    crate::warm::warm_with(phase_vocoder_factory, |n| {
+        n.set_parameter(1, 5.0);
+        n.set_parameter(3, 1.0);
+    }),
+    crate::warm::warm(pitch_detector_factory),
+    crate::warm::warm_with(pitch_sync_mangler_factory, |n| {
+        n.set_parameter(0, 5.0);
+    }),
+    crate::warm::warm(sine_bank_factory),
+    crate::warm::warm_with(spectral_smear_factory, |n| {
+        n.set_parameter(0, 0.5);
+        n.set_parameter(1, 0.5);
+    }),
+    crate::warm::warm(spectrum_analyzer_factory),
+    crate::warm::warm(temporal_resynth_factory),
+    crate::warm::warm(three_band_eq_factory),
+    crate::warm::warm(vocoder_factory),
 );
 
 #[cfg(test)]

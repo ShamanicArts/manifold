@@ -89,6 +89,14 @@ impl Biquad2 {
         self.a2 = (1.0 - alpha) * inv;
     }
 
+    /// All-pass with the phase of an LR4 crossover's summed outputs.
+    fn set_crossover_phase(&mut self, sr: f32, freq: f32) {
+        self.set_butterworth_lp(sr, freq);
+        self.b0 = self.a2;
+        self.b1 = self.a1;
+        self.b2 = 1.0;
+    }
+
     #[inline]
     fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
         let yl = self.b0 * l + self.z1[0];
@@ -172,6 +180,9 @@ pub struct MultibandDynamics {
 
     xover_lo: Lr4Split,
     xover_hi: Lr4Split,
+    /// Gives the low band the phase the upper crossover gives the other two, so
+    /// the three sum flat wherever the crossovers sit.
+    low_phase: Biquad2,
     env: [f32; 3],
     gr_db: [f32; 3],
     atk_coeff: f32,
@@ -184,6 +195,8 @@ impl MultibandDynamics {
         let sr = sample_rate.max(8_000.0);
         let atk_coeff = 1.0 - (-1.0 / ((8.0 * 0.001) * sr).max(1.0)).exp();
         let rel_coeff = 1.0 - (-1.0 / ((90.0 * 0.001) * sr).max(1.0)).exp();
+        let mut low_phase = Biquad2::new();
+        low_phase.set_crossover_phase(sr, 2_500.0);
         Self {
             sample_rate: sr,
             low_xover_hz: 160.0,
@@ -197,6 +210,7 @@ impl MultibandDynamics {
             mix: 1.0,
             xover_lo: Lr4Split::new(sr, 160.0),
             xover_hi: Lr4Split::new(sr, 2_500.0),
+            low_phase,
             env: [1e-5; 3],
             gr_db: [0.0; 3],
             atk_coeff,
@@ -217,6 +231,8 @@ impl MultibandDynamics {
             PARAM_HIGH_XOVER_HZ => {
                 self.high_xover_hz = value.clamp(900.0, 9_000.0);
                 self.xover_hi.set_freq(self.sample_rate, self.high_xover_hz);
+                self.low_phase
+                    .set_crossover_phase(self.sample_rate, self.high_xover_hz);
             }
             PARAM_THRESHOLD_DB => self.threshold_db = value.clamp(-48.0, 0.0),
             PARAM_DOWN_RATIO => self.down_ratio = value.clamp(1.0, 20.0),
@@ -269,6 +285,7 @@ impl MultibandDynamics {
     pub fn reset(&mut self) {
         self.xover_lo.reset();
         self.xover_hi.reset();
+        self.low_phase.reset();
         self.env = [1e-5; 3];
         self.gr_db = [0.0; 3];
     }
@@ -297,6 +314,7 @@ impl MultibandDynamics {
         // Silent-sleep when input and LR4 crossover states are quiet.
         if self.xover_lo.is_silent()
             && self.xover_hi.is_silent()
+            && self.low_phase.is_silent()
             && self.env.iter().all(|e| *e <= 2e-5)
         {
             let mut in_peak = 0.0f32;
@@ -330,6 +348,7 @@ impl MultibandDynamics {
 
             let (low, rest) = self.xover_lo.split(il, ir);
             let (mid, high) = self.xover_hi.split(rest.0, rest.1);
+            let low = self.low_phase.process(low.0, low.1);
             let bands = [low, mid, high];
 
             let mut sum_l = 0.0f32;
@@ -348,16 +367,19 @@ impl MultibandDynamics {
                     0.0
                 };
                 self.gr_db[b] = gr;
-                let g = manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
+                // Blend per band, not against the raw input: the crossovers turn the
+                // phase, and a raw dry path would notch around each one.
+                let g = dry + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
                 sum_l += bl * g;
                 sum_r += br * g;
             }
 
-            out_l[i] = il * dry + sum_l * wet;
-            out_r[i] = ir * dry + sum_r * wet;
+            out_l[i] = sum_l;
+            out_r[i] = sum_r;
         }
         self.xover_lo.flush_denormals();
         self.xover_hi.flush_denormals();
+        self.low_phase.flush_denormals();
         for e in &mut self.env {
             *e = e.max(1e-5);
         }
@@ -399,5 +421,32 @@ mod tests {
             loud_out_rms < loud_in_rms * 0.5,
             "downward should clamp loud mid band"
         );
+    }
+
+    #[test]
+    fn idle_bands_sum_flat_at_any_mix() {
+        for mix in [0.3, 0.5, 1.0] {
+            let mut node = MultibandDynamics::new(48_000.0);
+            for (id, value) in [
+                (PARAM_LOW_XOVER_HZ, 600.0),
+                (PARAM_HIGH_XOVER_HZ, 900.0),
+                (PARAM_THRESHOLD_DB, 0.0),
+                (PARAM_UP_DEPTH, 0.0),
+                (PARAM_MIX, mix),
+            ] {
+                assert!(node.set_parameter(id, value));
+            }
+            for hz in [300.0f32, 600.0, 735.0, 900.0, 1_500.0] {
+                node.reset();
+                let dry: Vec<f32> = (0..9_600)
+                    .map(|i| 0.25 * (2.0 * PI * hz * i as f32 / 48_000.0).sin())
+                    .collect();
+                let (mut left, mut right) = (vec![0.0; 9_600], vec![0.0; 9_600]);
+                node.process_planar([&dry, &dry], [&mut left, &mut right]);
+                let energy = |x: &[f32]| x[4_800..].iter().map(|v| v * v).sum::<f32>();
+                let gain_db = 10.0 * (energy(&left) / energy(&dry)).log10();
+                assert!(gain_db.abs() < 0.1, "{hz} Hz at mix {mix}: {gain_db} dB");
+            }
+        }
     }
 }

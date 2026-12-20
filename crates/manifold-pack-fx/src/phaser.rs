@@ -1,159 +1,25 @@
-//! Scalar stereo port of the legacy six/twelve-stage all-pass PhaserNode.
+//! Six- or twelve-stage stereo phaser.
+//!
+//! The notches sweep by octaves around a centre frequency, the way both the ear
+//! and a photocell circuit hear it, so the low half of the cycle takes as long
+//! as the high half. The feedback path saturates gently and blocks DC: resonance
+//! thickens instead of whistling, even near full feedback.
+
+use crate::tail::{DcBlocker, SleepGate, block_peak, glide_coefficient};
+use manifold_node::dsp_math::{fast_exp2, fast_sin_unit, fast_tan, fast_tanh, wrap_unit_f32};
 
 const DEFAULTS: [f32; 5] = [0.4, 0.7, 6.0, 0.2, 90.0];
+const MAX_STAGES: usize = 12;
+/// Centre of the sweep, and how far full depth moves it each way.
+const CENTRE_HZ: f32 = 640.0;
+const SWEEP_OCTAVES: f32 = 2.0;
+/// Feedback level where the resonance starts to round off.
+const FEEDBACK_HEADROOM: f32 = 1.25;
+/// Samples between sweep updates; coefficients ramp linearly in between.
+const CONTROL_INTERVAL: usize = 16;
 
 pub fn defaults() -> [f32; 5] {
     DEFAULTS
-}
-
-pub struct Phaser {
-    sample_rate: f32,
-    target: [f32; 5],
-    current: [f32; 4],
-    smooth: f32,
-    z1: [[f32; 12]; 2],
-    feedback_state: [f32; 2],
-    phase: f32,
-}
-
-impl Phaser {
-    pub fn new(sample_rate: f32, params: [f32; 5]) -> Self {
-        let mut target = DEFAULTS;
-        for (id, value) in params.into_iter().enumerate() {
-            set_value(&mut target, id as u32, value);
-        }
-        let smooth = (1.0 - (-1.0 / (0.01 * sample_rate as f64)).exp()) as f32;
-        Self {
-            sample_rate,
-            target,
-            current: [target[0], target[1], target[3], target[4]],
-            smooth: smooth.clamp(0.0001, 1.0),
-            z1: [[0.0; 12]; 2],
-            feedback_state: [0.0; 2],
-            phase: 0.0,
-        }
-    }
-
-    /// The accepted (unsmoothed) value of parameter `id`, for host readback.
-    pub fn target_parameter(&self, id: u32) -> Option<f32> {
-        self.target.get(id as usize).copied()
-    }
-
-    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        set_value(&mut self.target, id, value)
-    }
-
-    pub fn reset(&mut self) {
-        self.current = [
-            self.target[0],
-            self.target[1],
-            self.target[3],
-            self.target[4],
-        ];
-        self.z1 = [[0.0; 12]; 2];
-        self.feedback_state = [0.0; 2];
-        self.phase = 0.0;
-    }
-
-    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let [in_left, in_right] = input;
-        let [out_left, out_right] = output;
-        let frames = in_left
-            .len()
-            .min(in_right.len())
-            .min(out_left.len())
-            .min(out_right.len());
-
-        // Silent-sleep when input and all-pass states are quiet.
-        let states_silent = self.feedback_state.iter().all(|v| v.abs() < 1e-7)
-            && self.z1.iter().all(|ch| ch.iter().all(|v| v.abs() < 1e-7));
-        if states_silent {
-            let mut in_peak = 0.0f32;
-            for i in 0..frames {
-                let a = in_left[i].abs().max(in_right[i].abs());
-                if a > in_peak {
-                    in_peak = a;
-                }
-            }
-            if in_peak <= 1e-7 {
-                out_left[..frames].fill(0.0);
-                out_right[..frames].fill(0.0);
-                self.current = [
-                    self.target[0],
-                    self.target[1],
-                    self.target[3],
-                    self.target[4],
-                ];
-                self.phase = manifold_node::dsp_math::wrap_unit_f32(
-                    self.phase + (self.current[0] / self.sample_rate) * frames as f32,
-                );
-                return;
-            }
-        }
-
-        let stages = if self.target[2] >= 9.0 { 12 } else { 6 };
-        let inv_sr = 1.0 / self.sample_rate;
-        let pi_inv_sr = std::f32::consts::PI * inv_sr;
-
-        // LFO is <= 10 Hz, so recomputing all-pass coefficients every 8 samples (6 kHz control rate)
-        // is audibly identical while cutting trig/tan calls by 8x.
-        for start in (0..frames).step_by(8) {
-            let end = (start + 8).min(frames);
-            let n = (end - start) as f32;
-            let step_smooth = (1.0 - (1.0 - self.smooth).powi(end as i32 - start as i32)).min(1.0);
-            self.current[0] += (self.target[0] - self.current[0]) * step_smooth;
-            self.current[1] += (self.target[1] - self.current[1]) * step_smooth;
-            self.current[2] += (self.target[3] - self.current[2]) * step_smooth;
-            self.current[3] += (self.target[4] - self.current[3]) * step_smooth;
-
-            let spread_phase = self.current[3] * (1.0 / 360.0);
-            let mid_phase = self.phase + self.current[0] * inv_sr * (0.5 * n);
-            let mut a_coeff = [0.0f32; 2];
-            for (ch, coeff) in a_coeff.iter_mut().enumerate() {
-                let p = mid_phase + if ch == 0 { 0.0 } else { spread_phase };
-                let lfo = manifold_node::dsp_math::fast_sin_unit(p);
-                let freq = (900.0 + lfo * 700.0 * self.current[1]).clamp(80.0, 4000.0);
-                let g = manifold_node::dsp_math::fast_tan(pi_inv_sr * freq);
-                *coeff = (g - 1.0) / (g + 1.0);
-            }
-            self.phase =
-                manifold_node::dsp_math::wrap_unit_f32(self.phase + self.current[0] * inv_sr * n);
-
-            let fb = self.current[2];
-            let a_l = a_coeff[0];
-            let a_r = a_coeff[1];
-            for frame in start..end {
-                let xl = in_left[frame];
-                let mut x = xl + self.feedback_state[0] * fb;
-                for z1 in self.z1[0].iter_mut().take(stages) {
-                    let z = *z1;
-                    let y = -a_l * x + z;
-                    *z1 = x + a_l * y;
-                    x = y;
-                }
-                self.feedback_state[0] = x;
-                out_left[frame] = 0.5 * (xl + x);
-
-                let xr = in_right[frame];
-                let mut x = xr + self.feedback_state[1] * fb;
-                for z1 in self.z1[1].iter_mut().take(stages) {
-                    let z = *z1;
-                    let y = -a_r * x + z;
-                    *z1 = x + a_r * y;
-                    x = y;
-                }
-                self.feedback_state[1] = x;
-                out_right[frame] = 0.5 * (xr + x);
-            }
-        }
-        for ch in 0..2 {
-            self.feedback_state[ch] =
-                manifold_node::dsp_math::flush_denormal(self.feedback_state[ch]);
-            for z1 in &mut self.z1[ch] {
-                *z1 = manifold_node::dsp_math::flush_denormal(*z1);
-            }
-        }
-    }
 }
 
 pub fn set_value(values: &mut [f32; 5], id: u32, value: f32) -> bool {
@@ -178,6 +44,179 @@ pub fn set_value(values: &mut [f32; 5], id: u32, value: f32) -> bool {
     true
 }
 
+/// One channel's allpass chain and feedback loop.
+#[derive(Clone, Copy)]
+struct Chain {
+    stages: [f32; MAX_STAGES],
+    feedback: f32,
+    feedback_dc: DcBlocker,
+    coefficient: f32,
+}
+
+impl Chain {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            stages: [0.0; MAX_STAGES],
+            feedback: 0.0,
+            feedback_dc: DcBlocker::new(sample_rate, 20.0),
+            coefficient: f32::NAN,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.stages = [0.0; MAX_STAGES];
+        self.feedback = 0.0;
+        self.feedback_dc.reset();
+        self.coefficient = f32::NAN;
+    }
+
+    fn level(&self) -> f32 {
+        self.stages
+            .iter()
+            .fold(self.feedback.abs(), |peak, state| peak.max(state.abs()))
+    }
+
+    /// Shift the phase of `input` while the corner glides to `coefficient`.
+    #[inline(always)]
+    fn process<const STAGES: usize>(
+        &mut self,
+        input: &[f32],
+        output: &mut [f32],
+        coefficient: f32,
+        feedback: f32,
+    ) {
+        let mut a = if self.coefficient.is_nan() {
+            coefficient
+        } else {
+            self.coefficient
+        };
+        let step = (coefficient - a) / input.len() as f32;
+        let mut states: [f32; STAGES] = self.stages[..STAGES].try_into().unwrap();
+        let mut returned = self.feedback;
+        for (out, &dry) in output.iter_mut().zip(input) {
+            a += step;
+            let resonance = fast_tanh(returned * (1.0 / FEEDBACK_HEADROOM)) * FEEDBACK_HEADROOM;
+            let mut x = dry + self.feedback_dc.process(resonance) * feedback;
+            for state in &mut states {
+                let y = *state - a * x;
+                *state = x + a * y;
+                x = y;
+            }
+            returned = x;
+            *out = 0.5 * (dry + x);
+        }
+        self.stages[..STAGES].copy_from_slice(&states);
+        self.feedback = returned;
+        self.coefficient = coefficient;
+    }
+}
+
+pub struct Phaser {
+    sample_rate: f32,
+    target: [f32; 5],
+    current: [f32; 5],
+    smooth: f32,
+    chains: [Chain; 2],
+    phase: f32,
+    gate: SleepGate,
+}
+
+impl Phaser {
+    pub fn new(sample_rate: f32, params: [f32; 5]) -> Self {
+        let mut target = DEFAULTS;
+        for (id, value) in params.into_iter().enumerate() {
+            set_value(&mut target, id as u32, value);
+        }
+        Self {
+            sample_rate,
+            target,
+            current: target,
+            smooth: glide_coefficient(sample_rate, 0.01),
+            chains: [Chain::new(sample_rate); 2],
+            phase: 0.0,
+            gate: SleepGate::new(),
+        }
+    }
+
+    /// The accepted (unsmoothed) value of parameter `id`, for host readback.
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        self.target.get(id as usize).copied()
+    }
+
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        set_value(&mut self.target, id, value)
+    }
+
+    pub fn reset(&mut self) {
+        self.current = self.target;
+        self.chains.iter_mut().for_each(Chain::clear);
+        self.phase = 0.0;
+        self.gate.reset();
+    }
+
+    /// Allpass coefficient of one channel at LFO position `turn`.
+    #[inline]
+    fn coefficient(&self, turn: f32) -> f32 {
+        let octaves = fast_sin_unit(turn) * SWEEP_OCTAVES * self.current[1];
+        let hz = (CENTRE_HZ * fast_exp2(octaves)).min(0.4 * self.sample_rate);
+        let g = fast_tan(std::f32::consts::PI * hz / self.sample_rate);
+        (g - 1.0) / (g + 1.0)
+    }
+
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [mut out_l, mut out_r] = output;
+        let frames = input[0]
+            .len()
+            .min(input[1].len())
+            .min(out_l.len())
+            .min(out_r.len());
+        let input = [&input[0][..frames], &input[1][..frames]];
+        out_l = &mut out_l[..frames];
+        out_r = &mut out_r[..frames];
+        let input_peak = block_peak(input);
+        if self.gate.skip(input_peak) {
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            self.current = self.target;
+            let turn = self.current[0] / self.sample_rate * frames as f32;
+            self.phase = wrap_unit_f32(self.phase + turn);
+            return;
+        }
+        self.current[2] = self.target[2];
+        let mut start = 0;
+        while start < frames {
+            let end = (start + CONTROL_INTERVAL).min(frames);
+            let count = end - start;
+            let amount = 1.0 - (1.0 - self.smooth).powi(count as i32);
+            for id in [0, 1, 3, 4] {
+                self.current[id] += (self.target[id] - self.current[id]) * amount;
+            }
+            let turn = self.current[0] / self.sample_rate * count as f32;
+            self.phase = wrap_unit_f32(self.phase + turn);
+            let spread = self.current[4] * (1.0 / 360.0);
+            let feedback = self.current[3];
+            for (channel, output) in [&mut *out_l, &mut *out_r].into_iter().enumerate() {
+                let coefficient = self.coefficient(self.phase + spread * channel as f32);
+                let input = &input[channel][start..end];
+                let output = &mut output[start..end];
+                let chain = &mut self.chains[channel];
+                if self.target[2] >= 9.0 {
+                    chain.process::<12>(input, output, coefficient, feedback);
+                } else {
+                    chain.process::<6>(input, output, coefficient, feedback);
+                }
+            }
+            start = end;
+        }
+        let activity = input_peak
+            .max(self.chains[0].level())
+            .max(self.chains[1].level());
+        if self.gate.settle(activity, frames, 0) {
+            self.chains.iter_mut().for_each(Chain::clear);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +239,44 @@ mod tests {
         phaser.process_planar([&input_l, &input_r], [&mut output_l, &mut output_r]);
         assert!(output_l.iter().all(|value| value.is_finite()));
         assert!(!phaser.set_parameter(5, 0.0));
+    }
+
+    /// Lowest and highest notch seen over one LFO cycle, from the response to
+    /// short probes at fixed LFO positions.
+    #[test]
+    fn the_sweep_moves_by_octaves_not_by_hertz() {
+        let mut phaser = Phaser::new(48_000.0, [0.1, 1.0, 6.0, 0.0, 0.0]);
+        phaser.reset();
+        let corner = |node: &Phaser, turn: f32| {
+            let a = node.coefficient(turn);
+            ((1.0 + a) / (1.0 - a)).atan() * 48_000.0 / std::f32::consts::PI
+        };
+        let (low, centre, high) = (
+            corner(&phaser, 0.75),
+            corner(&phaser, 0.0),
+            corner(&phaser, 0.25),
+        );
+        assert!(
+            (centre / low - high / centre).abs() < 0.05,
+            "{low} {centre} {high}"
+        );
+        assert!(high / low > 15.0);
+        assert!(phaser.set_parameter(1, 0.0));
+    }
+
+    #[test]
+    fn full_feedback_stays_bounded_without_dc_and_sleeps() {
+        for feedback in [0.95, -0.95] {
+            let mut phaser = Phaser::new(48_000.0, [0.3, 1.0, 12.0, feedback, 90.0]);
+            let loud: [f32; 128] = std::array::from_fn(|i| 0.5 + 0.5 * (i as f32 * 0.098).sin());
+            let quiet = [0.0; 128];
+            let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+            for block in 0..4000 {
+                let input = if block < 2000 { &loud } else { &quiet };
+                phaser.process_planar([input, input], [&mut l, &mut r]);
+                assert!(l.iter().chain(&r).all(|s| s.abs() < 2.5));
+            }
+            assert!(phaser.gate.skip(0.0), "feedback {feedback} never decays");
+        }
     }
 }

@@ -50,12 +50,22 @@ impl FracDelay {
 
     #[inline]
     fn read(&self, delay: f32) -> f32 {
-        let d = delay.clamp(1.0, (self.mask - 2) as f32);
+        let d = delay.clamp(2.0, (self.mask - 3) as f32);
         let i = d.floor() as usize;
         let frac = d - i as f32;
-        let p0 = self.write.wrapping_sub(i) & self.mask;
-        let p1 = self.write.wrapping_sub(i + 1) & self.mask;
-        self.buf[p0] + (self.buf[p1] - self.buf[p0]) * frac
+        let p0 = self.write.wrapping_sub(i.wrapping_sub(1)) & self.mask;
+        let p1 = self.write.wrapping_sub(i) & self.mask;
+        let p2 = self.write.wrapping_sub(i + 1) & self.mask;
+        let p3 = self.write.wrapping_sub(i + 2) & self.mask;
+        let y0 = self.buf[p0];
+        let y1 = self.buf[p1];
+        let y2 = self.buf[p2];
+        let y3 = self.buf[p3];
+        let c0 = y1;
+        let c1 = 0.5 * (y2 - y0);
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        ((c3 * frac + c2) * frac + c1) * frac + c0
     }
 }
 
@@ -88,6 +98,12 @@ impl BodyResonator {
     fn reset(&mut self) {
         self.z1 = 0.0;
         self.z2 = 0.0;
+    }
+
+    #[inline]
+    fn flush_denormals(&mut self) {
+        self.z1 = manifold_node::dsp_math::flush_denormal(self.z1);
+        self.z2 = manifold_node::dsp_math::flush_denormal(self.z2);
     }
 
     #[inline]
@@ -126,6 +142,7 @@ pub struct BowedString {
     active_note: Option<u8>,
     midi_vel: f32,
     rng: u32,
+    quiet_samples: usize,
 }
 
 impl BowedString {
@@ -157,6 +174,7 @@ impl BowedString {
             active_note: None,
             midi_vel: 0.85,
             rng: 0x9E37_79B9,
+            quiet_samples: (sr * 0.5) as usize,
         }
     }
 
@@ -235,6 +253,7 @@ impl BowedString {
         self.gate_env = 0.0;
         self.midi_gate = false;
         self.active_note = None;
+        self.quiet_samples = (self.sample_rate * 0.5) as usize;
     }
 
     #[inline]
@@ -253,8 +272,19 @@ impl BowedString {
         let atk = 1.0 - (-1.0 / (0.045 * sr)).exp();
         let rel = 1.0 - (-1.0 / (0.14 * sr)).exp();
         let lp_alpha = (0.18 + 0.74 * self.brightness).clamp(0.1, 0.95);
+        // Compensate one-pole bridge lowpass group delay so pitch stays accurate
+        // across all brightness settings.
+        let lp_delay = ((1.0 - lp_alpha) / lp_alpha).clamp(0.0, 5.0);
         let target_gate = if self.midi_gate { self.midi_vel } else { 0.0 };
+        let sleep_threshold = (sr * 0.25) as usize;
 
+        if target_gate <= 1e-6 && self.gate_env <= 1e-6 && self.quiet_samples >= sleep_threshold {
+            ol.fill(0.0);
+            or.fill(0.0);
+            return;
+        }
+
+        let mut block_peak = 0.0f32;
         for i in 0..frames {
             let env_c = if target_gate > self.gate_env {
                 atk
@@ -274,7 +304,8 @@ impl BowedString {
             } else {
                 1.0
             };
-            let total_delay = (sr / (self.freq_hz * vib_mul).max(30.0) - 2.0).clamp(12.0, 1800.0);
+            let total_delay =
+                (sr / (self.freq_hz * vib_mul).max(30.0) - lp_delay).clamp(12.0, 1800.0);
             let d_bridge = (total_delay * self.bow_position).max(3.0);
             let d_nut = (total_delay - d_bridge).max(3.0);
 
@@ -312,10 +343,33 @@ impl BowedString {
             let mixed = dc * (1.0 - 0.5 * self.body_resonance) + body * self.body_resonance;
             let out_s = manifold_node::dsp_math::fast_tanh(mixed * self.level * 1.8);
             // Subtle stereo acoustic body spread
-            ol[i] = out_s;
-            or[i] = manifold_node::dsp_math::fast_tanh(
+            let out_r = manifold_node::dsp_math::fast_tanh(
                 out_s * 0.94 + body * self.body_resonance * 0.14 * self.level,
             );
+            ol[i] = out_s;
+            or[i] = out_r;
+            block_peak = block_peak.max(out_s.abs()).max(out_r.abs());
+        }
+        self.bridge_lp = manifold_node::dsp_math::flush_denormal(self.bridge_lp);
+        self.dc_y1 = manifold_node::dsp_math::flush_denormal(self.dc_y1);
+        self.body_a.flush_denormals();
+        self.body_b.flush_denormals();
+        self.body_c.flush_denormals();
+        if target_gate <= 1e-6 && block_peak <= 1e-6 {
+            self.quiet_samples = self.quiet_samples.saturating_add(frames);
+            if self.quiet_samples >= sleep_threshold {
+                self.nut.reset();
+                self.bridge.reset();
+                self.bridge_lp = 0.0;
+                self.dc_x1 = 0.0;
+                self.dc_y1 = 0.0;
+                self.body_a.reset();
+                self.body_b.reset();
+                self.body_c.reset();
+                self.gate_env = 0.0;
+            }
+        } else {
+            self.quiet_samples = 0;
         }
     }
 }

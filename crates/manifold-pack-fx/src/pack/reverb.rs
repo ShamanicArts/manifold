@@ -160,12 +160,21 @@ impl CustomNode for ReverbNode {
     fn tail_samples(&self) -> Option<u32> {
         Some(self.1)
     }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&mut prev.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
 }
 
 pub struct ReverbFactory(CustomNodeSpec);
 impl CustomNodeFactory for ReverbFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
     }
     fn prepare(
         &self,
@@ -238,7 +247,7 @@ impl CustomNodeFactory for ShimmerFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(ShimmerNode(
-            crate::shimmer::Shimmer::new(sr, max_frames, crate::shimmer::DEFAULTS),
+            crate::shimmer::Shimmer::new(sr, crate::shimmer::DEFAULTS),
             tail_for_seconds(sr, 8.0),
         )))
     }
@@ -286,7 +295,11 @@ impl CustomNode for DiffuserNode {
         Some(self.1)
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_processing_state_from(&prev.0))
+        sibling::<Self>(previous)
+            .is_some_and(|prev| self.0.transfer_processing_state_from(&mut prev.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 
@@ -360,7 +373,7 @@ impl CustomNode for EarlyReflectionsNode {
         slot == 0 && kind == manifold_node::resource::TAP_TABLE && self.0.set_custom_taps(data)
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&mut prev.0))
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
@@ -452,7 +465,7 @@ impl CustomNode for FdnTankNode {
         Some(self.tail)
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        sibling::<Self>(previous).is_some_and(|prev| self.tank.transfer_state_from(&prev.tank))
+        sibling::<Self>(previous).is_some_and(|prev| self.tank.transfer_state_from(&mut prev.tank))
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)

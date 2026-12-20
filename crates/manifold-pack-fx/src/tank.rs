@@ -1,0 +1,298 @@
+//! Blockwise eight-line feedback delay network shared by `fdnTank` and `reverb`.
+//!
+//! Every line is longer than [`CHUNK`] samples, so a whole chunk can be read,
+//! scattered, damped and written back before any of it is needed again. Working
+//! on rows of samples instead of one sample at a time keeps the matrix stage in
+//! straight vector loops.
+
+use crate::ring::{Clock, MAX_CHUNK, Ring};
+
+pub const LINES: usize = 8;
+pub const CHUNK: usize = MAX_CHUNK;
+/// Shortest delay that stays clear of the chunk being written.
+pub const MIN_DELAY: f32 = (CHUNK + 3) as f32;
+
+pub type Row = [f32; CHUNK];
+pub type Rows = [Row; LINES];
+
+pub const SILENT_ROWS: Rows = [[0.0; CHUNK]; LINES];
+
+/// Signs that spread a stereo input evenly over the lines: even lines carry the
+/// left channel, odd lines the right. Chosen so no line combination cancels.
+pub const LEFT_SIGNS: [f32; 4] = [1.0, 1.0, 1.0, -1.0];
+pub const RIGHT_SIGNS: [f32; 4] = [1.0, -1.0, 1.0, 1.0];
+
+pub struct DelayBank {
+    lines: [Ring; LINES],
+    clock: Clock,
+    /// Delay each line had reached at the end of the previous chunk.
+    delays: [f32; LINES],
+}
+
+impl DelayBank {
+    pub fn new(longest: [f32; LINES]) -> Self {
+        Self {
+            lines: longest.map(|samples| Ring::new(samples.ceil() as usize + CHUNK)),
+            clock: Clock::default(),
+            delays: [f32::NAN; LINES],
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.clock.clear();
+        for line in &mut self.lines {
+            line.seal(self.clock);
+        }
+        self.delays = [f32::NAN; LINES];
+    }
+
+    pub fn same_shape(&self, other: &Self) -> bool {
+        self.lines
+            .iter()
+            .zip(&other.lines)
+            .all(|(a, b)| a.capacity() == b.capacity())
+    }
+
+    /// Read the next `frames` samples of every line, gliding to `delays`.
+    #[inline]
+    pub fn read(&mut self, delays: [f32; LINES], frames: usize, rows: &mut Rows) {
+        let per_frame = 1.0 / frames as f32;
+        for (index, row) in rows.iter_mut().enumerate() {
+            let goal = delays[index].max(MIN_DELAY);
+            let from = if self.delays[index].is_nan() {
+                goal
+            } else {
+                self.delays[index]
+            };
+            let step = (goal - from) * per_frame;
+            self.lines[index].read_glide(self.clock, from, step, &mut row[..frames]);
+            self.delays[index] = goal;
+        }
+    }
+
+    /// Write one chunk into every line and move on.
+    #[inline]
+    pub fn write(&mut self, rows: &Rows, frames: usize) {
+        for (line, row) in self.lines.iter_mut().zip(rows) {
+            line.put_block(self.clock, &row[..frames]);
+        }
+        self.clock.advance(frames);
+    }
+}
+
+#[inline(always)]
+fn butterfly(rows: &mut Rows, a: usize, b: usize) {
+    let [first, second] = rows.get_disjoint_mut([a, b]).unwrap();
+    for (x, y) in first.iter_mut().zip(second.iter_mut()) {
+        (*x, *y) = (*x + *y, *x - *y);
+    }
+}
+
+#[inline(always)]
+fn scale(rows: &mut Rows, gain: f32) {
+    for row in rows {
+        for sample in row {
+            *sample *= gain;
+        }
+    }
+}
+
+/// Orthonormal 8x8 Walsh-Hadamard transform.
+#[inline]
+pub fn scatter_hadamard(rows: &mut Rows) {
+    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7)] {
+        butterfly(rows, a, b);
+    }
+    for (a, b) in [(0, 2), (1, 3), (4, 6), (5, 7)] {
+        butterfly(rows, a, b);
+    }
+    for (a, b) in [(0, 4), (1, 5), (2, 6), (3, 7)] {
+        butterfly(rows, a, b);
+    }
+    scale(rows, std::f32::consts::FRAC_1_SQRT_2 * 0.5);
+}
+
+/// Orthonormal Householder reflection, negated for warmth.
+#[inline]
+pub fn scatter_householder(rows: &mut Rows) {
+    let mut sum: Row = [0.0; CHUNK];
+    for row in rows.iter() {
+        for (total, &sample) in sum.iter_mut().zip(row) {
+            *total += sample;
+        }
+    }
+    for row in rows {
+        for (sample, &total) in row.iter_mut().zip(&sum) {
+            *sample = 0.25 * total - *sample;
+        }
+    }
+}
+
+/// Figure-8 plate: two orthonormal 4x4 tanks cross-coupled by 45 degree rotations.
+#[inline]
+pub fn scatter_plate(rows: &mut Rows) {
+    for (a, b) in [(0, 2), (4, 6), (1, 3), (5, 7)] {
+        butterfly(rows, a, b);
+    }
+    for (a, b) in [(0, 4), (2, 6), (1, 5), (3, 7)] {
+        butterfly(rows, a, b);
+    }
+    // Pair each output of the even tank with the next output of the odd tank.
+    let odd = [rows[1], rows[3], rows[5], rows[7]];
+    for (pair, partner) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        rows[2 * pair + 1] = odd[partner];
+        butterfly(rows, 2 * pair, 2 * pair + 1);
+    }
+    scale(rows, 0.5 * std::f32::consts::FRAC_1_SQRT_2);
+}
+
+/// Stereo mix of the line outputs: even lines left, odd lines right.
+#[inline]
+pub fn collect(rows: &Rows) -> [Row; 2] {
+    let mut out = [[0.0; CHUNK]; 2];
+    for pair in 0..4 {
+        for i in 0..CHUNK {
+            out[0][i] += 0.5 * LEFT_SIGNS[pair] * rows[2 * pair][i];
+            out[1][i] += 0.5 * RIGHT_SIGNS[pair] * rows[2 * pair + 1][i];
+        }
+    }
+    out
+}
+
+/// Schroeder allpass over an integer delay that may be shorter than a block but
+/// never shorter than a chunk.
+pub struct BlockAllpass {
+    buf: Vec<f32>,
+    at: usize,
+    /// Samples written since the last clear; older slots read as silence.
+    live: usize,
+}
+
+impl BlockAllpass {
+    pub fn new(length: usize) -> Self {
+        Self {
+            buf: vec![0.0; length.max(16)],
+            at: 0,
+            live: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    pub fn clear(&mut self) {
+        self.live = 0;
+    }
+
+    /// Process in place while the coefficient glides from `g` by `step` a sample.
+    #[inline]
+    pub fn process(&mut self, samples: &mut [f32], mut g: f32, step: f32) {
+        let length = self.buf.len();
+        for sample in samples {
+            let delayed = if self.live >= length {
+                self.buf[self.at]
+            } else {
+                self.live += 1;
+                0.0
+            };
+            let stored = *sample - g * delayed;
+            *sample = g * stored + delayed;
+            self.buf[self.at] = stored;
+            self.at += 1;
+            if self.at == length {
+                self.at = 0;
+            }
+            g += step;
+        }
+    }
+}
+
+/// Slow band-limited noise for organic modulation, in `-1..=1`.
+#[derive(Clone, Copy, Debug)]
+pub struct Wander {
+    rng: u32,
+    first: f32,
+    second: f32,
+}
+
+impl Wander {
+    pub fn new(seed: u32) -> Self {
+        Self {
+            rng: seed | 1,
+            first: 0.0,
+            second: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.first = 0.0;
+        self.second = 0.0;
+    }
+
+    /// Advance by a chunk. `per_sample` is the smoothing coefficient at audio rate.
+    #[inline]
+    pub fn advance(&mut self, per_sample: f32, frames: usize) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        let frames = frames as f32;
+        // One draw per chunk carries the energy of `frames` independent draws.
+        let noise = ((x as f32) * (2.0 / u32::MAX as f32) - 1.0) / frames.sqrt();
+        let k = (per_sample * frames).min(0.5);
+        self.first += (noise - self.first) * k;
+        self.second += (self.first - self.second) * k;
+        (self.second * 18.0).clamp(-1.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_scattering_matrix_preserves_energy() {
+        for (name, scatter) in [
+            ("hadamard", scatter_hadamard as fn(&mut Rows)),
+            ("householder", scatter_householder),
+            ("plate", scatter_plate),
+        ] {
+            for line in 0..LINES {
+                let mut rows = SILENT_ROWS;
+                rows[line][3] = 1.0;
+                rows[(line + 3) % LINES][3] = -0.5;
+                scatter(&mut rows);
+                let energy: f32 = rows.iter().map(|row| row[3] * row[3]).sum();
+                assert!((energy - 1.25).abs() < 1e-5, "{name} line {line}: {energy}");
+            }
+        }
+    }
+
+    #[test]
+    fn allpass_keeps_energy_and_forgets_in_constant_time() {
+        let mut allpass = BlockAllpass::new(40);
+        let mut energy = 0.0;
+        let mut block = [0.0; CHUNK];
+        block[0] = 1.0;
+        for _ in 0..200 {
+            allpass.process(&mut block, 0.6, 0.0);
+            energy += block.iter().map(|x| x * x).sum::<f32>();
+            block = [0.0; CHUNK];
+        }
+        assert!((energy - 1.0).abs() < 1e-4);
+        block = [1.0; CHUNK];
+        allpass.process(&mut block, 0.6, 0.0);
+        allpass.clear();
+        for _ in 0..4 {
+            block = [0.0; CHUNK];
+            allpass.process(&mut block, 0.6, 0.0);
+            assert_eq!(block, [0.0; CHUNK]);
+        }
+    }
+}

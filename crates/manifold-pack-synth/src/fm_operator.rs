@@ -110,8 +110,10 @@ fn eval_tx81z(waveform: usize, phase: f32) -> f32 {
         }
         // W8: Smooth log-saw / rounded ramp-sine hybrid (TX81Z-inspired brassy edge)
         _ => {
+            // 1.0 / tanh(2.2)
+            const INV_TANH_2_2: f32 = 1.024_860_4;
             let ramp = 1.0 - 2.0 * p;
-            let shaped = (ramp * 2.2).tanh() / 2.2f32.tanh();
+            let shaped = manifold_node::dsp_math::fast_tanh(ramp * 2.2) * INV_TANH_2_2;
             let soft = (TAU * p).sin();
             0.72 * shaped + 0.28 * soft
         }
@@ -208,6 +210,32 @@ impl FmOperator {
         let inv_tau = 1.0 / TAU;
         let max_f = self.sample_rate * 0.45;
 
+        // Silent idle fast path: keep phase coherent without running waveform math.
+        if self.level <= 1e-6 && self.target[6] <= 1e-6 && sync.is_none() {
+            let op_freq = if fixed_mode {
+                self.target[5]
+            } else {
+                (self.target[1] * self.target[2] + self.target[3]).clamp(0.1, max_f)
+            };
+            self.freq_hz = self.target[1];
+            self.ratio = self.target[2];
+            self.detune_hz = self.target[3];
+            self.fixed_hz = self.target[5];
+            self.level = self.target[6];
+            self.pm_index = self.target[7];
+            self.feedback = self.target[8];
+            self.phase = manifold_node::dsp_math::wrap_unit_f64(
+                self.phase + f64::from(op_freq) * frames as f64 * inv_sr,
+            );
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            return;
+        }
+
+        let mono_eval = pm.is_none()
+            && (self.fb_prev1[0] - self.fb_prev1[1]).abs() < 1e-7
+            && (self.fb_prev2[0] - self.fb_prev2[1]).abs() < 1e-7;
+
         for i in 0..frames {
             self.freq_hz += (self.target[1] - self.freq_hz) * self.smooth;
             self.ratio += (self.target[2] - self.ratio) * self.smooth;
@@ -231,32 +259,41 @@ impl FmOperator {
                 (self.freq_hz * self.ratio + self.detune_hz).clamp(0.1, max_f)
             };
 
-            let (pm_l, pm_r) = match pm {
-                Some([a, b]) => (
-                    a.get(i).copied().unwrap_or(0.0),
-                    b.get(i).copied().unwrap_or(0.0),
-                ),
-                None => (0.0, 0.0),
-            };
-
             let base_p = self.phase as f32;
-            let pm_scale = self.pm_index * inv_tau;
             // DX7-style 2-sample averaged self-PM prevents Nyquist hunting at high feedback
             let fb_scale = self.feedback * 0.48;
 
-            let fb_l = fb_scale * 0.5 * (self.fb_prev1[0] + self.fb_prev2[0]);
-            let fb_r = fb_scale * 0.5 * (self.fb_prev1[1] + self.fb_prev2[1]);
+            if mono_eval {
+                let fb = fb_scale * 0.5 * (self.fb_prev1[0] + self.fb_prev2[0]);
+                let raw = eval_tx81z(wf, base_p + fb);
+                self.fb_prev2 = self.fb_prev1;
+                self.fb_prev1 = [raw, raw];
+                let out = raw * self.level;
+                out_l[i] = out;
+                out_r[i] = out;
+            } else {
+                let (pm_l, pm_r) = match pm {
+                    Some([a, b]) => (
+                        a.get(i).copied().unwrap_or(0.0),
+                        b.get(i).copied().unwrap_or(0.0),
+                    ),
+                    None => (0.0, 0.0),
+                };
+                let pm_scale = self.pm_index * inv_tau;
+                let fb_l = fb_scale * 0.5 * (self.fb_prev1[0] + self.fb_prev2[0]);
+                let fb_r = fb_scale * 0.5 * (self.fb_prev1[1] + self.fb_prev2[1]);
 
-            let raw_l = eval_tx81z(wf, base_p + pm_l * pm_scale + fb_l);
-            let raw_r = eval_tx81z(wf, base_p + pm_r * pm_scale + fb_r);
+                let raw_l = eval_tx81z(wf, base_p + pm_l * pm_scale + fb_l);
+                let raw_r = eval_tx81z(wf, base_p + pm_r * pm_scale + fb_r);
 
-            self.fb_prev2[0] = self.fb_prev1[0];
-            self.fb_prev1[0] = raw_l;
-            self.fb_prev2[1] = self.fb_prev1[1];
-            self.fb_prev1[1] = raw_r;
+                self.fb_prev2[0] = self.fb_prev1[0];
+                self.fb_prev1[0] = raw_l;
+                self.fb_prev2[1] = self.fb_prev1[1];
+                self.fb_prev1[1] = raw_r;
 
-            out_l[i] = raw_l * self.level;
-            out_r[i] = raw_r * self.level;
+                out_l[i] = raw_l * self.level;
+                out_r[i] = raw_r * self.level;
+            }
 
             self.phase =
                 manifold_node::dsp_math::wrap_unit_f64(self.phase + f64::from(op_freq) * inv_sr);

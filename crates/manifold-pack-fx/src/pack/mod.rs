@@ -1,4 +1,4 @@
-//! `manifold-node-v1` dynamic module adapters for all 22 FX pack nodes.
+//! `manifold-node-v1` dynamic module adapters for the FX pack nodes.
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomParamSpec, GraphError, NodeCapabilities, NodeRegistry,
@@ -98,6 +98,8 @@ mod filters;
 mod modulation;
 mod reverb;
 mod shaping;
+#[cfg(any(all(feature = "module", target_arch = "wasm32"), test))]
+mod warm;
 
 pub use delays::*;
 pub use dynamics::*;
@@ -144,42 +146,42 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
 manifold_node::export_node_module!(
-    allpass_factory,
-    analog_filter_factory,
-    bit_crusher_factory,
-    chorus_factory,
-    comb_factory,
-    compressor_factory,
-    convolver_factory,
-    diffuser_factory,
-    distortion_factory,
-    early_reflections_factory,
-    fdn_tank_factory,
-    formant_filter_factory,
-    frequency_shift_factory,
-    limiter_factory,
-    mid_side_factory,
-    mod_delay_factory,
-    modal_bank_factory,
-    multiband_dynamics_factory,
-    multiband_split_factory,
-    multitap_delay_factory,
-    noise_gate_factory,
-    phaser_factory,
-    pitch_shifter_factory,
-    resonator_factory,
-    reverb_factory,
-    reverse_delay_factory,
-    shimmer_factory,
-    stereo_delay_factory,
-    stereo_widener_factory,
-    stutter_factory,
-    time_shaper_factory,
-    transient_shaper_factory,
-    wave_shaper_factory,
-    wavefolder_factory,
+    warm::warm(allpass_factory),
+    warm::warm(analog_filter_factory),
+    warm::warm(bit_crusher_factory),
+    warm::warm(chorus_factory),
+    warm::warm(comb_factory),
+    warm::warm(compressor_factory),
+    warm::warm(convolver_factory),
+    warm::warm(diffuser_factory),
+    warm::warm(distortion_factory),
+    warm::warm(early_reflections_factory),
+    warm::warm(fdn_tank_factory),
+    warm::warm(formant_filter_factory),
+    warm::warm(frequency_shift_factory),
+    warm::warm(limiter_factory),
+    warm::warm(mid_side_factory),
+    warm::warm(mod_delay_factory),
+    warm::warm(modal_bank_factory),
+    warm::warm(multiband_dynamics_factory),
+    warm::warm(multiband_split_factory),
+    warm::warm(multitap_delay_factory),
+    warm::warm(noise_gate_factory),
+    warm::warm(phaser_factory),
+    warm::warm(pitch_shifter_factory),
+    warm::warm(resonator_factory),
+    warm::warm(reverb_factory),
+    warm::warm(reverse_delay_factory),
+    warm::warm(shimmer_factory),
+    warm::warm(stereo_delay_factory),
+    warm::warm(stereo_widener_factory),
+    warm::warm(stutter_factory),
+    warm::warm(time_shaper_factory),
+    warm::warm(transient_shaper_factory),
+    warm::warm(wave_shaper_factory),
+    warm::warm(wavefolder_factory),
 );
 
 #[cfg(test)]
@@ -326,8 +328,8 @@ mod oversample_fx_tests {
             "2x oversampled Wavefolder must suppress 13 kHz alias: 1x={wdb1:.1} dB, 2x={wdb2:.1} dB"
         );
         assert!(
-            wdb4 < wdb1 - 25.0 && wdb4 < -60.0,
-            "4x oversampled Wavefolder must suppress 13 kHz alias below -60 dB: 1x={wdb1:.1} dB, 4x={wdb4:.1} dB"
+            wdb1 < -40.0 && wdb4 < -60.0,
+            "Wavefolder must hold the 13 kHz alias below -40 dB at 1x and -60 dB at 4x: 1x={wdb1:.1} dB, 4x={wdb4:.1} dB"
         );
 
         let af_f = analog_filter_factory();

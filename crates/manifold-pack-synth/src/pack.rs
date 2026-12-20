@@ -673,15 +673,25 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     Ok(())
 }
 
-#[cfg(feature = "module")]
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
 manifold_node::export_node_module!(
-    bowed_string_factory,
-    chaos_osc_factory,
-    cv_quantizer_factory,
-    fm_operator_factory,
-    membrane_drum_factory,
-    mod_matrix_factory,
-    mseg_factory,
-    plucked_string_factory,
-    wavetable_osc_factory
+    crate::warm::warm_with(bowed_string_factory, |n| {
+        n.send_event(manifold_node::EventKind::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 100,
+        });
+    }),
+    crate::warm::warm(chaos_osc_factory),
+    crate::warm::warm(cv_quantizer_factory),
+    crate::warm::warm(fm_operator_factory),
+    crate::warm::warm_with(membrane_drum_factory, |n| {
+        n.set_parameter(9, 1.0);
+    }),
+    crate::warm::warm(mod_matrix_factory),
+    crate::warm::warm(mseg_factory),
+    crate::warm::warm_with(plucked_string_factory, |n| {
+        n.set_parameter(8, 1.0);
+    }),
+    crate::warm::warm(wavetable_osc_factory)
 );

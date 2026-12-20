@@ -12,6 +12,8 @@ pub mod membrane_drum;
 pub mod mod_matrix;
 pub mod mseg;
 pub mod plucked_string;
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+pub(crate) mod warm;
 pub mod wavetable_osc;
 
 pub mod pack;

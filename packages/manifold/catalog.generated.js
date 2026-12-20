@@ -12441,6 +12441,9 @@ export const PORT_CATALOG = {
   },
   "reverb": {
     "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
     "code": 40,
     "configuration": {},
     "inputs": [

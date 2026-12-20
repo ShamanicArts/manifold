@@ -81,6 +81,14 @@ impl CustomNode for DistortionNode {
         let Some([out_l, out_r]) = ctx.output_audio(0) else {
             return;
         };
+        let (in_l, in_r) = (&in_l[..frames], &in_r[..frames]);
+        if self.inner.skip([in_l, in_r]) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.inner.reset();
+            self.oversample.reset();
+            return;
+        }
         match &mut self.oversample {
             OversampleStage::Off => {
                 for i in 0..frames {
@@ -102,6 +110,7 @@ impl CustomNode for DistortionNode {
                 });
             }
         }
+        self.inner.settle([in_l, in_r]);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.inner.set_parameter(id, value)
@@ -182,8 +191,20 @@ impl CustomNode for WaveShaperNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
+        if matches!(self.oversample, OversampleStage::Off) {
+            self.inner.process_planar(input, output);
+            return;
+        }
+        if self.inner.skip(input) {
+            let [out_l, out_r] = output;
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            self.inner.reset();
+            self.oversample.reset();
+            return;
+        }
         match &mut self.oversample {
-            OversampleStage::Off => self.inner.process_planar(input, output),
+            OversampleStage::Off => {}
             OversampleStage::X2(os) => {
                 os.process_block(input, output, |l, r| {
                     let [ol, or] = self.inner.process_sample([l, r]);
@@ -197,6 +218,7 @@ impl CustomNode for WaveShaperNode {
                 });
             }
         }
+        self.inner.settle(input);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.inner.set_parameter(id, value)

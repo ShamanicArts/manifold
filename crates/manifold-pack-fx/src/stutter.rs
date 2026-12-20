@@ -122,24 +122,24 @@ impl Stutter {
         (raw as f32 / 4_294_967_296.0_f32).min(1.0 - f32::EPSILON)
     }
 
+    /// 4-point cubic read `offset` samples into the latched slice.
     #[inline]
-    fn read_ring_linear(&self, ch: usize, abs_offset: f64) -> f32 {
+    fn read_ring(&self, ch: usize, offset: f64) -> f32 {
         let size = self.stamps.len();
-        let base_idx = abs_offset.floor() as usize;
-        let frac = (abs_offset - base_idx as f64) as f32;
-        let i0 = (self.read_start + base_idx) % size;
-        let i1 = (i0 + 1) % size;
-        let s0 = if self.stamps[i0] == self.generation {
-            self.ring[ch][i0]
-        } else {
-            0.0
-        };
-        let s1 = if self.stamps[i1] == self.generation {
-            self.ring[ch][i1]
-        } else {
-            0.0
-        };
-        s0 + (s1 - s0) * frac
+        let whole = offset as usize;
+        let weights = crate::ring::cubic_weights((offset - whole as f64) as f32);
+        let mut index = (self.read_start + whole + size - 1) % size;
+        let mut sum = 0.0;
+        for weight in weights {
+            if self.stamps[index] == self.generation {
+                sum += self.ring[ch][index] * weight;
+            }
+            index += 1;
+            if index == size {
+                index = 0;
+            }
+        }
+        sum
     }
 
     #[allow(clippy::needless_range_loop)] // `channel` addresses parallel per-channel DSP state
@@ -259,7 +259,7 @@ impl Stutter {
                     let lp_alpha = (1.0 - self.current[2] * progress * 0.85).clamp(0.08, 1.0);
                     let read_pos = self.read_phase.min((seg_len.saturating_sub(1)) as f64);
                     for ch in 0..2 {
-                        let raw = self.read_ring_linear(ch, read_pos) * decay;
+                        let raw = self.read_ring(ch, read_pos) * decay;
                         self.lowpass[ch] += lp_alpha * (raw - self.lowpass[ch]);
                         repeat_out[ch] = self.lowpass[ch] * env;
                     }

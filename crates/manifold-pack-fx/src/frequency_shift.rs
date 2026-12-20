@@ -1,17 +1,27 @@
-//! Single-sideband frequency shifter from the legacy FrequencyShiftNode: a
-//! 65-tap Hamming-windowed Hilbert FIR, a quadrature oscillator and a dry/wet
-//! mix. Shifts below 1 mHz pass the input through untouched.
+//! Single-sideband frequency shifter: an all-pass quadrature network, a
+//! quadrature oscillator and a dry/wet mix. Shifts below 1 mHz pass the input
+//! through untouched.
+//!
+//! The network is a 12-section elliptic half-band pair rotated by a quarter of
+//! the sample rate. It holds the unwanted sideband 60 dB down from 10 Hz to
+//! within 10 Hz of Nyquist, where a short Hilbert FIR lets bass leak both ways.
 
-use manifold_node::dsp_math::{QuadraturePhasor, wrap_tau_f64};
+use manifold_node::dsp_math::{QuadraturePhasor, flush_denormal, wrap_tau_f64};
 use std::f64::consts::{PI, TAU};
+
+use crate::tail::{SILENCE, SleepGate, block_peak, glide, glide_coefficient};
 
 pub const PARAM_COUNT: usize = 2;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, 1.0];
-const TAPS: usize = 65;
-const DELAY: usize = (TAPS - 1) / 2;
-const HALF_ODD_TAPS: usize = DELAY / 2; // 16 antisymmetric odd pairs: k = 1, 3, ..., 31
-const HIST_LEN: usize = 128; // power-of-2 ring buffer -> zero integer divisions
-const HIST_MASK: usize = HIST_LEN - 1;
+/// Reported latency. Hosts and saved projects already compensate for it, so it is
+/// part of the node's contract even though the network itself needs none.
+const DELAY: usize = 32;
+/// All-pass sections in each of the two quadrature branches.
+const SECTIONS: usize = 6;
+/// Lowest frequency the quadrature network is designed for.
+const LOWEST_HZ: f64 = 20.0;
+/// How long the network can ring below its output level after the input stops.
+const MEMORY: usize = 8_192;
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     if !value.is_finite() {
@@ -26,20 +36,86 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-/// Computes the 16 non-zero odd positive-offset Hilbert FIR taps `h[DELAY + (2*j + 1)]`.
-/// Because the Hamming-windowed Hilbert impulse response is strictly antisymmetric
-/// (`h[DELAY - k] = -h[DELAY + k]` and even `k` are zero), evaluating the 65-tap FIR
-/// requires only 16 multiply-adds per sample instead of 65.
-fn hilbert_odd_taps() -> [f32; HALF_ODD_TAPS] {
-    let mut odd = [0.0f32; HALF_ODD_TAPS];
-    for (j, tap) in odd.iter_mut().enumerate() {
-        let k = (2 * j + 1) as f64;
-        let n = DELAY + (2 * j + 1);
-        let ideal = (2.0 / PI) / k; // sin^2(pi * k / 2) == 1 for all odd k
-        let window = 0.54 - 0.46 * (TAU * n as f64 / (TAPS - 1) as f64).cos();
-        *tap = (ideal * window) as f32;
+/// Elliptic half-band all-pass coefficients (Valenzuela and Constantinides),
+/// smallest first; they alternate between the two branches.
+fn quadrature_coefficients(sample_rate: f64) -> [[f32; 2]; SECTIONS] {
+    const COUNT: usize = SECTIONS * 2;
+    let transition = (LOWEST_HZ / sample_rate).clamp(1e-5, 0.1);
+    let k = ((1.0 - transition * 2.0) * PI / 4.0).tan().powi(2);
+    let root = (1.0 - k * k).powf(0.25);
+    let e = 0.5 * (1.0 - root) / (1.0 + root);
+    let e4 = e.powi(4);
+    let q = e * (1.0 + e4 * (2.0 + e4 * (15.0 + 150.0 * e4)));
+    let order = (COUNT * 2 + 1) as f64;
+    let sign = |j: i32| if j % 2 == 0 { 1.0 } else { -1.0 };
+
+    let mut sections = [[0.0; 2]; SECTIONS];
+    for index in 0..COUNT {
+        let angle = (index + 1) as f64 * PI / order;
+        let above: f64 = (0..10)
+            .map(|j| sign(j) * q.powi(j * (j + 1)) * (f64::from(2 * j + 1) * angle).sin())
+            .sum();
+        let below: f64 = (1..10)
+            .map(|j| sign(j) * q.powi(j * j) * (f64::from(2 * j) * angle).cos())
+            .sum();
+        let w = (above * q.powf(0.25) / (0.5 + below)).powi(2);
+        let x = ((1.0 - w * k) * (1.0 - w / k)).sqrt() / (1.0 + w);
+        sections[index / 2][index % 2] = ((1.0 - x) / (1.0 + x)) as f32;
     }
-    odd
+    sections
+}
+
+/// Two all-pass chains per channel whose outputs sit 90 degrees apart.
+/// Lanes are `[left, right]` of the first branch, then of the second.
+struct Quadrature {
+    coefficients: [[f32; 4]; SECTIONS],
+    /// Every section boundary one and two samples ago, indexed by `parity`.
+    states: [[[f32; 4]; SECTIONS + 1]; 2],
+    parity: usize,
+    previous: [f32; 2],
+}
+
+impl Quadrature {
+    fn new(sample_rate: f64) -> Self {
+        Self {
+            coefficients: quadrature_coefficients(sample_rate)
+                .map(|[first, second]| [first, first, second, second]),
+            states: [[[0.0; 4]; SECTIONS + 1]; 2],
+            parity: 0,
+            previous: [0.0; 2],
+        }
+    }
+
+    fn reset(&mut self) {
+        self.states = [[[0.0; 4]; SECTIONS + 1]; 2];
+        self.previous = [0.0; 2];
+    }
+
+    /// In-phase and quadrature parts of a stereo frame.
+    #[inline(always)]
+    fn process(&mut self, input: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        let older = &mut self.states[self.parity];
+        self.parity ^= 1;
+        let mut x = [input[0], input[1], self.previous[0], self.previous[1]];
+        self.previous = input;
+        for (section, coefficient) in self.coefficients.iter().enumerate() {
+            let mut y = [0.0; 4];
+            for lane in 0..4 {
+                y[lane] =
+                    coefficient[lane] * (x[lane] + older[section + 1][lane]) - older[section][lane];
+            }
+            older[section] = x;
+            x = y;
+        }
+        older[SECTIONS] = x;
+        ([x[2], x[3]], [-x[0], -x[1]])
+    }
+
+    fn flush(&mut self) {
+        for value in self.states.as_flattened_mut().as_flattened_mut() {
+            *value = flush_denormal(*value);
+        }
+    }
 }
 
 pub struct FrequencyShift {
@@ -47,11 +123,11 @@ pub struct FrequencyShift {
     target: [f32; PARAM_COUNT],
     current: [f32; PARAM_COUNT],
     smooth: f32,
-    odd_taps: [f32; HALF_ODD_TAPS],
-    history: [[f32; HIST_LEN]; 2],
+    quadrature: Quadrature,
+    delay: [[f32; 2]; DELAY],
     write: usize,
     phase: f64,
-    silent_samples: usize,
+    sleep: SleepGate,
 }
 
 impl FrequencyShift {
@@ -69,12 +145,12 @@ impl FrequencyShift {
             sample_rate: rate,
             target,
             current: target,
-            smooth: ((1.0 - (-1.0 / (0.01 * rate)).exp()) as f32).clamp(0.0001, 1.0),
-            odd_taps: hilbert_odd_taps(),
-            history: [[0.0; HIST_LEN]; 2],
+            smooth: glide_coefficient(rate as f32, 0.01),
+            quadrature: Quadrature::new(rate),
+            delay: [[0.0; 2]; DELAY],
             write: 0,
             phase: 0.0,
-            silent_samples: TAPS,
+            sleep: SleepGate::new(),
         }
     }
 
@@ -91,71 +167,20 @@ impl FrequencyShift {
     }
 
     pub fn reset(&mut self) {
-        self.history = [[0.0; HIST_LEN]; 2];
+        self.quadrature.reset();
+        self.delay = [[0.0; 2]; DELAY];
         self.write = 0;
         self.phase = 0.0;
         self.current = self.target;
-        self.silent_samples = TAPS;
+        self.sleep.reset();
     }
 
-    /// Returns the delayed in-phase sample and its Hilbert transform using the
-    /// 16 antisymmetric odd tap pairs and bitmasked power-of-2 ring addressing.
     #[inline(always)]
-    fn analytic(&mut self, channel: usize, input: f32) -> (f32, f32) {
-        let history = &mut self.history[channel];
-        let w = self.write;
-        history[w] = input;
-        let center = w.wrapping_sub(DELAY) & HIST_MASK;
-        let in_phase = history[center];
-        let mut quadrature = 0.0f32;
-        for (j, &tap) in self.odd_taps.iter().enumerate() {
-            let k = 2 * j + 1;
-            let older = history[center.wrapping_sub(k) & HIST_MASK];
-            let newer = history[(center + k) & HIST_MASK];
-            quadrature += tap * (older - newer);
-        }
-        (in_phase, quadrature)
-    }
-
-    pub fn process_sample(&mut self, input: [f32; 2]) -> [f32; 2] {
-        for (current, target) in self.current.iter_mut().zip(self.target) {
-            *current += (target - *current) * self.smooth;
-        }
-        let [shift, mix] = self.current;
-        let transparent = shift.abs() < 0.001 || mix <= 1.0e-5;
-        let (cos, sin) = if transparent {
-            (1.0, 0.0)
-        } else {
-            self.phase = wrap_tau_f64(self.phase + TAU * shift as f64 / self.sample_rate);
-            let (s, c) = self.phase.sin_cos();
-            (c as f32, s as f32)
-        };
-        let mut out = [0.0; 2];
-        let mut peak = 0.0f32;
-        for channel in 0..2 {
-            let x = if input[channel].is_finite() {
-                input[channel]
-            } else {
-                0.0
-            };
-            peak = peak.max(x.abs());
-            if transparent {
-                let history = &mut self.history[channel];
-                history[self.write] = x;
-                out[channel] = history[self.write.wrapping_sub(DELAY) & HIST_MASK];
-            } else {
-                let (in_phase, quadrature) = self.analytic(channel, x);
-                let shifted = in_phase * cos - quadrature * sin;
-                out[channel] = in_phase * (1.0 - mix) + shifted * mix;
-            }
-        }
-        self.write = (self.write + 1) & HIST_MASK;
-        if peak > 1.0e-7 {
-            self.silent_samples = 0;
-        } else {
-            self.silent_samples = self.silent_samples.saturating_add(1).min(TAPS);
-        }
-        out
+    fn delayed(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let finite = input.map(|x| if x.is_finite() { x } else { 0.0 });
+        let output = std::mem::replace(&mut self.delay[self.write], finite);
+        self.write = (self.write + 1) % DELAY;
+        output
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
@@ -165,84 +190,65 @@ impl FrequencyShift {
         if frames == 0 {
             return;
         }
-
-        let mut in_peak = 0.0f32;
-        for i in 0..frames {
-            let a = in_l[i].abs().max(in_r[i].abs());
-            if a > in_peak {
-                in_peak = a;
-            }
-        }
-        if in_peak <= 1.0e-7 && self.silent_samples >= TAPS {
+        let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        if self.sleep.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.current = self.target;
-            let shift = self.current[0];
-            if shift.abs() >= 0.001 {
-                self.phase = wrap_tau_f64(
-                    self.phase + (TAU * shift as f64 / self.sample_rate) * frames as f64,
-                );
-            }
             return;
         }
 
-        let smooth_needed = (self.target[0] - self.current[0]).abs() > 1.0e-4
-            || (self.target[1] - self.current[1]).abs() > 1.0e-5;
-
-        if !smooth_needed {
-            let [shift, mix] = self.current;
-            if shift.abs() < 0.001 || mix <= 1.0e-5 {
-                // Latency-preserving pure delay bypass: zero Hilbert FIR or trig work.
-                for i in 0..frames {
-                    let xl = if in_l[i].is_finite() { in_l[i] } else { 0.0 };
-                    let xr = if in_r[i].is_finite() { in_r[i] } else { 0.0 };
-                    let w = self.write;
-                    let c = w.wrapping_sub(DELAY) & HIST_MASK;
-                    self.history[0][w] = xl;
-                    self.history[1][w] = xr;
-                    out_l[i] = self.history[0][c];
-                    out_r[i] = self.history[1][c];
-                    self.write = (w + 1) & HIST_MASK;
-                }
-            } else {
-                let inc = TAU * shift as f64 / self.sample_rate;
-                let mut phasor = QuadraturePhasor::new(wrap_tau_f64(self.phase + inc), inc);
-                let dry_g = 1.0 - mix;
-                let full_wet = mix >= 0.999_99;
-                for i in 0..frames {
-                    let (s, c) = phasor.step();
-                    let cos = c as f32;
-                    let sin = s as f32;
-                    let xl = if in_l[i].is_finite() { in_l[i] } else { 0.0 };
-                    let xr = if in_r[i].is_finite() { in_r[i] } else { 0.0 };
-                    let (ip_l, q_l) = self.analytic(0, xl);
-                    let (ip_r, q_r) = self.analytic(1, xr);
-                    let sh_l = ip_l * cos - q_l * sin;
-                    let sh_r = ip_r * cos - q_r * sin;
-                    if full_wet {
-                        out_l[i] = sh_l;
-                        out_r[i] = sh_r;
-                    } else {
-                        out_l[i] = ip_l * dry_g + sh_l * mix;
-                        out_r[i] = ip_r * dry_g + sh_r * mix;
-                    }
-                    self.write = (self.write + 1) & HIST_MASK;
-                }
-                self.phase = wrap_tau_f64(self.phase + inc * frames as f64);
+        let [shift, mix] = self.target;
+        glide(&mut self.current[0], shift, 0.0, 1.0e-3);
+        glide(&mut self.current[1], mix, 0.0, 1.0e-5);
+        let settled = self.current == self.target;
+        let transparent = settled && (shift.abs() < 0.001 || mix <= 1.0e-5);
+        if transparent {
+            for frame in 0..frames {
+                let dry = self.delayed([in_l[frame], in_r[frame]]);
+                // Keep the network running so a new shift starts from live history.
+                self.quadrature.process(dry);
+                out_l[frame] = dry[0];
+                out_r[frame] = dry[1];
             }
-            if in_peak > 1.0e-7 {
-                self.silent_samples = 0;
-            } else {
-                self.silent_samples = self.silent_samples.saturating_add(frames).min(TAPS);
+        } else if settled {
+            let increment = TAU * f64::from(shift) / self.sample_rate;
+            let mut phasor = QuadraturePhasor::new(wrap_tau_f64(self.phase + increment), increment);
+            for frame in 0..frames {
+                let (sin, cos) = phasor.step();
+                let dry = self.delayed([in_l[frame], in_r[frame]]);
+                let wet = self.shifted(dry, sin as f32, cos as f32);
+                out_l[frame] = dry[0] + (wet[0] - dry[0]) * mix;
+                out_r[frame] = dry[1] + (wet[1] - dry[1]) * mix;
             }
-            return;
+            self.phase = wrap_tau_f64(self.phase + increment * frames as f64);
+        } else {
+            for frame in 0..frames {
+                glide(&mut self.current[0], shift, self.smooth, 1.0e-3);
+                glide(&mut self.current[1], mix, self.smooth, 1.0e-5);
+                let [shift, mix] = self.current;
+                self.phase = wrap_tau_f64(self.phase + TAU * f64::from(shift) / self.sample_rate);
+                let (sin, cos) = self.phase.sin_cos();
+                let dry = self.delayed([in_l[frame], in_r[frame]]);
+                let wet = self.shifted(dry, sin as f32, cos as f32);
+                out_l[frame] = dry[0] + (wet[0] - dry[0]) * mix;
+                out_r[frame] = dry[1] + (wet[1] - dry[1]) * mix;
+            }
         }
+        self.quadrature.flush();
+        let output_peak = block_peak([&out_l[..frames], &out_r[..frames]]);
+        let activity = input_peak.max(output_peak);
+        if self.sleep.settle(activity, frames, MEMORY) {
+            debug_assert!(activity <= SILENCE);
+            self.quadrature.reset();
+            self.delay = [[0.0; 2]; DELAY];
+        }
+    }
 
-        for frame in 0..frames {
-            let out = self.process_sample([in_l[frame], in_r[frame]]);
-            out_l[frame] = out[0];
-            out_r[frame] = out[1];
-        }
+    #[inline(always)]
+    fn shifted(&mut self, dry: [f32; 2], sin: f32, cos: f32) -> [f32; 2] {
+        let (in_phase, quadrature) = self.quadrature.process(dry);
+        [0, 1].map(|channel| in_phase[channel] * cos - quadrature[channel] * sin)
     }
 }
 
@@ -250,55 +256,66 @@ impl FrequencyShift {
 mod tests {
     use super::*;
 
-    fn dominant_frequency(signal: &[f32], sample_rate: f32) -> f32 {
-        // Zero-crossing period estimate over the steady part of the signal.
-        let mut crossings = Vec::new();
-        for i in 1..signal.len() {
-            if signal[i - 1] < 0.0 && signal[i] >= 0.0 {
-                crossings.push(i);
-            }
-        }
-        let periods = crossings
-            .windows(2)
-            .map(|w| (w[1] - w[0]) as f32)
-            .collect::<Vec<_>>();
-        sample_rate / (periods.iter().sum::<f32>() / periods.len() as f32)
-    }
-
-    #[test]
-    fn shifts_a_sine_by_the_requested_hertz() {
-        let rate = 48_000.0f32;
-        let mut shifter = FrequencyShift::new(rate, [200.0, 1.0]);
-        let mut out = Vec::new();
-        for n in 0..24_000 {
-            let x = (TAU * 440.0 * n as f64 / rate as f64).sin() as f32;
-            out.push(shifter.process_sample([x, x])[0]);
-        }
-        let measured = dominant_frequency(&out[4000..], rate);
-        assert!((measured - 640.0).abs() < 2.0, "measured {measured} Hz");
-        let peak = out[4000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        assert!(peak > 0.9 && peak < 1.1, "peak {peak}");
-    }
-
-    #[test]
-    fn zero_shift_is_transparent() {
-        let mut shifter = FrequencyShift::new(48_000.0, [0.0, 1.0]);
-        let delay = shifter.latency_samples();
-        assert_eq!(delay, DELAY);
-        let inputs: Vec<f32> = (0..120).map(|n| (n as f32 * 0.1).sin()).collect();
-        let outputs: Vec<[f32; 2]> = inputs
-            .iter()
-            .map(|&x| shifter.process_sample([x, -x]))
-            .collect();
-        for n in delay..inputs.len() {
-            assert!(
-                (outputs[n][0] - inputs[n - delay]).abs() < 1e-6
-                    && (outputs[n][1] + inputs[n - delay]).abs() < 1e-6,
-                "frame {n}: expected ({}, {}), got {:?}",
-                inputs[n - delay],
-                -inputs[n - delay],
-                outputs[n]
+    fn render(node: &mut FrequencyShift, input: &[f32]) -> Vec<f32> {
+        let (mut left, mut right) = (vec![0.0; input.len()], vec![0.0; input.len()]);
+        for start in (0..input.len()).step_by(128) {
+            let span = start..(start + 128).min(input.len());
+            node.process_planar(
+                [&input[span.clone()], &input[span.clone()]],
+                [&mut left[span.clone()], &mut right[span]],
             );
         }
+        assert_eq!(left, right);
+        left
+    }
+
+    fn sine(hz: f64, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .map(|n| (TAU * hz * n as f64 / 48_000.0).sin() as f32)
+            .collect()
+    }
+
+    /// Amplitude of one frequency, over a whole number of seconds.
+    fn amplitude(signal: &[f32], hz: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, &x) in signal.iter().enumerate() {
+            let (s, c) = (TAU * hz * n as f64 / 48_000.0).sin_cos();
+            re += f64::from(x) * c;
+            im += f64::from(x) * s;
+        }
+        2.0 * re.hypot(im) / signal.len() as f64
+    }
+
+    #[test]
+    fn shifts_every_register_by_the_requested_hertz_without_an_image() {
+        for (tone, shift) in [(60.0, 25.0), (440.0, 200.0), (6_000.0, -700.0)] {
+            let mut node = FrequencyShift::new(48_000.0, [shift, 1.0]);
+            let out = render(&mut node, &sine(tone, 96_000));
+            let steady = &out[48_000..];
+            let wanted = amplitude(steady, tone + f64::from(shift));
+            let image = amplitude(steady, tone - f64::from(shift));
+            assert!(
+                (wanted - 1.0).abs() < 0.01,
+                "{tone} Hz came out at {wanted}"
+            );
+            assert!(image < 0.003, "{tone} Hz left an image of {image}");
+        }
+    }
+
+    #[test]
+    fn zero_shift_is_transparent_after_the_reported_latency() {
+        let mut node = FrequencyShift::new(48_000.0, [0.0, 1.0]);
+        let latency = node.latency_samples();
+        let input = sine(500.0, 512);
+        let out = render(&mut node, &input);
+        assert_eq!(out[latency..], input[..512 - latency]);
+    }
+
+    #[test]
+    fn falls_silent_after_its_input() {
+        let mut node = FrequencyShift::new(48_000.0, [120.0, 1.0]);
+        render(&mut node, &sine(80.0, 9_600));
+        render(&mut node, &vec![0.0; 48_000]);
+        assert!(node.sleep.skip(0.0));
     }
 }

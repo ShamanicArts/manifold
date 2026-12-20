@@ -49,7 +49,7 @@ impl Allpass2 {
 struct HilbertChannel {
     a: [Allpass2; 4],
     b: [Allpass2; 4],
-    prev_b: f64,
+    prev_a: f64,
 }
 
 impl HilbertChannel {
@@ -63,9 +63,12 @@ impl HilbertChannel {
         for (ap, &c) in self.b.iter_mut().zip(&COEFF_B) {
             yb = ap.tick(yb, c * c);
         }
-        let q = self.prev_b;
-        self.prev_b = yb;
-        (ya, q)
+        // Branch A carries the 1-sample delay (Niemitalo 2001): `prev_a` lags `yb`
+        // by 90 deg, so returning `(i = yb, q = prev_a)` makes `i*cos - q*sin`
+        // select the upper sideband for positive `shift_hz` with >50 dB rejection.
+        let q = self.prev_a;
+        self.prev_a = ya;
+        (yb, q)
     }
 
     fn reset(&mut self) {
@@ -75,7 +78,7 @@ impl HilbertChannel {
         for ap in &mut self.b {
             ap.reset();
         }
-        self.prev_b = 0.0;
+        self.prev_a = 0.0;
     }
 }
 
@@ -260,8 +263,7 @@ impl HarmonicFmShifter {
 
             // Pitch-tracked phase modulation of the analytic signal!
             let mod_angle = self.shift_phase + fm_depth * 3.2 * self.fm_phase.sin();
-            let c_osc = mod_angle.cos();
-            let s_osc = mod_angle.sin();
+            let (s_osc, c_osc) = mod_angle.sin_cos();
 
             let (il, ql) = self.hilbert[0].tick(f64::from(xl));
             let wl = (il * c_osc - ql * s_osc) as f32;
@@ -302,6 +304,60 @@ mod tests {
         assert!(
             diff_rms > 0.2,
             "expected strong pitch-locked harmonic/FM shift, diff={diff_rms}"
+        );
+    }
+
+    #[test]
+    fn hilbert_quadrature_suppresses_unwanted_sideband() {
+        let sr = 48_000.0;
+        let frames = 48_000;
+        let f0 = 440.0f64;
+        // Shift up by +12 st (ratio 1.0 -> +f0 -> 880 Hz), zero FM.
+        let input: Vec<f32> = (0..frames)
+            .map(|i| (TAU * f0 * i as f64 / sr as f64).sin() as f32)
+            .collect();
+        let det = vec![f0 as f32; frames];
+        let mut s = HarmonicFmShifter::new(sr, [12.0, 1.0, 0.0, 1.0]);
+        let mut out_l = vec![0.0f32; frames];
+        let mut outs = [&mut out_l[..]];
+        s.process_planar(&[&input], Some(&det), None, None, None, &mut outs);
+
+        let steady = &out_l[12_000..];
+        let amp = |hz: f64| -> f64 {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (n, &x) in steady.iter().enumerate() {
+                let (sn, cs) = (TAU * hz * n as f64 / sr as f64).sin_cos();
+                re += f64::from(x) * cs;
+                im += f64::from(x) * sn;
+            }
+            2.0 * re.hypot(im) / steady.len() as f64
+        };
+        let wanted = amp(880.0);
+        // Unwanted lower sideband at 440 - 440 = DC (or check 220 Hz +12 st -> 440 vs DC, use +7 st!)
+        assert!(wanted > 0.95, "wanted shifted tone too weak: {wanted}");
+
+        // Check +7 st shift (440 -> ~659.25 Hz, unwanted image at ~220.75 Hz).
+        let mut s2 = HarmonicFmShifter::new(sr, [7.0, 1.0, 0.0, 1.0]);
+        let mut out2 = vec![0.0f32; frames];
+        let mut outs2 = [&mut out2[..]];
+        s2.process_planar(&[&input], Some(&det), None, None, None, &mut outs2);
+        let steady2 = &out2[12_000..];
+        let amp2 = |hz: f64| -> f64 {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (n, &x) in steady2.iter().enumerate() {
+                let (sn, cs) = (TAU * hz * n as f64 / sr as f64).sin_cos();
+                re += f64::from(x) * cs;
+                im += f64::from(x) * sn;
+            }
+            2.0 * re.hypot(im) / steady2.len() as f64
+        };
+        let shift_hz = f0 * (2.0_f64.powf(7.0 / 12.0) - 1.0);
+        let upper = amp2(f0 + shift_hz);
+        let lower = amp2(f0 - shift_hz);
+        assert!(upper > 0.95, "expected upper sideband ~1.0, got {upper}");
+        assert!(
+            lower < 0.01,
+            "unwanted lower sideband leaked (Hilbert quadrature broken): {lower}"
         );
     }
 }

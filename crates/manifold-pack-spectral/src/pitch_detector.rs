@@ -2,21 +2,31 @@
 //!
 //! Uses a zero-allocation normalized YIN cumulative mean normalized difference
 //! function (CMNDF) with parabolic sub-sample interpolation and built-in
-//! portamento/glide smoothing. Outputs `freqHz`, `midiNote`, `confidence`, and
+//! portamento/glide smoothing. Analysis runs near 24 kHz, which fits the longest
+//! period `minHz` can ask for (40 Hz) in the window. Outputs `freqHz`, `midiNote`, `confidence`, and
 //! voiced `gate` control streams.
 
 pub const DEFAULTS: [f32; 4] = [65.0, 1000.0, 0.18, 12.0];
 
-const ANALYSIS_WIN: usize = 1024;
-const HALF_WIN: usize = ANALYSIS_WIN / 2;
+/// Longest period searched and number of samples compared, at the analysis rate.
+const MAX_PERIOD: usize = 640;
+const COMPARED: usize = 512;
+const HISTORY: usize = MAX_PERIOD + COMPARED;
 const HOP_SIZE: usize = 128;
+const REFERENCE_HZ: f64 = 440.0;
 
 pub struct PitchDetector {
     sample_rate: f64,
-    ring: [f32; ANALYSIS_WIN],
-    work: [f32; ANALYSIS_WIN],
-    cmndf: [f32; HALF_WIN],
-    write_pos: usize,
+    /// Input samples per analysis sample, and the filter that makes that safe.
+    decimation: usize,
+    skipped: usize,
+    low_pass: [f32; 4],
+    low_pass_gain: f32,
+    history: [f32; HISTORY],
+    cmndf: [f32; MAX_PERIOD + 1],
+    /// Analysis samples gathered since the last hop.
+    pending: [f32; HOP_SIZE + 1],
+    filled: usize,
     hop_counter: usize,
 
     min_hz: f32,
@@ -25,26 +35,51 @@ pub struct PitchDetector {
     glide_ms: f32,
 
     detected_hz: f64,
-    smoothed_hz: f64,
+    /// Output pitch in octaves from 440 Hz: gliding is linear in pitch.
+    octaves: f64,
     confidence: f32,
     voiced_gate: f32,
 }
 
+/// Sum of squared differences, in lanes the compiler can vectorise.
+fn squared_difference(a: &[f32], b: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; 8];
+    for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        for lane in 0..8 {
+            let difference = a[lane] - b[lane];
+            lanes[lane] += difference * difference;
+        }
+    }
+    lanes.iter().sum()
+}
+
 impl PitchDetector {
     pub fn new(sample_rate: f32, params: [f32; 4]) -> Self {
+        let sample_rate = (sample_rate as f64).max(8_000.0);
+        let decimation = ((sample_rate / 24_000.0).round() as usize).max(1);
         let mut s = Self {
-            sample_rate: (sample_rate as f64).max(8_000.0),
-            ring: [0.0; ANALYSIS_WIN],
-            work: [0.0; ANALYSIS_WIN],
-            cmndf: [1.0; HALF_WIN],
-            write_pos: 0,
+            sample_rate,
+            decimation,
+            skipped: 0,
+            low_pass: [0.0; 4],
+            low_pass_gain: if decimation == 1 {
+                1.0
+            } else {
+                // Four poles at 5 kHz: the fundamental and the partials that define
+                // the period pass, what would fold back does not.
+                (1.0 - (-std::f64::consts::TAU * 5_000.0 / sample_rate).exp()) as f32
+            },
+            history: [0.0; HISTORY],
+            cmndf: [1.0; MAX_PERIOD + 1],
+            pending: [0.0; HOP_SIZE + 1],
+            filled: 0,
             hop_counter: 0,
             min_hz: 65.0,
             max_hz: 1000.0,
             threshold: 0.18,
             glide_ms: 12.0,
             detected_hz: 220.0,
-            smoothed_hz: 220.0,
+            octaves: -1.0,
             confidence: 0.0,
             voiced_gate: 0.0,
         };
@@ -90,60 +125,75 @@ impl PitchDetector {
     }
 
     pub fn reset(&mut self) {
-        self.ring.fill(0.0);
-        self.work.fill(0.0);
+        self.history.fill(0.0);
         self.cmndf.fill(1.0);
-        self.write_pos = 0;
+        self.low_pass = [0.0; 4];
+        self.skipped = 0;
+        self.filled = 0;
         self.hop_counter = 0;
         self.detected_hz = 220.0;
-        self.smoothed_hz = 220.0;
+        self.octaves = -1.0;
         self.confidence = 0.0;
         self.voiced_gate = 0.0;
     }
 
     pub fn meter_band(&self, band: usize) -> Option<f32> {
         match band {
-            0 => Some(self.smoothed_hz as f32),
-            1 => Some((69.0 + 12.0 * (self.smoothed_hz / 440.0).log2()) as f32),
+            0 => Some((REFERENCE_HZ * self.octaves.exp2()) as f32),
+            1 => Some((69.0 + 12.0 * self.octaves) as f32),
             2 => Some(self.confidence),
             3 => Some(self.voiced_gate),
             _ => None,
         }
     }
 
-    fn run_yin(&mut self) {
-        // Linearize ring buffer oldest -> newest and compute energy
-        let mut energy = 0.0f32;
-        for i in 0..ANALYSIS_WIN {
-            let s = self.ring[(self.write_pos + i) & (ANALYSIS_WIN - 1)];
-            self.work[i] = s;
-            energy += s * s;
+    /// Band-limit, thin out and queue one input sample for the next analysis.
+    #[inline(always)]
+    fn feed(&mut self, sample: f32) {
+        let mut value = sample;
+        for stage in &mut self.low_pass {
+            *stage += (value - *stage) * self.low_pass_gain;
+            value = *stage;
         }
-        let rms = (energy / ANALYSIS_WIN as f32).sqrt();
+        self.pending[self.filled] = value;
+        self.skipped += 1;
+        if self.skipped >= self.decimation {
+            self.skipped = 0;
+            self.filled += 1;
+        }
+    }
+
+    fn run_yin(&mut self) {
+        self.history.copy_within(self.filled.., 0);
+        let end = HISTORY - self.filled;
+        self.history[end..].copy_from_slice(&self.pending[..self.filled]);
+        self.filled = 0;
+
+        let (recent, delayed) = self.history.split_at(COMPARED);
+        let energy: f32 = recent.iter().chain(delayed).map(|s| s * s).sum();
+        let rms = (energy / HISTORY as f32).sqrt();
         if rms < 0.004 {
             self.confidence *= 0.85;
             self.voiced_gate = 0.0;
             return;
         }
 
-        let min_tau = ((self.sample_rate / f64::from(self.max_hz.max(self.min_hz + 20.0))).floor()
-            as usize)
-            .clamp(4, HALF_WIN - 3);
-        let max_tau = ((self.sample_rate / f64::from(self.min_hz)).ceil() as usize)
-            .clamp(min_tau + 2, HALF_WIN - 2);
+        let rate = self.sample_rate / self.decimation as f64;
+        let min_tau = ((rate / f64::from(self.max_hz.max(self.min_hz + 20.0))).floor() as usize)
+            // One lag of margin, so a pitch at the limit still gets interpolated.
+            .saturating_sub(1)
+            .clamp(4, MAX_PERIOD - 3);
+        let max_tau =
+            ((rate / f64::from(self.min_hz)).ceil() as usize).clamp(min_tau + 2, MAX_PERIOD - 1);
 
         // Difference function + cumulative mean normalized difference (CMNDF)
-        // Step by 2 in inner sum for 2x speedup with negligible sub-cent error
         self.cmndf[0] = 1.0;
         let mut running_sum = 0.0f32;
         for tau in 1..=max_tau {
-            let mut diff = 0.0f32;
-            let mut j = 0usize;
-            while j < HALF_WIN {
-                let d = self.work[j] - self.work[j + tau];
-                diff += d * d;
-                j += 2;
-            }
+            let diff = squared_difference(
+                &self.history[..COMPARED],
+                &self.history[tau..tau + COMPARED],
+            );
             running_sum += diff;
             self.cmndf[tau] = if running_sum > 1e-12 {
                 diff * (tau as f32) / running_sum
@@ -203,8 +253,8 @@ impl PitchDetector {
             best_tau as f64
         };
 
-        let hz = (self.sample_rate / refined_tau.max(2.0))
-            .clamp(f64::from(self.min_hz), f64::from(self.max_hz));
+        let hz =
+            (rate / refined_tau.max(2.0)).clamp(f64::from(self.min_hz), f64::from(self.max_hz));
         self.detected_hz = hz;
         self.confidence = (1.0 - self.cmndf[best_tau]).clamp(0.0, 1.0);
         self.voiced_gate = if self.confidence > 0.55 { 1.0 } else { 0.0 };
@@ -231,23 +281,21 @@ impl PitchDetector {
             1.0 - (-1.0 / (f64::from(self.glide_ms) * 0.001 * self.sample_rate)).exp()
         };
 
+        let mut target = (self.detected_hz / REFERENCE_HZ).log2();
         for i in 0..frames {
             let mono = 0.5 * (in_l[i] + in_r[i]);
-            self.ring[self.write_pos] = mono;
-            self.write_pos = (self.write_pos + 1) & (ANALYSIS_WIN - 1);
+            self.feed(if mono.is_finite() { mono } else { 0.0 });
             self.hop_counter += 1;
             if self.hop_counter >= HOP_SIZE {
                 self.hop_counter = 0;
                 self.run_yin();
+                target = (self.detected_hz / REFERENCE_HZ).log2();
             }
 
-            // Smooth in log-frequency space for musical portamento
-            let cur_log = self.smoothed_hz.max(20.0).ln();
-            let tgt_log = self.detected_hz.max(20.0).ln();
-            self.smoothed_hz = (cur_log + glide_coeff * (tgt_log - cur_log)).exp();
-
-            let hz_f32 = self.smoothed_hz as f32;
-            let midi_f32 = (69.0 + 12.0 * (self.smoothed_hz / 440.0).log2()) as f32;
+            self.octaves += glide_coeff * (target - self.octaves);
+            let hz_f32 =
+                REFERENCE_HZ as f32 * manifold_node::dsp_math::fast_exp2(self.octaves as f32);
+            let midi_f32 = (69.0 + 12.0 * self.octaves) as f32;
             if let Some(ref mut out) = freq_out
                 && i < out.len()
             {
@@ -308,6 +356,32 @@ mod tests {
                 "expected MIDI ~{expect_midi}, got {final_midi}"
             );
             assert!(g_out[frames - 1] > 0.5, "expected voiced gate high");
+        }
+    }
+
+    #[test]
+    fn tracks_every_register_within_five_cents() {
+        for sample_rate in [44_100.0f32, 48_000.0, 96_000.0] {
+            for hz in [41.2f32, 55.0, 82.4, 146.8, 440.0, 987.8] {
+                let mut node = PitchDetector::new(sample_rate, [40.0, 1000.0, 0.18, 2.0]);
+                let saw: Vec<f32> = (0..sample_rate as usize / 2)
+                    .map(|i| {
+                        let phase = std::f32::consts::TAU * hz * i as f32 / sample_rate;
+                        (1..=6)
+                            .map(|k| (phase * k as f32).sin() / k as f32)
+                            .sum::<f32>()
+                            * 0.3
+                    })
+                    .collect();
+                node.process_block(&[&saw], None, None, None, None);
+                let found = node.meter_band(0).unwrap();
+                let cents = 1200.0 * (found / hz).log2();
+                assert!(
+                    cents.abs() < 5.0,
+                    "{hz} Hz at {sample_rate}: {found}, {cents} cents"
+                );
+                assert_eq!(node.meter_band(3), Some(1.0));
+            }
         }
     }
 }

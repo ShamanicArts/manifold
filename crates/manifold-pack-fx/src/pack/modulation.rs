@@ -45,7 +45,7 @@ impl CustomNodeFactory for ChorusFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(ChorusNode(
-            crate::chorus::Chorus::new(sr, max_frames, crate::chorus::defaults()),
+            crate::chorus::Chorus::new(sr, crate::chorus::defaults()),
             tail_for_seconds(sr, 0.5),
         )))
     }
@@ -232,7 +232,7 @@ impl CustomNodeFactory for PitchShifterFactory {
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
         Ok(Box::new(PitchShifterNode(
-            crate::pitch_shifter::PitchShifter::new(sr, max_frames, crate::pitch_shifter::DEFAULTS),
+            crate::pitch_shifter::PitchShifter::new(sr, crate::pitch_shifter::DEFAULTS),
             tail_for_seconds(sr, 0.5),
         )))
     }

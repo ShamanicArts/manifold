@@ -1,4 +1,12 @@
-//! Two-head time-domain PitchShifterNode port with a prepared stereo ring.
+//! Time-domain pitch shifter with waveform-aligned splices.
+//!
+//! The reader itself lives in [`crate::splicer`]; this node adds the band limit
+//! that keeps upward shifts alias-free, pitched feedback and the dry/wet mix.
+
+use crate::ring::{Clock, Ring};
+use crate::splicer::{BandLimiter, Splicer};
+use crate::tail::{SleepGate, block_peak, glide, glide_coefficient, soft_ceiling};
+use manifold_node::dsp_math::fast_exp2;
 
 pub const PARAM_COUNT: usize = 4;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, 80.0, 0.0, 1.0];
@@ -15,75 +23,54 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-#[derive(Clone, Copy, Default)]
-struct Head {
-    read_pos: f32,
-    age: f32,
-}
-
 pub struct PitchShifter {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; PARAM_COUNT],
     smooth: f32,
-    ring: [Vec<f32>; 2],
-    stamps: Vec<u64>,
-    generation: u64,
-    write_index: usize,
-    heads: [[Head; 2]; 2],
+    rings: [Ring; 2],
+    clock: Clock,
+    splicer: Splicer,
+    band_limit: BandLimiter,
+    gate: SleepGate,
     dormant_bypass: bool,
-    silent_samples: usize,
 }
 
 impl PitchShifter {
-    pub fn new(sample_rate: f32, max_frames: usize, params: [f32; PARAM_COUNT]) -> Self {
+    pub fn new(sample_rate: f32, params: [f32; PARAM_COUNT]) -> Self {
         let rate = if sample_rate > 1.0 {
             sample_rate
         } else {
             44_100.0
         };
-        let size = (rate as usize * 2).saturating_add(max_frames.max(64));
         let mut target = DEFAULTS;
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut target, id as u32, value);
         }
-        let mut node = Self {
+        let longest_window = LIMITS[1].1 * 0.001 * rate;
+        let reach = Splicer::headroom(rate, longest_window, 4.0, longest_window);
+        Self {
             sample_rate: rate,
             target,
             current: target,
-            smooth: ((1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32).clamp(0.0001, 1.0),
-            ring: [vec![0.0; size], vec![0.0; size]],
-            stamps: vec![0; size],
-            generation: 1,
-            write_index: 0,
-            heads: [[Head::default(); 2]; 2],
+            smooth: glide_coefficient(rate, 0.01),
+            rings: [Ring::new(reach), Ring::new(reach)],
+            clock: Clock::default(),
+            splicer: Splicer::new(rate, reach),
+            band_limit: BandLimiter::new(rate),
+            gate: SleepGate::new(),
             dormant_bypass: false,
-            silent_samples: size,
-        };
-        node.reset_state();
-        node
+        }
     }
 
-    fn reset_state(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.stamps.fill(0);
-            self.generation = 1;
+    fn clear_history(&mut self) {
+        self.clock.clear();
+        for ring in &mut self.rings {
+            ring.seal(self.clock);
         }
-        self.write_index = 0;
-        self.silent_samples = self.stamps.len();
-        let window = (self.current[1] * 0.001 * self.sample_rate)
-            .clamp(32.0, (self.stamps.len() / 4) as f32);
-        for heads in &mut self.heads {
-            heads[0] = Head {
-                age: 0.0,
-                read_pos: -window,
-            };
-            heads[1] = Head {
-                age: window * 0.5,
-                read_pos: -window * 0.5,
-            };
-        }
+        self.splicer.reset();
+        self.band_limit.reset();
+        self.gate.reset();
     }
 
     pub fn reset(&mut self) {
@@ -96,7 +83,7 @@ impl PitchShifter {
             set_value(&mut self.target, id as u32, value);
         }
         self.current = self.target;
-        self.reset_state();
+        self.clear_history();
         self.dormant_bypass = false;
     }
 
@@ -109,132 +96,63 @@ impl PitchShifter {
         set_value(&mut self.target, id, value)
     }
 
-    fn read_delay(&self, channel: usize, position: f32) -> f32 {
-        let size = self.stamps.len();
-        let mut wrapped = position;
-        while wrapped < 0.0 {
-            wrapped += size as f32;
-        }
-        while wrapped >= size as f32 {
-            wrapped -= size as f32;
-        }
-        let first = wrapped as usize;
-        let second = (first + 1) % size;
-        let fraction = wrapped - first as f32;
-        let a = if self.stamps[first] == self.generation {
-            self.ring[channel][first]
-        } else {
-            0.0
-        };
-        let b = if self.stamps[second] == self.generation {
-            self.ring[channel][second]
-        } else {
-            0.0
-        };
-        a + (b - a) * fraction
-    }
-
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         let dormant = self.target[3] <= 1.0e-4
             && self.current[3] <= 1.0e-4
             && self.target[2] <= 1.0e-4
             && self.current[2] <= 1.0e-4;
+        if dormant != self.dormant_bypass {
+            self.clear_history();
+            self.dormant_bypass = dormant;
+        }
         if dormant {
-            if !self.dormant_bypass {
-                self.reset_state();
-                self.dormant_bypass = true;
-            }
-            out_l.copy_from_slice(in_l);
-            out_r.copy_from_slice(in_r);
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
             return;
         }
-        if self.dormant_bypass {
-            self.reset_state();
-            self.dormant_bypass = false;
-        }
-        let size = self.stamps.len();
-        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
-        let mut in_peak = 0.0f32;
-        for i in 0..frames {
-            let a = in_l[i].abs().max(in_r[i].abs());
-            if a > in_peak {
-                in_peak = a;
-            }
-        }
-        if in_peak <= 1e-7 && self.silent_samples >= size {
+        let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        if self.gate.skip(input_peak) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.current = self.target;
             return;
         }
-
-        let smooth_needed =
-            (0..PARAM_COUNT).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
-        let mut cached_ratio = manifold_node::dsp_math::fast_exp2(self.current[0] * (1.0 / 12.0));
-        let mut out_peak = 0.0f32;
-        let size_f = size as f32;
+        let gliding = self.current != self.target;
+        let mut ratio = fast_exp2(self.current[0] * (1.0 / 12.0));
+        self.band_limit.set_ratio(ratio);
+        let mut activity = input_peak;
         for frame in 0..frames {
-            if smooth_needed {
+            if gliding {
                 for id in 0..PARAM_COUNT {
-                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+                    glide(&mut self.current[id], self.target[id], self.smooth, 1e-5);
                 }
-                cached_ratio = manifold_node::dsp_math::fast_exp2(self.current[0] * (1.0 / 12.0));
+                ratio = fast_exp2(self.current[0] * (1.0 / 12.0));
             }
-            let window =
-                (self.current[1] * 0.001 * self.sample_rate).clamp(32.0, (size / 4) as f32);
-            let inv_window = 1.0 / window;
-            let ratio = cached_ratio;
+            let [_, window_ms, feedback, mix] = self.current;
+            let window = window_ms * 0.001 * self.sample_rate;
+            let wet = self
+                .splicer
+                .read(&self.rings, self.clock, ratio, window, window);
             let dry = [in_l[frame], in_r[frame]];
-            let mut wet_channels = [0.0; 2];
-            for ch in 0..2 {
-                let mut wet = 0.0;
-                let mut gain_sum = 0.0;
-                for h in 0..2 {
-                    let head = &mut self.heads[ch][h];
-                    if head.age >= window {
-                        head.age -= window;
-                        head.read_pos = self.write_index as f32 - window;
-                    }
-                    let normalized_age = head.age * inv_window;
-                    let envelope = 1.0 - (2.0 * normalized_age.clamp(0.0, 1.0) - 1.0).abs();
-                    let position = head.read_pos;
-                    let sample = self.read_delay(ch, position);
-                    wet += sample * envelope;
-                    gain_sum += envelope;
-                    let head = &mut self.heads[ch][h];
-                    head.read_pos += ratio;
-                    while head.read_pos >= size_f {
-                        head.read_pos -= size_f;
-                    }
-                    while head.read_pos < 0.0 {
-                        head.read_pos += size_f;
-                    }
-                    head.age += 1.0;
-                }
-                if gain_sum > 0.0001 {
-                    wet /= gain_sum;
-                }
-                self.ring[ch][self.write_index] = dry[ch] + wet * self.current[2];
-                wet_channels[ch] = wet;
+            let mut mono = 0.0;
+            for channel in 0..2 {
+                let fed = soft_ceiling(dry[channel] + wet[channel] * feedback, 1.5, 3.0);
+                let limited = self.band_limit.process(channel, fed);
+                self.rings[channel].put(self.clock, limited);
+                mono += limited;
             }
-            self.stamps[self.write_index] = self.generation;
-            self.write_index += 1;
-            if self.write_index >= size {
-                self.write_index = 0;
-            }
-            let dry_mix = 1.0 - self.current[3];
-            let ol = dry[0] * dry_mix + wet_channels[0] * self.current[3];
-            let or = dry[1] * dry_mix + wet_channels[1] * self.current[3];
-            out_l[frame] = ol;
-            out_r[frame] = or;
-            out_peak = out_peak.max(ol.abs().max(or.abs()));
+            self.splicer.feed(mono);
+            self.clock.advance(1);
+            out_l[frame] = dry[0] + (wet[0] - dry[0]) * mix;
+            out_r[frame] = dry[1] + (wet[1] - dry[1]) * mix;
+            activity = activity.max(wet[0].abs().max(wet[1].abs()));
         }
-        if in_peak > 1e-7 || out_peak > 1e-7 {
-            self.silent_samples = 0;
-        } else {
-            self.silent_samples = self.silent_samples.saturating_add(frames).min(size);
+        let memory = self.rings[0].max_delay() as usize;
+        if self.gate.settle(activity, frames, memory) {
+            self.clear_history();
         }
     }
 }
@@ -242,9 +160,10 @@ impl PitchShifter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn dormant_bypass_discards_old_delay_history() {
-        let mut node = PitchShifter::new(48_000.0, 128, [12.0, 40.0, 0.0, 1.0]);
+        let mut node = PitchShifter::new(48_000.0, [12.0, 40.0, 0.0, 1.0]);
         let source = [0.3; 128];
         let silence = [0.0; 128];
         let mut left = [0.0; 128];
@@ -257,5 +176,67 @@ mod tests {
         node.process_planar([&silence, &silence], [&mut left, &mut right]);
         assert_eq!(left, silence);
         assert_eq!(right, silence);
+    }
+
+    /// Residual of `signal` after removing a least-squares sine at `hz`, in dB.
+    fn residual_db(signal: &[f32], hz: f64) -> f64 {
+        let w = std::f64::consts::TAU * hz / 48_000.0;
+        let (mut s, mut c, mut total) = (0.0, 0.0, 0.0);
+        for (i, &x) in signal.iter().enumerate() {
+            let (sin, cos) = (w * i as f64).sin_cos();
+            s += f64::from(x) * sin;
+            c += f64::from(x) * cos;
+            total += f64::from(x).powi(2);
+        }
+        let tone = 2.0 * (s * s + c * c) / signal.len() as f64;
+        10.0 * ((total - tone).max(1e-12) / total).log10()
+    }
+
+    fn shift_sine(semitones: f32, hz: f64) -> Vec<f32> {
+        let mut node = PitchShifter::new(48_000.0, [semitones, 80.0, 0.0, 1.0]);
+        let n = 48_000;
+        let input: Vec<f32> = (0..n)
+            .map(|i| 0.5 * (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin() as f32)
+            .collect();
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        node.process_planar([&input, &input], [&mut l, &mut r]);
+        l[24_000..].to_vec()
+    }
+
+    #[test]
+    fn a_sustained_note_shifts_to_one_clean_note() {
+        for (semitones, hz) in [(12.0, 220.0), (7.0, 330.0), (-12.0, 440.0), (3.0, 97.0)] {
+            let out = shift_sine(semitones, hz);
+            let wanted = hz * 2f64.powf(f64::from(semitones) / 12.0);
+            let residual = residual_db(&out, wanted);
+            assert!(
+                residual < -24.0,
+                "{hz} Hz at {semitones} st leaves {residual:.1} dB of splice residue"
+            );
+        }
+    }
+
+    #[test]
+    fn content_shifted_past_nyquist_is_removed_not_folded() {
+        // 15 kHz up an octave belongs at 30 kHz; unfiltered it folds to 18 kHz.
+        let out = shift_sine(12.0, 15_000.0);
+        let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+        assert!(rms < 0.06, "folded residue {rms}");
+    }
+
+    #[test]
+    fn extreme_shifts_and_feedback_stay_finite_then_sleep() {
+        for semitones in [-24.0, 24.0] {
+            let mut node = PitchShifter::new(48_000.0, [semitones, 200.0, 0.8, 1.0]);
+            let hot: [f32; 128] = std::array::from_fn(|i| if i % 37 < 18 { 0.9 } else { -0.9 });
+            let quiet = [0.0; 128];
+            let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+            for block in 0..20_000 {
+                let input = if block < 800 { &hot } else { &quiet };
+                node.process_planar([input, input], [&mut l, &mut r]);
+                assert!(l.iter().chain(&r).all(|s| s.is_finite() && s.abs() < 5.0));
+            }
+            assert!(node.gate.skip(0.0), "{semitones} st tail never slept");
+        }
     }
 }
