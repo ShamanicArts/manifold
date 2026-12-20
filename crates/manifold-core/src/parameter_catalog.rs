@@ -186,7 +186,7 @@ const CV_MATH: [ParameterSpec; 2] = [
     p(1, -1_000_000.0, 1_000_000.0, 0.0, false),
 ];
 const CV_CURVE: [ParameterSpec; 2] = [p(0, 0.0, 4.0, 0.0, true), p(1, 0.0, 1.0, 1.0, false)];
-const CV_SELECT: [ParameterSpec; 1] = [p(0, 0.0, 3.0, 0.0, true)];
+const CV_SELECT: [ParameterSpec; 1] = [p(0, 0.0, 7.0, 0.0, true)];
 const AUDIO_SWITCH: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.0, true)];
 const MIDI_SWITCH: [ParameterSpec; 1] = [p(0, 0.0, 1.0, 0.0, true)];
 const MIDI_CHANNEL_SPLIT: [ParameterSpec; 1] = [p(0, 0.0, 15.0, 0.0, true)];

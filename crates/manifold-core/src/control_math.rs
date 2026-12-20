@@ -157,14 +157,14 @@ impl CvCurve {
     }
 }
 
-/// Routes one of four control inputs to the output.
+/// Routes one of eight control inputs to the output.
 pub struct CvSelect {
     index: u32,
     output: f32,
     selected: u32,
 }
 
-pub const SELECT_INPUTS: usize = 4;
+pub const SELECT_INPUTS: usize = 8;
 
 impl CvSelect {
     pub fn new(index: u32) -> Self {
@@ -713,10 +713,15 @@ mod tests {
     #[test]
     fn select_routes_by_index_and_control() {
         let mut select = CvSelect::new(1);
-        assert_eq!(select.process_sample([1.0, 2.0, 3.0, 4.0], 0.0), 2.0);
-        assert_eq!(select.process_sample([1.0, 2.0, 3.0, 4.0], 2.0), 4.0);
-        assert_eq!(select.process_sample([1.0, 2.0, 3.0, 4.0], 9.0), 4.0);
-        assert_eq!(select.process_sample([1.0, 2.0, 3.0, 4.0], -5.0), 1.0);
+        let vals = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        assert_eq!(select.process_sample(vals, 0.0), 2.0);
+        assert_eq!(select.process_sample(vals, 2.0), 4.0);
+        assert_eq!(select.process_sample(vals, 6.0), 8.0);
+        assert_eq!(select.process_sample(vals, 15.0), 8.0);
+        assert_eq!(select.process_sample(vals, -5.0), 1.0);
+        assert!(select.set_parameter(0, 7.0));
+        assert!(!select.set_parameter(0, 8.0));
+        assert_eq!(select.process_sample(vals, 0.0), 8.0);
     }
 
     #[test]

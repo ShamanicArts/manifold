@@ -1519,8 +1519,8 @@ fn utility_kinds_declare_their_ports() {
         }
     }
     let select = NodeKind::CvSelect { index: 0 };
-    assert_eq!(select.signal_input_count(), 5);
-    assert_eq!(select.input_port_name(4).as_deref(), Some("select"));
+    assert_eq!(select.signal_input_count(), 9);
+    assert_eq!(select.input_port_name(8).as_deref(), Some("select"));
     let switch = NodeKind::AudioSwitch { select: 0 };
     assert_eq!(switch.input_signal(0), SignalKind::Audio);
     assert_eq!(switch.input_signal(1), SignalKind::Audio);

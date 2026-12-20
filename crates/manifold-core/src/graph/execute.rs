@@ -1275,7 +1275,16 @@ impl ExecutionPlan {
                     }
                 }
                 Kernel::CvSelect(node) => {
-                    let inputs = [source(0, 0), source(1, 0), source(2, 0), source(3, 0)];
+                    let inputs = [
+                        source(0, 0),
+                        source(1, 0),
+                        source(2, 0),
+                        source(3, 0),
+                        source(4, 0),
+                        source(5, 0),
+                        source(6, 0),
+                        source(7, 0),
+                    ];
                     let select = source(SELECT_INPUTS, 0);
                     for frame in 0..frames {
                         let out = node.process_sample(
@@ -1284,6 +1293,10 @@ impl ExecutionPlan {
                                 inputs[1][frame],
                                 inputs[2][frame],
                                 inputs[3][frame],
+                                inputs[4][frame],
+                                inputs[5][frame],
+                                inputs[6][frame],
+                                inputs[7][frame],
                             ],
                             select[frame],
                         );
