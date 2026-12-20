@@ -100,7 +100,7 @@ export const NODE_METADATA = {
   },
   'cv-select': {
     category: 'Modulation & CV',
-    description: 'Routes one of four control inputs to the output.',
+    description: 'Routes one of eight control inputs to the output.',
   },
   'cv-convert': {
     category: 'Modulation & CV',

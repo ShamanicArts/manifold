@@ -286,8 +286,8 @@ export declare const PORT_CATALOG: {
   readonly "cv-select": {
     readonly code: 86;
     readonly args: { readonly a: 0; };
-    readonly configuration: { readonly "select": { readonly argument: "a"; readonly min: 0; readonly max: 3; readonly default: 0 }; };
-    readonly inputs: readonly [{ readonly name: "in-1"; readonly signal: "control" }, { readonly name: "in-2"; readonly signal: "control" }, { readonly name: "in-3"; readonly signal: "control" }, { readonly name: "in-4"; readonly signal: "control" }, { readonly name: "select"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }];
+    readonly configuration: { readonly "select": { readonly argument: "a"; readonly min: 0; readonly max: 7; readonly default: 0 }; };
+    readonly inputs: readonly [{ readonly name: "in-1"; readonly signal: "control" }, { readonly name: "in-2"; readonly signal: "control" }, { readonly name: "in-3"; readonly signal: "control" }, { readonly name: "in-4"; readonly signal: "control" }, { readonly name: "in-5"; readonly signal: "control" }, { readonly name: "in-6"; readonly signal: "control" }, { readonly name: "in-7"; readonly signal: "control" }, { readonly name: "in-8"; readonly signal: "control" }, { readonly name: "select"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };

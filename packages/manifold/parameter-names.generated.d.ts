@@ -72,7 +72,7 @@ export interface NamedParameters {
   'cv-math': 'operation' | 'constant';
   /** shape [int 0..4, def 0], amount [0..1, def 1] */
   'cv-curve': 'shape' | 'amount';
-  /** select [int 0..3, def 0] */
+  /** select [int 0..7, def 0] */
   'cv-select': 'select';
   /** select [int 0..1, def 0] */
   'audio-switch': 'select';

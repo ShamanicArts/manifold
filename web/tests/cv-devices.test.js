@@ -99,3 +99,35 @@ test('the comparator trigger and gate are distinct routes that sound different',
   assert.ok(pulses.some((sample) => Math.abs(sample) > 0.01), 'the tone sounds');
   assert.ok(pulses.some((sample, index) => Math.abs(sample - gates[index]) > 0.001));
 });
+
+test('8-way cvSelect routes inputs 1 through 8 by select parameter and CV offset in Wasm', async () => {
+  const { createInstrument, controlValue, cvSelect, modulatedGain, oscillator } = await import(
+    '../../packages/manifold/index.js'
+  );
+  const { renderDevice } = await import('../../packages/manifold/headless.js');
+  const dev = createInstrument({ id: 'cv-select-8', name: 'CV Select 8' });
+  const osc = dev.add('osc', oscillator, { frequency: 220, waveform: 'sine', level: 1.0 });
+  const sel = dev.add('sel', cvSelect, { select: 0 });
+  const vca = dev.add('vca', modulatedGain, { base: 0, depth: 1 });
+  const levels = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85];
+  levels.forEach((val, idx) => {
+    const c = dev.add(`c${idx + 1}`, controlValue, { value: val });
+    dev.connect(c.outputs.out, sel.inputs[`in-${idx + 1}`]);
+  });
+  dev.connect(sel.outputs.out, vca.inputs.cv);
+  dev.chain(osc, vca, dev.outputs.audio);
+  dev.control('which', sel.parameters.select);
+
+  const r1 = await renderDevice(dev, { seconds: 0.05, controls: { which: 'In 1' } });
+  const r5 = await renderDevice(dev, { seconds: 0.05, controls: { which: 'In 5' } });
+  const r8 = await renderDevice(dev, { seconds: 0.05, controls: { which: 'In 8' } });
+  assert.ok(r1.stats.peak > 0.05, `In 1 audible peak=${r1.stats.peak}`);
+  assert.ok(
+    Math.abs(r5.stats.peak / r1.stats.peak - 5.0) < 0.05,
+    `In 5 ratio=${r5.stats.peak / r1.stats.peak}`,
+  );
+  assert.ok(
+    Math.abs(r8.stats.peak / r1.stats.peak - 8.5) < 0.05,
+    `In 8 ratio=${r8.stats.peak / r1.stats.peak}`,
+  );
+});

@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold-ui-web",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "license": "MIT",
   "publishConfig": {
     "access": "public"

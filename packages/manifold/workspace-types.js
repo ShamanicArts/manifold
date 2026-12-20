@@ -259,7 +259,13 @@ const NODE_PRESENTATION = {
   },
   'cv-select': {
     label: 'CV select',
-    parameters: [{ id: 0, label: 'Select', choices: ['In 1', 'In 2', 'In 3', 'In 4'] }],
+    parameters: [
+      {
+        id: 0,
+        label: 'Select',
+        choices: ['In 1', 'In 2', 'In 3', 'In 4', 'In 5', 'In 6', 'In 7', 'In 8'],
+      },
+    ],
   },
   'audio-switch': {
     label: 'Audio switch',

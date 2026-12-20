@@ -1292,7 +1292,7 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             name: "select",
             argument: 0,
             min: 0.0,
-            max: Some(3.0),
+            max: Some(7.0),
         }],
         "audio-switch" => &[ConstructorField {
             name: "select",

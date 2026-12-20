@@ -3044,7 +3044,7 @@ export const PORT_CATALOG = {
       "select": {
         "argument": "a",
         "default": 0.0,
-        "max": 3.0,
+        "max": 7.0,
         "min": 0.0
       }
     },
@@ -3063,6 +3063,22 @@ export const PORT_CATALOG = {
       },
       {
         "name": "in-4",
+        "signal": "control"
+      },
+      {
+        "name": "in-5",
+        "signal": "control"
+      },
+      {
+        "name": "in-6",
+        "signal": "control"
+      },
+      {
+        "name": "in-7",
+        "signal": "control"
+      },
+      {
+        "name": "in-8",
         "signal": "control"
       },
       {
@@ -3086,7 +3102,7 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 0,
-        "max": 3.0,
+        "max": 7.0,
         "min": 0.0
       }
     ]
