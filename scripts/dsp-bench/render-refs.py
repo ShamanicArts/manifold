@@ -236,6 +236,14 @@ def main():
                 "wetRaw": ub_w,
                 "stimulus": "break",
             })
+            manifest["audition"].append({
+                "family": "spectral",
+                "key": "f5_ref_rb_r3_vowel",
+                "label": "REF: Rubber Band R3 (+7 st Vowel, -F)",
+                "dryRef": "raw/ref/dry_vowel.wav",
+                "wetRaw": uv_w,
+                "stimulus": "vowel",
+            })
         except Exception as exc:
             print(f"[Ref CLI] Rubber Band skipped: {exc}")
 

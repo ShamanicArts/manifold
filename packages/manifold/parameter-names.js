@@ -156,6 +156,7 @@ export const PARAMETER_NAMES = {
     2: 'timeStretch',
     3: 'wetMix',
     4: 'fftOrder',
+    5: 'formantPreserve',
   },
   crossfader: {
     0: 'position',

@@ -137,6 +137,7 @@ const NODE_PRESENTATION = {
         choices: ['512', '1024', '2048', '4096'],
         choiceValues: [9, 10, 11, 12],
       },
+      { id: 5, label: 'Formant preserve' },
     ],
   },
   crossfader: {

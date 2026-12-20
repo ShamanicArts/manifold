@@ -13,6 +13,7 @@ import {
   analogFilter,
   reverb,
   fdnTank,
+  convolver,
   shimmer,
   foaEncoder,
   foaReverb,
@@ -562,6 +563,30 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
         buildMus: () => createReverbEngine({ id: 'f2-eng-room-mus', preset: 'room', mix: 0.35 }),
       },
       {
+        key: 'convolver_hall',
+        label: 'convolver (True-Stereo ConcertHall)',
+        buildIr: () =>
+          makeSimpleEffect('f2-conv-hall-ir', (fx) =>
+            fx.add('r', convolver, {
+              preset: 1,
+              highCutHz: 16000,
+              width: 1.0,
+              gainDb: 0.0,
+              mix: 1.0,
+            }),
+          ),
+        buildMus: () =>
+          makeSimpleEffect('f2-conv-hall-mus', (fx) =>
+            fx.add('r', convolver, {
+              preset: 1,
+              highCutHz: 16000,
+              width: 1.0,
+              gainDb: 0.0,
+              mix: 0.42,
+            }),
+          ),
+      },
+      {
         key: 'shimmer_macro',
         label: 'shimmer (+12 st macro)',
         buildIr: () =>
@@ -1100,6 +1125,43 @@ export async function renderBenchSuite({ outDir, families = null, breakWavPath =
               timeStretch: 1,
               wetMix: 1,
               fftOrder: 11,
+            }),
+          ),
+      },
+      {
+        key: 'phase_vocoder_formant',
+        label: 'phaseVocoder (Stretch + Formant Preserve, 2048)',
+        neutral: () =>
+          makeSimpleEffect('f5-pvf-0', (fx) =>
+            fx.add('p', phaseVocoder, {
+              mode: 'Stretch then resample',
+              pitchSemitones: 0,
+              timeStretch: 1,
+              wetMix: 1,
+              fftOrder: 11,
+              formantPreserve: 1,
+            }),
+          ),
+        up7: () =>
+          makeSimpleEffect('f5-pvf-7', (fx) =>
+            fx.add('p', phaseVocoder, {
+              mode: 'Stretch then resample',
+              pitchSemitones: 7,
+              timeStretch: 1,
+              wetMix: 1,
+              fftOrder: 11,
+              formantPreserve: 1,
+            }),
+          ),
+        down12: () =>
+          makeSimpleEffect('f5-pvf-m12', (fx) =>
+            fx.add('p', phaseVocoder, {
+              mode: 'Stretch then resample',
+              pitchSemitones: -12,
+              timeStretch: 1,
+              wetMix: 1,
+              fftOrder: 11,
+              formantPreserve: 1,
             }),
           ),
       },

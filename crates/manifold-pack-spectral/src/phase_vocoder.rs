@@ -9,9 +9,9 @@
 
 use crate::stereo_fft::{StereoFft, StereoSpectrum};
 
-pub const PARAM_COUNT: usize = 5;
-/// Mode, semitones, time stretch, wet mix, FFT order.
-pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, 0.0, 1.0, 0.0, 11.0];
+pub const PARAM_COUNT: usize = 6;
+/// Mode, semitones, time stretch, wet mix, FFT order, formant preserve.
+pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, 0.0, 1.0, 0.0, 11.0, 0.0];
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     if !value.is_finite() {
@@ -26,6 +26,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
         2 => value.clamp(0.25, 4.0),
         3 => value.clamp(0.0, 1.0),
         4 => value.round().clamp(9.0, 12.0),
+        5 => value.clamp(0.0, 1.0),
         _ => return false,
     };
     true
@@ -43,6 +44,7 @@ const MAX_LEAD_FRAMES: usize = 4;
 const WEIGHT_FLOOR: f32 = 0.25;
 
 pub struct PhaseVocoder {
+    sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current_pitch: f32,
     current_mix: f32,
@@ -58,8 +60,17 @@ pub struct PhaseVocoder {
     power: Vec<f32>,
     prev_power: Vec<f32>,
     flux_avg: f32,
+    /// Number of hops after startup or transient reset where isolated ±1 peak locking runs.
+    onset_lock_hops: usize,
     /// Accumulated rotation of each bin.
     rotation: Vec<f32>,
+    /// Preallocated scratch buffers for zero-alloc True-Envelope formant preservation.
+    log_mag: Vec<f32>,
+    env: Vec<f32>,
+    env_smooth: Vec<f32>,
+    env_primed: bool,
+    env_tmp: Vec<f32>,
+    prefix: Vec<f32>,
 
     input: [Vec<f32>; 2],
     input_write: usize,
@@ -100,6 +111,7 @@ impl PhaseVocoder {
         };
         let stereo = |len: usize| [vec![0.0; len], vec![0.0; len]];
         Self {
+            sample_rate: rate,
             target,
             current_pitch: target[1],
             current_mix: target[3],
@@ -117,7 +129,14 @@ impl PhaseVocoder {
             power: vec![0.0; bins],
             prev_power: vec![0.0; bins],
             flux_avg: 0.0,
+            onset_lock_hops: 24,
             rotation: vec![0.0; bins],
+            log_mag: vec![0.0; bins],
+            env: vec![0.0; bins],
+            env_smooth: vec![0.0; bins],
+            env_primed: false,
+            env_tmp: vec![0.0; bins],
+            prefix: vec![0.0; bins + 1],
             input: stereo(size * 2),
             input_write: 0,
             output: stereo(ring),
@@ -144,7 +163,10 @@ impl PhaseVocoder {
         self.previous.clear();
         self.prev_power.fill(0.0);
         self.flux_avg = 0.0;
+        self.onset_lock_hops = 24;
         self.rotation.fill(0.0);
+        self.env_smooth.fill(0.0);
+        self.env_primed = false;
         self.input_write = 0;
         self.read = 0;
         self.read_fraction = 0.0;
@@ -384,7 +406,7 @@ impl PhaseVocoder {
             (1.0, synthesis_hop / elapsed.max(1.0) - 1.0)
         };
         self.analyze_flux();
-        self.shift_spectrum(elapsed.max(1.0), shift, spread, sub_frac);
+        self.shift_spectrum(elapsed.max(1.0), shift, spread, sub_frac, pitch_ratio);
         std::mem::swap(&mut self.previous, &mut self.spectrum);
 
         let [left, right] = &mut self.work;
@@ -430,17 +452,149 @@ impl PhaseVocoder {
         }
         if total_energy > 1e-8 && self.flux_avg > 1e-6 && flux > self.flux_avg * 3.2 {
             self.rotation.fill(0.0);
+            self.onset_lock_hops = 6;
         }
         self.flux_avg = self.flux_avg * 0.85 + flux * 0.15;
     }
 
+    /// O(BINS) symmetric box filter using preallocated prefix sums (zero heap alloc).
+    fn box_smooth(src: &[f32], dst: &mut [f32], prefix: &mut [f32], radius: usize) {
+        let n = src.len();
+        prefix[0] = 0.0;
+        for i in 0..n {
+            prefix[i + 1] = prefix[i] + src[i];
+        }
+        for (i, slot) in dst.iter_mut().enumerate().take(n) {
+            let lo = i.saturating_sub(radius);
+            let hi = (i + radius + 1).min(n);
+            *slot = (prefix[hi] - prefix[lo]) / (hi - lo) as f32;
+        }
+    }
+
+    /// Zero-alloc iterative True-Envelope vocal-tract estimator (Röbel & Rodet, ICMC 2005)
+    /// using 2-pass triangular smoothing + temporal EMA across hops to prevent harmonic
+    /// scalloping and frame-to-frame bubbling on gliding high-F0 vocals.
+    fn compute_true_envelope(&mut self) {
+        let bins = self.power.len();
+        let peak_p = self.power.iter().copied().fold(0.0f32, f32::max);
+        let floor_p = (peak_p * 1e-6).max(1e-16);
+        for k in 0..bins {
+            let lm = 0.5 * (self.power[k].max(floor_p)).ln();
+            self.log_mag[k] = lm;
+            self.env[k] = lm;
+        }
+        // ~250 Hz half-width bridges harmonic valleys cleanly even up to F0 = 350-400 Hz
+        // so moving partials never scallop between odd/even harmonics while preserving
+        // broad vocal-tract formants (F1/F2/F3).
+        let radius = ((250.0 * self.size as f32 / self.sample_rate).round() as usize)
+            .clamp(3, (bins / 10).max(3));
+        for _ in 0..3 {
+            Self::box_smooth(&self.env, &mut self.env_tmp, &mut self.prefix, radius);
+            Self::box_smooth(&self.env_tmp, &mut self.env, &mut self.prefix, radius);
+            for k in 0..bins {
+                if self.log_mag[k] > self.env[k] {
+                    self.env[k] = self.log_mag[k];
+                }
+            }
+        }
+        Self::box_smooth(&self.env, &mut self.env_tmp, &mut self.prefix, radius);
+        Self::box_smooth(&self.env_tmp, &mut self.env, &mut self.prefix, radius);
+
+        // Temporal smoothing across hops (~20 ms time constant) eliminates watery
+        // frame-to-frame gain flutter without smearing syllable transitions.
+        if !self.env_primed || peak_p <= 1e-10 {
+            self.env_smooth.copy_from_slice(&self.env);
+            self.env_primed = peak_p > 1e-10;
+        } else {
+            let alpha = 0.28f32;
+            let keep = 1.0 - alpha;
+            for k in 0..bins {
+                self.env_smooth[k] = self.env_smooth[k] * keep + self.env[k] * alpha;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn sample_envelope(env: &[f32], pos: f32) -> f32 {
+        let last = (env.len() - 1) as f32;
+        let clamped = pos.clamp(0.0, last);
+        let i0 = clamped.floor() as usize;
+        let i1 = (i0 + 1).min(env.len() - 1);
+        let frac = clamped - i0 as f32;
+        env[i0] + (env[i1] - env[i0]) * frac
+    }
+
+    /// Apply temporally-smoothed True-Envelope formant restoration to `self.shifted`.
+    fn apply_formant_preserve(&mut self, pitch_ratio: f32) {
+        let fp = self.target[5];
+        if fp <= 1e-4 || (pitch_ratio - 1.0).abs() <= 1e-4 {
+            return;
+        }
+        self.compute_true_envelope();
+        let bins = self.power.len();
+        let bin_hz = self.sample_rate / self.size as f32;
+        // Vocal formants live below ~5.5 kHz; taper correction smoothly above 6 kHz
+        // so high-frequency air/sibilance isn't artificially pumped.
+        let taper_start = 6_000.0f32;
+        let taper_span = 4_000.0f32;
+        if self.mode == 0 {
+            let inv_ratio = 1.0 / pitch_ratio;
+            for k in 1..bins.saturating_sub(1) {
+                let freq = k as f32 * bin_hz;
+                let band_w = if freq <= taper_start {
+                    1.0
+                } else {
+                    (1.0 - (freq - taper_start) / taper_span).clamp(0.0, 1.0)
+                };
+                let src_env = Self::sample_envelope(&self.env_smooth, k as f32 * inv_ratio);
+                let gain = ((self.env_smooth[k] - src_env) * fp * band_w)
+                    .exp()
+                    .clamp(0.28, 3.2);
+                for channel in 0..2 {
+                    self.shifted.re[channel][k] *= gain;
+                    self.shifted.im[channel][k] *= gain;
+                }
+            }
+        } else {
+            let nyq = (bins - 1) as f32;
+            for k in 1..bins.saturating_sub(1) {
+                let dst = k as f32 * pitch_ratio;
+                let gain = if dst >= nyq {
+                    0.0
+                } else {
+                    let freq = dst * bin_hz;
+                    let band_w = if freq <= taper_start {
+                        1.0
+                    } else {
+                        (1.0 - (freq - taper_start) / taper_span).clamp(0.0, 1.0)
+                    };
+                    let dst_env = Self::sample_envelope(&self.env_smooth, dst);
+                    ((dst_env - self.env_smooth[k]) * fp * band_w)
+                        .exp()
+                        .clamp(0.28, 3.2)
+                };
+                for channel in 0..2 {
+                    self.shifted.re[channel][k] *= gain;
+                    self.shifted.im[channel][k] *= gain;
+                }
+            }
+        }
+    }
+
     /// Stereo-locked instantaneous-frequency phase propagation with:
-    /// - Monotonic-slope peak side-lobe phase locking so a harmonic's Hann main lobe
-    ///   self-heals after attack transients (0.0 dB level accuracy, >55 dB tone purity)
-    ///   without cross-contaminating closely spaced polyphonic chord peaks.
+    /// - Transient/startup-gated monotonic-slope ±1 peak locking (self-heals attacks
+    ///   while letting sustained polyphonic chords run pure per-bin phase propagation).
     /// - Exact sub-sample frame alignment (`exp(-j * k * bin_phase * sub_frac)`) in Mode 1.
     /// - 5-tap Hann-centered Dirichlet fractional-bin interpolation in Mode 0.
-    fn shift_spectrum(&mut self, elapsed: f32, shift: f32, spread: f32, sub_frac: f32) {
+    /// - Optional True-Envelope vocal formant preservation (`formantPreserve`).
+    fn shift_spectrum(
+        &mut self,
+        elapsed: f32,
+        shift: f32,
+        spread: f32,
+        sub_frac: f32,
+        pitch_ratio: f32,
+    ) {
         let bins = self.power.len();
         let bin_phase = std::f32::consts::TAU / self.size as f32;
         let inv_elapsed_bp = 1.0 / (elapsed * bin_phase);
@@ -473,19 +627,26 @@ impl PhaseVocoder {
             }
         }
 
-        // Step 2: lock ONLY isolated monotonic ±1 side-lobe bins (`pk > 4x` the ±2 bin)
-        // so single harmonics self-heal after startup/attack transients (0.0 dB level,
-        // >60 dB purity) without ever cross-contaminating closely spaced polyphonic chords.
+        // Step 2: lock monotonic ±1 side-lobe bins with a tight isolation threshold during
+        // steady sustain (`pk > 200x` the ±2 bin, i.e. >23 dB clear valley so closely spaced
+        // polyphonic chord partials stay pure per-bin for ~28-29 dB HNR) and a broader
+        // `4x` threshold during startup/transient hops (`onset_lock_hops > 0`).
+        let valley_ratio = if self.onset_lock_hops > 0 {
+            self.onset_lock_hops -= 1;
+            4.0
+        } else {
+            200.0
+        };
         for k in 2..bins.saturating_sub(2) {
             let pk = self.power[k];
             if pk <= 1e-12 || pk <= self.power[k - 1] || pk < self.power[k + 1] {
                 continue;
             }
             let r = self.rotation[k];
-            if self.power[k - 1] > self.power[k - 2] && pk > 4.0 * self.power[k - 2] {
+            if self.power[k - 1] > self.power[k - 2] && pk > valley_ratio * self.power[k - 2] {
                 self.rotation[k - 1] = r;
             }
-            if self.power[k + 1] > self.power[k + 2] && pk > 4.0 * self.power[k + 2] {
+            if self.power[k + 1] > self.power[k + 2] && pk > valley_ratio * self.power[k + 2] {
                 self.rotation[k + 1] = r;
             }
         }
@@ -509,6 +670,7 @@ impl PhaseVocoder {
                     self.shifted.im[channel][k] = re * sin + im * cos;
                 }
             }
+            self.apply_formant_preserve(pitch_ratio);
             return;
         }
 
@@ -594,6 +756,7 @@ impl PhaseVocoder {
                 }
             }
         }
+        self.apply_formant_preserve(pitch_ratio);
     }
 }
 
@@ -729,7 +892,7 @@ mod tests {
         let (left, right) = (tone(0.4), tone(-0.1));
         for mode in [0.0, 1.0] {
             for semitones in [-12.0f32, -5.0, 7.0, 12.0, 19.0] {
-                let out = render([mode, semitones, 1.0, 1.0, 11.0], [&left, &right]);
+                let out = render([mode, semitones, 1.0, 1.0, 11.0, 0.0], [&left, &right]);
                 let steady = &out[0][16_000..];
                 let rms = (steady.iter().map(|v| v * v).sum::<f32>() / steady.len() as f32).sqrt();
                 let level = 20.0 * (rms / (0.4 * 0.5f32.sqrt())).log10();
@@ -749,11 +912,58 @@ mod tests {
             .map(|n| 0.4 * (std::f32::consts::TAU * 440.0 * n as f32 / 48_000.0).sin())
             .collect();
         for stretch in [0.5, 1.5, 4.0] {
-            let out = render([1.0, 0.0, stretch, 1.0, 11.0], [&source, &source]);
+            let out = render([1.0, 0.0, stretch, 1.0, 11.0, 0.0], [&source, &source]);
             for block in out[0][8_192..].as_chunks::<4_800>().0 {
                 let rms = (block.iter().map(|v| v * v).sum::<f32>() / 4_800.0).sqrt();
                 assert!((rms / 0.283 - 1.0).abs() < 0.25, "stretch {stretch}: {rms}");
             }
+        }
+    }
+
+    #[test]
+    fn formant_preserve_anchors_vowel_envelope_on_upward_shift() {
+        // Synthesize a 150 Hz harmonic vowel with a strong F1 peak at 750 Hz (h5)
+        // and low energy at 1125 Hz (~500 Hz shifted up +7 st). With formantPreserve = 1,
+        // energy around 750 Hz must dominate energy around 1125 Hz after +7 st shifting.
+        let sr = 48_000.0f32;
+        let count = 32_768;
+        let f0 = 150.0f32;
+        let band_energy = |sig: &[f32], center_hz: f32| -> f32 {
+            let mut sum = 0.0f32;
+            for step in -3..=3 {
+                let f = center_hz + step as f32 * 35.0;
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for (n, &x) in sig.iter().enumerate() {
+                    let w = 0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / sig.len() as f64).cos();
+                    let a = std::f64::consts::TAU * f64::from(f) * n as f64 / f64::from(sr);
+                    re += f64::from(x) * w * a.cos();
+                    im -= f64::from(x) * w * a.sin();
+                }
+                sum += (re * re + im * im) as f32;
+            }
+            sum.sqrt()
+        };
+        let mut vowel = vec![0.0f32; count];
+        for k in 1..=30 {
+            let freq = k as f32 * f0;
+            // Sharp F1 formant centered at 750 Hz (BW 120 Hz)
+            let df = (freq - 750.0) / 120.0;
+            let amp = 0.25 / (1.0 + df * df).sqrt();
+            for (n, slot) in vowel.iter_mut().enumerate() {
+                *slot += amp * (std::f32::consts::TAU * freq * n as f32 / sr).sin();
+            }
+        }
+        for mode in [0.0f32, 1.0] {
+            let raw = render([mode, 7.0, 1.0, 1.0, 11.0, 0.0], [&vowel, &vowel]);
+            let preserved = render([mode, 7.0, 1.0, 1.0, 11.0, 1.0], [&vowel, &vowel]);
+            let raw_ratio = band_energy(&raw[0][12_000..], 750.0)
+                / band_energy(&raw[0][12_000..], 1_125.0).max(1e-9);
+            let fp_ratio = band_energy(&preserved[0][12_000..], 750.0)
+                / band_energy(&preserved[0][12_000..], 1_125.0).max(1e-9);
+            assert!(
+                fp_ratio > raw_ratio * 1.6,
+                "mode {mode}: formantPreserve=1 should restore F1 (750 vs 1125 Hz): raw={raw_ratio:.2}, preserved={fp_ratio:.2}"
+            );
         }
     }
 }

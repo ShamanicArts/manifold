@@ -138,7 +138,7 @@ impl MainVoiceBank {
             MainVoice {
                 player,
                 oscillator: Oscillator::new(sample_rate, 261.62555, 0.0, 0),
-                vocoder: PhaseVocoder::new(sample_rate, [0.0, 0.0, 1.0, 0.0, order as f32]),
+                vocoder: PhaseVocoder::new(sample_rate, [0.0, 0.0, 1.0, 0.0, order as f32, 0.0]),
                 ring_sample_to_wave: RingModulator::new(sample_rate, [120.0, 0.0, 0.0, 0.0, 0.0]),
                 ring_wave_to_sample: RingModulator::new(sample_rate, [120.0, 0.0, 0.0, 0.0, 0.0]),
                 wave_add: SineBank::new(sample_rate, add_wave_defaults),

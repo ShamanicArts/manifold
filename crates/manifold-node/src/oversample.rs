@@ -121,10 +121,22 @@ impl HalfBandTaps {
     /// `Σ_j taps[j] * (h[K - 1 - j] + h[K + j])` over a newest-first history.
     #[inline]
     fn symmetric_sum(&self, history: &[f32]) -> f32 {
+        use crate::simd::Simd4;
+
         let side = self.side;
-        let mut sum = 0.0;
-        for j in 0..side {
+        let mut acc = Simd4::zero();
+        let mut j = 0;
+        while j + 4 <= side {
+            let t = Simd4::load_slice(&self.taps[j..]);
+            let left = Simd4::load_slice_rev(&history[side - 4 - j..]);
+            let right = Simd4::load_slice(&history[side + j..]);
+            acc = t.mul_add(left + right, acc);
+            j += 4;
+        }
+        let mut sum = acc.hsum();
+        while j < side {
             sum += self.taps[j] * (history[side - 1 - j] + history[side + j]);
+            j += 1;
         }
         sum
     }
