@@ -164,37 +164,7 @@ impl Compressor {
             // Audio input is silent (e.g. idle sidechain ducker): keep detector envelope accurate
             // without running output gain math.
             for frame in 0..frames {
-                for detect in [key_left[frame], key_right[frame]] {
-                    let level = detect.abs();
-                    let target_reduction = if level > threshold_lin {
-                        (fast_lin_to_db(level) - threshold) * slope
-                    } else {
-                        0.0
-                    };
-                    if target_reduction > env {
-                        env = atk * env + inv_atk * target_reduction;
-                    } else {
-                        env = rel * env + inv_rel * target_reduction;
-                    }
-                }
-            }
-            self.envelope = if env < 1e-6 { 0.0 } else { env };
-            return;
-        }
-
-        for frame in 0..frames {
-            for channel in 0..2 {
-                let sample = if channel == 0 {
-                    left[frame]
-                } else {
-                    right[frame]
-                };
-                let detect = if channel == 0 {
-                    key_left[frame]
-                } else {
-                    key_right[frame]
-                };
-                let level = detect.abs();
+                let level = key_left[frame].abs().max(key_right[frame].abs());
                 let target_reduction = if level > threshold_lin {
                     (fast_lin_to_db(level) - threshold) * slope
                 } else {
@@ -205,18 +175,33 @@ impl Compressor {
                 } else {
                     env = rel * env + inv_rel * target_reduction;
                 }
-                let gain = if env < 1e-5 {
-                    makeup_lin
-                } else {
-                    fast_db_to_lin(-env + makeup)
-                };
-                let value = sample * (dry_mix + gain * mix);
-                if channel == 0 {
-                    out_left[frame] = value;
-                } else {
-                    out_right[frame] = value;
-                }
             }
+            self.envelope = if env < 1e-6 { 0.0 } else { env };
+            return;
+        }
+
+        for frame in 0..frames {
+            // One detector for both channels, updated once per frame: the timing
+            // controls mean what they say and the image does not lean.
+            let level = key_left[frame].abs().max(key_right[frame].abs());
+            let target_reduction = if level > threshold_lin {
+                (fast_lin_to_db(level) - threshold) * slope
+            } else {
+                0.0
+            };
+            if target_reduction > env {
+                env = atk * env + inv_atk * target_reduction;
+            } else {
+                env = rel * env + inv_rel * target_reduction;
+            }
+            let gain = if env < 1e-5 {
+                makeup_lin
+            } else {
+                fast_db_to_lin(-env + makeup)
+            };
+            let gain = dry_mix + gain * mix;
+            out_left[frame] = left[frame] * gain;
+            out_right[frame] = right[frame] * gain;
         }
         self.envelope = env;
     }
@@ -280,5 +265,24 @@ mod tests {
             fast_rel_after_fast_atk > slow_rel_after_fast_atk + 5.0,
             "expected fast release to recover faster: fast={fast_rel_after_fast_atk} slow={slow_rel_after_fast_atk} ({fast_rel}, {slow_rel})"
         );
+    }
+
+    #[test]
+    fn attack_time_matches_its_label_and_channels_share_one_gain() {
+        let mut params = defaults();
+        params[0] = -20.0;
+        params[1] = 100.0;
+        params[2] = 20.0;
+        let mut comp = Compressor::new(48_000.0, params);
+        // 20 ms of full-scale DC on the left only, a quiet right channel beside it.
+        let (left, right) = ([1.0; 960], [0.1; 960]);
+        let (mut out_left, mut out_right) = ([0.0; 960], [0.0; 960]);
+        comp.process_planar([&left, &right], [&mut out_left, &mut out_right]);
+        // One time constant covers 63 % of the 19.8 dB reduction.
+        let reached = -comp.gain_reduction_db() / 19.8;
+        assert!((reached - 0.632).abs() < 0.02, "reached {reached}");
+        for frame in 0..960 {
+            assert!((out_left[frame] * 0.1 - out_right[frame]).abs() < 1e-6);
+        }
     }
 }

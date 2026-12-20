@@ -6,8 +6,12 @@
 //! continuously-warped delay spacing (`warp`), and a strictly orthonormal
 //! parameterized 4x4 Hadamard butterfly (`M^T M = I_4` at every `diffusion`).
 //!
-//! Pre-allocated delay buffers: zero heap allocations in `process`.
+//! Stages run a chunk at a time: modulation, warp and rotation are resolved once
+//! per chunk and the samples themselves go through straight vector loops.
 
+use crate::ring::{Clock, Ring};
+use crate::tail::{SleepGate, block_peak, glide_coefficient};
+use crate::tank::{CHUNK, Row, Wander};
 use std::f64::consts::TAU;
 
 pub const PARAM_COUNT: usize = 9;
@@ -69,117 +73,147 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-#[inline]
-fn warped_stage_ms(base_ms: f32, size: f64, warp: f64) -> f64 {
+/// Tap length at unit `size`.
+fn warped_stage_ms(base_ms: f32, warp: f32) -> f32 {
     let ratio = f64::from(base_ms) / WARP_PIVOT_MS;
-    let exp = 1.0 + 0.55 * warp.clamp(-1.0, 1.0);
-    WARP_PIVOT_MS * ratio.powf(exp) * size
+    let exp = 1.0 + 0.55 * f64::from(warp.clamp(-1.0, 1.0));
+    (WARP_PIVOT_MS * ratio.powf(exp)) as f32
 }
 
-use manifold_node::dsp_math::read_cubic_delay;
+/// Peak modulation excursion in milliseconds.
+const MAX_MOD_MS: f32 = 1.4;
+const MAX_SIZE: f32 = 2.5;
 
-#[inline]
-fn next_bipolar_noise(state: &mut u32) -> f32 {
-    let mut x = *state;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    *state = x;
-    (x as f32) * (2.0 / u32::MAX as f32) - 1.0
-}
+type Bus = [Row; 4];
 
-/// Continuously parameterized orthonormal 4x4 butterfly (`M^T M = I_4` for every `theta`):
-/// - `theta = 0`: exact identity `I_4` (zero diffusion)
-/// - `theta = PI/4`: exact orthonormal 4x4 Hadamard scattering matrix
+/// Continuously parameterized orthonormal 4x4 butterfly (`M^T M = I_4`):
+/// no rotation is the identity, 45 degrees the full Hadamard matrix. The
+/// rotation glides from `from` to `to`, each a `[cos, sin]` pair.
 #[inline]
-fn hadamard4_angle(x: [f32; 4], theta: f32) -> [f32; 4] {
-    let c = theta.cos();
-    let s = theta.sin();
-    let a0 = c * x[0] + s * x[1];
-    let a1 = -s * x[0] + c * x[1];
-    let a2 = c * x[2] + s * x[3];
-    let a3 = -s * x[2] + c * x[3];
-    [
-        c * a0 + s * a2,
-        c * a1 + s * a3,
-        -s * a0 + c * a2,
-        -s * a1 + c * a3,
-    ]
+fn rotate(bus: &mut Bus, from: [f32; 2], to: [f32; 2], frames: usize) {
+    let per_frame = 1.0 / frames as f32;
+    let steps = [(to[0] - from[0]) * per_frame, (to[1] - from[1]) * per_frame];
+    let mut c: Row = [0.0; CHUNK];
+    let mut s: Row = [0.0; CHUNK];
+    for i in 0..CHUNK {
+        c[i] = from[0] + steps[0] * i as f32;
+        s[i] = from[1] + steps[1] * i as f32;
+    }
+    for (a, b) in [(0, 1), (2, 3), (0, 2), (1, 3)] {
+        let [first, second] = bus.get_disjoint_mut([a, b]).unwrap();
+        for i in 0..CHUNK {
+            let (x, y) = (first[i], second[i]);
+            first[i] = c[i] * x + s[i] * y;
+            second[i] = c[i] * y - s[i] * x;
+        }
+    }
 }
 
 struct DiffusionStage {
-    rings: [Vec<f32>; 4],
-    mask: usize,
-    write: usize,
+    rings: [Ring; 4],
+    clock: Clock,
+    /// Tap lengths in samples at unit size for the current warp.
+    lengths: [f32; 4],
+    delays: [f32; 4],
     base_ms: [f32; 4],
     signs: [f32; 4],
-    rng: u32,
-    wander1: f32,
-    wander2: f32,
+    /// Fixed LFO offset of this stage as `[cos, sin]`.
+    offset: [f32; 2],
+    wander: Wander,
 }
 
 impl DiffusionStage {
-    fn new(stage_idx: usize, sample_rate: f32) -> Self {
-        let base_ms = BASE_STAGE_MS[stage_idx];
-        let max_ms =
-            warped_stage_ms(base_ms[3], 2.5, 1.0).max(warped_stage_ms(base_ms[3], 2.5, -1.0)) + 8.0;
-        let min_cap = ((max_ms * 0.001 * f64::from(sample_rate)).ceil() as usize) + 16;
-        let cap = min_cap.next_power_of_two().max(64);
-        Self {
-            rings: [
-                vec![0.0; cap],
-                vec![0.0; cap],
-                vec![0.0; cap],
-                vec![0.0; cap],
-            ],
-            mask: cap - 1,
-            write: 0,
+    fn new(index: usize, ms: f32, warp: f32) -> Self {
+        let base_ms = BASE_STAGE_MS[index];
+        let longest = warped_stage_ms(base_ms[3], 1.0).max(warped_stage_ms(base_ms[3], -1.0));
+        let reach = ((longest * MAX_SIZE + MAX_MOD_MS) * ms).ceil() as usize + 4;
+        let (sin, cos) = (index as f64 * 0.91).sin_cos();
+        let mut stage = Self {
+            rings: std::array::from_fn(|_| Ring::new(reach)),
+            clock: Clock::default(),
+            lengths: [0.0; 4],
+            delays: [f32::NAN; 4],
             base_ms,
-            signs: STAGE_SIGNS[stage_idx],
-            rng: 0x2468_1357u32.wrapping_add((stage_idx as u32 + 1).wrapping_mul(0x9E37_79B9)),
-            wander1: 0.0,
-            wander2: 0.0,
+            signs: STAGE_SIGNS[index],
+            offset: [cos as f32, sin as f32],
+            wander: Wander::new(0x2468_1357u32.wrapping_mul(2 * index as u32 + 1)),
+        };
+        stage.retune(ms, warp);
+        stage
+    }
+
+    fn retune(&mut self, ms: f32, warp: f32) {
+        self.lengths = self.base_ms.map(|base| warped_stage_ms(base, warp) * ms);
+    }
+
+    /// Forget all audio in O(1).
+    fn clear(&mut self) {
+        self.clock.clear();
+        for ring in &mut self.rings {
+            ring.seal(self.clock);
+        }
+        self.delays = [f32::NAN; 4];
+        self.wander.reset();
+    }
+}
+
+/// Controls that glide, refreshed once per chunk.
+#[derive(Clone, Copy, PartialEq)]
+struct Glides {
+    size: f32,
+    diffusion: f32,
+    mod_depth: f32,
+    width: f32,
+    mix: f32,
+    warp: f32,
+    drift: f32,
+}
+
+impl Glides {
+    fn landed(target: &[f32; PARAM_COUNT]) -> Self {
+        Self {
+            size: target[0],
+            diffusion: target[1],
+            mod_depth: target[4],
+            width: target[5],
+            mix: target[6],
+            warp: target[7],
+            drift: target[8],
         }
     }
 
-    fn reset(&mut self) {
-        for r in &mut self.rings {
-            r.fill(0.0);
-        }
-        self.write = 0;
-        self.wander1 = 0.0;
-        self.wander2 = 0.0;
-    }
-
-    fn copy_state_from(&mut self, other: &Self) -> bool {
-        if self.rings[0].len() != other.rings[0].len() {
-            return false;
-        }
-        for ch in 0..4 {
-            self.rings[ch].copy_from_slice(&other.rings[ch]);
-        }
-        self.write = other.write;
-        self.rng = other.rng;
-        self.wander1 = other.wander1;
-        self.wander2 = other.wander2;
-        true
+    fn approach(&mut self, goal: &Self, amount: f32) {
+        let step = |current: &mut f32, goal: f32| {
+            let distance = goal - *current;
+            if distance.abs() < 1e-5 {
+                *current = goal;
+            } else {
+                *current += distance * amount;
+            }
+        };
+        step(&mut self.size, goal.size);
+        step(&mut self.diffusion, goal.diffusion);
+        step(&mut self.mod_depth, goal.mod_depth);
+        step(&mut self.width, goal.width);
+        step(&mut self.mix, goal.mix);
+        step(&mut self.warp, goal.warp);
+        step(&mut self.drift, goal.drift);
     }
 }
 
 pub struct Diffuser {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
-    size: f32,
-    warp: f32,
-    diffusion: f32,
-    mod_depth: f32,
-    drift: f32,
-    width: f32,
-    mix: f32,
+    glides: Glides,
     smooth: f32,
     lfo_phase: f64,
-    wander_k: f32,
+    wander_rate: f32,
     stages: Vec<DiffusionStage>,
+    running_stages: usize,
+    tuned_warp: f32,
+    /// `[cos, sin]` of the scattering angle at the end of the last chunk.
+    rotation: [f32; 2],
+    gate: SleepGate,
 }
 
 impl Diffuser {
@@ -193,24 +227,20 @@ impl Diffuser {
         for (id, &value) in values.iter().enumerate() {
             let _ = set_value(&mut target, id as u32, value);
         }
-        let stages = (0..MAX_STAGES)
-            .map(|idx| DiffusionStage::new(idx, sr))
-            .collect();
-        let wander_k = (TAU * 0.7 / f64::from(sr)).min(0.05) as f32;
         Self {
             sample_rate: sr,
-            size: target[0],
-            warp: target[7],
-            diffusion: target[1],
-            mod_depth: target[4],
-            drift: target[8],
-            width: target[5],
-            mix: target[6],
-            smooth: (1.0 - (-1.0 / (0.020 * f64::from(sr))).exp() as f32).clamp(1e-5, 1.0),
+            glides: Glides::landed(&target),
+            smooth: glide_coefficient(sr, 0.020),
             lfo_phase: 0.0,
-            wander_k,
-            stages,
+            wander_rate: (TAU * 0.7 / f64::from(sr)).min(0.05) as f32,
+            stages: (0..MAX_STAGES)
+                .map(|index| DiffusionStage::new(index, 0.001 * sr, target[7]))
+                .collect(),
+            running_stages: target[2] as usize,
+            tuned_warp: target[7],
+            rotation: rotation(target[1]),
             target,
+            gate: SleepGate::new(),
         }
     }
 
@@ -223,124 +253,174 @@ impl Diffuser {
     }
 
     pub fn reset(&mut self) {
-        for s in &mut self.stages {
-            s.reset();
-        }
+        self.clear_history();
+        self.land_controls();
         self.lfo_phase = 0.0;
-        self.size = self.target[0];
-        self.warp = self.target[7];
-        self.diffusion = self.target[1];
-        self.mod_depth = self.target[4];
-        self.drift = self.target[8];
-        self.width = self.target[5];
-        self.mix = self.target[6];
     }
 
-    pub fn transfer_processing_state_from(&mut self, previous: &Self) -> bool {
+    /// Empty every stage in O(1).
+    fn clear_history(&mut self) {
+        self.stages.iter_mut().for_each(DiffusionStage::clear);
+        self.gate.reset();
+    }
+
+    fn land_controls(&mut self) {
+        self.glides = Glides::landed(&self.target);
+        self.rotation = rotation(self.glides.diffusion);
+    }
+
+    /// Take over the retiring node's tail. Buffers are swapped, not copied.
+    pub fn transfer_processing_state_from(&mut self, previous: &mut Self) -> bool {
         if self.sample_rate != previous.sample_rate {
             return false;
         }
-        for (dst, src) in self.stages.iter_mut().zip(&previous.stages) {
-            if !dst.copy_state_from(src) {
-                return false;
-            }
-        }
+        std::mem::swap(&mut self.stages, &mut previous.stages);
+        self.running_stages = previous.running_stages;
         self.lfo_phase = previous.lfo_phase;
-        self.size = previous.size;
-        self.warp = previous.warp;
-        self.diffusion = previous.diffusion;
-        self.mod_depth = previous.mod_depth;
-        self.drift = previous.drift;
-        self.width = previous.width;
-        self.mix = previous.mix;
+        self.glides = previous.glides;
+        self.tuned_warp = previous.tuned_warp;
+        self.rotation = previous.rotation;
+        self.gate = previous.gate;
         true
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [out_l, out_r] = output;
         let frames = input[0]
             .len()
             .min(input[1].len())
-            .min(output[0].len())
-            .min(output[1].len());
-        if frames == 0 {
+            .min(out_l.len())
+            .min(out_r.len());
+        let input = [&input[0][..frames], &input[1][..frames]];
+        let phase_step = TAU * f64::from(self.target[3]) / f64::from(self.sample_rate);
+        let input_peak = block_peak(input);
+        if self.gate.skip(input_peak) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.land_controls();
+            self.lfo_phase = (self.lfo_phase + phase_step * frames as f64) % TAU;
             return;
         }
-        let stage_count = (self.target[2].round() as usize).clamp(2, MAX_STAGES);
-        let sr_ms = f64::from(self.sample_rate) * 0.001;
-        let lfo_inc = TAU * f64::from(self.target[3]) / f64::from(self.sample_rate);
-        let wk = self.wander_k;
-
-        for i in 0..frames {
-            self.size += (self.target[0] - self.size) * self.smooth;
-            self.warp += (self.target[7] - self.warp) * self.smooth;
-            self.diffusion += (self.target[1] - self.diffusion) * self.smooth;
-            self.mod_depth += (self.target[4] - self.mod_depth) * self.smooth;
-            self.drift += (self.target[8] - self.drift) * self.smooth;
-            self.width += (self.target[5] - self.width) * self.smooth;
-            self.mix += (self.target[6] - self.mix) * self.smooth;
-
-            let in_l = input[0][i];
-            let in_r = input[1][i];
-            let mut bus = [in_l, in_r, 0.0, 0.0];
-
-            let phase = self.lfo_phase;
-            self.lfo_phase += lfo_inc;
-            if self.lfo_phase >= TAU {
-                self.lfo_phase -= TAU;
+        let goal = Glides::landed(&self.target);
+        let mut activity = input_peak;
+        let mut start = 0;
+        while start < frames {
+            let end = (start + CHUNK).min(frames);
+            let count = end - start;
+            let before = self.glides;
+            if before != goal {
+                let amount = 1.0 - (1.0 - self.smooth).powi(count as i32);
+                self.glides.approach(&goal, amount);
             }
-            let mod_ms = f64::from(self.mod_depth) * 1.4;
-            let drift_f = f64::from(self.drift);
-            let theta = self.diffusion * std::f32::consts::FRAC_PI_4;
-            let sz_f = f64::from(self.size);
-            let wp_f = f64::from(self.warp);
-
-            for (s_idx, stage) in self.stages[..stage_count].iter_mut().enumerate() {
-                let w = stage.write;
-                let _w_f = w as f64;
-                let max_s = (stage.rings[0].len() - 6) as f64;
-                let wander = if drift_f > 1e-4 {
-                    let n = next_bipolar_noise(&mut stage.rng);
-                    stage.wander1 += (n - stage.wander1) * wk;
-                    stage.wander2 += (stage.wander1 - stage.wander2) * wk;
-                    f64::from((stage.wander2 * 18.0).clamp(-1.0, 1.0))
-                } else {
-                    0.0
-                };
-                let mut delayed = [0.0f32; 4];
-                for ch in 0..4 {
-                    stage.rings[ch][w] = bus[ch];
-                    let sine = (phase
-                        + (s_idx as f64 * 0.91 + ch as f64 * std::f64::consts::FRAC_PI_2))
-                        .sin();
-                    let mod_val =
-                        (sine * (1.0 - 0.5 * drift_f) + wander * drift_f).clamp(-1.0, 1.0);
-                    let base = warped_stage_ms(stage.base_ms[ch], sz_f, wp_f);
-                    let d_samples = ((base + mod_val * mod_ms) * sr_ms).clamp(2.0, max_s) as f32;
-                    delayed[ch] = read_cubic_delay(&stage.rings[ch], stage.mask, w, d_samples);
-                }
-                stage.write = (w + 1) & stage.mask;
-
-                let signed = [
-                    delayed[0] * stage.signs[0],
-                    delayed[1] * stage.signs[1],
-                    delayed[2] * stage.signs[2],
-                    delayed[3] * stage.signs[3],
-                ];
-                bus = hadamard4_angle(signed, theta);
+            let dry = [&input[0][start..end], &input[1][start..end]];
+            let bus = self.scatter(dry, phase_step);
+            let per_frame = 1.0 / count as f32;
+            let mix_step = (self.glides.mix - before.mix) * per_frame;
+            let width_step = (self.glides.width - before.width) * per_frame;
+            let (mut mix, mut width) = (before.mix, before.width);
+            for i in 0..count {
+                mix += mix_step;
+                width += width_step;
+                let left = bus[0][i] + bus[2][i];
+                let right = bus[1][i] + bus[3][i];
+                let mid = 0.5 * (left + right);
+                let side = 0.5 * (left - right) * width;
+                out_l[start + i] = dry[0][i] * (1.0 - mix) + (mid + side) * mix;
+                out_r[start + i] = dry[1][i] * (1.0 - mix) + (mid - side) * mix;
+                activity = activity.max(left.abs()).max(right.abs());
             }
-
-            let raw_l = bus[0] + bus[2];
-            let raw_r = bus[1] + bus[3];
-            let out_mid = 0.5 * (raw_l + raw_r);
-            let out_side = 0.5 * (raw_l - raw_r) * self.width;
-            let wet_l = out_mid + out_side;
-            let wet_r = out_mid - out_side;
-
-            let m = self.mix;
-            output[0][i] = in_l * (1.0 - m) + wet_l * m;
-            output[1][i] = in_r * (1.0 - m) + wet_r * m;
+            start = end;
+        }
+        let stages = &self.stages[..self.stage_count()];
+        let memory: f32 = stages.iter().map(|stage| stage.delays[3]).sum();
+        if self.gate.settle(activity, frames, memory as usize + 1024) {
+            self.clear_history();
         }
     }
+
+    fn stage_count(&self) -> usize {
+        (self.target[2] as usize).clamp(2, MAX_STAGES)
+    }
+
+    /// Run one chunk through every active stage.
+    #[inline]
+    fn scatter(&mut self, dry: [&[f32]; 2], phase_step: f64) -> Bus {
+        let frames = dry[0].len();
+        let ms = 0.001 * self.sample_rate;
+        let per_frame = 1.0 / frames as f32;
+        let Glides {
+            size,
+            diffusion,
+            mod_depth,
+            warp,
+            drift,
+            ..
+        } = self.glides;
+        if (warp - self.tuned_warp).abs() > 1e-5 {
+            self.tuned_warp = warp;
+            for stage in &mut self.stages {
+                stage.retune(ms, warp);
+            }
+        }
+        self.lfo_phase = (self.lfo_phase + phase_step * frames as f64) % TAU;
+        let (sin, cos) = self.lfo_phase.sin_cos();
+        let (sin, cos) = (sin as f32, cos as f32);
+        let sway = mod_depth * MAX_MOD_MS * ms;
+        let from = self.rotation;
+        let to = rotation(diffusion);
+        self.rotation = to;
+
+        let mut bus: Bus = [[0.0; CHUNK]; 4];
+        bus[0][..frames].copy_from_slice(dry[0]);
+        bus[1][..frames].copy_from_slice(dry[1]);
+        let count = self.stage_count();
+        // A stage that sat idle still holds whatever it last heard.
+        for stage in self.stages[..count].iter_mut().skip(self.running_stages) {
+            stage.clear();
+        }
+        self.running_stages = count;
+        for stage in &mut self.stages[..count] {
+            let s = sin * stage.offset[0] + cos * stage.offset[1];
+            let c = cos * stage.offset[0] - sin * stage.offset[1];
+            let phases = [s, c, -s, -c];
+            let wander = if drift > 1e-4 {
+                stage.wander.advance(self.wander_rate, frames)
+            } else {
+                0.0
+            };
+            for channel in 0..4 {
+                let ring = &mut stage.rings[channel];
+                ring.put_block(stage.clock, &bus[channel][..frames]);
+                let modulation = phases[channel] * (1.0 - 0.5 * drift) + wander * drift;
+                let goal = (stage.lengths[channel] * size + modulation.clamp(-1.0, 1.0) * sway)
+                    .clamp(2.0, ring.max_delay());
+                let start = if stage.delays[channel].is_nan() {
+                    goal
+                } else {
+                    stage.delays[channel]
+                };
+                stage.delays[channel] = goal;
+                let row = &mut bus[channel];
+                ring.read_glide(
+                    stage.clock,
+                    start,
+                    (goal - start) * per_frame,
+                    &mut row[..frames],
+                );
+                for sample in row.iter_mut() {
+                    *sample *= stage.signs[channel];
+                }
+            }
+            stage.clock.advance(frames);
+            rotate(&mut bus, from, to, frames);
+        }
+        bus
+    }
+}
+
+fn rotation(diffusion: f32) -> [f32; 2] {
+    let (sin, cos) = (diffusion * std::f32::consts::FRAC_PI_4).sin_cos();
+    [cos, sin]
 }
 
 #[cfg(test)]
@@ -411,5 +491,27 @@ mod tests {
             last_wide > last_tight + 500,
             "warp=+1 ({last_wide}) must stretch reflection cloud beyond warp=-1 ({last_tight})"
         );
+    }
+
+    #[test]
+    fn re_enabled_stages_start_empty_and_a_drained_diffuser_sleeps() {
+        let mut node = Diffuser::new(48_000.0, DEFAULTS);
+        node.set_parameter(2, 8.0);
+        let loud = [0.5f32; 128];
+        let quiet = [0.0f32; 128];
+        let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
+        for _ in 0..100 {
+            node.process_planar([&loud, &loud], [&mut l, &mut r]);
+        }
+        node.set_parameter(2, 2.0);
+        for _ in 0..60 {
+            node.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+        }
+        node.set_parameter(2, 8.0);
+        for block in 0..400 {
+            node.process_planar([&quiet, &quiet], [&mut l, &mut r]);
+            assert!(l.iter().all(|s| s.abs() < 1e-2), "stale audio at {block}");
+        }
+        assert!(node.gate.skip(0.0), "drained diffuser must sleep");
     }
 }

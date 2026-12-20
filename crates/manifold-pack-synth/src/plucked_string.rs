@@ -39,6 +39,7 @@ pub struct PluckedString {
     burst_total: usize,
     burst_vel: f32,
     rng: u64,
+    quiet_samples: usize,
 }
 
 impl PluckedString {
@@ -68,6 +69,7 @@ impl PluckedString {
             burst_total: 1,
             burst_vel: 1.0,
             rng: 0x517c_c1b7_2722_0a95,
+            quiet_samples: DELAY_SIZE,
         };
         for (id, &val) in params.iter().enumerate() {
             s.set_parameter(id as u32, val);
@@ -127,6 +129,7 @@ impl PluckedString {
         self.burst_remaining = 0;
         self.prev_gate_in = 0.0;
         self.prev_trigger_param = 0.0;
+        self.quiet_samples = DELAY_SIZE;
     }
 
     pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
@@ -156,6 +159,7 @@ impl PluckedString {
         self.burst_total = len;
         self.burst_remaining = len;
         self.burst_vel = velocity.clamp(0.05, 1.5);
+        self.quiet_samples = 0;
     }
 
     #[inline]
@@ -199,6 +203,31 @@ impl PluckedString {
         let [out_l, out_r] = output;
         let frames = out_l.len().min(out_r.len());
 
+        // Fast idle skip when no pluck, bow, exciter, or rising gate is present and
+        // the waveguide has decayed silent for a full ring length.
+        let gate_active = gate.is_some_and(|g| g.iter().take(frames).any(|&v| v > 0.5));
+        let exciter_active = exciter.is_some_and(|[el, er]| {
+            el.iter()
+                .take(frames)
+                .chain(er.iter().take(frames))
+                .any(|&v| v.abs() > 1e-7)
+        });
+        if self.burst_remaining == 0
+            && self.bow_pressure <= 0.001
+            && !gate_active
+            && !exciter_active
+            && self.quiet_samples >= DELAY_SIZE
+        {
+            if let Some(g) = gate
+                && frames > 0
+            {
+                self.prev_gate_in = g[frames - 1];
+            }
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            return;
+        }
+
         // Loop lowpass coefficient: 1.0 = fully open (bright), 0.15 = heavily damped (warm)
         let lp_a = 0.12 + 0.85 * self.brightness * self.brightness;
         // One-pole lowpass group delay at DC is approximately (1 - a) / a samples.
@@ -218,6 +247,7 @@ impl PluckedString {
             ((raw_period * self.pick_position).round() as usize).clamp(1, PICK_BUF_SIZE - 2);
         let stereo_tap = (loop_delay * (0.18 + 0.3 * self.stereo_width)).clamp(2.0, loop_delay);
 
+        let mut block_peak = 0.0f32;
         for i in 0..frames {
             if let Some(g_buf) = gate {
                 let g = g_buf[i];
@@ -288,10 +318,38 @@ impl PluckedString {
 
             let out_ac_l = fb - self.dc_y1;
             let out_ac_r = tap_r - self.dc_y1;
-            out_l[i] = (out_ac_l * self.level) as f32;
-            out_r[i] = (out_ac_r * self.level) as f32;
+            let l = (out_ac_l * self.level) as f32;
+            let r = (out_ac_r * self.level) as f32;
+            out_l[i] = l;
+            out_r[i] = r;
+            block_peak = block_peak.max(l.abs()).max(r.abs());
 
             self.write_pos = (self.write_pos + 1) & DELAY_MASK;
+        }
+        if self.lp_state.abs() < 1e-24 {
+            self.lp_state = 0.0;
+        }
+        if self.ap_x1.abs() < 1e-24 {
+            self.ap_x1 = 0.0;
+        }
+        if self.ap_y1.abs() < 1e-24 {
+            self.ap_y1 = 0.0;
+        }
+        if self.dc_y1.abs() < 1e-24 {
+            self.dc_y1 = 0.0;
+        }
+        if self.burst_remaining == 0 && self.bow_pressure <= 0.001 && block_peak <= 1e-7 {
+            self.quiet_samples = self.quiet_samples.saturating_add(frames);
+            if self.quiet_samples >= DELAY_SIZE {
+                self.delay.fill(0.0);
+                self.lp_state = 0.0;
+                self.ap_x1 = 0.0;
+                self.ap_y1 = 0.0;
+                self.dc_x1 = 0.0;
+                self.dc_y1 = 0.0;
+            }
+        } else {
+            self.quiet_samples = 0;
         }
     }
 }

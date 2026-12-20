@@ -461,12 +461,16 @@ fn apply_warp(mode: usize, p: f32, warp: f32) -> (f32, f32) {
             };
             (wp, 1.0)
         }
-        // 2: Sync — hard oscillator sync ratio 1x..7x with anti-click wrap window
+        // 2: Sync — hard oscillator sync ratio 1x..7x with smooth raised-cosine wrap window
         2 => {
             let ratio = 1.0 + w.abs() * 6.0;
             let wp = (p * ratio).fract();
-            // Smooth Hann-edge fade in the last 3% of the master cycle prevents step clicks
-            let win = if p > 0.97 { (1.0 - p) / 0.03 } else { 1.0 };
+            let win = if p > 0.97 {
+                let u = ((1.0 - p) / 0.03).clamp(0.0, 1.0);
+                0.5 - 0.5 * (PI * u).cos()
+            } else {
+                1.0
+            };
             (wp, win)
         }
         // 3: PWM — phase squash/stretch into half-cycle pulse width
@@ -659,7 +663,7 @@ impl WavetableOsc {
         let max_vf = self.sample_rate * 0.45;
         let table_over_sr = TABLE_SIZE as f32 / self.sample_rate;
         let mut voice_mip = [0.0f32; MAX_UNISON];
-        let mut last_mip_freq = -1.0f32;
+        let mut last_mip_key = -1.0f32;
 
         for i in 0..frames {
             self.freq_hz += (self.target[1] - self.freq_hz) * self.smooth;
@@ -668,12 +672,20 @@ impl WavetableOsc {
             self.pm_index += (self.target[9] - self.pm_index) * self.smooth;
             self.level += (self.target[10] - self.level) * self.smooth;
 
+            // Account for Sync / Fold phase-stretch multipliers so warped partials
+            // pick bandlimited mipmaps instead of folding above Nyquist.
+            let warp_stretch = match warp_mode {
+                2 => 1.0 + self.warp.abs() * 6.0,
+                5 => 1.0 + self.warp.abs() * 2.5,
+                _ => 1.0,
+            };
             let base_f = self.freq_hz;
-            if (base_f - last_mip_freq).abs() > base_f * 0.01 {
-                last_mip_freq = base_f;
+            let mip_key = base_f * warp_stretch;
+            if (mip_key - last_mip_key).abs() > mip_key * 0.01 {
+                last_mip_key = mip_key;
                 for v in 0..unison {
                     let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
-                    let cycles_per_table = vf * table_over_sr;
+                    let cycles_per_table = (vf * warp_stretch) * table_over_sr;
                     voice_mip[v] =
                         (cycles_per_table.max(1.0).log2() + 1.0).clamp(0.0, (NUM_MIPS - 1) as f32);
                 }

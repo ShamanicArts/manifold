@@ -9,7 +9,12 @@
 //!   natural acoustic decay (`0`) -> gated 80s room (`+0.5`) -> reverse bloom (`+1`).
 //! - 16 stereo cubic-Hermite taps, pre-delay, TPT wall damping & mud low-cut,
 //!   stereo width, dry/wet mix.
-//! - Pre-allocated stereo delay rings: zero heap allocations in `process`.
+//! - Settled taps keep their interpolation weights, so 32 cubic reads per
+//!   sample become 32 short vector loops per chunk.
+
+use crate::ring::{Clock, FixedTap, Ring};
+use crate::tail::{SleepGate, block_peak, glide_coefficient};
+use crate::tank::{CHUNK, Row};
 
 pub const PARAM_COUNT: usize = 8;
 pub const BUILTIN_ROOMS: usize = 6;
@@ -159,8 +164,6 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-use manifold_node::dsp_math::read_cubic_delay;
-
 #[inline]
 fn compute_shaped_gains(pat: &TapPattern, shape: f32) -> ([f32; NUM_TAPS], f32) {
     let mut out = [0.0f32; NUM_TAPS];
@@ -199,14 +202,76 @@ fn compute_shaped_gains(pat: &TapPattern, shape: f32) -> ([f32; NUM_TAPS], f32) 
     (out, norm)
 }
 
-pub struct EarlyReflections {
-    sample_rate: f32,
-    target: [f32; PARAM_COUNT],
+/// Controls that glide, refreshed once per chunk.
+#[derive(Clone, Copy, PartialEq)]
+struct Glides {
     size: f32,
     pre_delay_ms: f32,
     width: f32,
     mix: f32,
     shape: f32,
+}
+
+impl Glides {
+    fn landed(target: &[f32; PARAM_COUNT]) -> Self {
+        Self {
+            size: target[1],
+            pre_delay_ms: target[2],
+            width: target[5],
+            mix: target[6],
+            shape: target[7],
+        }
+    }
+
+    fn approach(&mut self, goal: &Self, amount: f32) {
+        let step = |current: &mut f32, goal: f32, snap: f32| {
+            let distance = goal - *current;
+            if distance.abs() < snap {
+                *current = goal;
+            } else {
+                *current += distance * amount;
+            }
+        };
+        step(&mut self.size, goal.size, 1e-5);
+        step(&mut self.pre_delay_ms, goal.pre_delay_ms, 1e-3);
+        step(&mut self.width, goal.width, 1e-5);
+        step(&mut self.mix, goal.mix, 1e-5);
+        step(&mut self.shape, goal.shape, 1e-5);
+    }
+}
+
+/// A room whose taps are not moving: weights resolved once, reused every chunk.
+struct SettledRoom {
+    left: [FixedTap; NUM_TAPS],
+    right: [FixedTap; NUM_TAPS],
+    gains: [f32; NUM_TAPS],
+    count: usize,
+}
+
+/// One-pole damping and low-cut memories for one channel.
+#[derive(Clone, Copy, Default)]
+struct Tone {
+    damp: f32,
+    cut: f32,
+}
+
+impl Tone {
+    #[inline(always)]
+    fn process(&mut self, x: f32, damp_k: f32, cut_k: f32) -> f32 {
+        let v = (x - self.damp) * damp_k;
+        let damped = v + self.damp;
+        self.damp = damped + v;
+        let v = (damped - self.cut) * cut_k;
+        let low = v + self.cut;
+        self.cut = low + v;
+        damped - low
+    }
+}
+
+pub struct EarlyReflections {
+    sample_rate: f32,
+    target: [f32; PARAM_COUNT],
+    glides: Glides,
     smooth: f32,
     // Click-free room crossfade state
     active_room: usize,
@@ -215,53 +280,38 @@ pub struct EarlyReflections {
     room_xfade_step: f32,
     // Custom room pattern populated via `receive_resource(TAP_TABLE)`
     custom_pattern: TapPattern,
-    ring_l: Vec<f32>,
-    ring_r: Vec<f32>,
-    mask: usize,
-    write: usize,
-    lp_l: f32,
-    lp_r: f32,
-    hp_l: f32,
-    hp_r: f32,
+    settled: Option<SettledRoom>,
+    rings: [Ring; 2],
+    clock: Clock,
+    tone: [Tone; 2],
+    gate: SleepGate,
 }
 
 impl EarlyReflections {
     pub fn new(sample_rate: f32, initial: [f32; PARAM_COUNT]) -> Self {
         let sr = sample_rate.max(1.0);
-        let max_total_ms = MAX_PRE_DELAY_MS + MAX_CUSTOM_TAP_MS * MAX_SIZE + 8.0;
-        let min_cap = ((f64::from(max_total_ms) * 0.001 * f64::from(sr)).ceil() as usize) + 16;
-        let cap = min_cap.next_power_of_two().max(256);
-        let smooth = 1.0 - (-1.0 / (0.015 * sr)).exp();
-        let room_xfade_step = 1.0 / (0.025 * sr).max(1.0);
-
+        let longest_ms = MAX_PRE_DELAY_MS + MAX_CUSTOM_TAP_MS * MAX_SIZE + 1.0;
+        let reach = (longest_ms * 0.001 * sr).ceil() as usize;
         let mut target = DEFAULTS;
         for (i, &v) in initial.iter().enumerate() {
             let _ = set_value(&mut target, i as u32, v);
         }
-        let init_room = (target[0].round() as usize).min(NUM_ROOMS - 1);
-
+        let room = target[0] as usize;
         Self {
             sample_rate: sr,
             target,
-            size: target[1],
-            pre_delay_ms: target[2],
-            width: target[5],
-            mix: target[6],
-            shape: target[7],
-            smooth,
-            active_room: init_room,
-            prev_room: init_room,
+            glides: Glides::landed(&target),
+            smooth: glide_coefficient(sr, 0.015),
+            active_room: room,
+            prev_room: room,
             room_xfade: 1.0,
-            room_xfade_step,
+            room_xfade_step: 1.0 / (0.025 * sr).max(1.0),
             custom_pattern: ROOM_PATTERNS[3],
-            ring_l: vec![0.0; cap],
-            ring_r: vec![0.0; cap],
-            mask: cap - 1,
-            write: 0,
-            lp_l: 0.0,
-            lp_r: 0.0,
-            hp_l: 0.0,
-            hp_r: 0.0,
+            settled: None,
+            rings: [Ring::new(reach), Ring::new(reach)],
+            clock: Clock::default(),
+            tone: [Tone::default(); 2],
+            gate: SleepGate::new(),
         }
     }
 
@@ -287,6 +337,7 @@ impl EarlyReflections {
             pat.gains[t] = packed[t * 3 + 2].clamp(-2.0, 2.0);
         }
         self.custom_pattern = pat;
+        self.settled = None;
         true
     }
 
@@ -299,39 +350,47 @@ impl EarlyReflections {
     }
 
     pub fn reset(&mut self) {
-        self.ring_l.fill(0.0);
-        self.ring_r.fill(0.0);
-        self.write = 0;
-        self.lp_l = 0.0;
-        self.lp_r = 0.0;
-        self.hp_l = 0.0;
-        self.hp_r = 0.0;
-        self.size = self.target[1];
-        self.pre_delay_ms = self.target[2];
-        self.width = self.target[5];
-        self.mix = self.target[6];
-        self.shape = self.target[7];
-        let desired_room = (self.target[0].round() as usize).min(NUM_ROOMS - 1);
-        self.active_room = desired_room;
-        self.prev_room = desired_room;
+        self.clear_history();
+        self.land_controls();
+    }
+
+    /// Empty the reflection memory in O(1).
+    fn clear_history(&mut self) {
+        self.clock.clear();
+        for ring in &mut self.rings {
+            ring.seal(self.clock);
+        }
+        self.tone = [Tone::default(); 2];
+        self.gate.reset();
+    }
+
+    fn land_controls(&mut self) {
+        let goal = Glides::landed(&self.target);
+        let room = self.target[0] as usize;
+        if self.glides != goal || self.active_room != room || self.room_xfade < 1.0 {
+            self.settled = None;
+        }
+        self.glides = goal;
+        self.active_room = room;
+        self.prev_room = room;
         self.room_xfade = 1.0;
     }
 
-    pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
-        if self.ring_l.len() != previous.ring_l.len() {
+    /// Take over the retiring node's reflections. Buffers are swapped, not copied.
+    pub fn transfer_state_from(&mut self, previous: &mut Self) -> bool {
+        if self.sample_rate != previous.sample_rate {
             return false;
         }
-        self.ring_l.copy_from_slice(&previous.ring_l);
-        self.ring_r.copy_from_slice(&previous.ring_r);
-        self.write = previous.write;
-        self.lp_l = previous.lp_l;
-        self.lp_r = previous.lp_r;
-        self.hp_l = previous.hp_l;
-        self.hp_r = previous.hp_r;
+        std::mem::swap(&mut self.rings, &mut previous.rings);
+        self.clock = previous.clock;
+        self.tone = previous.tone;
+        self.glides = previous.glides;
         self.custom_pattern = previous.custom_pattern;
         self.active_room = previous.active_room;
         self.prev_room = previous.prev_room;
         self.room_xfade = previous.room_xfade;
+        self.settled = None;
+        self.gate = previous.gate;
         true
     }
 
@@ -344,145 +403,159 @@ impl EarlyReflections {
         }
     }
 
-    #[inline]
-    fn sample_pattern(
-        &self,
-        _write_f: f64,
-        pre_samp: f64,
-        size_f: f64,
-        pat: &TapPattern,
-        gains: &[f32; NUM_TAPS],
-        norm: f32,
-    ) -> (f32, f32) {
-        let ms_to_samp = f64::from(self.sample_rate) * 0.001;
-        let max_samp = (self.ring_l.len() - 4) as f64;
-        let mut sum_l = 0.0f32;
-        let mut sum_r = 0.0f32;
-        for (t, &g) in gains.iter().enumerate().take(pat.count) {
-            let d_l =
-                (pre_samp + f64::from(pat.left_ms[t]) * size_f * ms_to_samp).clamp(1.0, max_samp);
-            let d_r =
-                (pre_samp + f64::from(pat.right_ms[t]) * size_f * ms_to_samp).clamp(1.0, max_samp);
-            let dl_f = d_l as f32;
-            let dr_f = d_r as f32;
-            if (t & 1) == 0 {
-                sum_l += g * read_cubic_delay(&self.ring_l, self.mask, self.write, dl_f);
-                sum_r += g * read_cubic_delay(&self.ring_r, self.mask, self.write, dr_f);
-            } else {
-                sum_l += g * read_cubic_delay(&self.ring_r, self.mask, self.write, dl_f);
-                sum_r += g * read_cubic_delay(&self.ring_l, self.mask, self.write, dr_f);
+    /// Tap delays in samples for one side of a pattern.
+    fn tap_delays(&self, times_ms: &[f32; NUM_TAPS], glides: &Glides) -> [f32; NUM_TAPS] {
+        let ms = 0.001 * self.sample_rate;
+        let longest = self.rings[0].max_delay();
+        times_ms.map(|time| ((glides.pre_delay_ms + time * glides.size) * ms).clamp(2.0, longest))
+    }
+
+    fn settle_room(&self) -> SettledRoom {
+        let pattern = self.pattern(self.active_room);
+        let (gains, norm) = compute_shaped_gains(pattern, self.glides.shape);
+        SettledRoom {
+            left: self
+                .tap_delays(&pattern.left_ms, &self.glides)
+                .map(FixedTap::new),
+            right: self
+                .tap_delays(&pattern.right_ms, &self.glides)
+                .map(FixedTap::new),
+            gains: gains.map(|gain| gain * norm),
+            count: pattern.count,
+        }
+    }
+
+    /// Reflections while a control or the room itself is moving.
+    fn moving_room(&self, room: usize, before: &Glides, frames: usize, gain: f32) -> [Row; 2] {
+        let pattern = self.pattern(room);
+        let (gains, norm) = compute_shaped_gains(pattern, self.glides.shape);
+        let per_frame = 1.0 / frames as f32;
+        let mut sums = [[0.0; CHUNK]; 2];
+        for (side, times) in [&pattern.left_ms, &pattern.right_ms]
+            .into_iter()
+            .enumerate()
+        {
+            let from = self.tap_delays(times, before);
+            let to = self.tap_delays(times, &self.glides);
+            for tap in 0..pattern.count {
+                let mut row = [0.0; CHUNK];
+                let step = (to[tap] - from[tap]) * per_frame;
+                let source = &self.rings[side ^ (tap & 1)];
+                source.read_glide(self.clock, from[tap], step, &mut row[..frames]);
+                for (sum, sample) in sums[side].iter_mut().zip(row) {
+                    *sum += sample * gains[tap] * norm * gain;
+                }
             }
         }
-        (sum_l * norm, sum_r * norm)
+        sums
+    }
+
+    /// Raw reflections for the chunk just written to the rings.
+    #[inline]
+    fn reflect(&mut self, before: &Glides, frames: usize) -> [Row; 2] {
+        if self.room_xfade < 1.0 {
+            // The blend steps once per chunk, about 40 times over the crossfade.
+            let blend = (self.room_xfade + self.room_xfade_step * frames as f32).min(1.0);
+            self.room_xfade = blend;
+            self.settled = None;
+            let mut sums = self.moving_room(self.active_room, before, frames, blend);
+            let old = self.moving_room(self.prev_room, before, frames, 1.0 - blend);
+            for (sum, old) in sums.iter_mut().flatten().zip(old.iter().flatten()) {
+                *sum += old;
+            }
+            return sums;
+        }
+        let moved = before.size != self.glides.size
+            || before.pre_delay_ms != self.glides.pre_delay_ms
+            || before.shape != self.glides.shape;
+        if moved {
+            self.settled = None;
+            return self.moving_room(self.active_room, before, frames, 1.0);
+        }
+        if self.settled.is_none() {
+            self.settled = Some(self.settle_room());
+        }
+        let mut sums = [[0.0; CHUNK]; 2];
+        if let Some(room) = &self.settled {
+            for tap in 0..room.count {
+                // Odd taps cross over, bouncing energy between the walls.
+                let near = &self.rings[tap & 1];
+                let far = &self.rings[1 - (tap & 1)];
+                let gain = room.gains[tap];
+                near.accumulate_tap(self.clock, &room.left[tap], gain, &mut sums[0][..frames]);
+                far.accumulate_tap(self.clock, &room.right[tap], gain, &mut sums[1][..frames]);
+            }
+        }
+        sums
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let frames = output[0].len().min(output[1].len());
-        let sr = f64::from(self.sample_rate);
-        let ms_to_samp = sr * 0.001;
-
-        let desired_room = (self.target[0].round() as usize).min(NUM_ROOMS - 1);
+        let [out_l, out_r] = output;
+        let frames = input[0]
+            .len()
+            .min(input[1].len())
+            .min(out_l.len())
+            .min(out_r.len());
+        let input = [&input[0][..frames], &input[1][..frames]];
+        let input_peak = block_peak(input);
+        if self.gate.skip(input_peak) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.land_controls();
+            return;
+        }
+        let desired_room = self.target[0] as usize;
         if desired_room != self.active_room && self.room_xfade >= 1.0 {
             self.prev_room = self.active_room;
             self.active_room = desired_room;
             self.room_xfade = 0.0;
         }
+        let one_pole = |hz: f32| {
+            let hz = hz.min(0.45 * self.sample_rate);
+            let g = (std::f32::consts::PI * hz / self.sample_rate).tan();
+            g / (1.0 + g)
+        };
+        let (damp_k, cut_k) = (one_pole(self.target[3]), one_pole(self.target[4]));
+        let goal = Glides::landed(&self.target);
 
-        let pat_curr = *self.pattern(self.active_room);
-        let pat_prev = *self.pattern(self.prev_room);
-
-        let damp_hz = self.target[3].min(self.sample_rate * 0.45);
-        let lp_g = (std::f32::consts::PI * damp_hz / self.sample_rate).tan();
-        let lp_k = lp_g / (1.0 + lp_g);
-
-        let lc_hz = self.target[4].min(self.sample_rate * 0.45);
-        let hp_g = (std::f32::consts::PI * lc_hz / self.sample_rate).tan();
-        let hp_k = hp_g / (1.0 + hp_g);
-
-        let t_size = self.target[1];
-        let t_pre = self.target[2];
-        let t_width = self.target[5];
-        let t_mix = self.target[6];
-        let t_shape = self.target[7];
-
-        let mut cached_shape = self.shape;
-        let (mut gains_curr, mut norm_curr) = compute_shaped_gains(&pat_curr, cached_shape);
-        let (mut gains_prev, mut norm_prev) = compute_shaped_gains(&pat_prev, cached_shape);
-
-        let [in_l, in_r] = input;
-        let [out_l, out_r] = output;
-
-        for i in 0..frames {
-            self.size += (t_size - self.size) * self.smooth;
-            self.pre_delay_ms += (t_pre - self.pre_delay_ms) * self.smooth;
-            self.width += (t_width - self.width) * self.smooth;
-            self.mix += (t_mix - self.mix) * self.smooth;
-            self.shape += (t_shape - self.shape) * self.smooth;
-
-            if (self.shape - cached_shape).abs() > 0.002 {
-                cached_shape = self.shape;
-                (gains_curr, norm_curr) = compute_shaped_gains(&pat_curr, cached_shape);
-                (gains_prev, norm_prev) = compute_shaped_gains(&pat_prev, cached_shape);
+        let mut activity = input_peak;
+        let mut start = 0;
+        while start < frames {
+            let end = (start + CHUNK).min(frames);
+            let count = end - start;
+            let before = self.glides;
+            if before != goal {
+                let amount = 1.0 - (1.0 - self.smooth).powi(count as i32);
+                self.glides.approach(&goal, amount);
             }
-
-            let xl = in_l.get(i).copied().unwrap_or(0.0);
-            let xr = in_r.get(i).copied().unwrap_or(0.0);
-
-            self.ring_l[self.write] = xl;
-            self.ring_r[self.write] = xr;
-
-            let write_f = self.write as f64;
-            let pre_samp = f64::from(self.pre_delay_ms) * ms_to_samp;
-            let size_f = f64::from(self.size);
-
-            let (mut wl, mut wr) =
-                self.sample_pattern(write_f, pre_samp, size_f, &pat_curr, &gains_curr, norm_curr);
-
-            if self.room_xfade < 1.0 {
-                let (pl, pr) = self.sample_pattern(
-                    write_f,
-                    pre_samp,
-                    size_f,
-                    &pat_prev,
-                    &gains_prev,
-                    norm_prev,
-                );
-                let x = self.room_xfade;
-                wl = pl * (1.0 - x) + wl * x;
-                wr = pr * (1.0 - x) + wr * x;
-                self.room_xfade = (self.room_xfade + self.room_xfade_step).min(1.0);
+            for (ring, channel) in self.rings.iter_mut().zip(input) {
+                ring.put_block(self.clock, &channel[start..end]);
             }
+            let sums = self.reflect(&before, count);
+            self.clock.advance(count);
 
-            // Wall absorption TPT low-pass
-            let vl = (wl - self.lp_l) * lp_k;
-            wl = vl + self.lp_l;
-            self.lp_l = wl + vl;
-
-            let vr = (wr - self.lp_r) * lp_k;
-            wr = vr + self.lp_r;
-            self.lp_r = wr + vr;
-
-            // Mud-cut TPT high-pass
-            let hl = (wl - self.hp_l) * hp_k;
-            let low_l = hl + self.hp_l;
-            self.hp_l = low_l + hl;
-            wl -= low_l;
-
-            let hr = (wr - self.hp_r) * hp_k;
-            let low_r = hr + self.hp_r;
-            self.hp_r = low_r + hr;
-            wr -= low_r;
-
-            let mid = 0.5 * (wl + wr);
-            let side = 0.5 * (wl - wr) * self.width;
-            let wet_l = mid + side;
-            let wet_r = mid - side;
-
-            let dry = 1.0 - self.mix;
-            out_l[i] = xl * dry + wet_l * self.mix;
-            out_r[i] = xr * dry + wet_r * self.mix;
-
-            self.write = (self.write + 1) & self.mask;
+            let per_frame = 1.0 / count as f32;
+            let mix_step = (self.glides.mix - before.mix) * per_frame;
+            let width_step = (self.glides.width - before.width) * per_frame;
+            let (mut mix, mut width) = (before.mix, before.width);
+            for i in 0..count {
+                mix += mix_step;
+                width += width_step;
+                let left = self.tone[0].process(sums[0][i], damp_k, cut_k);
+                let right = self.tone[1].process(sums[1][i], damp_k, cut_k);
+                let mid = 0.5 * (left + right);
+                let side = 0.5 * (left - right) * width;
+                out_l[start + i] = input[0][start + i] * (1.0 - mix) + (mid + side) * mix;
+                out_r[start + i] = input[1][start + i] * (1.0 - mix) + (mid - side) * mix;
+                activity = activity.max(left.abs()).max(right.abs());
+            }
+            start = end;
+        }
+        let memory = (self.glides.pre_delay_ms + MAX_CUSTOM_TAP_MS * self.glides.size)
+            * 0.001
+            * self.sample_rate;
+        if self.gate.settle(activity, frames, memory as usize + 64) {
+            self.clear_history();
         }
     }
 }

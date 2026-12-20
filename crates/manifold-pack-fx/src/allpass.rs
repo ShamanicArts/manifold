@@ -2,6 +2,9 @@
 //! `y = state[n−d] − g·state`, with an interpolated read and a fixed maximum
 //! delay chosen at construction.
 
+use crate::ring::{Clock, Ring};
+use crate::tail::{SILENCE, SleepGate, block_peak, glide, glide_coefficient};
+
 pub const PARAM_COUNT: usize = 2;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [2.0, 0.5];
 pub const ABSOLUTE_MAX_DELAY_MS: f32 = 2000.0;
@@ -19,27 +22,15 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-fn read_interpolated(buffer: &[f32], index: f32) -> f32 {
-    let size = buffer.len() as f32;
-    let mut index = index % size;
-    if index < 0.0 {
-        index += size;
-    }
-    let lower = index.floor();
-    let fraction = index - lower;
-    let i0 = lower as usize % buffer.len();
-    let i1 = (i0 + 1) % buffer.len();
-    buffer[i0] + (buffer[i1] - buffer[i0]) * fraction
-}
-
 pub struct Allpass {
     sample_rate: f32,
     max_delay_ms: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; PARAM_COUNT],
     smooth: f32,
-    lines: [Vec<f32>; 2],
-    write: usize,
+    lines: [Ring; 2],
+    clock: Clock,
+    gate: SleepGate,
 }
 
 impl Allpass {
@@ -59,15 +50,16 @@ impl Allpass {
             set_value(&mut target, id as u32, value);
         }
         target[0] = target[0].min(max_delay_ms);
-        let size = ((max_delay_ms * 0.001 * rate).ceil() as usize).max(2) + 2;
+        let longest = ((max_delay_ms * 0.001 * rate).ceil() as usize).max(2) + 2;
         Self {
             sample_rate: rate,
             max_delay_ms,
             target,
             current: target,
-            smooth: ((1.0 - (-1.0 / (0.005 * rate as f64)).exp()) as f32).clamp(0.0001, 1.0),
-            lines: [vec![0.0; size], vec![0.0; size]],
-            write: 0,
+            smooth: glide_coefficient(rate, 0.005),
+            lines: [Ring::new(longest), Ring::new(longest)],
+            clock: Clock::default(),
+            gate: SleepGate::new(),
         }
     }
 
@@ -88,24 +80,23 @@ impl Allpass {
     }
 
     pub fn reset(&mut self) {
+        self.clock.clear();
         for line in &mut self.lines {
-            line.fill(0.0);
+            line.seal(self.clock);
         }
-        self.write = 0;
+        self.gate.reset();
         self.current = self.target;
     }
 
     pub fn process_sample(&mut self, input: [f32; 2]) -> [f32; 2] {
         for (current, target) in self.current.iter_mut().zip(self.target) {
-            *current += (target - *current) * self.smooth;
+            glide(current, target, self.smooth, 1e-6);
         }
         let [delay_ms, feedback] = self.current;
         let delay_samples = (delay_ms * 0.001 * self.sample_rate).max(1.0);
-        let size = self.lines[0].len();
-        let read_index = self.write as f32 - delay_samples;
         let mut out = [0.0; 2];
         for channel in 0..2 {
-            let delayed = read_interpolated(&self.lines[channel], read_index);
+            let delayed = self.lines[channel].read(self.clock, delay_samples);
             let x = if input[channel].is_finite() {
                 input[channel]
             } else {
@@ -113,19 +104,34 @@ impl Allpass {
             };
             let state = x + feedback * delayed;
             let y = delayed - feedback * state;
-            self.lines[channel][self.write] = if state.is_finite() { state } else { 0.0 };
+            self.lines[channel].put(self.clock, state);
             out[channel] = if y.is_finite() { y } else { 0.0 };
         }
-        self.write = (self.write + 1) % size;
+        self.clock.advance(1);
         out
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [left, right] = output;
-        for frame in 0..left.len().min(right.len()) {
+        let frames = left.len().min(right.len());
+        let input_peak = block_peak([&input[0][..frames], &input[1][..frames]]);
+        if self.gate.skip(input_peak) {
+            left[..frames].fill(0.0);
+            right[..frames].fill(0.0);
+            self.current = self.target;
+            return;
+        }
+        for frame in 0..frames {
             let out = self.process_sample([input[0][frame], input[1][frame]]);
             left[frame] = out[0];
             right[frame] = out[1];
+        }
+        if input_peak <= SILENCE {
+            let activity = block_peak([&left[..frames], &right[..frames]]);
+            let memory = (self.current[0] * 0.001 * self.sample_rate) as usize + 1024;
+            if self.gate.settle(activity, frames, memory) {
+                self.reset();
+            }
         }
     }
 }

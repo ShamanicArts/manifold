@@ -10,7 +10,7 @@
 //!
 //! Zero heap allocations in `process`.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{PI, TAU};
 
 pub const PARAM_COUNT: usize = 5;
 pub const NUM_TOPOLOGIES: usize = 4;
@@ -42,17 +42,20 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-#[inline]
-fn fast_tanh(x: f32) -> f32 {
-    let c = x.clamp(-3.0, 3.0);
-    let c2 = c * c;
-    c * (27.0 + c2) / (27.0 + 9.0 * c2)
+use crate::adaa::Emphasis;
+use manifold_node::dsp_math::{fast_sin_unit, fast_tanh};
+
+/// `sin(x * PI / 2)`: one quarter turn per unit, the natural scale of a folder.
+#[inline(always)]
+fn quarter_sine(x: f32) -> f32 {
+    fast_sin_unit(x * 0.25)
 }
 
-#[inline]
+#[inline(always)]
 fn triangle_fold(x: f32) -> f32 {
     // Periodic triangle wavefolding into [-1, 1] with smooth corner rounding.
-    let m = (x + 1.0).rem_euclid(4.0);
+    let turns = (x + 1.0) * 0.25;
+    let m = (turns - turns.floor()) * 4.0;
     let tri = 1.0 - (m - 2.0).abs();
     // Slight sinusoidal rounding keeps Serge folds musical without harsh digital edges
     fast_tanh(tri * 1.15) * (1.0 / 0.817_754_1)
@@ -86,21 +89,42 @@ fn fold_raw(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
         3 => {
             // Asymmetric octave-doubling rectifier + sinusoidal fold
             let rect = (2.0 * biased.abs() - 1.0).clamp(-6.0, 6.0);
-            (rect * FRAC_PI_2 * 0.85).sin()
+            quarter_sine(rect * 0.85)
         }
         _ => {
             // Buchla 259: smooth cascaded sinusoidal folding
-            let s1 = (biased * FRAC_PI_2).sin();
+            let s1 = quarter_sine(biased);
             let extra = ((folds - 1.0) * 0.12).clamp(0.0, 0.85);
-            let s2 = (s1 * (1.0 + extra * 1.6) * FRAC_PI_2).sin();
+            let s2 = quarter_sine(s1 * (1.0 + extra * 1.6));
             s1 * (1.0 - extra * 0.5) + s2 * (extra * 0.5)
         }
     }
 }
 
-#[inline]
-fn fold_sample(topology: usize, x: f32, folds: f32, symmetry: f32, zero_offset: f32) -> f32 {
-    fold_raw(topology, x, folds, symmetry) - zero_offset
+/// Most folder evaluations one output sample may cost.
+const MAX_POINTS: usize = 8;
+
+/// Mean of the folder over the straight line between two inputs. Deep folds turn
+/// one input step into several periods of the curve, so a single evaluation per
+/// sample aliases heavily; steep passages get more points, quiet ones stay cheap.
+#[inline(always)]
+fn fold_between(topology: usize, from: f32, to: f32, folds: f32, symmetry: f32) -> f32 {
+    let step = to - from;
+    let points = ((step.abs() * folds * 3.0) as usize + 1).min(MAX_POINTS);
+    if points == 1 {
+        return fold_raw(topology, 0.5 * (from + to), folds, symmetry);
+    }
+    let stride = step / points as f32;
+    let mut sum = 0.0;
+    for point in 0..points {
+        sum += fold_raw(
+            topology,
+            from + stride * (point as f32 + 0.5),
+            folds,
+            symmetry,
+        );
+    }
+    sum / points as f32
 }
 
 pub struct Wavefolder {
@@ -110,6 +134,8 @@ pub struct Wavefolder {
     symmetry: f32,
     mix: f32,
     smooth: f32,
+    emphasis: [Emphasis; 2],
+    previous: [f32; 2],
     dc_x: [f32; 2],
     dc_y: [f32; 2],
     dc_r: f32,
@@ -135,6 +161,8 @@ impl Wavefolder {
             symmetry: target[2],
             mix: target[4],
             smooth,
+            emphasis: [Emphasis::default(); 2],
+            previous: [0.0; 2],
             dc_x: [0.0; 2],
             dc_y: [0.0; 2],
             dc_r,
@@ -155,7 +183,8 @@ impl Wavefolder {
     }
 
     pub fn is_state_silent(&self) -> bool {
-        self.dc_x.iter().all(|v| v.abs() < 1e-7)
+        self.previous.iter().all(|v| v.abs() < 1e-7)
+            && self.dc_x.iter().all(|v| v.abs() < 1e-7)
             && self.dc_y.iter().all(|v| v.abs() < 1e-7)
             && self.lp.iter().all(|v| v.abs() < 1e-7)
     }
@@ -164,6 +193,8 @@ impl Wavefolder {
         self.folds = self.target[1];
         self.symmetry = self.target[2];
         self.mix = self.target[4];
+        self.emphasis = [Emphasis::default(); 2];
+        self.previous = [0.0; 2];
         self.dc_x = [0.0; 2];
         self.dc_y = [0.0; 2];
         self.lp = [0.0; 2];
@@ -172,6 +203,9 @@ impl Wavefolder {
     #[inline]
     fn flush_states(&mut self) {
         for ch in 0..2 {
+            if self.emphasis[ch].level() < 1e-20 {
+                self.emphasis[ch] = Emphasis::default();
+            }
             self.dc_x[ch] = manifold_node::dsp_math::flush_denormal(self.dc_x[ch]);
             self.dc_y[ch] = manifold_node::dsp_math::flush_denormal(self.dc_y[ch]);
             self.lp[ch] = manifold_node::dsp_math::flush_denormal(self.lp[ch]);
@@ -187,6 +221,8 @@ impl Wavefolder {
     }
 
     pub fn reset(&mut self) {
+        self.emphasis = [Emphasis::default(); 2];
+        self.previous = [0.0; 2];
         self.dc_x = [0.0; 2];
         self.dc_y = [0.0; 2];
         self.lp = [0.0; 2];
@@ -199,10 +235,20 @@ impl Wavefolder {
         if (self.sample_rate - previous.sample_rate).abs() > 1.0 {
             return false;
         }
+        self.emphasis = previous.emphasis;
+        self.previous = previous.previous;
         self.dc_x = previous.dc_x;
         self.dc_y = previous.dc_y;
         self.lp = previous.lp;
         true
+    }
+
+    /// Anti-aliased fold of one channel's next sample, resting at zero.
+    #[inline(always)]
+    fn fold(&mut self, channel: usize, x: f32, topology: usize, rest_level: f32) -> f32 {
+        let to = self.emphasis[channel].process(x);
+        let from = std::mem::replace(&mut self.previous[channel], to);
+        fold_between(topology, from, to, self.folds, self.symmetry) - rest_level
     }
 
     #[inline]
@@ -221,7 +267,7 @@ impl Wavefolder {
         let inputs = [in_l, in_r];
         let mut outs = [0.0f32; 2];
         for ch in 0..2 {
-            let folded = fold_sample(topology, inputs[ch], self.folds, self.symmetry, zero_offset);
+            let folded = self.fold(ch, inputs[ch], topology, zero_offset);
             // 5 Hz DC blocker removes asymmetry DC offset cleanly
             let dc = folded - self.dc_x[ch] + self.dc_r * self.dc_y[ch];
             self.dc_x[ch] = folded;
@@ -283,7 +329,7 @@ impl Wavefolder {
             for i in 0..frames {
                 let xl = in_l[i];
                 let xr = in_r[i];
-                let fl = fold_sample(topology, xl, folds, sym, zero_offset);
+                let fl = self.fold(0, xl, topology, zero_offset);
                 let dcl = fl - self.dc_x[0] + dc_r * self.dc_y[0];
                 self.dc_x[0] = fl;
                 self.dc_y[0] = dcl;
@@ -292,7 +338,7 @@ impl Wavefolder {
                 self.lp[0] = dl + vl;
                 out_l[i] = xl * dry + dl * mix;
 
-                let fr = fold_sample(topology, xr, folds, sym, zero_offset);
+                let fr = self.fold(1, xr, topology, zero_offset);
                 let dcr = fr - self.dc_x[1] + dc_r * self.dc_y[1];
                 self.dc_x[1] = fr;
                 self.dc_y[1] = dcr;

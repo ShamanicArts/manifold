@@ -11,6 +11,7 @@
 //!
 //! Zero heap allocations in `process`.
 
+use manifold_node::dsp_math::{fast_exp2, fast_tan};
 use std::f32::consts::PI;
 
 pub const PARAM_COUNT: usize = 8;
@@ -133,7 +134,7 @@ impl AnalogFilter {
         self.mix = self.target[7];
         let fc = self.cutoff_hz.clamp(18.0, self.sample_rate * 0.45);
         self.cached_fc = fc;
-        self.cached_g = (PI * fc / self.sample_rate).tan();
+        self.cached_g = fast_tan(PI * fc / self.sample_rate);
     }
 
     pub fn is_bypassed(&self) -> bool {
@@ -332,7 +333,7 @@ impl AnalogFilter {
             let fc = self.cutoff_hz.clamp(18.0, max_fc);
             if (fc - self.cached_fc).abs() > 0.05 {
                 self.cached_fc = fc;
-                self.cached_g = (PI * fc / self.sample_rate).tan();
+                self.cached_g = fast_tan(PI * fc / self.sample_rate);
             }
             self.cached_g
         } else {
@@ -345,9 +346,9 @@ impl AnalogFilter {
 
         for ch in 0..2 {
             let g = if has_fm {
-                let fc = (self.cutoff_hz * 2.0f32.powf(fms[ch].clamp(-2.0, 2.0) * fm_amt))
+                let fc = (self.cutoff_hz * fast_exp2(fms[ch].clamp(-2.0, 2.0) * fm_amt))
                     .clamp(18.0, max_fc);
-                (PI * fc / self.sample_rate).tan()
+                fast_tan(PI * fc / self.sample_rate)
             } else {
                 shared_g
             };
@@ -417,7 +418,7 @@ impl AnalogFilter {
             let fc = self.cutoff_hz.clamp(18.0, max_fc);
             if (fc - self.cached_fc).abs() > 0.05 {
                 self.cached_fc = fc;
-                self.cached_g = (PI * fc / self.sample_rate).tan();
+                self.cached_g = fast_tan(PI * fc / self.sample_rate);
             }
             let g = self.cached_g;
             let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);

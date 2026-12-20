@@ -14,6 +14,7 @@ pub struct NoiseGate {
     release_coeff: f32,
     hold_samples: usize,
     hold_counter: usize,
+    open: bool,
     gain: f32,
     meter_db: f32,
 }
@@ -40,6 +41,7 @@ impl NoiseGate {
             release_coeff: Self::coeff(sr, 120.0),
             hold_samples: (sr * 0.03).round() as usize,
             hold_counter: 0,
+            open: false,
             gain: 1.0,
             meter_db: 0.0,
         };
@@ -94,6 +96,7 @@ impl NoiseGate {
 
     pub fn reset(&mut self) {
         self.hold_counter = 0;
+        self.open = false;
         self.gain = 1.0;
         self.meter_db = 0.0;
     }
@@ -122,7 +125,11 @@ impl NoiseGate {
 
         for frame in 0..in_l.len().min(out_l.len()) {
             let level = key[0][frame].abs().max(key[1][frame].abs());
-            let target = if level >= threshold_lin {
+            // Closing takes 4 dB less than opening, so a level resting on the
+            // threshold does not make the gate chatter.
+            let limit = threshold_lin * if self.open { 0.63 } else { 1.0 };
+            self.open = level >= limit;
+            let target = if self.open {
                 self.hold_counter = self.hold_samples;
                 1.0
             } else if self.hold_counter > 0 {

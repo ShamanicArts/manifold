@@ -46,6 +46,9 @@ impl Coeffs {
     }
 }
 
+/// Output level below which a filter's history no longer matters.
+const SILENCE: f32 = 1.0e-7;
+
 #[derive(Clone, Copy, Default)]
 struct State {
     x1: f32,
@@ -103,6 +106,8 @@ pub struct Eq8 {
     output_db: f32,
     mix_target: f32,
     mix: f32,
+    /// Consecutive silent output samples.
+    quiet: usize,
 }
 impl Eq8 {
     /// Copy bounded filter and smoothing history while retaining newly prepared targets.
@@ -150,6 +155,7 @@ impl Eq8 {
             output_db: 0.0,
             mix_target: 1.0,
             mix: 1.0,
+            quiet: 0,
         };
         for (id, value) in params.into_iter().enumerate() {
             eq.set_parameter(id as u32, value);
@@ -193,6 +199,7 @@ impl Eq8 {
             self.coeffs[band] = self.coefficients(self.target[band]);
         }
         self.state = [[State::default(); BAND_COUNT]; 2];
+        self.quiet = 0;
         self.output_db = self.output_target;
         self.mix = self.mix_target;
     }
@@ -291,6 +298,91 @@ impl Eq8 {
             out_r.copy_from_slice(in_r);
             return;
         }
+        let in_peak = in_l
+            .iter()
+            .chain(in_r)
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        if in_peak > SILENCE || in_peak.is_nan() {
+            self.quiet = 0;
+        } else if self.quiet as f32 > self.sample_rate * 0.1 {
+            // Two zero crossings of the lowest band have passed without output.
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            self.state = [[State::default(); BAND_COUNT]; 2];
+            self.settle(f32::INFINITY);
+            return;
+        }
+        if self.settle(1.0) {
+            self.process_settled([in_l, in_r], [&mut *out_l, &mut *out_r]);
+        } else {
+            self.process_gliding([in_l, in_r], [&mut *out_l, &mut *out_r]);
+        }
+        let out_peak = out_l
+            .iter()
+            .chain(out_r.iter())
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        if in_peak <= SILENCE && out_peak <= SILENCE {
+            self.quiet = self.quiet.saturating_add(in_l.len());
+        } else {
+            self.quiet = 0;
+        }
+    }
+
+    /// Land on the targets once every control is within `scale` inaudible steps.
+    fn settle(&mut self, scale: f32) -> bool {
+        let close = |a: f32, b: f32, step: f32| (a - b).abs() <= step * scale;
+        let settled = self.current.iter().zip(&self.target).all(|(c, t)| {
+            c.enabled == t.enabled
+                && c.kind == t.kind
+                && close(c.freq, t.freq, t.freq * 1e-4)
+                && close(c.gain, t.gain, 1e-3)
+                && close(c.q, t.q, 1e-3)
+        }) && close(self.output_db, self.output_target, 1e-3)
+            && close(self.mix, self.mix_target, 1e-4);
+        if !settled && scale.is_finite() {
+            return false;
+        }
+        for band in 0..BAND_COUNT {
+            let target = self.target[band];
+            let cached = self.cached[band];
+            if [cached.freq, cached.gain, cached.q] != [target.freq, target.gain, target.q]
+                || cached.kind != target.kind
+            {
+                self.coeffs[band] = self.coefficients(target);
+                self.cached[band] = target;
+            }
+        }
+        self.current = self.target;
+        self.output_db = self.output_target;
+        self.mix = self.mix_target;
+        true
+    }
+
+    /// No control is moving: run whole blocks through the enabled bands only.
+    fn process_settled(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let wet = 10.0f32.powf(self.output_db / 20.0) * self.mix;
+        let dry = 1.0 - self.mix;
+        for (channel, (input, output)) in input.into_iter().zip(output).enumerate() {
+            output.copy_from_slice(input);
+            for band in 0..BAND_COUNT {
+                if self.current[band].enabled {
+                    let coeffs = self.coeffs[band];
+                    let mut state = self.state[channel][band];
+                    for sample in output.iter_mut() {
+                        *sample = state.process(*sample, coeffs);
+                    }
+                    self.state[channel][band] = state;
+                }
+            }
+            for (sample, &input) in output.iter_mut().zip(input) {
+                *sample = input * dry + *sample * wet;
+            }
+        }
+    }
+
+    fn process_gliding(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
         for i in 0..in_l.len() {
             for band in 0..BAND_COUNT {
                 let t = self.target[band];

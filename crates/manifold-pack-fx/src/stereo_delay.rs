@@ -1,4 +1,11 @@
-//! Prepared stereo delay ring buffers. Parameter IDs follow the legacy node's controls.
+//! Stereo delay with tempo sync, ducking, freeze, cross-feedback and ping-pong.
+//!
+//! Echoes are read with 4-point cubic interpolation so repeats keep their top
+//! end while the time glides, and the feedback path has a DC blocker and a soft
+//! ceiling so settings above unity self-oscillate instead of running away.
+
+use crate::ring::{Clock, Ring};
+use crate::tail::{DcBlocker, SleepGate, block_peak, glide, glide_coefficient, soft_ceiling};
 
 const DEFAULTS: [f32; 16] = [
     250.0, 375.0, 0.3, 0.0, 0.0, 4000.0, 0.5, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, 6.0, 120.0,
@@ -33,20 +40,24 @@ pub fn set_value(params: &mut [f32; 16], id: u32, value: f32) -> bool {
     true
 }
 
+/// Gain from the input into the echo line; part of the node's calibrated level.
+const SEND: f32 = 0.7;
+
 pub struct StereoDelay {
     sample_rate: f32,
-    left: Vec<f32>,
-    right: Vec<f32>,
-    valid: Vec<u32>,
-    generation: u32,
-    write: usize,
+    lines: [Ring; 2],
+    clock: Clock,
+    /// Smoothed copies of `target[2..12]`; times glide separately, in samples.
     current: [f32; 12],
+    times: [f32; 2],
     target: [f32; 16],
     time_smoothing: f32,
     other_smoothing: f32,
     filter_z: [f32; 2],
+    dc: [DcBlocker; 2],
     duck_envelope: f32,
     dormant_bypass: bool,
+    gate: SleepGate,
 }
 
 impl StereoDelay {
@@ -55,24 +66,24 @@ impl StereoDelay {
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut initial, id as u32, value);
         }
-        let size = ((sample_rate as f64 * 5.0) as usize).max(1024);
-        let time_smoothing = (1.0 - (-1.0 / (0.020 * sample_rate as f64)).exp()) as f32;
-        let other_smoothing = (1.0 - (-1.0 / (0.010 * sample_rate as f64)).exp()) as f32;
-        Self {
+        let longest = (f64::from(sample_rate) * 5.0) as usize + 2;
+        let mut node = Self {
             sample_rate,
-            left: vec![0.0; size],
-            right: vec![0.0; size],
-            valid: vec![0; size],
-            generation: 1,
-            write: 0,
+            lines: [Ring::new(longest), Ring::new(longest)],
+            clock: Clock::default(),
             current: initial[..12].try_into().unwrap(),
+            times: [0.0; 2],
             target: initial,
-            time_smoothing: time_smoothing.clamp(0.0001, 1.0),
-            other_smoothing: other_smoothing.clamp(0.0001, 1.0),
+            time_smoothing: glide_coefficient(sample_rate, 0.020),
+            other_smoothing: glide_coefficient(sample_rate, 0.010),
             filter_z: [0.0; 2],
+            dc: [DcBlocker::new(sample_rate, 5.0); 2],
             duck_envelope: 1.0,
             dormant_bypass: false,
-        }
+            gate: SleepGate::new(),
+        };
+        node.times = node.desired_times();
+        node
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -85,167 +96,169 @@ impl StereoDelay {
     }
 
     pub fn reset(&mut self) {
-        // Invalidate the ring in O(1) so type switches do not clear megabytes
-        // on an AudioWorklet message or an audio callback.
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.valid.fill(0);
-            self.generation = 1;
+        self.clock.clear();
+        for line in &mut self.lines {
+            line.seal(self.clock);
         }
-        self.write = 0;
         self.filter_z = [0.0; 2];
+        self.dc.iter_mut().for_each(DcBlocker::reset);
         self.duck_envelope = 1.0;
+        self.gate.reset();
+        self.land_controls();
     }
 
-    pub fn settle(&mut self) {
+    fn land_controls(&mut self) {
         self.current.copy_from_slice(&self.target[..12]);
-        self.reset();
-        self.dormant_bypass = false;
+        self.times = self.desired_times();
     }
 
-    /// Old StereoDelayNode::prepare refreshes smoothed values but retains an
-    /// existing delay buffer when the sample rate and buffer size are stable.
-    pub fn reprepare_targets_preserving_tail(&mut self) {
-        self.current.copy_from_slice(&self.target[..12]);
+    /// Left and right delay in samples, after tempo sync and the ping-pong swap.
+    fn desired_times(&self) -> [f32; 2] {
+        let [mut left, mut right] = if self.target[12] >= 0.5 {
+            [
+                self.division_samples(self.target[13]),
+                self.division_samples(self.target[14]),
+            ]
+        } else {
+            let ms = 0.001 * self.sample_rate;
+            [self.target[0] * ms, self.target[1] * ms]
+        };
+        if self.target[8] >= 0.5 {
+            std::mem::swap(&mut left, &mut right);
+        }
+        let longest = self.lines[0].max_delay().min(5.0 * self.sample_rate);
+        [left.clamp(1.0, longest), right.clamp(1.0, longest)]
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
-        debug_assert_eq!(in_l.len(), out_l.len());
-        debug_assert_eq!(in_r.len(), out_r.len());
-        let dormant = self.target[10] < 0.5
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let freeze = self.target[10] >= 0.5;
+        let dormant = !freeze
             && self.target[7] <= 1e-4
             && self.current[7] <= 1e-4
             && self.target[2] <= 1e-4
             && self.current[2] <= 1e-4
             && self.target[3] <= 1e-4
             && self.current[3] <= 1e-4;
+        if dormant != self.dormant_bypass {
+            self.reset();
+            self.dormant_bypass = dormant;
+        }
         if dormant {
-            if !self.dormant_bypass {
-                self.reset();
-                self.dormant_bypass = true;
-            }
-            out_l.copy_from_slice(in_l);
-            out_r.copy_from_slice(in_r);
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
             return;
         }
-        if self.dormant_bypass {
-            self.reset();
-            self.dormant_bypass = false;
+        let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        if self.gate.skip(input_peak) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.land_controls();
+            return;
         }
-        let size = self.left.len();
+        let desired = self.desired_times();
+        for id in [0, 1, 4, 6, 8, 10] {
+            self.current[id] = self.target[id];
+        }
         let ping_pong = self.target[8] >= 0.5;
-        let freeze = self.target[10] >= 0.5;
         let filter_on = self.target[4] >= 0.5;
-        let synced = self.target[12] >= 0.5;
-        for frame in 0..in_l.len() {
-            for id in 0..12 {
-                if matches!(id, 4 | 8 | 10) {
-                    continue;
+        let gliding = self.current[..] != self.target[..12];
+        let mut filter_gain = self.filter_gain();
+        let mut activity = input_peak;
+        for frame in 0..frames {
+            if gliding {
+                for id in [2, 3, 5, 7, 9, 11] {
+                    let snap = if id == 5 { 0.05 } else { 1e-6 };
+                    glide(
+                        &mut self.current[id],
+                        self.target[id],
+                        self.other_smoothing,
+                        snap,
+                    );
                 }
-                let coefficient = if id < 2 {
-                    self.time_smoothing
+                if filter_on && self.current[5] != self.target[5] {
+                    filter_gain = self.filter_gain();
+                }
+            }
+            for (time, goal) in self.times.iter_mut().zip(desired) {
+                glide(time, goal, self.time_smoothing, 0.01);
+            }
+            let mut echo = [
+                self.lines[0].read(self.clock, self.times[0]),
+                self.lines[1].read(self.clock, self.times[1]),
+            ];
+            let dry = [in_l[frame], in_r[frame]];
+            let ducking = self.current[11];
+            if ducking > 0.0 {
+                let level = (dry[0].abs() + dry[1].abs()) * 0.5;
+                let (goal, keep) = if level > 0.01 {
+                    (1.0 - ducking, 0.1)
                 } else {
-                    self.other_smoothing
+                    (1.0, 0.995)
                 };
-                self.current[id] += (self.target[id] - self.current[id]) * coefficient;
+                self.duck_envelope = goal + (self.duck_envelope - goal) * keep;
+                echo = echo.map(|sample| sample * self.duck_envelope);
             }
-            let mut samples_l = if synced {
-                self.division_samples(self.target[13])
-            } else {
-                self.current[0] * 0.001 * self.sample_rate
-            };
-            let mut samples_r = if synced {
-                self.division_samples(self.target[14])
-            } else {
-                self.current[1] * 0.001 * self.sample_rate
-            };
-            samples_l = samples_l.clamp(1.0, (size - 1) as f32);
-            samples_r = samples_r.clamp(1.0, (size - 1) as f32);
-            if ping_pong {
-                std::mem::swap(&mut samples_l, &mut samples_r);
-            }
-            let mut delay_l = self.read(&self.left, samples_l);
-            let mut delay_r = self.read(&self.right, samples_r);
-            let input_l = in_l[frame];
-            let input_r = in_r[frame];
-            if self.current[11] > 0.0 {
-                let level = (input_l.abs() + input_r.abs()) * 0.5;
-                let target = if level > 0.01 {
-                    1.0 - self.current[11]
-                } else {
-                    1.0
-                };
-                let t = if level > 0.01 { 0.1 } else { 0.995 };
-                self.duck_envelope = target + (self.duck_envelope - target) * t;
-                delay_l *= self.duck_envelope;
-                delay_r *= self.duck_envelope;
-            }
-            if self.current[9] < 1.0 {
-                let mono = (delay_l + delay_r) * 0.5;
-                delay_l = mono + (delay_l - mono) * self.current[9];
-                delay_r = mono + (delay_r - mono) * self.current[9];
+            let width = self.current[9];
+            if width < 1.0 {
+                let mono = (echo[0] + echo[1]) * 0.5;
+                echo = echo.map(|sample| mono + (sample - mono) * width);
             }
             let mix = self.current[7];
-            out_l[frame] = input_l * (1.0 - mix) + delay_l * mix;
-            out_r[frame] = input_r * (1.0 - mix) + delay_r * mix;
-            let cross = self.current[3];
-            let mut fb_l = if cross > 0.0 || ping_pong {
-                delay_l * (1.0 - cross) + delay_r * cross
+            out_l[frame] = dry[0] * (1.0 - mix) + echo[0] * mix;
+            out_r[frame] = dry[1] * (1.0 - mix) + echo[1] * mix;
+            activity = activity.max(echo[0].abs().max(echo[1].abs()));
+
+            // Ping-pong sends each side's repeats to the opposite side; crossfeed
+            // then blends back towards straight repeats.
+            let cross = if ping_pong {
+                1.0 - self.current[3]
             } else {
-                delay_l
+                self.current[3]
             };
-            let mut fb_r = if cross > 0.0 || ping_pong {
-                delay_r * (1.0 - cross) + delay_l * cross
-            } else {
-                delay_r
-            };
-            if filter_on {
-                let g = (std::f32::consts::PI * self.current[5] / self.sample_rate).tan();
-                let v_l = (fb_l - self.filter_z[0]) * g;
-                fb_l = v_l + self.filter_z[0];
-                self.filter_z[0] = fb_l + v_l;
-                let v_r = (fb_r - self.filter_z[1]) * g;
-                fb_r = v_r + self.filter_z[1];
-                self.filter_z[1] = fb_r + v_r;
+            let mut returns = [
+                echo[0] * (1.0 - cross) + echo[1] * cross,
+                echo[1] * (1.0 - cross) + echo[0] * cross,
+            ];
+            for channel in 0..2 {
+                if filter_on {
+                    let v = (returns[channel] - self.filter_z[channel]) * filter_gain;
+                    let low = v + self.filter_z[channel];
+                    self.filter_z[channel] = low + v;
+                    returns[channel] = low;
+                }
+                let stored = if freeze {
+                    // Hold the loop exactly: no new input, no feedback decay.
+                    returns[channel]
+                } else {
+                    let fed = self.dc[channel].process(returns[channel] * self.current[2]);
+                    soft_ceiling(fed, 1.0, 2.0) + dry[channel] * SEND
+                };
+                self.lines[channel].put(self.clock, stored);
             }
-            fb_l *= self.current[2];
-            fb_r *= self.current[2];
-            self.left[self.write] = if freeze { fb_l } else { fb_l + input_l * 0.7 };
-            self.right[self.write] = if freeze { fb_r } else { fb_r + input_r * 0.7 };
-            self.valid[self.write] = self.generation;
-            self.write += 1;
-            if self.write == size {
-                self.write = 0;
-            }
+            self.clock.advance(1);
+        }
+        let longest = self.times[0]
+            .max(self.times[1])
+            .max(desired[0])
+            .max(desired[1]);
+        let hidden = self.dc[0].level().max(self.dc[1].level());
+        if !freeze
+            && self
+                .gate
+                .settle(activity.max(hidden), frames, longest as usize + 1024)
+        {
+            self.reset();
         }
     }
 
-    fn read(&self, buffer: &[f32], delay: f32) -> f32 {
-        let mut position = self.write as f32 - delay;
-        while position < 0.0 {
-            position += buffer.len() as f32;
-        }
-        // The legacy node takes the index modulo size but leaves `position` unwrapped.
-        // At an exact boundary, frac becomes `size` and can emit an enormous spike.
-        if position >= buffer.len() as f32 {
-            position -= buffer.len() as f32;
-        }
-        let index = position as usize;
-        let next = (index + 1) % buffer.len();
-        let fraction = position - index as f32;
-        let first = if self.valid[index] == self.generation {
-            buffer[index]
-        } else {
-            0.0
-        };
-        let second = if self.valid[next] == self.generation {
-            buffer[next]
-        } else {
-            0.0
-        };
-        first + (second - first) * fraction
+    /// TPT one-pole gain for the feedback low-pass.
+    fn filter_gain(&self) -> f32 {
+        let hz = self.current[5].min(0.45 * self.sample_rate);
+        let g = (std::f32::consts::PI * hz / self.sample_rate).tan();
+        g / (1.0 + g)
     }
 
     fn division_samples(&self, division: f32) -> f32 {
@@ -259,6 +272,18 @@ impl StereoDelay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(node: &mut StereoDelay, left: &[f32], right: &[f32]) -> [Vec<f32>; 2] {
+        let (mut l, mut r) = (vec![0.0; left.len()], vec![0.0; left.len()]);
+        for start in (0..left.len()).step_by(128) {
+            let end = (start + 128).min(left.len());
+            node.process_planar(
+                [&left[start..end], &right[start..end]],
+                [&mut l[start..end], &mut r[start..end]],
+            );
+        }
+        [l, r]
+    }
 
     #[test]
     fn impulse_survives_block_boundaries() {
@@ -278,5 +303,49 @@ mod tests {
         node.process_planar([&silent, &silent], [&mut output_l, &mut output_r]);
         assert!((output_l[4] - 0.7).abs() < 1e-5, "{:?}", output_l);
         assert_eq!(output_l, output_r);
+    }
+
+    #[test]
+    fn ping_pong_repeats_alternate_sides() {
+        let mut settings = defaults();
+        settings[0] = 10.0;
+        settings[1] = 10.0;
+        settings[2] = 0.5;
+        settings[7] = 1.0;
+        settings[8] = 1.0;
+        let mut node = StereoDelay::new(48_000.0, settings);
+        let mut left = vec![0.0; 2000];
+        left[0] = 1.0;
+        let [l, r] = run(&mut node, &left, &vec![0.0; 2000]);
+        assert!(l[480] > 0.6 && r[480].abs() < 1e-6);
+        assert!(r[960] > 0.3 && l[960].abs() < 1e-3);
+        assert!(l[1440] > 0.15 && r[1440].abs() < 1e-3);
+    }
+
+    #[test]
+    fn runaway_feedback_is_bounded_and_centred() {
+        let mut settings = defaults();
+        settings[0] = 20.0;
+        settings[1] = 31.0;
+        settings[2] = 1.2;
+        settings[7] = 1.0;
+        let mut node = StereoDelay::new(48_000.0, settings);
+        let input: Vec<f32> = (0..480_000)
+            .map(|i| 0.4 * (i as f32 * 0.05).sin() + 0.2)
+            .collect();
+        let [l, _] = run(&mut node, &input, &input);
+        assert!(l.iter().all(|s| s.is_finite() && s.abs() < 3.0));
+        let tail = &l[240_000..];
+        let mean = tail.iter().sum::<f32>() / tail.len() as f32;
+        assert!(mean.abs() < 0.25, "offset accumulates in the loop: {mean}");
+    }
+
+    #[test]
+    fn drained_echoes_sleep() {
+        let mut node = StereoDelay::new(48_000.0, defaults());
+        let mut click = vec![0.0; 480_000];
+        click[0] = 0.8;
+        run(&mut node, &click, &click);
+        assert!(node.gate.skip(0.0));
     }
 }

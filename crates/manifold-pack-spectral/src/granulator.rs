@@ -82,6 +82,20 @@ pub struct Granulator {
     hann_lut: [f32; HANN_LUT_SIZE + 1],
 }
 
+/// Four-point cubic weights for the samples around a fractional position.
+#[inline(always)]
+fn cubic_weights(t: f32) -> [f32; 4] {
+    [
+        t * (-0.5 + t * (1.0 - 0.5 * t)),
+        1.0 + t * t * (1.5 * t - 2.5),
+        t * (0.5 + t * (2.0 - 1.5 * t)),
+        t * t * (0.5 * t - 0.5),
+    ]
+}
+
+/// Grains sounding at once before their sum is turned down.
+const FREE_OVERLAP: f32 = 2.0;
+
 impl Granulator {
     pub fn new(sample_rate: f32, max_frames: usize, params: [f32; PARAM_COUNT]) -> Self {
         let rate = if sample_rate > 1.0 {
@@ -296,17 +310,18 @@ impl Granulator {
                 wrapped = wrapped.rem_euclid(size_f);
             }
         }
-        let i0 = wrapped as usize & mask;
-        let i1 = (i0 + 1) & mask;
-        let frac = wrapped - (wrapped as usize) as f32;
-        let generation = self.generation;
-        let a_valid = self.stamps[i0] == generation;
-        let b_valid = self.stamps[i1] == generation;
-        let al = if a_valid { self.ring[0][i0] } else { 0.0 };
-        let bl = if b_valid { self.ring[0][i1] } else { 0.0 };
-        let ar = if a_valid { self.ring[1][i0] } else { 0.0 };
-        let br = if b_valid { self.ring[1][i1] } else { 0.0 };
-        (al + (bl - al) * frac, ar + (br - ar) * frac)
+        let base = wrapped as usize;
+        let weights = cubic_weights(wrapped - base as f32);
+        let mut out = (0.0, 0.0);
+        for (offset, weight) in weights.into_iter().enumerate() {
+            let index = (base + mask + offset) & mask;
+            // Slots from before the last reset still hold old audio.
+            if self.stamps[index] == self.generation {
+                out.0 += self.ring[0][index] * weight;
+                out.1 += self.ring[1][index] * weight;
+            }
+        }
+        out
     }
 
     #[inline(always)]
@@ -316,14 +331,15 @@ impl Granulator {
         };
         let size = source.len() / 2;
         let wrapped = pos.rem_euclid(size as f32);
-        let i0 = (wrapped as usize) % size;
-        let i1 = if i0 + 1 < size { i0 + 1 } else { 0 };
-        let frac = (wrapped - i0 as f32).clamp(0.0, 1.0);
-        let al = source[i0 * 2];
-        let ar = source[i0 * 2 + 1];
-        let bl = source[i1 * 2];
-        let br = source[i1 * 2 + 1];
-        (al + (bl - al) * frac, ar + (br - ar) * frac)
+        let base = (wrapped as usize).min(size - 1);
+        let weights = cubic_weights((wrapped - base as f32).clamp(0.0, 1.0));
+        let mut out = (0.0, 0.0);
+        for (offset, weight) in weights.into_iter().enumerate() {
+            let index = (base + size + offset - 1) % size;
+            out.0 += source[index * 2] * weight;
+            out.1 += source[index * 2 + 1] * weight;
+        }
+        out
     }
 
     #[inline(always)]
@@ -462,6 +478,13 @@ impl Granulator {
                 if grain.age >= grain.length {
                     grain.active = false;
                 }
+            }
+            // Scattered grains add up in power, so dense clouds keep one loudness.
+            let overlap = self.current[0] * 0.001 * self.current[1];
+            if overlap > FREE_OVERLAP {
+                let gain = (FREE_OVERLAP / overlap).sqrt();
+                wet_l *= gain;
+                wet_r *= gain;
             }
             let wet_mix = self.current[5];
             let dry = 1.0 - wet_mix;

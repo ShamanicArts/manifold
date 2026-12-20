@@ -27,6 +27,9 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
+/// Output level below which a filter's history no longer matters.
+const SILENCE: f32 = 1.0e-7;
+
 #[derive(Clone, Copy, Default)]
 struct State {
     x1: f32,
@@ -113,6 +116,8 @@ pub struct LegacyEq {
     smooth: f32,
     coeffs: [Coeffs; 3],
     state: [[State; 3]; 2],
+    /// Consecutive silent output samples.
+    quiet: usize,
 }
 
 impl LegacyEq {
@@ -141,6 +146,7 @@ impl LegacyEq {
             smooth: ((1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32).clamp(0.0001, 1.0),
             coeffs: [identity; 3],
             state: [[State::default(); 3]; 2],
+            quiet: 0,
         };
         eq.update_coeffs(true);
         eq
@@ -157,6 +163,7 @@ impl LegacyEq {
         }
         self.current = self.target;
         self.state = [[State::default(); 3]; 2];
+        self.quiet = 0;
         self.update_coeffs(true);
     }
 
@@ -208,6 +215,66 @@ impl LegacyEq {
             out_r.copy_from_slice(in_r);
             return;
         }
+        let peak = |left: &[f32], right: &[f32]| {
+            left.iter()
+                .chain(right)
+                .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+        };
+        let in_peak = peak(in_l, in_r);
+        if in_peak > SILENCE || in_peak.is_nan() {
+            self.quiet = 0;
+        } else if self.quiet as f32 > self.sample_rate * 0.1 {
+            // Two zero crossings of the lowest band have passed without output.
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            self.state = [[State::default(); 3]; 2];
+            self.current = self.target;
+            self.update_coeffs(false);
+            return;
+        }
+        let settled = self
+            .current
+            .iter()
+            .zip(&self.target)
+            .all(|(current, target)| (current - target).abs() <= 1e-4 * target.abs().max(1.0));
+        if settled {
+            if self.current != self.target || self.last_coeff[..] != self.target[..7] {
+                self.current = self.target;
+                self.update_coeffs(true);
+            }
+            self.process_settled([in_l, in_r], [&mut *out_l, &mut *out_r]);
+        } else {
+            self.process_gliding([in_l, in_r], [&mut *out_l, &mut *out_r]);
+        }
+        if in_peak <= SILENCE && peak(out_l, out_r) <= SILENCE {
+            self.quiet = self.quiet.saturating_add(in_l.len());
+        } else {
+            self.quiet = 0;
+        }
+    }
+
+    /// No control is moving: run whole blocks, one band at a time.
+    fn process_settled(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let wet = 10.0_f32.powf(self.current[7] / 20.0) * self.current[8];
+        let dry = 1.0 - self.current[8];
+        for (ch, (input, output)) in input.into_iter().zip(output).enumerate() {
+            output.copy_from_slice(input);
+            for (coeffs, state) in self.coeffs.iter().zip(&mut self.state[ch]) {
+                let mut local = *state;
+                for sample in output.iter_mut() {
+                    *sample = coeffs.process(*sample, &mut local);
+                }
+                *state = local;
+            }
+            for (sample, &input) in output.iter_mut().zip(input) {
+                *sample = input * dry + *sample * wet;
+            }
+        }
+    }
+
+    fn process_gliding(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
         for frame in 0..in_l.len() {
             for id in 0..PARAM_COUNT {
                 self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
@@ -250,5 +317,25 @@ mod tests {
         eq.process_planar([&left, &right], [&mut out_l, &mut out_r]);
         assert!(out_l[511] > left[511]);
         assert!(out_r[511] < right[511]);
+    }
+
+    #[test]
+    fn rings_out_then_stops() {
+        let mut eq = LegacyEq::new(
+            48_000.0,
+            [12.0, 60.0, 6.0, 1000.0, 2.0, -3.0, 8000.0, 0.0, 1.0],
+        );
+        let (mut left, mut right) = ([0.0; 128], [0.0; 128]);
+        let mut click = [0.0; 128];
+        click[0] = 0.5;
+        eq.process_planar([&click, &click], [&mut left, &mut right]);
+        let silence = [0.0; 128];
+        eq.process_planar([&silence, &silence], [&mut left, &mut right]);
+        assert!(left.iter().any(|sample| sample.abs() > 1e-4));
+        for _ in 0..400 {
+            eq.process_planar([&silence, &silence], [&mut left, &mut right]);
+        }
+        assert_eq!(left, silence);
+        assert!(eq.state[0].iter().all(|state| state.y1 == 0.0));
     }
 }

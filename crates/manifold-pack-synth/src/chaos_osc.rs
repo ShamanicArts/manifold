@@ -33,12 +33,33 @@ pub struct ChaosOsc {
     phase_b: f32,
     shift_reg: u8,
     rungler_cv: f32,
+    // Audio-rate DC blocker (only applied when rate_hz >= 20 Hz; never on cv_out)
+    dc_r: f32,
+    dc_x1: [f32; 2],
+    dc_y1: [f32; 2],
+}
+
+#[inline]
+fn poly_blep(t: f32, dt: f32) -> f32 {
+    if dt <= 1e-6 {
+        return 0.0;
+    }
+    if t < dt {
+        let u = t / dt;
+        u + u - u * u - 1.0
+    } else if t > 1.0 - dt {
+        let u = (t - 1.0) / dt;
+        u * u + u + u + 1.0
+    } else {
+        0.0
+    }
 }
 
 impl ChaosOsc {
     pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(8_000.0);
         Self {
-            sample_rate: sample_rate.max(8_000.0),
+            sample_rate: sr,
             mode: 0,
             rate_hz: 110.0,
             chaos: 0.65,
@@ -51,6 +72,9 @@ impl ChaosOsc {
             phase_b: 0.0,
             shift_reg: 0b1010_1101,
             rungler_cv: 0.0,
+            dc_r: (-2.0 * PI * 8.0 / sr).exp(),
+            dc_x1: [0.0; 2],
+            dc_y1: [0.0; 2],
         }
     }
 
@@ -110,6 +134,8 @@ impl ChaosOsc {
                 self.rungler_cv = 0.0;
             }
         }
+        self.dc_x1 = [0.0; 2];
+        self.dc_y1 = [0.0; 2];
     }
 
     #[inline]
@@ -134,8 +160,8 @@ impl ChaosOsc {
                     self.reset();
                 }
                 (
-                    (self.x / 22.0).tanh(),
-                    (self.y / 28.0).tanh(),
+                    manifold_node::dsp_math::fast_tanh(self.x / 22.0),
+                    manifold_node::dsp_math::fast_tanh(self.y / 28.0),
                     ((self.z - 25.0) / 20.0).clamp(-1.0, 1.0),
                 )
             }
@@ -158,8 +184,8 @@ impl ChaosOsc {
                     self.reset();
                 }
                 (
-                    (self.x / 12.0).tanh(),
-                    (self.y / 12.0).tanh(),
+                    manifold_node::dsp_math::fast_tanh(self.x / 12.0),
+                    manifold_node::dsp_math::fast_tanh(self.y / 12.0),
                     ((self.z - 4.0) / 10.0).clamp(-1.0, 1.0),
                 )
             }
@@ -185,8 +211,8 @@ impl ChaosOsc {
                     self.reset();
                 }
                 (
-                    (self.x / 2.4).tanh(),
-                    (self.y * 2.2).tanh(),
+                    manifold_node::dsp_math::fast_tanh(self.x / 2.4),
+                    manifold_node::dsp_math::fast_tanh(self.y * 2.2),
                     (self.z / 4.0).clamp(-1.0, 1.0),
                 )
             }
@@ -194,9 +220,10 @@ impl ChaosOsc {
             _ => {
                 let f_a = self.rate_hz * (1.0 + self.rungler_cv * self.chaos * 1.8).max(0.1);
                 let f_b = self.rate_hz * (0.37 + 0.9 * self.chaos);
+                let dt_b = (f_b / sr).clamp(0.0, 0.45);
                 let prev_b = self.phase_b;
-                self.phase_a = (self.phase_a + f_a / sr) % 1.0;
-                self.phase_b = (self.phase_b + f_b / sr) % 1.0;
+                self.phase_a = (self.phase_a + f_a / sr).fract();
+                self.phase_b = (self.phase_b + dt_b).fract();
                 if self.phase_b < prev_b {
                     // Clock shift register with XOR feedback + oscillator A comparator
                     let data_bit = u8::from(self.phase_a >= 0.5);
@@ -211,7 +238,11 @@ impl ChaosOsc {
                     self.rungler_cv = dac;
                 }
                 let osc_a = (2.0 * PI * self.phase_a).sin();
-                let osc_b = if self.phase_b < 0.5 { 1.0 } else { -1.0 };
+                // PolyBLEP square suppresses audio-rate aliasing while preserving Benjolin grit.
+                let mut osc_b = if self.phase_b < 0.5 { 1.0 } else { -1.0 };
+                osc_b += poly_blep(self.phase_b, dt_b);
+                let shifted_b = (self.phase_b + 0.5).fract();
+                osc_b -= poly_blep(shifted_b, dt_b);
                 let mix_l = osc_a * 0.65 + self.rungler_cv * 0.35;
                 let mix_r = osc_b * 0.45 + self.rungler_cv * 0.55;
                 (mix_l, mix_r, self.rungler_cv)
@@ -220,21 +251,40 @@ impl ChaosOsc {
     }
 
     pub fn process_planar(&mut self, output: [&mut [f32]; 2], mut cv_out: Option<&mut [f32]>) {
-        let frames = output[0].len();
+        let frames = output[0]
+            .len()
+            .min(output[1].len())
+            .min(cv_out.as_ref().map_or(usize::MAX, |cv| cv.len()));
         let [ol, or] = output;
         let sr = self.sample_rate;
         let spread = self.stereo_spread;
         let lvl = self.level;
+        let block_dc = self.rate_hz >= 20.0;
+        let dc_r = self.dc_r;
 
         for i in 0..frames {
             let (sx, sy, sz) = self.step_attractor(sr);
             let mono = 0.5 * (sx + sy);
-            ol[i] = (mono + (sx - mono) * spread) * lvl;
-            or[i] = (mono + (sy - mono) * spread) * lvl;
+            let mut l = (mono + (sx - mono) * spread) * lvl;
+            let mut r = (mono + (sy - mono) * spread) * lvl;
+            if block_dc {
+                let yl = l - self.dc_x1[0] + dc_r * self.dc_y1[0];
+                self.dc_x1[0] = l;
+                self.dc_y1[0] = yl;
+                let yr = r - self.dc_x1[1] + dc_r * self.dc_y1[1];
+                self.dc_x1[1] = r;
+                self.dc_y1[1] = yr;
+                l = yl;
+                r = yr;
+            }
+            ol[i] = l;
+            or[i] = r;
             if let Some(ref mut cv) = cv_out {
                 cv[i] = sz;
             }
         }
+        self.dc_y1[0] = manifold_node::dsp_math::flush_denormal(self.dc_y1[0]);
+        self.dc_y1[1] = manifold_node::dsp_math::flush_denormal(self.dc_y1[1]);
     }
 }
 
@@ -259,6 +309,8 @@ mod tests {
             );
             let rms: f32 = (ol.iter().map(|v| v * v).sum::<f32>() / 4096.0).sqrt();
             assert!(rms > 0.01, "mode {mode} silent, rms={rms}");
+            let dc = (ol[2048..].iter().sum::<f32>() / 2048.0).abs();
+            assert!(dc < 0.06, "mode {mode} audio-rate DC offset too high: {dc}");
         }
     }
 }

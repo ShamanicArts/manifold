@@ -1,4 +1,12 @@
-//! Stereo reverse-window delay port with a generation-marked prepared ring.
+//! Reverse delay: overlapping grains of the recent past played backwards.
+//!
+//! Two heads run half a grain apart under equal-power windows, so the reversed
+//! signal is continuous. A single windowed head, as this node used to have, is
+//! a full-depth tremolo at the grain rate.
+
+use crate::ring::{Clock, Ring};
+use crate::tail::{SleepGate, block_peak, glide, glide_coefficient};
+use manifold_node::dsp_math::fast_sin_unit;
 
 pub const PARAM_COUNT: usize = 4;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [420.0, 120.0, 0.35, 0.5];
@@ -15,56 +23,65 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
+#[derive(Clone, Copy, Default)]
+struct Grain {
+    /// Distance behind the write position; grows by two per sample.
+    delay: usize,
+    age: usize,
+    length: usize,
+}
+
 pub struct ReverseDelay {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; PARAM_COUNT],
     smooth: f32,
-    ring: [Vec<f32>; 2],
-    stamps: Vec<u64>,
-    generation: u64,
-    write_index: usize,
-    read_position: [f32; 2],
-    segment_remaining: [i32; 2],
+    lines: [Ring; 2],
+    clock: Clock,
+    grains: [Grain; 2],
+    /// Samples until the next grain starts, and which head plays it.
+    until_next: usize,
+    next: usize,
     dormant_bypass: bool,
+    gate: SleepGate,
 }
 
 impl ReverseDelay {
-    pub fn new(sample_rate: f32, max_frames: usize, params: [f32; PARAM_COUNT]) -> Self {
+    pub fn new(sample_rate: f32, params: [f32; PARAM_COUNT]) -> Self {
         let rate = if sample_rate > 1.0 {
             sample_rate
         } else {
             44_100.0
         };
-        let size = (rate as usize * 3).saturating_add(max_frames.max(64));
         let mut target = DEFAULTS;
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut target, id as u32, value);
         }
+        let longest = (rate * 0.001 * (LIMITS[0].1 + LIMITS[1].1)) as usize + 2;
         Self {
             sample_rate: rate,
             target,
             current: target,
-            smooth: ((1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32).clamp(0.0001, 1.0),
-            ring: [vec![0.0; size], vec![0.0; size]],
-            stamps: vec![0; size],
-            generation: 1,
-            write_index: 0,
-            read_position: [0.0; 2],
-            segment_remaining: [0; 2],
+            smooth: glide_coefficient(rate, 0.01),
+            lines: [Ring::new(longest), Ring::new(longest)],
+            clock: Clock::default(),
+            grains: [Grain::default(); 2],
+            until_next: 0,
+            next: 0,
             dormant_bypass: false,
+            gate: SleepGate::new(),
         }
     }
 
-    fn reset_state(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.stamps.fill(0);
-            self.generation = 1;
+    fn clear_history(&mut self) {
+        self.clock.clear();
+        for line in &mut self.lines {
+            line.seal(self.clock);
         }
-        self.write_index = 0;
-        self.read_position = [0.0; 2];
-        self.segment_remaining = [0; 2];
+        self.grains = [Grain::default(); 2];
+        self.until_next = 0;
+        self.next = 0;
+        self.gate.reset();
     }
 
     pub fn reset(&mut self) {
@@ -77,7 +94,7 @@ impl ReverseDelay {
             set_value(&mut self.target, id as u32, value);
         }
         self.current = self.target;
-        self.reset_state();
+        self.clear_history();
         self.dormant_bypass = false;
     }
 
@@ -90,68 +107,80 @@ impl ReverseDelay {
         set_value(&mut self.target, id, value)
     }
 
-    #[allow(clippy::needless_range_loop)] // `channel` addresses parallel per-channel DSP state
+    fn start_grain(&mut self) {
+        let ms = 0.001 * self.sample_rate;
+        let delay = ((self.current[0] * ms) as usize).max(16);
+        let length = ((self.current[1] * ms) as usize).clamp(16, delay) & !1;
+        self.grains[self.next] = Grain {
+            delay: delay - length + 1,
+            age: 0,
+            length,
+        };
+        self.next ^= 1;
+        self.until_next = length / 2;
+    }
+
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         let dormant = self.target[3] <= 1.0e-4
             && self.current[3] <= 1.0e-4
             && self.target[2] <= 1.0e-4
             && self.current[2] <= 1.0e-4;
+        if dormant != self.dormant_bypass {
+            self.clear_history();
+            self.dormant_bypass = dormant;
+        }
         if dormant {
-            if !self.dormant_bypass {
-                self.reset_state();
-                self.dormant_bypass = true;
-            }
-            out_l.copy_from_slice(in_l);
-            out_r.copy_from_slice(in_r);
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
             return;
         }
-        if self.dormant_bypass {
-            self.reset_state();
-            self.dormant_bypass = false;
+        let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        if self.gate.skip(input_peak) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.current = self.target;
+            return;
         }
-        let size = self.stamps.len();
-        for frame in 0..in_l.len() {
-            for id in 0..PARAM_COUNT {
-                self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+        let gliding = self.current != self.target;
+        let mut activity = input_peak;
+        for frame in 0..frames {
+            if gliding {
+                for id in 0..PARAM_COUNT {
+                    glide(&mut self.current[id], self.target[id], self.smooth, 1e-5);
+                }
             }
-            let delay = ((self.current[0] * 0.001 * self.sample_rate) as usize).clamp(1, size - 2);
-            let window = ((self.current[1] * 0.001 * self.sample_rate) as usize).clamp(8, delay);
-            let input_frame = [in_l[frame], in_r[frame]];
+            if self.until_next == 0 {
+                self.start_grain();
+            }
+            self.until_next -= 1;
             let mut wet = [0.0; 2];
-            for ch in 0..2 {
-                if self.segment_remaining[ch] <= 0 {
-                    let start = (self.write_index + size - delay) % size;
-                    self.read_position[ch] = (start + window - 1) as f32;
-                    while self.read_position[ch] >= size as f32 {
-                        self.read_position[ch] -= size as f32;
-                    }
-                    self.segment_remaining[ch] = window as i32;
+            for grain in &mut self.grains {
+                if grain.age >= grain.length {
+                    continue;
                 }
-                let idx = self.read_position[ch] as usize % size;
-                let mut sample = if self.stamps[idx] == self.generation {
-                    self.ring[ch][idx]
-                } else {
-                    0.0
-                };
-                let progress = 1.0 - self.segment_remaining[ch] as f32 / window.max(1) as f32;
-                let triangle = 1.0 - (2.0 * progress.clamp(0.0, 1.0) - 1.0).abs();
-                sample *= triangle;
-                self.read_position[ch] -= 1.0;
-                if self.read_position[ch] < 0.0 {
-                    self.read_position[ch] += size as f32;
+                let window = fast_sin_unit(0.5 * grain.age as f32 / grain.length as f32);
+                for (sum, line) in wet.iter_mut().zip(&self.lines) {
+                    *sum += window * line.read_int(self.clock, grain.delay);
                 }
-                self.segment_remaining[ch] -= 1;
-                wet[ch] = sample;
+                grain.delay += 2;
+                grain.age += 1;
             }
-            self.ring[0][self.write_index] = input_frame[0] + wet[0] * self.current[2];
-            self.ring[1][self.write_index] = input_frame[1] + wet[1] * self.current[2];
-            self.stamps[self.write_index] = self.generation;
-            self.write_index = (self.write_index + 1) % size;
-            let dry = 1.0 - self.current[3];
-            out_l[frame] = input_frame[0] * dry + wet[0] * self.current[3];
-            out_r[frame] = input_frame[1] * dry + wet[1] * self.current[3];
+            let [_, _, feedback, mix] = self.current;
+            let dry = [in_l[frame], in_r[frame]];
+            self.lines[0].put(self.clock, dry[0] + wet[0] * feedback);
+            self.lines[1].put(self.clock, dry[1] + wet[1] * feedback);
+            self.clock.advance(1);
+            out_l[frame] = dry[0] + (wet[0] - dry[0]) * mix;
+            out_r[frame] = dry[1] + (wet[1] - dry[1]) * mix;
+            activity = activity.max(wet[0].abs().max(wet[1].abs()));
+        }
+        let memory =
+            (self.sample_rate * 0.001 * (self.current[0] + 2.0 * self.current[1])) as usize;
+        if self.gate.settle(activity, frames, memory) {
+            self.clear_history();
         }
     }
 }
@@ -161,7 +190,7 @@ mod tests {
     use super::*;
     #[test]
     fn dormant_bypass_clears_history_without_allocating() {
-        let mut node = ReverseDelay::new(48_000.0, 128, [50.0, 20.0, 0.0, 1.0]);
+        let mut node = ReverseDelay::new(48_000.0, [50.0, 20.0, 0.0, 1.0]);
         let impulse = [1.0; 128];
         let silence = [0.0; 128];
         let mut out_l = [0.0; 128];
@@ -174,5 +203,36 @@ mod tests {
         node.process_planar([&silence, &silence], [&mut out_l, &mut out_r]);
         assert_eq!(out_l, silence);
         assert_eq!(out_r, silence);
+    }
+
+    #[test]
+    fn a_steady_tone_keeps_a_steady_level_and_plays_backwards() {
+        let mut node = ReverseDelay::new(48_000.0, [200.0, 100.0, 0.0, 1.0]);
+        let n = 48_000;
+        // A rising ramp on a quiet bed: reversed grains must fall.
+        let ramp: Vec<f32> = (0..n).map(|i| i as f32 / n as f32).collect();
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        node.process_planar([&ramp, &ramp], [&mut l, &mut r]);
+        let mut noise = 7u32;
+        let hiss: Vec<f32> = (0..n)
+            .map(|_| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                noise as f32 / u32::MAX as f32 - 0.5
+            })
+            .collect();
+        node.reset();
+        node.process_planar([&hiss, &hiss], [&mut l, &mut r]);
+        let levels: Vec<f32> = l[14_400..]
+            .as_chunks::<1200>()
+            .0
+            .iter()
+            .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / 1200.0).sqrt())
+            .collect();
+        let loudest = levels.iter().fold(0.0f32, |a, &b| a.max(b));
+        let quietest = levels.iter().fold(f32::MAX, |a, &b| a.min(b));
+        assert!(
+            quietest > 0.7 * loudest,
+            "grain tremolo: {quietest}..{loudest}"
+        );
     }
 }

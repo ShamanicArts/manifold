@@ -1,6 +1,13 @@
-//! Stereo port of the original FormantFilterNode.
+//! Vowel filter: three resonant bands morphing between five vowels.
+//!
+//! Three narrow bands pass only a sliver of the spectrum, so the raw output
+//! drops by 10 dB or more and then jumps when a note lands on a formant. The
+//! node measures the level going in and coming out and holds the two together,
+//! which makes `q` a tone control rather than a volume control.
 
-use std::f32::consts::PI;
+use crate::adaa::{Curve, Shaper};
+use crate::tail::{SleepGate, block_peak, glide_coefficient, soft_ceiling};
+use manifold_node::dsp_math::{fast_exp2, fast_tan};
 
 pub const PARAM_COUNT: usize = 5;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, 0.0, 6.0, 1.2, 1.0];
@@ -31,48 +38,43 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-#[derive(Clone, Copy, Default)]
-struct State {
-    x1: f32,
-    x2: f32,
-    y1: f32,
-    y2: f32,
-}
+/// Samples between coefficient updates while a control moves.
+const CONTROL_INTERVAL: usize = 16;
+/// Time constant of the level match. Long enough to leave attacks alone.
+const LEVEL_SECONDS: f32 = 0.06;
+/// Limits on how far the measured level may pull the makeup gain.
+const CORRECTION: (f32, f32) = (0.35, 2.0);
 
+/// Unity-peak TPT band-pass; stays stable while the formants move.
 #[derive(Clone, Copy, Default)]
-struct Coeffs {
-    b0: f32,
-    b1: f32,
-    b2: f32,
+struct Band {
     a1: f32,
     a2: f32,
+    a3: f32,
+    damping: f32,
 }
 
-impl Coeffs {
-    fn bandpass(sample_rate: f32, frequency: f32, q: f32) -> Self {
-        let f = frequency.clamp(40.0, 16_000.0);
-        let q = q.clamp(0.2, 50.0);
-        let w0 = 2.0 * PI * f / sample_rate;
-        let alpha = w0.sin() / (2.0 * q);
-        let a0 = 1.0 + alpha;
+impl Band {
+    fn new(sample_rate: f32, hz: f32, q: f32) -> Self {
+        let g = fast_tan(std::f32::consts::PI * hz.clamp(40.0, 0.4 * sample_rate) / sample_rate);
+        let damping = 1.0 / q;
+        let a1 = 1.0 / (1.0 + g * (g + damping));
         Self {
-            b0: alpha / a0,
-            b1: 0.0,
-            b2: -alpha / a0,
-            a1: -2.0 * w0.cos() / a0,
-            a2: (1.0 - alpha) / a0,
+            a1,
+            a2: g * a1,
+            a3: g * g * a1,
+            damping,
         }
     }
 
-    fn process(self, x: f32, state: &mut State) -> f32 {
-        let y = self.b0 * x + self.b1 * state.x1 + self.b2 * state.x2
-            - self.a1 * state.y1
-            - self.a2 * state.y2;
-        state.x2 = state.x1;
-        state.x1 = x;
-        state.y2 = state.y1;
-        state.y1 = y;
-        y
+    #[inline(always)]
+    fn process(&self, x: f32, state: &mut [f32; 2]) -> f32 {
+        let v3 = x - state[1];
+        let v1 = self.a1 * state[0] + self.a2 * v3;
+        let v2 = state[1] + self.a2 * state[0] + self.a3 * v3;
+        state[0] = 2.0 * v1 - state[0];
+        state[1] = 2.0 * v2 - state[1];
+        v1 * self.damping
     }
 }
 
@@ -80,10 +82,18 @@ pub struct FormantFilter {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; PARAM_COUNT],
-    last_coeff: [f32; 3],
     smooth: f32,
-    coeffs: [Coeffs; 3],
-    states: [[State; 3]; 2],
+    bands: [Band; 3],
+    states: [[[f32; 2]; 3]; 2],
+    shapers: [Shaper; 2],
+    /// Makeup expected for the current `q` on broadband material.
+    makeup: f32,
+    /// Mean-square level before and after the bands, and the resulting gain.
+    level_in: f32,
+    level_out: f32,
+    level_rate: f32,
+    gain: f32,
+    gate: SleepGate,
 }
 
 impl FormantFilter {
@@ -101,12 +111,18 @@ impl FormantFilter {
             sample_rate: rate,
             target,
             current: target,
-            last_coeff: [0.0; 3],
-            smooth: ((1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32).clamp(0.0001, 1.0),
-            coeffs: [Coeffs::default(); 3],
-            states: [[State::default(); 3]; 2],
+            smooth: glide_coefficient(rate, 0.01),
+            bands: [Band::default(); 3],
+            states: [[[0.0; 2]; 3]; 2],
+            shapers: [Shaper::new(); 2],
+            makeup: 1.0,
+            level_in: 0.0,
+            level_out: 0.0,
+            level_rate: glide_coefficient(rate, LEVEL_SECONDS),
+            gain: 1.0,
+            gate: SleepGate::new(),
         };
-        node.update_coeffs(true);
+        node.rest();
         node
     }
 
@@ -119,9 +135,19 @@ impl FormantFilter {
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut self.target, id as u32, value);
         }
+        self.rest();
+    }
+
+    /// Land every control and clear all signal memory.
+    fn rest(&mut self) {
         self.current = self.target;
-        self.states = [[State::default(); 3]; 2];
-        self.update_coeffs(true);
+        self.retune();
+        self.states = [[[0.0; 2]; 3]; 2];
+        self.shapers.iter_mut().for_each(Shaper::reset);
+        self.level_in = 0.0;
+        self.level_out = 0.0;
+        self.gain = self.makeup;
+        self.gate.reset();
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -133,25 +159,28 @@ impl FormantFilter {
         set_value(&mut self.target, id, value)
     }
 
-    fn update_coeffs(&mut self, force: bool) {
-        let current = [self.current[0], self.current[1], self.current[2]];
-        if !force
-            && (current[0] - self.last_coeff[0]).abs() <= 0.01
-            && (current[1] - self.last_coeff[1]).abs() <= 0.02
-            && (current[2] - self.last_coeff[2]).abs() <= 0.02
-        {
-            return;
-        }
-        let low = self.current[0].floor().clamp(0.0, 4.0) as usize;
+    fn retune(&mut self) {
+        let [vowel, shift, q, _, _] = self.current;
+        let low = vowel.clamp(0.0, 4.0) as usize;
         let high = (low + 1).min(4);
-        let fraction = (self.current[0] - low as f32).clamp(0.0, 1.0);
-        let shift = 2.0_f32.powf(self.current[1] / 12.0);
-        let bands = FORMANTS[low].iter().zip(&FORMANTS[high]);
-        for (coeffs, (&low_hz, &high_hz)) in self.coeffs.iter_mut().zip(bands) {
-            let base = low_hz + fraction * (high_hz - low_hz);
-            *coeffs = Coeffs::bandpass(self.sample_rate, base * shift, self.current[2]);
+        let fraction = vowel - low as f32;
+        let ratio = fast_exp2(shift * (1.0 / 12.0));
+        for (index, band) in self.bands.iter_mut().enumerate() {
+            let (from, to) = (FORMANTS[low][index], FORMANTS[high][index]);
+            let hz = (from + fraction * (to - from)) * ratio;
+            *band = Band::new(self.sample_rate, hz, q);
         }
-        self.last_coeff = current;
+        // A band of quality Q passes about 0.23/Q of pink noise's power.
+        let passed = 0.23 / q * GAINS.iter().map(|gain| gain * gain).sum::<f32>();
+        self.makeup = 1.0 / passed.sqrt();
+    }
+
+    /// Gain the level match wants right now.
+    fn wanted_gain(&self) -> f32 {
+        const FLOOR: f32 = 1.0e-7;
+        let expected = self.makeup * self.makeup * self.level_out;
+        let error = ((self.level_in + FLOOR) / (expected + FLOOR)).sqrt();
+        self.makeup * error.clamp(CORRECTION.0, CORRECTION.1)
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
@@ -161,83 +190,76 @@ impl FormantFilter {
         if self.target[4] <= 1.0e-4 && self.current[4] <= 1.0e-4 {
             out_l[..frames].copy_from_slice(&in_l[..frames]);
             out_r[..frames].copy_from_slice(&in_r[..frames]);
-            self.current = self.target;
-            self.states = [[State::default(); 3]; 2];
-            self.update_coeffs(false);
+            self.rest();
             return;
         }
-        let states_silent = self.states.iter().all(|ch| {
-            ch.iter().all(|s| {
-                s.x1.abs() < 1e-7 && s.x2.abs() < 1e-7 && s.y1.abs() < 1e-7 && s.y2.abs() < 1e-7
-            })
-        });
-        if states_silent {
-            let mut in_peak = 0.0f32;
-            for i in 0..frames {
-                let a = in_l[i].abs().max(in_r[i].abs());
-                if a > in_peak {
-                    in_peak = a;
-                }
+        let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        if self.gate.skip(input_peak) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            if self.current != self.target {
+                self.rest();
             }
-            if in_peak <= 1e-7 {
-                out_l[..frames].fill(0.0);
-                out_r[..frames].fill(0.0);
-                self.current = self.target;
-                self.update_coeffs(false);
-                return;
-            }
+            return;
         }
-        let smooth_needed =
-            (0..PARAM_COUNT).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
-        if !smooth_needed {
-            let drive = self.current[3];
-            let mix = self.current[4];
-            let dry_g = 1.0 - mix;
-            let [c0, c1, c2] = self.coeffs;
-            for frame in 0..frames {
-                for (ch, dry, out) in [
-                    (0, in_l[frame], &mut out_l[frame]),
-                    (1, in_r[frame], &mut out_r[frame]),
-                ] {
-                    let driven = manifold_node::dsp_math::fast_tanh(dry * drive);
-                    let st = &mut self.states[ch];
-                    let wet = c0.process(driven, &mut st[0]) * GAINS[0]
-                        + c1.process(driven, &mut st[1]) * GAINS[1]
-                        + c2.process(driven, &mut st[2]) * GAINS[2];
-                    let wet = manifold_node::dsp_math::fast_tanh(wet);
-                    *out = dry * dry_g + wet * mix;
-                }
-            }
-        } else {
-            for frame in 0..frames {
-                for id in 0..PARAM_COUNT {
-                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
-                }
-                self.update_coeffs(false);
-                let drive = self.current[3];
-                let mix = self.current[4];
-                let dry_g = 1.0 - mix;
-                for (ch, dry, out) in [
-                    (0, in_l[frame], &mut out_l[frame]),
-                    (1, in_r[frame], &mut out_r[frame]),
-                ] {
-                    let driven = manifold_node::dsp_math::fast_tanh(dry * drive);
-                    let mut wet = 0.0;
-                    for (band, gain) in GAINS.into_iter().enumerate() {
-                        wet += self.coeffs[band].process(driven, &mut self.states[ch][band]) * gain;
+        let mut start = 0;
+        while start < frames {
+            let end = (start + CONTROL_INTERVAL).min(frames);
+            let count = (end - start) as f32;
+            let mix_from = self.current[4];
+            if self.current != self.target {
+                let amount = 1.0 - (1.0 - self.smooth).powi((end - start) as i32);
+                for (current, target) in self.current.iter_mut().zip(self.target) {
+                    let distance = target - *current;
+                    if distance.abs() < 1e-4 {
+                        *current = target;
+                    } else {
+                        *current += distance * amount;
                     }
-                    wet = manifold_node::dsp_math::fast_tanh(wet);
-                    *out = dry * dry_g + wet * mix;
+                }
+                self.retune();
+            }
+            let mix_step = (self.current[4] - mix_from) / count;
+            let gain_step = (self.wanted_gain() - self.gain) / count;
+            let drive = self.current[3];
+            let mut powers = [0.0f32; 2];
+            for (channel, (input, output)) in [(in_l, &mut *out_l), (in_r, &mut *out_r)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut gain = self.gain;
+                let mut mix = mix_from;
+                let states = &mut self.states[channel];
+                for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
+                    let driven = self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
+                    let mut voiced = 0.0;
+                    for ((band, state), weight) in
+                        self.bands.iter().zip(states.iter_mut()).zip(GAINS)
+                    {
+                        voiced += band.process(driven, state) * weight;
+                    }
+                    powers[0] += dry * dry;
+                    powers[1] += voiced * voiced;
+                    gain += gain_step;
+                    mix += mix_step;
+                    let wet = soft_ceiling(voiced * gain, 0.6, 1.1);
+                    *out = dry + (wet - dry) * mix;
                 }
             }
+            self.gain += gain_step * count;
+            let rate = 1.0 - (1.0 - self.level_rate).powi((end - start) as i32);
+            self.level_in += (powers[0] / (2.0 * count) - self.level_in) * rate;
+            self.level_out += (powers[1] / (2.0 * count) - self.level_out) * rate;
+            start = end;
         }
-        for ch in &mut self.states {
-            for s in ch {
-                s.x1 = manifold_node::dsp_math::flush_denormal(s.x1);
-                s.x2 = manifold_node::dsp_math::flush_denormal(s.x2);
-                s.y1 = manifold_node::dsp_math::flush_denormal(s.y1);
-                s.y2 = manifold_node::dsp_math::flush_denormal(s.y2);
-            }
+        let hidden = self
+            .states
+            .iter()
+            .flatten()
+            .flatten()
+            .fold(input_peak, |peak, state| peak.max(state.abs()));
+        if self.gate.settle(hidden, frames, 0) {
+            self.rest();
         }
     }
 }
@@ -260,5 +282,37 @@ mod tests {
         node.process_planar([&input_l, &input_r], [&mut out_l, &mut out_r]);
         assert!(out_l[511].is_finite() && out_r[511].is_finite());
         assert_ne!(out_l[511], input_l[511]);
+    }
+
+    fn loudness_change_db(q: f32, vowel: f32, note_hz: f32) -> f32 {
+        let mut node = FormantFilter::new(48_000.0, [vowel, 0.0, q, 1.2, 1.0]);
+        let n = 96_000;
+        // A saw-like note: every harmonic at 1/n, the usual formant-filter diet.
+        let input: Vec<f32> = (0..n)
+            .map(|i| {
+                let phase = (note_hz * i as f32 / 48_000.0).fract();
+                0.25 * (2.0 * phase - 1.0)
+            })
+            .collect();
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        node.process_planar([&input, &input], [&mut l, &mut r]);
+        assert!(l.iter().all(|s| s.abs() <= 1.1));
+        let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        20.0 * (rms(&l[n / 2..]) / rms(&input[n / 2..])).log10()
+    }
+
+    #[test]
+    fn loudness_holds_across_q_vowel_and_pitch() {
+        for q in [1.0, 6.0, 20.0] {
+            for vowel in [0.0, 1.5, 4.0] {
+                for note in [82.4, 220.0, 396.0] {
+                    let change = loudness_change_db(q, vowel, note);
+                    assert!(
+                        change.abs() < 4.0,
+                        "q {q}, vowel {vowel}, {note} Hz: {change:.1} dB"
+                    );
+                }
+            }
+        }
     }
 }

@@ -55,13 +55,24 @@ pub struct MembraneDrum {
     snare_env: f32,
     snare_bp_z1: f32,
     snare_bp_z2: f32,
+    snare_a1: f32,
+    snare_a2: f32,
+    snare_gain: f32,
     rng: u32,
+    quiet_samples: usize,
 }
 
 impl MembraneDrum {
     pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(8_000.0);
+        // Sample-rate-calibrated 2-pole resonator around 2.8 kHz for crisp snare wires.
+        let snare_w = 2.0 * PI * 2_800.0_f32.min(sr * 0.42) / sr;
+        let snare_r = (-PI * 1_400.0 / sr).exp().clamp(0.4, 0.96);
+        let snare_a1 = 2.0 * snare_r * snare_w.cos();
+        let snare_a2 = snare_r * snare_r;
+        let snare_gain = (1.0 - snare_r) * 1.15;
         Self {
-            sample_rate: sample_rate.max(8_000.0),
+            sample_rate: sr,
             pitch_hz: 110.0,
             decay_s: 0.45,
             pitch_drop: 8.0,
@@ -78,7 +89,11 @@ impl MembraneDrum {
             snare_env: 0.0,
             snare_bp_z1: 0.0,
             snare_bp_z2: 0.0,
+            snare_a1,
+            snare_a2,
+            snare_gain,
             rng: 0xDEAD_BEEF,
+            quiet_samples: (sr * 0.2) as usize,
         }
     }
 
@@ -87,6 +102,7 @@ impl MembraneDrum {
         self.exciter_env = v;
         self.pitch_env = v;
         self.snare_env = v;
+        self.quiet_samples = 0;
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -147,6 +163,7 @@ impl MembraneDrum {
         self.snare_env = 0.0;
         self.snare_bp_z1 = 0.0;
         self.snare_bp_z2 = 0.0;
+        self.quiet_samples = (self.sample_rate * 0.2) as usize;
     }
 
     #[inline]
@@ -163,6 +180,15 @@ impl MembraneDrum {
         let frames = output[0].len();
         let [ol, or] = output;
         let sr = self.sample_rate;
+        let sleep_threshold = (sr * 0.1) as usize;
+        if self.exciter_env <= 1e-7
+            && self.snare_env <= 1e-7
+            && self.quiet_samples >= sleep_threshold
+        {
+            ol.fill(0.0);
+            or.fill(0.0);
+            return;
+        }
 
         let exc_decay = (-1.0 / ((0.001 + (1.0 - self.hardness) * 0.009) * sr)).exp();
         let pitch_decay = (-1.0 / ((self.pitch_decay_ms * 0.001) * sr).max(1.0)).exp();
@@ -202,6 +228,7 @@ impl MembraneDrum {
 
         let level_drive = self.level * 1.4;
         let pitch_drop_oct = self.pitch_drop / 12.0;
+        let mut block_peak = 0.0f32;
 
         for i in 0..frames {
             let n = self.next_noise();
@@ -242,10 +269,10 @@ impl MembraneDrum {
             }
 
             // Snare wire rattle (bandpassed noise excited by membrane energy)
-            if self.snare_buzz > 1e-4 {
+            if self.snare_buzz > 1e-4 && (self.snare_env > 1e-7 || self.snare_bp_z1.abs() > 1e-7) {
                 let raw_snare = self.next_noise() * self.snare_env * self.snare_buzz;
-                // Simple 2-pole resonator around 2.8 kHz for crisp wires
-                let y = raw_snare * 0.25 + 1.25 * self.snare_bp_z1 - 0.62 * self.snare_bp_z2;
+                let y = raw_snare * self.snare_gain + self.snare_a1 * self.snare_bp_z1
+                    - self.snare_a2 * self.snare_bp_z2;
                 self.snare_bp_z2 = self.snare_bp_z1;
                 self.snare_bp_z1 = y;
                 sum_l += y * 0.85;
@@ -253,8 +280,34 @@ impl MembraneDrum {
             }
             self.snare_env *= snare_decay;
 
-            ol[i] = manifold_node::dsp_math::fast_tanh(sum_l * level_drive);
-            or[i] = manifold_node::dsp_math::fast_tanh(sum_r * level_drive);
+            let l = manifold_node::dsp_math::fast_tanh(sum_l * level_drive);
+            let r = manifold_node::dsp_math::fast_tanh(sum_r * level_drive);
+            ol[i] = l;
+            or[i] = r;
+            block_peak = block_peak.max(l.abs()).max(r.abs());
+        }
+
+        self.exciter_env = manifold_node::dsp_math::flush_denormal(self.exciter_env);
+        self.pitch_env = manifold_node::dsp_math::flush_denormal(self.pitch_env);
+        self.snare_env = manifold_node::dsp_math::flush_denormal(self.snare_env);
+        self.snare_bp_z1 = manifold_node::dsp_math::flush_denormal(self.snare_bp_z1);
+        self.snare_bp_z2 = manifold_node::dsp_math::flush_denormal(self.snare_bp_z2);
+        for m in &mut self.modes {
+            m.y1 = manifold_node::dsp_math::flush_denormal(m.y1);
+            m.y2 = manifold_node::dsp_math::flush_denormal(m.y2);
+        }
+        if self.exciter_env <= 1e-7 && self.snare_env <= 1e-7 && block_peak <= 1e-7 {
+            self.quiet_samples = self.quiet_samples.saturating_add(frames);
+            if self.quiet_samples >= sleep_threshold {
+                self.modes = [ModeRes::default(); NUM_MODES];
+                self.snare_bp_z1 = 0.0;
+                self.snare_bp_z2 = 0.0;
+                self.exciter_env = 0.0;
+                self.pitch_env = 0.0;
+                self.snare_env = 0.0;
+            }
+        } else {
+            self.quiet_samples = 0;
         }
     }
 }

@@ -19,9 +19,12 @@ pub mod sine_bank;
 pub mod spectral_smear;
 pub mod spectral_targets;
 pub mod spectrum_analyzer;
+pub mod stereo_fft;
 pub mod temporal_partials;
 pub mod three_band_eq;
 pub mod vocoder;
+#[cfg(all(feature = "module", target_arch = "wasm32"))]
+pub(crate) mod warm;
 
 pub mod pack;
 pub use pack::register_all;
