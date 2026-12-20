@@ -1039,8 +1039,12 @@ export function inspectHtmlUi(htmlSource, options = {}) {
     });
   }
 
-  // 5e. Emoji / pictographic icons in plugin UI chrome (excluding plain typographic arrows/shapes)
-  const uiStringSource = `${body}\n${[...js.matchAll(/(['"`])((?:\\.|(?!\1)[^\\]){1,160})\1/g)].map((m) => m[2]).join('\n')}`;
+  // 5e. Emoji / pictographic icons in plugin UI chrome (ignore comments and console.* logs)
+  const jsWithoutCommentsOrLogs = js
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1 ')
+    .replace(/\bconsole\.(?:log|info|warn|error|debug|trace)\s*\([^)]*\)/g, ' ');
+  const uiStringSource = `${body}\n${[...jsWithoutCommentsOrLogs.matchAll(/(['"`])((?:\\.|(?!\1)[^\\]){1,160})\1/g)].map((m) => m[2]).join('\n')}`;
   const emojiMatches = [
     ...new Set(
       [
