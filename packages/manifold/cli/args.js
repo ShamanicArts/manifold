@@ -63,7 +63,7 @@ function ensureManifoldSelfResolve() {
     if (typeof nodeModule.register === 'function') {
       const loaderSource = `
         import { existsSync } from 'node:fs';
-        import { resolve } from 'node:path';
+        import { resolve as resolvePath } from 'node:path';
         import { pathToFileURL } from 'node:url';
         let cfg = { pkgDir: '', exportMap: {} };
         export function initialize(data) { cfg = data; }
@@ -76,7 +76,7 @@ function ensureManifoldSelfResolve() {
             }
             const prefix = '@shamanicarts/manifold/';
             if (specifier.startsWith(prefix)) {
-              const candidate = resolve(cfg.pkgDir, specifier.slice(prefix.length));
+              const candidate = resolvePath(cfg.pkgDir, specifier.slice(prefix.length));
               if (candidate.startsWith(cfg.pkgDir) && existsSync(candidate)) {
                 return { url: pathToFileURL(candidate).href, shortCircuit: true };
               }
@@ -85,9 +85,13 @@ function ensureManifoldSelfResolve() {
           }
         }
       `;
-      nodeModule.register(`data:text/javascript,${encodeURIComponent(loaderSource)}`, {
-        data: { pkgDir: PKG_DIR, exportMap },
-      });
+      nodeModule.register(
+        `data:text/javascript,${encodeURIComponent(loaderSource)}`,
+        import.meta.url,
+        {
+          data: { pkgDir: PKG_DIR, exportMap },
+        },
+      );
     }
   } catch {
     // Non-Node runtimes (e.g. Deno/Bun) resolve via their own loader.
