@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crossbeam_queue::ArrayQueue;
 use manifold_core::TransportState;
 use manifold_core::events::{EventKind, TimedEvent};
-use manifold_native::host_buffers::RawHostBlock;
+use manifold_native::host_buffers::{RawHostBlock, RawInputs, RawOutputs};
 use manifold_native::parameters::{
     HOST_SLOT_BASE, HostParameter, HostParameterDisplay, HostSurface, TimedAutomation,
     host_parameter_displays, host_slots, normalized_host_values,
@@ -105,8 +105,56 @@ struct PresetEntry {
     values: Vec<(usize, f32)>,
 }
 
+#[derive(Default)]
+struct Auv3IoShape {
+    input_channels: Vec<usize>,
+    output_channels: Vec<usize>,
+}
+
+struct Auv3IoView<'a> {
+    shape: &'a Auv3IoShape,
+    in_ch: [*const f32; 2],
+    out_ch: [*mut f32; 2],
+}
+
+impl RawInputs for Auv3IoView<'_> {
+    fn bus_count(&self) -> usize {
+        self.shape.input_channels.len()
+    }
+
+    fn channel_count(&self, bus: usize) -> usize {
+        self.shape.input_channels[bus]
+    }
+
+    fn channel(&self, bus: usize, channel: usize) -> *const f32 {
+        if bus == 0 {
+            self.in_ch.get(channel).copied().unwrap_or(null())
+        } else {
+            null()
+        }
+    }
+}
+
+impl RawOutputs for Auv3IoView<'_> {
+    fn bus_count(&self) -> usize {
+        self.shape.output_channels.len()
+    }
+
+    fn channel_count(&self, bus: usize) -> usize {
+        self.shape.output_channels[bus]
+    }
+
+    fn channel(&self, bus: usize, channel: usize) -> *mut f32 {
+        if bus == 0 {
+            self.out_ch.get(channel).copied().unwrap_or(null_mut())
+        } else {
+            null_mut()
+        }
+    }
+}
+
 pub struct ManifoldAuv3 {
-    core: GraphHost<()>,
+    core: GraphHost<Auv3IoShape>,
     bound_slots: Vec<usize>,
     displays: BTreeMap<usize, HostParameterDisplay>,
     presets: Vec<PresetEntry>,
@@ -214,10 +262,14 @@ fn inspect_graph_io(bytes: &[u8]) -> (bool, bool) {
         return (!product::INSTRUMENT, false);
     };
     let nodes = doc["signal"]["nodes"].as_array();
-    let has_audio_in = nodes.is_some_and(|list| {
-        list.iter()
-            .any(|n| matches!(n["type"].as_str(), Some("audio-input" | "sidechain-input")))
-    });
+    let has_io_inputs = doc["signal"]["io"]["inputs"]
+        .as_array()
+        .is_some_and(|list| !list.is_empty());
+    let has_audio_in = has_io_inputs
+        || nodes.is_some_and(|list| {
+            list.iter()
+                .any(|n| matches!(n["type"].as_str(), Some("audio-input" | "sidechain-input")))
+        });
     let has_midi_out = nodes.is_some_and(|list| {
         list.iter()
             .any(|n| n["type"].as_str() == Some("midi-output"))
@@ -332,11 +384,6 @@ fn encode_midi_out(event: &TimedEvent, port_index: u8) -> Option<ManifoldAuv3Mid
 
 impl ManifoldAuv3 {
     pub fn new() -> Box<Self> {
-        let product = ProductMeta {
-            name: product::NAME,
-            id: product::CLAP_ID.to_str().unwrap_or("manifold.auv3"),
-            exported: product::EXPORTED,
-        };
         let initial_bytes = if product::EXPORTED && !product::DEFAULT_PACKAGE.is_empty() {
             ProjectPackage::parse_with_registry(
                 product::DEFAULT_PACKAGE,
@@ -346,6 +393,15 @@ impl ManifoldAuv3 {
             .unwrap_or_else(|_| DEFAULT_GRAPH.to_vec())
         } else {
             DEFAULT_GRAPH.to_vec()
+        };
+        Self::from_initial_bytes(initial_bytes)
+    }
+
+    fn from_initial_bytes(initial_bytes: Vec<u8>) -> Box<Self> {
+        let product = ProductMeta {
+            name: product::NAME,
+            id: product::CLAP_ID.to_str().unwrap_or("manifold.auv3"),
+            exported: product::EXPORTED,
         };
 
         let (core, parsed, descriptors, _bank) = GraphHost::new(&initial_bytes, product, 2);
@@ -390,12 +446,22 @@ impl ManifoldAuv3 {
             Ok(v) => Arc::clone(&v),
             Err(_) => return false,
         };
-        let Some(mut runtime) =
-            self.core
-                .prepare_runtime(&bytes, sample_rate as f32, max_frames, values, (), |_| true)
-        else {
+        let Some(mut runtime) = self.core.prepare_runtime(
+            &bytes,
+            sample_rate as f32,
+            max_frames,
+            values,
+            Auv3IoShape::default(),
+            |_| true,
+        ) else {
             return false;
         };
+        if let Some(layout) = runtime.prepared.processor.io_layout() {
+            runtime.extra = Auv3IoShape {
+                input_channels: layout.inputs.iter().map(|b| b.channels).collect(),
+                output_channels: layout.outputs.iter().map(|b| b.channels).collect(),
+            };
+        }
         let generation = self.core.next_generation.fetch_add(1, Ordering::AcqRel);
         runtime.generation = generation;
         // Apply current ValueBank values into the freshly prepared processor.
@@ -588,15 +654,34 @@ impl ManifoldAuv3 {
                 in_right
             },
         ];
-        let raw = RawHostBlock {
-            frames,
-            main: main_in,
-            sidechain: [null(); 2],
-            output: [out_left, out_right],
-            events: &runtime.events,
-            automation: &runtime.automation,
+        let rendered = if let Some(io_buffers) = runtime.io_buffers.as_mut() {
+            let view = Auv3IoView {
+                shape: &runtime.extra,
+                in_ch: main_in,
+                out_ch: [out_left, out_right],
+            };
+            unsafe {
+                io_buffers.render_buffers(
+                    &mut runtime.prepared.processor,
+                    &view,
+                    &view,
+                    frames,
+                    &runtime.events,
+                    &runtime.automation,
+                )
+            }
+        } else {
+            let raw = RawHostBlock {
+                frames,
+                main: main_in,
+                sidechain: [null(); 2],
+                output: [out_left, out_right],
+                events: &runtime.events,
+                automation: &runtime.automation,
+            };
+            unsafe { runtime.buffers.render(&mut runtime.prepared.processor, raw) }
         };
-        if unsafe { runtime.buffers.render(&mut runtime.prepared.processor, raw) }.is_err() {
+        if rendered.is_err() {
             return None;
         }
 
@@ -619,7 +704,10 @@ impl ManifoldAuv3 {
             }
         }
 
-        let rms = runtime.buffers.output_rms(frames);
+        let rms = runtime.io_buffers.as_ref().map_or_else(
+            || runtime.buffers.output_rms(frames),
+            |buffers| buffers.output_rms(frames),
+        );
         self.core.output_rms.store(rms.to_bits(), Ordering::Relaxed);
         if runtime.automation_has_value {
             self.core.publish_snapshot(runtime);
@@ -1405,5 +1493,165 @@ mod tests {
 
         manifold_auv3_deallocate(inst);
         manifold_auv3_free(inst);
+    }
+
+    #[test]
+    fn auv3_renders_declared_io_instrument_and_effect() {
+        let instrument_json = serde_json::json!({
+            "format": "manifold.project",
+            "schemaVersion": 1,
+            "projectId": "manifold.graph-workspace",
+            "signal": {
+                "inputs": 0,
+                "outputs": 2,
+                "inputSource": "none",
+                "io": {
+                    "version": 1,
+                    "inputs": [],
+                    "outputs": [{ "id": "audio", "name": "audio", "channels": 2, "optional": false }],
+                    "inputBindings": [{ "nodeId": 1, "channels": [null, null] }],
+                    "outputBindings": [
+                        { "nodeId": 5, "outputPort": 0, "channel": 0 },
+                        { "nodeId": 5, "outputPort": 0, "channel": 1 }
+                    ]
+                },
+                "nodes": [
+                    { "id": 1, "type": "input.raw" },
+                    { "id": 3, "type": "output" },
+                    { "id": 4, "type": "midi-input" },
+                    { "id": 5, "type": "voice-synth" }
+                ],
+                "connections": [
+                    { "from": 4, "to": 5, "inputPort": 0 },
+                    { "from": 5, "to": 3, "inputPort": 0 }
+                ],
+                "initialParameters": [
+                    { "nodeId": 5, "id": 0, "value": 0 },
+                    { "nodeId": 5, "id": 1, "value": 0.005 },
+                    { "nodeId": 5, "id": 2, "value": 0.1 },
+                    { "nodeId": 5, "id": 3, "value": 0.7 },
+                    { "nodeId": 5, "id": 4, "value": 0.15 },
+                    { "nodeId": 5, "id": 5, "value": 0.3 }
+                ]
+            }
+        });
+        let inst = Box::into_raw(ManifoldAuv3::from_initial_bytes(
+            serde_json::to_vec(&instrument_json).unwrap(),
+        ));
+        assert!(manifold_auv3_allocate(inst, 48_000.0, 512));
+        let mut out_l = vec![0.0f32; 512];
+        let mut out_r = vec![0.0f32; 512];
+        let note_on = ManifoldAuv3MidiEvent {
+            sample_offset: 0,
+            status: 0x90,
+            data1: 60,
+            data2: 110,
+            port_index: 0,
+        };
+        let mut peak = 0.0f32;
+        for block in 0..4 {
+            let midi = if block == 0 {
+                &note_on as *const _
+            } else {
+                null()
+            };
+            assert!(manifold_auv3_render(
+                inst,
+                null(),
+                null(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                512,
+                null(),
+                midi,
+                usize::from(block == 0),
+                null(),
+                0,
+                null_mut(),
+                0,
+                null_mut(),
+            ));
+            for &s in out_l.iter().chain(out_r.iter()) {
+                assert!(s.is_finite());
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(
+            peak > 1e-3,
+            "declared-io instrument should render audible output, got peak={peak}"
+        );
+        manifold_auv3_deallocate(inst);
+        manifold_auv3_free(inst);
+
+        let effect_json = serde_json::json!({
+            "format": "manifold.project",
+            "schemaVersion": 1,
+            "projectId": "manifold.graph-workspace",
+            "signal": {
+                "inputs": 2,
+                "outputs": 2,
+                "inputSource": "external",
+                "io": {
+                    "version": 1,
+                    "inputs": [{ "id": "audio", "name": "audio", "channels": 2, "optional": false }],
+                    "outputs": [{ "id": "audio", "name": "audio", "channels": 2, "optional": false }],
+                    "inputBindings": [{
+                        "nodeId": 1,
+                        "channels": [{ "bus": 0, "channel": 0 }, { "bus": 0, "channel": 1 }]
+                    }],
+                    "outputBindings": [
+                        { "nodeId": 4, "outputPort": 0, "channel": 0 },
+                        { "nodeId": 4, "outputPort": 0, "channel": 1 }
+                    ]
+                },
+                "nodes": [
+                    { "id": 1, "type": "input.raw" },
+                    { "id": 3, "type": "output" },
+                    { "id": 4, "type": "svf" }
+                ],
+                "connections": [
+                    { "from": 1, "to": 4, "inputPort": 0 },
+                    { "from": 4, "to": 3, "inputPort": 0 }
+                ],
+                "initialParameters": [
+                    { "nodeId": 4, "id": 0, "value": 0 },
+                    { "nodeId": 4, "id": 1, "value": 8000.0 },
+                    { "nodeId": 4, "id": 2, "value": 0.707 }
+                ]
+            }
+        });
+        let fx = Box::into_raw(ManifoldAuv3::from_initial_bytes(
+            serde_json::to_vec(&effect_json).unwrap(),
+        ));
+        assert!(manifold_auv3_has_audio_input(fx));
+        assert!(manifold_auv3_allocate(fx, 48_000.0, 256));
+        let in_l: Vec<f32> = (0..256)
+            .map(|i| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin())
+            .collect();
+        let in_r = in_l.clone();
+        let mut fx_l = vec![0.0f32; 256];
+        let mut fx_r = vec![0.0f32; 256];
+        assert!(manifold_auv3_render(
+            fx,
+            in_l.as_ptr(),
+            in_r.as_ptr(),
+            fx_l.as_mut_ptr(),
+            fx_r.as_mut_ptr(),
+            256,
+            null(),
+            null(),
+            0,
+            null(),
+            0,
+            null_mut(),
+            0,
+            null_mut(),
+        ));
+        assert!(
+            fx_l.iter().any(|&s| s.abs() > 0.1),
+            "declared-io effect should pass processed audio"
+        );
+        manifold_auv3_deallocate(fx);
+        manifold_auv3_free(fx);
     }
 }

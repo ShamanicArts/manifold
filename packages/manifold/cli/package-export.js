@@ -427,7 +427,7 @@ export async function cmdExport(positionals, flags) {
   }
   const wantAuv2 = formats.has('auv2');
   const wantAuv3 = formats.has('auv3');
-  const wantClap = formats.has('clap') || wantAuv2;
+  const wantClap = formats.has('clap');
   const wantVst3 = formats.has('vst3');
 
   let rustcInfo;
@@ -738,6 +738,9 @@ export async function cmdExport(positionals, flags) {
       : join(appleDir, 'build-auv2.sh');
     const auv2Out = join(outDir, 'auv2');
     const auv2Args = [auv2Script, manifestPath, '--out', auv2Out];
+    if (flags.target) {
+      auv2Args.push('--arch', target.startsWith('aarch64') ? 'arm64' : 'x86_64');
+    }
     if (standalone) auv2Args.push('--cli', join(PKG_DIR, 'cli.js'), '--standalone');
     execFileSync('bash', auv2Args, {
       cwd: repoRoot ?? outDir,
