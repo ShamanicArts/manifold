@@ -1,3 +1,8 @@
+/**
+ * Declarative `device.present(ui)` presentation tree types and layout builders.
+ * @module
+ */
+
 export { compositionOrder } from './composition.js';
 export type { CompositionGraph } from './composition.js';
 export { evaluateProjectModules, prepareProjectModules } from './project-modules.js';

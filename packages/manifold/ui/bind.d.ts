@@ -1,3 +1,9 @@
+/**
+ * Reactive control and telemetry binding helpers connecting Manifold players to DOM widgets.
+ * @module
+ */
+
+/** Type definition for Manifold UI bindable player. */
 export interface BindablePlayer {
   readonly controls?: Readonly<
     Record<
@@ -40,11 +46,13 @@ export interface BindablePlayer {
   }>;
 }
 
+/** Configuration options for Create Bindings. */
 export interface CreateBindingsOptions {
   /** Shared tap polling rate in frames per second (default 30). */
   tapFps?: number;
 }
 
+/** Type definition for Manifold UI player bindings. */
 export interface PlayerBindings {
   control<T extends Record<string, unknown> = Record<string, unknown>>(
     name: string,
@@ -74,6 +82,7 @@ export interface PlayerBindings {
   destroy(options?: { destroyWidgets?: boolean }): void;
 }
 
+/** Create a new Bindings instance. */
 export function createBindings(
   player: BindablePlayer,
   options?: CreateBindingsOptions,

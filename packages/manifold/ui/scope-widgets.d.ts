@@ -1,3 +1,9 @@
+/**
+ * Real-time audio metering and scope widgets: oscilloscope, FFT spectrum, vectorscope, loudness meter, and dynamics history.
+ * @module
+ */
+
+/** Contract specification for Oscilloscope. */
 export interface OscilloscopeSpec {
   title?: string;
   width?: number;
@@ -12,6 +18,7 @@ export interface OscilloscopeSpec {
   comparePalette?: string;
 }
 
+/** Live control handle for Oscilloscope. */
 export interface OscilloscopeHandle {
   pushSamples(
     samples?: Float32Array | readonly number[],
@@ -24,6 +31,7 @@ export interface OscilloscopeHandle {
   destroy(): void;
 }
 
+/** Contract specification for Loudness Meter. */
 export interface LoudnessMeterSpec {
   title?: string;
   width?: number;
@@ -36,6 +44,7 @@ export interface LoudnessMeterSpec {
   lra?: number;
 }
 
+/** Live control handle for Loudness Meter. */
 export interface LoudnessMeterHandle {
   pushMetrics(metrics: {
     momentary?: number;
@@ -49,6 +58,7 @@ export interface LoudnessMeterHandle {
   destroy(): void;
 }
 
+/** Contract specification for Transfer Plot. */
 export interface TransferPlotSpec {
   title?: string;
   width?: number;
@@ -62,6 +72,7 @@ export interface TransferPlotSpec {
   palette?: string;
 }
 
+/** Live control handle for Transfer Plot. */
 export interface TransferPlotHandle {
   setMode(mode: 'bode' | 'rt60'): void;
   setBode(params: { cutoffHz?: number; resonance?: number }): void;
@@ -70,14 +81,17 @@ export interface TransferPlotHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Oscilloscope widget into a DOM container. */
 export function mountOscilloscope(
   element: HTMLElement,
   spec?: OscilloscopeSpec,
 ): OscilloscopeHandle;
+/** Mount a Manifold Loudness Meter widget into a DOM container. */
 export function mountLoudnessMeter(
   element: HTMLElement,
   spec?: LoudnessMeterSpec,
 ): LoudnessMeterHandle;
+/** Mount a Manifold Transfer Plot widget into a DOM container. */
 export function mountTransferPlot(
   element: HTMLElement,
   spec?: TransferPlotSpec,

@@ -1,5 +1,7 @@
 import type { ProjectEvent } from './live-project.js';
+/** Decode Midi Control. */
 export function decodeMidiControl(data: ArrayLike<number>, owner?: string): ProjectEvent | null;
+/** Manifold runtime class `AuthoredMidiInput` (authored midi input). */
 export class AuthoredMidiInput {
   constructor(
     send: (event: ProjectEvent) => unknown | Promise<unknown>,

@@ -1,4 +1,9 @@
+/**
+ * Generated port, signal, configuration, and parameter catalog for all Manifold DSP primitives.
+ * @module
+ */
 // Generated from manifold-core graph metadata. Run scripts/update-port-catalog.sh.
+/** Canonical port, configuration, and parameter metadata keyed by DSP primitive type. */
 export declare const PORT_CATALOG: {
   readonly "ad-envelope": {
     readonly code: 113;
@@ -1349,7 +1354,11 @@ export declare const PORT_CATALOG: {
     readonly capabilities: { readonly transfersLiveState: true };
   };
 };
+/** Union of every built-in and official pack Manifold DSP primitive identifier. */
 export type PrimitiveType = keyof typeof PORT_CATALOG;
+/** Signal domain carried by a Manifold graph port. */
 export type SignalType = "audio" | "control" | "midi" | "partials" | "ambisonics";
+/** Static port contract descriptor emitted by `manifold-core`. */
 export interface PortDescription { readonly name: string; readonly signal: SignalType; readonly parameter?: number; }
+/** Full catalog contract entry for a Manifold DSP primitive. */
 export type PrimitiveDescription = typeof PORT_CATALOG[PrimitiveType];

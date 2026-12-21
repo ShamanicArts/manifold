@@ -1,5 +1,11 @@
+/**
+ * Deterministic procedural faceplate layout proposer (`proposeFaceplates`) for Manifold `device.present(ui)` views.
+ * @module
+ */
+
 import type { DeviceUiReport, UiInspectOptions } from './ui-perception.js';
 
+/** Type definition for Manifold proposed faceplate. */
 export interface ProposedFaceplate {
   id: string;
   name: string;
@@ -11,6 +17,7 @@ export interface ProposedFaceplate {
   presentCode: string;
 }
 
+/** Type definition for Manifold faceplate proposal set. */
 export interface FaceplateProposalSet {
   device: string;
   controlCount: number;
@@ -19,6 +26,7 @@ export interface FaceplateProposalSet {
   candidates: ProposedFaceplate[];
 }
 
+/** Generate procedural Faceplates. */
 export function proposeFaceplates(
   lowered: unknown,
   options?: UiInspectOptions,

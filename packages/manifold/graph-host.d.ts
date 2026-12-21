@@ -1,5 +1,6 @@
 import type { GraphWorkspaceProject, PreparedRoute, ParameterEdit } from './graph-workspace.js';
 
+/** Type definition for Manifold prepared graph diagnostics. */
 export type PreparedGraphDiagnostics = Readonly<{
   execution: 'prepared';
   audioBlocks: number;
@@ -25,6 +26,7 @@ export type PreparedGraphDiagnostics = Readonly<{
   renderQuantum: number;
 }>;
 
+/** Type definition for Manifold transport patch. */
 export type TransportPatch = Readonly<{
   playing?: boolean;
   tempoBpm?: number;
@@ -37,6 +39,7 @@ export type TransportPatch = Readonly<{
   valid?: boolean;
 }>;
 
+/** State snapshot representing Transport. */
 export type TransportSnapshot = Readonly<{
   playing: boolean;
   tempoBpm: number;
@@ -50,6 +53,7 @@ export type TransportSnapshot = Readonly<{
   valid: boolean;
 }>;
 
+/** Typed protocol payload for graph event. */
 export type GraphEvent = Readonly<{
   nodeId: number;
   kind: 0 | 1 | 2 | 3;
@@ -58,12 +62,14 @@ export type GraphEvent = Readonly<{
   velocity?: number;
   offset?: number;
 }>;
+/** Type definition for Manifold event admission. */
 export type EventAdmission = Readonly<{
   requestId: number;
   admittedEvents: number;
   pendingEvents: number;
   publicationId: number;
 }>;
+/** Type definition for Manifold midi trace. */
 export type MidiTrace = Readonly<{
   requestId: number;
   publicationId: number;
@@ -83,6 +89,7 @@ export type MidiTrace = Readonly<{
 export function workletGraph<S extends { readonly nodes: readonly { readonly type: string }[] }>(
   signal: S,
 ): S;
+/** Manifold runtime class `BrowserGraphHost` (browser graph host). */
 export class BrowserGraphHost {
   readonly ioLayout: import('./graph-workspace.js').IoLayout | null;
   connectInput(busId: string, source: AudioNode | null, sourceOutput?: number): this;

@@ -1,5 +1,12 @@
+/**
+ * Interactive DSP analysis widgets (filter response curves, transfer plots, and dynamic response views).
+ * @module
+ */
+
+/** Type definition for Manifold UI spectrum mode. */
 export type SpectrumMode = 'fft' | 'waterfall' | 'split';
 
+/** Contract specification for Spectrum. */
 export interface SpectrumSpec {
   readonly title?: string;
   readonly bins?: number;
@@ -14,6 +21,7 @@ export interface SpectrumSpec {
   readonly height?: number;
 }
 
+/** Live control handle for Spectrum. */
 export interface SpectrumHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -27,8 +35,10 @@ export interface SpectrumHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Spectrum widget into a DOM container. */
 export function mountSpectrum(element: HTMLElement, spec?: SpectrumSpec): SpectrumHandle;
 
+/** Contract specification for Vectorscope. */
 export interface VectorscopeSpec {
   readonly title?: string;
   readonly points?: number;
@@ -39,6 +49,7 @@ export interface VectorscopeSpec {
   readonly height?: number;
 }
 
+/** Live control handle for Vectorscope. */
 export interface VectorscopeHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -48,8 +59,10 @@ export interface VectorscopeHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Vectorscope widget into a DOM container. */
 export function mountVectorscope(element: HTMLElement, spec?: VectorscopeSpec): VectorscopeHandle;
 
+/** Contract specification for Dynamics History. */
 export interface DynamicsHistorySpec {
   readonly title?: string;
   readonly history?: number;
@@ -64,6 +77,7 @@ export interface DynamicsHistorySpec {
   readonly height?: number;
 }
 
+/** Type definition for Manifold UI dynamics frame. */
 export interface DynamicsFrame {
   readonly inputDb?: number;
   readonly outputDb?: number;
@@ -73,6 +87,7 @@ export interface DynamicsFrame {
   readonly truePeakDb?: number;
 }
 
+/** Live control handle for Dynamics History. */
 export interface DynamicsHistoryHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -82,6 +97,7 @@ export interface DynamicsHistoryHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Dynamics History widget into a DOM container. */
 export function mountDynamicsHistory(
   element: HTMLElement,
   spec?: DynamicsHistorySpec,

@@ -3,6 +3,7 @@ export { GraphContractError } from './graph-workspace.js';
 import type { PrimitiveType } from './catalog.generated.js';
 import type { CustomNodeDefinition } from './custom-nodes.js';
 
+/** Type definition for Manifold described primitive. */
 export type DescribedPrimitive<T extends PrimitiveType = PrimitiveType> = (
   | AuthorPrimitive<T>
   | CustomNodeDefinition

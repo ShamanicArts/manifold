@@ -1,6 +1,12 @@
+/**
+ * Live source-editing runtime (`LiveProjectRuntime`) with atomic hot-swap, rollback, and AST source mapping.
+ * @module
+ */
+
 import type { Composition } from './composition.js';
 import type { WebView } from './web-view.js';
 import { GraphWorkspace, GraphWorkspaceProject } from './graph-workspace.js';
+/** Type definition for Manifold control mapping session. */
 export interface ControlMappingSession {
   toProject(): GraphWorkspaceProject;
   /** Synchronous candidate mutation; host publication is awaited atomically. */
@@ -14,9 +20,11 @@ export interface ControlMappingSession {
     control: { path: string; value: number },
   ): void;
 }
+/** Type definition for Manifold event mapping session. */
 export interface EventMappingSession extends Omit<ControlMappingSession, 'transaction'> {
   parameters(edits: { nodeId: number; id: number; value: number }[]): void;
 }
+/** Typed protocol payload for project event. */
 export interface ProjectEvent {
   type: string;
   note?: number;
@@ -25,17 +33,21 @@ export interface ProjectEvent {
   owner?: string;
   [field: string]: unknown;
 }
+/** Type definition for Manifold event mapping. */
 export type EventMapping = (
   session: EventMappingSession,
   event: ProjectEvent,
   state: unknown,
 ) => unknown;
+/** Type definition for Manifold control mapping. */
 export type ControlMapping = (session: ControlMappingSession, path: string, value: number) => void;
+/** Type definition for Manifold component style. */
 export interface ComponentStyle {
   accent?: string;
   background?: string;
   text?: string;
 }
+/** Type definition for Manifold paint ui. */
 export interface PaintUI {
   parameter(path: string, options?: Partial<Component>): void;
   control(path: string, options?: Partial<Component>): void;
@@ -44,6 +56,7 @@ export interface PaintUI {
   keyboard(options?: Partial<Component>): void;
   filterResponse(base?: string, id?: string): void;
 }
+/** Type definition for Manifold component. */
 export interface Component {
   style?: ComponentStyle;
   height?: number;
@@ -63,18 +76,21 @@ export interface Component {
   points?: [number, number][];
   color?: string;
 }
+/** Type definition for Manifold project file. */
 export interface ProjectFile {
   path: string;
   mediaType: string;
   encoding: 'utf8' | 'base64';
   content: string;
 }
+/** Type definition for Manifold project file info. */
 export interface ProjectFileInfo {
   path: string;
   mediaType: string;
   bytes: number;
   virtual?: boolean;
 }
+/** Type definition for Manifold live project save. */
 export interface LiveProjectSave {
   format: 'manifold.live-project';
   version: 1;
@@ -87,6 +103,7 @@ export interface LiveProjectSave {
   eventState?: unknown;
   eventStateSchema?: string | null;
 }
+/** State snapshot representing Live. */
 export interface LiveSnapshot {
   audioNodes: unknown[];
   audioEdges: unknown[];
@@ -122,6 +139,7 @@ export interface LiveSnapshot {
   running: boolean;
   diagnostics: unknown;
 }
+/** Type definition for Manifold live request. */
 export type LiveRequest = {
   operation:
     | 'component.reference'
@@ -204,6 +222,7 @@ export type LiveRequest = {
   encoding?: 'utf8' | 'base64';
   content?: string;
 };
+/** Type definition for Manifold live host. */
 export interface LiveHost {
   ready: boolean;
   diagnostics?: unknown;
@@ -213,6 +232,7 @@ export interface LiveHost {
   updateMetadata?(project: GraphWorkspaceProject): Promise<unknown>;
   readPublishedParameters?(): { nodeId: number; id: number; value: number }[];
 }
+/** Manifold helper function `evaluateProjectSource` (evaluate project source). */
 export function evaluateProjectSource(
   source: string,
   options?: { previous?: GraphWorkspaceProject },
@@ -230,6 +250,7 @@ export function evaluateProjectSource(
   eventState: unknown;
   eventStateSchema: string | null;
 };
+/** Manifold runtime class `LiveProjectRuntime` (live project runtime). */
 export class LiveProjectRuntime {
   constructor(host: LiveHost | null, source: string, saved?: LiveProjectSave | null);
   readonly revision: number;

@@ -2,6 +2,7 @@ import type { CustomTypeId, CustomNodeSpec } from './custom-nodes.js';
 import type { PrimitiveType, SignalType } from './catalog.generated.js';
 import type { ParameterDescription } from './graph-workspace.js';
 
+/** Type definition for Manifold workspace type. */
 export interface WorkspaceType {
   readonly label: string;
   readonly category: string;
@@ -17,16 +18,22 @@ export interface WorkspaceType {
   readonly parameters?: readonly ParameterDescription[];
 }
 
+/** Type definition for Manifold custom workspace type. */
 export type CustomWorkspaceType = Omit<WorkspaceType, 'code'> & {
   readonly customSpec: CustomNodeSpec;
 };
+/** Constant `WORKSPACE_TYPES` defining workspace types for Manifold. */
 export const WORKSPACE_TYPES: Readonly<
   Record<PrimitiveType, WorkspaceType> & Record<CustomTypeId, CustomWorkspaceType>
 >;
+/** Constant `VISUAL_NAMES` defining visual names for Manifold. */
 export const VISUAL_NAMES: readonly string[];
+/** Manifold helper function `validMixerInputs` (valid mixer inputs). */
 export function validMixerInputs(inputs: number): boolean;
+/** Manifold helper function `configuredWorkspaceType` (configured workspace type). */
 export function configuredWorkspaceType(node: { type: PrimitiveType; a?: number }): WorkspaceType;
 
+/** Manifold helper function `customWorkspaceType` (custom workspace type). */
 export function customWorkspaceType(spec: CustomNodeSpec): CustomWorkspaceType;
 export function configuredWorkspaceType(node: {
   type: CustomTypeId;

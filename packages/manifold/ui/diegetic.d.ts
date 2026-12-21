@@ -1,3 +1,9 @@
+/**
+ * Diegetic 3D/canvas-projected panel positioning helpers for Three.js and WebGL audio instruments.
+ * @module
+ */
+
+/** Manifold UI helper function `imagePixelPoint` (image pixel point). */
 export declare function imagePixelPoint(
   x: number,
   y: number,
@@ -6,6 +12,7 @@ export declare function imagePixelPoint(
   worldWidth: number,
   worldHeight: number,
 ): { x: number; y: number };
+/** Manifold UI helper function `imagePixelRect` (image pixel rect). */
 export declare function imagePixelRect(
   x: number,
   y: number,
@@ -16,6 +23,7 @@ export declare function imagePixelRect(
   worldWidth: number,
   worldHeight: number,
 ): { x: number; y: number; width: number; height: number };
+/** Manifold UI helper function `followTelemetry` (follow telemetry). */
 export declare function followTelemetry(
   current: number,
   target: number,

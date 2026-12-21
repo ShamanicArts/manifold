@@ -9,6 +9,7 @@ import type { NamedParameters } from './parameter-names.generated.js';
 export type { NamedParameters } from './parameter-names.generated.js';
 
 type Direction = 'inputs' | 'outputs';
+/** Type definition for Manifold constructor configuration. */
 export type ConstructorConfiguration<T extends PrimitiveType> = T extends PrimitiveType
   ? keyof (typeof PORT_CATALOG)[T]['configuration'] extends never
     ? Readonly<Record<string, never>>
@@ -26,6 +27,7 @@ type OutputSignal<T extends PrimitiveType, N extends string> = Extract<
   { readonly name: N }
 >['signal'];
 
+/** Type definition for Manifold parameter description. */
 export interface ParameterDescription {
   readonly id: number;
   readonly name?: string;
@@ -48,6 +50,7 @@ export function resolveParameterValue(
   value: ParameterInput,
   label?: string,
 ): number;
+/** Type definition for Manifold author primitive. */
 export type AuthorPrimitive<T extends PrimitiveType = PrimitiveType> = Readonly<{
   type: T;
   label: string;
@@ -61,12 +64,14 @@ export type AuthorPrimitive<T extends PrimitiveType = PrimitiveType> = Readonly<
   configuration: (typeof PORT_CATALOG)[T]['configuration'];
 }>;
 
+/** Manifold runtime class `GraphContractError` (graph contract error). */
 export class GraphContractError extends Error {
   constructor(code: string, message: string, details?: Record<string, unknown>);
   readonly code: string;
   readonly details: Readonly<Record<string, unknown>>;
 }
 
+/** Type definition for Manifold port ref. */
 export interface PortRef<S extends SignalType = SignalType, D extends Direction = Direction> {
   readonly nodeId: number;
   readonly direction: D;
@@ -75,6 +80,7 @@ export interface PortRef<S extends SignalType = SignalType, D extends Direction 
   readonly signal: S;
 }
 
+/** Manifold runtime class `ParameterRef` (parameter ref). */
 export class ParameterRef {
   readonly node: NodeHandle;
   readonly name: string;
@@ -85,6 +91,7 @@ export class ParameterRef {
 }
 
 type NodeType = PrimitiveType | CustomTypeId;
+/** Manifold runtime class `NodeHandle` (node handle). */
 export class NodeHandle<T extends NodeType = NodeType> {
   readonly id: number;
   readonly type: T;
@@ -97,6 +104,7 @@ export class NodeHandle<T extends NodeType = NodeType> {
   parameter(name: T extends keyof NamedParameters ? NamedParameters[T] : string): ParameterRef;
 }
 
+/** State snapshot representing Graph. */
 export interface GraphSnapshot {
   readonly revision: number;
   readonly nodes: readonly Readonly<{
@@ -121,11 +129,13 @@ export interface GraphSnapshot {
   readonly instances: readonly NamedInstance[];
 }
 
+/** Live control handle for Named. */
 export interface NamedInstance {
   readonly path: string;
   readonly nodeId: number;
 }
 
+/** Type definition for Manifold project control. */
 export interface ProjectControl {
   readonly path: string;
   readonly min: number;
@@ -135,6 +145,7 @@ export interface ProjectControl {
   readonly discrete: boolean;
 }
 
+/** Type definition for Manifold capture window settings. */
 export interface CaptureWindowSettings {
   captureWindowSeconds?: number;
   captureWindowMode?: 'seconds' | 'bars' | 'free';
@@ -144,17 +155,20 @@ export interface CaptureWindowSettings {
   captureTimeSignatureDenominator?: number;
 }
 
+/** Type definition for Manifold host assignment. */
 export interface HostAssignment {
   readonly slot: number;
   readonly path?: string;
 }
 
+/** Type definition for Manifold host binding. */
 export interface HostBinding {
   readonly slot: number;
   readonly nodeId: number;
   readonly id: number;
 }
 
+/** Type definition for Manifold parameter endpoint. */
 export interface ParameterEndpoint {
   readonly path: string;
   readonly kind: 'parameter';
@@ -165,12 +179,14 @@ export interface ParameterEndpoint {
   readonly default: number;
 }
 
+/** Type definition for Manifold audio bus. */
 export interface AudioBus {
   readonly id: string;
   readonly name: string;
   readonly channels: number;
   readonly optional: boolean;
 }
+/** Type definition for Manifold io layout. */
 export interface IoLayout {
   readonly version: 1;
   readonly inputs: readonly AudioBus[];
@@ -188,11 +204,13 @@ export interface IoLayout {
     channel: number;
   }> | null)[];
 }
+/** Validate Io Layout. */
 export function validateIoLayout(
   layout: unknown,
   nodes: GraphSnapshot['nodes'],
 ): Readonly<IoLayout>;
 
+/** Type definition for Manifold graph workspace project. */
 export interface GraphWorkspaceProject {
   readonly format: 'manifold.project';
   readonly schemaVersion: 1;
@@ -232,6 +250,7 @@ export interface GraphWorkspaceProject {
   }>;
 }
 
+/** Type definition for Manifold capture source. */
 export interface CaptureSource {
   readonly id: number;
   readonly nodeId: number;
@@ -239,6 +258,7 @@ export interface CaptureSource {
   readonly kind: 'input' | 'sidechain' | 'layer' | 'custom';
 }
 
+/** Type definition for Manifold sample asset. */
 export interface SampleAsset {
   readonly nodeId: number;
   readonly sourceRate: number;
@@ -247,23 +267,27 @@ export interface SampleAsset {
   readonly pcmF32Base64: string;
 }
 
+/** Type definition for Manifold sample binding. */
 export interface SampleBinding {
   readonly sourceNodeId: number;
   readonly nodeId: number;
 }
 
+/** Encode Sample Asset. */
 export function encodeSampleAsset(
   nodeId: number,
   stereo: Float32Array,
   sourceRate: number,
   label: string,
 ): SampleAsset;
+/** Decode Sample Asset. */
 export function decodeSampleAsset(asset: SampleAsset): {
   nodeId: number;
   sourceRate: number;
   stereo: Float32Array;
 };
 
+/** Manifold runtime class `GraphWorkspace` (graph workspace). */
 export class GraphWorkspace {
   readonly ioLayout: Readonly<IoLayout> | null;
   setIoLayout(layout: IoLayout): this;
@@ -355,25 +379,31 @@ export class GraphWorkspace {
   toProject(options?: { inputSource?: 'none' | 'external' }): GraphWorkspaceProject;
 }
 
+/** Create a new Graph Workspace instance. */
 export function createGraphWorkspace(): GraphWorkspace;
+/** Manifold helper function `parameterValue` (parameter value). */
 export function parameterValue(project: GraphWorkspaceProject, path: string): number;
+/** Type definition for Manifold route edit. */
 export interface RouteEdit {
   readonly to: number;
   readonly input: string;
   readonly from?: number | null;
   readonly output?: string;
 }
+/** Type definition for Manifold prepared route. */
 export interface PreparedRoute {
   readonly to: number;
   readonly inputPort: number;
   readonly from: number | null;
   readonly outputPort: number;
 }
+/** Type definition for Manifold parameter edit. */
 export interface ParameterEdit {
   readonly nodeId: number;
   readonly id: number;
   readonly value: number;
 }
+/** Manifold runtime class `LiveGraphSession` (live graph session). */
 export class LiveGraphSession {
   constructor(
     graph: GraphWorkspace,
@@ -427,6 +457,7 @@ export class LiveGraphSession {
     edit: (graph: GraphWorkspace) => void | Promise<void>,
   ): Promise<GraphWorkspaceProject>;
 }
+/** Create a new Live Graph Session instance. */
 export function createLiveGraphSession(
   graph: GraphWorkspace,
   applyRoute: (route: PreparedRoute) => Promise<void | boolean> | void | boolean,
@@ -441,21 +472,27 @@ export function createLiveGraphSession(
     | (() => readonly ParameterEdit[] | Promise<readonly ParameterEdit[]>)
     | null,
 ): LiveGraphSession;
+/** List available Primitives. */
 export function listPrimitives(): readonly (AuthorPrimitive | CustomNodeDefinition)[];
+/** Read Primitive from Manifold. */
 export function getPrimitive(type: CustomTypeId): CustomNodeDefinition;
 export function getPrimitive<T extends PrimitiveType>(type: T): AuthorPrimitive<T>;
+/** Validate Parameter Endpoints. */
 export function validateParameterEndpoints(
   signal: Pick<GraphSnapshot, 'nodes' | 'initialParameters'>,
   endpoints: readonly ParameterEndpoint[],
 ): readonly ParameterEndpoint[];
+/** Validate Host Bindings. */
 export function validateHostBindings(
   signal: Pick<GraphSnapshot, 'initialParameters'>,
   bindings: readonly HostBinding[],
 ): readonly HostBinding[];
+/** Validate Project Controls. */
 export function validateProjectControls(
   controls: readonly ProjectControl[],
   endpoints?: readonly ParameterEndpoint[],
 ): readonly ProjectControl[];
+/** Validate Named Instances. */
 export function validateNamedInstances(
   signal: Pick<GraphSnapshot, 'nodes'>,
   instances: readonly NamedInstance[],

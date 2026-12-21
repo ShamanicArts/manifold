@@ -1,5 +1,12 @@
+/**
+ * Manifold House theme system with 28 built-in studio themes, semantic palettes, and custom theme registration.
+ * @module
+ */
+
+/** Type definition for Manifold UI theme category. */
 export type ThemeCategory = 'studio' | 'hardware' | 'editor' | 'editorial';
 
+/** Type definition for Manifold UI theme id. */
 export type ThemeId =
   | 'manifold-slate'
   | 'studio-charcoal'
@@ -31,11 +38,13 @@ export type ThemeId =
   | 'stilltent-night'
   | (string & {});
 
+/** Type definition for Manifold UI palette pair. */
 export interface PalettePair {
   readonly colour: string;
   readonly bg: string;
 }
 
+/** Type definition for Manifold UI theme surfaces. */
 export interface ThemeSurfaces {
   readonly canvas: string;
   readonly panel: string;
@@ -51,6 +60,7 @@ export interface ThemeSurfaces {
   readonly grid: string;
 }
 
+/** Type definition for Manifold UI theme ink. */
 export interface ThemeInk {
   readonly text: string;
   readonly muted: string;
@@ -63,12 +73,14 @@ export interface ThemeInk {
   readonly inverse: string;
 }
 
+/** Type definition for Manifold UI theme radii. */
 export interface ThemeRadii {
   readonly card: number;
   readonly control: number;
   readonly well: number;
 }
 
+/** Type definition for Manifold UI theme spacing. */
 export interface ThemeSpacing {
   readonly gutter: number;
   readonly cardPad: number;
@@ -76,6 +88,7 @@ export interface ThemeSpacing {
   readonly controlHeight: number;
 }
 
+/** Type definition for Manifold UI theme renderers. */
 export interface ThemeRenderers {
   readonly slider?: (ctx: CanvasRenderingContext2D, state: Record<string, unknown>) => void;
   readonly knob?: (ctx: CanvasRenderingContext2D, state: Record<string, unknown>) => void;
@@ -84,6 +97,7 @@ export interface ThemeRenderers {
   readonly panelChrome?: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
 }
 
+/** Type definition for Manifold UI manifold theme. */
 export interface ManifoldTheme {
   readonly id: ThemeId;
   readonly name: string;
@@ -123,23 +137,28 @@ export interface ManifoldTheme {
   readonly renderers: ThemeRenderers;
 }
 
+/** Type definition for Manifold UI theme overrides. */
 export type ThemeOverrides = {
   [K in keyof ManifoldTheme]?: ManifoldTheme[K] extends object
     ? Partial<ManifoldTheme[K]>
     : ManifoldTheme[K];
 };
 
+/** Constant `THEME_PRESETS` defining theme presets for Manifold. */
 export const THEME_PRESETS: Readonly<Record<string, ManifoldTheme>>;
 
+/** Create a new Theme instance. */
 export function createTheme(
   baseOrName?: ThemeId | ThemeOverrides,
   overrides?: ThemeOverrides,
 ): ManifoldTheme;
+/** Register Theme with Manifold. */
 export function registerTheme(
   id: string,
   spec: ThemeId | ThemeOverrides,
   overrides?: ThemeOverrides,
 ): ManifoldTheme;
+/** List available Themes. */
 export function listThemes(): ReadonlyArray<{
   readonly id: ThemeId;
   readonly name: string;
@@ -147,23 +166,33 @@ export function listThemes(): ReadonlyArray<{
   readonly mode: 'dark' | 'light';
   readonly description: string;
 }>;
+/** Update Default Theme in Manifold. */
 export function setDefaultTheme(
   themeOrName: ThemeId | ThemeOverrides,
   overrides?: ThemeOverrides,
 ): ManifoldTheme;
+/** Apply Theme to a target. */
 export function applyTheme(
   element: HTMLElement | null | undefined,
   themeOrName: ThemeId | ThemeOverrides,
   overrides?: ThemeOverrides,
 ): ManifoldTheme;
+/** Resolve Theme for a Manifold graph or package. */
 export function resolveTheme(element?: HTMLElement | null): ManifoldTheme;
+/** Manifold UI helper function `onThemeChange` (on theme change). */
 export function onThemeChange(fn: () => void): () => void;
+/** Resolve Palette Pair for a Manifold graph or package. */
 export function resolvePalettePair(
   theme: ManifoldTheme,
   key?: string | { readonly colour?: string; readonly color?: string; readonly bg?: string },
 ): PalettePair;
+/** Manifold UI helper function `mixHex` (mix hex). */
 export function mixHex(a: string, b: string, t: number): string;
+/** Manifold UI helper function `withAlpha` (with alpha). */
 export function withAlpha(hex: string, alpha: number): string;
+/** Manifold UI helper function `relativeLuminance` (relative luminance). */
 export function relativeLuminance(hex: string): number;
+/** Manifold UI helper function `isLightColor` (is light color). */
 export function isLightColor(hex: string): boolean;
+/** Manifold UI helper function `contrastInk` (contrast ink). */
 export function contrastInk(bgHex: string, theme?: ManifoldTheme): string;

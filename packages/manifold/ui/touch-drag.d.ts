@@ -1,3 +1,9 @@
+/**
+ * Continuous mobile touch and pointer drag surface helpers for audio controls.
+ * @module
+ */
+
+/** Type definition for Manifold UI continuous drag handlers. */
 export interface ContinuousDragHandlers {
   /** Called on primary pointerdown. Return `false` to ignore the gesture without capturing. */
   onStart?: (event: PointerEvent) => boolean | void;

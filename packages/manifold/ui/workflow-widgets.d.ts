@@ -1,3 +1,9 @@
+/**
+ * Performance and workflow widgets: piano roll, patchbay, preset bar, scale-aware keyboard, and performance deck.
+ * @module
+ */
+
+/** Type definition for Manifold UI piano roll note. */
 export interface PianoRollNote {
   id?: string;
   note: number;
@@ -6,6 +12,7 @@ export interface PianoRollNote {
   velocity?: number;
 }
 
+/** Contract specification for Piano Roll. */
 export interface PianoRollSpec {
   width?: number;
   height?: number;
@@ -21,6 +28,7 @@ export interface PianoRollSpec {
   onAudition?: (note: number, velocity: number) => void;
 }
 
+/** Live control handle for Piano Roll. */
 export interface PianoRollHandle {
   setNotes(notes: readonly PianoRollNote[]): void;
   getNotes(): PianoRollNote[];
@@ -30,6 +38,7 @@ export interface PianoRollHandle {
   destroy(): void;
 }
 
+/** Type definition for Manifold UI patchbay jack. */
 export interface PatchbayJack {
   id: string;
   label?: string;
@@ -40,12 +49,14 @@ export interface PatchbayJack {
   y?: number;
 }
 
+/** Type definition for Manifold UI patchbay connection. */
 export interface PatchbayConnection {
   from: string;
   to: string;
   colour?: string;
 }
 
+/** Contract specification for Patchbay. */
 export interface PatchbaySpec {
   width?: number;
   height?: number;
@@ -54,6 +65,7 @@ export interface PatchbaySpec {
   onChange?: (connections: PatchbayConnection[]) => void;
 }
 
+/** Live control handle for Patchbay. */
 export interface PatchbayHandle {
   setConnections(connections: readonly PatchbayConnection[]): void;
   getConnections(): PatchbayConnection[];
@@ -62,6 +74,7 @@ export interface PatchbayHandle {
   destroy(): void;
 }
 
+/** Type definition for Manifold UI preset item. */
 export interface PresetItem {
   id: string;
   name?: string;
@@ -69,6 +82,7 @@ export interface PresetItem {
   author?: string;
 }
 
+/** Contract specification for Preset Bar. */
 export interface PresetBarSpec {
   presets?: readonly PresetItem[];
   activeId?: string;
@@ -83,6 +97,7 @@ export interface PresetBarSpec {
   onRedo?: () => void;
 }
 
+/** Live control handle for Preset Bar. */
 export interface PresetBarHandle {
   setPresets(presets: readonly PresetItem[]): void;
   setActivePreset(id: string): void;
@@ -92,6 +107,9 @@ export interface PresetBarHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Piano Roll widget into a DOM container. */
 export function mountPianoRoll(element: HTMLElement, spec?: PianoRollSpec): PianoRollHandle;
+/** Mount a Manifold Patchbay widget into a DOM container. */
 export function mountPatchbay(element: HTMLElement, spec?: PatchbaySpec): PatchbayHandle;
+/** Mount a Manifold Preset Bar widget into a DOM container. */
 export function mountPresetBar(element: HTMLElement, spec?: PresetBarSpec): PresetBarHandle;

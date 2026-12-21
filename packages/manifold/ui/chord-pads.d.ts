@@ -1,10 +1,18 @@
+/**
+ * Playable harmonic chord pad deck widget with scale-aware voicing and velocity response.
+ * @module
+ */
+
+/** Constant `NOTE_NAMES` defining note names for Manifold. */
 export declare const NOTE_NAMES: readonly string[];
 
+/** Contract specification for Scale. */
 export interface ScaleDefinition {
   readonly label: string;
   readonly intervals: readonly number[];
 }
 
+/** Type definition for Manifold UI scale key. */
 export type ScaleKey =
   | 'minor'
   | 'dorian'
@@ -17,9 +25,12 @@ export type ScaleKey =
   | 'minorPentatonic'
   | 'hirajoshi';
 
+/** Type definition for Manifold UI chord set key. */
 export type ChordSetKey = 'dub9' | 'sevenths' | 'elevenths' | 'triads' | 'sus' | 'power';
 
+/** Constant `MUSIC_SCALES` defining music scales for Manifold. */
 export declare const MUSIC_SCALES: Readonly<Record<ScaleKey, ScaleDefinition>>;
+/** Constant `CHORD_SETS` defining chord sets for Manifold. */
 export declare const CHORD_SETS: Readonly<
   Record<
     ChordSetKey,
@@ -27,6 +38,7 @@ export declare const CHORD_SETS: Readonly<
   >
 >;
 
+/** Contract specification for Chord Pad. */
 export interface ChordPadDescriptor {
   index: number;
   roman: string;
@@ -38,6 +50,7 @@ export interface ChordPadDescriptor {
   palette: string;
 }
 
+/** Contract specification for Chord Pads. */
 export interface ChordPadsSpec {
   root?: number | string;
   scale?: ScaleKey;
@@ -65,6 +78,7 @@ export interface ChordPadsSpec {
   }) => void;
 }
 
+/** Live control handle for Chord Pads. */
 export interface ChordPadsHandle {
   setScale(next?: {
     root?: number | string;
@@ -77,6 +91,7 @@ export interface ChordPadsHandle {
   destroy(): void;
 }
 
+/** Contract specification for Performance Deck. */
 export interface PerformanceDeckSpec extends ChordPadsSpec {
   id?: string;
   title?: string;
@@ -88,6 +103,7 @@ export interface PerformanceDeckSpec extends ChordPadsSpec {
   onPanic?: () => void;
 }
 
+/** Live control handle for Performance Deck. */
 export interface PerformanceDeckHandle {
   setMode(mode: 'keyboard' | 'pads'): void;
   setScale(next?: {
@@ -102,14 +118,18 @@ export interface PerformanceDeckHandle {
   destroy(): void;
 }
 
+/** Manifold UI helper function `parseRootNote` (parse root note). */
 export declare function parseRootNote(root: number | string): number;
+/** Manifold UI helper function `buildScaleChordPads` (build scale chord pads). */
 export declare function buildScaleChordPads(options?: {
   root?: number | string;
   scale?: ScaleKey;
   chordSet?: ChordSetKey;
   octave?: number;
 }): ChordPadDescriptor[];
+/** Mount a Manifold Chord Pads widget into a DOM container. */
 export declare function mountChordPads(element: HTMLElement, spec?: ChordPadsSpec): ChordPadsHandle;
+/** Mount a Manifold Performance Deck widget into a DOM container. */
 export declare function mountPerformanceDeck(
   element: HTMLElement,
   spec?: PerformanceDeckSpec,

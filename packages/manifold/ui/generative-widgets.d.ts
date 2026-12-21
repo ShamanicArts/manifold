@@ -1,3 +1,9 @@
+/**
+ * Generative music UI widgets: harmonic editors, Euclidean rhythm rings, and harmonic grids.
+ * @module
+ */
+
+/** Contract specification for Harmonic Editor. */
 export interface HarmonicEditorSpec {
   title?: string;
   width?: number;
@@ -8,6 +14,7 @@ export interface HarmonicEditorSpec {
   onChange?: (partials: Float32Array) => void;
 }
 
+/** Live control handle for Harmonic Editor. */
 export interface HarmonicEditorHandle {
   setPartials(partials: Float32Array | readonly number[]): void;
   getPartials(): Float32Array;
@@ -16,6 +23,7 @@ export interface HarmonicEditorHandle {
   destroy(): void;
 }
 
+/** Contract specification for Euclidean Ring. */
 export interface EuclideanRingSpec {
   id?: string;
   label?: string;
@@ -25,6 +33,7 @@ export interface EuclideanRingSpec {
   palette?: string;
 }
 
+/** Contract specification for Euclidean. */
 export interface EuclideanSpec {
   width?: number;
   height?: number;
@@ -33,6 +42,7 @@ export interface EuclideanSpec {
   onChange?: (rings: Array<EuclideanRingSpec & { pattern: boolean[] }>) => void;
 }
 
+/** Live control handle for Euclidean. */
 export interface EuclideanHandle {
   setRings(rings: readonly EuclideanRingSpec[]): void;
   getRings(): Array<EuclideanRingSpec & { pattern: boolean[] }>;
@@ -41,6 +51,7 @@ export interface EuclideanHandle {
   destroy(): void;
 }
 
+/** Contract specification for Harmonic Grid. */
 export interface HarmonicGridSpec {
   width?: number;
   height?: number;
@@ -53,12 +64,14 @@ export interface HarmonicGridSpec {
   onNoteOff?: (note: number) => void;
 }
 
+/** Live control handle for Harmonic Grid. */
 export interface HarmonicGridHandle {
   setScale(root?: number, scale?: 'minor' | 'major' | 'dorian' | 'pentatonic'): void;
   paint(): void;
   destroy(): void;
 }
 
+/** Contract specification for Chain Module. */
 export interface ChainModuleSpec {
   id?: string;
   name?: string;
@@ -69,6 +82,7 @@ export interface ChainModuleSpec {
   level?: number;
 }
 
+/** Contract specification for Chain Rack. */
 export interface ChainRackSpec {
   width?: number;
   height?: number;
@@ -79,6 +93,7 @@ export interface ChainRackSpec {
   onInspectTap?: (event: { index: number; afterModule: string }) => void;
 }
 
+/** Live control handle for Chain Rack. */
 export interface ChainRackHandle {
   setModules(modules: readonly ChainModuleSpec[]): void;
   getModules(): ChainModuleSpec[];
@@ -88,14 +103,19 @@ export interface ChainRackHandle {
   destroy(): void;
 }
 
+/** Manifold UI helper function `computeEuclidean` (compute euclidean). */
 export function computeEuclidean(steps: number, pulses: number, rotation?: number): boolean[];
+/** Mount a Manifold Harmonic Editor widget into a DOM container. */
 export function mountHarmonicEditor(
   element: HTMLElement,
   spec?: HarmonicEditorSpec,
 ): HarmonicEditorHandle;
+/** Mount a Manifold Euclidean widget into a DOM container. */
 export function mountEuclidean(element: HTMLElement, spec?: EuclideanSpec): EuclideanHandle;
+/** Mount a Manifold Harmonic Grid widget into a DOM container. */
 export function mountHarmonicGrid(
   element: HTMLElement,
   spec?: HarmonicGridSpec,
 ): HarmonicGridHandle;
+/** Mount a Manifold Chain Rack widget into a DOM container. */
 export function mountChainRack(element: HTMLElement, spec?: ChainRackSpec): ChainRackHandle;

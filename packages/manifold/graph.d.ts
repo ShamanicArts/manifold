@@ -1,3 +1,8 @@
+/**
+ * Low-level Manifold graph workspace, host runtime, custom node registration, and project serialization exports.
+ * @module
+ */
+
 export * from './graph-workspace.js';
 export * from './primitives.js';
 export { lowerDevice } from './device.js';

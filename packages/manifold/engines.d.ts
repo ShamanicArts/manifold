@@ -1,5 +1,11 @@
+/**
+ * Composable studio DSP engine builders (FDN/shimmer reverbs, tape/dub delays, and polyphonic synth engines).
+ * @module
+ */
+
 import type { Device, DevicePort, DeviceProcessor, DeviceStage } from './device.js';
 
+/** Type definition for Manifold reverb preset name. */
 export type ReverbPresetName =
   | 'hall'
   | 'plate'
@@ -9,8 +15,10 @@ export type ReverbPresetName =
   | 'cloud'
   | 'shimmer';
 
+/** Type definition for Manifold delay preset name. */
 export type DelayPresetName = 'tape' | 'bbd' | 'digital' | 'pingpong' | 'dub' | 'diffused';
 
+/** Configuration options for Reverb Engine. */
 export interface ReverbEngineOptions {
   readonly id?: string;
   readonly name?: string;
@@ -66,6 +74,7 @@ export interface ReverbEngineOptions {
   ) => DeviceStage;
 }
 
+/** Configuration options for Delay Engine. */
 export interface DelayEngineOptions {
   readonly id?: string;
   readonly name?: string;
@@ -110,25 +119,33 @@ export interface DelayEngineOptions {
   ) => DeviceStage;
 }
 
+/** Constant `REVERB_PRESETS` defining reverb presets for Manifold. */
 export declare const REVERB_PRESETS: Readonly<
   Record<ReverbPresetName, Readonly<Record<string, unknown>>>
 >;
+/** Constant `DELAY_PRESETS` defining delay presets for Manifold. */
 export declare const DELAY_PRESETS: Readonly<
   Record<DelayPresetName, Readonly<Record<string, unknown>>>
 >;
 
+/** Create a new Reverb Engine instance. */
 export declare function createReverbEngine(
   options?: ReverbEngineOptions,
 ): Device<{ audio: DevicePort<'audio', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
 
+/** Create a new Delay Engine instance. */
 export declare function createDelayEngine(
   options?: DelayEngineOptions,
 ): Device<{ audio: DevicePort<'audio', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
 
+/** Type definition for Manifold wavetable synth preset name. */
 export type WavetableSynthPresetName = 'pad' | 'acid' | 'westcoast' | 'bass' | 'glass';
+/** Type definition for Manifold fm synth preset name. */
 export type FmSynthPresetName = 'epiano' | 'bell' | 'bass' | 'brass';
+/** Type definition for Manifold modal synth preset name. */
 export type ModalSynthPresetName = 'string' | 'marimba' | 'bell' | 'drum';
 
+/** Configuration options for Wavetable Synth. */
 export interface WavetableSynthOptions {
   readonly id?: string;
   readonly name?: string;
@@ -170,6 +187,7 @@ export interface WavetableSynthOptions {
   readonly reverbMix?: number;
 }
 
+/** Configuration options for Fm Synth. */
 export interface FmSynthOptions {
   readonly id?: string;
   readonly name?: string;
@@ -198,6 +216,7 @@ export interface FmSynthOptions {
   readonly reverbMix?: number;
 }
 
+/** Configuration options for Modal Synth. */
 export interface ModalSynthOptions {
   readonly id?: string;
   readonly name?: string;
@@ -225,24 +244,30 @@ export interface ModalSynthOptions {
   readonly reverbMix?: number;
 }
 
+/** Constant `WAVETABLE_SYNTH_PRESETS` defining wavetable synth presets for Manifold. */
 export declare const WAVETABLE_SYNTH_PRESETS: Readonly<
   Record<WavetableSynthPresetName, Readonly<Record<string, unknown>>>
 >;
+/** Constant `FM_SYNTH_PRESETS` defining fm synth presets for Manifold. */
 export declare const FM_SYNTH_PRESETS: Readonly<
   Record<FmSynthPresetName, Readonly<Record<string, unknown>>>
 >;
+/** Constant `MODAL_SYNTH_PRESETS` defining modal synth presets for Manifold. */
 export declare const MODAL_SYNTH_PRESETS: Readonly<
   Record<ModalSynthPresetName, Readonly<Record<string, unknown>>>
 >;
 
+/** Create a new Wavetable Synth instance. */
 export declare function createWavetableSynth(
   options?: WavetableSynthOptions,
 ): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
 
+/** Create a new Fm Synth instance. */
 export declare function createFmSynth(
   options?: FmSynthOptions,
 ): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
 
+/** Create a new Modal Synth instance. */
 export declare function createModalSynth(
   options?: ModalSynthOptions,
 ): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;

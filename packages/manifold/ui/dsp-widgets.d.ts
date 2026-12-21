@@ -1,3 +1,9 @@
+/**
+ * Interactive DSP editing canvases: ADSR envelopes, parametric EQ, LFOs, waveforms, curves, pad grids, and step grids.
+ * @module
+ */
+
+/** Contract specification for Adsr. */
 export interface AdsrSpec {
   readonly title?: string;
   readonly attack?: number;
@@ -15,6 +21,7 @@ export interface AdsrSpec {
   }) => void;
 }
 
+/** Live control handle for Adsr. */
 export interface AdsrHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -28,8 +35,10 @@ export interface AdsrHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Adsr widget into a DOM container. */
 export function mountAdsr(element: HTMLElement, spec?: AdsrSpec): AdsrHandle;
 
+/** Type definition for Manifold UI eq band. */
 export interface EqBand {
   readonly type?: 'peak' | 'lowshelf' | 'highshelf' | 'lowpass' | 'highpass';
   readonly freq: number;
@@ -39,6 +48,7 @@ export interface EqBand {
   readonly palette?: string;
 }
 
+/** Contract specification for Eq. */
 export interface EqSpec {
   readonly title?: string;
   readonly bands?: readonly EqBand[];
@@ -46,6 +56,7 @@ export interface EqSpec {
   readonly onChange?: (index: number, band: EqBand, allBands: EqBand[]) => void;
 }
 
+/** Live control handle for Eq. */
 export interface EqHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -55,8 +66,10 @@ export interface EqHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Eq widget into a DOM container. */
 export function mountEq(element: HTMLElement, spec?: EqSpec): EqHandle;
 
+/** Contract specification for Lfo. */
 export interface LfoSpec {
   readonly title?: string;
   readonly shape?: number | string;
@@ -67,6 +80,7 @@ export interface LfoSpec {
   readonly height?: number;
 }
 
+/** Live control handle for Lfo. */
 export interface LfoHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -76,8 +90,10 @@ export interface LfoHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Lfo widget into a DOM container. */
 export function mountLfo(element: HTMLElement, spec?: LfoSpec): LfoHandle;
 
+/** Contract specification for Waveform. */
 export interface WaveformSpec {
   readonly title?: string;
   readonly samples?: ArrayLike<number>;
@@ -87,6 +103,7 @@ export interface WaveformSpec {
   readonly onSeek?: (playhead: number) => void;
 }
 
+/** Live control handle for Waveform. */
 export interface WaveformHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -96,8 +113,10 @@ export interface WaveformHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Waveform widget into a DOM container. */
 export function mountWaveform(element: HTMLElement, spec?: WaveformSpec): WaveformHandle;
 
+/** Contract specification for Curve. */
 export interface CurveSpec {
   readonly title?: string;
   readonly drive?: number;
@@ -108,6 +127,7 @@ export interface CurveSpec {
   readonly onChange?: (state: { drive: number; symmetry: number }) => void;
 }
 
+/** Live control handle for Curve. */
 export interface CurveHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -117,8 +137,10 @@ export interface CurveHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Curve widget into a DOM container. */
 export function mountCurve(element: HTMLElement, spec?: CurveSpec): CurveHandle;
 
+/** State snapshot representing Pad Cell. */
 export interface PadCellState {
   readonly palette?: string;
   readonly colour?: string;
@@ -126,6 +148,7 @@ export interface PadCellState {
   readonly label?: string;
 }
 
+/** Contract specification for Pad Grid. */
 export interface PadGridSpec {
   readonly rows?: number;
   readonly cols?: number;
@@ -138,6 +161,7 @@ export interface PadGridSpec {
   readonly onPadUp?: (row: number, col: number, index: number) => void;
 }
 
+/** Live control handle for Pad Grid. */
 export interface PadGridHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -147,8 +171,10 @@ export interface PadGridHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Pad Grid widget into a DOM container. */
 export function mountPadGrid(element: HTMLElement, spec?: PadGridSpec): PadGridHandle;
 
+/** Contract specification for Step Grid. */
 export interface StepGridSpec {
   readonly rows?: readonly string[];
   readonly rowPalettes?: readonly string[];
@@ -160,6 +186,7 @@ export interface StepGridSpec {
   readonly onChange?: (row: number, step: number, active: boolean) => void;
 }
 
+/** Live control handle for Step Grid. */
 export interface StepGridHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -171,4 +198,5 @@ export interface StepGridHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Step Grid widget into a DOM container. */
 export function mountStepGrid(element: HTMLElement, spec?: StepGridSpec): StepGridHandle;

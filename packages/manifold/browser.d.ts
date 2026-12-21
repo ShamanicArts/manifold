@@ -1,3 +1,8 @@
+/**
+ * Browser audio hosting (`startInstrument`, `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost`, and `SharedArrayBuffer` control rings).
+ * @module
+ */
+
 import type {
   createEffect,
   createInstrument,
@@ -18,6 +23,7 @@ export * from './sab-ring.js';
 export { BrowserDeviceHost } from './device-browser.js';
 export type { BrowserDeviceOptions } from './device-browser.js';
 
+/** Configuration options for Start Instrument. */
 export interface StartInstrumentOptions extends BrowserDeviceOptions {
   /** Reuse this context. Otherwise infer it from the output or create one. */
   context?: AudioContext;
@@ -29,18 +35,21 @@ export interface StartInstrumentOptions extends BrowserDeviceOptions {
   sampleRate?: number;
 }
 
+/** Configuration options for Start Effect. */
 export interface StartEffectOptions extends StartInstrumentOptions {
   /** An existing source in the same context as the output. */
   input: AudioNode;
   inputs?: never;
 }
 
+/** Configuration options for Named Effect. */
 export interface NamedEffectOptions extends StartInstrumentOptions {
   input?: never;
   /** Declared audio buses. Unconnected buses receive silence. */
   inputs: Readonly<Record<string, AudioNode>>;
 }
 
+/** Type definition for Manifold started device. */
 export interface StartedDevice
   extends Pick<
     BrowserDeviceHost,
@@ -95,6 +104,7 @@ export interface StartedDevice
 }
 
 type MidiSent = ReturnType<BrowserDeviceHost['sendMidi']>;
+/** Type definition for Manifold started instrument. */
 export interface StartedInstrument extends Omit<StartedDevice, 'replaceDevice'> {
   /** MIDI note and velocity are 0–127. Velocity defaults to 100. Channel is 0–15, default 0. */
   noteOn(note: number, velocity?: number, channel?: number): MidiSent;
@@ -128,6 +138,7 @@ export function startEffect(effect: Device, options: NamedEffectOptions): Promis
 /** Pre-fetch and compile core + required pack Wasm modules before a user gesture so startInstrument/startEffect starts with minimal latency. */
 export function preloadDevice(device: Device, options?: BrowserDeviceOptions): Promise<void>;
 
+/** Configuration options for Audio Session. */
 export interface AudioSessionOptions {
   /** AudioContext latency hint (defaults to 'playback' for mobile and laptop xrun resilience). */
   latencyHint?: AudioContextLatencyCategory | number;
@@ -137,6 +148,7 @@ export interface AudioSessionOptions {
   autoRecover?: boolean;
 }
 
+/** Type definition for Manifold audio session. */
 export interface AudioSession {
   readonly context: AudioContext | null;
   readonly state: 'idle' | AudioContextState;

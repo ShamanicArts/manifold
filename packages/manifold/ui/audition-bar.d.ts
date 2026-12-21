@@ -1,3 +1,9 @@
+/**
+ * Interactive audition transport and note-trigger bar for testing Manifold instruments and effects.
+ * @module
+ */
+
+/** Type definition for Manifold UI audition source kind. */
 export type AuditionSourceKind =
   | 'break'
   | 'chords'
@@ -8,6 +14,7 @@ export type AuditionSourceKind =
   | 'file'
   | 'mic';
 
+/** Typed protocol payload for audition midi event. */
 export interface AuditionMidiEvent {
   type: 'noteOn' | 'noteOff';
   note: number;
@@ -15,6 +22,7 @@ export interface AuditionMidiEvent {
   channel: number;
 }
 
+/** Configuration options for Audition Bar. */
 export interface AuditionBarOptions {
   label?: string;
   sources?: AuditionSourceKind[];
@@ -30,6 +38,7 @@ export interface AuditionBarOptions {
   onBeforePlay?: () => void | AudioContext | Promise<void | AudioContext>;
 }
 
+/** Live control handle for Audition Bar. */
 export interface AuditionBarHandle {
   readonly element: HTMLElement;
   attach(audioContext: AudioContext, targetNode?: AudioNode | null): GainNode;
@@ -47,12 +56,14 @@ export interface AuditionBarHandle {
   dispose(): void;
 }
 
+/** Manifold UI helper function `buildAuditionBuffer` (build audition buffer). */
 export function buildAuditionBuffer(
   ctx: BaseAudioContext,
   kind: Exclude<AuditionSourceKind, 'file' | 'mic'>,
   bpm?: number,
 ): AudioBuffer;
 
+/** Mount a Manifold Audition Bar widget into a DOM container. */
 export function mountAuditionBar(
   container: HTMLElement,
   options?: AuditionBarOptions,

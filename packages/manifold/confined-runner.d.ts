@@ -1,3 +1,8 @@
+/**
+ * Confined PsychoScript sandbox runner for executing untrusted or AI-generated Manifold Device scripts safely.
+ * @module
+ */
+
 import type { GraphWorkspaceProject, ParameterEdit, PreparedRoute } from './graph-workspace.js';
 import type { GraphEvent } from './graph-host.js';
 import type { DevicePreset, DeviceValidationWarning, lowerDevice } from './device.js';
@@ -29,6 +34,7 @@ export interface ConfinedError {
   readonly suggestions?: readonly string[];
 }
 
+/** Type definition for Manifold confined failure. */
 export interface ConfinedFailure {
   readonly ok: false;
   readonly valid: false;
@@ -36,6 +42,7 @@ export interface ConfinedFailure {
   readonly logs: readonly string[];
 }
 
+/** Type definition for Manifold confined device success. */
 export interface ConfinedDeviceSuccess {
   readonly ok: true;
   readonly valid: true;
@@ -48,8 +55,10 @@ export interface ConfinedDeviceSuccess {
   readonly logs: readonly string[];
 }
 
+/** Structured output returned by Confined Device. */
 export type ConfinedDeviceResult = ConfinedDeviceSuccess | ConfinedFailure;
 
+/** Configuration options for Run Confined Device. */
 export interface RunConfinedDeviceOptions {
   /** Accept erasable TypeScript (annotations, `interface`, `type`, `as`, ...). Default true. */
   readonly typescript?: boolean;
@@ -81,6 +90,7 @@ export interface ConfinedControllerHost {
   encodePcmBase64?(samples: Float32Array | readonly number[]): string;
 }
 
+/** Type definition for Manifold recording controller host. */
 export interface RecordingControllerHost extends Required<ConfinedControllerHost> {
   readonly commands: { readonly method: string; readonly payload: unknown }[];
 }
@@ -88,6 +98,7 @@ export interface RecordingControllerHost extends Required<ConfinedControllerHost
 /** A host that accepts and records every command (the default for controller sessions). */
 export function createRecordingControllerHost(): RecordingControllerHost;
 
+/** Structured output returned by Confined Call. */
 export interface ConfinedCallResult<T = unknown> {
   readonly ok: boolean;
   readonly value?: T;
@@ -95,6 +106,7 @@ export interface ConfinedCallResult<T = unknown> {
   readonly logs: readonly string[];
 }
 
+/** Type definition for Manifold confined controller session. */
 export interface ConfinedControllerSession {
   readonly host: ConfinedControllerHost;
   /** Call a controller method with JSON arguments; the result crosses back as JSON. */
@@ -104,6 +116,7 @@ export interface ConfinedControllerSession {
   save(options?: { readonly maxBytes?: number }): Promise<Uint8Array>;
 }
 
+/** Configuration options for Confined Controller. */
 export interface ConfinedControllerOptions {
   /** Restore with `ManifoldProject.restoreProject(host, savedProject)` instead of `createProject(host)`. */
   readonly savedProject?: GraphWorkspaceProject | null;
@@ -115,6 +128,7 @@ export interface ConfinedControllerOptions {
   readonly host?: ConfinedControllerHost;
 }
 
+/** Type definition for Manifold confined controller start. */
 export type ConfinedControllerStart =
   | { readonly ok: true; readonly session: ConfinedControllerSession }
   | ConfinedFailure;

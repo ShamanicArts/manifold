@@ -1,3 +1,8 @@
+/**
+ * Sandboxed custom HTML/Canvas/WebGL `device.webView(...)` face mount helper.
+ * @module
+ */
+
 import type { LiveSnapshot, LiveRequest, LiveProjectRuntime } from '../live-project.js';
 import type { WebView, PresentationControl } from '../presentation.js';
 /** Presentation telemetry only. Bands are 32 log-spaced values over 20 Hz–Nyquist, normalized -72…0 dB. */
@@ -7,6 +12,7 @@ export interface AudioAnalysis {
   peakHz?: number;
   sampleRate?: number;
 }
+/** Type definition for Manifold UI custom view api. */
 export interface CustomViewAPI {
   readonly layout: PresentationControl[];
   subscribe(listener: (state: LiveSnapshot) => void): () => void;
@@ -19,11 +25,13 @@ export interface CustomViewAPI {
   assetUrl(path: string): Promise<string>;
   analysis(): AudioAnalysis | null;
 }
+/** Live control handle for Custom View. */
 export interface CustomViewInstance {
   update?(state: LiveSnapshot): void;
   updateLayout?(state: LiveSnapshot): void;
   dispose(): void;
 }
+/** Mount a Manifold Custom View widget into a DOM container. */
 export function mountCustomView(
   element: HTMLElement,
   definition: WebView,
