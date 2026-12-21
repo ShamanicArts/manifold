@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   commit-attribution:
-    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +40,7 @@ jobs:
           exit "$failed"
 
   verify:
-    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -179,7 +179,7 @@ jobs:
           kill "$PID" 2>/dev/null || true
 
   verify-macos:
-    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -191,7 +191,7 @@ jobs:
           cargo test -p manifold-native-gui -p manifold-clap -p manifold-vst3 -p manifold-auv3
 
   verify-windows:
-    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release:')
+    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
