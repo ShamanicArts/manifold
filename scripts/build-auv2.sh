@@ -141,7 +141,7 @@ build_dir="$out_dir/auv2-build"
 write_cmake() {
   cat <<EOF
 cmake_minimum_required(VERSION 3.21)
-project(manifold-auv2 LANGUAGES C CXX)
+project(manifold-auv2 LANGUAGES C CXX OBJC OBJCXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES ON CACHE BOOL "" FORCE)
 add_subdirectory("$wrapper_dir" clap-wrapper)
@@ -173,7 +173,14 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 for tool in cmake node lipo codesign git; do
-  command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
+  if ! command -v "$tool" >/dev/null; then
+    if [[ "$tool" == "cmake" ]]; then
+      echo "Missing required tool: cmake (install with: brew install cmake)" >&2
+    else
+      echo "Missing required tool: $tool" >&2
+    fi
+    exit 1
+  fi
 done
 
 # 1. One CLAP per architecture through the normal exporter, then one universal bundle.
