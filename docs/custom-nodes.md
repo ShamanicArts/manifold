@@ -8,7 +8,7 @@ Official DSP packs (`fx`, `spectral`, `main`, `sampler`, `looper`, `tape`,
 
 Compile your node to a standalone dynamic `.wasm` module with **stable Rust**
 (`export_node_module!`) and load it directly into stock `manifold.wasm`,
-`manifold-prepared.wasm`, headless Node (`npx manifold render --module`), or
+`manifold-prepared.wasm`, headless Node (`./node_modules/.bin/manifold render --module`), or
 browsers/iframes — **no rebuilding `manifold.wasm`, no Rust nightly, and no
 COOP/COEP headers required**. Link the exact same Rust factory into native
 hosts and CLAP/VST3 plug-ins through `NodeRegistry`.
@@ -23,7 +23,7 @@ builds, tiny `.wasm`). Put this in `Cargo.toml` and `src/lib.rs`:
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { path = "../manifold/crates/manifold-node" }
+manifold-node = "0.2" # from crates.io (or `{ path = "../manifold/crates/manifold-node" }` in a local checkout)
 ```
 
 ```rust
@@ -151,9 +151,9 @@ fx.present((ui, live) => {
   ui.control(drive);
 });
 
-// Test headlessly in Node:
-//   npx manifold inspect effect.js
-//   npx manifold render effect.js --module ./acme_clip.wasm --input sine --compare drive=1:10
+// Test headlessly in Node (after installing the GitHub Release tarball):
+//   ./node_modules/.bin/manifold inspect effect.js
+//   ./node_modules/.bin/manifold render effect.js --module ./acme_clip.wasm --input sine --compare drive=1:10
 
 // Run in any browser page or iframe (works in both worklet and prepared modes):
 const player = await startEffect(fx, {
@@ -237,4 +237,4 @@ These v1 packaging conventions describe dependencies for distributors:
 ```
 
 `wasmModule` points to the compiled `manifold-node-v1` `.wasm` binary loaded via
-`modules: [...]` (browsers) or `--module` (`npx manifold render`).
+`modules: [...]` (browsers) or `--module` (`./node_modules/.bin/manifold render`).

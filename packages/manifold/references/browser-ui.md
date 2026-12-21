@@ -109,7 +109,7 @@ await host.setControl(synth.controls.cutoff, 2800);
 `startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically fall back to `worklet` mode (`manifold.wasm` with full declared `signal.io` buses) when `window.crossOriginIsolated === false`.
 
 When serving plain HTML without a bundler:
-1. Serve `.wasm` files with `Content-Type: application/wasm` — `npx manifold preview .` serves `index.html` and `node_modules/` directly with the right MIME types and an automatic free port.
+1. Serve `.wasm` files with `Content-Type: application/wasm` — `./node_modules/.bin/manifold preview .` serves `index.html` and `node_modules/` directly with the right MIME types and an automatic free port.
 2. Map bare package specifiers with an import map:
 
 ```html
@@ -281,7 +281,7 @@ const view = mountDeviceView(document.getElementById('sound'), synth, player);
 ### Hardware Faceplate, Not a Webpage (Strict Craft & Design Opinions)
 
 Unless the user explicitly asks for written documentation, lore, or a tutorial overlay, treat an instrument or effect UI as a **hardware/DAW faceplate**, not a generic web dashboard:
-- **Prefer `device.present(ui, live)` first** (and run `npx manifold inspect device.js --propose-layouts` to start from a balanced, prose-free chassis that renders 1:1 in Browser and Native `egui`).
+- **Prefer `device.present(ui, live)` first** (and run `./node_modules/.bin/manifold inspect device.js --propose-layouts` to start from a balanced, prose-free chassis that renders 1:1 in Browser and Native `egui`).
 - **Use `.mf-app` on the root/body element:** `manifold-ui.css` automatically applies `user-select: none` (while keeping text inputs selectable), themed slim scrollbars (`scrollbar-width: thin` + `::-webkit-scrollbar`), and `:focus-visible` keyboard outlines. Never let dragging near knobs or plugin headers highlight text.
 - **Use exact `--mf-*` CSS tokens and functional `palette` props:** Always reference the real token names from `theme.js` (`--mf-bg`, `--mf-surface`, `--mf-surface-alt`, `--mf-surface-elevated`, `--mf-surface-well`, `--mf-control`, `--mf-border`, `--mf-radius-card`, `--mf-radius-control`, `--mf-font`, `--mf-mono` — **never** invent `--mf-surface-panel` or `--mf-radius-panel`, which silently break light/dark theme switching). Color-code functional sections with `palette: 'cyan' | 'amber' | 'violet' | 'pink' | 'green' | 'blue'` instead of making every knob monochrome `--mf-accent`.
 - **Never put color emoji in plugin UI, theme labels, or buttons:** Developers do not ship `☀`, `❄`, `🎲`, `🔒`, `✂`, or `🎛` emoji in instruments or theme dropdowns. Use monochrome geometric SVG icons from **`@shamanicarts/manifold-ui-web/icons`** (`iconSvg`, `createIcon`, `drawIcon`, or `mountButton(el, { icon: 'dice' })`) or concise text labels.
@@ -295,7 +295,7 @@ Unless the user explicitly asks for written documentation, lore, or a tutorial o
 
 ### Visual Verification Checklist (Before Handing Off a UI)
 
-1. Run **`npx manifold inspect <device.js | index.html | dir> --ui`** (pure zero-browser Node, `< 10 ms`) to inspect the compact semantic `<svg>` wireframe, area breakdown, column imbalance ratio, dead voids, and advisory hints (`faceplate-prose`, `bullet-spec-list`, `footer-chrome`, `dead-void`, `column-imbalance`, `raw-html-control`, `unknown-mf-css-token`, `ui-emoji-in-chrome`, `pill-radius-overuse`, `missing-user-select-none`, `touch-pointerdown-audio`, `missing-touch-action`).
+1. Run **`./node_modules/.bin/manifold inspect <device.js | index.html | dir> --ui`** (pure zero-browser Node, `< 10 ms`) to inspect the compact semantic `<svg>` wireframe, area breakdown, column imbalance ratio, dead voids, and advisory hints (`faceplate-prose`, `bullet-spec-list`, `footer-chrome`, `dead-void`, `column-imbalance`, `raw-html-control`, `unknown-mf-css-token`, `ui-emoji-in-chrome`, `pill-radius-overuse`, `missing-user-select-none`, `touch-pointerdown-audio`, `missing-touch-action`).
 2. Zero unstyled native browser controls (`<input type="range">`, raw radios, blue checkboxes, raw number spinners) anywhere on the page.
 3. Toggles are visually distinct from momentary action buttons (`led` / `switch` vs push button).
 4. Panels form a tight cohesive chassis with deliberate gutters — hero playable/DSP surfaces get hero space, config lives in compact tabs.
