@@ -1,5 +1,5 @@
 // @ts-self-types="./styles.d.ts"
-// Portable stylesheet loader for @shamanicarts/manifold-ui-web.
+// Portable stylesheet loader for @shamanicarts/manifold/ui.
 // Works across JSR, Deno, Bun, Vite, and plain browser ESM without CSS import syntax.
 
 const BASE_URL = typeof import.meta?.url === 'string' && import.meta.url ? import.meta.url : null;

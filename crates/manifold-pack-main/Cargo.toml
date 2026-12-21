@@ -17,7 +17,7 @@ default = ["module"]
 module = []
 
 [dependencies]
-manifold-node = { version = "0.2.30", path = "../manifold-node" }
-manifold-core = { version = "0.2.30", path = "../manifold-core" }
-manifold-pack-spectral = { version = "0.2.30", path = "../manifold-pack-spectral", default-features = false }
-manifold-pack-sampler = { version = "0.2.30", path = "../manifold-pack-sampler", default-features = false }
+manifold-node = { version = "0.2.31", path = "../manifold-node" }
+manifold-core = { version = "0.2.31", path = "../manifold-core" }
+manifold-pack-spectral = { version = "0.2.31", path = "../manifold-pack-spectral", default-features = false }
+manifold-pack-sampler = { version = "0.2.31", path = "../manifold-pack-sampler", default-features = false }

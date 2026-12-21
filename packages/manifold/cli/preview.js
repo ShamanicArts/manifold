@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { MIME, PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
 
@@ -277,6 +277,9 @@ export async function cmdPreview(positionals, flags) {
   const requestedPort = Number(flags.port ?? 0);
   const isolated = Boolean(flags.isolated);
 
+  const isInsideDir = (candidate, dir) =>
+    candidate === dir || candidate.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+
   const server = createServer(async (req, res) => {
     try {
       const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -297,25 +300,25 @@ export async function cmdPreview(positionals, flags) {
       let full;
       if (urlPath.startsWith('/__manifold/')) {
         full = resolve(PKG_DIR, urlPath.slice('/__manifold/'.length));
-        if (!full.startsWith(PKG_DIR)) {
+        if (!isInsideDir(full, PKG_DIR)) {
           res.writeHead(403);
           res.end('Forbidden');
           return;
         }
       } else if (urlPath.startsWith('/__manifold_ui/')) {
         full = resolve(uiDir, urlPath.slice('/__manifold_ui/'.length));
-        if (!full.startsWith(uiDir)) {
+        if (!isInsideDir(full, uiDir)) {
           res.writeHead(403);
           res.end('Forbidden');
           return;
         }
       } else if (urlPath.startsWith('/node_modules/@shamanicarts/manifold/')) {
         const local = resolve(rootDir, urlPath.replace(/^\/+/, ''));
-        if (local.startsWith(rootDir) && existsSync(local)) {
+        if (isInsideDir(local, rootDir) && existsSync(local)) {
           full = local;
         } else {
           full = resolve(PKG_DIR, urlPath.slice('/node_modules/@shamanicarts/manifold/'.length));
-          if (!full.startsWith(PKG_DIR)) {
+          if (!isInsideDir(full, PKG_DIR)) {
             res.writeHead(403);
             res.end('Forbidden');
             return;
@@ -324,7 +327,7 @@ export async function cmdPreview(positionals, flags) {
       } else {
         const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
         full = resolve(rootDir, rel);
-        if (!full.startsWith(rootDir)) {
+        if (!isInsideDir(full, rootDir)) {
           res.writeHead(403);
           res.end('Forbidden');
           return;

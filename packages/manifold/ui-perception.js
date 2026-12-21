@@ -6,33 +6,33 @@
 // Advisory only: never blocks creative freedom or restricts users who
 // intentionally put long text, lore, or custom web chrome on their instrument.
 import { createViewCollector } from './device-live.js';
-import UI_SPEC from './ui-spec.json' with { type: 'json' };
+import { THEME_SPEC, UI_METRICS } from './ui/ui-spec.generated.js';
 
 const DEFAULT_METRICS = Object.freeze({
-  gutter: UI_SPEC.themes?.['manifold-slate']?.spacing?.gutter ?? 8,
-  cardPad: UI_SPEC.themes?.['manifold-slate']?.spacing?.cardPad ?? 10,
-  controlGap: UI_SPEC.themes?.['manifold-slate']?.spacing?.controlGap ?? 6,
-  controlHeight: UI_SPEC.themes?.['manifold-slate']?.spacing?.controlHeight ?? 24,
+  gutter: THEME_SPEC?.['manifold-slate']?.spacing?.gutter ?? 8,
+  cardPad: THEME_SPEC?.['manifold-slate']?.spacing?.cardPad ?? 10,
+  controlGap: THEME_SPEC?.['manifold-slate']?.spacing?.controlGap ?? 6,
+  controlHeight: THEME_SPEC?.['manifold-slate']?.spacing?.controlHeight ?? 24,
   cardHeaderHeight: 22,
   headerHeight: 42,
   presetBarHeight: 34,
-  twoColumnBreakpoint: UI_SPEC.metrics?.twoColumnBreakpoint ?? 560,
-  knobSize: UI_SPEC.metrics?.knobSize ?? 52,
-  knobCellWidth: UI_SPEC.metrics?.knobCellWidth ?? 72,
-  faderHeight: UI_SPEC.metrics?.faderHeight ?? 148,
-  donutSize: UI_SPEC.metrics?.donutSize ?? 56,
-  scopeHeight: UI_SPEC.metrics?.scopeHeight ?? 124,
-  spectrumHeight: UI_SPEC.metrics?.spectrumHeight ?? 124,
-  vectorscopeHeight: UI_SPEC.metrics?.vectorscopeHeight ?? 136,
-  loudnessHeight: UI_SPEC.metrics?.loudnessHeight ?? 124,
-  adsrHeight: UI_SPEC.metrics?.adsrHeight ?? 132,
-  eqHeight: UI_SPEC.metrics?.eqHeight ?? 168,
-  spatialPannerHeight: UI_SPEC.metrics?.spatialPannerHeight ?? 176,
-  stepGridHeight: UI_SPEC.metrics?.stepGridHeight ?? 144,
-  keyboardHeight: UI_SPEC.metrics?.keyboardHeight ?? 86,
-  xypadHeight: UI_SPEC.metrics?.xypadHeight ?? 132,
-  buttonHeight: UI_SPEC.metrics?.buttonHeight ?? 26,
-  tabHeight: UI_SPEC.metrics?.tabHeight ?? 26,
+  twoColumnBreakpoint: UI_METRICS?.twoColumnBreakpoint ?? 560,
+  knobSize: UI_METRICS?.knobSize ?? 52,
+  knobCellWidth: UI_METRICS?.knobCellWidth ?? 72,
+  faderHeight: UI_METRICS?.faderHeight ?? 148,
+  donutSize: UI_METRICS?.donutSize ?? 56,
+  scopeHeight: UI_METRICS?.scopeHeight ?? 124,
+  spectrumHeight: UI_METRICS?.spectrumHeight ?? 124,
+  vectorscopeHeight: UI_METRICS?.vectorscopeHeight ?? 136,
+  loudnessHeight: UI_METRICS?.loudnessHeight ?? 124,
+  adsrHeight: UI_METRICS?.adsrHeight ?? 132,
+  eqHeight: UI_METRICS?.eqHeight ?? 168,
+  spatialPannerHeight: UI_METRICS?.spatialPannerHeight ?? 176,
+  stepGridHeight: UI_METRICS?.stepGridHeight ?? 144,
+  keyboardHeight: UI_METRICS?.keyboardHeight ?? 86,
+  xypadHeight: UI_METRICS?.xypadHeight ?? 132,
+  buttonHeight: UI_METRICS?.buttonHeight ?? 26,
+  tabHeight: UI_METRICS?.tabHeight ?? 26,
 });
 
 const VISUALIZER_TYPES = new Set([

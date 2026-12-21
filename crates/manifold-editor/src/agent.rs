@@ -2,7 +2,10 @@
 //! plug-in worker remains the only controller and audio publication owner.
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::{Arc, Mutex, mpsc};
+
+const MAX_AGENT_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct AgentBridge {
     pub address: String,
@@ -42,7 +45,12 @@ impl AgentBridge {
                     continue;
                 }
                 let mut bytes = Vec::new();
-                let valid = request.as_reader().read_to_end(&mut bytes).is_ok();
+                let valid = request
+                    .as_reader()
+                    .take((MAX_AGENT_BODY_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .is_ok()
+                    && bytes.len() <= MAX_AGENT_BODY_BYTES;
                 let command = if valid {
                     serde_json::from_slice::<Value>(&bytes).ok()
                 } else {

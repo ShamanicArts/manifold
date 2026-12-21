@@ -33,11 +33,18 @@ use manifold_native::parameters::{
 };
 use manifold_native::project::NativeProject;
 #[cfg(feature = "native-gui")]
+use manifold_plugin_host::GuiMidiEvent;
+#[cfg(feature = "scripting")]
+use manifold_plugin_host::InstalledScript;
+#[cfg(feature = "native-gui")]
 use manifold_plugin_host::editor::{EditorInbox, EditorRequest, GestureKind};
 use manifold_plugin_host::{
-    GraphHost, ProductMeta, build_presentation as shared_build_presentation, stable_offset_sort,
+    GraphHost, ProductMeta, attach_capture_worker, build_presentation as shared_build_presentation,
+    stable_offset_sort,
 };
 use manifold_project_js::package::ProjectPackage;
+#[cfg(feature = "scripting")]
+use manifold_project_js::worker::ProjectScriptWorker;
 
 #[cfg(feature = "native-gui")]
 use manifold_native_gui::ManifoldGui;
@@ -384,17 +391,40 @@ fn encode_midi_out(event: &TimedEvent, port_index: u8) -> Option<ManifoldAuv3Mid
 
 impl ManifoldAuv3 {
     pub fn new() -> Box<Self> {
-        let initial_bytes = if product::EXPORTED && !product::DEFAULT_PACKAGE.is_empty() {
+        let parsed_package = if product::EXPORTED && !product::DEFAULT_PACKAGE.is_empty() {
             ProjectPackage::parse_with_registry(
                 product::DEFAULT_PACKAGE,
                 &manifold_plugin_host::default_node_registry(),
             )
-            .map(|pkg| pkg.state().to_vec())
-            .unwrap_or_else(|_| DEFAULT_GRAPH.to_vec())
+            .ok()
         } else {
-            DEFAULT_GRAPH.to_vec()
+            None
         };
-        Self::from_initial_bytes(initial_bytes)
+        let initial_bytes = parsed_package
+            .as_ref()
+            .map(|pkg| pkg.state().to_vec())
+            .unwrap_or_else(|| DEFAULT_GRAPH.to_vec());
+        let inst = Self::from_initial_bytes(initial_bytes);
+        #[cfg(feature = "scripting")]
+        if let Some(pkg) = parsed_package
+            && let Ok(worker) = ProjectScriptWorker::start_with_registry(
+                pkg.bundle.clone(),
+                pkg.state().to_vec(),
+                Arc::clone(inst.core.registry()),
+            )
+            && let Ok(mut script) = inst.core.script.lock()
+        {
+            *script = Some(InstalledScript {
+                package: Some(Arc::new(pkg)),
+                worker,
+                parameter_baseline: Vec::new(),
+                ready_generation: inst.core.next_generation.load(Ordering::Acquire),
+                in_flight: None,
+                last_completed: None,
+                call_generation: None,
+            });
+        }
+        inst
     }
 
     fn from_initial_bytes(initial_bytes: Vec<u8>) -> Box<Self> {
@@ -462,6 +492,7 @@ impl ManifoldAuv3 {
                 output_channels: layout.outputs.iter().map(|b| b.channels).collect(),
             };
         }
+        let _ = attach_capture_worker(&mut runtime, &bytes);
         let generation = self.core.next_generation.fetch_add(1, Ordering::AcqRel);
         runtime.generation = generation;
         // Apply current ValueBank values into the freshly prepared processor.
@@ -487,6 +518,9 @@ impl ManifoldAuv3 {
         let old = self.core.current.swap(ptr, Ordering::AcqRel);
         if !old.is_null() {
             unsafe { drop(Box::from_raw(old)) };
+        }
+        if let Ok(mut cfg) = self.core.configuration.lock() {
+            *cfg = Some((sample_rate as f32, max_frames));
         }
         self.sample_rate_bits
             .store(sample_rate.to_bits(), Ordering::Release);
@@ -541,6 +575,7 @@ impl ManifoldAuv3 {
         out_midi_events: *mut ManifoldAuv3MidiEvent,
         out_midi_capacity: usize,
     ) -> Option<usize> {
+        self.core.publish_pending(false, |_| {}, || {});
         let ptr = self.core.current.load(Ordering::Acquire);
         if ptr.is_null() || out_left.is_null() {
             return None;
@@ -551,6 +586,29 @@ impl ManifoldAuv3 {
         }
         if frames > runtime.max_frames {
             return None;
+        }
+
+        if let Some((generation, accepted)) =
+            self.core.live_routes.apply(&mut runtime.prepared.processor)
+            && accepted
+        {
+            self.core
+                .record_published_latency(runtime.prepared.processor.latency_samples());
+            self.core.publish_snapshot(runtime);
+            self.core
+                .published_generation
+                .store(generation, Ordering::Release);
+        }
+        if let Some((generation, accepted)) = self
+            .core
+            .live_parameters
+            .apply(&mut runtime.prepared.processor)
+            && accepted
+        {
+            self.core.publish_snapshot(runtime);
+            self.core
+                .published_generation
+                .store(generation, Ordering::Release);
         }
 
         if let Some(t) = transport {
@@ -633,7 +691,7 @@ impl ManifoldAuv3 {
         }
         stable_offset_sort(&mut runtime.automation, |a| a.offset);
 
-        // 3. Sample-accurate MIDI events.
+        // 3. Sample-accurate MIDI events + lock-free GUI keyboard & scripted events.
         if !runtime.midi_nodes.is_empty() {
             for &ev in midi_events {
                 if runtime.events.len() >= runtime.events.capacity() {
@@ -643,8 +701,13 @@ impl ManifoldAuv3 {
                     runtime.events.push(timed);
                 }
             }
+            self.core.drain_gui_midi(runtime);
             stable_offset_sort(&mut runtime.events, |e| e.offset);
         }
+        let scripted_event =
+            self.core
+                .live_events
+                .merge(&runtime.prepared.processor, &mut runtime.events, frames);
 
         let main_in = [
             in_left,
@@ -681,6 +744,9 @@ impl ManifoldAuv3 {
             };
             unsafe { runtime.buffers.render(&mut runtime.prepared.processor, raw) }
         };
+        if let Some(command) = scripted_event {
+            self.core.live_events.complete(command, rendered.is_ok());
+        }
         if rendered.is_err() {
             return None;
         }
@@ -709,6 +775,16 @@ impl ManifoldAuv3 {
             |buffers| buffers.output_rms(frames),
         );
         self.core.output_rms.store(rms.to_bits(), Ordering::Relaxed);
+        let channels = runtime.io_buffers.as_ref().map_or_else(
+            || runtime.buffers.output_stereo(frames),
+            |buffers| buffers.output_stereo(frames),
+        );
+        runtime
+            .spectrum
+            .process(channels, &self.core.output_spectrum);
+        if let Some(worker) = runtime.capture_worker.as_mut() {
+            worker.service(&mut runtime.prepared.processor);
+        }
         if runtime.automation_has_value {
             self.core.publish_snapshot(runtime);
         }
@@ -765,20 +841,80 @@ impl ManifoldAuv3 {
     }
 
     pub fn state_restore(&self, bytes: &[u8]) -> bool {
+        let Ok(_control) = self.core.control.lock() else {
+            return false;
+        };
+        self.core.retire_old();
         let Ok(project) = self.core.parse_project(bytes) else {
             return false;
         };
         let slots = host_slots(&project, HostSurface::for_product(product::EXPORTED));
         let normalized = normalized_host_values(&slots);
-        if let Ok(bank) = self.core.values.lock() {
-            for (&slot, &norm) in &normalized {
-                if bank.contains(slot) {
-                    bank.write_slot(slot, norm);
-                    let _ = self.param_queue.push(PendingParam {
-                        slot,
-                        normalized: norm,
-                    });
+        let values = match self.core.values.lock() {
+            Ok(bank) => {
+                for (&slot, &norm) in &normalized {
+                    if bank.contains(slot) {
+                        bank.write_slot(slot, norm);
+                        let _ = self.param_queue.push(PendingParam {
+                            slot,
+                            normalized: norm,
+                        });
+                    }
                 }
+                Arc::clone(&bank)
+            }
+            Err(_) => return false,
+        };
+        let restored = Arc::new(bytes.to_vec());
+        if let Ok(mut state) = self.core.state.lock() {
+            *state = Arc::clone(&restored);
+        }
+        if let Ok(mut publication) = self.core.publication.lock() {
+            publication.committed.bytes = Arc::clone(&restored);
+        }
+        let cfg = self.core.configuration.lock().ok().and_then(|c| *c);
+        if self.core.active.load(Ordering::Acquire)
+            && let Some((sample_rate, max_frames)) = cfg
+            && let Some(mut runtime) = self.core.prepare_runtime(
+                &restored,
+                sample_rate,
+                max_frames,
+                values,
+                Auv3IoShape::default(),
+                |_| true,
+            )
+        {
+            if let Some(layout) = runtime.prepared.processor.io_layout() {
+                runtime.extra = Auv3IoShape {
+                    input_channels: layout.inputs.iter().map(|b| b.channels).collect(),
+                    output_channels: layout.outputs.iter().map(|b| b.channels).collect(),
+                };
+            }
+            let _ = attach_capture_worker(&mut runtime, &restored);
+            let generation = self.core.next_generation.fetch_add(1, Ordering::AcqRel);
+            runtime.generation = generation;
+            let bank_values = runtime.values.read_all();
+            for (&slot, &index_opt) in &runtime.slot_indices {
+                if let Some(index) = index_opt
+                    && let Some(&norm) = bank_values.get(&slot)
+                {
+                    runtime.param_base[index] = norm;
+                    let desc = runtime.prepared.processor.host_parameters()[index];
+                    if let Some(physical) = desc.from_normalized(norm) {
+                        let _ = runtime.prepared.processor.set_parameter(
+                            (desc.node as u32).into(),
+                            desc.local_id,
+                            physical,
+                        );
+                    }
+                }
+            }
+            let old_pending = self
+                .core
+                .pending
+                .swap(Box::into_raw(runtime), Ordering::AcqRel);
+            if !old_pending.is_null() {
+                unsafe { drop(Box::from_raw(old_pending)) };
             }
         }
         true
@@ -799,6 +935,7 @@ impl ManifoldAuv3 {
                 }
             }
         }
+        document["analysis"] = self.core.analysis_json();
         Some(document)
     }
 
@@ -1361,25 +1498,38 @@ pub extern "C" fn manifold_auv3_view_pop_gesture(
         let view = unsafe { &mut *view };
         let inst = unsafe { &*inst };
         while let Some(line) = view.gui.pop_outbound() {
-            let Some(EditorRequest::Gesture { kind, id, value }) = view.inbox.decode(&line) else {
-                continue;
-            };
-            let slot = id.saturating_sub(HOST_SLOT_BASE) as usize;
-            let desc = inst.displays.get(&slot).and_then(|d| d.parameter);
-            let physical = to_physical(desc, value as f32);
-            let kind_code = match kind {
-                GestureKind::Begin => 1,
-                GestureKind::Value => 2,
-                GestureKind::End => 3,
-            };
-            unsafe {
-                *out_gesture = ManifoldAuv3GuiGesture {
-                    kind: kind_code,
-                    address: slot as u64,
-                    value: physical,
-                };
+            match view.inbox.decode(&line) {
+                Some(EditorRequest::Gesture { kind, id, value }) => {
+                    let slot = id.saturating_sub(HOST_SLOT_BASE) as usize;
+                    let desc = inst.displays.get(&slot).and_then(|d| d.parameter);
+                    let physical = to_physical(desc, value as f32);
+                    let kind_code = match kind {
+                        GestureKind::Begin => 1,
+                        GestureKind::Value => 2,
+                        GestureKind::End => 3,
+                    };
+                    unsafe {
+                        *out_gesture = ManifoldAuv3GuiGesture {
+                            kind: kind_code,
+                            address: slot as u64,
+                            value: physical,
+                        };
+                    }
+                    return true;
+                }
+                Some(EditorRequest::MidiNote { on, note, velocity }) => {
+                    let ev = if on {
+                        GuiMidiEvent::NoteOn { note, velocity }
+                    } else {
+                        GuiMidiEvent::NoteOff { note }
+                    };
+                    inst.core.push_gui_midi(ev);
+                }
+                Some(EditorRequest::MidiPanic) => {
+                    inst.core.push_gui_midi(GuiMidiEvent::Panic);
+                }
+                _ => {}
             }
-            return true;
         }
         false
     }
@@ -1653,5 +1803,94 @@ mod tests {
         );
         manifold_auv3_deallocate(fx);
         manifold_auv3_free(fx);
+    }
+
+    #[test]
+    fn auv3_gui_midi_populates_analysis_and_state_restore_swaps_graph() {
+        let inst = manifold_auv3_new();
+        assert!(!inst.is_null());
+        assert!(manifold_auv3_allocate(inst, 48_000.0, 256));
+
+        let inst_ref = unsafe { &*inst };
+        inst_ref
+            .core
+            .push_gui_midi(manifold_plugin_host::GuiMidiEvent::NoteOn {
+                note: 64,
+                velocity: 112,
+            });
+
+        let mut out_l = vec![0.0f32; 256];
+        let mut out_r = vec![0.0f32; 256];
+        let mut peak = 0.0f32;
+        for _ in 0..8 {
+            assert!(manifold_auv3_render(
+                inst,
+                null(),
+                null(),
+                out_l.as_mut_ptr(),
+                out_r.as_mut_ptr(),
+                256,
+                null(),
+                null(),
+                0,
+                null(),
+                0,
+                null_mut(),
+                0,
+                null_mut(),
+            ));
+            for &s in out_l.iter().chain(out_r.iter()) {
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(
+            peak > 1e-3,
+            "GUI keyboard MIDI note should render audible audio, got peak={peak}"
+        );
+        let doc = inst_ref
+            .presentation_document()
+            .expect("presentation document");
+        let rms = doc["analysis"]["rms"].as_f64().unwrap_or(0.0);
+        assert!(
+            rms > 1e-4,
+            "presentation_document() must include live analysis RMS, got {rms}"
+        );
+
+        // Modify saved state and verify state_restore swaps atomically while active.
+        let mut saved_doc: serde_json::Value =
+            serde_json::from_slice(&inst_ref.state_save().expect("state_save")).unwrap();
+        saved_doc["signal"]["initialParameters"][0]["value"] = serde_json::json!(12);
+        let modified = serde_json::to_vec(&saved_doc).unwrap();
+        assert!(manifold_auv3_state_restore(
+            inst,
+            modified.as_ptr(),
+            modified.len()
+        ));
+        assert!(manifold_auv3_render(
+            inst,
+            null(),
+            null(),
+            out_l.as_mut_ptr(),
+            out_r.as_mut_ptr(),
+            256,
+            null(),
+            null(),
+            0,
+            null(),
+            0,
+            null_mut(),
+            0,
+            null_mut(),
+        ));
+        let roundtrip: serde_json::Value =
+            serde_json::from_slice(&inst_ref.state_save().expect("state_save after restore"))
+                .unwrap();
+        assert_eq!(
+            roundtrip["signal"]["initialParameters"][0]["value"].as_f64(),
+            Some(12.0)
+        );
+
+        manifold_auv3_deallocate(inst);
+        manifold_auv3_free(inst);
     }
 }

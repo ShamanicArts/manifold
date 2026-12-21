@@ -84,7 +84,10 @@ NAME="Manifold Graph"
 SAFE_NAME="ManifoldGraph"
 ID="arts.shamanic.manifold.graph"
 VENDOR="Shamanic Arts"
-VERSION="0.1.5"
+VERSION="$(
+  sed -n 's/^version = "\([^"]*\)"/\1/p' "$project_root/Cargo.toml" 2>/dev/null | head -n 1
+)"
+VERSION="${VERSION:-0.2.0}"
 TYPE="aumu"
 MANUFACTURER="Shmn"
 SUBTYPE="mngr"

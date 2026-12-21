@@ -1,7 +1,7 @@
 // @ts-self-types="./bind.d.ts"
 // Reactive two-way UI bindings & live audio tap probes for Manifold players.
 // Keeps @shamanicarts/manifold pure DSP/runtime while letting any widget in
-// @shamanicarts/manifold-ui-web bind to a live player in one line.
+// @shamanicarts/manifold/ui bind to a live player in one line.
 // Zero external dependencies.
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
