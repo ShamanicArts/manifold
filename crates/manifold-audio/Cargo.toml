@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 description = "One-line entry point to the Manifold MIT-licensed audio engine: real-time graph core, custom-node contract, and optional DSP packs."
 repository = "https://github.com/ShamanicArts/manifold"
-homepage = "https://github.com/ShamanicArts/manifold"
 readme = "README.md"
 keywords = ["audio", "dsp", "synthesizer", "plugin", "realtime"]
 categories = ["multimedia::audio"]

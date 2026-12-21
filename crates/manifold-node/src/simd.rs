@@ -6,14 +6,14 @@
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use core::arch::wasm32::{
-    f32x4_add, f32x4_extract_lane, f32x4_mul, f32x4_splat, f32x4_sub, i32x4_shuffle, v128,
-    v128_load, v128_store,
+    f32x4, f32x4_add, f32x4_extract_lane, f32x4_max, f32x4_mul, f32x4_splat, f32x4_sqrt, f32x4_sub,
+    i32x4_shuffle, v128, v128_load, v128_store,
 };
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
 use core::arch::x86_64::{
-    __m128, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_loadu_ps, _mm_movehl_ps, _mm_mul_ps,
-    _mm_set1_ps, _mm_shuffle_ps, _mm_storeu_ps, _mm_sub_ps,
+    __m128, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_loadu_ps, _mm_max_ps, _mm_movehl_ps,
+    _mm_mul_ps, _mm_set_ps, _mm_set1_ps, _mm_shuffle_ps, _mm_sqrt_ps, _mm_storeu_ps, _mm_sub_ps,
 };
 
 /// 4-lane `f32` vector with identical arithmetic semantics across Wasm SIMD128,
@@ -143,6 +143,99 @@ impl Simd4 {
         )))]
         {
             *dst = self.0;
+        }
+    }
+
+    #[inline(always)]
+    pub fn new(a: f32, b: f32, c: f32, d: f32) -> Self {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            Self(f32x4(a, b, c, d))
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
+        {
+            // SAFETY: SSE is enabled; `_mm_set_ps` takes lanes in reverse order (d, c, b, a).
+            Self(unsafe { _mm_set_ps(d, c, b, a) })
+        }
+        #[cfg(not(any(
+            all(target_arch = "wasm32", target_feature = "simd128"),
+            all(target_arch = "x86_64", target_feature = "sse"),
+        )))]
+        {
+            Self([a, b, c, d])
+        }
+    }
+
+    #[inline(always)]
+    pub fn store_slice(self, dst: &mut [f32]) {
+        assert!(dst.len() >= 4, "Simd4::store_slice requires >= 4 floats");
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            // SAFETY: length >= 4 verified above; `v128_store` allows unaligned stores.
+            unsafe { v128_store(dst.as_mut_ptr().cast::<v128>(), self.0) };
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
+        {
+            // SAFETY: length >= 4 verified above and SSE is enabled.
+            unsafe { _mm_storeu_ps(dst.as_mut_ptr(), self.0) };
+        }
+        #[cfg(not(any(
+            all(target_arch = "wasm32", target_feature = "simd128"),
+            all(target_arch = "x86_64", target_feature = "sse"),
+        )))]
+        {
+            dst[0] = self.0[0];
+            dst[1] = self.0[1];
+            dst[2] = self.0[2];
+            dst[3] = self.0[3];
+        }
+    }
+
+    #[inline(always)]
+    pub fn max(self, rhs: Self) -> Self {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            Self(f32x4_max(self.0, rhs.0))
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
+        {
+            Self(unsafe { _mm_max_ps(self.0, rhs.0) })
+        }
+        #[cfg(not(any(
+            all(target_arch = "wasm32", target_feature = "simd128"),
+            all(target_arch = "x86_64", target_feature = "sse"),
+        )))]
+        {
+            Self([
+                self.0[0].max(rhs.0[0]),
+                self.0[1].max(rhs.0[1]),
+                self.0[2].max(rhs.0[2]),
+                self.0[3].max(rhs.0[3]),
+            ])
+        }
+    }
+
+    #[inline(always)]
+    pub fn sqrt(self) -> Self {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            Self(f32x4_sqrt(self.0))
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
+        {
+            Self(unsafe { _mm_sqrt_ps(self.0) })
+        }
+        #[cfg(not(any(
+            all(target_arch = "wasm32", target_feature = "simd128"),
+            all(target_arch = "x86_64", target_feature = "sse"),
+        )))]
+        {
+            Self([
+                self.0[0].sqrt(),
+                self.0[1].sqrt(),
+                self.0[2].sqrt(),
+                self.0[3].sqrt(),
+            ])
         }
     }
 
@@ -292,5 +385,18 @@ mod tests {
             [40.0, 30.0, 20.0, 10.0]
         );
         assert!((a.hsum() - 7.0).abs() < 1e-6);
+        assert_eq!(
+            Simd4::new(1.0, 4.0, 9.0, 16.0).sqrt().to_array(),
+            [1.0, 2.0, 3.0, 4.0]
+        );
+        assert_eq!(
+            Simd4::new(-1.0, 5.0, 2.0, -3.0)
+                .max(Simd4::zero())
+                .to_array(),
+            [0.0, 5.0, 2.0, 0.0]
+        );
+        let mut out = [0.0f32; 5];
+        Simd4::new(2.0, 4.0, 6.0, 8.0).store_slice(&mut out[1..]);
+        assert_eq!(out, [0.0, 2.0, 4.0, 6.0, 8.0]);
     }
 }

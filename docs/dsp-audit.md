@@ -210,3 +210,77 @@ Added off-clock `WarmFactory` (`warm.rs`, `#[cfg(all(feature = "module", target_
 - `crates/manifold-pack-looper/src/warm.rs` (`loop-capture`, `retrospective-capture`, `loop-layer`, `playback-gate`, `transport-state`, `record-state`, `record-mode-policy`, `musical-quantizer`, `tempo-inference`, `forward-commit-scheduler`)
 
 Combined with `manifold-web/src/lib.rs` prepare-time warm-up, all 9 audio-processing Wasm packs now rehearse off-clock during `prepare()`.
+
+---
+
+## Rounds 3–5 (`v0.2.16` -> `v0.2.18`) — Acoustic Bench, Studio References & Blind CMOS Lab
+
+Between `v0.2.16` and `v0.2.18`, we built the zero-dependency 6-family DSP Acoustic & Psychoacoustic Bench ([scripts/dsp-bench/run.mjs](../scripts/dsp-bench/run.mjs)) with optional head-to-head external VST3 references (`CHOWTapeModel.vst3`, `DragonflyHallReverb.vst3`, `DragonflyPlateReverb.vst3`, `Rubber Band R3`) and a gapless LUFS-matched Blind A/B CMOS listening server (`scripts/dsp-bench/serve.mjs`, including hidden null-control pairs to measure listener noise floor).
+
+### Key Upgrades Landed in `v0.2.18` (`8bbefcbb`)
+- **Default 2× Oversampling on Nonlinear Shapers:** `distortion`, `waveShaper`, and `wavefolder` default to `oversample: 2` (`OversampleStage::from_config_default_x2`) with opt-out `oversample: 1` and opt-in `4`/`8`. `distortion (default 2x OS)` hits **`-65.70 dBc`** sweep aliasing (4× hits `-75.76 dBc` vs `CHOWTapeModel.vst3` `-51.62 dBc`), `waveShaper Soft clip (default 2x OS)` hits **`-61.75 dBc`**, and `wavefolder Buchla (default 2x OS)` hits **`-57.37 dBc`** (4× hits `-73.74 dBc`).
+- **Closed-Form ADAA2 on `wavefolder` Buchla 259:** Replaced brute-force quadrature on `Buchla` sinusoidal stages with `f64` closed-form 2nd-order ADAA (`QuarterSineAdaa2` + 1-sample stage phase alignment).
+- **Mystran Nonlinear `analogFilter` Saturation & True-Stereo 4-IR `convolver`:** Upgraded `analogFilter` ladder drive (`4x OS` hits `-75.28 dBc`) and true-stereo 4-IR partitioned convolution (`convolver.rs`).
+- **`phaseVocoder` Peak-Locking & True-Envelope `formantPreserve`:** Added Duxbury spectral-flux transient phase-reset, transient-gated ±1 peak locking, and zero-alloc Röbel & Rodet iterative True-Envelope vocal-tract preservation (`phase_vocoder_stretch` hits `26.76 dB` polyphonic HNR; `phase_vocoder_formant` hits `27.08 dB` polyphonic HNR and `3.33 dB` vocal formant envelope distance).
+- **`pitchSyncMangler` LP Epoch Tracking:** Upgraded TD-PSOLA pitch-synchronous epoch tracking (`1.85 dB` formant envelope distance, `0.58 st` F1 shift on `+7 st` vocal phrase).
+- **Portable `Simd4` Foundation (`crates/manifold-node/src/simd.rs`):** Added explicit Wasm SIMD128 (`v128`) + x86_64 SSE + deterministic scalar fallback helper, initially wired into `tank.rs` scattering matrices and `convolver.rs`.
+
+### Blind A/B CMOS Listening Findings (`v0.2.18`)
+- **Nonlinear :: Poly Chords** (2/2 hidden null controls rated exact `0.00`, `noiseFloor = 0.35`):
+  - `distortion` 1× (`+3.00` CMOS) and 4× (`+2.00` CMOS) strongly preferred over `CHOWTapeModel.vst3` (`-2.44` CMOS, `0/5` clear wins).
+  - `wavefolder Buchla` 4× (`+0.33` CMOS) and 1× (`-0.08` CMOS) rated clean and competitive.
+- **Spectral :: `+7 st` Vowel Phrase:**
+  - `phaseVocoder (Stretch)` (`+2.25` CMOS), `pitchSyncMangler` (`+1.40` CMOS), and `phaseVocoder (Bin)` (`+1.20` CMOS) led the field ahead of `Rubber Band R3` (`-1.46` CMOS).
+  - **`pitchShifter` finished last (`-1.50` CMOS)** with audible splice crackle/roughness — directly motivating Round 6 below.
+
+---
+
+## Round 6 (Slice 3) — `pitchShifter` WSOLA Overhaul, `waveShaper Fold` ADAA2, `Simd4` Expansion & Workspace Hygiene
+
+### 1. `pitchShifter` & `splicer.rs` — Forward-Looking Energy-Matched WSOLA
+- **What was wrong:** `Splicer::splice` previously matched 20 ms of *past* history behind `self.lead` instead of the upcoming crossfade interval, used scale-invariant cosine similarity (allowing quiet decay tails to jump onto loud percussive transients and double-trigger), ran stride-2 fine search (aliasing >12 kHz) without sub-sample interpolation, used an abrupt `0.18 * window` smoothstep fade, lacked upper-bound `out_of_road` clamping for downward shifts, and computed `ratio` with approximate `fast_exp2`.
+- **Reference:** W. Verhelst & M. Roelands, *"An Overlap-Add Technique Based on Waveform Similarity (WSOLA) for High Quality Time-Scale Modification of Speech"*, IEEE ICASSP 1993.
+- **Fix:**
+  - Shifted both coarse (`MATCH_POINTS = 120`, 20 ms at 6 kHz) and full-rate stride-1 fine (`FINE_POINTS = 256`, 5.33 ms at 48 kHz) search windows forward onto the actual buffered crossfade region `[lead - fade_len * ratio .. lead]`.
+  - Switched alignment scoring to energy-matched WSOLA similarity `2 <r, c> / (||r||^2 + ||c||^2)` (penalizing both phase and amplitude jumps) while keeping true cosine correlation blended across coarse + fine windows for constant-power crossfade normalization.
+  - Added 3-point parabolic sub-sample peak refinement, raised-cosine Hann crossfade (`0.5 - 0.5 * cos(pi * t)`, `fade_length = 0.24 * window`, `hold = 0.52 * window`), `Simd4` dot products, bidirectional safe delay clamping (`min_safe..max_safe` for both upward and downward shifts), and exact `2.0_f32.powf(semitones / 12.0)` when settled.
+- **Measured Before (`v0.2.18`) -> After (Round 6) Proof:**
+
+| Shift | 330 Hz Sine Residual (Before -> After) | Cm9 Chord `p99.9 d2` | Drum Break `max d2` | Drum Break `p99.9 d2` |
+|---|---:|---:|---:|---:|
+| `+7 st` | `-34.10` -> **`-42.06 dB`** (`-7.96 dB`) | `0.0283` -> `0.0286` | `1.2781` -> **`1.2379`** | `0.5427` -> `0.5647` |
+| `-5 st` | `-21.46` -> **`-32.30 dB`** (`-10.84 dB`) | `0.0074` -> **`0.0073`** | `1.1447` -> `1.1468` | `0.4098` -> **`0.3905`** |
+| `+12 st` | `-42.87` -> **`-73.89 dB`** (`-31.02 dB`) | `0.0471` -> **`0.0461`** | `1.1742` -> `1.1828` | `0.5008` -> `0.5107` |
+| `-12 st` | `-42.76` -> **`-79.97 dB`** (`-37.21 dB`) | `0.0033` -> **`0.0032`** | `0.6500` -> **`0.4522`** | `0.2580` -> **`0.1815`** |
+
+  - Round-6 acoustic bench (`f5`): `pitch_shifter` polyphonic HNR improved `16.87 -> 17.46 dB`, drum break crest improved `16.00 -> 16.08 dB`, CPU stays `0.39%` RT. Direct ear-check on `pitch_shifter_up7_vowel.wav` and `pitch_shifter_up7_chords.wav` confirms significantly smoother vowel sustain and softer splice transitions with zero clicks.
+
+### 2. `adaa.rs` — Two-Ramp `f64` ADAA2 for `waveShaper` `Curve::Fold`
+- **What was wrong:** `Curve::Fold` has a slope discontinuity of magnitude `2.0` at `|x| = 1` (twice as steep as `HardClip`), leaving `ADAA1` at `-30.55 dBc` (`FAIL`) on the 1× OS +20 dB Farina log sweep.
+- **Reference:** Parker, Zavalishin & Le Bivic, DAFx-16, eq. (24) — exact continuous-time convolution with the 2-sample triangular kernel $h_2(t)$ decomposed into two independent 1-sample half-ramps (`left_ramp(x0, x1) + right_ramp(x1, x2)`), completely eliminating the `1 / (x[n] - x[n-2])` peak-reversal singularity.
+- **Fix:** Added `FoldAdaa2` in `crates/manifold-pack-fx/src/adaa.rs` using exact piecewise cubic `f64` antiderivatives $F_1(x), F_2(x)$ with 2-point Gauss-Legendre fallback when $|\Delta x| < 10^{-4}$ (zero NaN, zero Inf, zero DC drift on constant/reversing inputs, exact `settle_at()` initialization).
+- **Measured Proof:**
+  - **5.0 kHz sine (+20 dB, 1× OS):** Plain `-10.06 dBc` -> ADAA1 `-24.46 dBc` -> **ADAA2 `-36.14 dBc`** (`-11.68 dB` cleaner than ADAA1, `-26.08 dB` cleaner than plain 1×).
+  - **7.5 kHz sine (+20 dB, 1× OS):** ADAA1 `-40.62 dBc` -> **ADAA2 `-48.33 dBc`** (`-7.71 dB` cleaner than ADAA1).
+  - **20 Hz -> 20 kHz Farina sweep:** `waveshaper_fold_1x` improved `-30.55 -> -32.78 dBc` (`worst: -13.23 -> -15.17 dBc`, `CCIF 1k: -21.30 -> -24.32 dB`) and `waveshaper_fold_4x` improved `-64.86 -> -67.91 dBc`. *(Note: at 1× OS and +20 dB drive, `H3`/`H5` for 13–17.5 kHz fundamentals lie at 39–52 kHz where a 2-sample tent kernel hits its theoretical attenuation bound; `waveShaper` therefore defaults to `2× OS`, and `4× OS` clears `-67.91 dBc`.)*
+
+### 3. Portable `Simd4` Expansion (`manifold-node`, `tank`, `fdn_tank`, `mod_delay`, `phase_vocoder`, `eq8`)
+- Extended `crates/manifold-node/src/simd.rs` with zero-spill `Simd4::new`, `Simd4::store_slice`, `Simd4::sqrt`, and `Simd4::max` (Wasm SIMD128 `v128` + x86_64 SSE + scalar fallback).
+- Vectorized hot loops across 5 primitives:
+  - `tank.rs` (`BlockAllpass::process` steady-state contiguous `Simd4`, shared by `reverb` and `fdnTank`).
+  - `fdn_tank.rs` (`damp_and_inject` 4 delay lines in parallel, `early_scale` + `insert` + settled `mix_chunk`).
+  - `mod_delay.rs` (settled chunked `Simd4` fast path: `read_glide`, 4-lane pipelined stereo `[hp_l, hp_r, lp_l, lp_r]` TPT filter, ping-pong, feedback inject, dry/wet blend, `put_block`).
+  - `phase_vocoder.rs` (`Simd4` analysis windowing, OLA synthesis, single-pass `analyze_flux` power + `sqrt` + `max`, `compute_true_envelope` EMA, Mode-1 stereo complex rotation).
+  - `eq8.rs` (`process_settled` 4-lane pipelined stereo biquad pair `[L_b0, R_b0, L_b1, R_b1]` + `Simd4` dry/wet blend).
+- **Apples-to-Apples Wasm SIMD128 Benchmarks** (`v0.2.18` `8bbefcbb` vs Round 6, identical pinned E-cores `taskset -c 16-23`, 4 s stereo chord, median of 5 runs):
+
+| Primitive | `v0.2.18` CPU (% RT) | Round 6 CPU (% RT) | Speedup | Max Abs Sample Diff vs Scalar |
+|---|---:|---:|---:|---:|
+| `modDelay` (settled stereo) | `0.570%` | **`0.280%`** | **`2.04×`** | `1.08e-5` |
+| `fdnTank` (Hadamard + diff) | `1.180%` | **`0.610%`** | **`1.93×`** | `1.49e-8` |
+| `reverb` (tank) | `0.650%` | **`0.360%`** | **`1.81×`** | **`0.00e+0`** (bit-exact) |
+| `phaseVocoder` (Stretch + Formant) | `5.760%` | **`4.700%`** | **`1.23×`** | `7.45e-9` |
+| `eq8` (8 active bands) | `0.420%` | **`0.360%`** | **`1.17×`** | **`0.00e+0`** (bit-exact) |
+
+### 4. Workspace Cargo Manifest Hygiene
+- Removed redundant `homepage = "https://github.com/ShamanicArts/manifold"` (identical to `repository`) from all 20 `crates/*/Cargo.toml` manifests. `cargo clippy --all-targets -- -D warnings` now reports `0` `redundant_homepage` warnings across the entire workspace.

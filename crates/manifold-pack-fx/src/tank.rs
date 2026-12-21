@@ -229,6 +229,36 @@ impl BlockAllpass {
     #[inline]
     pub fn process(&mut self, samples: &mut [f32], mut g: f32, step: f32) {
         let length = self.buf.len();
+        if self.live >= length && step == 0.0 {
+            let gv = Simd4::splat(g);
+            let mut offset = 0;
+            while offset < samples.len() {
+                let seg = (samples.len() - offset).min(length - self.at);
+                let buf_seg = &mut self.buf[self.at..self.at + seg];
+                let smp_seg = &mut samples[offset..offset + seg];
+                let (b_chunks, b_rem) = buf_seg.as_chunks_mut::<4>();
+                let (s_chunks, s_rem) = smp_seg.as_chunks_mut::<4>();
+                for (b, s) in b_chunks.iter_mut().zip(s_chunks.iter_mut()) {
+                    let delayed = Simd4::load(b);
+                    let input = Simd4::load(s);
+                    let stored = input - gv * delayed;
+                    gv.mul_add(stored, delayed).store(s);
+                    stored.store(b);
+                }
+                for (b, s) in b_rem.iter_mut().zip(s_rem.iter_mut()) {
+                    let delayed = *b;
+                    let stored = *s - g * delayed;
+                    *s = g * stored + delayed;
+                    *b = stored;
+                }
+                self.at += seg;
+                if self.at == length {
+                    self.at = 0;
+                }
+                offset += seg;
+            }
+            return;
+        }
         for sample in samples {
             let delayed = if self.live >= length {
                 self.buf[self.at]
@@ -329,6 +359,43 @@ mod tests {
             block = [0.0; CHUNK];
             allpass.process(&mut block, 0.6, 0.0);
             assert_eq!(block, [0.0; CHUNK]);
+        }
+    }
+
+    #[test]
+    fn block_allpass_simd_matches_scalar_reference() {
+        let mut ap = BlockAllpass::new(37); // prime non-multiple of 4 to stress wrap + tail
+        let mut ref_buf = [0.0f32; 37];
+        let mut ref_at = 0usize;
+        let mut ref_live = 0usize;
+        let g = 0.63f32;
+
+        for blk in 0..12 {
+            let mut got: [f32; CHUNK] =
+                std::array::from_fn(|i| ((blk * CHUNK + i) as f32 * 0.23).sin() * 0.7);
+            let mut expected = got;
+            ap.process(&mut got, g, 0.0);
+            for s in &mut expected {
+                let delayed = if ref_live >= 37 {
+                    ref_buf[ref_at]
+                } else {
+                    ref_live += 1;
+                    0.0
+                };
+                let stored = *s - g * delayed;
+                *s = g * stored + delayed;
+                ref_buf[ref_at] = stored;
+                ref_at = (ref_at + 1) % 37;
+            }
+            let max_err = got
+                .iter()
+                .zip(&expected)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_err < 1e-6,
+                "block {blk}: BlockAllpass Simd4 vs scalar max_err={max_err:.2e}"
+            );
         }
     }
 }
