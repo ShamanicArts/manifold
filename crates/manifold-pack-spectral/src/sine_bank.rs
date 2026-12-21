@@ -89,9 +89,14 @@ impl SineBank {
         }
         // Preserve retiring partials' frequency while fading their amplitude to 0
         // so reducing `count` never causes a single-sample step click.
-        for index in next.count..previous_count {
-            self.partials.partials[index] = previous_partials[index];
-            self.partials.partials[index].amplitude = 0.0;
+        if next.count < previous_count {
+            for (dst, prev) in self.partials.partials[next.count..previous_count]
+                .iter_mut()
+                .zip(&previous_partials[next.count..previous_count])
+            {
+                *dst = *prev;
+                dst.amplitude = 0.0;
+            }
         }
         true
     }

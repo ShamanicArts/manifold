@@ -933,7 +933,7 @@ export function inspectHtmlUi(htmlSource, options = {}) {
       message:
         'Custom `pointerdown` + `pointermove` drag handler detected without `touch-action: none` — mobile browsers will hijack drags for page scrolling and fire `pointercancel`.',
       suggestion:
-        'Use `bindContinuousDrag(el, ...)` or `enableTouchSurface(el)` from `@shamanicarts/manifold-ui-web`, or set `touch-action: none`.',
+        'Use `bindContinuousDrag(el, ...)` or `enableTouchSurface(el)` from `@shamanicarts/manifold/ui`, or set `touch-action: none`.',
     });
   }
 
@@ -1034,7 +1034,7 @@ export function inspectHtmlUi(htmlSource, options = {}) {
       message: `Unknown Manifold CSS token(s) referenced: ${list.join(', ')} (silently falls back to hardcoded defaults and breaks theme switching).`,
       suggestion: fixes.length
         ? `Fix token names: ${fixes.join('; ')}.`
-        : 'Use the exact `--mf-*` tokens exported by `@shamanicarts/manifold-ui-web/theme` (`--mf-surface`, `--mf-surface-well`, `--mf-radius-card`, `--mf-radius-control`, `--mf-font`, `--mf-mono`).',
+        : 'Use the exact `--mf-*` tokens exported by `@shamanicarts/manifold/ui/theme` (`--mf-surface`, `--mf-surface-well`, `--mf-radius-card`, `--mf-radius-control`, `--mf-font`, `--mf-mono`).',
     });
   }
 
@@ -1062,7 +1062,7 @@ export function inspectHtmlUi(htmlSource, options = {}) {
       nodeId: 'ui:emoji',
       message: `Found color emoji / pictographic symbols in UI chrome (${emojiMatches.slice(0, 6).join(' ')}). Studio instruments should not use emoji in buttons, theme labels, or headers.`,
       suggestion:
-        'Use monochrome geometric SVG icons from `@shamanicarts/manifold-ui-web/icons` (`iconSvg`, `createIcon`, or `mountButton({ icon })`) or concise text labels.',
+        'Use monochrome geometric SVG icons from `@shamanicarts/manifold/ui/icons` (`iconSvg`, `createIcon`, or `mountButton({ icon })`) or concise text labels.',
     });
   }
 

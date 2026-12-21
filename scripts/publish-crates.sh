@@ -73,6 +73,7 @@ CRATES=(
   manifold-plugin-host
   manifold-clap
   manifold-vst3
+  manifold-auv3
   manifold-audio
 )
 

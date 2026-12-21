@@ -235,11 +235,12 @@ function tomlStringArray(items) {
 
 async function writeStandaloneCargoWorkspace(
   cargoDir,
-  { wantClap, wantVst3, wantEditorBin, cratesVersion, pluginFeatures },
+  { wantClap, wantVst3, wantAuv3, wantEditorBin, cratesVersion, pluginFeatures },
 ) {
   const members = [];
   if (wantClap) members.push('clap');
   if (wantVst3) members.push('vst3');
+  if (wantAuv3) members.push('auv3');
   if (wantEditorBin) members.push('editor');
 
   await mkdir(cargoDir, { recursive: true });
@@ -299,6 +300,34 @@ manifold-vst3 = { version = ${JSON.stringify(cratesVersion)}, default-features =
     await writeFile(
       join(cargoDir, 'vst3', 'src', 'lib.rs'),
       'manifold_vst3::export_vst3_plugin!();\n',
+    );
+  }
+
+  if (wantAuv3) {
+    const auv3Features = tomlStringArray(pluginFeatures.filter((f) => f !== 'webview-editor'));
+    await mkdir(join(cargoDir, 'auv3', 'src'), { recursive: true });
+    await writeFile(
+      join(cargoDir, 'auv3', 'Cargo.toml'),
+      `[package]
+name = "manifold-exported-auv3"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+manifold-auv3 = { version = ${JSON.stringify(cratesVersion)}, default-features = false, features = ${auv3Features} }
+`,
+    );
+    await writeFile(
+      join(cargoDir, 'auv3', 'src', 'lib.rs'),
+      `pub use manifold_auv3::*;
+
+#[used]
+static _MANIFOLD_AUV3_KEEP: extern "C" fn() -> *const std::ffi::c_char =
+    manifold_auv3::manifold_auv3_product_name;
+`,
     );
   }
 
@@ -425,9 +454,15 @@ export async function cmdExport(positionals, flags) {
       `Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) requires a macOS host with Xcode.`,
     );
   }
-  if ((wantAuv2 || wantAuv3) && standalone) {
+  const appleDir = repoRoot ? null : join(PKG_DIR, 'runtime', 'apple');
+  if (standalone && wantAuv2 && !existsSync(join(appleDir, 'build-auv2.sh'))) {
     throw new Error(
-      `Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) currently requires a Manifold repo checkout for Xcode packaging scripts (--repo /path/to/manifold). CLAP and VST3 export work standalone without a checkout.`,
+      `Missing bundled AUv2 packaging script at ${appleDir}. Reinstall @shamanicarts/manifold or pass --repo /path/to/manifold.`,
+    );
+  }
+  if (standalone && wantAuv3 && !existsSync(join(appleDir, 'build-auv3.sh'))) {
+    throw new Error(
+      `Missing bundled AUv3 packaging assets at ${appleDir}. Reinstall @shamanicarts/manifold or pass --repo /path/to/manifold.`,
     );
   }
 
@@ -479,9 +514,11 @@ export async function cmdExport(positionals, flags) {
   const cargoCwd = standalone ? standaloneCargoDir : repoRoot;
 
   const cargoArgs = ['build', '--release', '--manifest-path', cargoManifestPath];
+  const needsPrimaryCargoBuild = wantClap || wantVst3 || (standalone && wantAuv3);
   if (standalone) {
     if (wantClap) cargoArgs.push('-p', 'manifold-exported-clap');
     if (wantVst3) cargoArgs.push('-p', 'manifold-exported-vst3');
+    if (wantAuv3) cargoArgs.push('-p', 'manifold-exported-auv3');
     if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
     if (target !== hostTriple) cargoArgs.push('--target', target);
   } else {
@@ -552,6 +589,7 @@ export async function cmdExport(positionals, flags) {
     await writeStandaloneCargoWorkspace(standaloneCargoDir, {
       wantClap,
       wantVst3,
+      wantAuv3,
       wantEditorBin: includeEditor && isLinux,
       cratesVersion,
       pluginFeatures,
@@ -579,11 +617,13 @@ export async function cmdExport(positionals, flags) {
   }
 
   const t0 = performance.now();
-  execFileSync('cargo', cargoArgs, {
-    cwd: cargoCwd,
-    env: { ...process.env, MANIFOLD_EXPORT_CONFIG: manifestPath },
-    stdio: flags.json ? 'pipe' : 'inherit',
-  });
+  if (needsPrimaryCargoBuild) {
+    execFileSync('cargo', cargoArgs, {
+      cwd: cargoCwd,
+      env: { ...process.env, MANIFOLD_EXPORT_CONFIG: manifestPath },
+      stdio: flags.json ? 'pipe' : 'inherit',
+    });
+  }
   const buildMs = +(performance.now() - t0).toFixed(1);
 
   const targetRoot = process.env.CARGO_TARGET_DIR
@@ -692,21 +732,38 @@ export async function cmdExport(positionals, flags) {
       await copyFile(loader, join(artifacts.vst3, 'Contents', 'x86_64-win', 'WebView2Loader.dll'));
   }
 
-  if (wantAuv2 && isApple && repoRoot) {
-    const auv2Script = join(repoRoot, 'scripts', 'build-auv2.sh');
+  if (wantAuv2 && isApple) {
+    const auv2Script = repoRoot
+      ? join(repoRoot, 'scripts', 'build-auv2.sh')
+      : join(appleDir, 'build-auv2.sh');
     const auv2Out = join(outDir, 'auv2');
-    execFileSync('bash', [auv2Script, manifestPath, '--out', auv2Out], {
-      cwd: repoRoot,
-      stdio: 'inherit',
+    const auv2Args = [auv2Script, manifestPath, '--out', auv2Out];
+    if (standalone) auv2Args.push('--cli', join(PKG_DIR, 'cli.js'), '--standalone');
+    execFileSync('bash', auv2Args, {
+      cwd: repoRoot ?? outDir,
+      stdio: flags.json ? 'pipe' : 'inherit',
     });
     artifacts.auv2 = auv2Out;
   }
-  if (wantAuv3 && isApple && repoRoot) {
-    const auv3Script = join(repoRoot, 'scripts', 'build-auv3.sh');
+  if (wantAuv3 && isApple) {
+    const auv3Script = repoRoot
+      ? join(repoRoot, 'scripts', 'build-auv3.sh')
+      : join(appleDir, 'build-auv3.sh');
     const auv3Out = join(outDir, 'auv3');
-    execFileSync('bash', [auv3Script, manifestPath, '--out', auv3Out], {
-      cwd: repoRoot,
-      stdio: 'inherit',
+    const auv3Args = [auv3Script, manifestPath, '--out', auv3Out];
+    if (standalone) {
+      auv3Args.push(
+        '--staticlib',
+        join(buildDir, 'libmanifold_exported_auv3.a'),
+        '--macos-src',
+        join(appleDir, 'macos'),
+        '--inc-dir',
+        join(appleDir, 'include'),
+      );
+    }
+    execFileSync('bash', auv3Args, {
+      cwd: repoRoot ?? outDir,
+      stdio: flags.json ? 'pipe' : 'inherit',
     });
     artifacts.auv3 = auv3Out;
   }

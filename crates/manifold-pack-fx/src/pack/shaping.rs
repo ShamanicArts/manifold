@@ -333,8 +333,8 @@ impl CustomNode for WavefolderNode {
                 .min(input[0].len())
                 .min(input[1].len());
             let mut peak = 0.0f32;
-            for i in 0..n {
-                let a = input[0][i].abs().max(input[1][i].abs());
+            for (&l, &r) in input[0][..n].iter().zip(&input[1][..n]) {
+                let a = l.abs().max(r.abs());
                 if a > peak {
                     peak = a;
                 }

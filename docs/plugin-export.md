@@ -46,10 +46,10 @@ baseview or GL:
   undoable release commit is Studio history and is not forwarded, because the
   DAW owns undo for host parameters.
 
-Not done yet: Cocoa (`NSView`) and Win32 (`HWND`) presenters (the
-rasterizer and protocol are portable; each needs a child view plus a bitmap
-blit), HiDPI (`clap_plugin_gui.set_scale`), resizing, and Wayland embedding
-(CLAP's `wayland` window API is floating-only; DAWs embed through XWayland).
+Remaining gaps: HiDPI dynamic scale changes (`clap_plugin_gui.set_scale`),
+live resize, and native Wayland embedding (CLAP's `wayland` window API is
+floating-only; DAWs embed through XWayland). Cocoa (`NSView` + NSAccessibility)
+and Win32 (`HWND` + UIA) presenters are implemented alongside Linux X11 + AT-SPI2.
 
 ## Official pack gating
 

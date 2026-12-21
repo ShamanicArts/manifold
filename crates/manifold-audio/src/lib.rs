@@ -13,7 +13,7 @@
 //! - Pick individual packs: `default-features = false, features = ["fx", "spatial"]`.
 //! - Optional host / integration crates: `faust`, `native`, `services`,
 //!   `project-js`, `plugin-host`, `ui`, `ui-app`, `native-gui`, `editor`,
-//!   `clap`, `vst3`, or `full`.
+//!   `clap`, `vst3`, `auv3`, or `full`.
 //!
 //! # Quick start
 //!
@@ -126,6 +126,9 @@ pub use manifold_clap as clap;
 
 #[cfg(feature = "vst3")]
 pub use manifold_vst3 as vst3;
+
+#[cfg(feature = "auv3")]
+pub use manifold_auv3 as auv3;
 
 /// Register every official DSP pack enabled by this crate's Cargo features into `registry`.
 #[allow(unused_variables)]

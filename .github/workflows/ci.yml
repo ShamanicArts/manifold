@@ -37,12 +37,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
-      # Every workspace crate except the GUI clients. manifold-editor (wry/WebKitGTK)
-      # and manifold-ui (eframe) need GTK/WebKit dev headers that ubuntu-latest does
-      # not ship; the plug-in crates only link manifold-editor on macOS/Windows.
-      # manifold-native-gui (egui without eframe + pure-Rust x11rb) needs none.
+      # Every pure-Rust workspace crate (manifold-editor and manifold-ui's eframe
+      # shell need GTK/WebKit dev headers on Linux; manifold-ui library is tested
+      # with --no-default-features, and macOS/Windows jobs check editor too).
       RUST_PACKAGES: >-
-        -p manifold-node -p manifold-faust -p manifold-core
+        -p manifold-node -p manifold-faust -p manifold-core -p manifold-audio
         -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
         -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral
         -p manifold-pack-synth -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-tape
@@ -65,9 +64,20 @@ jobs:
           # read globalThis.Float16Array.BYTES_PER_ELEMENT, which is absent on 22.
           node-version: 24
 
-      - name: Verify public hygiene and SKILL.md parity
+      - name: Verify version lockstep, public hygiene, and SKILL.md parity
         run: |
           set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const cargo = fs.readFileSync("Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+            const pkg = JSON.parse(fs.readFileSync("packages/manifold/package.json", "utf8")).version;
+            const jsr = JSON.parse(fs.readFileSync("packages/manifold/jsr.json", "utf8")).version;
+            if (!cargo || cargo !== pkg || cargo !== jsr) {
+              console.error(`Version skew detected: Cargo.toml=${cargo}, package.json=${pkg}, jsr.json=${jsr}`);
+              process.exit(1);
+            }
+            console.log(`Lockstep version OK: ${cargo}`);
+          '
           diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
           diff -ru skills/manifold/references packages/manifold/references
           if [ -d vendor ]; then
@@ -94,8 +104,11 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy $RUST_PACKAGES --all-targets -- -D warnings
 
-      - name: Rust tests
-        run: cargo test $RUST_PACKAGES
+      - name: Rust tests (workspace + manifold-audio full + manifold-ui lib)
+        run: |
+          cargo test $RUST_PACKAGES
+          cargo test -p manifold-audio --features full
+          cargo test -p manifold-ui --no-default-features
 
       - name: Lean core builds with zero packs linked
         run: cargo check -p manifold-core --no-default-features
@@ -116,5 +129,62 @@ jobs:
           npx --prefix web tsc --project packages/manifold/tsconfig.json
           npm --prefix web test
 
-      - name: Build web workbench
-        run: npm --prefix web run build
+      - name: Build web workbench & editor
+        run: |
+          npm --prefix web run build
+          npm --prefix web run build:editor
+
+      - name: Clean-room tarball & zero-node_modules CLI smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p packages/manifold/runtime/editor packages/manifold/runtime/apple/macos packages/manifold/runtime/apple/include
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json packages/manifold/runtime/editor/
+          cp scripts/build-auv2.sh scripts/build-auv3.sh packages/manifold/runtime/apple/
+          cp crates/manifold-auv3/macos/* packages/manifold/runtime/apple/macos/
+          cp crates/manifold-auv3/include/* packages/manifold/runtime/apple/include/
+          SMOKE="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE" packages/manifold/runtime/editor packages/manifold/runtime/apple' EXIT
+          (cd packages/manifold && npm pack --ignore-scripts --pack-destination "$SMOKE" >/dev/null)
+          TARBALL="$(ls "$SMOKE"/*.tgz | head -n 1)"
+          mkdir -p "$SMOKE/install" "$SMOKE/work"
+          tar -xzf "$TARBALL" -C "$SMOKE/install"
+          cd "$SMOKE/work"
+          node "$SMOKE/install/package/cli.js" --version
+          node "$SMOKE/install/package/cli.js" init my-synth --instrument --web
+          node "$SMOKE/install/package/cli.js" inspect my-synth/instrument.js --json >/dev/null
+          node "$SMOKE/install/package/cli.js" render my-synth/instrument.js --out take.wav --json >/dev/null
+          node "$SMOKE/install/package/cli.js" export my-synth/instrument.js --standalone --check
+          node "$SMOKE/install/package/cli.js" preview my-synth --port 0 > "$SMOKE/preview.log" 2>&1 &
+          PID=$!
+          for i in $(seq 1 30); do
+            PORT="$(grep -oE '127\.0\.0\.1:[0-9]+' "$SMOKE/preview.log" | head -n 1 | cut -d: -f2 || true)"
+            [ -n "$PORT" ] && break
+            sleep 0.1
+          done
+          for path in "/" "/instrument.js" "/node_modules/@shamanicarts/manifold/index.js" "/node_modules/@shamanicarts/manifold/ui/manifold-ui.css" "/node_modules/@shamanicarts/manifold/runtime/manifold.wasm"; do
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT$path")"
+            test "$CODE" = "200"
+          done
+          kill "$PID" 2>/dev/null || true
+
+  verify-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check manifold-audio (full + editor + auv3) and test macOS native plug-in crates
+        run: |
+          cargo check -p manifold-audio --features full,editor,auv3
+          cargo test -p manifold-native-gui -p manifold-clap -p manifold-vst3 -p manifold-auv3
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check manifold-audio (full + editor) and test Windows native plug-in crates
+        run: |
+          cargo check -p manifold-audio --features full,editor
+          cargo test -p manifold-native-gui -p manifold-clap -p manifold-vst3

@@ -1262,7 +1262,7 @@ logLine(
   { tag: 'INFO', cls: 'dim' },
 );
 logLine(
-  'Type `help` for interactive commands, `primitives delay` to browse 110 DSP nodes, `skill` for agent setup, or `mcp` for WebMCP tools.',
+  'Type `help` for interactive commands, `primitives delay` to browse 160 DSP nodes, `skill` for agent setup, or `mcp` for WebMCP tools.',
   { cls: 'dim' },
 );
 void applySource(activePreset.source);
