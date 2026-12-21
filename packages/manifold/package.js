@@ -1,3 +1,4 @@
+// @ts-self-types="./package.d.ts"
 import { validateWebView } from './web-view.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { isDevice, lowerDevice } from './device.js';

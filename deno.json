@@ -1,0 +1,6 @@
+{
+  "workspace": [
+    "./packages/manifold",
+    "./packages/manifold-ui-web"
+  ]
+}

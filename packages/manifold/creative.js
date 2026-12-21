@@ -1,3 +1,4 @@
+// @ts-self-types="./creative.d.ts"
 // The creative front door. Expert graph operations have a separate entry point.
 import {
   GraphContractError,

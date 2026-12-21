@@ -1,3 +1,4 @@
+// @ts-self-types="./custom-view.d.ts"
 import { presentationControls } from './presentation-controls.js';
 import {
   evaluateSource,

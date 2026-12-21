@@ -1,3 +1,4 @@
+// @ts-self-types="./compact-slider.d.ts"
 // Direct browser port of manifold/ui/widgets/slider.lua's compact retained
 // display list and mouse mapping, upgraded to react live to Manifold themes
 // and optional skin renderer hooks (`theme.renderers.slider`).

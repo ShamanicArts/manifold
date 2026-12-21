@@ -1,3 +1,4 @@
+// @ts-self-types="./sab-ring.d.ts"
 // Lock-free Single-Producer Single-Consumer (SPSC) control, MIDI, and meter ring
 // over SharedArrayBuffer for zero-allocation AudioWorklet <-> main-thread IPC.
 // Falls back cleanly when SharedArrayBuffer / crossOriginIsolated is unavailable.

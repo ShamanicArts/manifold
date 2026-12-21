@@ -1,3 +1,4 @@
+// @ts-self-types="./presentation.d.ts"
 // Presentation-host support: the project, file and view helpers a UI layer
 // (such as @shamanicarts/manifold-ui-web) needs to render a live project.
 // Everything here runs on the control/UI side, never on the audio thread.

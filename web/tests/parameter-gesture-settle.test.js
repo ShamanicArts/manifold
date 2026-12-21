@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createParameterGesture} from '../../packages/manifold-ui-web/parameter-gesture.js';
-import {mountDeviceView} from '../../packages/manifold-ui-web/project-view.js';
-import {createEffect, lowPassFilter} from '../../packages/manifold/index.js';
+import { createParameterGesture } from '@shamanicarts/manifold-ui-web/parameter-gesture';
+import { mountDeviceView } from '@shamanicarts/manifold-ui-web/project-view';
+import { createEffect, lowPassFilter } from '@shamanicarts/manifold';
 
 test('program retirement waits for the latest coalesced pointer target',async()=>{
   const previous=globalThis.requestAnimationFrame,frames=[],receipts=[],sent=[];

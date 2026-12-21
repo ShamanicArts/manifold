@@ -1,3 +1,4 @@
+// @ts-self-types="./confined-runner.d.ts"
 // @shamanicarts/manifold/confined: run untrusted Device scripts and project controllers inside
 // PsychoScript, a confined, resumable JavaScript interpreter.
 //
@@ -22,7 +23,9 @@ let psychoscriptModule = null;
 async function loadPsychoscript() {
   if (psychoscriptModule) return psychoscriptModule;
   try {
-    psychoscriptModule = await import('psychoscript');
+    // Keep specifier dynamic so JSR / bundlers never pull optional peer `psychoscript` eagerly.
+    const specifier = 'psychoscript';
+    psychoscriptModule = await import(specifier);
   } catch (cause) {
     const error = new Error(
       '@shamanicarts/manifold/confined needs the optional peer dependency psychoscript@^0.20.0 ' +

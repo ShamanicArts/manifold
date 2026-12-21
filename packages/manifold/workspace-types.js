@@ -1,3 +1,4 @@
+// @ts-self-types="./workspace-types.d.ts"
 // Browser display labels and choices; numeric contracts are generated from Rust.
 import { PORT_CATALOG } from './catalog.generated.js';
 import { NODE_METADATA } from './node-metadata.js';

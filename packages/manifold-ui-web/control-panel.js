@@ -1,3 +1,4 @@
+// @ts-self-types="./control-panel.d.ts"
 import { mountCompactSlider } from './compact-slider.js';
 import { WORKSPACE_TYPES } from '@shamanicarts/manifold/graph';
 

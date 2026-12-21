@@ -1,3 +1,4 @@
+// @ts-self-types="./gesture-commits.d.ts"
 /** Values sent while a control moves are not history. When the pointer is
  * released (or, without a pointer, once the control rests) each moved
  * parameter is committed once as an undoable edit from where it began. */

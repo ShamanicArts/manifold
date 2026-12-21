@@ -1,3 +1,4 @@
+// @ts-self-types="./keyboard.d.ts"
 // Presentation-only keyboard with optional scale highlighting and scale-fold mode.
 // Note events go to the project's authored controller, or directly to a started Manifold player.
 

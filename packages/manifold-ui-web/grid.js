@@ -1,3 +1,4 @@
+// @ts-self-types="./grid.d.ts"
 // Reusable Euro Grid / Free Layout Surface for Manifold UI Web (`mountGridSurface`).
 // Place Rack modules OR any raw Manifold widget directly on a snap-to-cell grid,
 // drag titles to reposition, drag bottom-right corner handles to stretch colSpan x rowSpan.

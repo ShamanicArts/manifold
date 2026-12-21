@@ -1,3 +1,4 @@
+// @ts-self-types="./node-sources.d.ts"
 import { parse } from 'acorn';
 import { expandComposition } from './composition-graph.js';
 

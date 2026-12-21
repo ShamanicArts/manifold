@@ -1,3 +1,4 @@
+// @ts-self-types="./scope-widgets.d.ts"
 // Precision Time-Domain, Mastering Loudness & Transfer Inspection Widgets:
 // - mountOscilloscope  : Zero-crossing pitch-locked triggered scope with A/B trace & freeze
 // - mountLoudnessMeter : Broadcast LUFS (M/S/I/LRA/dBTP) bars + scrolling target history

@@ -1,3 +1,4 @@
+// @ts-self-types="./wasm-bridge.d.ts"
 /**
  * Host bridge for `manifold-node-v1` dynamic `.wasm` node modules.
  * Zero allocations in `ext_process`: all staging buffers live inside each node

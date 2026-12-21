@@ -1,3 +1,4 @@
+// @ts-self-types="./device.d.ts"
 import { audioTap, svf, oscillator } from './primitives.js';
 import {
   CHAINABLE,

@@ -1,0 +1,45 @@
+name: Publish JS/TS to JSR
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-jsr:
+    name: Publish @shamanicarts/manifold & manifold-ui-web to JSR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Build WebAssembly runtimes & packs
+        run: |
+          ./scripts/build-wasm.sh
+          ./scripts/build-prepared-wasm.sh
+
+      - name: Verify package parity before publish
+        run: |
+          diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
+          diff -ru skills/manifold/references packages/manifold/references
+
+      - name: Publish workspace to JSR (OIDC, zero stored tokens)
+        run: deno publish --allow-dirty

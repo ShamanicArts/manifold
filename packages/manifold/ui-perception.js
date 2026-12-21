@@ -1,13 +1,12 @@
+// @ts-self-types="./ui-perception.d.ts"
 // Zero-browser deterministic UI layout solver, compact semantic SVG wireframe
 // generator, and non-blocking advisory faceplate linter for Manifold Devices
 // (`device.present` / auto-grouped faces) and standalone `index.html` apps.
 //
 // Advisory only: never blocks creative freedom or restricts users who
 // intentionally put long text, lore, or custom web chrome on their instrument.
-import { readFileSync } from 'node:fs';
 import { createViewCollector } from './device-live.js';
-
-const UI_SPEC = JSON.parse(readFileSync(new URL('./ui-spec.json', import.meta.url), 'utf8'));
+import UI_SPEC from './ui-spec.json' with { type: 'json' };
 
 const DEFAULT_METRICS = Object.freeze({
   gutter: UI_SPEC.themes?.['manifold-slate']?.spacing?.gutter ?? 8,

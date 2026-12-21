@@ -1,3 +1,4 @@
+// @ts-self-types="./analysis.d.ts"
 /** Analyze a prepared stereo source on a separate Worker using the shared Rust/Wasm kernel. */
 export function analyzeStereo(stereo, sourceRate) {
   if (

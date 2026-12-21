@@ -1,3 +1,4 @@
+// @ts-self-types="./custom-nodes.d.ts"
 // Metadata only. DSP factories live in the host that prepares the graph.
 import { PORT_CATALOG } from './catalog.generated.js';
 import { NODE_METADATA } from './node-metadata.js';

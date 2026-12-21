@@ -1,3 +1,4 @@
+// @ts-self-types="./chord-pads.d.ts"
 // Scale-aware Chord Pad Deck & switchable Performance Deck (Keyboard <-> Chord Pads).
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 

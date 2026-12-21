@@ -87,6 +87,10 @@
       "types": "./a11y.d.ts",
       "default": "./a11y.js"
     },
+    "./styles": {
+      "types": "./styles.d.ts",
+      "default": "./styles.js"
+    },
     "./bind": {
       "types": "./bind.d.ts",
       "default": "./bind.js"
@@ -126,6 +130,7 @@
       "default": "./composition-view.js"
     },
     "./gesture-commits": {
+      "types": "./gesture-commits.d.ts",
       "default": "./gesture-commits.js"
     }
   },
@@ -177,6 +182,8 @@
     "icons.d.ts",
     "a11y.js",
     "a11y.d.ts",
+    "styles.js",
+    "styles.d.ts",
     "manifold-ui.css",
     "project-view.js",
     "project-view.d.ts",
@@ -186,6 +193,7 @@
     "parameter-gesture.js",
     "parameter-gesture.d.ts",
     "gesture-commits.js",
+    "gesture-commits.d.ts",
     "custom-view.js",
     "custom-view.d.ts",
     "control-panel.js",
@@ -205,9 +213,6 @@
   ],
   "peerDependencies": {
     "@shamanicarts/manifold": ">=0.1.0"
-  },
-  "devDependencies": {
-    "@shamanicarts/manifold": "file:../manifold"
   },
   "description": "Reusable browser UI controls, sliders, keyboards, chord pads, scopes, racks, and DAW widgets for Manifold audio devices.",
   "repository": {

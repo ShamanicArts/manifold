@@ -1,3 +1,4 @@
+// @ts-self-types="./host-services.d.ts"
 export { defineNetwork } from './network-definition.js';
 
 /** Host networking transport. Browser applications can supply any RPC adapter;

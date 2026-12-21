@@ -33,9 +33,9 @@ const BOUNDARY_TYPES = new Set(['input.raw', 'input.sidechain', 'midi-input', 'o
 const deviceExports = header + '// The primitives a Device adds. Boundaries are declared with input/output.\nexport {\n'
   + definitions.filter(([, type]) => !BOUNDARY_TYPES.has(type)).map(([name]) => `  ${name},`).join('\n') + "\n} from './primitives.js';\n";
 const files = {
-  'device-primitives.js': deviceExports,
+  'device-primitives.js': '// @ts-self-types="./device-primitives.d.ts"\n' + deviceExports,
   'device-primitives.d.ts': deviceExports,
-  'primitives.js': header + "import { getPrimitive } from './graph-workspace.js';\n\n" + definitions.map(([name, type]) => `export const ${name} = getPrimitive('${type}');`).join('\n') + '\n',
+  'primitives.js': '// @ts-self-types="./primitives.d.ts"\n' + header + "import { getPrimitive } from './graph-workspace.js';\n\n" + definitions.map(([name, type]) => `export const ${name} = getPrimitive('${type}');`).join('\n') + '\n',
   'primitives.d.ts': header + "import type { AuthorPrimitive } from './graph-workspace.js';\n\n" + definitions.map(([name, type]) => `export const ${name}: AuthorPrimitive<'${type}'>;`).join('\n') + '\n',
   'parameter-names.generated.d.ts': header + 'export interface NamedParameters {\n' + Object.entries(PARAMETER_NAMES).map(([type, names]) => `${paramDoc(type, names)}  '${type}': ${type === 'mixer' ? "'masterLevel' | `input${number}Gain` | `input${number}Pan`" : Object.values(names).map(name => `'${name}'`).join(' | ') || 'never'};`).join('\n') + '\n}\n',
 };

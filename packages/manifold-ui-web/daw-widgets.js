@@ -1,3 +1,4 @@
+// @ts-self-types="./daw-widgets.d.ts"
 // DAW Arrangement, Session & Console UI Primitives:
 // - mountTransportBar    : Play/Stop/Loop/Rec/Metro, Bar.Beat.Tick LCD, draggable BPM + Tap, Time Sig, LUFS pill
 // - mountTimeline        : Multi-track Arrangement View with zoomable ruler, loop brace, playhead, draggable/resizable MIDI & Audio clips

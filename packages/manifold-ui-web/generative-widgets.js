@@ -1,3 +1,4 @@
+// @ts-self-types="./generative-widgets.d.ts"
 // Generative, Harmonic & Signal-Flow Strip Widgets for Manifold UI Web:
 // - mountHarmonicEditor : Swipe-draw 1..32/64 additive partial drawbars + live waveform strip
 // - mountEuclidean      : Concentric Bjorklund polyrhythmic ring sequencer with polygon chords

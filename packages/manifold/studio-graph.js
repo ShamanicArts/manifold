@@ -1,3 +1,4 @@
+// @ts-self-types="./studio-graph.d.ts"
 import { parse } from 'acorn';
 import { applyAudioGraphs, editAudioGraphs } from './audio-graphs.js';
 

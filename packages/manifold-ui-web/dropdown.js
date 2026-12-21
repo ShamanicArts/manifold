@@ -1,3 +1,4 @@
+// @ts-self-types="./dropdown.d.ts"
 // Direct browser port of manifold/ui/widgets/dropdown.lua's retained main and
 // overlay display lists, driven live by Manifold ThemeTokens.
 import { drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';

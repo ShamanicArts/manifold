@@ -1,3 +1,4 @@
+// @ts-self-types="./studio-source.d.ts"
 import { parse } from 'acorn';
 import { replacePresentationLayout } from './web-view.js';
 

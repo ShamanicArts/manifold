@@ -1,3 +1,4 @@
+// @ts-self-types="./synth-widgets.d.ts"
 // Deep sound-design & modulation widgets for Manifold synthesizers and samplers:
 // Mod Matrix, MSEG (multi-segment curved envelope/LFO), 3D Stacked Wavetable Viewer,
 // and Granular / Multi-Slice Grain Cloud Waveform.

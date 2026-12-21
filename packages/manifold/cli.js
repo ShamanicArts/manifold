@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-self-types="./cli.d.ts"
 import { parseArgs } from './cli/args.js';
 import { cmdDescribe, cmdPacks } from './cli/describe.js';
 import { cmdGuide } from './cli/guide.js';

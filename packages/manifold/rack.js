@@ -1,3 +1,4 @@
+// @ts-self-types="./rack.d.ts"
 // Immutable composable Rack builder (`createRack`) that compiles a list of
 // portable Manifold Modules (Device + optional face/layout) and typed patches
 // directly into a standard Manifold `Device` with optional inter-stage `audioTap`

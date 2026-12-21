@@ -1,3 +1,4 @@
+// @ts-self-types="./catalog.generated.d.ts"
 // Generated from manifold-core graph metadata. Run scripts/update-port-catalog.sh.
 export const PORT_CATALOG = {
   "ad-envelope": {

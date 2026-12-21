@@ -1,3 +1,4 @@
+// @ts-self-types="./engines.d.ts"
 /**
  * Composable Space & Time Engines built purely from Manifold's core and FX
  * primitives (`earlyReflections`, `diffuser`, `fdnTank`, `modDelay`,
