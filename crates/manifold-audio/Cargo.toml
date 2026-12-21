@@ -70,28 +70,28 @@ vst3 = ["dep:manifold-vst3"]
 auv3 = ["dep:manifold-auv3"]
 
 [dependencies]
-manifold-node = { version = "0.2.37", path = "../manifold-node" }
-manifold-core = { version = "0.2.37", path = "../manifold-core" }
+manifold-node = { version = "0.2.38", path = "../manifold-node" }
+manifold-core = { version = "0.2.38", path = "../manifold-core" }
 
-manifold-pack-fx = { version = "0.2.37", path = "../manifold-pack-fx", default-features = false, optional = true }
-manifold-pack-synth = { version = "0.2.37", path = "../manifold-pack-synth", default-features = false, optional = true }
-manifold-pack-spatial = { version = "0.2.37", path = "../manifold-pack-spatial", default-features = false, optional = true }
-manifold-pack-daw = { version = "0.2.37", path = "../manifold-pack-daw", default-features = false, optional = true }
-manifold-pack-compose = { version = "0.2.37", path = "../manifold-pack-compose", default-features = false, optional = true }
-manifold-pack-spectral = { version = "0.2.37", path = "../manifold-pack-spectral", default-features = false, optional = true }
-manifold-pack-main = { version = "0.2.37", path = "../manifold-pack-main", default-features = false, optional = true }
-manifold-pack-sampler = { version = "0.2.37", path = "../manifold-pack-sampler", default-features = false, optional = true }
-manifold-pack-looper = { version = "0.2.37", path = "../manifold-pack-looper", default-features = false, optional = true }
-manifold-pack-tape = { version = "0.2.37", path = "../manifold-pack-tape", default-features = false, optional = true }
+manifold-pack-fx = { version = "0.2.38", path = "../manifold-pack-fx", default-features = false, optional = true }
+manifold-pack-synth = { version = "0.2.38", path = "../manifold-pack-synth", default-features = false, optional = true }
+manifold-pack-spatial = { version = "0.2.38", path = "../manifold-pack-spatial", default-features = false, optional = true }
+manifold-pack-daw = { version = "0.2.38", path = "../manifold-pack-daw", default-features = false, optional = true }
+manifold-pack-compose = { version = "0.2.38", path = "../manifold-pack-compose", default-features = false, optional = true }
+manifold-pack-spectral = { version = "0.2.38", path = "../manifold-pack-spectral", default-features = false, optional = true }
+manifold-pack-main = { version = "0.2.38", path = "../manifold-pack-main", default-features = false, optional = true }
+manifold-pack-sampler = { version = "0.2.38", path = "../manifold-pack-sampler", default-features = false, optional = true }
+manifold-pack-looper = { version = "0.2.38", path = "../manifold-pack-looper", default-features = false, optional = true }
+manifold-pack-tape = { version = "0.2.38", path = "../manifold-pack-tape", default-features = false, optional = true }
 
-manifold-faust = { version = "0.2.37", path = "../manifold-faust", optional = true }
-manifold-native = { version = "0.2.37", path = "../manifold-native", default-features = false, optional = true }
-manifold-services = { version = "0.2.37", path = "../manifold-services", optional = true }
-manifold-project-js = { version = "0.2.37", path = "../manifold-project-js", optional = true }
-manifold-plugin-host = { version = "0.2.37", path = "../manifold-plugin-host", optional = true }
-manifold-ui = { version = "0.2.37", path = "../manifold-ui", default-features = false, optional = true }
-manifold-native-gui = { version = "0.2.37", path = "../manifold-native-gui", optional = true }
-manifold-editor = { version = "0.2.37", path = "../manifold-editor", optional = true }
-manifold-clap = { version = "0.2.37", path = "../manifold-clap", default-features = false, optional = true }
-manifold-vst3 = { version = "0.2.37", path = "../manifold-vst3", default-features = false, optional = true }
-manifold-auv3 = { version = "0.2.37", path = "../manifold-auv3", default-features = false, optional = true }
+manifold-faust = { version = "0.2.38", path = "../manifold-faust", optional = true }
+manifold-native = { version = "0.2.38", path = "../manifold-native", default-features = false, optional = true }
+manifold-services = { version = "0.2.38", path = "../manifold-services", optional = true }
+manifold-project-js = { version = "0.2.38", path = "../manifold-project-js", optional = true }
+manifold-plugin-host = { version = "0.2.38", path = "../manifold-plugin-host", optional = true }
+manifold-ui = { version = "0.2.38", path = "../manifold-ui", default-features = false, optional = true }
+manifold-native-gui = { version = "0.2.38", path = "../manifold-native-gui", optional = true }
+manifold-editor = { version = "0.2.38", path = "../manifold-editor", optional = true }
+manifold-clap = { version = "0.2.38", path = "../manifold-clap", default-features = false, optional = true }
+manifold-vst3 = { version = "0.2.38", path = "../manifold-vst3", default-features = false, optional = true }
+manifold-auv3 = { version = "0.2.38", path = "../manifold-auv3", default-features = false, optional = true }

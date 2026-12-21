@@ -2,6 +2,15 @@
 import { presentationControls } from './presentation-controls.js';
 import { evaluateSource, projectFileDataUrl, validateWebView } from '../presentation.js';
 
+function isCompatibleDependency(name, available, requested) {
+  if (!available) return false;
+  if (available === requested) return true;
+  if (!name.startsWith('@shamanicarts/manifold/')) return false;
+  const a = String(available).split('.').map(Number);
+  const r = String(requested).split('.').map(Number);
+  return a.length >= 2 && r.length >= 2 && a[0] === r[0] && a[1] === r[1];
+}
+
 /** Mount authored web code over the existing project; modules are host supplied. */
 export async function mountCustomView(
   element,
@@ -18,7 +27,7 @@ export async function mountCustomView(
   const resolved = {};
   for (const [name, version] of Object.entries(view.dependencies)) {
     const entry = modules[name];
-    if (!entry || entry.version !== version)
+    if (!entry || !isCompatibleDependency(name, entry.version, version))
       throw new Error(`Unavailable view dependency: ${name}@${version}`);
     resolved[name] = await entry.load();
   }

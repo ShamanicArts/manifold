@@ -1,15 +1,14 @@
 // `manifold upgrade` (alias `update`): upgrade the standalone global Manifold CLI.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { PKG_DIR } from './shared.js';
+import { PKG_DIR, PKG_META } from './shared.js';
 
 const REPO = 'ShamanicArts/manifold';
 
 function readCurrentVersion() {
-  const pkg = JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8'));
-  return String(pkg.version || '0.0.0');
+  return String(PKG_META.version || '0.0.0');
 }
 
 function compareSemver(a, b) {
@@ -28,6 +27,7 @@ function compareSemver(a, b) {
 }
 
 function detectInstallKind() {
+  if (!PKG_DIR) return 'jsr';
   if (existsSync(join(PKG_DIR, '..', '..', 'Cargo.toml'))) return 'repo';
   const localNodeMod = resolve(process.cwd(), 'node_modules', '@shamanicarts', 'manifold');
   if (resolve(PKG_DIR) === localNodeMod) return 'local-project';
@@ -106,6 +106,24 @@ export async function cmdUpgrade(positionals, flags) {
       console.log(`manifold ${current} -> ${target.version} available (${kind}).`);
     }
     return 0;
+  }
+
+  if (kind === 'jsr') {
+    const msg =
+      `Running from a remote JSR installation (${current} -> ${target.version}).\n` +
+      `Update with: deno install -gAf -n manifold jsr:@shamanicarts/manifold/cli`;
+    if (flags.json) {
+      console.log(
+        JSON.stringify(
+          { ok: false, current, latest: target.version, installKind: kind, message: msg },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log(msg);
+    }
+    return 1;
   }
 
   if (kind === 'repo') {

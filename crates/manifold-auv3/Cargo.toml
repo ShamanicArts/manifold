@@ -36,11 +36,11 @@ webview-editor = ["manifold-plugin-host/webview-editor"]
 [dependencies]
 crossbeam-queue = "0.3.14"
 libc = "0.2"
-manifold-core = { version = "0.2.37", path = "../manifold-core" }
-manifold-native = { version = "0.2.37", path = "../manifold-native", default-features = false }
-manifold-native-gui = { version = "0.2.37", path = "../manifold-native-gui", optional = true }
-manifold-plugin-host = { version = "0.2.37", path = "../manifold-plugin-host", default-features = false }
-manifold-project-js = { version = "0.2.37", path = "../manifold-project-js", default-features = false }
+manifold-core = { version = "0.2.38", path = "../manifold-core" }
+manifold-native = { version = "0.2.38", path = "../manifold-native", default-features = false }
+manifold-native-gui = { version = "0.2.38", path = "../manifold-native-gui", optional = true }
+manifold-plugin-host = { version = "0.2.38", path = "../manifold-plugin-host", default-features = false }
+manifold-project-js = { version = "0.2.38", path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 
 [build-dependencies]

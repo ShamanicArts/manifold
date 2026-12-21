@@ -1,18 +1,18 @@
 // Argument parsing and device loading shared by every manifold CLI command.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
-import { join, resolve, sep } from 'node:path';
+import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDevice } from '../device.js';
-import { PKG_DIR } from './shared.js';
+import { PKG_DIR, PKG_META } from './shared.js';
 
 let selfResolveRegistered = false;
 
 function buildBundledExportMap() {
-  const pkg = JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8'));
+  if (!PKG_DIR) return {};
   const map = {};
-  for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
+  for (const [subpath, target] of Object.entries(PKG_META.exports ?? {})) {
     const rel = typeof target === 'string' ? target : target?.default;
     if (!rel) continue;
     const key =
@@ -41,7 +41,7 @@ function resolveBundledSpecifier(specifier, exportMap) {
  * has been installed yet. Project-local `node_modules` always wins when present.
  */
 function ensureManifoldSelfResolve() {
-  if (selfResolveRegistered) return;
+  if (selfResolveRegistered || !PKG_DIR) return;
   selfResolveRegistered = true;
   let exportMap;
   try {

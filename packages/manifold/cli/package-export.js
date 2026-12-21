@@ -12,7 +12,7 @@ import {
   readProjectPackage,
 } from '../package.js';
 import { resolveRequiredPackIds } from '../pack-manifest.js';
-import { PKG_DIR } from './shared.js';
+import { PKG_DIR, PKG_META } from './shared.js';
 import { loadDeviceModule } from './args.js';
 
 async function writePackageFiles(devicePath, outDir, flags) {
@@ -85,8 +85,8 @@ function findManifoldRepo(explicitRepo) {
   const candidates = [];
   if (explicitRepo) candidates.push(resolve(String(explicitRepo)));
   if (process.env.MANIFOLD_REPO) candidates.push(resolve(process.env.MANIFOLD_REPO));
-  // Walk up from installed package dir and current working directory
-  for (let start of [PKG_DIR, process.cwd()]) {
+  // Walk up from installed package dir (when local) and current working directory
+  for (let start of [PKG_DIR, process.cwd()].filter(Boolean)) {
     let cur = resolve(start);
     for (let depth = 0; depth < 6; depth++) {
       candidates.push(cur);
@@ -225,10 +225,18 @@ export async function cmdPackage(positionals, flags) {
 }
 
 async function readCratesVersion() {
-  const pkgJson = JSON.parse(await readFile(join(PKG_DIR, 'package.json'), 'utf8'));
-  const ver = pkgJson.manifoldCratesVersion || pkgJson.version;
+  const ver = PKG_META.manifoldCratesVersion || PKG_META.version;
   if (!ver) throw new Error('packages/manifold/package.json is missing version');
   return String(ver);
+}
+
+function isCompatibleViewDependency(name, available, requested) {
+  if (!available) return false;
+  if (available === requested) return true;
+  if (!name.startsWith('@shamanicarts/manifold/')) return false;
+  const a = String(available).split('.').map(Number);
+  const r = String(requested).split('.').map(Number);
+  return a.length >= 2 && r.length >= 2 && a[0] === r[0] && a[1] === r[1];
 }
 
 function tomlStringArray(items) {
@@ -469,15 +477,15 @@ export async function cmdExport(positionals, flags) {
       `Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) requires a macOS host with Xcode.`,
     );
   }
-  const appleDir = repoRoot ? null : join(PKG_DIR, 'runtime', 'apple');
-  if (standalone && wantAuv2 && !existsSync(join(appleDir, 'build-auv2.sh'))) {
+  const appleDir = repoRoot || !PKG_DIR ? null : join(PKG_DIR, 'runtime', 'apple');
+  if (standalone && wantAuv2 && (!appleDir || !existsSync(join(appleDir, 'build-auv2.sh')))) {
     throw new Error(
-      `Missing bundled AUv2 packaging script at ${appleDir}. Reinstall @shamanicarts/manifold or pass --repo /path/to/manifold.`,
+      `Missing bundled AUv2 packaging script at ${appleDir ?? '<remote JSR install>'}. Install the local CLI tarball or pass --repo /path/to/manifold.`,
     );
   }
-  if (standalone && wantAuv3 && !existsSync(join(appleDir, 'build-auv3.sh'))) {
+  if (standalone && wantAuv3 && (!appleDir || !existsSync(join(appleDir, 'build-auv3.sh')))) {
     throw new Error(
-      `Missing bundled AUv3 packaging assets at ${appleDir}. Reinstall @shamanicarts/manifold or pass --repo /path/to/manifold.`,
+      `Missing bundled AUv3 packaging assets at ${appleDir ?? '<remote JSR install>'}. Install the local CLI tarball or pass --repo /path/to/manifold.`,
     );
   }
 
@@ -489,7 +497,7 @@ export async function cmdExport(positionals, flags) {
     webEditor &&
     !flags['no-editor'] &&
     (standalone || existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml')));
-  const bundledEditorDist = join(PKG_DIR, 'runtime', 'editor');
+  const bundledEditorDist = PKG_DIR ? join(PKG_DIR, 'runtime', 'editor') : null;
   const webDist = repoRoot ? join(repoRoot, 'web', 'dist', 'editor') : bundledEditorDist;
 
   // Fail early before spawning a long Cargo build.
@@ -620,16 +628,16 @@ export async function cmdExport(positionals, flags) {
 
   const editorFiles = ['index.html', 'editor.js', 'editor.css', 'modules.json'];
   if (includeEditor) {
-    if (!editorFiles.every((file) => existsSync(join(webDist, file)))) {
+    if (!webDist || !editorFiles.every((file) => existsSync(join(webDist, file)))) {
       throw new Error(
         standalone
-          ? `Missing bundled WebView editor assets at ${webDist}. Reinstall @shamanicarts/manifold or pass --editor native.`
+          ? `Missing bundled WebView editor assets at ${webDist ?? '<remote JSR install>'}. Reinstall the local CLI tarball or pass --editor native.`
           : 'Missing plug-in editor. Run npm --prefix web run build:editor first.',
       );
     }
     const versions = JSON.parse(await readFile(join(webDist, 'modules.json'), 'utf8'));
     for (const [name, version] of Object.entries(pkg.presentation?.webView?.dependencies ?? {})) {
-      if (versions[name] !== version)
+      if (!isCompatibleViewDependency(name, versions[name], version))
         throw new Error('Unavailable native view dependency: ' + name + '@' + version);
     }
   }

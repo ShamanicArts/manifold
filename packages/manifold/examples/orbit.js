@@ -95,7 +95,7 @@ const presentationLayout = [
 // The view explicitly imports the graphics library and Manifold's existing kit.
 // Its API reads the same named controls; there is no audio implementation here.
 const webViewSource = `import * as THREE from 'three';
-import { mountControlPanel } from '@manifold/ui-web/control-panel';
+import { mountControlPanel } from '@shamanicarts/manifold/ui/control-panel';
 
 export default function createView() {
   return {
@@ -257,7 +257,7 @@ export default function createView() {
 device.webView({
   role: 'instrument',
   height: 520,
-  dependencies: { three: '0.184.0', '@manifold/ui-web/control-panel': '0.2.10' },
+  dependencies: { three: '0.184.0', '@shamanicarts/manifold/ui/control-panel': '0.2.38' },
   layout: presentationLayout,
   source: webViewSource,
 });
