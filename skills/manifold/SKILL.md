@@ -14,18 +14,18 @@ Read focused references only when you need them:
 
 ## 1. Install
 
-**Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **crates.io** (`cargo add manifold-audio`); JS/TS packages ship as prebuilt `.tgz` tarballs on **GitHub Releases**. Never run bare `npx manifold` before installing the release tarball — invoke `./node_modules/.bin/manifold` directly after install.
+**Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`); JS/TS packages publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold`, `jsr:@shamanicarts/manifold-ui-web`), with offline `.tgz` tarballs on GitHub Releases. Never run bare `npx manifold` — run the local CLI directly (`node ./node_modules/@shamanicarts/manifold/cli.js` or `./node_modules/.bin/manifold`).
 
 ```bash
 # Rust (Cargo / crates.io):
 cargo add manifold-audio
 # Or individual crates: cargo add manifold-core manifold-node manifold-ui manifold-native-gui
 
-# JavaScript / TypeScript — from GitHub Release tarballs (NOT on npmjs.org):
-bun add \
-  https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-0.2.20.tgz \
-  https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-ui-web-0.2.20.tgz
-# (Or `npm install` / `pnpm add` with the exact same URLs.)
+# JavaScript / TypeScript — from JSR (Deno, pnpm, Yarn, Bun — NOT on npmjs.org):
+pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+# or Bun:  bunx jsr add --bun @shamanicarts/manifold @shamanicarts/manifold-ui-web
+# or Yarn: yarn add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+# or Deno: deno add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
 ```
 
 | Entrypoint | Purpose |

@@ -91,7 +91,7 @@ The same arrays work with `renderDevice(synth, { seconds: 3, notes, automation }
 
 **Distribution policy:** Manifold is **not published to npmjs.org — by design.**
 - **Rust crates** publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`).
-- **JavaScript / TypeScript packages** ship directly as prebuilt `.tgz` tarballs on **[GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.20)**. Install those tarballs into your project and invoke the local CLI binary (`./node_modules/.bin/manifold`) — do not run bare `npx manifold`, because Manifold is not on npmjs.org.
+- **JavaScript / TypeScript packages** publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold` & `jsr:@shamanicarts/manifold-ui-web`) with Deno, pnpm, Yarn, and Bun support — plus offline `.tgz` tarballs on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.
 
 You don't need to clone or run Manifold's local dev server to use it as a library. Pick whichever ecosystem you work in:
 
@@ -110,24 +110,29 @@ cargo add manifold-core
 cargo add manifold-node
 ```
 
-### JavaScript / TypeScript (GitHub Release tarballs — NOT on npmjs.org)
+### JavaScript / TypeScript (JSR — Deno, pnpm, Yarn, Bun — NOT on npmjs.org)
 ```sh
-# Install directly from the v0.2.20 GitHub Release (works with bun, pnpm, or npm):
-bun add \
-  https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-0.2.20.tgz \
-  https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-ui-web-0.2.20.tgz
+# Deno:
+deno add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
 
-# (Or with npm / pnpm: replace `bun add` with `npm install` or `pnpm add`.)
+# pnpm (10.9+ native JSR):
+pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
 
-# Run the local CLI binary directly (never queries npmjs.org):
-./node_modules/.bin/manifold init my-synth --instrument --web
-./node_modules/.bin/manifold init my-rack --rack
+# Yarn (4.9+ native JSR):
+yarn add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+
+# Bun:
+bunx jsr add --bun @shamanicarts/manifold @shamanicarts/manifold-ui-web
+
+# Run the local CLI directly (never queries npmjs.org):
+node ./node_modules/@shamanicarts/manifold/cli.js init my-synth --instrument --web
+# (Or with Bun / Deno: `bun ./node_modules/@shamanicarts/manifold/cli.js ...` / `deno run -A jsr:@shamanicarts/manifold/cli ...`)
 ```
 
-### Standalone Release Artifacts (`v0.2.20`)
-Grab prebuilt tarballs from [GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.20):
+### Offline Release Artifacts (GitHub Releases)
+Prebuilt `.tgz` tarballs and native Linux plug-in binaries are also published on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.20):
 - `shamanicarts-manifold-0.2.20.tgz` — JS/TS engine, local `manifold` CLI (`init`, `describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 11 modular `.wasm` DSP packs (151 primitives), and `SKILL.md` + visual references
-- `shamanicarts-manifold-ui-web-0.2.20.tgz` — zero-dependency 28-theme Manifold House UI kit (~40 accessible, touch-ready studio primitives: sliders, knobs, scopes, FFT+waterfall, vectorscope, ADSR/EQ/LFO/wavetable editors, mixer strips, patchbay, rack, keyboard, `createBindings` + `audioTap`, `/a11y`, `/icons`)
+- `shamanicarts-manifold-ui-web-0.2.20.tgz` — zero-dependency 28-theme Manifold House UI kit (~40 accessible, touch-ready studio primitives: sliders, knobs, scopes, FFT+waterfall, vectorscope, ADSR/EQ/LFO/wavetable editors, mixer strips, patchbay, rack, keyboard, `createBindings` + `audioTap`, `/styles`, `/a11y`, `/icons`)
 
 | Target | How you run or export it |
 |---|---|
@@ -185,7 +190,7 @@ The audio-thread guarantee is enforced at the crate boundary:
   - `manifold-native`, `manifold-plugin-host`, `manifold-clap`, `manifold-vst3`, `manifold-auv3`, `manifold-editor` — native audio preparation, shared lock-free plug-in host runtime, thin CLAP / VST3 / macOS AUv3 format adapters, and WebView editor host.
   - `manifold-ui` & `manifold-native-gui` — presentation-only `egui` client + zero-WebView CPU-rasterized native plug-in view with OS AccessKit screen-reader adapters across all three desktop OSes (X11 + AT-SPI2 on Linux, Retina Cocoa `NSView` + NSAccessibility on macOS CLAP/VST3/AUv3, Win32 `HWND` + UIA on Windows CLAP/VST3; WebView `manifold-editor` is strictly opt-in).
   - `manifold-services` — OSC / TCP / UDP / Link clock adapters (strictly off the audio thread).
-- **JS/TS packages (`packages/`, distributed via GitHub Release `.tgz` tarballs — NOT on npmjs.org):**
+- **JS/TS packages (`packages/`, published to [JSR](https://jsr.io/@shamanicarts) — NOT on npmjs.org):**
   - `@shamanicarts/manifold` (lean core `.wasm` + 11 on-demand packs + local `manifold` CLI + `SKILL.md`) — `createDevice`, `createEffect`, `createInstrument`, `createRack`, `createReverbEngine`, `createDelayEngine`, `defineCustomNode`, `BrowserDeviceHost`, `BrowserGraphHost`, `LiveProjectRuntime`, `GraphWorkspace`, and confined PsychoScript runner.
   - `@shamanicarts/manifold-ui-web` — optional zero-dependency 28-theme studio UI kit (`mountDeviceView`, `mountProjectView`, `mountRack`, `mountGridSurface`, `createBindings`, `audioTap`, `mountCompactSlider`, `mountKnob`, `mountOscilloscope`, `mountSpectrum`, `mountVectorscope`, `mountKeyboard`, `/a11y`, `/icons`, and ~30 more studio widgets).
 

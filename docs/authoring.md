@@ -6,29 +6,31 @@ All audio executes lock-free inside Rust/WebAssembly — never on the JS main th
 
 ---
 
-## 0. Install (Cargo / crates.io & GitHub Release Tarballs)
+## 0. Install (Cargo / crates.io & JSR)
 
 **Manifold is not published to npmjs.org — by design.**
 
-- **Rust (crates.io):** Install the Rust engine and native accessible UI crates directly with Cargo:
+- **Rust ([crates.io](https://crates.io/crates/manifold-audio)):** Install the Rust engine and native accessible UI crates directly with Cargo:
   ```sh
-  cargo add manifold-audio                # core engine + all 10 official DSP packs
+  cargo add manifold-audio                  # core engine + all 10 official DSP packs
   cargo add manifold-ui manifold-native-gui  # presentation-only egui client + OS AccessKit adapters
   ```
-- **JavaScript / TypeScript (GitHub Release `.tgz` tarballs):** Install the prebuilt tarballs from the latest [GitHub Release (`v0.2.20`)](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.20), then run the local CLI binary directly (`./node_modules/.bin/manifold`) — do not run bare `npx manifold`, because Manifold is not on npmjs.org:
+- **JavaScript / TypeScript ([JSR](https://jsr.io/@shamanicarts)):** Install from JSR using Deno, pnpm, Yarn, or Bun (zero npmjs.org), then invoke the local CLI directly:
   ```sh
   mkdir my-synth && cd my-synth
-  npm init -y
-  npm install \
-    https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-0.2.20.tgz \
-    https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-ui-web-0.2.20.tgz
-  # (bun add / pnpm add accept the exact same two URLs.)
 
-  # Scaffold a working instrument or effect starter using the locally installed CLI:
-  ./node_modules/.bin/manifold init . --instrument --web
+  # Pick your runtime / package manager:
+  pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+  # or Bun:  bunx jsr add --bun @shamanicarts/manifold @shamanicarts/manifold-ui-web
+  # or Yarn: yarn add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+  # or Deno: deno add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+
+  # Scaffold a working instrument or effect starter using the local CLI (never queries npmjs.org):
+  node ./node_modules/@shamanicarts/manifold/cli.js init . --instrument --web
   # or for an audio effect:
-  ./node_modules/.bin/manifold init . --effect --web
+  node ./node_modules/@shamanicarts/manifold/cli.js init . --effect --web
   ```
+  *(Offline `.tgz` tarballs are also attached to every [GitHub Release](https://github.com/ShamanicArts/manifold/releases). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.)*
 
 ---
 
@@ -209,7 +211,7 @@ synth.present((ui) => {
 The UI kit is completely optional — `player.values` keeps reference identity until a control changes (so it plugs straight into React `useSyncExternalStore`, Solid, Svelte, WebGL, or plain DOM).
 
 If you build on `@shamanicarts/manifold-ui-web`:
-- Import `@shamanicarts/manifold-ui-web/manifold-ui.css` + `project-view.css` and add `class="mf-app"` to your root container to get theme-aware slim scrollbars, `user-select: none` on chrome, and `:focus-visible` keyboard outlines automatically.
+- Load Manifold House CSS either via `import { injectManifoldStyles } from '@shamanicarts/manifold-ui-web/styles'` (works across JSR, Deno, Bun, Vite, and plain browser ESM — call `injectManifoldStyles()` once at startup) or `import '@shamanicarts/manifold-ui-web/manifold-ui.css'` in CSS-aware bundlers, and add `class="mf-app"` to your root container to get theme-aware slim scrollbars, `user-select: none` on chrome, and `:focus-visible` keyboard outlines automatically.
 - Use `applyTheme(...)` across the 28 built-in `THEME_PRESETS` and functional `palette` props (`cyan`, `amber`, `violet`, `pink`, `green`, `blue`).
 - Import crisp monochrome SVG icons from `@shamanicarts/manifold-ui-web/icons` (`iconSvg`, `createIcon`, or `mountButton({ icon: 'play' })`) instead of Unicode emoji.
 - Read live DSP telemetry from the audio thread — never fake playheads or meters with `Date.now()`:
@@ -223,12 +225,11 @@ If you build on `@shamanicarts/manifold-ui-web`:
 ## 3. Running in the Browser (Desktop & Mobile)
 
 ```js
-import '@shamanicarts/manifold-ui-web/manifold-ui.css';
-import '@shamanicarts/manifold-ui-web/project-view.css';
 import { createAudioSession } from '@shamanicarts/manifold/browser';
-import { mountDeviceView } from '@shamanicarts/manifold-ui-web';
+import { injectManifoldStyles, mountDeviceView } from '@shamanicarts/manifold-ui-web';
 import synth from './my-synth.js';
 
+injectManifoldStyles();
 const session = createAudioSession();
 
 // Pre-fetch and compile WASM packs before the first user click (snappy mobile boot)
