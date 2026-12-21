@@ -1,7 +1,7 @@
 // @ts-self-types="./theme.d.ts"
 // Unified Manifold ThemeTokens + optional skin renderer hooks.
 // Theme presets, palette pairs, and aliases are generated from packages/manifold/ui-spec.json
-// so JS (@shamanicarts/manifold-ui-web) and Rust (crates/manifold-ui) stay 1:1.
+// so JS (@shamanicarts/manifold/ui) and Rust (crates/manifold-ui) stay 1:1.
 
 import { DEFAULT_THEME_ID, PALETTE_ALIASES, THEME_SPEC } from './ui-spec.generated.js';
 

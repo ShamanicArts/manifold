@@ -226,7 +226,8 @@ export async function cmdPackage(positionals, flags) {
 
 async function readPackageVersion() {
   const pkgJson = JSON.parse(await readFile(join(PKG_DIR, 'package.json'), 'utf8'));
-  return String(pkgJson.version || '0.2.23');
+  if (!pkgJson.version) throw new Error('packages/manifold/package.json is missing version');
+  return String(pkgJson.version);
 }
 
 function tomlStringArray(items) {

@@ -1,5 +1,5 @@
 // @ts-self-types="./a11y.d.ts"
-// First-class Web accessibility helpers for @shamanicarts/manifold-ui-web:
+// First-class Web accessibility helpers for @shamanicarts/manifold/ui:
 // - `createAnnouncer`: polite/assertive ARIA live regions for preset/mode/transport/value updates
 // - `getSharedAnnouncer`: lazy document/root-scoped announcer used by Manifold widgets
 // - `bindDialogFocus`: Escape-to-close, Tab focus trap, and focus restoration for popups/drawers

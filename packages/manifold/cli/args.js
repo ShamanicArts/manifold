@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDevice } from '../device.js';
 import { PKG_DIR } from './shared.js';
@@ -22,12 +22,16 @@ function buildBundledExportMap() {
   return map;
 }
 
+function isInsideDir(candidate, dir) {
+  return candidate === dir || candidate.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+}
+
 function resolveBundledSpecifier(specifier, exportMap) {
   if (exportMap[specifier]) return exportMap[specifier];
   const prefix = '@shamanicarts/manifold/';
   if (!specifier.startsWith(prefix)) return null;
   const candidate = resolve(PKG_DIR, specifier.slice(prefix.length));
-  if (!candidate.startsWith(PKG_DIR) || !existsSync(candidate)) return null;
+  if (!isInsideDir(candidate, PKG_DIR) || !existsSync(candidate)) return null;
   return pathToFileURL(candidate).href;
 }
 
@@ -63,7 +67,7 @@ function ensureManifoldSelfResolve() {
     if (typeof nodeModule.register === 'function') {
       const loaderSource = `
         import { existsSync } from 'node:fs';
-        import { resolve as resolvePath } from 'node:path';
+        import { resolve as resolvePath, sep } from 'node:path';
         import { pathToFileURL } from 'node:url';
         let cfg = { pkgDir: '', exportMap: {} };
         export function initialize(data) { cfg = data; }
@@ -77,7 +81,8 @@ function ensureManifoldSelfResolve() {
             const prefix = '@shamanicarts/manifold/';
             if (specifier.startsWith(prefix)) {
               const candidate = resolvePath(cfg.pkgDir, specifier.slice(prefix.length));
-              if (candidate.startsWith(cfg.pkgDir) && existsSync(candidate)) {
+              const root = cfg.pkgDir.endsWith(sep) ? cfg.pkgDir : cfg.pkgDir + sep;
+              if ((candidate === cfg.pkgDir || candidate.startsWith(root)) && existsSync(candidate)) {
                 return { url: pathToFileURL(candidate).href, shortCircuit: true };
               }
             }
