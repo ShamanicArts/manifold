@@ -1,10 +1,10 @@
 // `manifold init`: scaffold a starter effect or instrument project.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
-import pkgMeta from '../package.json' with { type: 'json' };
+import { PKG_DIR } from './shared.js';
 
-const PKG_VERSION = pkgMeta.version;
+const PKG_VERSION = JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8')).version;
 
 export async function cmdInit(positionals, flags) {
   if (flags.help || !positionals[0]) {
@@ -162,12 +162,10 @@ export default fx;
     private: true,
     type: 'module',
     scripts: {
-      inspect: `node ./node_modules/@shamanicarts/manifold/cli.js inspect ${deviceFile}`,
-      render: `node ./node_modules/@shamanicarts/manifold/cli.js render ${deviceFile}`,
-      preview: withWeb
-        ? 'node ./node_modules/@shamanicarts/manifold/cli.js preview . --isolated'
-        : `node ./node_modules/@shamanicarts/manifold/cli.js preview ${deviceFile}`,
-      export: `node ./node_modules/@shamanicarts/manifold/cli.js export ${deviceFile}`,
+      inspect: `manifold inspect ${deviceFile}`,
+      render: `manifold render ${deviceFile}`,
+      preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
+      export: `manifold export ${deviceFile}`,
     },
     dependencies: {
       '@shamanicarts/manifold': `npm:@jsr/shamanicarts__manifold@^${PKG_VERSION}`,

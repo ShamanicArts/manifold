@@ -336,9 +336,13 @@ static _MANIFOLD_AUV3_KEEP: extern "C" fn() -> *const std::ffi::c_char =
     await writeFile(
       join(cargoDir, 'editor', 'Cargo.toml'),
       `[package]
-name = "manifold-editor"
+name = "manifold-exported-editor"
 version = "0.1.0"
 edition = "2024"
+
+[[bin]]
+name = "manifold-editor"
+path = "src/main.rs"
 
 [dependencies]
 manifold-editor = ${JSON.stringify(cratesVersion)}
@@ -417,7 +421,7 @@ export async function cmdExport(positionals, flags) {
 
   const formats = new Set(
     String(flags.format ?? 'clap,vst3')
-      .split(',')
+      .split(/[\s,]+/)
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   );
@@ -494,9 +498,11 @@ export async function cmdExport(positionals, flags) {
       if (String(err?.message).includes('not installed')) throw err;
     }
   }
+  const isWinHost = process.platform === 'win32';
+  const npmCmd = isWinHost ? 'npm.cmd' : 'npm';
   if (includeEditor && !standalone && !flags['no-web-build']) {
     try {
-      execFileSync('npm', ['--version'], { stdio: 'pipe' });
+      execFileSync(npmCmd, ['--version'], { stdio: 'pipe', shell: isWinHost });
     } catch {
       throw new Error('WebView editor build requires npm on PATH (or pass --no-web-build).');
     }
@@ -519,7 +525,7 @@ export async function cmdExport(positionals, flags) {
     if (wantClap) cargoArgs.push('-p', 'manifold-exported-clap');
     if (wantVst3) cargoArgs.push('-p', 'manifold-exported-vst3');
     if (wantAuv3) cargoArgs.push('-p', 'manifold-exported-auv3');
-    if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
+    if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-exported-editor');
     if (target !== hostTriple) cargoArgs.push('--target', target);
   } else {
     if (wantClap) cargoArgs.push('-p', 'manifold-clap');
@@ -595,8 +601,9 @@ export async function cmdExport(positionals, flags) {
       pluginFeatures,
     });
   } else if (includeEditor && !flags['no-web-build']) {
-    execFileSync('npm', ['--prefix', join(repoRoot, 'web'), 'run', 'build:editor'], {
+    execFileSync(npmCmd, ['--prefix', join(repoRoot, 'web'), 'run', 'build:editor'], {
       stdio: flags.json ? 'pipe' : 'inherit',
+      shell: isWinHost,
     });
   }
 

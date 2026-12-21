@@ -140,9 +140,11 @@ export async function cmdUpgrade(positionals, flags) {
   }
 
   if (kind === 'npm-global') {
-    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const isWin = process.platform === 'win32';
+    const npmCmd = isWin ? 'npm.cmd' : 'npm';
     execFileSync(npmCmd, ['install', '-g', target.tarballUrl], {
       stdio: flags.json ? 'pipe' : 'inherit',
+      shell: isWin,
     });
     if (flags.json) {
       console.log(
