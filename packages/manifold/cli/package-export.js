@@ -224,14 +224,127 @@ export async function cmdPackage(positionals, flags) {
   return 0;
 }
 
+async function readPackageVersion() {
+  const pkgJson = JSON.parse(await readFile(join(PKG_DIR, 'package.json'), 'utf8'));
+  return String(pkgJson.version || '0.2.23');
+}
+
+function tomlStringArray(items) {
+  return `[${items.map((item) => JSON.stringify(item)).join(', ')}]`;
+}
+
+async function writeStandaloneCargoWorkspace(
+  cargoDir,
+  { wantClap, wantVst3, wantEditorBin, cratesVersion, pluginFeatures },
+) {
+  const members = [];
+  if (wantClap) members.push('clap');
+  if (wantVst3) members.push('vst3');
+  if (wantEditorBin) members.push('editor');
+
+  await mkdir(cargoDir, { recursive: true });
+  await writeFile(
+    join(cargoDir, 'Cargo.toml'),
+    `[workspace]
+members = ${tomlStringArray(members)}
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+`,
+  );
+
+  const depFeatures = tomlStringArray(pluginFeatures);
+  if (wantClap) {
+    await mkdir(join(cargoDir, 'clap', 'src'), { recursive: true });
+    await writeFile(
+      join(cargoDir, 'clap', 'Cargo.toml'),
+      `[package]
+name = "manifold-exported-clap"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+manifold-clap = { version = ${JSON.stringify(cratesVersion)}, default-features = false, features = ${depFeatures} }
+`,
+    );
+    await writeFile(
+      join(cargoDir, 'clap', 'src', 'lib.rs'),
+      'manifold_clap::export_clap_plugin!();\n',
+    );
+  }
+
+  if (wantVst3) {
+    await mkdir(join(cargoDir, 'vst3', 'src'), { recursive: true });
+    await writeFile(
+      join(cargoDir, 'vst3', 'Cargo.toml'),
+      `[package]
+name = "manifold-exported-vst3"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+manifold-vst3 = { version = ${JSON.stringify(cratesVersion)}, default-features = false, features = ${depFeatures} }
+`,
+    );
+    await writeFile(
+      join(cargoDir, 'vst3', 'src', 'lib.rs'),
+      'manifold_vst3::export_vst3_plugin!();\n',
+    );
+  }
+
+  if (wantEditorBin) {
+    await mkdir(join(cargoDir, 'editor', 'src'), { recursive: true });
+    await writeFile(
+      join(cargoDir, 'editor', 'Cargo.toml'),
+      `[package]
+name = "manifold-editor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+manifold-editor = ${JSON.stringify(cratesVersion)}
+`,
+    );
+    await writeFile(
+      join(cargoDir, 'editor', 'src', 'main.rs'),
+      `#[cfg(target_os = "linux")]
+fn main() {
+    if let Err(error) = manifold_editor::run_linux_editor() {
+        eprintln!("Manifold editor: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("Manifold editor standalone binary is only used on Linux X11");
+    std::process::exit(1);
+}
+`,
+    );
+  }
+}
+
 export async function cmdExport(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
       'Usage: manifold export <device.js | export.json> [options]\n' +
         '  Compile a Manifold Device into native CLAP and/or VST3 plug-in bundles.\n' +
+        '  Works standalone from crates.io with zero repo clone, or inside a local Manifold checkout.\n' +
         '  --out <dir>               Output directory (default: ./manifold-export)\n' +
         '  --format <clap,vst3>      Comma-separated formats to build (default: clap,vst3)\n' +
-        '  --repo <dir>              Path to Manifold Rust source checkout (or set MANIFOLD_REPO)\n' +
+        '  --repo <dir>              Optional local Manifold Rust workspace checkout (or MANIFOLD_REPO)\n' +
+        '  --crates-version <ver>    Manifold crates.io version for standalone builds (default: package version)\n' +
         '  --target <triple>         Rust target triple (default: current host)\n' +
         '  --no-web-build            Skip rebuilding web/dist editor assets\n' +
         '  --no-editor               Skip building/bundling the WebView editor\n' +
@@ -267,13 +380,11 @@ export async function cmdExport(positionals, flags) {
 
   const packagePath = resolve(dirname(manifestPath), manifest.package);
   const pkg = await readProjectPackage(await readFile(packagePath, 'utf8'));
-  const repoRoot = findManifoldRepo(flags.repo);
-  if (!repoRoot) {
-    throw new Error(
-      `Manifest ready at ${manifestPath}, but no Manifold Rust workspace was found to compile native binaries. ` +
-        `Pass --repo /path/to/manifold (or set MANIFOLD_REPO).`,
-    );
-  }
+  const repoRoot = flags.standalone ? null : findManifoldRepo(flags.repo);
+  const standalone = !repoRoot;
+  const cratesVersion = String(
+    flags['crates-version'] ?? process.env.MANIFOLD_CRATES_VERSION ?? (await readPackageVersion()),
+  );
 
   const formats = new Set(
     String(flags.format ?? 'clap,vst3')
@@ -290,7 +401,15 @@ export async function cmdExport(positionals, flags) {
   const wantClap = formats.has('clap') || wantAuv2;
   const wantVst3 = formats.has('vst3');
 
-  const rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
+  let rustcInfo;
+  try {
+    rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
+  } catch {
+    throw new Error(
+      `Manifest ready at ${manifestPath}, but Rust/Cargo (rustc) was not found on PATH. ` +
+        `Install Rust from https://rustup.rs to compile native CLAP/VST3 plug-ins.`,
+    );
+  }
   const hostLine = rustcInfo.split('\n').find((l) => l.startsWith('host: '));
   const hostTriple = hostLine ? hostLine.slice('host: '.length).trim() : 'x86_64-unknown-linux-gnu';
   const target = String(flags.target ?? hostTriple);
@@ -306,6 +425,12 @@ export async function cmdExport(positionals, flags) {
       `Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) requires a macOS host with Xcode.`,
     );
   }
+  if ((wantAuv2 || wantAuv3) && standalone) {
+    throw new Error(
+      `Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) currently requires a Manifold repo checkout for Xcode packaging scripts (--repo /path/to/manifold). CLAP and VST3 export work standalone without a checkout.`,
+    );
+  }
+
   const features = packFeatures(flags.packs, pkg.state?.signal);
   const includeScripting = needsScripting(flags.scripting, pkg);
   const webEditor = needsWebEditor(manifest, pkg, isLinux || isApple || isWindows);
@@ -313,8 +438,9 @@ export async function cmdExport(positionals, flags) {
   const includeEditor =
     webEditor &&
     !flags['no-editor'] &&
-    existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml'));
-  const webDist = join(repoRoot, 'web', 'dist', 'editor');
+    (standalone || existsSync(join(repoRoot, 'crates', 'manifold-editor', 'Cargo.toml')));
+  const bundledEditorDist = join(PKG_DIR, 'runtime', 'editor');
+  const webDist = repoRoot ? join(repoRoot, 'web', 'dist', 'editor') : bundledEditorDist;
 
   // Fail early before spawning a long Cargo build.
   if (target !== hostTriple) {
@@ -333,7 +459,7 @@ export async function cmdExport(positionals, flags) {
       if (String(err?.message).includes('not installed')) throw err;
     }
   }
-  if (includeEditor && !flags['no-web-build']) {
+  if (includeEditor && !standalone && !flags['no-web-build']) {
     try {
       execFileSync('npm', ['--version'], { stdio: 'pipe' });
     } catch {
@@ -341,26 +467,43 @@ export async function cmdExport(positionals, flags) {
     }
   }
 
-  const cargoArgs = ['build', '--release', '--manifest-path', join(repoRoot, 'Cargo.toml')];
-  if (wantClap) cargoArgs.push('-p', 'manifold-clap');
-  if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
-  if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
-  if (target !== hostTriple) cargoArgs.push('--target', target);
-  if (features !== null || !includeScripting || !includeNativeGui || !includeEditor) {
-    const plugins = [wantClap && 'manifold-clap', wantVst3 && 'manifold-vst3'].filter(Boolean);
-    const pluginFeatures = [...(features ?? ['all-packs'])];
-    if (includeScripting) pluginFeatures.push('scripting');
-    if (includeNativeGui) pluginFeatures.push('native-gui');
-    if (includeEditor) pluginFeatures.push('webview-editor');
-    cargoArgs.push('--no-default-features');
-    const qualified = plugins.flatMap((crate) => pluginFeatures.map((f) => `${crate}/${f}`));
-    if (qualified.length) cargoArgs.push('--features', qualified.join(','));
+  const pluginFeatures = [...(features ?? ['all-packs'])];
+  if (includeScripting) pluginFeatures.push('scripting');
+  if (includeNativeGui) pluginFeatures.push('native-gui');
+  if (includeEditor) pluginFeatures.push('webview-editor');
+
+  const standaloneCargoDir = join(outDir, '.manifold-cargo');
+  const cargoManifestPath = standalone
+    ? join(standaloneCargoDir, 'Cargo.toml')
+    : join(repoRoot, 'Cargo.toml');
+  const cargoCwd = standalone ? standaloneCargoDir : repoRoot;
+
+  const cargoArgs = ['build', '--release', '--manifest-path', cargoManifestPath];
+  if (standalone) {
+    if (wantClap) cargoArgs.push('-p', 'manifold-exported-clap');
+    if (wantVst3) cargoArgs.push('-p', 'manifold-exported-vst3');
+    if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
+    if (target !== hostTriple) cargoArgs.push('--target', target);
+  } else {
+    if (wantClap) cargoArgs.push('-p', 'manifold-clap');
+    if (wantVst3) cargoArgs.push('-p', 'manifold-vst3');
+    if (includeEditor && isLinux) cargoArgs.push('-p', 'manifold-editor');
+    if (target !== hostTriple) cargoArgs.push('--target', target);
+    if (features !== null || !includeScripting || !includeNativeGui || !includeEditor) {
+      const plugins = [wantClap && 'manifold-clap', wantVst3 && 'manifold-vst3'].filter(Boolean);
+      const workspaceFeatures = [...pluginFeatures, 'export-symbols'];
+      cargoArgs.push('--no-default-features');
+      const qualified = plugins.flatMap((crate) => workspaceFeatures.map((f) => `${crate}/${f}`));
+      if (qualified.length) cargoArgs.push('--features', qualified.join(','));
+    }
   }
 
   if (flags.check) {
     const checkSummary = {
       ok: true,
       dryRun: true,
+      mode: standalone ? 'crates.io' : 'workspace',
+      ...(standalone ? { cratesVersion } : {}),
       name: manifest.name,
       id: manifest.id,
       category: manifest.category,
@@ -379,6 +522,9 @@ export async function cmdExport(positionals, flags) {
     }
     console.log(
       `Check passed for ${checkSummary.name} (${checkSummary.id}) [${checkSummary.category}]`,
+    );
+    console.log(
+      `  Mode:      ${standalone ? `standalone (crates.io ${cratesVersion})` : 'local workspace'}`,
     );
     console.log(`  Target:    ${checkSummary.target}`);
     console.log(
@@ -402,7 +548,15 @@ export async function cmdExport(positionals, flags) {
     return 0;
   }
 
-  if (includeEditor && !flags['no-web-build']) {
+  if (standalone) {
+    await writeStandaloneCargoWorkspace(standaloneCargoDir, {
+      wantClap,
+      wantVst3,
+      wantEditorBin: includeEditor && isLinux,
+      cratesVersion,
+      pluginFeatures,
+    });
+  } else if (includeEditor && !flags['no-web-build']) {
     execFileSync('npm', ['--prefix', join(repoRoot, 'web'), 'run', 'build:editor'], {
       stdio: flags.json ? 'pipe' : 'inherit',
     });
@@ -410,8 +564,13 @@ export async function cmdExport(positionals, flags) {
 
   const editorFiles = ['index.html', 'editor.js', 'editor.css', 'modules.json'];
   if (includeEditor) {
-    if (!editorFiles.every((file) => existsSync(join(webDist, file))))
-      throw new Error('Missing plug-in editor. Run npm --prefix web run build:editor first.');
+    if (!editorFiles.every((file) => existsSync(join(webDist, file)))) {
+      throw new Error(
+        standalone
+          ? `Missing bundled WebView editor assets at ${webDist}. Reinstall @shamanicarts/manifold or pass --editor native.`
+          : 'Missing plug-in editor. Run npm --prefix web run build:editor first.',
+      );
+    }
     const versions = JSON.parse(await readFile(join(webDist, 'modules.json'), 'utf8'));
     for (const [name, version] of Object.entries(pkg.presentation?.webView?.dependencies ?? {})) {
       if (versions[name] !== version)
@@ -421,7 +580,7 @@ export async function cmdExport(positionals, flags) {
 
   const t0 = performance.now();
   execFileSync('cargo', cargoArgs, {
-    cwd: repoRoot,
+    cwd: cargoCwd,
     env: { ...process.env, MANIFOLD_EXPORT_CONFIG: manifestPath },
     stdio: flags.json ? 'pipe' : 'inherit',
   });
@@ -429,10 +588,12 @@ export async function cmdExport(positionals, flags) {
 
   const targetRoot = process.env.CARGO_TARGET_DIR
     ? resolve(process.env.CARGO_TARGET_DIR)
-    : join(repoRoot, 'target');
+    : join(cargoCwd, 'target');
   const buildDir =
     target === hostTriple ? join(targetRoot, 'release') : join(targetRoot, target, 'release');
   const safeName = manifest.name.replace(/[^A-Za-z0-9 _-]+/g, '').trim() || 'ManifoldPlugin';
+  const clapCrateStem = standalone ? 'manifold_exported_clap' : 'manifold_clap';
+  const vst3CrateStem = standalone ? 'manifold_exported_vst3' : 'manifold_vst3';
 
   const artifacts = {};
   const assetDestinations = [];
@@ -440,7 +601,7 @@ export async function cmdExport(positionals, flags) {
   if (wantClap) {
     if (isLinux) {
       const dst = join(outDir, `${safeName}.clap`);
-      await copyFile(join(buildDir, 'libmanifold_clap.so'), dst);
+      await copyFile(join(buildDir, `lib${clapCrateStem}.so`), dst);
       artifacts.clap = dst;
       if (includeEditor) {
         const ed = join(outDir, 'manifold-editor');
@@ -452,7 +613,7 @@ export async function cmdExport(positionals, flags) {
       const bundle = join(outDir, `${safeName}.clap`);
       await mkdir(join(bundle, 'Contents', 'MacOS'), { recursive: true });
       await copyFile(
-        join(buildDir, 'libmanifold_clap.dylib'),
+        join(buildDir, `lib${clapCrateStem}.dylib`),
         join(bundle, 'Contents', 'MacOS', safeName),
       );
       await writeFile(join(bundle, 'Contents', 'Info.plist'), plistXml(manifest, 'clap'));
@@ -460,7 +621,7 @@ export async function cmdExport(positionals, flags) {
       if (includeEditor) assetDestinations.push(join(bundle, 'Contents', 'Resources', 'assets'));
     } else {
       const dst = join(outDir, `${safeName}.clap`);
-      await copyFile(join(buildDir, 'manifold_clap.dll'), dst);
+      await copyFile(join(buildDir, `${clapCrateStem}.dll`), dst);
       artifacts.clap = dst;
       if (includeEditor) assetDestinations.push(join(outDir, 'assets'));
     }
@@ -468,13 +629,19 @@ export async function cmdExport(positionals, flags) {
 
   if (wantVst3) {
     const vstBundle = join(outDir, `${safeName}.vst3`);
-    const moduleDir = isLinux ? 'x86_64-linux' : isApple ? 'MacOS' : 'x86_64-win';
+    const moduleDir = isLinux
+      ? target.startsWith('aarch64')
+        ? 'aarch64-linux'
+        : 'x86_64-linux'
+      : isApple
+        ? 'MacOS'
+        : 'x86_64-win';
     const moduleFile = isLinux ? `${safeName}.so` : isApple ? safeName : `${safeName}.vst3`;
     const libName = isLinux
-      ? 'libmanifold_vst3.so'
+      ? `lib${vst3CrateStem}.so`
       : isApple
-        ? 'libmanifold_vst3.dylib'
-        : 'manifold_vst3.dll';
+        ? `lib${vst3CrateStem}.dylib`
+        : `${vst3CrateStem}.dll`;
     const binDir = join(vstBundle, 'Contents', moduleDir);
     await mkdir(binDir, { recursive: true });
     await copyFile(join(buildDir, libName), join(binDir, moduleFile));
@@ -500,8 +667,17 @@ export async function cmdExport(positionals, flags) {
     const metadata = JSON.parse(
       execFileSync(
         'cargo',
-        ['metadata', '--format-version', '1', '--filter-platform', target, '--offline'],
-        { cwd: repoRoot, maxBuffer: Infinity },
+        [
+          'metadata',
+          '--format-version',
+          '1',
+          '--filter-platform',
+          target,
+          '--manifest-path',
+          cargoManifestPath,
+          '--offline',
+        ],
+        { cwd: cargoCwd, maxBuffer: Infinity },
       ),
     );
     const sdk = metadata.packages.find((p) => p.name === 'webview2-com-sys');
@@ -516,7 +692,7 @@ export async function cmdExport(positionals, flags) {
       await copyFile(loader, join(artifacts.vst3, 'Contents', 'x86_64-win', 'WebView2Loader.dll'));
   }
 
-  if (wantAuv2 && isApple) {
+  if (wantAuv2 && isApple && repoRoot) {
     const auv2Script = join(repoRoot, 'scripts', 'build-auv2.sh');
     const auv2Out = join(outDir, 'auv2');
     execFileSync('bash', [auv2Script, manifestPath, '--out', auv2Out], {
@@ -525,7 +701,7 @@ export async function cmdExport(positionals, flags) {
     });
     artifacts.auv2 = auv2Out;
   }
-  if (wantAuv3 && isApple) {
+  if (wantAuv3 && isApple && repoRoot) {
     const auv3Script = join(repoRoot, 'scripts', 'build-auv3.sh');
     const auv3Out = join(outDir, 'auv3');
     execFileSync('bash', [auv3Script, manifestPath, '--out', auv3Out], {
@@ -564,12 +740,12 @@ export async function cmdExport(positionals, flags) {
       await cp(artifacts.clap, dst, { recursive: true, force: true });
       if (isLinux && includeEditor) {
         const siblingEditor = join(outDir, 'manifold-editor');
-        const siblingAssets = join(outDir, 'editor');
+        const siblingAssets = join(outDir, 'assets');
         if (existsSync(siblingEditor)) {
           await cp(siblingEditor, join(clapDir, 'manifold-editor'), { force: true });
         }
         if (existsSync(siblingAssets)) {
-          await cp(siblingAssets, join(clapDir, 'editor'), { recursive: true, force: true });
+          await cp(siblingAssets, join(clapDir, 'assets'), { recursive: true, force: true });
         }
       }
       installed.clap = dst;
@@ -584,6 +760,8 @@ export async function cmdExport(positionals, flags) {
 
   const summary = {
     ok: true,
+    mode: standalone ? 'crates.io' : 'workspace',
+    ...(standalone ? { cratesVersion } : {}),
     name: manifest.name,
     id: manifest.id,
     category: manifest.category,

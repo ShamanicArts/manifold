@@ -90,23 +90,28 @@ impl NativeView {
         creator: bool,
         on_tick: impl Fn() + 'static,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = root.canonicalize()?;
+        let root = root.canonicalize().ok();
+        if root.is_none() && !crate::assets::has_embedded_assets() {
+            return Err("missing editor assets directory".into());
+        }
         #[cfg(all(target_os = "windows", target_env = "gnu"))]
         {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
             static LOADER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-            let loader = [
-                root.parent().unwrap().join("WebView2Loader.dll"),
-                root.parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join("x86_64-win/WebView2Loader.dll"),
-            ]
-            .into_iter()
-            .find(|path| path.is_file())
-            .ok_or("Bundled WebView2 loader missing")?;
+            let loader = root
+                .as_ref()
+                .and_then(|dir| dir.parent())
+                .into_iter()
+                .flat_map(|parent| {
+                    let mut paths = vec![parent.join("WebView2Loader.dll")];
+                    if let Some(grandparent) = parent.parent() {
+                        paths.push(grandparent.join("x86_64-win/WebView2Loader.dll"));
+                    }
+                    paths
+                })
+                .find(|path| path.is_file())
+                .ok_or("Bundled WebView2 loader missing")?;
             let path: Vec<u16> = loader.as_os_str().encode_wide().chain(Some(0)).collect();
             // Keep the SDK loader mapped for this module's delayed import.
             // All browser calls and this load happen on the UI thread.
@@ -145,8 +150,12 @@ impl NativeView {
         let webview=builder.with_url(url)
           .with_initialization_script("window.addEventListener('error',e=>window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:e.message})));window.addEventListener('unhandledrejection',e=>window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:String(e.reason)})));")
           .with_custom_protocol("manifold".into(),move |_,request| {
-            let file=root.join(request.uri().path().trim_start_matches('/')).canonicalize().ok().filter(|file|file.starts_with(&root)&&file.is_file());
-            let (status,mime,body)=file.and_then(|file| fs::read(&file).ok().map(|body|(200,mime(&file),body))).unwrap_or((404,"text/plain",b"Asset not found".to_vec()));
+            let rel=request.uri().path().trim_start_matches('/');
+            let file=root.as_ref().and_then(|dir| dir.join(rel).canonicalize().ok().filter(|file|file.starts_with(dir)&&file.is_file()));
+            let (status,mime,body)=file
+              .and_then(|file| fs::read(&file).ok().map(|body|(200,mime(&file),body)))
+              .or_else(|| crate::assets::embedded_asset(rel).map(|(bytes,ct)|(200,ct,bytes.to_vec())))
+              .unwrap_or((404,"text/plain",b"Asset not found".to_vec()));
             wry::http::Response::builder().status(status).header("Content-Type",mime).body(Cow::Owned(body)).unwrap()
           })
           .with_ipc_handler(move |request| {

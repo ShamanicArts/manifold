@@ -43,7 +43,7 @@ pnpm add jsr:@shamanicarts/manifold
 
 ## 2. The Fast Loop (`./node_modules/.bin/manifold`)
 
-**Do not spelunk `node_modules/` or write throwaway Playwright/HTTP harnesses just to verify DSP.** Use the local CLI shipped inside the `@shamanicarts/manifold` GitHub Release tarball (never run bare `npx manifold`, because Manifold is not on npmjs.org):
+**Do not spelunk `node_modules/` or write throwaway Playwright/HTTP harnesses just to verify DSP.** Use the local CLI shipped inside `@shamanicarts/manifold` (`node ./node_modules/@shamanicarts/manifold/cli.js` or `./node_modules/.bin/manifold`; never run bare `npx manifold`, because Manifold is not on npmjs.org):
 
 ```bash
 # 1. Discover idioms, exact ports, parameter names, [min..max], defaults & choices (zero guessing):
@@ -86,10 +86,10 @@ echo '{"notes":[{"note":60,"duration":2}],"automation":[{"time":0.573,"control":
 ./node_modules/.bin/manifold preview effect.js
 ./node_modules/.bin/manifold preview . --port 0
 
-# 6. Package & export any Device straight into native CLAP + VST3 plug-in bundles:
-./node_modules/.bin/manifold package instrument.js --out ./dist-pkg
-./node_modules/.bin/manifold export instrument.js --out ./dist-plugin --repo /path/to/manifold --check
-./node_modules/.bin/manifold export instrument.js --out ./dist-plugin --repo /path/to/manifold --scripting auto --install
+# 6. Package & export any Device straight into native CLAP + VST3 plug-in bundles (standalone via crates.io, zero repo clone):
+node ./node_modules/@shamanicarts/manifold/cli.js package instrument.js --out ./dist-pkg
+node ./node_modules/@shamanicarts/manifold/cli.js export instrument.js --out ./dist-plugin --check
+node ./node_modules/@shamanicarts/manifold/cli.js export instrument.js --out ./dist-plugin --scripting auto --install
 ```
 
 For the same custom face in a plug-in, declare `device.webView({role:'instrument', source, dependencies, height, layout})` on the Device (see `examples/orbit.js`). Export the Device or its package manifest. Use `createDevicePackage(player)` for the face plus accepted browser edits. Raw `toProjectJson()` saves graph state only. The native WebView supports named parameter reads, writes, batches and DAW automation. Keep website-only markup, live `.present()` closures, file access, note injection and analysis outside that promise. Open the exported editor and exercise a control in both directions before claiming parity.

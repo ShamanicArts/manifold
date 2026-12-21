@@ -3,8 +3,11 @@ name = "manifold-vst3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
-build = "../../build/plugin-export.rs"
+description = "MIT-licensed VST3 plug-in adapter for Manifold audio instruments and effects."
+repository = "https://github.com/ShamanicArts/manifold"
+readme = "../../README.md"
+keywords = ["audio", "dsp", "vst3", "plugin", "manifold"]
+categories = ["multimedia::audio"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -13,7 +16,11 @@ crate-type = ["cdylib", "rlib"]
 # Official packs + optional PsychoScript JS runtime; see manifold-native.
 # `manifold export` builds pure-DSP devices with `--no-default-features` plus
 # only the packs (and optional `scripting`) the device uses.
-default = ["all-packs", "scripting", "native-gui", "webview-editor"]
+default = ["all-packs", "scripting", "native-gui", "webview-editor", "export-symbols"]
+# Export the VST3 C-ABI entry symbols directly from this crate. Disable when
+# linking `manifold-vst3` as an `rlib` into a downstream `cdylib` that calls
+# `manifold_vst3::export_vst3_plugin!()`.
+export-symbols = []
 all-packs = ["manifold-native/all-packs"]
 pack-fx = ["manifold-native/pack-fx"]
 pack-synth = ["manifold-native/pack-synth"]
@@ -33,10 +40,10 @@ webview-editor = ["manifold-plugin-host/webview-editor"]
 base64 = "0.23"
 crossbeam-queue = "0.3.14"
 libc = "0.2"
-manifold-core = { path = "../manifold-core" }
-manifold-native = { path = "../manifold-native", default-features = false }
-manifold-plugin-host = { path = "../manifold-plugin-host", default-features = false }
-manifold-project-js = { path = "../manifold-project-js", default-features = false }
+manifold-core = { version = "0.2.23", path = "../manifold-core" }
+manifold-native = { version = "0.2.23", path = "../manifold-native", default-features = false }
+manifold-plugin-host = { version = "0.2.23", path = "../manifold-plugin-host", default-features = false }
+manifold-project-js = { version = "0.2.23", path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 vst3 = "=0.3.0"
 

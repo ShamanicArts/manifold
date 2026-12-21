@@ -30,7 +30,7 @@ For a standalone desktop window shell powered by `eframe`, keep the default `app
 cargo add manifold-ui
 ```
 
-*(Using JavaScript / TypeScript instead? The same UI model ships inside the single `@shamanicarts/manifold` package on [JSR](https://jsr.io/@shamanicarts/manifold) under `@shamanicarts/manifold/ui` — not on npmjs.org.)*
+`manifold-ui` renders the exact same `Presentation` tree as `@shamanicarts/manifold/ui` (shipped in `jsr:@shamanicarts/manifold`) so a single `device.present(ui)` declaration drives both native OS windows and browser views 1:1.
 
 ## Accessibility & Keyboard Controls
 

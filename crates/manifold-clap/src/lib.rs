@@ -287,10 +287,27 @@ unsafe extern "C" fn entry_factory(id: *const c_char) -> *const c_void {
 #[repr(transparent)]
 pub struct Entry(clap_plugin_entry);
 unsafe impl Sync for Entry {}
-#[unsafe(no_mangle)]
-pub static clap_entry: Entry = Entry(clap_plugin_entry {
+
+/// Static CLAP plugin entry descriptor for this build's configured Manifold product.
+pub const CLAP_ENTRY: Entry = Entry(clap_plugin_entry {
     clap_version: CLAP_VERSION,
     init: Some(entry_init),
     deinit: Some(entry_deinit),
     get_factory: Some(entry_factory),
 });
+
+#[cfg(feature = "export-symbols")]
+#[unsafe(no_mangle)]
+pub static clap_entry: Entry = CLAP_ENTRY;
+
+/// Export the CLAP C-ABI `clap_entry` symbol from a downstream `cdylib` crate.
+///
+/// Use with `manifold-clap = { version = "...", default-features = false, features = [...] }`
+/// (or via `manifold_audio::clap::export_clap_plugin!()`).
+#[macro_export]
+macro_rules! export_clap_plugin {
+    () => {
+        #[unsafe(no_mangle)]
+        pub static clap_entry: $crate::Entry = $crate::CLAP_ENTRY;
+    };
+}

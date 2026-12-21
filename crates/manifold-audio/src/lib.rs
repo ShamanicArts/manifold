@@ -12,7 +12,8 @@
 //! - Lean core only: `default-features = false` (links zero pack crates).
 //! - Pick individual packs: `default-features = false, features = ["fx", "spatial"]`.
 //! - Optional host / integration crates: `faust`, `native`, `services`,
-//!   `project-js`, `plugin-host`, `ui`, `native-gui`, or `full`.
+//!   `project-js`, `plugin-host`, `ui`, `ui-app`, `native-gui`, `editor`,
+//!   `clap`, `vst3`, or `full`.
 //!
 //! # Quick start
 //!
@@ -116,6 +117,15 @@ pub use manifold_ui as ui;
 
 #[cfg(feature = "native-gui")]
 pub use manifold_native_gui as native_gui;
+
+#[cfg(feature = "editor")]
+pub use manifold_editor as editor;
+
+#[cfg(feature = "clap")]
+pub use manifold_clap as clap;
+
+#[cfg(feature = "vst3")]
+pub use manifold_vst3 as vst3;
 
 /// Register every official DSP pack enabled by this crate's Cargo features into `registry`.
 #[allow(unused_variables)]

@@ -11,9 +11,9 @@ Any `createEffect` or `createInstrument` module can be packaged into a validated
 ./node_modules/.bin/manifold package instrument.js --out ./dist-pkg \
   --id arts.example.my-synth --name "My Synth" --vendor "My Studio"
 
-# 2. Compile straight into native CLAP + VST3 bundles (auto-discovers Manifold checkout or uses --repo / MANIFOLD_REPO):
-./node_modules/.bin/manifold export instrument.js --out ./dist-plugin --repo /path/to/manifold
-# Optional flags: --format clap,vst3 | --no-web-build | --no-editor | --target <triple> | --json
+# 2. Compile straight into native CLAP + VST3 bundles (standalone via crates.io — zero repo clone needed; pass --repo only to override with a local checkout):
+node ./node_modules/@shamanicarts/manifold/cli.js export instrument.js --out ./dist-plugin
+# Optional flags: --format clap,vst3 | --editor auto|native|webview | --no-editor | --target <triple> | --json
 ```
 
 In JavaScript, you can also build the same validated contracts directly from `@shamanicarts/manifold/package` using `createDevicePackage(device, opts)` and `createPluginExportManifest(opts)`.

@@ -44,6 +44,14 @@ jobs:
           ./scripts/build-wasm.sh
           ./scripts/build-prepared-wasm.sh
 
+      - name: Build & bundle standard WebView editor assets for standalone export
+        run: |
+          npm --prefix packages/manifold ci --no-audit --no-fund
+          npm --prefix web install --no-audit --no-fund
+          npm --prefix web run build:editor
+          mkdir -p packages/manifold/runtime/editor
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json packages/manifold/runtime/editor/
+
       - name: Verify package parity before publish
         run: |
           diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
