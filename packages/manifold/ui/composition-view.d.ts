@@ -1,4 +1,4 @@
-import type { LiveProjectRuntime, LiveRequest } from '@shamanicarts/manifold/live-project';
+import type { LiveProjectRuntime, LiveRequest } from '../live-project.js';
 import type { AudioAnalysis } from './custom-view.js';
 export interface VisualAPI {
   /** A detached render-time observation. Null when disconnected or audio is stopped. */

@@ -1,9 +1,5 @@
-import type {
-  LiveSnapshot,
-  LiveRequest,
-  LiveProjectRuntime,
-} from '@shamanicarts/manifold/live-project';
-import type { WebView, PresentationControl } from '@shamanicarts/manifold/presentation';
+import type { LiveSnapshot, LiveRequest, LiveProjectRuntime } from '../live-project.js';
+import type { WebView, PresentationControl } from '../presentation.js';
 /** Presentation telemetry only. Bands are 32 log-spaced values over 20 Hz–Nyquist, normalized -72…0 dB. */
 export interface AudioAnalysis {
   rms: number;
