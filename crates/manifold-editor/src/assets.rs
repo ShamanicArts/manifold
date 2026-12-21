@@ -61,6 +61,14 @@ pub fn write_embedded_assets(dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| host.split(':').next().unwrap_or(""));
+    matches!(bare, "127.0.0.1" | "localhost" | "::1")
+}
+
 fn mime_for_path(path: &Path) -> &'static str {
     match path.extension().and_then(|s| s.to_str()) {
         Some("html") => "text/html; charset=utf-8",
@@ -107,6 +115,20 @@ impl WebAssetServer {
             while !flag.load(Ordering::Acquire) {
                 match server.recv_timeout(Duration::from_millis(25)) {
                     Ok(Some(request)) => {
+                        let host_ok = request
+                            .headers()
+                            .iter()
+                            .find(|h| h.field.equiv("Host"))
+                            .is_some_and(|h| is_loopback_host(h.value.as_str()));
+                        if !host_ok {
+                            let _ = request.respond(
+                                tiny_http::Response::from_string(
+                                    "Forbidden: loopback Host required",
+                                )
+                                .with_status_code(403),
+                            );
+                            continue;
+                        }
                         let url_path = request.url().split('?').next().unwrap_or("/");
                         let rel = url_path.trim_start_matches('/');
                         let rel = if rel.is_empty() { "index.html" } else { rel };
@@ -185,5 +207,23 @@ mod tests {
         stream.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200"));
         assert!(resp.contains("editor.js"));
+
+        let mut evil = TcpStream::connect(addr).expect("connect to WebAssetServer");
+        evil.write_all(
+            b"GET /index.html HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+        let mut evil_resp = String::new();
+        evil.read_to_string(&mut evil_resp).unwrap();
+        assert!(evil_resp.starts_with("HTTP/1.1 403"), "got: {evil_resp}");
+    }
+
+    #[test]
+    fn loopback_host_rejects_dns_rebinding() {
+        assert!(is_loopback_host("127.0.0.1:4180"));
+        assert!(is_loopback_host("localhost:5173"));
+        assert!(is_loopback_host("[::1]:4180"));
+        assert!(!is_loopback_host("evil.example:4180"));
+        assert!(!is_loopback_host("127.0.0.1.evil.example"));
     }
 }

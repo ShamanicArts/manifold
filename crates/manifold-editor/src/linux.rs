@@ -286,6 +286,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Some("hide") => {
                     let _ = webview.set_visible(false);
                 }
+                Some("resize") => {
+                    let width = command["width"].as_u64().unwrap_or(0).clamp(1, 4096) as u32;
+                    let height = command["height"].as_u64().unwrap_or(0).clamp(1, 4096) as u32;
+                    let _ = webview.set_bounds(wry::Rect {
+                        position: wry::dpi::LogicalPosition::new(0, 0).into(),
+                        size: wry::dpi::LogicalSize::new(width, height).into(),
+                    });
+                }
                 Some("quit") => {
                     gtk::main_quit();
                     return gtk::glib::ControlFlow::Break;

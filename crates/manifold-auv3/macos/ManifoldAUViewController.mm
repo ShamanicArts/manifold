@@ -56,6 +56,16 @@ static void manifold_auv3_gesture_trampoline(void *ctx, const ManifoldAuv3GuiGes
     }
 }
 
+- (void)viewDidLayout {
+    [super viewDidLayout];
+    if (_macosHost && self.view) {
+        NSSize sz = self.view.bounds.size;
+        if (sz.width >= 1.0 && sz.height >= 1.0) {
+            manifold_auv3_macos_view_resize(_macosHost, (uint32_t)sz.width, (uint32_t)sz.height);
+        }
+    }
+}
+
 - (void)handleGuiGesture:(const ManifoldAuv3GuiGesture *)gesture {
     if (!_audioUnit || !gesture) return;
     AUParameter *param = [_audioUnit.parameterTree parameterWithAddress:gesture->address];

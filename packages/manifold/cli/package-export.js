@@ -306,7 +306,7 @@ manifold-vst3 = { version = ${JSON.stringify(cratesVersion)}, default-features =
   }
 
   if (wantAuv3) {
-    const auv3Features = tomlStringArray(pluginFeatures.filter((f) => f !== 'webview-editor'));
+    const auv3Features = tomlStringArray(pluginFeatures);
     await mkdir(join(cargoDir, 'auv3', 'src'), { recursive: true });
     await writeFile(
       join(cargoDir, 'auv3', 'Cargo.toml'),
@@ -331,9 +331,10 @@ struct SyncPtr(*const ());
 unsafe impl Sync for SyncPtr {}
 
 #[used]
-static _MANIFOLD_AUV3_KEEP: [SyncPtr; 3] = [
+static _MANIFOLD_AUV3_KEEP: [SyncPtr; 4] = [
     SyncPtr(manifold_auv3::manifold_auv3_product_name as *const ()),
     SyncPtr(manifold_auv3::manifold_auv3_macos_view_attach as *const ()),
+    SyncPtr(manifold_auv3::manifold_auv3_macos_view_resize as *const ()),
     SyncPtr(manifold_auv3::manifold_auv3_macos_view_detach as *const ()),
 ];
 `,
@@ -770,6 +771,9 @@ export async function cmdExport(positionals, flags) {
       : join(appleDir, 'build-auv3.sh');
     const auv3Out = join(outDir, 'auv3');
     const auv3Args = [auv3Script, manifestPath, '--out', auv3Out];
+    if (includeEditor) {
+      auv3Args.push('--assets-dir', webDist);
+    }
     if (standalone) {
       auv3Args.push(
         '--staticlib',

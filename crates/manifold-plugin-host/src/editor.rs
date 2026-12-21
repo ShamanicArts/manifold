@@ -957,9 +957,12 @@ impl EditorSession {
                 let _ = (bundle, parent, size, creator, on_tick);
                 None
             }
-            EditorBackend::WebView => unsafe {
-                Self::embed(parent, bundle?.assets.clone(), creator, on_tick)
-            },
+            EditorBackend::WebView => {
+                let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
+                let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
+                let assets = bundle.map(|b| b.assets.clone()).unwrap_or_default();
+                unsafe { Self::embed(parent, assets, width, height, creator, on_tick) }
+            }
         }
     }
 
@@ -968,13 +971,15 @@ impl EditorSession {
     pub unsafe fn embed(
         parent: usize,
         assets: PathBuf,
+        width: u32,
+        height: u32,
         creator: bool,
         on_tick: impl Fn() + 'static,
     ) -> Option<Self> {
         #[cfg(feature = "webview-editor")]
         {
             match unsafe {
-                manifold_editor::NativeView::new(parent, assets, WIDTH, HEIGHT, creator, on_tick)
+                manifold_editor::NativeView::new(parent, assets, width, height, creator, on_tick)
             } {
                 Ok(view) => Some(Self {
                     backend: EmbeddedBackend::WebView(view),
@@ -987,7 +992,7 @@ impl EditorSession {
         }
         #[cfg(not(feature = "webview-editor"))]
         {
-            let _ = (parent, assets, creator, on_tick);
+            let _ = (parent, assets, width, height, creator, on_tick);
             None
         }
     }
@@ -1030,6 +1035,12 @@ impl EditorSession {
                 feature = "native-gui"
             ))]
             EmbeddedBackend::Native(editor) => editor.set_focus(focused),
+            #[cfg(feature = "webview-editor")]
+            EmbeddedBackend::WebView(view) => {
+                if focused {
+                    let _ = view.focus();
+                }
+            }
             #[allow(unreachable_patterns)]
             _ => {
                 let _ = focused;
