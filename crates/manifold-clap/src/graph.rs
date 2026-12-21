@@ -599,17 +599,30 @@ impl Instance {
             .awaiting_parameter_restart
             .swap(false, Ordering::AcqRel)
         {
-            let publication = self.publication.lock().unwrap();
+            let publication = self
+                .publication
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             let previous = std::mem::replace(
-                &mut *self.descriptors.lock().unwrap(),
+                &mut *self
+                    .descriptors
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()),
                 publication.committed.descriptors.clone(),
             );
-            *self.values.lock().unwrap() = Arc::clone(&publication.committed.values);
+            *self
+                .values
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) =
+                Arc::clone(&publication.committed.values);
             if let Ok(project) = self
                 .core
                 .parse_project(publication.committed.bytes.as_slice())
             {
-                *self.displays.lock().unwrap() =
+                *self
+                    .displays
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) =
                     host_parameter_displays(&project, &publication.committed.descriptors);
             }
             let removed: Vec<_> = previous
@@ -1913,15 +1926,16 @@ unsafe extern "C" fn process(
     } else {
         None
     };
-    if let Some(channels) = &io_channels
-        && current
-            .io_buffers
-            .as_ref()
-            .unwrap()
+    if let Some(channels) = &io_channels {
+        let Some(io_buffers) = current.io_buffers.as_ref() else {
+            return CLAP_PROCESS_ERROR;
+        };
+        if io_buffers
             .validate_buffers(channels, channels, block.frames_count as usize)
             .is_err()
-    {
-        return CLAP_PROCESS_ERROR;
+        {
+            return CLAP_PROCESS_ERROR;
+        }
     }
     instance.publish();
     let pointer = instance.current.load(Ordering::Acquire);
@@ -2004,8 +2018,11 @@ unsafe extern "C" fn process(
         block.frames_count as usize,
     );
     let rendered = if let Some(channels) = &io_channels {
+        let Some(io_buffers) = runtime.io_buffers.as_mut() else {
+            return CLAP_PROCESS_ERROR;
+        };
         unsafe {
-            runtime.io_buffers.as_mut().unwrap().render_buffers(
+            io_buffers.render_buffers(
                 &mut runtime.prepared.processor,
                 channels,
                 channels,
@@ -2015,11 +2032,14 @@ unsafe extern "C" fn process(
             )
         }
     } else {
+        let Some(output) = output else {
+            return CLAP_PROCESS_ERROR;
+        };
         let raw = RawHostBlock {
             frames: block.frames_count as usize,
             main: unsafe { channels(block.audio_inputs, block.audio_inputs_count, 0) },
             sidechain: unsafe { channels(block.audio_inputs, block.audio_inputs_count, 1) },
-            output: output.unwrap(),
+            output,
             events: &runtime.events,
             automation: &runtime.automation,
         };

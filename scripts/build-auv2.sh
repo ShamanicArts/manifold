@@ -127,7 +127,8 @@ const lines = {
   SUBTYPE: subtype,
   DERIVED_MANUFACTURER: derived ? '1' : '0',
 };
-for (const [key, value] of Object.entries(lines)) console.log(`${key}=${JSON.stringify(value)}`);
+const shQuote = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+for (const [key, value] of Object.entries(lines)) console.log(`${key}=${shQuote(value)}`);
 EOF
 }
 eval "$(read_manifest)"

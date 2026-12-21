@@ -107,13 +107,13 @@ function findManifoldRepo(explicitRepo) {
   return null;
 }
 
-function plistXml(manifest, ext) {
+function plistXml(manifest, ext, executableName) {
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleExecutable</key><string>${esc(manifest.name)}</string>
+  <key>CFBundleExecutable</key><string>${esc(executableName)}</string>
   <key>CFBundleIdentifier</key><string>${esc(manifest.id)}.${ext}</string>
   <key>CFBundleName</key><string>${esc(manifest.name)}</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
@@ -674,7 +674,7 @@ export async function cmdExport(positionals, flags) {
         join(buildDir, `lib${clapCrateStem}.dylib`),
         join(bundle, 'Contents', 'MacOS', safeName),
       );
-      await writeFile(join(bundle, 'Contents', 'Info.plist'), plistXml(manifest, 'clap'));
+      await writeFile(join(bundle, 'Contents', 'Info.plist'), plistXml(manifest, 'clap', safeName));
       artifacts.clap = bundle;
       if (includeEditor) assetDestinations.push(join(bundle, 'Contents', 'Resources', 'assets'));
     } else {
@@ -704,7 +704,10 @@ export async function cmdExport(positionals, flags) {
     await mkdir(binDir, { recursive: true });
     await copyFile(join(buildDir, libName), join(binDir, moduleFile));
     if (isApple) {
-      await writeFile(join(vstBundle, 'Contents', 'Info.plist'), plistXml(manifest, 'vst3'));
+      await writeFile(
+        join(vstBundle, 'Contents', 'Info.plist'),
+        plistXml(manifest, 'vst3', safeName),
+      );
     }
     if (includeEditor && isLinux) {
       const ed = join(binDir, 'manifold-editor');
@@ -819,14 +822,18 @@ export async function cmdExport(positionals, flags) {
       await mkdir(clapDir, { recursive: true });
       const dst = join(clapDir, basename(artifacts.clap));
       await cp(artifacts.clap, dst, { recursive: true, force: true });
-      if (isLinux && includeEditor) {
+      if ((isLinux || isWindows) && includeEditor) {
         const siblingEditor = join(outDir, 'manifold-editor');
         const siblingAssets = join(outDir, 'assets');
-        if (existsSync(siblingEditor)) {
+        const siblingLoader = join(outDir, 'WebView2Loader.dll');
+        if (isLinux && existsSync(siblingEditor)) {
           await cp(siblingEditor, join(clapDir, 'manifold-editor'), { force: true });
         }
         if (existsSync(siblingAssets)) {
           await cp(siblingAssets, join(clapDir, 'assets'), { recursive: true, force: true });
+        }
+        if (isWindows && existsSync(siblingLoader)) {
+          await cp(siblingLoader, join(clapDir, 'WebView2Loader.dll'), { force: true });
         }
       }
       installed.clap = dst;
@@ -836,6 +843,16 @@ export async function cmdExport(positionals, flags) {
       const dst = join(vst3Dir, basename(artifacts.vst3));
       await cp(artifacts.vst3, dst, { recursive: true, force: true });
       installed.vst3 = dst;
+    }
+    if (artifacts.auv2 && isApple) {
+      const compSrc = join(artifacts.auv2, `${safeName}.component`);
+      if (existsSync(compSrc)) {
+        const auDir = join(home, 'Library', 'Audio', 'Plug-Ins', 'Components');
+        await mkdir(auDir, { recursive: true });
+        const dst = join(auDir, `${safeName}.component`);
+        await cp(compSrc, dst, { recursive: true, force: true });
+        installed.auv2 = dst;
+      }
     }
   }
 

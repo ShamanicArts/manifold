@@ -197,8 +197,8 @@ publish_one() {
         cat "$log_file" >&2
         return 1
       fi
-      echo "RATE  ${crate} rate-limited by crates.io; sleeping 610s before retry..."
-      sleep 610
+      echo "RATE  ${crate} rate-limited by crates.io; sleeping 70s before retry..."
+      sleep 70
       continue
     fi
 

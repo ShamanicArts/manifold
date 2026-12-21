@@ -7,7 +7,7 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 rust-version = "1.88"
-version = "0.2.36"
+version = "0.2.37"
 license = "MIT"
 
 [profile.release]
