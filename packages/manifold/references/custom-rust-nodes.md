@@ -1,6 +1,6 @@
 # Custom Rust DSP Nodes Reference
 
-External Rust DSP nodes compile with **stable Rust** to standalone dynamic `.wasm` modules (`manifold-node-v1`) that load directly into stock `manifold.wasm` in browsers (plain HTTP & iframes), Node (`npx manifold render --module`), and native CLAP/VST3/Rust hosts — **no rebuilding `manifold.wasm`, no Rust nightly, no COOP/COEP required.**
+External Rust DSP nodes compile with **stable Rust** to standalone dynamic `.wasm` modules (`manifold-node-v1`) that load directly into stock `manifold.wasm` in browsers (plain HTTP & iframes), Node (`./node_modules/.bin/manifold render --module`), and native CLAP/VST3/Rust hosts — **no rebuilding `manifold.wasm`, no Rust nightly, no COOP/COEP required.**
 
 ---
 
@@ -13,7 +13,7 @@ Depend ONLY on the lightweight **`manifold-node`** crate (not the full `manifold
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { path = "../manifold/crates/manifold-node" }
+manifold-node = "0.2" # from crates.io (or `{ path = "../manifold/crates/manifold-node" }` in a local checkout)
 ```
 
 ### Imports & Limits
@@ -186,7 +186,7 @@ fn main() {
 }
 ```
 ```bash
-# 1. Emit spec.json (run before `npx manifold inspect effect.js`)
+# 1. Emit spec.json (run before `./node_modules/.bin/manifold inspect effect.js`)
 cargo run --example emit_spec
 
 # 2. Build standalone dynamic .wasm module with STABLE Rust (no nightly, no COOP/COEP!)
@@ -222,10 +222,10 @@ export default fx;
 ### Headless CLI Render & Browser Hosting (Zero Runtime Rebuild)
 ```bash
 # Validate topology & control ranges:
-npx manifold inspect effect.js
+./node_modules/.bin/manifold inspect effect.js
 
 # Render real audio headlessly through stock manifold.wasm + your dynamic .wasm module:
-npx manifold render effect.js --module ./acme_clip.wasm --input sine --compare drive=1:10
+./node_modules/.bin/manifold render effect.js --module ./acme_clip.wasm --input sine --compare drive=1:10
 ```
 
 In the browser (plain HTTP, iframes, or Studio — no COOP/COEP needed):

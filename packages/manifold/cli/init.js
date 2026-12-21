@@ -1,7 +1,11 @@
 // `manifold init`: scaffold a starter effect or instrument project.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
+
+const PKG_VERSION = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version;
 
 export async function cmdInit(positionals, flags) {
   if (flags.help || !positionals[0]) {
@@ -164,12 +168,10 @@ export default fx;
       preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
     },
     dependencies: {
-      '@shamanicarts/manifold':
-        'https://github.com/ShamanicArts/manifold/releases/download/v0.2.10/shamanicarts-manifold-0.2.10.tgz',
+      '@shamanicarts/manifold': `https://github.com/ShamanicArts/manifold/releases/download/v${PKG_VERSION}/shamanicarts-manifold-${PKG_VERSION}.tgz`,
       ...(withWeb
         ? {
-            '@shamanicarts/manifold-ui-web':
-              'https://github.com/ShamanicArts/manifold/releases/download/v0.2.10/shamanicarts-manifold-ui-web-0.2.10.tgz',
+            '@shamanicarts/manifold-ui-web': `https://github.com/ShamanicArts/manifold/releases/download/v${PKG_VERSION}/shamanicarts-manifold-ui-web-${PKG_VERSION}.tgz`,
           }
         : {}),
     },
@@ -474,7 +476,7 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   if (withWeb) console.log(`  - index.html (Manifold House UI${isRack ? ' + Rack' : ''})`);
   console.log(`  - package.json`);
   console.log(
-    `\nNext:\n  npx manifold inspect ${join(dir, deviceFile)}\n  npx manifold render ${join(dir, deviceFile)}\n  npx manifold preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
+    `\nNext:\n  ./node_modules/.bin/manifold inspect ${join(dir, deviceFile)}\n  ./node_modules/.bin/manifold render ${join(dir, deviceFile)}\n  ./node_modules/.bin/manifold preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
   );
   return 0;
 }

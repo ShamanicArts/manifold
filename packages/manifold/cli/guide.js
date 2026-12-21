@@ -170,7 +170,7 @@ Presets automatically flow into:
   });
 
   // Scaffold a complete Manifold House UI web page in one command:
-  //   npx manifold init my-synth --instrument --web
+  //   ./node_modules/.bin/manifold init my-synth --instrument --web
 
   // Clean teardown:
   view.dispose();

@@ -117,6 +117,13 @@ cargo check -p manifold-core --no-default-features
 ./scripts/build-vst3.sh
 ```
 
+### Release Cycle Checklist (Mandatory on Every `vX.Y.Z` Release)
+Manifold distributes **Rust crates on crates.io** and **JS/TS packages strictly as GitHub Release `.tgz` tarballs** — **never** on npmjs.org. A release is **not** finished until every step below is done:
+1. Bump workspace `Cargo.toml`, internal crate dependency versions, and `packages/*/package.json` to `X.Y.Z`.
+2. Update the `vX.Y.Z` GitHub Release tarball URLs across `README.md`, `docs/authoring.md`, `packages/manifold/README.md`, `packages/manifold-ui-web/README.md`, `skills/manifold/SKILL.md`, and `packages/manifold/SKILL.md` (keeping `skills/manifold` and `packages/manifold` byte-identical; never write bare `npx manifold` or imply npmjs.org publication).
+3. Run the verification checks above, tag `vX.Y.Z`, push to `main`, and publish the GitHub Release with both `.tgz` tarballs + native Linux artifacts.
+4. Publish all 21 library crates to crates.io in topological order via `./scripts/publish-crates.sh` and verify `manifold-audio`, `manifold-core`, `manifold-ui`, and `manifold-native-gui` resolve at `X.Y.Z` on crates.io.
+
 Write tests that verify real behavior someone depends on (audio output, state round-trip, real-time safety, port routing, rejection of invalid edits) — not brittle snapshots of incidental implementation details.
 
 ---
