@@ -1,6 +1,5 @@
 // @ts-self-types="./node-sources.d.ts"
 import { parse } from 'acorn';
-import { expandComposition } from './composition-graph.js';
 
 // Navigation metadata only. Never execute source or infer new graph authority.
 let cachedSource, cachedTree, cachedIndex;
@@ -142,68 +141,9 @@ export function nodeDeclaration(source, node, graph, declarationPath) {
 }
 
 /** Shared source relationships for native, browser, and agent inspection. */
-export function describeNodeSources(source, graph, composition, definitions) {
+export function describeNodeSources(source, graph) {
   const links = {};
   for (const node of graph.signal.nodes) links[node.id] = [nodeDeclaration(source, node, graph)];
-  const objects = expandComposition(composition).objects;
-  for (const node of objects) {
-    const definition = definitions.find((d) => d.id === node.definition);
-    if (definition.implementation.kind === 'parameter') {
-      const endpoint = graph.endpoints.find(
-        (endpoint) => endpoint.path === definition.implementation.path,
-      );
-      const target = graph.signal.nodes.find((node) => node.id === endpoint?.nodeId);
-      links[node.id] = target
-        ? [nodeDeclaration(source, target, graph)]
-        : [{ role: 'declaration', label: 'Control source', path: '/project.mjs' }];
-      continue;
-    }
-    if (definition.implementation.kind === 'visual-primitive') {
-      links[node.id] = [
-        { role: 'definition', label: 'Image graph definition', path: '/composition.json' },
-        ...(definition.implementation.frames ?? []).map((path) => ({
-          role: 'asset',
-          label: 'Image frame',
-          path,
-        })),
-      ];
-      continue;
-    }
-    if (definition.implementation.kind === 'composition' || node.interface) {
-      links[node.id] = [
-        {
-          role: 'definition',
-          label: 'Graph definition',
-          path: '/composition.json',
-          sharedInstances: objects.filter((n) => !n.interface && n.definition === node.definition)
-            .length,
-        },
-      ];
-      continue;
-    }
-    const entry = definition.implementation.entry;
-    const paths = [
-      entry,
-      ...Object.keys(definition.sources)
-        .filter((path) => path !== entry)
-        .sort(),
-    ];
-    links[node.id] = paths.map((path) => ({
-      role: path === entry ? 'definition' : 'helper',
-      label: path === entry ? 'Definition' : 'Imported helper',
-      path,
-      sharedInstances: objects.filter(
-        (instance) =>
-          !instance.interface &&
-          definitions.find((d) => d.id === instance.definition)?.sources[path] !== undefined,
-      ).length,
-    }));
-    links[node.id].push({
-      role: 'instance',
-      label: 'Instance settings',
-      path: '/composition.json',
-    });
-  }
   return links;
 }
 

@@ -6,7 +6,6 @@ export { mountCompactSlider } from './compact-slider.js';
 export { mountControlPanel, placeProjectedPanel } from './control-panel.js';
 export { mountFilterResponse } from './filter.js';
 export { mountKeyboard } from './keyboard.js';
-export { imagePixelPoint, imagePixelRect, followTelemetry } from './diegetic.js';
 export {
   THEME_PRESETS,
   createTheme,

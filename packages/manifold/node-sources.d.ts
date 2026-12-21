@@ -1,5 +1,4 @@
 import type { GraphWorkspaceProject } from './graph-workspace.js';
-import type { Composition, VisualDefinition } from './composition.js';
 /** Type definition for Manifold node source. */
 export interface NodeSource {
   role: string;
@@ -20,8 +19,6 @@ export function nodeDeclaration(
 export function describeNodeSources(
   source: string,
   graph: GraphWorkspaceProject,
-  composition: Composition,
-  definitions: (VisualDefinition & { sources: Record<string, string> })[],
 ): Record<string, NodeSource[]>;
 /** Manifold helper function `sourceSelection` (source selection). */
 export function sourceSelection(

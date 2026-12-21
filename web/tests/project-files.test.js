@@ -19,7 +19,6 @@ test('project files survive save, restore and undo without publishing an audio g
   const saved=runtime.save();
   const detached = runtime.save();
   detached.files[0].content = 'Changed outside the runtime';
-  detached.composition.nodes.push({id:123});
   detached.view.length = 0;
   assert.deepEqual(runtime.save(), saved, 'Saved objects must remain detached from accepted state');
   const reopened=new LiveProjectRuntime(null,saved.source,saved);

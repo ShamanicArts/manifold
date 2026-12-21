@@ -3,8 +3,6 @@
  * @module
  */
 
-export { compositionOrder } from './composition.js';
-export type { CompositionGraph } from './composition.js';
 export { evaluateProjectModules, prepareProjectModules } from './project-modules.js';
 export { projectFileDataUrl } from './project-files.js';
 export { validateWebView } from './web-view.js';

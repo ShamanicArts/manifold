@@ -5,7 +5,6 @@ import web from './package.json' with { type: 'json' };
 const v = manifold.version;
 const mod = (load) => ({ version: v, load });
 const panel = mod(() => import('@shamanicarts/manifold/ui/control-panel'));
-const diegetic = mod(() => import('@shamanicarts/manifold/ui/diegetic'));
 const kit = mod(() => import('@shamanicarts/manifold/ui'));
 const theme = mod(() => import('@shamanicarts/manifold/ui/theme'));
 const widgets = mod(() => import('@shamanicarts/manifold/ui/widgets'));
@@ -24,7 +23,6 @@ const chordPads = mod(() => import('@shamanicarts/manifold/ui/chord-pads'));
 const grid = mod(() => import('@shamanicarts/manifold/ui/grid'));
 const rack = mod(() => import('@shamanicarts/manifold/ui/rack'));
 const bind = mod(() => import('@shamanicarts/manifold/ui/bind'));
-const compositionView = mod(() => import('@shamanicarts/manifold/ui/composition-view'));
 const styles = mod(() => import('@shamanicarts/manifold/ui/styles'));
 const icons = mod(() => import('@shamanicarts/manifold/ui/icons'));
 const a11y = mod(() => import('@shamanicarts/manifold/ui/a11y'));
@@ -34,7 +32,6 @@ export const editorModules = {
   // Canonical unified @shamanicarts/manifold/ui* specifiers
   '@shamanicarts/manifold/ui': kit,
   '@shamanicarts/manifold/ui/control-panel': panel,
-  '@shamanicarts/manifold/ui/diegetic': diegetic,
   '@shamanicarts/manifold/ui/theme': theme,
   '@shamanicarts/manifold/ui/widgets': widgets,
   '@shamanicarts/manifold/ui/slider': slider,
@@ -52,7 +49,6 @@ export const editorModules = {
   '@shamanicarts/manifold/ui/grid': grid,
   '@shamanicarts/manifold/ui/rack': rack,
   '@shamanicarts/manifold/ui/bind': bind,
-  '@shamanicarts/manifold/ui/composition-view': compositionView,
   '@shamanicarts/manifold/ui/styles': styles,
   '@shamanicarts/manifold/ui/icons': icons,
   '@shamanicarts/manifold/ui/a11y': a11y,

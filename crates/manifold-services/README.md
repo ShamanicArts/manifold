@@ -12,7 +12,7 @@ saved in `liveAuthoring.network`; operating-system handles are never saved.
 
 ## Running the example
 
-Start the local service bridge and web preview (`cargo run --release -p manifold-services -- 127.0.0.1:4180` and `npm --prefix web run preview -- --port 4174`), then open the `network-services` example in the local handbook.
+Start the local service bridge and web preview (`cargo run --release -p manifold-services -- 127.0.0.1:4180` and `npm --prefix web run preview -- --port 4174`), then run [`packages/manifold/examples/network-instrument.js`](../../packages/manifold/examples/network-instrument.js) with `manifold preview`.
 
 Start audio, then Connect networking. Actual TCP, UDP, OSC and OSCQuery addresses
 appear. Use `examples/network-controller.py` with the desired address to change

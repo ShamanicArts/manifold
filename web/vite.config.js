@@ -1,8 +1,6 @@
 import { defineConfig } from "vite";
 import { resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { liveProjectBridge } from './live-project-bridge.js';
-import { pluginExportBridge } from './plugin-export-bridge.js';
 
 function manifoldRuntimeAssets() {
   const runtimeDir = resolve(import.meta.dirname, '../packages/manifold/runtime');
@@ -10,7 +8,7 @@ function manifoldRuntimeAssets() {
     ['/manifold.wasm', { file: resolve(runtimeDir, 'manifold.wasm'), name: 'manifold.wasm', mime: 'application/wasm' }],
     ['/manifold-prepared.wasm', { file: resolve(runtimeDir, 'manifold-prepared.wasm'), name: 'manifold-prepared.wasm', mime: 'application/wasm' }],
     // Every modular pack built by scripts/build-wasm.sh.
-    ...['fx', 'synth', 'spectral', 'main', 'sampler', 'looper', 'tape', 'analysis'].map((pack) => [`/packs/manifold-${pack}.wasm`, {
+    ...['fx', 'synth', 'spatial', 'daw', 'compose', 'spectral', 'main', 'sampler', 'looper', 'tape', 'analysis'].map((pack) => [`/packs/manifold-${pack}.wasm`, {
       file: resolve(runtimeDir, `packs/manifold-${pack}.wasm`),
       name: `packs/manifold-${pack}.wasm`,
       mime: 'application/wasm',
@@ -62,7 +60,7 @@ const allowedHosts = process.env.MANIFOLD_ALLOWED_HOSTS
   : undefined;
 
 export default defineConfig({
-  plugins: [manifoldRuntimeAssets(), crossOriginIsolation(), pluginExportBridge(), liveProjectBridge()],
+  plugins: [manifoldRuntimeAssets(), crossOriginIsolation()],
   server: {
     ...(allowedHosts ? { allowedHosts } : {}),
     fs: {

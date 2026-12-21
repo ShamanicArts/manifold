@@ -136,7 +136,6 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold/ui/rack": "/node_modules/@shamanicarts/manifold/ui/rack.js",
     "@shamanicarts/manifold/ui/slider": "/node_modules/@shamanicarts/manifold/ui/compact-slider.js",
     "@shamanicarts/manifold/ui/dropdown": "/node_modules/@shamanicarts/manifold/ui/dropdown.js",
-    "@shamanicarts/manifold/ui/diegetic": "/node_modules/@shamanicarts/manifold/ui/diegetic.js",
     "@shamanicarts/manifold/ui/control-panel": "/node_modules/@shamanicarts/manifold/ui/control-panel.js",
     "@shamanicarts/manifold/ui/icons": "/node_modules/@shamanicarts/manifold/ui/icons.js",
     "@shamanicarts/manifold/ui/a11y": "/node_modules/@shamanicarts/manifold/ui/a11y.js"
@@ -146,7 +145,7 @@ When serving plain HTML without a bundler:
 <link rel="stylesheet" href="/node_modules/@shamanicarts/manifold/ui/project-view.css">
 ```
 
-Importing `@shamanicarts/manifold/ui`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/bind`, `/grid`, `/rack`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
+Importing `@shamanicarts/manifold/ui`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/bind`, `/grid`, `/rack`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
@@ -165,7 +164,7 @@ If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl,
    - Both Browser and Native plug-ins support live presets, A/B compare, live theme switching, real-time stereo audio scope/FFT/vectorscope telemetry, and playable MIDI from composed pads and keyboards into the audio thread.
 2. **Opt-in Custom Web / Canvas / 3D Face (`device.webView({ role, height, dependencies, layout, source })`):**
    - Use ONLY when opting into external web technologies (Three.js, bespoke CSS/SVG/Canvas, custom 3D scenes) that should ship inside exported CLAP/VST3/AUv3 plug-ins (`manifold export device.js --editor auto` / `--editor webview`).
-   - All `@shamanicarts/manifold/ui` subpaths (`/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/daw-widgets`, `/chord-pads`, `/grid`, `/rack`, `/bind`, `/control-panel`, `/diegetic`, `/composition-view`) and `three` are resolved offline through `web/editor-modules.js` and bundled into the plug-in.
+   - All `@shamanicarts/manifold/ui` subpaths (`/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/daw-widgets`, `/chord-pads`, `/grid`, `/rack`, `/bind`, `/control-panel`) and `three` are resolved offline through `web/editor-modules.js` and bundled into the plug-in.
 3. **Standalone browser apps (`index.html`):**
    - If you are building a standalone browser page that is NOT exported as a native plug-in (or wrapping an app-level MIDI/sync shell around `mountDeviceView`), default to the **Manifold UI Kit** (`@shamanicarts/manifold/ui/project-view.css` + `@shamanicarts/manifold/ui`) for **every control on the page**. Never mix unstyled browser `<input type="range">`, raw radios/checkboxes, raw `<input type="number">`, or unstyled `<select>` elements alongside Manifold widgets.
 
@@ -241,11 +240,9 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 | Color-coded scale chord pad grid & Keyboard ↔ Pads deck | `mountChordPads` & `mountPerformanceDeck` (`chord-pads`, Root/Scale/Chord Set, Roman degrees, QWERTY + hold refcounting) | Hardcoded chord buttons |
 | Automatic Device face (presets, grouped controls, keyboard) | `mountDeviceView` (`project-view.css`) | Rebuilding sync by hand |
 
-### Diegetic Artwork & Projected 3D Panels (Already Built-In)
+### Projected Control Panels
 
-When an artist wants a **bespoke painted, skeuomorphic, or 3D instrument face** (like the bundled Orbit example), `@shamanicarts/manifold/ui` ships the renderer-neutral bridge:
-- **`@shamanicarts/manifold/ui/diegetic`:** `imagePixelPoint(x, y, imgW, imgH, worldW, worldH)`, `imagePixelRect(...)`, and `followTelemetry(current, target, dt, response)` map painted artwork pixel anchors onto world-space interactive controls bound to graph parameters.
-- **`@shamanicarts/manifold/ui/control-panel`:** `mountControlPanel` + `placeProjectedPanel(el, corners, { width, height })` project live accessible Manifold controls onto an angled 3D/artwork panel via CSS `matrix3d` homography.
+- **`@shamanicarts/manifold/ui/control-panel`:** `mountControlPanel` + `placeProjectedPanel(el, corners, { width, height })` project live accessible Manifold controls onto an angled custom panel via CSS `matrix3d` homography.
 
 ### Quick Example: Theme + Settings + Live Device Face
 

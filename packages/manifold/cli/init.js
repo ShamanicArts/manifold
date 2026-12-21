@@ -179,7 +179,6 @@ export default fx;
     "@shamanicarts/manifold/rack": "/node_modules/@shamanicarts/manifold/rack.js",
     "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
     "@shamanicarts/manifold/presentation": "/node_modules/@shamanicarts/manifold/presentation.js",
-    "@shamanicarts/manifold/visual-primitives": "/node_modules/@shamanicarts/manifold/visual-primitives.js",
     "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
     "@shamanicarts/manifold/ui": "/node_modules/@shamanicarts/manifold/ui/index.js",
     "@shamanicarts/manifold/ui/styles": "/node_modules/@shamanicarts/manifold/ui/styles.js",

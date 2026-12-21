@@ -26,12 +26,6 @@ import { exposeStudioParameter, editStudioLayout } from './studio-source.js';
 import { planDeviceEdit } from './device-source.js';
 import { describeNodeSources, nodeDeclaration } from './node-sources.js';
 import { audioGraphPresentation } from './audio-graphs.js';
-import {
-  emptyComposition,
-  validateComposition,
-  editComposition,
-  compositionPresentation,
-} from './composition.js';
 
 const copy = (value) => structuredClone(value);
 const metadataEditToken = Symbol('studio metadata edit');
@@ -553,28 +547,6 @@ export function evaluateProjectSource(source, { previous } = {}) {
   };
 }
 
-// Observations sample a running presentation at a lower cadence than gestures.
-// Only changes to its objects, scripts or wiring invalidate the previous sample.
-function observationStructure(presentation) {
-  const execution = presentation.presentationExecution;
-  return JSON.stringify({
-    nodes: execution.nodes.map(({ id, path, definition }) => ({ id, path, definition })),
-    connections: execution.connections,
-    compositeOutputs: execution.compositeOutputs,
-    compositeMembers: execution.compositeMembers,
-    definitions: presentation.visualDefinitions
-      .filter((d) => d.implementation.kind !== 'composition')
-      .map(({ id, implementation, sources, inputs, outputs, preview }) => ({
-        id,
-        implementation,
-        sources,
-        inputs,
-        outputs,
-        preview,
-      })),
-  });
-}
-
 /** One accepted live project shared by UI, source editor and structured agent tools. */
 export class LiveProjectRuntime {
   #onEvent;
@@ -588,11 +560,7 @@ export class LiveProjectRuntime {
   #webView;
   #editorGraph;
   #files = [];
-  #composition = emptyComposition();
-  #visualPresentation;
   #sourceIndex;
-  #observationRevision = 0;
-  #observationStructure;
   #host;
   #graph;
   #source;
@@ -623,11 +591,8 @@ export class LiveProjectRuntime {
     this.#source = source;
     this.#view = validateView(saved?.view ? copy(saved.view) : result.view, this.project);
     this.#files = validateProjectFiles(saved?.files ?? []);
-    this.#composition = validateComposition(saved?.composition, this.#files, this.project);
-    this.#visualPresentation = compositionPresentation(this.#composition, this.#files);
-    this.#observationStructure = observationStructure(this.#visualPresentation);
     // Every publication carries the same accepted document metadata. Host
-    // saves must not lose files/composition during unrelated DSP edits.
+    // saves must not lose project files during unrelated DSP edits.
     if (host)
       this.#host = {
         ...Object.fromEntries(
@@ -646,7 +611,6 @@ export class LiveProjectRuntime {
               replaceGraph: (graph, metadata) =>
                 host.replaceGraph(graph, {
                   files: this.#files,
-                  composition: this.#composition,
                   ...metadata,
                 }),
             }
@@ -656,7 +620,6 @@ export class LiveProjectRuntime {
               updateMetadata: (graph, metadata) =>
                 host.updateMetadata(graph, {
                   files: this.#files,
-                  composition: this.#composition,
                   ...metadata,
                 }),
             }
@@ -765,24 +728,16 @@ export class LiveProjectRuntime {
     if (
       !this.#sourceIndex ||
       this.#sourceIndex.source !== this.#source ||
-      this.#sourceIndex.visual !== this.#visualPresentation ||
       this.#sourceIndex.key !== key
     ) {
       this.#sourceIndex = {
         source: this.#source,
-        visual: this.#visualPresentation,
         key,
-        links: describeNodeSources(
-          this.#source,
-          graph,
-          this.#composition,
-          this.#visualPresentation.visualDefinitions,
-        ),
+        links: describeNodeSources(this.#source, graph),
       };
     }
     return copy({
       revision: this.#revision,
-      observationRevision: this.#observationRevision,
       source: this.#source,
       graph,
       ...audio,
@@ -794,40 +749,6 @@ export class LiveProjectRuntime {
       },
       webView: this.#webView,
       editorGraph: this.#editorGraph,
-      composition: this.#composition,
-      ...this.#visualPresentation,
-      componentReferences: this.#visualPresentation.componentNodes
-        .filter((node) => node.referencePath)
-        .flatMap((node) => {
-          const endpoint = graph.endpoints?.find(
-            (parameter) => parameter.path === node.referencePath,
-          );
-          const source = audio.audioNodes.find((item) => item.id === endpoint?.nodeId);
-          const label = source?.parameters.find(
-            (parameter) => parameter.path === node.referencePath,
-          )?.label;
-          return source
-            ? [
-                {
-                  from: source.id,
-                  to: node.id,
-                  label: label || node.referencePath,
-                  path: node.referencePath,
-                },
-              ]
-            : [];
-        }),
-      componentEdges: this.#visualPresentation.componentEdges.map((edge) =>
-        edge.from === graph.signal.nodes.find((n) => n.type === 'output')?.id && graph.signal.io
-          ? {
-              ...edge,
-              from:
-                audio.audioNodes.find(
-                  (n) => n.instance === `/@outputs/${graph.signal.io.outputs[0]?.id}`,
-                )?.id ?? edge.from,
-            }
-          : edge,
-      ),
       files: this.#fileManifest(),
       network: this.#network,
       view: this.#view,
@@ -931,9 +852,6 @@ export class LiveProjectRuntime {
             ),
         ),
     );
-    // Compile restored modules before publication, under the authoring budget.
-    // Acknowledgement only adopts the already-prepared state, like file edits.
-    const visualPresentation = compositionPresentation(previous.composition, previous.files);
     const filesOnly =
       previous.source === this.#source &&
       JSON.stringify(graph.toProject()) === JSON.stringify(now) &&
@@ -948,7 +866,6 @@ export class LiveProjectRuntime {
         (await publish(graph.toProject(), {
           source: previous.source,
           files: previous.files,
-          composition: previous.composition,
           view: previous.view,
           eventState: previous.eventState,
           eventStateSchema: previous.eventStateSchema,
@@ -964,8 +881,6 @@ export class LiveProjectRuntime {
     this.#paint = result.paint;
     this.#webView = result.webView;
     this.#editorGraph = result.editorGraph;
-    this.#composition = previous.composition;
-    this.#adoptPresentation(visualPresentation);
     this.#onControl = result.onControl;
     this.#network = previous.network ?? result.network;
     this.#declaredNetwork = result.network;
@@ -985,7 +900,6 @@ export class LiveProjectRuntime {
       source: this.#source,
       graph: this.project,
       files: this.#files,
-      composition: copy(this.#composition),
       view: copy(this.#view),
       network: copy(this.#network),
       authored: this.#authored,
@@ -1051,38 +965,17 @@ export class LiveProjectRuntime {
             },
           ]
         : []),
-      {
-        path: '/composition.json',
-        mediaType: 'application/json',
-        virtual: true,
-        bytes: JSON.stringify(this.#composition).length,
-      },
     ];
   }
 
-  #adoptPresentation(presentation, force = false) {
-    const structure = observationStructure(presentation);
-    if (force || structure !== this.#observationStructure)
-      this.#observationRevision = this.#revision + 1;
-    this.#observationStructure = structure;
-    this.#visualPresentation = presentation;
-  }
-
-  async #acceptComposition(composition, files, origin, operation) {
-    const next = validateComposition(composition, files, this.project);
-    const presentation = compositionPresentation(next, files);
+  async #acceptFiles(files, origin, operation) {
     const { graph, ...metadata } = this.save();
     if (this.#host?.ready && this.#host.updateMetadata) {
-      if (
-        (await this.#host.updateMetadata(graph, { ...metadata, files, composition: next })) ===
-        false
-      )
+      if ((await this.#host.updateMetadata(graph, { ...metadata, files })) === false)
         failure('host-rejected', 'Host rejected project metadata');
     }
     this.#remember();
-    this.#composition = next;
     this.#files = files;
-    this.#adoptPresentation(presentation);
     this.#revision++;
     this.#emit({ origin, operation, publicationMs: 0 });
     return this.snapshot();
@@ -1100,13 +993,6 @@ export class LiveProjectRuntime {
     if (operation === 'file.list') return this.#fileManifest();
     if (operation === 'file.read') {
       const path = projectFilePath(args.path);
-      if (path === '/composition.json')
-        return {
-          path,
-          mediaType: 'application/json',
-          encoding: 'utf8',
-          content: JSON.stringify(this.#composition, null, 2),
-        };
       if (path === '/audio-graphs.json')
         return {
           path,
@@ -1143,7 +1029,6 @@ export class LiveProjectRuntime {
           version: 1,
           source: this.#source,
           files: copy(this.#files),
-          composition: copy(this.#composition),
           ...(this.#network ? { network: this.#network } : {}),
           view: copy(this.#view),
           eventState: copy(this.#eventState),
@@ -1157,120 +1042,19 @@ export class LiveProjectRuntime {
       );
     }
     this.#label = args.semanticOperation ?? operation;
-    if (operation.startsWith('component.')) {
-      // Canvas child handles resolve to definition-local IDs. Public callers may
-      // instead pass an explicit definition scope and its saved local IDs.
-      if (!args.scope && args.id !== undefined) {
-        const node = this.#visualPresentation.componentNodes.find((node) => node.id === args.id);
-        if (node?.ownerDefinition)
-          args = { ...args, id: node.localId, scope: node.ownerDefinition };
-      }
-      const next = editComposition(this.#composition, this.#files, this.project, {
-        operation,
-        ...args,
-      });
-      return this.#acceptComposition(next.composition, next.files, origin, operation);
-    }
-    // Shared canvas commands retain their domain; visual wires never enter DSP.
-    if (operation.startsWith('graph.')) {
-      if (operation === 'graph.group' && Array.isArray(args.paths)) {
-        const nodes = args.paths.map((path) =>
-          this.#visualPresentation.componentNodes.find((node) => node.instance === path),
-        );
-        const first = nodes.find(Boolean);
-        if (first) {
-          if (
-            nodes.some(
-              (node) =>
-                !node ||
-                node.implementationKind.startsWith('interface-') ||
-                node.scope !== first.scope,
-            )
-          )
-            failure('invalid-composition', 'Select visual nodes in the same graph to group them');
-          return this.#apply({
-            operation: 'component.group',
-            ids: nodes.map((node) => node.localId),
-            scope: nodes[0].ownerDefinition || undefined,
-            label: args.label,
-            expectedRevision,
-            origin,
-          });
-        }
-      }
-      if (operation === 'graph.ungroup') {
-        const group = this.#visualPresentation.componentGroups.find(
-          (group) => group.id === args.id,
-        );
-        if (group)
-          return this.#apply({
-            operation: 'component.ungroup',
-            group: group.localId,
-            scope: group.ownerDefinition || undefined,
-            expectedRevision,
-            origin,
-          });
-      }
-      const visual = this.#visualPresentation.componentNodes.find(
-        (node) => node.id === args.id || node.instance === args.path,
-      );
-      if (visual && operation === 'graph.remove')
-        return this.#apply({
-          operation: 'component.remove',
-          id: visual.id,
-          expectedRevision,
-          origin,
-        });
-      if (visual && operation === 'graph.position')
-        return this.#apply({
-          operation: 'component.update',
-          id: visual.id,
-          changes: { position: [args.x, args.y] },
-          expectedRevision,
-          origin,
-        });
-      const to = this.#visualPresentation.componentNodes.find((node) => node.instance === args.to);
-      if (to && ['graph.connect', 'graph.disconnect'].includes(operation)) {
-        const source = this.#visualPresentation.componentNodes.find(
-          (node) => node.instance === args.from,
-        );
-        if (source && source.scope !== to.scope)
-          failure('invalid-composition', 'Connect through the named graph interface');
-        const from =
-          args.from === '@output' ||
-          args.from === `/@outputs/${this.project.signal.io?.outputs[0]?.id}`
-            ? this.project.signal.nodes.find((node) => node.type === 'output')?.id
-            : (source?.localId ??
-              this.project.instances?.find((node) => node.path === args.from)?.nodeId);
-        return this.#apply({
-          operation: operation.replace('graph.', 'component.'),
-          scope: to.ownerDefinition || undefined,
-          from,
-          output: args.output,
-          to: to.localId,
-          input: args.input,
-          expectedRevision,
-          origin,
-        });
-      }
-    }
     if (operation === 'file.write') {
       const path = projectFilePath(args.path);
       if (args.expectedContent !== undefined) {
         const current = await this.#apply({ operation: 'file.read', path });
-        const same = ['/composition.json', '/audio-graphs.json'].includes(path)
-          ? canonicalJSON(current.content) === canonicalJSON(args.expectedContent)
-          : current.content === args.expectedContent;
+        const same =
+          path === '/audio-graphs.json'
+            ? canonicalJSON(current.content) === canonicalJSON(args.expectedContent)
+            : current.content === args.expectedContent;
         if (!same)
           failure(
             'file-conflict',
             'Accepted file changed. Merge or reload your draft before saving.',
           );
-      }
-      if (path === '/composition.json') {
-        if (args.encoding !== 'utf8' || args.mediaType !== 'application/json')
-          failure('invalid-file', 'Composition is JSON text');
-        return this.#acceptComposition(JSON.parse(args.content), this.#files, origin, operation);
       }
       if (path === '/audio-graphs.json') {
         if (args.encoding !== 'utf8' || args.mediaType !== 'application/json')
@@ -1310,20 +1094,15 @@ export class LiveProjectRuntime {
         content: args.content,
       });
       const next = validateProjectFiles(files);
-      return this.#acceptComposition(this.#composition, next, origin, operation);
+      return this.#acceptFiles(next, origin, operation);
     }
     if (operation === 'file.remove') {
       const path = projectFilePath(args.path);
-      if (
-        ['/project.mjs', '/presentation.mjs', '/composition.json', '/audio-graphs.json'].includes(
-          path,
-        )
-      )
+      if (['/project.mjs', '/presentation.mjs', '/audio-graphs.json'].includes(path))
         failure('invalid-file', 'Root project files cannot be removed');
       if (!this.#files.some((item) => item.path === path))
         failure('missing-file', `Unknown project file ${path}`);
-      return this.#acceptComposition(
-        this.#composition,
+      return this.#acceptFiles(
         this.#files.filter((item) => item.path !== path),
         origin,
         operation,
@@ -1688,7 +1467,6 @@ export class LiveProjectRuntime {
         result.eventStateSchema === this.#eventStateSchema ? this.#eventState : result.eventState;
       retainUnchangedTargets(moveDeviceIdentities(this.#authored, moves), previous, result);
       reconcileProject(result, this.project);
-      validateComposition(this.#composition, this.#files, result.project);
       paintFrame(
         result.paint,
         {
@@ -1768,7 +1546,6 @@ export class LiveProjectRuntime {
       result.project = result.graph.toProject();
       reconcileProject(result, saved.graph);
       const graph = result.graph;
-      const composition = validateComposition(saved.composition, files, graph.toProject());
       const eventState = jsonState(
         saved.eventStateSchema === result.eventStateSchema && saved.eventState !== undefined
           ? saved.eventState
@@ -1793,7 +1570,6 @@ export class LiveProjectRuntime {
         (await this.#host.replaceGraph(graph.toProject(), {
           source: saved.source,
           files,
-          composition,
           view: saved.view ?? result.view,
           eventState,
           eventStateSchema: result.eventStateSchema,
@@ -1814,8 +1590,6 @@ export class LiveProjectRuntime {
       this.#paint = result.paint;
       this.#webView = result.webView;
       this.#editorGraph = result.editorGraph;
-      this.#composition = composition;
-      this.#adoptPresentation(compositionPresentation(composition, files), true);
       this.#onControl = result.onControl;
       this.#network = restoredNetwork;
       this.#declaredNetwork = result.network;
@@ -1874,7 +1648,6 @@ export class LiveProjectRuntime {
       version: 1,
       source: this.#source,
       files: this.#files.map((file) => ({ ...file })),
-      composition: copy(this.#composition),
       graph: this.project,
       ...(this.#network ? { network: copy(this.#network) } : {}),
       view: copy(this.#view),
