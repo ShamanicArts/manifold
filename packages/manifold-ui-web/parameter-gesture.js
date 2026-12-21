@@ -1,3 +1,4 @@
+// @ts-self-types="./parameter-gesture.d.ts"
 import { createGestureCommits } from './gesture-commits.js';
 
 export const PARAMETER_GESTURE = Symbol.for('manifold.parameterGesture');

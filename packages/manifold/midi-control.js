@@ -1,3 +1,4 @@
+// @ts-self-types="./midi-control.d.ts"
 /** Decode device messages into the same authored events used by keyboards/agents.
  * This control adapter neither allocates voices nor processes audio. */
 export function decodeMidiControl(data, owner = 'midi') {

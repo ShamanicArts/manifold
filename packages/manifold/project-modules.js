@@ -1,3 +1,4 @@
+// @ts-self-types="./project-modules.d.ts"
 import { parse } from 'acorn';
 import { projectFilePath } from './project-files.js';
 

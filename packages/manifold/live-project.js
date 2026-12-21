@@ -1,3 +1,4 @@
+// @ts-self-types="./live-project.d.ts"
 import { validateWebView, replaceWebViewSource } from './web-view.js';
 import { projectFileManifest, projectFilePath, validateProjectFiles } from './project-files.js';
 import * as author from './graph.js';

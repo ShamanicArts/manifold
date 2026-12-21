@@ -1,3 +1,4 @@
+// @ts-self-types="./audition-bar.d.ts"
 // Dev-only browser Audition Bar for testing pure `createEffect()` and hybrid
 // Audio+MIDI Manifold devices outside a DAW without polluting `device.js` or exports.
 // Zero external audio assets: synthesizes seamless looping AudioBuffers on demand,

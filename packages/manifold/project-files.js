@@ -1,3 +1,4 @@
+// @ts-self-types="./project-files.d.ts"
 // Portable project file table. Root source and presentation are virtual
 // files owned by the live runtime; entries here never duplicate those sources.
 const TYPES = {

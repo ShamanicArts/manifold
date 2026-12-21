@@ -1,3 +1,4 @@
+// @ts-self-types="./visual-primitives.d.ts"
 import { projectFilePath } from './project-files.js';
 
 const freeze = (value) => {

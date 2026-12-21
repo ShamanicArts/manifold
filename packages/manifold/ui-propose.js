@@ -1,3 +1,4 @@
+// @ts-self-types="./ui-propose.d.ts"
 // Deterministic procedural faceplate proposer for Manifold Devices.
 //
 // Zero ML dependencies, zero browser required: inspects a Device's real control

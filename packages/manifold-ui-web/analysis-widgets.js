@@ -1,3 +1,4 @@
+// @ts-self-types="./analysis-widgets.d.ts"
 // Real-time audio metering and spectral analysis widgets for Manifold.
 // Zero dependencies, preallocated ring buffers (no per-frame heap churn),
 // and live-reactive to Manifold ThemeTokens (`applyTheme` / `THEME_PRESETS`).

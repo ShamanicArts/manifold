@@ -1,3 +1,4 @@
+// @ts-self-types="./composition.d.ts"
 import {
   isImageType,
   isVisualSurface,

@@ -1,3 +1,4 @@
+// @ts-self-types="./project-view.d.ts"
 import { mountKeyboard } from './keyboard.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFilterResponse } from './filter.js';

@@ -1,3 +1,4 @@
+// @ts-self-types="./graph-workspace.d.ts"
 import {
   assertCustomMatch,
   customConfig,

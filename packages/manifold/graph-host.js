@@ -1,3 +1,4 @@
+// @ts-self-types="./graph-host.d.ts"
 import { PORT_CATALOG } from './catalog.generated.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { configuredWorkspaceType } from './workspace-types.js';

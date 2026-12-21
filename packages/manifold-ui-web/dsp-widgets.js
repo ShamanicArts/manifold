@@ -1,3 +1,4 @@
+// @ts-self-types="./dsp-widgets.d.ts"
 // Reusable DSP visualizers and playable musical surfaces ported & generalized
 // DSP visual widgets: ADSR envelope editor, multi-band parametric EQ, and live LFO scope.
 // Zero dependencies, bound cleanly to any Manifold Device, and live-reactive to ThemeTokens.

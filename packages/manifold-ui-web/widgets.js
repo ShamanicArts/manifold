@@ -1,3 +1,4 @@
+// @ts-self-types="./widgets.d.ts"
 // Core Manifold browser UI widgets — ported from manifold/ui/widgets/*.lua
 // and driven live by Manifold ThemeTokens + optional skin renderer hooks.
 import {

@@ -1,3 +1,4 @@
+// @ts-self-types="./mixing-widgets.d.ts"
 // Vertical console mixing fader and 2D acoustic spatial/room panner widgets.
 // Zero dependencies, theme-reactive across all Manifold ThemeTokens & skins.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';

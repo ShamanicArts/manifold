@@ -124,6 +124,7 @@ fn main() {
             (id, record)
         })
         .collect();
+    println!("// @ts-self-types=\"./catalog.generated.d.ts\"");
     println!("// Generated from manifold-core graph metadata. Run scripts/update-port-catalog.sh.");
     println!(
         "export const PORT_CATALOG = {};",

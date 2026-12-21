@@ -1,3 +1,4 @@
+// @ts-self-types="./diegetic.d.ts"
 // Small, renderer-neutral building blocks for authored physical interfaces.
 // Coordinates are measured from the image's top-left; world Y points upward.
 export function imagePixelPoint(x, y, imageWidth, imageHeight, worldWidth, worldHeight) {

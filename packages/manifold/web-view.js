@@ -1,3 +1,4 @@
+// @ts-self-types="./web-view.d.ts"
 import { parse } from 'acorn';
 
 /** View code is data in the control runtime; only a view host executes it. */

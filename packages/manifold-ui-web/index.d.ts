@@ -265,3 +265,5 @@ export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js
 export type { IconName, IconOptions } from './icons.js';
 export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';
 export type { AnnouncerHandle } from './a11y.js';
+export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
+export type { InjectManifoldStylesOptions } from './styles.js';

@@ -1,3 +1,4 @@
+// @ts-self-types="./workflow-widgets.d.ts"
 // Musical & Workflow Surface Widgets for Manifold UI Web:
 // - mountPianoRoll  : Compact interactive MIDI piano roll + velocity stem lane
 // - mountPatchbay   : Modular Eurorack jack-cable patchbay with draped bezier cables

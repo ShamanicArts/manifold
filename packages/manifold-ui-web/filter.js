@@ -1,3 +1,4 @@
+// @ts-self-types="./filter.d.ts"
 import { mountCompactSlider } from './compact-slider.js';
 import { enableTouchSurface } from './touch-drag.js';
 

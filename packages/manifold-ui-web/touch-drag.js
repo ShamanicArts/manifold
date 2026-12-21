@@ -1,3 +1,4 @@
+// @ts-self-types="./touch-drag.d.ts"
 // Shared continuous-touch & pointer drag utilities for Manifold UI widgets and
 // custom canvases (filter curves, Dictator faders, XY pads, dials, piano rolls).
 // Prevents mobile scroll-hijack (`pointercancel`) and multi-finger teleportation.

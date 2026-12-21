@@ -1,3 +1,4 @@
+// @ts-self-types="./a11y.d.ts"
 // First-class Web accessibility helpers for @shamanicarts/manifold-ui-web:
 // - `createAnnouncer`: polite/assertive ARIA live regions for preset/mode/transport/value updates
 // - `getSharedAnnouncer`: lazy document/root-scoped announcer used by Manifold widgets

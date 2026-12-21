@@ -1,3 +1,4 @@
+// @ts-self-types="./icons.d.ts"
 // Zero-dependency geometric studio SVG icon set for @shamanicarts/manifold-ui-web.
 // Monochrome 24x24 viewBox, stroke="currentColor", 1.75px stroke — replaces color emoji
 // across both HTML chrome (`iconSvg`, `createIcon`) and Canvas2D widgets (`drawIcon`).

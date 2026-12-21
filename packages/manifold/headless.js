@@ -1,3 +1,4 @@
+// @ts-self-types="./headless.d.ts"
 import { readFile } from 'node:fs/promises';
 import { PORT_CATALOG } from './catalog.generated.js';
 import { isDevice, lowerDevice } from './device.js';
@@ -21,10 +22,24 @@ const CAPACITY = 2048;
 let cachedModule = null;
 let cachedWasmKey = null;
 
+async function readBinary(source) {
+  if (source instanceof URL && source.protocol !== 'file:') {
+    const res = await fetch(source);
+    if (!res.ok) throw new Error(`Failed to fetch ${source}: HTTP ${res.status}`);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  if (typeof source === 'string' && /^https?:\/\//i.test(source)) {
+    const res = await fetch(source);
+    if (!res.ok) throw new Error(`Failed to fetch ${source}: HTTP ${res.status}`);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  return await readFile(source);
+}
+
 async function compileWasm(wasmUrl = DEFAULT_WASM_URL) {
   const key = String(wasmUrl);
   if (cachedModule && cachedWasmKey === key) return cachedModule;
-  const bytes = await readFile(wasmUrl);
+  const bytes = await readBinary(wasmUrl);
   cachedModule = await WebAssembly.compile(bytes);
   cachedWasmKey = key;
   return cachedModule;
@@ -497,7 +512,7 @@ export async function renderDevice(
 
   const loadedModules = [];
   for (const packUrl of resolveRequiredPackUrls(project.signal)) {
-    loadedModules.push(await readFile(packUrl));
+    loadedModules.push(await readBinary(packUrl));
   }
   for (const mod of modules ?? []) {
     if (
@@ -508,7 +523,7 @@ export async function renderDevice(
     ) {
       loadedModules.push(mod);
     } else {
-      loadedModules.push(await readFile(mod));
+      loadedModules.push(await readBinary(mod));
     }
   }
 

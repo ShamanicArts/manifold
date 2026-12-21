@@ -1,3 +1,4 @@
+// @ts-self-types="./browser.d.ts"
 import { BrowserDeviceHost } from './device-browser.js';
 import { isDevice, lowerDevice } from './device.js';
 import { loadCachedWasm } from './prepared-runtime.js';

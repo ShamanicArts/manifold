@@ -1,3 +1,4 @@
+// @ts-self-types="./pack-manifest.d.ts"
 /**
  * Official modular `.wasm` node packs loaded on demand by BrowserGraphHost
  * and headless renderDevice through the `manifold-node-v1` dynamic module ABI.

@@ -1,3 +1,4 @@
+// @ts-self-types="./rack.d.ts"
 // Interactive Composable Rack Host (`mountRack`) supporting live switching
 // between Pedalboard Strip (`mountChainRack` + docked faces) and free/snap
 // Euro Grid (`mountGridSurface` with `push` / `strict` packing modes), plus

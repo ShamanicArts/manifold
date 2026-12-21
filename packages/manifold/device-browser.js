@@ -1,3 +1,4 @@
+// @ts-self-types="./device-browser.d.ts"
 import { encodeMidiEvent } from './midi-event.js';
 import { BrowserAudioRouting } from './audio-routing.js';
 import { BrowserGraphHost } from './graph-host.js';

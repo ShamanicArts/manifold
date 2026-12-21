@@ -1,3 +1,4 @@
+// @ts-self-types="./sampler-widgets.d.ts"
 // Sampling, Slicing & Drum Crate Widgets for Manifold UI Web:
 // - mountSampleSlicer : Transient beat slicer with draggable chop markers & slice triggers
 // - mountKeyzoneMap   : 2D Pitch x Velocity multisample zone editor with root keys & edges
