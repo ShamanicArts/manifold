@@ -87,6 +87,7 @@ pub fn apply_slider_accessibility(
     component: &Component,
     parameter: &Parameter,
     value: &mut f64,
+    orientation: egui::accesskit::Orientation,
 ) {
     let is_log =
         component.scale.eq_ignore_ascii_case("log") && !parameter.discrete && parameter.min > 0.0;
@@ -109,6 +110,16 @@ pub fn apply_slider_accessibility(
         linear_step
     };
     if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
         let shift = ui.input(|i| i.modifiers.shift);
         let fine = if shift && !parameter.discrete {
             0.2
@@ -227,6 +238,7 @@ pub fn apply_slider_accessibility(
         .widget_info(|| egui::WidgetInfo::slider(true, *value, format!("{label}: {formatted}")));
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Slider);
+        builder.set_orientation(orientation);
         builder.set_label(label.to_owned());
         builder.set_value(formatted);
         builder.set_description(description);
@@ -694,6 +706,16 @@ pub fn draw_segmented_themed(
         }
 
         if let Some(cur_idx) = focused_index {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    ui.id().with(("seg", cur_idx)),
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
             let dir = ui.input(|i| {
                 i32::from(
                     i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowDown),
@@ -773,7 +795,14 @@ pub fn draw_numberbox_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
-    apply_slider_accessibility(ui, &response, component, parameter, value);
+    apply_slider_accessibility(
+        ui,
+        &response,
+        component,
+        parameter,
+        value,
+        egui::accesskit::Orientation::Horizontal,
+    );
 
     let bg = parse_hex(&component.style.background, theme.well);
     let accent = resolve_palette(component, theme, None).colour;
@@ -888,7 +917,14 @@ pub fn draw_knob_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
-    apply_slider_accessibility(ui, &response, component, parameter, value);
+    apply_slider_accessibility(
+        ui,
+        &response,
+        component,
+        parameter,
+        value,
+        egui::accesskit::Orientation::Horizontal,
+    );
 
     let bg = parse_hex(&component.style.background, theme.control);
     let accent = resolve_palette(component, theme, None).colour;
@@ -1005,6 +1041,16 @@ pub fn draw_xypad_themed(
         changed = true;
     }
     if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
         let step = if ui.input(|i| i.modifiers.shift) {
             0.01
         } else {

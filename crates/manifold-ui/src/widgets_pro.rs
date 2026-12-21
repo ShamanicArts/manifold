@@ -66,7 +66,14 @@ pub fn draw_fader_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
-    apply_slider_accessibility(ui, &response, component, parameter, value);
+    apply_slider_accessibility(
+        ui,
+        &response,
+        component,
+        parameter,
+        value,
+        egui::accesskit::Orientation::Vertical,
+    );
 
     let painter = ui.painter_at(rect);
     let bg = parse_hex(&component.style.background, theme.well);
@@ -225,7 +232,14 @@ pub fn draw_donut_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
-    apply_slider_accessibility(ui, &response, component, parameter, value);
+    apply_slider_accessibility(
+        ui,
+        &response,
+        component,
+        parameter,
+        value,
+        egui::accesskit::Orientation::Horizontal,
+    );
 
     let painter = ui.painter_at(rect);
     let cx = rect.center().x;
@@ -763,6 +777,16 @@ pub fn draw_spatial_panner_themed(
         }
     }
     if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
         let step_az = if ui.input(|i| i.modifiers.shift) {
             2.0
         } else {

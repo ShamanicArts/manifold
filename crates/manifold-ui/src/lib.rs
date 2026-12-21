@@ -506,6 +506,7 @@ impl ProjectView {
         }
         ui.ctx().accesskit_node_builder(response.id, |b| {
             b.set_role(egui::accesskit::Role::Slider);
+            b.set_orientation(egui::accesskit::Orientation::Horizontal);
             b.set_label("Filter Response".to_owned());
             b.set_value(format!(
                 "Cutoff {:.0} Hz, Resonance {:.2}",
@@ -1378,6 +1379,15 @@ impl ProjectView {
                         }
                     }
                     if let Some(cur) = focused_tab {
+                        ui.memory_mut(|m| {
+                            m.set_focus_lock_filter(
+                                tab_ids[cur],
+                                egui::EventFilter {
+                                    horizontal_arrows: true,
+                                    ..Default::default()
+                                },
+                            );
+                        });
                         let dir = ui.input(|i| {
                             i32::from(i.key_pressed(egui::Key::ArrowRight))
                                 - i32::from(i.key_pressed(egui::Key::ArrowLeft))
@@ -1938,6 +1948,7 @@ impl ProjectView {
                         component,
                         &parameter,
                         &mut value,
+                        egui::accesskit::Orientation::Horizontal,
                     );
                     let painter = ui.painter();
                     let r = self.theme.control_radius;
@@ -2583,6 +2594,158 @@ mod interaction_tests {
             view.control_geometry
                 .iter()
                 .any(|g| g["kind"] == "button" && g["id"] == "pad0")
+        );
+    }
+
+    #[test]
+    fn slider_arrow_keys_keep_focus_and_expose_orientation() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut view = ProjectView::default();
+        let snap = serde_json::json!({
+            "revision": 1,
+            "parameters": [
+                { "path": "/drive", "min": 1.0, "max": 30.0, "value": 4.0, "default": 4.0 },
+                { "path": "/out", "min": -48.0, "max": 6.0, "value": -6.0, "default": -6.0 }
+            ],
+            "components": [
+                {
+                    "id": "grp",
+                    "type": "group",
+                    "label": "Tone Controls",
+                    "children": [
+                        { "id": "drive", "type": "parameter", "path": "/drive", "label": "Drive" },
+                        { "id": "out", "type": "parameter", "path": "/out", "widget": "fader", "label": "Output" }
+                    ]
+                }
+            ]
+        });
+        view.receive(&snap.to_string()).unwrap();
+
+        let run_frame = |events: Vec<egui::Event>, view: &mut ProjectView| {
+            let mut out = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(640., 400.))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| view.frame(ui));
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+
+        // Frame 1: discover Drive & Output AccessKit nodes and verify explicit orientation.
+        let out1 = run_frame(vec![], &mut view);
+        let update1 = out1
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let drive_node = update1
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Drive") && n.role() == egui::accesskit::Role::Slider)
+            .expect("Drive slider node");
+        assert_eq!(
+            drive_node.1.orientation(),
+            Some(egui::accesskit::Orientation::Horizontal)
+        );
+        let fader_node = update1
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Output") && n.role() == egui::accesskit::Role::Slider)
+            .expect("Output fader node");
+        assert_eq!(
+            fader_node.1.orientation(),
+            Some(egui::accesskit::Orientation::Vertical)
+        );
+
+        let drive_ak_id = drive_node.0;
+
+        // Frame 2: focus Drive via AccessKit Focus action so focus_lock_filter registers.
+        let _ = run_frame(
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: drive_ak_id,
+                    data: None,
+                },
+            )],
+            &mut view,
+        );
+        // Frame 3: let focused widget register its focus lock filter before ArrowUp.
+        let out3 = run_frame(vec![], &mut view);
+        assert_eq!(
+            out3.platform_output
+                .accesskit_update
+                .as_ref()
+                .map(|u| u.focus),
+            Some(drive_ak_id)
+        );
+
+        // Frame 4: press ArrowUp — Drive must increment AND retain keyboard focus (never jump to toolbar above).
+        let out4 = run_frame(
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut view,
+        );
+        let update4 = out4
+            .platform_output
+            .accesskit_update
+            .expect("update after ArrowUp");
+        assert_eq!(
+            update4.focus, drive_ak_id,
+            "ArrowUp must not steal focus from slider"
+        );
+        let drive_after = update4
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == drive_ak_id)
+            .expect("Drive node after ArrowUp")
+            .1
+            .numeric_value()
+            .unwrap();
+        assert!(
+            drive_after > 4.0,
+            "Drive should increment on ArrowUp, got {drive_after}"
+        );
+
+        // Frame 5: a second ArrowUp must keep incrementing Drive while keeping focus.
+        let out5 = run_frame(
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut view,
+        );
+        let update5 = out5
+            .platform_output
+            .accesskit_update
+            .expect("update after 2nd ArrowUp");
+        assert_eq!(update5.focus, drive_ak_id);
+        let drive_after_2 = update5
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == drive_ak_id)
+            .unwrap()
+            .1
+            .numeric_value()
+            .unwrap();
+        assert!(
+            drive_after_2 > drive_after,
+            "2nd ArrowUp should keep incrementing Drive"
         );
     }
 }

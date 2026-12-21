@@ -180,12 +180,12 @@ function formatBytes(bytes) {
  * The installed plug-in needs the WebView editor (manifold-editor + web
  * assets) only when it cannot draw the standard face natively: an authored
  * webView face, a live-authoring (creator) package, an explicit choice, or a
- * platform without a native presenter yet (macOS, Windows).
+ * target platform without a native presenter.
  */
-function needsWebEditor(manifest, pkg, isLinux) {
+function needsWebEditor(manifest, pkg, hasNativePresenter) {
   if (manifest.editor === 'webview') return true;
   if (pkg.state?.liveAuthoring?.format === 'manifold.live-project') return true;
-  if (!isLinux) return true;
+  if (!hasNativePresenter) return true;
   if (manifest.editor === 'native') return false;
   return Boolean(pkg.presentation?.webView);
 }
