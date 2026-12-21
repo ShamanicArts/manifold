@@ -180,6 +180,10 @@ impl ManifoldGui {
         self.view.is_focused()
     }
 
+    pub fn wants_keyboard_input(&self) -> bool {
+        self.view.wants_keyboard_input()
+    }
+
     pub fn key_event(&mut self, key: Key, pressed: bool, repeat: bool, modifier_bits: u32) {
         self.view.push_event(Event::Key {
             key,

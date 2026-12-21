@@ -1023,6 +1023,37 @@ impl EditorSession {
         }
     }
 
+    pub fn set_focus(&self, focused: bool) {
+        match &self.backend {
+            #[cfg(all(target_os = "windows", feature = "native-gui"))]
+            EmbeddedBackend::Native(editor) => editor.set_focus(focused),
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = focused;
+            }
+        }
+    }
+
+    pub fn handle_key(
+        &self,
+        key_code: u32,
+        text: Option<char>,
+        pressed: bool,
+        modifier_bits: u32,
+    ) -> bool {
+        match &self.backend {
+            #[cfg(all(target_os = "windows", feature = "native-gui"))]
+            EmbeddedBackend::Native(editor) => {
+                editor.handle_host_key(key_code, text, pressed, modifier_bits)
+            }
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = (key_code, text, pressed, modifier_bits);
+                false
+            }
+        }
+    }
+
     pub fn stop(self) {
         match self.backend {
             #[cfg(all(
@@ -1160,6 +1191,31 @@ impl EditorLink {
                 .map(EditorSession::poll)
                 .unwrap_or_default(),
         )
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn set_focus(&self, focused: bool) {
+        if let Ok(session) = self.session.try_lock()
+            && let Some(session) = session.as_ref()
+        {
+            session.set_focus(focused);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn handle_key(
+        &self,
+        key_code: u32,
+        text: Option<char>,
+        pressed: bool,
+        modifier_bits: u32,
+    ) -> bool {
+        let Ok(session) = self.session.try_lock() else {
+            return false;
+        };
+        session
+            .as_ref()
+            .is_some_and(|session| session.handle_key(key_code, text, pressed, modifier_bits))
     }
 
     /// Close the editor and join its reader. Safe to call repeatedly.

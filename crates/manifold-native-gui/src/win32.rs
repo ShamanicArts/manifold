@@ -22,9 +22,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT,
-    VK_OEM_1, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
+    VK_MENU, VK_NEXT, VK_OEM_1, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_OWNDC, CreateWindowExW, DLGC_WANTALLKEYS, DLGC_WANTARROWS, DLGC_WANTTAB, DefWindowProcW,
@@ -331,6 +331,15 @@ unsafe extern "system" fn wnd_proc(
                 .map(|mut q| q.drain(..).collect())
                 .unwrap_or_default();
             if !drained.is_empty() {
+                let wants_focus = drained
+                    .iter()
+                    .any(|req| req.action == egui::accesskit::Action::Focus);
+                if wants_focus && unsafe { GetFocus() } != hwnd {
+                    // Move real Win32 keyboard focus into the embedded child HWND
+                    // outside any RefCell borrow so screen-reader focus actions work
+                    // seamlessly inside DAW wrapper windows.
+                    unsafe { SetFocus(hwnd) };
+                }
                 if let Ok(mut view) = state.view.try_borrow_mut() {
                     for req in drained {
                         view.gui.handle_accesskit_action(req);
@@ -613,6 +622,75 @@ impl Win32Editor {
 
     pub fn hwnd(&self) -> usize {
         self.hwnd as usize
+    }
+
+    /// Forward host view focus changes (e.g. VST3 `IPlugView::onFocus`) to the
+    /// embedded Win32 child `HWND` so keyboard navigation works without needing
+    /// an extra mouse click inside the plug-in frame.
+    pub fn set_focus(&self, focused: bool) {
+        if focused && !self.hwnd.is_null() && unsafe { GetFocus() } != self.hwnd {
+            unsafe { SetFocus(self.hwnd) };
+        }
+    }
+
+    /// Handle a key event forwarded by a host wrapper (such as VST3
+    /// `IPlugView::onKeyDown` / `onKeyUp` in Ableton Live) before the DAW
+    /// consumes keys like `Tab` or arrows as global shortcuts.
+    ///
+    /// Returns `true` when the key was consumed by the native editor.
+    /// The caller should invoke its host tick right after releasing any outer
+    /// session lock so outbound parameter gestures flush immediately.
+    pub fn handle_host_key(
+        &self,
+        key_code: u32,
+        text: Option<char>,
+        pressed: bool,
+        modifier_bits: u32,
+    ) -> bool {
+        if self.state.is_null() || self.hwnd.is_null() {
+            return false;
+        }
+        // Leave Alt chords (e.g. Alt+F4, host menus) to Windows / the DAW.
+        if modifier_bits & 4 != 0 {
+            return false;
+        }
+        let has_cmd = modifier_bits & (2 | 8) != 0;
+        let is_nav_key = matches!(key_code, 1..=14) && !has_cmd;
+        let state = unsafe { &*self.state };
+        let wants_text = state
+            .view
+            .try_borrow()
+            .map(|v| v.gui.wants_keyboard_input())
+            .unwrap_or(false);
+        if !is_nav_key && !wants_text {
+            return false;
+        }
+        if pressed && unsafe { GetFocus() } != self.hwnd {
+            unsafe { SetFocus(self.hwnd) };
+        }
+        let mut delivered = false;
+        if let Ok(mut view) = state.view.try_borrow_mut() {
+            if pressed && !view.gui.is_focused() {
+                view.gui.set_focused(true);
+            }
+            if let Some(key) = crate::ffi::decode_key_code(key_code) {
+                view.gui.key_event(key, pressed, false, modifier_bits);
+                delivered = true;
+            }
+            if pressed
+                && wants_text
+                && !has_cmd
+                && let Some(ch) = text
+                && !ch.is_control()
+            {
+                view.gui.text_event(&ch.to_string());
+                delivered = true;
+            }
+        }
+        if delivered {
+            paint_and_sync(state, self.hwnd, true);
+        }
+        delivered
     }
 
     pub fn send(&mut self, line: &str) -> bool {

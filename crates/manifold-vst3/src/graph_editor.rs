@@ -482,10 +482,30 @@ impl IPlugViewTrait for View {
     unsafe fn onWheel(&self, _distance: f32) -> tresult {
         kResultFalse
     }
-    unsafe fn onKeyDown(&self, _key: char16, _key_code: int16, _modifiers: int16) -> tresult {
+    unsafe fn onKeyDown(&self, key: char16, key_code: int16, modifiers: int16) -> tresult {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let (code, text, mod_bits) = translate_vst3_key(key, key_code, modifiers);
+            if self.state.link.handle_key(code, text, true, mod_bits) {
+                self.state.tick();
+                return kResultOk;
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = (key, key_code, modifiers);
         kResultFalse
     }
-    unsafe fn onKeyUp(&self, _key: char16, _key_code: int16, _modifiers: int16) -> tresult {
+    unsafe fn onKeyUp(&self, key: char16, key_code: int16, modifiers: int16) -> tresult {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let (code, text, mod_bits) = translate_vst3_key(key, key_code, modifiers);
+            if self.state.link.handle_key(code, text, false, mod_bits) {
+                self.state.tick();
+                return kResultOk;
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = (key, key_code, modifiers);
         kResultFalse
     }
     unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
@@ -527,7 +547,11 @@ impl IPlugViewTrait for View {
         }
         kResultOk
     }
-    unsafe fn onFocus(&self, _state: TBool) -> tresult {
+    unsafe fn onFocus(&self, state: TBool) -> tresult {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.state.link.set_focus(state != 0);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = state;
         kResultOk
     }
     unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
@@ -617,4 +641,81 @@ fn bundle() -> Option<EditorBundle> {
     return manifold_plugin_host::editor::child_editor_bundle(module.parent()?, assets);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     return manifold_plugin_host::editor::native_editor_bundle(module, assets);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn translate_vst3_key(key: char16, key_code: int16, modifiers: int16) -> (u32, Option<char>, u32) {
+    let vk = key_code as VirtualKeyCodes;
+    let mut code = match vk {
+        VirtualKeyCodes_::KEY_TAB => 1,
+        VirtualKeyCodes_::KEY_RETURN | VirtualKeyCodes_::KEY_ENTER => 2,
+        VirtualKeyCodes_::KEY_SPACE => 3,
+        VirtualKeyCodes_::KEY_ESCAPE => 4,
+        VirtualKeyCodes_::KEY_BACK => 5,
+        VirtualKeyCodes_::KEY_DELETE => 6,
+        VirtualKeyCodes_::KEY_LEFT => 7,
+        VirtualKeyCodes_::KEY_RIGHT => 8,
+        VirtualKeyCodes_::KEY_UP => 9,
+        VirtualKeyCodes_::KEY_DOWN => 10,
+        VirtualKeyCodes_::KEY_HOME => 11,
+        VirtualKeyCodes_::KEY_END => 12,
+        VirtualKeyCodes_::KEY_PAGEUP => 13,
+        VirtualKeyCodes_::KEY_PAGEDOWN => 14,
+        _ => 0,
+    };
+    let text = char::from_u32(u32::from(key));
+    if code == 0
+        && let Some(ch) = text
+    {
+        code = match ch {
+            '\t' => 1,
+            '\r' | '\n' => 2,
+            ' ' => 3,
+            '\u{001B}' => 4,
+            '\u{0008}' => 5,
+            '\u{007F}' => 6,
+            ';' => 15,
+            '0'..='9' => ch as u32,
+            'a'..='z' => ch.to_ascii_uppercase() as u32,
+            'A'..='Z' => ch as u32,
+            _ => 0,
+        };
+    }
+    let m = modifiers as KeyModifier;
+    let mut mod_bits = 0u32;
+    if m & KeyModifier_::kShiftKey != 0 {
+        mod_bits |= 1;
+    }
+    if m & KeyModifier_::kControlKey != 0 {
+        mod_bits |= 2;
+    }
+    if m & KeyModifier_::kAlternateKey != 0 {
+        mod_bits |= 4;
+    }
+    if m & KeyModifier_::kCommandKey != 0 {
+        mod_bits |= 8;
+    }
+    (code, text, mod_bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vst3_key_translation_maps_navigation_and_modifiers() {
+        assert_eq!(
+            translate_vst3_key(0, VirtualKeyCodes_::KEY_TAB as i16, 0),
+            (1, Some('\0'), 0)
+        );
+        assert_eq!(
+            translate_vst3_key(
+                0,
+                VirtualKeyCodes_::KEY_UP as i16,
+                KeyModifier_::kShiftKey as i16
+            ),
+            (9, Some('\0'), 1)
+        );
+        assert_eq!(translate_vst3_key(b'\t' as u16, 0, 0), (1, Some('\t'), 0));
+    }
 }
