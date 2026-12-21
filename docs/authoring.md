@@ -161,8 +161,8 @@ export default synth;
 
 - **Discover available DSP nodes & parameter ranges:**
   ```sh
-  ./node_modules/.bin/manifold packs                  # list lean core + 11 on-demand packs
-  ./node_modules/.bin/manifold describe analog-filter # inspect exact ports, ranges, defaults & choices
+  node ./node_modules/@shamanicarts/manifold/cli.js packs                  # list lean core + 11 on-demand packs
+  node ./node_modules/@shamanicarts/manifold/cli.js describe analog-filter # inspect exact ports, ranges, defaults & choices
   ```
 - **Nested devices:** Any `Device` drops inside another via `parent.add('delay', myDelayDevice)` and forwards controls cleanly (`parent.control('feedback', delay.controls.feedback)`).
 - **Audio-thread macros:** `device.macro('bloom', [[voices.controls.cutoff, 300, 9500], [hall.controls.mix, 0.1, 0.5]])` compiles straight into Rust CV math with zero JS polling.
@@ -253,14 +253,14 @@ Validate graphs, check audio output deterministically, and preview live before o
 
 ```sh
 # 1. Static graph + UI audit (disconnected nodes, CSS token typos, a11y checks)
-./node_modules/.bin/manifold inspect my-synth.js --ui
+node ./node_modules/@shamanicarts/manifold/cli.js inspect my-synth.js --ui
 
 # 2. Deterministic offline WAV render & acoustic metrics (RMS, peak, NaN, CPU/block)
-./node_modules/.bin/manifold render my-synth.js --seconds 3 --out test.wav
-./node_modules/.bin/manifold render my-synth.js --preset "Warm Felt" --json
+node ./node_modules/@shamanicarts/manifold/cli.js render my-synth.js --seconds 3 --out test.wav
+node ./node_modules/@shamanicarts/manifold/cli.js render my-synth.js --preset "Warm Felt" --json
 
 # 3. Local browser preview (auto free port, WASM MIME types; --isolated enables SAB)
-./node_modules/.bin/manifold preview my-synth.js --isolated
+node ./node_modules/@shamanicarts/manifold/cli.js preview my-synth.js --isolated
 ```
 
 ---
@@ -271,7 +271,7 @@ Validate graphs, check audio output deterministically, and preview live before o
 
 ```sh
 # Portable package manifest (hostable in Manifold DAW or re-importable)
-./node_modules/.bin/manifold package my-synth.js --out ./dist-pkg
+node ./node_modules/@shamanicarts/manifold/cli.js package my-synth.js --out ./dist-pkg
 
 # Native DAW plug-in bundles (compiles directly against crates.io — zero repo clone required)
 node ./node_modules/@shamanicarts/manifold/cli.js export my-synth.js --format clap,vst3 --out ./dist-plugin
@@ -294,5 +294,5 @@ Because Manifold separates a `Device`'s semantic declaration (`controls` + `pres
 - **Web Faces (`@shamanicarts/manifold/ui`):**
   - Core widgets (`mountKnob`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountButton`, `mountXYPad`) and studio canvases (`mountAdsr`, `mountEq`, `mountMseg`, `mountSampleSlicer`, `mountAutomationCurve`, `mountPianoRoll`, `mountPatchbay`) expose ARIA roles, formatted `aria-valuetext`, keyboard stepping, and shared `aria-live` announcements (`@shamanicarts/manifold/ui/a11y`).
   - `mountDeviceView` wraps `ui.group()` in `role="region"` landmarks, wires WAI-ARIA `tablist`/`tab`/`tabpanel` keyboard navigation on `ui.tabs()`, and honors `description`, `valueFormatter`, and `landmark` options declared on your `Device`.
-  - `./node_modules/.bin/manifold inspect <file> --ui` checks for unlabeled controls/buttons, unfocusable custom ARIA widgets, and missing document `lang`.
+  - `node ./node_modules/@shamanicarts/manifold/cli.js inspect <file> --ui` checks for unlabeled controls/buttons, unfocusable custom ARIA widgets, and missing document `lang`.
 - **Native Plug-in Windows (`manifold-ui` + `manifold-native-gui`):** `manifold-ui` emits semantic `AccessKit` tree metadata and action handlers directly from `ProjectView`, and `manifold-native-gui` wires the native OS AccessKit adapters across all three desktop platforms — **macOS** (`accesskit_macos` / VoiceOver), **Windows** (`accesskit_windows` / NVDA & Narrator), and **Linux** (`accesskit_unix` / Orca AT-SPI2) — with full keyboard focus, arrow stepping, fine `Shift` stepping, `Home`/`End`, `Backspace`/`Delete` default reset, and DAW parameter automation gestures. See [`crates/manifold-ui/README.md`](../crates/manifold-ui/README.md).

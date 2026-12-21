@@ -8,7 +8,7 @@ Any `createEffect` or `createInstrument` module can be packaged into a validated
 
 ```bash
 # 1. Package any Device into a portable manifold.package + export.json manifest (works anywhere, no Rust needed):
-./node_modules/.bin/manifold package instrument.js --out ./dist-pkg \
+node ./node_modules/@shamanicarts/manifold/cli.js package instrument.js --out ./dist-pkg \
   --id arts.example.my-synth --name "My Synth" --vendor "My Studio"
 
 # 2. Compile straight into native CLAP + VST3 bundles (standalone via crates.io — zero repo clone needed; pass --repo only to override with a local checkout):

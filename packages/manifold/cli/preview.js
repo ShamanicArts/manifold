@@ -309,6 +309,18 @@ export async function cmdPreview(positionals, flags) {
           res.end('Forbidden');
           return;
         }
+      } else if (urlPath.startsWith('/node_modules/@shamanicarts/manifold/')) {
+        const local = resolve(rootDir, urlPath.replace(/^\/+/, ''));
+        if (local.startsWith(rootDir) && existsSync(local)) {
+          full = local;
+        } else {
+          full = resolve(PKG_DIR, urlPath.slice('/node_modules/@shamanicarts/manifold/'.length));
+          if (!full.startsWith(PKG_DIR)) {
+            res.writeHead(403);
+            res.end('Forbidden');
+            return;
+          }
+        }
       } else {
         const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
         full = resolve(rootDir, rel);

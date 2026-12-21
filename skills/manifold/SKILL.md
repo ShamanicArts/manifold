@@ -14,7 +14,7 @@ Read focused references only when you need them:
 
 ## 1. Install
 
-**Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`); JS/TS packages publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`), with offline `.tgz` tarballs on GitHub Releases. Never run bare `npx manifold` — run the local CLI directly (`node ./node_modules/@shamanicarts/manifold/cli.js` or `./node_modules/.bin/manifold`).
+**Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`); JS/TS packages publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`), with offline `.tgz` tarballs on GitHub Releases. Never run bare `npx manifold` — run the local CLI directly (`node ./node_modules/@shamanicarts/manifold/cli.js`).
 
 ```bash
 # Rust (Cargo / crates.io):
@@ -41,50 +41,50 @@ pnpm add jsr:@shamanicarts/manifold
 | `'@shamanicarts/manifold/ui'` | **Batteries-included Manifold UI Kit** (zero `acorn` dependency, continuous touch + mouse support): 28 `THEME_PRESETS` + `registerTheme` + full semantic/palette/well/audio CSS tokens + skin renderer hooks, touch drag helpers (`enableTouchSurface`, `bindContinuousDrag`), core controls (`mountCompactSlider` + `setModulation`, `mountDropdown`, `mountToggle`, `mountSegmented`, `mountRadio`, `mountNumberBox`, `mountButton`, `mountKnob` + `setModulation`, `mountDonut`, `mountXYPad`, `mountMeter`, `mountTabs`, `mountSettingsPanel`), DSP visualizers (`mountAdsr`, `mountEq`, `mountLfo`, `mountWaveform`, `mountCurve`, `mountPadGrid`, `mountStepGrid`), metering & scopes (`mountSpectrum`, `mountVectorscope`, `mountDynamicsHistory`, `mountOscilloscope`, `mountLoudnessMeter`, `mountTransferPlot`), mixing (`mountFader`, `mountSpatialPanner`), modulation (`mountModMatrix`, `mountMseg`, `mountWavetableView`, `mountGranularView`), sampling crates (`mountSampleSlicer`, `mountKeyzoneMap`, `mountDrumRack`), generative & rack (`mountHarmonicEditor`, `mountEuclidean`, `mountHarmonicGrid`, `mountChainRack`), DAW UI (`mountTransportBar`, `mountTimeline`, `mountAutomationCurve`, `mountClipLauncher`, `mountChannelStrip`, `mountBrowser`), performance & workflow (`mountPianoRoll`, `mountPatchbay`, `mountPresetBar`, scale-aware `mountKeyboard` with `'highlight'`/`'fold'`, `mountChordPads`, `mountPerformanceDeck`, dev-only `mountAuditionBar` with `onBeforePlay`), `mountDeviceView`, and diegetic projected panels (`imagePixelPoint`, `followTelemetry`, `placeProjectedPanel`). |
 | `'@shamanicarts/manifold/ui/widgets'` | Standalone sub-entrypoints (`/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/daw-widgets`, `/chord-pads`, `/audition-bar`, `/touch-drag`, `/bind`, `/grid`, `/rack`, `/diegetic`, `/control-panel`) + `'@shamanicarts/manifold/ui/manifold-ui.css'` |
 
-## 2. The Fast Loop (`./node_modules/.bin/manifold`)
+## 2. The Fast Loop (`node ./node_modules/@shamanicarts/manifold/cli.js`)
 
-**Do not spelunk `node_modules/` or write throwaway Playwright/HTTP harnesses just to verify DSP.** Use the local CLI shipped inside `@shamanicarts/manifold` (`node ./node_modules/@shamanicarts/manifold/cli.js` or `./node_modules/.bin/manifold`; never run bare `npx manifold`, because Manifold is not on npmjs.org):
+**Do not spelunk `node_modules/` or write throwaway Playwright/HTTP harnesses just to verify DSP.** Use the local CLI shipped inside `@shamanicarts/manifold` (`node ./node_modules/@shamanicarts/manifold/cli.js`; never run bare `npx manifold`, because Manifold is not on npmjs.org):
 
 ```bash
 # 1. Discover idioms, exact ports, parameter names, [min..max], defaults & choices (zero guessing):
-./node_modules/.bin/manifold guide            # or `guide poly|macros|presets|device|browser|headless`
-./node_modules/.bin/manifold describe list
-./node_modules/.bin/manifold describe modulatedSvf --json
+node ./node_modules/@shamanicarts/manifold/cli.js guide            # or `guide poly|macros|presets|device|browser|headless`
+node ./node_modules/@shamanicarts/manifold/cli.js describe list
+node ./node_modules/@shamanicarts/manifold/cli.js describe modulatedSvf --json
 
 # 1b. See which .wasm ships which primitives: core manifold.wasm vs on-demand packs (sizes, ports, param counts).
-./node_modules/.bin/manifold packs
-./node_modules/.bin/manifold packs manifold-fx --json   # or `packs core`
+node ./node_modules/@shamanicarts/manifold/cli.js packs
+node ./node_modules/@shamanicarts/manifold/cli.js packs manifold-fx --json   # or `packs core`
 
 # 2. Optional: scaffold a minimal runnable starter (--effect, --instrument, or --rack; add --web for a Manifold House UI shell):
-./node_modules/.bin/manifold init my-fx --effect
-./node_modules/.bin/manifold init my-synth --instrument --web
-./node_modules/.bin/manifold init my-rack --rack
+node ./node_modules/@shamanicarts/manifold/cli.js init my-fx --effect
+node ./node_modules/@shamanicarts/manifold/cli.js init my-synth --instrument --web
+node ./node_modules/@shamanicarts/manifold/cli.js init my-rack --rack
 
 # 3. Validate graph topology, I/O buses, controls, ranges, and catch unwired/silent nodes (accepts .js or erasable .ts; exits 2 on error):
-./node_modules/.bin/manifold inspect effect.js --json
+node ./node_modules/@shamanicarts/manifold/cli.js inspect effect.js --json
 #    Zero-browser UI perception: compact semantic SVG wireframe + advisory layout hints (accepts device.js, index.html, or a directory):
-./node_modules/.bin/manifold inspect instrument.js --ui
-./node_modules/.bin/manifold inspect . --ui --ui-svg wireframe.svg
+node ./node_modules/@shamanicarts/manifold/cli.js inspect instrument.js --ui
+node ./node_modules/@shamanicarts/manifold/cli.js inspect . --ui --ui-svg wireframe.svg
 #    Generate 3–4 balanced, prose-free device.present() faceplate candidates with layout scores, SVGs, and code:
-./node_modules/.bin/manifold inspect instrument.js --propose-layouts
+node ./node_modules/@shamanicarts/manifold/cli.js inspect instrument.js --propose-layouts
 #    Untrusted or generated code? Add --confined: the file is never imported by Node, it runs in the
 #    PsychoScript sandbox (needs optional peer `psychoscript`); errors keep their line, column and suggestions:
-./node_modules/.bin/manifold inspect generated.ts --confined --json
+node ./node_modules/@shamanicarts/manifold/cli.js inspect generated.ts --confined --json
 
 # 4. Render real Rust/WASM audio headlessly in Node (~0.2s, zero browser):
 #    Checks RMS/peak dBFS, NaN/Inf, clipping, silence, stereo correlation, AND proves controls change the sound:
-./node_modules/.bin/manifold render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
-./node_modules/.bin/manifold render instrument.js --note 60,64,67 --preset "Glass Arp" --analyze pitches --out take.wav
+node ./node_modules/@shamanicarts/manifold/cli.js render effect.js --input chord --compare cutoff=300:8000 --compare drive=1:15 --json
+node ./node_modules/@shamanicarts/manifold/cli.js render instrument.js --note 60,64,67 --preset "Glass Arp" --analyze pitches --out take.wav
 #    Move a control while a note rings. Times are seconds, velocity is MIDI 0–127.
 echo '{"notes":[{"note":60,"duration":2}],"automation":[{"time":0.573,"control":"cutoff","value":4100}]}' > cues.json
-./node_modules/.bin/manifold render instrument.js --score cues.json --seconds 3 --out phrase.wav
-./node_modules/.bin/manifold render custom-fx.js --module ./my_node.wasm --input sine --compare fold=1:7
-./node_modules/.bin/manifold render generated.ts --confined --input chord --json
+node ./node_modules/@shamanicarts/manifold/cli.js render instrument.js --score cues.json --seconds 3 --out phrase.wav
+node ./node_modules/@shamanicarts/manifold/cli.js render custom-fx.js --module ./my_node.wasm --input sine --compare fold=1:7
+node ./node_modules/@shamanicarts/manifold/cli.js render generated.ts --confined --input chord --json
 
 # 5. Audition live in a browser (auto free port, application/wasm MIME):
 #    Passing a bare .js serves an auto-generated slider UI; passing a directory serves its index.html + node_modules/.
-./node_modules/.bin/manifold preview effect.js
-./node_modules/.bin/manifold preview . --port 0
+node ./node_modules/@shamanicarts/manifold/cli.js preview effect.js
+node ./node_modules/@shamanicarts/manifold/cli.js preview . --port 0
 
 # 6. Package & export any Device straight into native CLAP + VST3 plug-in bundles (standalone via crates.io, zero repo clone):
 node ./node_modules/@shamanicarts/manifold/cli.js package instrument.js --out ./dist-pkg
@@ -175,11 +175,11 @@ export default fx;
 **Single-View Plug-in UI Rule (CRITICAL — never sidestep `device.js`):**
 - **Portable House UI (default):** declare the face **inside `device.js`** using `device.theme(...)` + `device.present(ui, live)` (`ui.scope`, `ui.spectrum`, `ui.loudness`, `ui.adsr`, `ui.control` with `{ group, widget, palette }`, `ui.knob`, `ui.toggle`, `ui.segmented`, `ui.numberbox`, `ui.xypad`, `ui.chordPads`, `ui.keyboard`). `mountDeviceView(el, device, player)` in the browser AND Rust `egui` in exported native CLAP/VST3/AUv3 plug-ins render that exact same `presentation.view` 1:1.
 - **Custom Web / 3D / Canvas Face:** declare it **inside `device.js`** via `device.webView({ role, height, dependencies, layout, source })` (all `@shamanicarts/manifold/ui/*` subpaths and `three` are bundled offline by `manifold export --editor auto`).
-- **Never** leave the primary plug-in UI in a separate disconnected `index.html` — a standalone `index.html` only runs on the web and is NOT included when exporting a CLAP/VST3/AUv3 plug-in. Keep `index.html` as a thin 5-line shell calling `mountDeviceView(root, device, player)` (or use `./node_modules/.bin/manifold preview device.js`).
+- **Never** leave the primary plug-in UI in a separate disconnected `index.html` — a standalone `index.html` only runs on the web and is NOT included when exporting a CLAP/VST3/AUv3 plug-in. Keep `index.html` as a thin 5-line shell calling `mountDeviceView(root, device, player)` (or use `node ./node_modules/@shamanicarts/manifold/cli.js preview device.js`).
 
 ## 5. Available Primitives (151 Rust/WASM Nodes: 66 Core + 85 Across 11 On-Demand Packs)
 
-Run `./node_modules/.bin/manifold describe <name>` for exact ports, ranges, defaults, and choices. **Common wiring rules (zero guessing):**
+Run `node ./node_modules/@shamanicarts/manifold/cli.js describe <name>` for exact ports, ranges, defaults, and choices. **Common wiring rules (zero guessing):**
 - **Exposing a UI control:** pass `node.parameters.<paramName>` to `device.control(...)` / `device.expose(...)` / `voice.expose(...)`.
 - **CV-modulating a parameter:** connect a control output to **`node.inputs.<paramName>`** (NOT `node.parameters.<paramName>`). Parameters take engineering units (e.g., Hz for cutoff/freq, `0..1` for mix/resonance/pressure); use `device.modulate(src, node.inputs.<param>, { amount, bias })` to scale/bias `0..1` or `-1..1` modulation cleanly.
 - **Polyphonic & MPE voices:** `device.poly(voices, (v) => { ... }, { mpeMode: 1, mpeBendRange: 48 })` exposes `v.inputs.{ gate, note, pitch, velocity, pressure, slide }` and `v.outputs.audio`.
