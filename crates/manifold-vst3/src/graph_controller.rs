@@ -63,7 +63,9 @@ struct ControllerParameters {
 
 impl GraphShared {
     fn replace_parameters(&self, values: BTreeMap<usize, f64>, project: &NativeProject) -> bool {
-        let mut current = self.parameters.lock().unwrap();
+        let Ok(mut current) = self.parameters.lock() else {
+            return false;
+        };
         let displays = host_parameter_displays(project, &slot_descriptors(project));
         let changed = !current.normalized.keys().eq(values.keys())
             || crate::product::EXPORTED

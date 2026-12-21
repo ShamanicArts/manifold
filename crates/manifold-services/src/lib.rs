@@ -155,7 +155,7 @@ impl ServiceSession {
                     }
                 }
                 let previous = std::mem::replace(
-                    &mut *self.endpoints.lock().unwrap(),
+                    &mut *self.endpoints.lock().unwrap_or_else(|e| e.into_inner()),
                     Value::Array(entries.clone()),
                 );
                 if let Some(query) = &self.query {

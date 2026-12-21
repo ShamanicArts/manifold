@@ -70,13 +70,15 @@ jobs:
           node -e '
             const fs = require("fs");
             const cargo = fs.readFileSync("Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-            const pkg = JSON.parse(fs.readFileSync("packages/manifold/package.json", "utf8")).version;
+            const pkgJson = JSON.parse(fs.readFileSync("packages/manifold/package.json", "utf8"));
+            const pkg = pkgJson.version;
+            const cratesPin = pkgJson.manifoldCratesVersion || pkg;
             const jsr = JSON.parse(fs.readFileSync("packages/manifold/jsr.json", "utf8")).version;
-            if (!cargo || cargo !== pkg || cargo !== jsr) {
-              console.error(`Version skew detected: Cargo.toml=${cargo}, package.json=${pkg}, jsr.json=${jsr}`);
+            if (!cargo || pkg !== jsr || cratesPin !== cargo) {
+              console.error(`Version skew detected: Cargo.toml=${cargo}, manifoldCratesVersion=${cratesPin}, package.json=${pkg}, jsr.json=${jsr}`);
               process.exit(1);
             }
-            console.log(`Lockstep version OK: ${cargo}`);
+            console.log(`Versions OK: JS=${pkg}, Rust crates=${cargo}`);
           '
           diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
           diff -ru skills/manifold/references packages/manifold/references

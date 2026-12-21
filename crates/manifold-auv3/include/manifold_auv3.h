@@ -146,6 +146,21 @@ bool manifold_auv3_view_pop_gesture(
     ManifoldAuv3GuiGesture *out_gesture
 );
 
+/* Shared macOS NSView presenter (reuses manifold-native-gui's macos_nsview.mm:
+ * full AccessKit VoiceOver, keyboard navigation, HiDPI, and mouse/scroll). */
+typedef struct ManifoldAuv3MacosHost ManifoldAuv3MacosHost;
+typedef void (*ManifoldAuv3GestureCallback)(void *ctx, const ManifoldAuv3GuiGesture *gesture);
+
+ManifoldAuv3MacosHost *manifold_auv3_macos_view_attach(
+    ManifoldAuv3 *inst,
+    void *parent_nsview,
+    uint32_t *out_w,
+    uint32_t *out_h,
+    ManifoldAuv3GestureCallback on_gesture,
+    void *on_gesture_ctx
+);
+void manifold_auv3_macos_view_detach(ManifoldAuv3MacosHost *host);
+
 #ifdef __cplusplus
 }
 #endif

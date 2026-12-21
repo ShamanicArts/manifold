@@ -588,28 +588,7 @@ impl ManifoldAuv3 {
             return None;
         }
 
-        if let Some((generation, accepted)) =
-            self.core.live_routes.apply(&mut runtime.prepared.processor)
-            && accepted
-        {
-            self.core
-                .record_published_latency(runtime.prepared.processor.latency_samples());
-            self.core.publish_snapshot(runtime);
-            self.core
-                .published_generation
-                .store(generation, Ordering::Release);
-        }
-        if let Some((generation, accepted)) = self
-            .core
-            .live_parameters
-            .apply(&mut runtime.prepared.processor)
-            && accepted
-        {
-            self.core.publish_snapshot(runtime);
-            self.core
-                .published_generation
-                .store(generation, Ordering::Release);
-        }
+        let _ = self.core.apply_live_control(runtime, |_| {});
 
         if let Some(t) = transport {
             runtime.prepared.processor.set_transport(TransportState {
@@ -770,21 +749,7 @@ impl ManifoldAuv3 {
             }
         }
 
-        let rms = runtime.io_buffers.as_ref().map_or_else(
-            || runtime.buffers.output_rms(frames),
-            |buffers| buffers.output_rms(frames),
-        );
-        self.core.output_rms.store(rms.to_bits(), Ordering::Relaxed);
-        let channels = runtime.io_buffers.as_ref().map_or_else(
-            || runtime.buffers.output_stereo(frames),
-            |buffers| buffers.output_stereo(frames),
-        );
-        runtime
-            .spectrum
-            .process(channels, &self.core.output_spectrum);
-        if let Some(worker) = runtime.capture_worker.as_mut() {
-            worker.service(&mut runtime.prepared.processor);
-        }
+        self.core.service_audio_telemetry(runtime, frames);
         if runtime.automation_has_value {
             self.core.publish_snapshot(runtime);
         }
@@ -1537,6 +1502,207 @@ pub extern "C" fn manifold_auv3_view_pop_gesture(
     {
         let _ = (view, inst, out_gesture);
         false
+    }
+}
+
+pub type ManifoldAuv3GestureCallback =
+    Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const ManifoldAuv3GuiGesture)>;
+
+#[cfg(all(target_os = "macos", feature = "native-gui"))]
+mod macos_host {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use manifold_native_gui::macos::MacosEditor;
+    use manifold_plugin_host::editor::preferred_size;
+
+    struct Shared {
+        inst: usize,
+        editor: Mutex<Option<MacosEditor>>,
+        inbox: Mutex<EditorInbox>,
+        sent_device: AtomicBool,
+        on_gesture: ManifoldAuv3GestureCallback,
+        on_gesture_ctx: usize,
+    }
+
+    pub struct ManifoldAuv3MacosHost {
+        shared: Arc<Shared>,
+    }
+
+    fn tick(shared: &Shared) {
+        let inst_ptr = shared.inst as *const ManifoldAuv3;
+        if inst_ptr.is_null() {
+            return;
+        }
+        let inst = unsafe { &*inst_ptr };
+        let outbound = {
+            let Ok(mut guard) = shared.editor.lock() else {
+                return;
+            };
+            let Some(editor) = guard.as_mut() else {
+                return;
+            };
+            if let Some(mut doc) = inst.presentation_document() {
+                if !shared.sent_device.load(Ordering::Acquire)
+                    && !inst.editor_json.is_empty()
+                    && let Ok(device) =
+                        serde_json::from_slice::<serde_json::Value>(&inst.editor_json)
+                {
+                    doc["device"] = device;
+                    shared.sent_device.store(true, Ordering::Release);
+                }
+                let line = serde_json::json!({ "kind": "state", "document": doc }).to_string();
+                let _ = editor.send(&line);
+            }
+            editor.poll()
+        };
+        let Ok(mut inbox) = shared.inbox.lock() else {
+            return;
+        };
+        for line in outbound {
+            match inbox.decode(&line) {
+                Some(EditorRequest::Gesture { kind, id, value }) => {
+                    let slot = id.saturating_sub(HOST_SLOT_BASE) as usize;
+                    let desc = inst.displays.get(&slot).and_then(|d| d.parameter);
+                    let physical = to_physical(desc, value as f32);
+                    let kind_code = match kind {
+                        GestureKind::Begin => 1,
+                        GestureKind::Value => 2,
+                        GestureKind::End => 3,
+                    };
+                    let gesture = ManifoldAuv3GuiGesture {
+                        kind: kind_code,
+                        address: slot as u64,
+                        value: physical,
+                    };
+                    if let Some(cb) = shared.on_gesture {
+                        unsafe { cb(shared.on_gesture_ctx as *mut c_void, &gesture) };
+                    }
+                }
+                Some(EditorRequest::MidiNote { on, note, velocity }) => {
+                    let ev = if on {
+                        GuiMidiEvent::NoteOn { note, velocity }
+                    } else {
+                        GuiMidiEvent::NoteOff { note }
+                    };
+                    inst.core.push_gui_midi(ev);
+                }
+                Some(EditorRequest::MidiPanic) => {
+                    inst.core.push_gui_midi(GuiMidiEvent::Panic);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn attach(
+        inst: *mut ManifoldAuv3,
+        parent_nsview: *mut c_void,
+        out_w: *mut u32,
+        out_h: *mut u32,
+        on_gesture: ManifoldAuv3GestureCallback,
+        on_gesture_ctx: *mut c_void,
+    ) -> *mut ManifoldAuv3MacosHost {
+        if inst.is_null() || parent_nsview.is_null() {
+            return null_mut();
+        }
+        let inst_ref = unsafe { &*inst };
+        let (w, h) = preferred_size(&inst_ref.editor_json, true);
+        if !out_w.is_null() {
+            unsafe { *out_w = w };
+        }
+        if !out_h.is_null() {
+            unsafe { *out_h = h };
+        }
+        let shared = Arc::new(Shared {
+            inst: inst as usize,
+            editor: Mutex::new(None),
+            inbox: Mutex::new(EditorInbox::new()),
+            sent_device: AtomicBool::new(false),
+            on_gesture,
+            on_gesture_ctx: on_gesture_ctx as usize,
+        });
+        let tick_shared = Arc::clone(&shared);
+        let Ok(editor) = (unsafe {
+            MacosEditor::open(parent_nsview as usize, w, h, move || tick(&tick_shared))
+        }) else {
+            return null_mut();
+        };
+        if let Ok(mut guard) = shared.editor.lock() {
+            *guard = Some(editor);
+        }
+        tick(&shared);
+        Box::into_raw(Box::new(ManifoldAuv3MacosHost { shared }))
+    }
+
+    pub fn detach(host: *mut ManifoldAuv3MacosHost) {
+        if host.is_null() {
+            return;
+        }
+        let host = unsafe { Box::from_raw(host) };
+        if let Ok(mut guard) = host.shared.editor.lock()
+            && let Some(editor) = guard.take()
+        {
+            editor.stop();
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-gui"))]
+pub use macos_host::ManifoldAuv3MacosHost;
+
+#[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+pub struct ManifoldAuv3MacosHost {
+    _private: (),
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_macos_view_attach(
+    inst: *mut ManifoldAuv3,
+    parent_nsview: *mut std::ffi::c_void,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    on_gesture: ManifoldAuv3GestureCallback,
+    on_gesture_ctx: *mut std::ffi::c_void,
+) -> *mut ManifoldAuv3MacosHost {
+    #[cfg(all(target_os = "macos", feature = "native-gui"))]
+    {
+        macos_host::attach(
+            inst,
+            parent_nsview,
+            out_w,
+            out_h,
+            on_gesture,
+            on_gesture_ctx,
+        )
+    }
+    #[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+    {
+        let _ = (
+            inst,
+            parent_nsview,
+            out_w,
+            out_h,
+            on_gesture,
+            on_gesture_ctx,
+        );
+        null_mut()
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_macos_view_detach(host: *mut ManifoldAuv3MacosHost) {
+    #[cfg(all(target_os = "macos", feature = "native-gui"))]
+    {
+        macos_host::detach(host);
+    }
+    #[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+    {
+        let _ = host;
     }
 }
 

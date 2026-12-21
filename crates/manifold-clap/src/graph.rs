@@ -495,8 +495,12 @@ impl Instance {
         *state = state_bytes;
         if !restart {
             *bound = descriptors;
-            *self.displays.lock().unwrap() = displays;
-            *self.values.lock().unwrap() = bank;
+            if let Ok(mut d) = self.displays.lock() {
+                *d = displays;
+            }
+            if let Ok(mut v) = self.values.lock() {
+                *v = bank;
+            }
         }
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
@@ -526,7 +530,9 @@ impl Instance {
         self.notify_port_changes(port_flags);
         if restart {
             unsafe {
-                (*self.host).request_restart.unwrap()(self.host);
+                if let Some(request_restart) = (*self.host).request_restart {
+                    request_restart(self.host);
+                }
             }
         } else if notify_host {
             self.request_parameter_rescan(if self.active.load(Ordering::Acquire) {
@@ -1923,32 +1929,11 @@ unsafe extern "C" fn process(
         return CLAP_PROCESS_ERROR;
     }
     let runtime = unsafe { &mut *pointer };
-    if let Some((generation, accepted)) =
-        instance.live_routes.apply(&mut runtime.prepared.processor)
-    {
-        if accepted {
-            instance.record_published_latency(runtime.prepared.processor.latency_samples());
-            instance.snapshot(runtime);
-            instance
-                .published_generation
-                .store(generation, Ordering::Release);
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        instance.gui.request_refresh(instance.host);
-    }
-    let mut scripted_parameter_changed = false;
-    if let Some((generation, accepted)) = instance
-        .live_parameters
-        .apply(&mut runtime.prepared.processor)
-    {
-        if accepted {
-            instance.snapshot(runtime);
-            instance
-                .published_generation
-                .store(generation, Ordering::Release);
-            scripted_parameter_changed = true;
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let (route_changed, scripted_parameter_changed) = instance
+        .core
+        .apply_live_control(runtime, |rt| instance.snapshot(rt));
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    if route_changed || scripted_parameter_changed {
         instance.gui.request_refresh(instance.host);
     }
     if !block.transport.is_null() {
@@ -2049,21 +2034,9 @@ unsafe extern "C" fn process(
     if !block.out_events.is_null() && !runtime.midi_out_nodes.is_empty() {
         unsafe { emit_midi_output_events(block.out_events, runtime) };
     }
-    let rms = runtime.io_buffers.as_ref().map_or_else(
-        || runtime.buffers.output_rms(block.frames_count as usize),
-        |buffers| buffers.output_rms(block.frames_count as usize),
-    );
-    instance.output_rms.store(rms.to_bits(), Ordering::Relaxed);
-    let channels = runtime.io_buffers.as_ref().map_or_else(
-        || runtime.buffers.output_stereo(block.frames_count as usize),
-        |buffers| buffers.output_stereo(block.frames_count as usize),
-    );
-    runtime
-        .spectrum
-        .process(channels, &instance.output_spectrum);
-    if let Some(worker) = runtime.capture_worker.as_mut() {
-        worker.service(&mut runtime.prepared.processor);
-    }
+    instance
+        .core
+        .service_audio_telemetry(runtime, block.frames_count as usize);
     if let Some(worker) = runtime.loop_worker.as_mut() {
         worker.service(&runtime.prepared.processor);
     }

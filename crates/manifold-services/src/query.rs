@@ -121,7 +121,7 @@ fn serve(
                 .filter_map(|entry| entry["path"].as_str().map(str::to_owned))
                 .collect::<BTreeSet<_>>()
         };
-        let mut previous_paths = paths(&endpoints.lock().unwrap());
+        let mut previous_paths = paths(&endpoints.lock().unwrap_or_else(|e| e.into_inner()));
         while active.load(Ordering::Relaxed) {
             match ws.read() {
                 Ok(Message::Text(text)) => {
@@ -145,7 +145,7 @@ fn serve(
                 Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(_) => break,
             }
-            let current = endpoints.lock().unwrap().clone();
+            let current = endpoints.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut next = BTreeMap::new();
             for entry in current.as_array().into_iter().flatten() {
                 let path = entry["path"].as_str().unwrap_or("");
@@ -185,7 +185,7 @@ fn serve(
     }
     let url = words.next().unwrap_or("/");
     let (path, attribute) = url.split_once('?').unwrap_or((url, ""));
-    let current = endpoints.lock().unwrap().clone();
+    let current = endpoints.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let result = if attribute == "HOST_INFO" {
         json!({"NAME":"Manifold live project","OSC_IP":"127.0.0.1","OSC_PORT":osc_port,"OSC_TRANSPORT":"UDP","EXTENSIONS":{"ACCESS":true,"VALUE":true,"RANGE":true,"LISTEN":true,"PATH_CHANGED":true}})
     } else {
