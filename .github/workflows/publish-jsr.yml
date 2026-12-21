@@ -21,6 +21,14 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
+
+      - name: Set stable as default toolchain
+        run: rustup default stable
+
       - uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-node@v4
