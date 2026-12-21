@@ -1,6 +1,7 @@
 //! X11 presenter: a child window of the host's plug-in window, owned by its
 //! own UI thread and its own X connection (the host's connection and event
-//! loop are never touched), painting `PluginView` frames with `PutImage`.
+//! loop are never touched), painting `PluginView` frames with `PutImage` and
+//! publishing live AT-SPI2 accessibility trees via `accesskit_unix`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -8,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use egui::accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event as XEvent;
@@ -22,9 +24,47 @@ use crate::view::{Inbound, PluginView};
 /// Idle wake-up while waiting on X events and host lines.
 const IDLE: Duration = Duration::from_millis(8);
 
+enum UiMessage {
+    HostLine(String),
+    AccessKitActivate,
+    AccessKitDeactivate,
+    AccessKitAction(ActionRequest),
+}
+
+struct UnixActivationHandler {
+    tx: Sender<UiMessage>,
+}
+
+impl ActivationHandler for UnixActivationHandler {
+    fn request_initial_tree(&mut self) -> Option<egui::accesskit::TreeUpdate> {
+        let _ = self.tx.send(UiMessage::AccessKitActivate);
+        None
+    }
+}
+
+struct UnixActionHandler {
+    tx: Sender<UiMessage>,
+}
+
+impl ActionHandler for UnixActionHandler {
+    fn do_action(&mut self, request: ActionRequest) {
+        let _ = self.tx.send(UiMessage::AccessKitAction(request));
+    }
+}
+
+struct UnixDeactivationHandler {
+    tx: Sender<UiMessage>,
+}
+
+impl DeactivationHandler for UnixDeactivationHandler {
+    fn deactivate_accessibility(&mut self) {
+        let _ = self.tx.send(UiMessage::AccessKitDeactivate);
+    }
+}
+
 /// A running native editor attached to an X11 parent window.
 pub struct X11Editor {
-    inbound: Sender<String>,
+    inbound: Sender<UiMessage>,
     running: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -40,12 +80,24 @@ impl X11Editor {
         outbound: Sender<String>,
     ) -> Result<Self, String> {
         let (inbound, lines) = mpsc::channel();
+        let tx_for_a11y = inbound.clone();
         let running = Arc::new(AtomicBool::new(true));
         let (opened, result) = mpsc::sync_channel(1);
         let flag = Arc::clone(&running);
         let thread = std::thread::Builder::new()
             .name("manifold-native-editor".into())
-            .spawn(move || run(parent, width, height, lines, outbound, flag, opened))
+            .spawn(move || {
+                run(
+                    parent,
+                    width,
+                    height,
+                    lines,
+                    tx_for_a11y,
+                    outbound,
+                    flag,
+                    opened,
+                )
+            })
             .map_err(|error| error.to_string())?;
         match result.recv() {
             Ok(Ok(())) => Ok(Self {
@@ -66,13 +118,17 @@ impl X11Editor {
 
     /// Deliver one host-to-editor protocol line.
     pub fn send(&self, line: &str) -> bool {
-        self.inbound.send(line.to_owned()).is_ok()
+        self.inbound
+            .send(UiMessage::HostLine(line.to_owned()))
+            .is_ok()
     }
 
     /// Destroy the child window and join the UI thread.
     pub fn stop(mut self) {
         self.running.store(false, Ordering::Release);
-        let _ = self.inbound.send(r#"{"kind":"quit"}"#.to_owned());
+        let _ = self
+            .inbound
+            .send(UiMessage::HostLine(r#"{"kind":"quit"}"#.to_owned()));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -81,6 +137,7 @@ impl X11Editor {
 
 struct Surface {
     connection: RustConnection,
+    root: Window,
     window: Window,
     gc: u32,
     depth: u8,
@@ -93,7 +150,8 @@ struct Surface {
 
 fn open_surface(parent: u32, width: u16, height: u16) -> Result<Surface, String> {
     let fail = |error: &dyn std::fmt::Display| error.to_string();
-    let (connection, _) = x11rb::connect(None).map_err(|e| fail(&e))?;
+    let (connection, screen_num) = x11rb::connect(None).map_err(|e| fail(&e))?;
+    let root = connection.setup().roots[screen_num].root;
     let window = connection.generate_id().map_err(|e| fail(&e))?;
     let mask = EventMask::EXPOSURE
         | EventMask::BUTTON_PRESS
@@ -102,6 +160,7 @@ fn open_surface(parent: u32, width: u16, height: u16) -> Result<Surface, String>
         | EventMask::LEAVE_WINDOW
         | EventMask::KEY_PRESS
         | EventMask::KEY_RELEASE
+        | EventMask::FOCUS_CHANGE
         | EventMask::STRUCTURE_NOTIFY;
     connection
         .create_window(
@@ -151,6 +210,7 @@ fn open_surface(parent: u32, width: u16, height: u16) -> Result<Surface, String>
     connection.flush().map_err(|e| fail(&e))?;
     Ok(Surface {
         connection,
+        root,
         window,
         gc,
         depth,
@@ -163,6 +223,29 @@ fn open_surface(parent: u32, width: u16, height: u16) -> Result<Surface, String>
 }
 
 impl Surface {
+    fn screen_bounds(&self) -> Option<egui::accesskit::Rect> {
+        let geom = self
+            .connection
+            .get_geometry(self.window)
+            .ok()?
+            .reply()
+            .ok()?;
+        let pos = self
+            .connection
+            .translate_coordinates(self.window, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let x0 = f64::from(pos.dst_x);
+        let y0 = f64::from(pos.dst_y);
+        Some(egui::accesskit::Rect {
+            x0,
+            y0,
+            x1: x0 + f64::from(geom.width),
+            y1: y0 + f64::from(geom.height),
+        })
+    }
+
     fn present(&mut self, view: &PluginView) -> Result<(), String> {
         let (width, height) = view.size();
         let needed = width * height * 4;
@@ -202,9 +285,15 @@ impl Surface {
         self.connection.flush().map_err(|e| e.to_string())
     }
 
-    fn keysym(&self, keycode: u8) -> Keysym {
-        let index = keycode.saturating_sub(self.min_keycode) as usize * self.keysyms_per_code;
-        self.keysyms.get(index).copied().unwrap_or(0)
+    fn keysym(&self, keycode: u8, shift: bool) -> Keysym {
+        let base = keycode.saturating_sub(self.min_keycode) as usize * self.keysyms_per_code;
+        if shift && self.keysyms_per_code > 1 {
+            let shifted = self.keysyms.get(base + 1).copied().unwrap_or(0);
+            if shifted != 0 {
+                return shifted;
+            }
+        }
+        self.keysyms.get(base).copied().unwrap_or(0)
     }
 
     fn close(self) {
@@ -223,8 +312,8 @@ fn modifiers(state: KeyButMask) -> Modifiers {
     }
 }
 
-/// The keys the standard face uses (on-screen keyboard row, navigation).
-fn key(keysym: Keysym) -> Option<Key> {
+/// Keys supported by the native plug-in face (navigation, sliders, on-screen keyboard).
+fn key(keysym: Keysym) -> Option<(Key, bool)> {
     let letter = |offset: u32| {
         const LETTERS: [Key; 26] = [
             Key::A,
@@ -256,27 +345,68 @@ fn key(keysym: Keysym) -> Option<Key> {
         ];
         LETTERS.get(offset as usize).copied()
     };
+    let digit = |offset: u32| {
+        const DIGITS: [Key; 10] = [
+            Key::Num0,
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        DIGITS.get(offset as usize).copied()
+    };
     match keysym {
-        0x61..=0x7a => letter(keysym - 0x61),
-        0x41..=0x5a => letter(keysym - 0x41),
-        0x3b => Some(Key::Semicolon),
-        0x20 => Some(Key::Space),
-        0xff09 => Some(Key::Tab),
-        0xff08 => Some(Key::Backspace),
-        0xff0d => Some(Key::Enter),
-        0xff1b => Some(Key::Escape),
-        0xff51 => Some(Key::ArrowLeft),
-        0xff52 => Some(Key::ArrowUp),
-        0xff53 => Some(Key::ArrowRight),
-        0xff54 => Some(Key::ArrowDown),
+        0x61..=0x7a => letter(keysym - 0x61).map(|k| (k, false)),
+        0x41..=0x5a => letter(keysym - 0x41).map(|k| (k, false)),
+        0x30..=0x39 => digit(keysym - 0x30).map(|k| (k, false)),
+        0x2d => Some((Key::Minus, false)),
+        0x2e => Some((Key::Period, false)),
+        0x3b => Some((Key::Semicolon, false)),
+        0x20 => Some((Key::Space, false)),
+        0xff09 => Some((Key::Tab, false)),
+        0xfe20 => Some((Key::Tab, true)), // XK_ISO_Left_Tab (Shift+Tab on X11)
+        0xff08 => Some((Key::Backspace, false)),
+        0xff0d => Some((Key::Enter, false)),
+        0xff1b => Some((Key::Escape, false)),
+        0xff50 => Some((Key::Home, false)),
+        0xff51 => Some((Key::ArrowLeft, false)),
+        0xff52 => Some((Key::ArrowUp, false)),
+        0xff53 => Some((Key::ArrowRight, false)),
+        0xff54 => Some((Key::ArrowDown, false)),
+        0xff55 => Some((Key::PageUp, false)),
+        0xff56 => Some((Key::PageDown, false)),
+        0xff57 => Some((Key::End, false)),
+        0xffff => Some((Key::Delete, false)),
         _ => None,
     }
 }
 
-fn translate(surface: &Surface, event: XEvent, view: &mut PluginView) -> bool {
+fn translate(
+    surface: &Surface,
+    event: XEvent,
+    view: &mut PluginView,
+    adapter: &mut Option<accesskit_unix::Adapter>,
+) -> bool {
     let inv_scale = 1.0 / view.scale().max(0.5);
     match event {
-        XEvent::Expose(_) => view.push_event(Event::WindowFocused(true)),
+        XEvent::Expose(_) => view.mark_dirty(),
+        XEvent::FocusIn(_) => {
+            view.set_focused(true);
+            if let Some(a) = adapter.as_mut() {
+                a.update_window_focus_state(true);
+            }
+        }
+        XEvent::FocusOut(_) => {
+            view.set_focused(false);
+            if let Some(a) = adapter.as_mut() {
+                a.update_window_focus_state(false);
+            }
+        }
         XEvent::MotionNotify(motion) => view.push_event(Event::PointerMoved(Pos2::new(
             motion.event_x as f32 * inv_scale,
             motion.event_y as f32 * inv_scale,
@@ -323,18 +453,24 @@ fn translate(surface: &Surface, event: XEvent, view: &mut PluginView) -> bool {
         }
         XEvent::KeyPress(press) | XEvent::KeyRelease(press) => {
             let pressed = press.response_type & 0x7f == x11rb::protocol::xproto::KEY_PRESS_EVENT;
-            let keysym = surface.keysym(press.detail);
-            if let Some(key) = key(keysym) {
+            let mut mods = modifiers(press.state);
+            let keysym = surface.keysym(press.detail, mods.shift);
+            if let Some((k, force_shift)) = key(keysym) {
+                if force_shift {
+                    mods.shift = true;
+                }
                 view.push_event(Event::Key {
-                    key,
-                    physical_key: Some(key),
+                    key: k,
+                    physical_key: Some(k),
                     pressed,
                     repeat: false,
-                    modifiers: modifiers(press.state),
+                    modifiers: mods,
                 });
             }
             if pressed
                 && (0x20..0x7f).contains(&keysym)
+                && !mods.ctrl
+                && !mods.alt
                 && let Some(text) = char::from_u32(keysym)
             {
                 view.push_event(Event::Text(text.to_string()));
@@ -344,6 +480,9 @@ fn translate(surface: &Surface, event: XEvent, view: &mut PluginView) -> bool {
             if ev.width > 0 && ev.height > 0 {
                 view.resize(ev.width as usize, ev.height as usize);
             }
+            if let (Some(a), Some(bounds)) = (adapter.as_mut(), surface.screen_bounds()) {
+                a.set_root_window_bounds(bounds, bounds);
+            }
         }
         XEvent::DestroyNotify(_) => return false,
         _ => {}
@@ -351,11 +490,30 @@ fn translate(surface: &Surface, event: XEvent, view: &mut PluginView) -> bool {
     true
 }
 
+fn create_unix_adapter(tx: Sender<UiMessage>) -> Option<accesskit_unix::Adapter> {
+    // Headless Linux environments without D-Bus/AT-SPI must never panic X11Editor.
+    let has_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("AT_SPI_BUS_ADDRESS").is_some_and(|v| !v.is_empty());
+    if !has_bus {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        accesskit_unix::Adapter::new(
+            UnixActivationHandler { tx: tx.clone() },
+            UnixActionHandler { tx: tx.clone() },
+            UnixDeactivationHandler { tx },
+        )
+    }))
+    .ok()
+}
+
+#[allow(clippy::too_many_arguments)] // X11 presenter thread entrypoint carries channels + window geometry
 fn run(
     parent: u32,
     width: u16,
     height: u16,
-    lines: Receiver<String>,
+    lines: Receiver<UiMessage>,
+    tx_for_a11y: Sender<UiMessage>,
     outbound: Sender<String>,
     running: Arc<AtomicBool>,
     opened: SyncSender<Result<(), String>>,
@@ -369,6 +527,11 @@ fn run(
     };
     let _ = opened.send(Ok(()));
     let mut view = PluginView::new(width as usize, height as usize);
+    view.set_focused(false);
+    let mut adapter = create_unix_adapter(tx_for_a11y);
+    if let (Some(a), Some(bounds)) = (adapter.as_mut(), surface.screen_bounds()) {
+        a.set_root_window_bounds(bounds, bounds);
+    }
     let started = Instant::now();
     let mut visible = true;
     let mut next_frame: Option<Instant> = None;
@@ -376,7 +539,7 @@ fn run(
         loop {
             match surface.connection.poll_for_event() {
                 Ok(Some(event)) => {
-                    if !translate(&surface, event, &mut view) {
+                    if !translate(&surface, event, &mut view, &mut adapter) {
                         break 'ui;
                     }
                 }
@@ -392,38 +555,65 @@ fn run(
         } else {
             wait
         }) {
-            Ok(line) => vec![line],
+            Ok(msg) => vec![msg],
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => break,
         };
         pending.extend(lines.try_iter());
-        for line in pending {
-            match view.receive_line(&line) {
-                Inbound::Quit => break 'ui,
-                Inbound::Show => {
-                    visible = true;
-                    let _ = surface.connection.map_window(surface.window);
+        for msg in pending {
+            match msg {
+                UiMessage::AccessKitActivate => {
+                    view.enable_accesskit();
+                    view.mark_dirty();
                 }
-                Inbound::Hide => {
-                    visible = false;
-                    let _ = surface.connection.unmap_window(surface.window);
+                UiMessage::AccessKitDeactivate => {
+                    view.disable_accesskit();
                 }
-                Inbound::Resize { width, height } => {
-                    let _ = surface.connection.configure_window(
-                        surface.window,
-                        &ConfigureWindowAux::new()
-                            .width(width as u32)
-                            .height(height as u32),
-                    );
-                    let _ = surface.connection.flush();
+                UiMessage::AccessKitAction(request) => {
+                    view.enable_accesskit();
+                    view.handle_accesskit_action(request);
                 }
-                Inbound::Scale(_) | Inbound::Redraw | Inbound::Ignored => {}
+                UiMessage::HostLine(line) => match view.receive_line(&line) {
+                    Inbound::Quit => break 'ui,
+                    Inbound::Show => {
+                        visible = true;
+                        let _ = surface.connection.map_window(surface.window);
+                        if let (Some(a), Some(bounds)) = (adapter.as_mut(), surface.screen_bounds())
+                        {
+                            a.set_root_window_bounds(bounds, bounds);
+                        }
+                    }
+                    Inbound::Hide => {
+                        visible = false;
+                        let _ = surface.connection.unmap_window(surface.window);
+                    }
+                    Inbound::Resize { width, height } => {
+                        let _ = surface.connection.configure_window(
+                            surface.window,
+                            &ConfigureWindowAux::new()
+                                .width(width as u32)
+                                .height(height as u32),
+                        );
+                        let _ = surface.connection.flush();
+                        if let (Some(a), Some(bounds)) = (adapter.as_mut(), surface.screen_bounds())
+                        {
+                            a.set_root_window_bounds(bounds, bounds);
+                        }
+                    }
+                    Inbound::Scale(_) | Inbound::Redraw | Inbound::Ignored => {}
+                },
             }
         }
         let due = next_frame.is_some_and(|at| Instant::now() >= at);
         if visible && (view.needs_frame() || due) {
             let frame = view.frame(started.elapsed().as_secs_f64());
             next_frame = frame.repaint_after.map(|delay| Instant::now() + delay);
+            if let (Some(a), Some(update)) = (adapter.as_mut(), frame.accesskit_update) {
+                if let Some(bounds) = surface.screen_bounds() {
+                    a.set_root_window_bounds(bounds, bounds);
+                }
+                a.update_if_active(|| update);
+            }
             if frame.painted && surface.present(&view).is_err() {
                 break;
             }
@@ -434,5 +624,6 @@ fn run(
             }
         }
     }
+    drop(adapter);
     surface.close();
 }

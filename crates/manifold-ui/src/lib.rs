@@ -490,6 +490,7 @@ impl ProjectView {
         if (response.dragged() || response.drag_stopped() || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
         {
+            response.request_focus();
             let x = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
             let y = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0) as f64;
             self.change(
@@ -502,6 +503,18 @@ impl ProjectView {
                 &resonance_path,
                 ((0.1 + (1.0 - y) * 1.9) * 100.0).round() / 100.0,
             );
+        }
+        ui.ctx().accesskit_node_builder(response.id, |b| {
+            b.set_role(egui::accesskit::Role::Slider);
+            b.set_label("Filter Response".to_owned());
+            b.set_value(format!(
+                "Cutoff {:.0} Hz, Resonance {:.2}",
+                cutoff.value, resonance.value
+            ));
+            b.add_action(egui::accesskit::Action::Focus);
+        });
+        if response.has_focus() {
+            widgets::draw_focus_ring(ui.painter(), rect, 4.0, &self.theme);
         }
     }
     /// Moving a control sends values as they change; those are not history.
@@ -723,6 +736,13 @@ impl ProjectView {
                             .corner_radius(self.theme.card_radius)
                             .inner_margin(self.theme.card_pad)
                             .show(ui, |ui| {
+                                let group_ak = (!group.is_empty()).then(|| {
+                                    widgets::begin_container_accessibility(
+                                        ui,
+                                        egui::accesskit::Role::Group,
+                                        group,
+                                    )
+                                });
                                 ui.spacing_mut().item_spacing =
                                     Vec2::new(6.0, self.theme.control_gap);
                                 if !group.is_empty() {
@@ -741,6 +761,9 @@ impl ProjectView {
                                 self.current_group_palette_name = Some(pal_name.to_owned());
                                 self.draw_group_items(ui, &items);
                                 self.current_group_palette_name = None;
+                                if let Some(gid) = group_ak {
+                                    widgets::finish_container_accessibility(ui, gid, ui.min_rect());
+                                }
                             });
                     } else {
                         ui.columns(2, |columns| {
@@ -763,6 +786,13 @@ impl ProjectView {
                                     .corner_radius(self.theme.card_radius)
                                     .inner_margin(self.theme.card_pad)
                                     .show(&mut columns[col_idx], |ui| {
+                                        let group_ak = (!group.is_empty()).then(|| {
+                                            widgets::begin_container_accessibility(
+                                                ui,
+                                                egui::accesskit::Role::Group,
+                                                group,
+                                            )
+                                        });
                                         ui.spacing_mut().item_spacing =
                                             Vec2::new(6.0, self.theme.control_gap);
                                         if !group.is_empty() {
@@ -781,6 +811,13 @@ impl ProjectView {
                                         self.current_group_palette_name = Some(pal_name.to_owned());
                                         self.draw_group_items(ui, &items);
                                         self.current_group_palette_name = None;
+                                        if let Some(gid) = group_ak {
+                                            widgets::finish_container_accessibility(
+                                                ui,
+                                                gid,
+                                                ui.min_rect(),
+                                            );
+                                        }
                                     });
                             }
                         });
@@ -1069,6 +1106,18 @@ impl ProjectView {
                 egui::StrokeKind::Outside,
             );
         }
+        ui.ctx().accesskit_node_builder(response.id, |b| {
+            b.set_role(egui::accesskit::Role::Group);
+            b.set_label(if component.label.is_empty() {
+                "Piano Keyboard".to_owned()
+            } else {
+                component.label.clone()
+            });
+            b.set_description(
+                "Click or focus and play notes with computer keys A through L".to_owned(),
+            );
+            b.add_action(egui::accesskit::Action::Focus);
+        });
     }
     /// Draw one presentation component. Hosts that compose their own layout
     /// around the shared controls, such as Studio, call this per component.
@@ -1107,6 +1156,15 @@ impl ProjectView {
                     .corner_radius(radius)
                     .inner_margin(pad)
                     .show(ui, |ui| {
+                        let group_ak = widgets::begin_container_accessibility(
+                            ui,
+                            egui::accesskit::Role::Group,
+                            if component.label.is_empty() {
+                                component.id.as_str()
+                            } else {
+                                component.label.as_str()
+                            },
+                        );
                         ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
                         if !component.label.is_empty() {
                             let head_col = color(&component.style.accent, pair.colour);
@@ -1129,6 +1187,7 @@ impl ProjectView {
                             let refs: Vec<&Component> = component.children.iter().collect();
                             self.draw_group_items(ui, &refs);
                         }
+                        widgets::finish_container_accessibility(ui, group_ak, ui.min_rect());
                     });
                 self.current_group_palette_name = prev_pal;
             }
@@ -1234,8 +1293,19 @@ impl ProjectView {
                 let pair = widgets::resolve_palette(component, &self.theme, group_pair);
                 let accent = color(&component.style.accent, pair.colour);
                 ui.horizontal(|ui| {
+                    let tablist_id = widgets::begin_container_accessibility(
+                        ui,
+                        egui::accesskit::Role::TabList,
+                        if component.label.is_empty() {
+                            "Tabs"
+                        } else {
+                            component.label.as_str()
+                        },
+                    );
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    for tab in &component.tabs {
+                    let mut tab_ids: Vec<egui::Id> = Vec::with_capacity(component.tabs.len());
+                    let mut focused_tab: Option<usize> = None;
+                    for (t_idx, tab) in component.tabs.iter().enumerate() {
                         let selected = tab.id == active_id;
                         let btn = egui::Button::new(
                             egui::RichText::new(&tab.label).size(11.0).strong().color(
@@ -1252,13 +1322,78 @@ impl ProjectView {
                             if selected { accent } else { self.theme.border },
                         ))
                         .corner_radius(self.theme.control_radius);
-                        if ui.add_sized(Vec2::new(0.0, 24.0), btn).clicked() {
+                        let resp = ui.add_sized(Vec2::new(0.0, 24.0), btn);
+                        tab_ids.push(resp.id);
+                        let mut activate = resp.clicked();
+                        if resp.clicked() {
+                            resp.request_focus();
+                        }
+                        if resp.has_focus() {
+                            focused_tab = Some(t_idx);
+                            if ui.input(|i| {
+                                i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)
+                            }) {
+                                activate = true;
+                            }
+                        }
+                        let ak_id = resp.id.accesskit_id();
+                        let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
+                            i.events
+                                .iter()
+                                .filter_map(|ev| match ev {
+                                    egui::Event::AccessKitActionRequest(req)
+                                        if req.target_node == ak_id =>
+                                    {
+                                        Some(req.clone())
+                                    }
+                                    _ => None,
+                                })
+                                .collect()
+                        });
+                        for req in ak_actions {
+                            match req.action {
+                                egui::accesskit::Action::Focus => resp.request_focus(),
+                                egui::accesskit::Action::Click => activate = true,
+                                _ => {}
+                            }
+                        }
+                        if activate {
                             next_active = tab.id.clone();
                         }
+                        let is_selected_now = tab.id == next_active;
+                        ui.ctx().accesskit_node_builder(resp.id, |b| {
+                            b.set_role(egui::accesskit::Role::Tab);
+                            b.set_label(tab.label.clone());
+                            b.set_selected(is_selected_now);
+                            b.add_action(egui::accesskit::Action::Focus);
+                            b.add_action(egui::accesskit::Action::Click);
+                        });
+                        if resp.has_focus() {
+                            widgets::draw_focus_ring(
+                                ui.painter(),
+                                resp.rect,
+                                self.theme.control_radius,
+                                &self.theme,
+                            );
+                        }
                     }
+                    if let Some(cur) = focused_tab {
+                        let dir = ui.input(|i| {
+                            i32::from(i.key_pressed(egui::Key::ArrowRight))
+                                - i32::from(i.key_pressed(egui::Key::ArrowLeft))
+                        });
+                        if dir != 0 && !component.tabs.is_empty() {
+                            let next_i = (cur as i32 + dir)
+                                .rem_euclid(component.tabs.len() as i32) as usize;
+                            next_active = component.tabs[next_i].id.clone();
+                            ui.memory_mut(|m| m.request_focus(tab_ids[next_i]));
+                        }
+                    }
+                    widgets::finish_container_accessibility(ui, tablist_id, ui.min_rect());
                 });
                 if next_active != active_id {
                     self.active_tabs.insert(component.id.clone(), next_active.clone());
+                    ui.ctx().request_repaint();
                 }
                 ui.separator();
                 if let Some(tab) = component
@@ -1593,10 +1728,87 @@ impl ProjectView {
                     // menus must not be indistinguishable.
                     let muted = color(&component.style.text, self.theme.text_muted);
                     if component.inline_choices {
+                        let group_label = if component.label.is_empty() {
+                            component.path.trim_start_matches('/')
+                        } else {
+                            component.label.as_str()
+                        };
                         ui.horizontal(|ui| {
+                            let rg_id = widgets::begin_container_accessibility(
+                                ui,
+                                egui::accesskit::Role::RadioGroup,
+                                group_label,
+                            );
                             ui.spacing_mut().item_spacing.x = 2.;
-                            if !component.label.is_empty() { ui.label(egui::RichText::new(&component.label).color(muted)); ui.add_space(6.); }
-                            choices(ui, &mut value);
+                            if !component.label.is_empty() {
+                                ui.label(egui::RichText::new(&component.label).color(muted));
+                                ui.add_space(6.);
+                            }
+                            for (index, choice) in component.choices.iter().enumerate() {
+                                let disabled = component.disabled_choices.contains(&index);
+                                let selected = value == choice_value(index);
+                                let resp = ui.add_enabled(
+                                    !disabled,
+                                    egui::Button::selectable(selected, choice),
+                                );
+                                let mut act = !disabled && resp.clicked();
+                                if act {
+                                    resp.request_focus();
+                                }
+                                let ak_id = resp.id.accesskit_id();
+                                for req in ui.input(|i| {
+                                    i.events
+                                        .iter()
+                                        .filter_map(|ev| match ev {
+                                            egui::Event::AccessKitActionRequest(r)
+                                                if r.target_node == ak_id =>
+                                            {
+                                                Some(r.clone())
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect::<Vec<_>>()
+                                }) {
+                                    match req.action {
+                                        egui::accesskit::Action::Focus if !disabled => {
+                                            resp.request_focus()
+                                        }
+                                        egui::accesskit::Action::Click if !disabled => act = true,
+                                        _ => {}
+                                    }
+                                }
+                                if act {
+                                    value = choice_value(index);
+                                    ui.ctx().request_repaint();
+                                }
+                                let is_selected_now = value == choice_value(index);
+                                ui.ctx().accesskit_node_builder(resp.id, |b| {
+                                    b.set_role(egui::accesskit::Role::RadioButton);
+                                    b.set_label(if group_label.is_empty() {
+                                        choice.clone()
+                                    } else {
+                                        format!("{group_label}: {choice}")
+                                    });
+                                    b.set_toggled(if is_selected_now {
+                                        egui::accesskit::Toggled::True
+                                    } else {
+                                        egui::accesskit::Toggled::False
+                                    });
+                                    if !disabled {
+                                        b.add_action(egui::accesskit::Action::Focus);
+                                        b.add_action(egui::accesskit::Action::Click);
+                                    }
+                                });
+                                if resp.has_focus() {
+                                    widgets::draw_focus_ring(
+                                        ui.painter(),
+                                        resp.rect,
+                                        self.theme.control_radius,
+                                        &self.theme,
+                                    );
+                                }
+                            }
+                            widgets::finish_container_accessibility(ui, rg_id, ui.min_rect());
                         });
                     } else {
                         let chosen = component
@@ -1615,6 +1827,29 @@ impl ProjectView {
                             .width(ui.available_width())
                             .selected_text(selected)
                             .show_ui(ui, |ui| choices(ui, &mut value));
+                        let combo_label = if component.label.is_empty() {
+                            component.path.trim_start_matches('/')
+                        } else {
+                            component.label.as_str()
+                        };
+                        ui.ctx().accesskit_node_builder(combo.response.id, |b| {
+                            b.set_role(egui::accesskit::Role::ComboBox);
+                            b.set_label(combo_label.to_owned());
+                            b.set_value(chosen.clone());
+                            if !component.hint.is_empty() {
+                                b.set_description(component.hint.clone());
+                            }
+                            b.add_action(egui::accesskit::Action::Focus);
+                            b.add_action(egui::accesskit::Action::Click);
+                        });
+                        if combo.response.has_focus() {
+                            widgets::draw_focus_ring(
+                                ui.painter(),
+                                combo.response.rect,
+                                self.theme.control_radius,
+                                &self.theme,
+                            );
+                        }
                         let rect = combo.response.rect;
                         self.control_geometry.push(serde_json::json!({"path":component.path,
                             "kind":"choice","rect":[rect.min.x,rect.min.y,rect.width(),rect.height()],
@@ -1794,6 +2029,9 @@ impl ProjectView {
                         font,
                         text_color,
                     );
+                    if response.has_focus() {
+                        widgets::draw_focus_ring(painter, rect, r, &self.theme);
+                    }
                     self.control_geometry.push(serde_json::json!({"path":component.path,
                         "rect":[rect.min.x,rect.min.y,rect.width(),rect.height()],"value":value}));
                 }

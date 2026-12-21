@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char};
 
-use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2};
+use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2};
 
 use crate::view::{Inbound, PluginView};
 
@@ -13,6 +13,75 @@ use crate::view::{Inbound, PluginView};
 pub struct ManifoldGui {
     view: PluginView,
     outbound: VecDeque<String>,
+    last_accesskit_update: Option<egui::accesskit::TreeUpdate>,
+}
+
+/// Portable C-ABI key codes shared by macOS (`macos_nsview.mm`), AUv3, and Win32.
+pub fn decode_key_code(code: u32) -> Option<Key> {
+    match code {
+        1 => Some(Key::Tab),
+        2 => Some(Key::Enter),
+        3 => Some(Key::Space),
+        4 => Some(Key::Escape),
+        5 => Some(Key::Backspace),
+        6 => Some(Key::Delete),
+        7 => Some(Key::ArrowLeft),
+        8 => Some(Key::ArrowRight),
+        9 => Some(Key::ArrowUp),
+        10 => Some(Key::ArrowDown),
+        11 => Some(Key::Home),
+        12 => Some(Key::End),
+        13 => Some(Key::PageUp),
+        14 => Some(Key::PageDown),
+        15 => Some(Key::Semicolon),
+        65..=90 => {
+            const LETTERS: [Key; 26] = [
+                Key::A,
+                Key::B,
+                Key::C,
+                Key::D,
+                Key::E,
+                Key::F,
+                Key::G,
+                Key::H,
+                Key::I,
+                Key::J,
+                Key::K,
+                Key::L,
+                Key::M,
+                Key::N,
+                Key::O,
+                Key::P,
+                Key::Q,
+                Key::R,
+                Key::S,
+                Key::T,
+                Key::U,
+                Key::V,
+                Key::W,
+                Key::X,
+                Key::Y,
+                Key::Z,
+            ];
+            LETTERS.get((code - 65) as usize).copied()
+        }
+        48..=57 => {
+            const NUMS: [Key; 10] = [
+                Key::Num0,
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ];
+            NUMS.get((code - 48) as usize).copied()
+        }
+        _ => None,
+    }
 }
 
 fn decode_modifiers(bits: u32) -> Modifiers {
@@ -41,7 +110,11 @@ impl ManifoldGui {
             view.set_scale(scale);
         }
         let outbound = view.take_outbound().into();
-        Self { view, outbound }
+        Self {
+            view,
+            outbound,
+            last_accesskit_update: None,
+        }
     }
 
     pub fn view(&self) -> &PluginView {
@@ -99,6 +172,42 @@ impl ManifoldGui {
         });
     }
 
+    pub fn set_focused(&mut self, focused: bool) {
+        self.view.set_focused(focused);
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.view.is_focused()
+    }
+
+    pub fn key_event(&mut self, key: Key, pressed: bool, repeat: bool, modifier_bits: u32) {
+        self.view.push_event(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat,
+            modifiers: decode_modifiers(modifier_bits),
+        });
+    }
+
+    pub fn text_event(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.view.push_event(Event::Text(text.to_owned()));
+        }
+    }
+
+    pub fn handle_accesskit_action(&mut self, request: egui::accesskit::ActionRequest) {
+        self.view.handle_accesskit_action(request);
+    }
+
+    pub fn take_accesskit_update(&mut self) -> Option<egui::accesskit::TreeUpdate> {
+        self.last_accesskit_update.take()
+    }
+
+    pub fn clone_last_accesskit_update(&self) -> Option<egui::accesskit::TreeUpdate> {
+        self.last_accesskit_update.clone()
+    }
+
     /// Paint a frame when dirty (or `force` is true) and write tightly-packed
     /// premultiplied RGBA8 pixels into `out_rgba`. Returns `true` if `out_rgba`
     /// was written.
@@ -111,7 +220,10 @@ impl ManifoldGui {
         if out_rgba.len() < needed {
             return false;
         }
-        let _ = self.view.frame(time_secs);
+        let frame = self.view.frame(time_secs);
+        if frame.accesskit_update.is_some() {
+            self.last_accesskit_update = frame.accesskit_update;
+        }
         self.outbound.extend(self.view.take_outbound());
         for (dst, px) in out_rgba[..needed]
             .as_chunks_mut::<4>()
@@ -217,6 +329,43 @@ pub extern "C" fn manifold_gui_scroll(gui: *mut ManifoldGui, dx: f32, dy: f32, m
         return;
     }
     unsafe { &mut *gui }.scroll(dx, dy, modifiers);
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_gui_set_focus(gui: *mut ManifoldGui, focused: bool) {
+    if gui.is_null() {
+        return;
+    }
+    unsafe { &mut *gui }.set_focused(focused);
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_gui_key(
+    gui: *mut ManifoldGui,
+    key_code: u32,
+    pressed: bool,
+    repeat: bool,
+    modifiers: u32,
+) {
+    if gui.is_null() {
+        return;
+    }
+    if let Some(key) = decode_key_code(key_code) {
+        unsafe { &mut *gui }.key_event(key, pressed, repeat, modifiers);
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_gui_text(gui: *mut ManifoldGui, text: *const c_char) {
+    if gui.is_null() || text.is_null() {
+        return;
+    }
+    if let Ok(s) = unsafe { CStr::from_ptr(text) }.to_str() {
+        unsafe { &mut *gui }.text_event(s);
+    }
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null

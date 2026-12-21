@@ -3,6 +3,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         cc::Build::new()
+            .cpp(true)
             .file("src/macos_nsview.mm")
             .flag("-fobjc-arc")
             .flag("-std=c++17")

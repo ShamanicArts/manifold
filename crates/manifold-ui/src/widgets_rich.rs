@@ -3,7 +3,9 @@
 //! `@shamanicarts/manifold-ui-web` 1:1 across browser and native plug-ins.
 
 use crate::theme::{PalettePair, Theme};
-use crate::widgets::{brighten, parse_hex, resolve_palette};
+use crate::widgets::{
+    apply_monitor_accessibility, brighten, draw_focus_ring, parse_hex, resolve_palette,
+};
 use crate::{Component, Parameter, ViewAnalysis};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
@@ -268,6 +270,7 @@ pub fn draw_adsr_themed(
     if (response.drag_started() || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
     {
+        response.request_focus();
         let p_a = Pos2::new(ax, ay);
         let p_d = Pos2::new(dx, sy);
         let p_s = Pos2::new(sustain_end_x, sy);
@@ -423,13 +426,6 @@ pub fn draw_adsr_themed(
     } else {
         &component.label
     };
-    painter.text(
-        Pos2::new(rect.left() + 8.0, rect.top() + 5.0),
-        Align2::LEFT_TOP,
-        label.to_ascii_uppercase(),
-        FontId::proportional(10.0),
-        accent,
-    );
     let fmt_time = |slot: &Option<(&Parameter, f64)>| -> String {
         match slot {
             Some((_, v)) if *v >= 1.0 => format!("{v:.2}s"),
@@ -445,14 +441,37 @@ pub fn draw_adsr_themed(
         s_pct.unwrap_or(65),
         fmt_time(r),
     );
+    if rect.width() >= 260.0 || !component.label.is_empty() {
+        let shown_title = if rect.width() < 260.0 {
+            label.chars().take(6).collect::<String>()
+        } else {
+            label.to_owned()
+        };
+        painter.text(
+            Pos2::new(rect.left() + 8.0, rect.top() + 5.0),
+            Align2::LEFT_TOP,
+            shown_title.to_ascii_uppercase(),
+            FontId::proportional(10.0),
+            accent,
+        );
+    }
     painter.text(
         Pos2::new(rect.right() - 8.0, rect.top() + 5.0),
         Align2::RIGHT_TOP,
-        summary,
+        &summary,
         FontId::monospace(9.5),
         theme.text_muted,
     );
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Group);
+        builder.set_label(label.to_owned());
+        builder.set_value(summary);
+        builder.add_action(egui::accesskit::Action::Focus);
+    });
     painter.rect_stroke(rect, cr, Stroke::new(1.0, theme.border), StrokeKind::Inside);
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, cr, theme);
+    }
     (rect, changed)
 }
 
@@ -465,7 +484,8 @@ pub fn draw_scope_themed(
     group_pair: Option<PalettePair>,
 ) -> Rect {
     let height = component.height.unwrap_or(108.0).clamp(72.0, 220.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let pair = resolve_palette(component, theme, group_pair);
     let accent = pair.colour;
     let bg = parse_hex(&component.style.background, theme.well);
@@ -554,9 +574,17 @@ pub fn draw_scope_themed(
     painter.text(
         Pos2::new(rect.right() - 8.0, rect.top() + 5.0),
         Align2::RIGHT_TOP,
-        readout,
+        &readout,
         FontId::monospace(9.5),
         theme.text_muted,
+    );
+    apply_monitor_accessibility(
+        ui,
+        &response,
+        egui::accesskit::Role::Status,
+        label,
+        readout,
+        Some((f64::from(peak), 0.0, 1.0)),
     );
     painter.rect_stroke(rect, cr, Stroke::new(1.0, theme.border), StrokeKind::Inside);
     rect
@@ -571,7 +599,8 @@ pub fn draw_spectrum_themed(
     group_pair: Option<PalettePair>,
 ) -> Rect {
     let height = component.height.unwrap_or(108.0).clamp(72.0, 220.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let pair = resolve_palette(component, theme, group_pair);
     let accent = pair.colour;
     let bg = parse_hex(&component.style.background, theme.well);
@@ -666,9 +695,17 @@ pub fn draw_spectrum_themed(
     painter.text(
         Pos2::new(rect.right() - 8.0, rect.top() + 5.0),
         Align2::RIGHT_TOP,
-        readout,
+        &readout,
         FontId::monospace(9.5),
         theme.text_muted,
+    );
+    apply_monitor_accessibility(
+        ui,
+        &response,
+        egui::accesskit::Role::Status,
+        label,
+        readout,
+        None,
     );
     painter.rect_stroke(rect, cr, Stroke::new(1.0, theme.border), StrokeKind::Inside);
     rect
@@ -683,7 +720,8 @@ pub fn draw_loudness_themed(
     group_pair: Option<PalettePair>,
 ) -> Rect {
     let height = component.height.unwrap_or(108.0).clamp(72.0, 220.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let pair = resolve_palette(component, theme, group_pair);
     let accent = pair.colour;
     let bg = parse_hex(&component.style.background, theme.well);
@@ -769,6 +807,14 @@ pub fn draw_loudness_themed(
         [Pos2::new(plot.left(), ty), Pos2::new(plot.right(), ty)],
         Stroke::new(1.0, theme.warn),
     );
+    apply_monitor_accessibility(
+        ui,
+        &response,
+        egui::accesskit::Role::Meter,
+        label,
+        format!("Momentary {m_db:.1} LUFS, Integrated {i_db:.1} LUFS, True Peak {tp_db:.1} dBTP"),
+        Some((f64::from(i_db), -60.0, 0.0)),
+    );
     painter.rect_stroke(rect, cr, Stroke::new(1.0, theme.border), StrokeKind::Inside);
     rect
 }
@@ -827,7 +873,7 @@ pub fn draw_chord_pads_themed(
                 .strong()
                 .color(theme.accent),
         );
-        egui::ComboBox::from_id_salt((&component.id, "root"))
+        let root_cb = egui::ComboBox::from_id_salt((&component.id, "root"))
             .width(44.0)
             .selected_text(NOTE_NAMES[(state.root_pc % 12) as usize])
             .show_ui(ui, |ui| {
@@ -840,12 +886,17 @@ pub fn draw_chord_pads_themed(
                     }
                 }
             });
+        ui.ctx().accesskit_node_builder(root_cb.response.id, |b| {
+            b.set_role(egui::accesskit::Role::ComboBox);
+            b.set_label("Chord Pads Root".to_owned());
+            b.set_value(NOTE_NAMES[(state.root_pc % 12) as usize].to_owned());
+        });
         let scale_label = SCALE_IDS
             .iter()
             .find(|(id, _)| *id == state.scale)
             .map(|(_, l)| *l)
             .unwrap_or("Natural Minor");
-        egui::ComboBox::from_id_salt((&component.id, "scale"))
+        let scale_cb = egui::ComboBox::from_id_salt((&component.id, "scale"))
             .width(108.0)
             .selected_text(scale_label)
             .show_ui(ui, |ui| {
@@ -855,12 +906,17 @@ pub fn draw_chord_pads_themed(
                     }
                 }
             });
+        ui.ctx().accesskit_node_builder(scale_cb.response.id, |b| {
+            b.set_role(egui::accesskit::Role::ComboBox);
+            b.set_label("Chord Pads Scale".to_owned());
+            b.set_value(scale_label.to_owned());
+        });
         let set_label = CHORD_SET_IDS
             .iter()
             .find(|(id, _)| *id == state.chord_set)
             .map(|(_, l)| *l)
             .unwrap_or("Dub 9ths");
-        egui::ComboBox::from_id_salt((&component.id, "voicing"))
+        let voicing_cb = egui::ComboBox::from_id_salt((&component.id, "voicing"))
             .width(96.0)
             .selected_text(set_label)
             .show_ui(ui, |ui| {
@@ -869,6 +925,12 @@ pub fn draw_chord_pads_themed(
                         state.chord_set = id.to_owned();
                     }
                 }
+            });
+        ui.ctx()
+            .accesskit_node_builder(voicing_cb.response.id, |b| {
+                b.set_role(egui::accesskit::Role::ComboBox);
+                b.set_label("Chord Pads Voicing".to_owned());
+                b.set_value(set_label.to_owned());
             });
     });
 
@@ -906,11 +968,27 @@ pub fn draw_chord_pads_themed(
         && !primary_down
         && let Some(idx) = response.interact_pointer_pos().and_then(pad_at)
     {
+        response.request_focus();
         for &note in &pads[idx].notes {
             events.push((note, true));
             events.push((note, false));
         }
     }
+    ui.ctx().accesskit_node_builder(response.id, |b| {
+        b.set_role(egui::accesskit::Role::Group);
+        b.set_label(if component.label.is_empty() {
+            "Chord Pads".to_owned()
+        } else {
+            component.label.clone()
+        });
+        b.set_value(
+            pads.iter()
+                .map(|p| p.symbol.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        b.add_action(egui::accesskit::Action::Focus);
+    });
 
     if desired_pad != state.active_pad {
         let next_notes: Vec<u8> = desired_pad

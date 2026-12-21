@@ -43,6 +43,8 @@ pub struct PluginView {
     events: Vec<Event>,
     outbound: Vec<String>,
     dirty: bool,
+    focused: bool,
+    accesskit_enabled: bool,
     pixels_per_point: f32,
 }
 
@@ -61,8 +63,41 @@ impl PluginView {
             events: Vec::new(),
             outbound: vec![json!({"version": 1, "kind": "editor-ready"}).to_string()],
             dirty: true,
+            focused: true,
+            accesskit_enabled: true,
             pixels_per_point: 1.0,
         }
+    }
+
+    pub fn enable_accesskit(&mut self) {
+        self.accesskit_enabled = true;
+        self.context.enable_accesskit();
+        self.dirty = true;
+    }
+
+    pub fn disable_accesskit(&mut self) {
+        self.accesskit_enabled = false;
+        self.context.disable_accesskit();
+    }
+
+    pub fn is_accesskit_enabled(&self) -> bool {
+        self.accesskit_enabled
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused != focused {
+            self.focused = focused;
+            self.events.push(Event::WindowFocused(focused));
+            self.dirty = true;
+        }
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
     }
 
     /// Apply one host-to-editor protocol line (`state`, `show`, `hide`,
@@ -207,7 +242,7 @@ impl PluginView {
                 Vec2::new(width as f32, height as f32) / self.pixels_per_point,
             )),
             time: Some(time),
-            focused: true,
+            focused: self.focused,
             events: std::mem::take(&mut self.events),
             ..Default::default()
         };
@@ -218,6 +253,15 @@ impl PluginView {
         let mut chosen_ab: Option<bool> = None;
         let mut copy_ab = false;
         let mut output = self.context.run_ui(input, |ui| {
+            let root_name = face
+                .as_ref()
+                .map(PluginFace::name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("Manifold Plug-in");
+            ui.ctx()
+                .accesskit_node_builder(egui::accesskit_root_id(), |builder| {
+                    builder.set_label(root_name.to_owned());
+                });
             ui.ctx().set_theme(if view.theme.light {
                 egui::Theme::Light
             } else {
@@ -233,6 +277,11 @@ impl PluginView {
                     .frame(bar_frame)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            let bar_group = manifold_ui::widgets::begin_container_accessibility(
+                                ui,
+                                egui::accesskit::Role::Toolbar,
+                                "Plug-in Toolbar",
+                            );
                             ui.strong(face.name());
                             if !face.presets().is_empty() {
                                 ui.separator();
@@ -241,53 +290,139 @@ impl PluginView {
                                     .and_then(|idx| face.presets().get(idx))
                                     .map(|p| p.name.as_str())
                                     .unwrap_or("Presets");
-                                egui::ComboBox::from_id_salt("manifold_factory_presets")
-                                    .selected_text(current)
-                                    .show_ui(ui, |ui| {
-                                        for (idx, preset) in face.presets().iter().enumerate() {
-                                            let selected = face.selected_preset() == Some(idx);
-                                            if ui.selectable_label(selected, &preset.name).clicked()
-                                            {
-                                                chosen_preset = Some(idx);
+                                let preset_cb =
+                                    egui::ComboBox::from_id_salt("manifold_factory_presets")
+                                        .selected_text(current)
+                                        .show_ui(ui, |ui| {
+                                            for (idx, preset) in face.presets().iter().enumerate() {
+                                                let selected = face.selected_preset() == Some(idx);
+                                                if ui
+                                                    .selectable_label(selected, &preset.name)
+                                                    .clicked()
+                                                {
+                                                    chosen_preset = Some(idx);
+                                                }
                                             }
-                                        }
-                                    });
+                                        });
+                                ui.ctx().accesskit_node_builder(preset_cb.response.id, |b| {
+                                    b.set_role(egui::accesskit::Role::ComboBox);
+                                    b.set_label("Factory Preset".to_owned());
+                                    b.set_value(current.to_owned());
+                                });
+                                if preset_cb.response.has_focus() {
+                                    manifold_ui::widgets::draw_focus_ring(
+                                        ui.painter(),
+                                        preset_cb.response.rect,
+                                        view.theme.control_radius,
+                                        &view.theme,
+                                    );
+                                }
                             }
                             ui.separator();
                             let is_b = face.is_slot_b();
-                            if ui.selectable_label(!is_b, "A").clicked() {
+                            let btn_a = ui.selectable_label(!is_b, "A");
+                            if btn_a.clicked() {
                                 chosen_ab = Some(false);
                             }
-                            if ui.selectable_label(is_b, "B").clicked() {
+                            ui.ctx().accesskit_node_builder(btn_a.id, |b| {
+                                b.set_role(egui::accesskit::Role::RadioButton);
+                                b.set_label("Compare Slot A".to_owned());
+                                b.set_toggled(if !is_b {
+                                    egui::accesskit::Toggled::True
+                                } else {
+                                    egui::accesskit::Toggled::False
+                                });
+                            });
+                            if btn_a.has_focus() {
+                                manifold_ui::widgets::draw_focus_ring(
+                                    ui.painter(),
+                                    btn_a.rect,
+                                    view.theme.control_radius,
+                                    &view.theme,
+                                );
+                            }
+                            let btn_b = ui.selectable_label(is_b, "B");
+                            if btn_b.clicked() {
                                 chosen_ab = Some(true);
                             }
-                            if ui
+                            ui.ctx().accesskit_node_builder(btn_b.id, |b| {
+                                b.set_role(egui::accesskit::Role::RadioButton);
+                                b.set_label("Compare Slot B".to_owned());
+                                b.set_toggled(if is_b {
+                                    egui::accesskit::Toggled::True
+                                } else {
+                                    egui::accesskit::Toggled::False
+                                });
+                            });
+                            if btn_b.has_focus() {
+                                manifold_ui::widgets::draw_focus_ring(
+                                    ui.painter(),
+                                    btn_b.rect,
+                                    view.theme.control_radius,
+                                    &view.theme,
+                                );
+                            }
+                            let copy_btn = ui
                                 .small_button(if is_b { "B>A" } else { "A>B" })
                                 .on_hover_text(
                                     "Copy active parameter state to the other compare slot",
-                                )
-                                .clicked()
-                            {
+                                );
+                            if copy_btn.clicked() {
                                 copy_ab = true;
+                            }
+                            ui.ctx().accesskit_node_builder(copy_btn.id, |b| {
+                                b.set_role(egui::accesskit::Role::Button);
+                                b.set_label(if is_b {
+                                    "Copy B to A".to_owned()
+                                } else {
+                                    "Copy A to B".to_owned()
+                                });
+                            });
+                            if copy_btn.has_focus() {
+                                manifold_ui::widgets::draw_focus_ring(
+                                    ui.painter(),
+                                    copy_btn.rect,
+                                    view.theme.control_radius,
+                                    &view.theme,
+                                );
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    egui::ComboBox::from_id_salt("manifold_theme_picker")
-                                        .selected_text(view.theme.id.label())
-                                        .width(126.0)
-                                        .show_ui(ui, |ui| {
-                                            for id in ThemeId::ALL {
-                                                let selected = view.theme.id == id;
-                                                if ui
-                                                    .selectable_label(selected, id.label())
-                                                    .clicked()
-                                                {
-                                                    chosen_theme = Some(id);
+                                    let theme_cb =
+                                        egui::ComboBox::from_id_salt("manifold_theme_picker")
+                                            .selected_text(view.theme.id.label())
+                                            .width(126.0)
+                                            .show_ui(ui, |ui| {
+                                                for id in ThemeId::ALL {
+                                                    let selected = view.theme.id == id;
+                                                    if ui
+                                                        .selectable_label(selected, id.label())
+                                                        .clicked()
+                                                    {
+                                                        chosen_theme = Some(id);
+                                                    }
                                                 }
-                                            }
-                                        });
+                                            });
+                                    ui.ctx().accesskit_node_builder(theme_cb.response.id, |b| {
+                                        b.set_role(egui::accesskit::Role::ComboBox);
+                                        b.set_label("Theme".to_owned());
+                                        b.set_value(view.theme.id.label().to_owned());
+                                    });
+                                    if theme_cb.response.has_focus() {
+                                        manifold_ui::widgets::draw_focus_ring(
+                                            ui.painter(),
+                                            theme_cb.response.rect,
+                                            view.theme.control_radius,
+                                            &view.theme,
+                                        );
+                                    }
                                 },
+                            );
+                            manifold_ui::widgets::finish_container_accessibility(
+                                ui,
+                                bar_group,
+                                ui.min_rect(),
                             );
                         });
                     });
