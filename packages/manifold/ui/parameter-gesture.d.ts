@@ -1,8 +1,4 @@
-import type {
-  LiveProjectRuntime,
-  LiveRequest,
-  LiveSnapshot,
-} from '@shamanicarts/manifold/live-project';
+import type { LiveProjectRuntime, LiveRequest, LiveSnapshot } from '../live-project.js';
 export declare const PARAMETER_GESTURE: unique symbol;
 export function createParameterGesture(
   runtime: Pick<LiveProjectRuntime, 'snapshot' | 'subscribe'> &

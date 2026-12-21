@@ -1,6 +1,6 @@
-import type { LiveProjectRuntime, LiveRequest } from '@shamanicarts/manifold/live-project';
-import type { Device } from '@shamanicarts/manifold';
-import type { StartedDevice, StartedInstrument } from '@shamanicarts/manifold/browser';
+import type { LiveProjectRuntime, LiveRequest } from '../live-project.js';
+import type { Device } from '../index.js';
+import type { StartedDevice, StartedInstrument } from '../browser.js';
 export function mountProjectView(
   element: HTMLElement,
   runtime: LiveProjectRuntime,
