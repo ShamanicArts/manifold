@@ -9,9 +9,8 @@ test('the Device facade type-checks plain JS and TS, rejecting wrong members and
     '../../packages/manifold/examples/tone.js',
     '../../packages/manifold/examples/spectral.js',
     '../../packages/manifold/examples/explicit-device.js',
-    '../handbook/examples/gain.mjs',
-    '../handbook/examples/ring.mjs',
-    '../handbook/examples/spectral.mjs',
+    '../../packages/manifold/examples/filter-instrument.js',
+    '../../packages/manifold/examples/reusable.js',
   ];
   const program = ts.createProgram(
     files.map((file) => fileURLToPath(new URL(file, import.meta.url))),

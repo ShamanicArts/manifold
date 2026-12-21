@@ -92,8 +92,7 @@ export {
   sawOscillator,
   sineOscillator,
 } from './device.js';
-// Boundary nodes and Studio visual helpers stay on their own entry points
-// (@shamanicarts/manifold/graph, @shamanicarts/manifold/visual-primitives).
+// Low-level boundary nodes stay on their own entry point (@shamanicarts/manifold/graph).
 export * from './device-primitives.js';
 
 export {

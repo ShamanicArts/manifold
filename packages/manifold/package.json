@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.40",
+  "version": "0.2.41",
   "manifoldCratesVersion": "0.2.38",
   "license": "MIT",
   "publishConfig": {
@@ -72,10 +72,6 @@
     "./catalog": {
       "types": "./catalog.generated.d.ts",
       "default": "./catalog.generated.js"
-    },
-    "./visual-primitives": {
-      "types": "./visual-primitives.d.ts",
-      "default": "./visual-primitives.js"
     },
     "./presentation": {
       "types": "./presentation.d.ts",
@@ -220,14 +216,6 @@
       "types": "./ui/control-panel.d.ts",
       "default": "./ui/control-panel.js"
     },
-    "./ui/diegetic": {
-      "types": "./ui/diegetic.d.ts",
-      "default": "./ui/diegetic.js"
-    },
-    "./ui/composition-view": {
-      "types": "./ui/composition-view.d.ts",
-      "default": "./ui/composition-view.js"
-    },
     "./ui/gesture-commits": {
       "types": "./ui/gesture-commits.d.ts",
       "default": "./ui/gesture-commits.js"
@@ -295,11 +283,8 @@
     "midi-control.d.ts",
     "web-view.js",
     "web-view.d.ts",
-    "composition.js",
-    "composition-graph.js",
     "project-modules.js",
     "project-modules.d.ts",
-    "composition.d.ts",
     "node-sources.js",
     "node-sources.d.ts",
     "creative.js",
@@ -329,11 +314,8 @@
     "device-midi.js",
     "midi-event.js",
     "presentation-types.js",
-    "visual-metadata.js",
     "additional-nodes.js",
     "node-metadata.js",
-    "visual-primitives.js",
-    "visual-primitives.d.ts",
     "presentation.js",
     "presentation.d.ts",
     "graph.js",

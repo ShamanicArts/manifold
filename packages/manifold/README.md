@@ -125,7 +125,7 @@ manifold package my-device.js --out ./my-pkg
 manifold export ./my-pkg/export.json --out ./my-plugin
 ```
 
-The CLI also takes the Device module directly. Install the entire output including companion files. The editor runs offline with the packaged view and pinned Three.js and control-panel/diegetic modules. Unsupported imports fail at export. Only export trusted view code. The plug-in uses the face compiled into the product when loading DAW presets.
+The CLI also takes the Device module directly. Install the entire output including companion files. The editor runs offline with the packaged view and pinned Three.js and control-panel modules. Unsupported imports fail at export. Only export trusted view code. The plug-in uses the face compiled into the product when loading DAW presets.
 
 Use `createDevicePackage(player)` to carry accepted browser edits and the authored face together. A raw `toProjectJson()` snapshot contains graph state only. Custom website markup and live `.present()` closures are not serialized. This native bridge handles exposed parameters. Browser file requests, keyboard note injection and live analysis need separate host support.
 
@@ -146,7 +146,6 @@ Use `createDevicePackage(player)` to carry accepted browser edits and the author
 | `@shamanicarts/manifold/analysis` | Offline/worker spectral & waveform analysis utilities |
 | `@shamanicarts/manifold/package` | `createDevicePackage`, `readProjectPackage`, `saveProjectPackage`, `createPluginExportManifest` — portable device packages and plug-in export manifests |
 | `@shamanicarts/manifold/catalog` | `PORT_CATALOG` — the generated port/parameter catalog of every Rust primitive |
-| `@shamanicarts/manifold/visual-primitives` | Presentation-side visual primitives (image frames, transforms, layers) for composition views |
 | `@shamanicarts/manifold/presentation` | Project, file and view helpers a UI host needs (`evaluateProjectModules`, `projectFileDataUrl`, `validateWebView`, `WORKSPACE_TYPES`, …) |
 | `@shamanicarts/manifold/ui` | Built-in zero-dependency 28-theme House UI kit (`mountDeviceView`, `mountProjectView`, `injectManifoldStyles`, `applyTheme`, `mountRack`, `mountGridSurface`, `createBindings`, `mountCompactSlider`, `mountKnob`, `mountKeyboard`, plus subpaths `/ui/styles`, `/ui/theme`, `/ui/widgets`, `/ui/a11y`, `/ui/icons`, `/ui/touch-drag`, `/ui/dsp-widgets`, `/ui/daw-widgets`, `/ui/audition-bar`, etc.) |
 

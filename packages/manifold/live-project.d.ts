@@ -3,7 +3,6 @@
  * @module
  */
 
-import type { Composition } from './composition.js';
 import type { WebView } from './web-view.js';
 import { GraphWorkspace, GraphWorkspaceProject } from './graph-workspace.js';
 /** Type definition for Manifold control mapping session. */
@@ -96,7 +95,6 @@ export interface LiveProjectSave {
   version: 1;
   source: string;
   files?: ProjectFile[];
-  composition?: Composition;
   graph: GraphWorkspaceProject;
   view: Component[];
   network?: Record<string, unknown>;
@@ -109,20 +107,11 @@ export interface LiveSnapshot {
   audioEdges: unknown[];
   audioPalette: unknown[];
   nodeSources: Record<string, import('./node-sources.js').NodeSource[]>;
-  composition: Composition;
-  presentationExecution: import('./composition.js').PresentationExecution;
-  visualDefinitions: unknown[];
-  componentNodes: unknown[];
-  componentEdges: unknown[];
-  componentGroups: unknown[];
-  componentReferences: unknown[];
-  componentPalette: unknown[];
   webView: WebView | null;
   editorGraph: Record<string, unknown> | null;
   files: ProjectFileInfo[];
   network: Record<string, unknown> | null;
   revision: number;
-  observationRevision: number;
   source: string;
   graph: GraphWorkspaceProject;
   view: Component[];
@@ -142,17 +131,6 @@ export interface LiveSnapshot {
 /** Type definition for Manifold live request. */
 export type LiveRequest = {
   operation:
-    | 'component.reference'
-    | 'component.group'
-    | 'component.ungroup'
-    | 'component.wrap'
-    | 'component.create'
-    | 'component.define'
-    | 'component.add'
-    | 'component.remove'
-    | 'component.update'
-    | 'component.connect'
-    | 'component.disconnect'
     | 'project.inspect'
     | 'project.save'
     | 'catalog.list'

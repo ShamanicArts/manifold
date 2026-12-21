@@ -1,6 +1,6 @@
 # Architecture decisions — phase 1
 
-> Historical phase-1 decisions, kept for their reasoning. For project authoring, graph scripting, UI rendering, and acceptance gates, use the [handbook](handbook/README.md). The shared Rust/JS/TS graph contract and egui-first UI direction supersede phase-1 assumptions that JavaScript owns all project orchestration/presentation or that DOM is the target UI. The bespoke native Main instrument described in early phase-1 notes has since been retired; see [Current crate layout](#current-crate-layout).
+> Historical phase-1 decisions, kept for their reasoning. For current project authoring, graph scripting, and UI rendering, see [`docs/authoring.md`](authoring.md) and [`packages/manifold/SKILL.md`](../packages/manifold/SKILL.md). The shared Rust/JS/TS graph contract and egui-first UI direction supersede phase-1 assumptions that JavaScript owns all project orchestration/presentation or that DOM is the target UI. The bespoke native Main instrument described in early phase-1 notes has since been retired; see [Current crate layout](#current-crate-layout).
 
 Date: 2026-09-26. These decisions are provisional and deliberately visible for revision.
 
