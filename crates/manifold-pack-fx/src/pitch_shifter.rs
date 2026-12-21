@@ -121,7 +121,7 @@ impl PitchShifter {
             return;
         }
         let gliding = self.current != self.target;
-        let mut ratio = fast_exp2(self.current[0] * (1.0 / 12.0));
+        let mut ratio = 2.0_f32.powf(self.current[0] * (1.0 / 12.0));
         self.band_limit.set_ratio(ratio);
         let mut activity = input_peak;
         for frame in 0..frames {
@@ -237,6 +237,79 @@ mod tests {
                 assert!(l.iter().chain(&r).all(|s| s.is_finite() && s.abs() < 5.0));
             }
             assert!(node.gate.skip(0.0), "{semitones} st tail never slept");
+        }
+    }
+
+    #[test]
+    fn wsola_shifts_sines_chords_and_transients_cleanly_without_clicks() {
+        let sr = 48_000.0f64;
+        let n = 48_000usize;
+        // Complex 4-note Cm9 chord (C4, Eb4, G4, D5)
+        let chord_freqs = [261.63, 311.13, 392.00, 587.33];
+        let chord: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / sr;
+                chord_freqs
+                    .iter()
+                    .map(|&f| (std::f64::consts::TAU * f * t).sin())
+                    .sum::<f64>() as f32
+                    * 0.18
+            })
+            .collect();
+        // Percussive exponential bursts every 250 ms (kick/snare transient stress)
+        let drums: Vec<f32> = (0..n)
+            .map(|i| {
+                let local = (i % 12_000) as f64 / sr;
+                let env = (-local * 28.0).exp();
+                let tone =
+                    (std::f64::consts::TAU * (90.0 + 140.0 * (-local * 40.0).exp()) * local).sin();
+                (env * tone * 0.7) as f32
+            })
+            .collect();
+
+        for &semitones in &[7.0f32, -5.0, 12.0, -12.0] {
+            // Pure sine purity check
+            let sine_out = shift_sine(semitones, 330.0);
+            let wanted = 330.0 * 2.0_f64.powf(f64::from(semitones) / 12.0);
+            let res = residual_db(&sine_out, wanted);
+            assert!(
+                res < -30.0,
+                "sine {semitones} st residual {res:.2} dB (expected < -30 dB)"
+            );
+            let max_d2_sine = sine_out
+                .windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_d2_sine < 0.08,
+                "sine {semitones} st click spike max_d2={max_d2_sine:.4}"
+            );
+
+            // Polyphonic chord smoothness check (bounded 2nd derivative = zero splice pop)
+            let mut node = PitchShifter::new(sr as f32, [semitones, 80.0, 0.0, 1.0]);
+            let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+            node.process_planar([&chord, &chord], [&mut l, &mut r]);
+            let tail = &l[12_000..];
+            let rms = (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt();
+            let max_d2 = tail
+                .windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(rms > 0.15, "chord {semitones} st lost energy rms={rms:.4}");
+            assert!(
+                max_d2 < 0.10,
+                "chord {semitones} st splice discontinuity max_d2={max_d2:.4}"
+            );
+
+            // Transient drum bursts stay bounded and finite without runaway spikes
+            let mut dnode = PitchShifter::new(sr as f32, [semitones, 80.0, 0.0, 1.0]);
+            let (mut dl, mut dr) = (vec![0.0; n], vec![0.0; n]);
+            dnode.process_planar([&drums, &drums], [&mut dl, &mut dr]);
+            let peak = dl.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            assert!(
+                dl.iter().all(|x| x.is_finite()) && peak < 1.25 && peak > 0.2,
+                "drums {semitones} st peak={peak:.4}"
+            );
         }
     }
 }

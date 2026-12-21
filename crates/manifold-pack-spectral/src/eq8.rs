@@ -1,5 +1,6 @@
 //! Eight-band stereo EQ port of the legacy EQ8Node scalar path.
 
+use manifold_node::simd::Simd4;
 use std::f32::consts::PI;
 
 pub const BAND_COUNT: usize = 8;
@@ -405,23 +406,143 @@ impl Eq8 {
     }
 
     /// No control is moving: run whole blocks through the enabled bands only.
+    /// Pairs of enabled bands execute 2 bands × 2 stereo channels simultaneously
+    /// in a 4-lane `Simd4` pipelined cascade (`[L_b0, R_b0, L_b1, R_b1]`), matching
+    /// scalar `State::process` to machine precision.
     fn process_settled(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len();
+        out_l.copy_from_slice(in_l);
+        out_r.copy_from_slice(in_r);
+
+        let mut active = [0usize; BAND_COUNT];
+        let mut active_count = 0usize;
+        for (band, cur) in self.current.iter().enumerate() {
+            if cur.enabled {
+                active[active_count] = band;
+                active_count += 1;
+            }
+        }
+
+        let mut idx = 0usize;
+        while idx + 1 < active_count && frames >= 2 {
+            let b0 = active[idx];
+            let b1 = active[idx + 1];
+            let c0 = self.coeffs[b0];
+            let c1 = self.coeffs[b1];
+
+            // Preamble: sample 0 through band 0 only so lanes [2, 3] receive band 0's output.
+            let mut prev_l = self.state[0][b0].process(out_l[0], c0);
+            let mut prev_r = self.state[1][b0].process(out_r[0], c0);
+
+            let vb0 = Simd4::load(&[c0.b0, c0.b0, c1.b0, c1.b0]);
+            let vb1 = Simd4::load(&[c0.b1, c0.b1, c1.b1, c1.b1]);
+            let vb2 = Simd4::load(&[c0.b2, c0.b2, c1.b2, c1.b2]);
+            let va1 = Simd4::load(&[c0.a1, c0.a1, c1.a1, c1.a1]);
+            let va2 = Simd4::load(&[c0.a2, c0.a2, c1.a2, c1.a2]);
+
+            let mut x1 = Simd4::load(&[
+                self.state[0][b0].x1,
+                self.state[1][b0].x1,
+                self.state[0][b1].x1,
+                self.state[1][b1].x1,
+            ]);
+            let mut x2 = Simd4::load(&[
+                self.state[0][b0].x2,
+                self.state[1][b0].x2,
+                self.state[0][b1].x2,
+                self.state[1][b1].x2,
+            ]);
+            let mut y1 = Simd4::load(&[
+                self.state[0][b0].y1,
+                self.state[1][b0].y1,
+                self.state[0][b1].y1,
+                self.state[1][b1].y1,
+            ]);
+            let mut y2 = Simd4::load(&[
+                self.state[0][b0].y2,
+                self.state[1][b0].y2,
+                self.state[0][b1].y2,
+                self.state[1][b1].y2,
+            ]);
+
+            for i in 1..frames {
+                let x = Simd4::new(out_l[i], out_r[i], prev_l, prev_r);
+                let y = vb0 * x + vb1 * x1 + vb2 * x2 - va1 * y1 - va2 * y2;
+                x2 = x1;
+                x1 = x;
+                y2 = y1;
+                y1 = y;
+                let ya = y.to_array();
+                prev_l = ya[0];
+                prev_r = ya[1];
+                out_l[i - 1] = ya[2];
+                out_r[i - 1] = ya[3];
+            }
+
+            let x1a = x1.to_array();
+            let x2a = x2.to_array();
+            let y1a = y1.to_array();
+            let y2a = y2.to_array();
+            self.state[0][b0] = State {
+                x1: x1a[0],
+                x2: x2a[0],
+                y1: y1a[0],
+                y2: y2a[0],
+            };
+            self.state[1][b0] = State {
+                x1: x1a[1],
+                x2: x2a[1],
+                y1: y1a[1],
+                y2: y2a[1],
+            };
+            self.state[0][b1] = State {
+                x1: x1a[2],
+                x2: x2a[2],
+                y1: y1a[2],
+                y2: y2a[2],
+            };
+            self.state[1][b1] = State {
+                x1: x1a[3],
+                x2: x2a[3],
+                y1: y1a[3],
+                y2: y2a[3],
+            };
+
+            // Epilogue: final sample through band 1 only.
+            out_l[frames - 1] = self.state[0][b1].process(prev_l, c1);
+            out_r[frames - 1] = self.state[1][b1].process(prev_r, c1);
+            idx += 2;
+        }
+
+        // Remainder (single odd band, or 1-sample block).
+        while idx < active_count {
+            let band = active[idx];
+            let coeffs = self.coeffs[band];
+            let mut st_l = self.state[0][band];
+            let mut st_r = self.state[1][band];
+            for i in 0..frames {
+                out_l[i] = st_l.process(out_l[i], coeffs);
+                out_r[i] = st_r.process(out_r[i], coeffs);
+            }
+            self.state[0][band] = st_l;
+            self.state[1][band] = st_r;
+            idx += 1;
+        }
+
         let wet = 10.0f32.powf(self.output_db / 20.0) * self.mix;
         let dry = 1.0 - self.mix;
-        for (channel, (input, output)) in input.into_iter().zip(output).enumerate() {
-            output.copy_from_slice(input);
-            for band in 0..BAND_COUNT {
-                if self.current[band].enabled {
-                    let coeffs = self.coeffs[band];
-                    let mut state = self.state[channel][band];
-                    for sample in output.iter_mut() {
-                        *sample = state.process(*sample, coeffs);
-                    }
-                    self.state[channel][band] = state;
-                }
+        let wv = Simd4::splat(wet);
+        let dv = Simd4::splat(dry);
+        for (inp, out) in [(in_l, &mut *out_l), (in_r, &mut *out_r)] {
+            let (o_chunks, o_rem) = out.as_chunks_mut::<4>();
+            let (i_chunks, i_rem) = inp.as_chunks::<4>();
+            for (o, x) in o_chunks.iter_mut().zip(i_chunks.iter()) {
+                wv.mul_add(Simd4::load(o), Simd4::load(x) * dv).store(o);
             }
-            for (sample, &input) in output.iter_mut().zip(input) {
-                *sample = input * dry + *sample * wet;
+            for (sample, &x) in o_rem.iter_mut().zip(i_rem.iter()) {
+                *sample = x * dry + *sample * wet;
             }
         }
     }
@@ -529,5 +650,65 @@ mod tests {
         }
         assert!(eq.response_db_at(40.0).unwrap().abs() < 0.01);
         assert_eq!(eq.response_db_at(30_000.0), None);
+    }
+
+    #[test]
+    fn simd_pipelined_settled_cascade_matches_scalar_reference() {
+        for enabled_bands in [1usize, 2, 3, 5, 8] {
+            let mut params = defaults();
+            for b in 0..enabled_bands {
+                params[b * 5] = 1.0;
+                params[b * 5 + 3] = if b % 2 == 0 { 6.0 } else { -5.0 };
+                params[b * 5 + 4] = 1.5 + 0.3 * b as f32;
+            }
+            params[40] = -1.5;
+            params[41] = 0.85;
+
+            let mut eq = Eq8::new(48_000.0, params);
+            let n = 515; // non-multiple of 4 to cover scalar tail too
+            let in_l: Vec<f32> = (0..n).map(|i| (i as f32 * 0.17).sin() * 0.6).collect();
+            let in_r: Vec<f32> = (0..n).map(|i| (i as f32 * 0.29).cos() * 0.5).collect();
+
+            // Scalar reference computed directly from Eq8's own coefficients
+            let mut ref_l = in_l.clone();
+            let mut ref_r = in_r.clone();
+            for &c in eq.coeffs.iter().take(enabled_bands) {
+                let mut sl = State::default();
+                let mut sr = State::default();
+                for i in 0..n {
+                    ref_l[i] = sl.process(ref_l[i], c);
+                    ref_r[i] = sr.process(ref_r[i], c);
+                }
+            }
+            let wet = 10.0f32.powf(-1.5 / 20.0) * 0.85;
+            let dry = 1.0 - 0.85;
+            for i in 0..n {
+                ref_l[i] = in_l[i] * dry + ref_l[i] * wet;
+                ref_r[i] = in_r[i] * dry + ref_r[i] * wet;
+            }
+
+            // Run Eq8 in two consecutive blocks to verify inter-block state continuity too
+            let mut got_l = vec![0.0; n];
+            let mut got_r = vec![0.0; n];
+            eq.process_planar(
+                [&in_l[..128], &in_r[..128]],
+                [&mut got_l[..128], &mut got_r[..128]],
+            );
+            eq.process_planar(
+                [&in_l[128..], &in_r[128..]],
+                [&mut got_l[128..], &mut got_r[128..]],
+            );
+
+            let max_err = ref_l
+                .iter()
+                .chain(&ref_r)
+                .zip(got_l.iter().chain(&got_r))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_err < 1e-6,
+                "enabled_bands={enabled_bands}: Simd4 vs scalar max_err={max_err:.2e}"
+            );
+        }
     }
 }

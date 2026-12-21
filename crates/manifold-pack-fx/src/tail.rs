@@ -125,6 +125,17 @@ impl DcBlocker {
     pub fn level(&self) -> f32 {
         self.y.abs()
     }
+
+    #[inline(always)]
+    pub(crate) fn state(&self) -> (f32, f32, f32) {
+        (self.x, self.y, self.r)
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_state(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
 }
 
 /// Per-sample coefficient for a one-pole glide with time constant `seconds`.

@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 description = "Spectral/additive DSP pack for Manifold (phase vocoder, granulator, sine bank, partial and temporal resynthesis, FFT analysis, EQ) — links statically in native or loads dynamically as manifold-spectral.wasm."
 repository = "https://github.com/ShamanicArts/manifold"
-homepage = "https://github.com/ShamanicArts/manifold"
 readme = "../../README.md"
 keywords = ["audio", "dsp", "wasm", "spectral", "manifold"]
 categories = ["multimedia::audio", "wasm"]

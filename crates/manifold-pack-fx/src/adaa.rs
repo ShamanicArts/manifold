@@ -171,12 +171,142 @@ impl Emphasis {
     }
 }
 
+/// Two-ramp 2nd-order ADAA state (`f64` antiderivatives) for piecewise-linear
+/// curves with sharp slope discontinuities (`Curve::Fold`).
+///
+/// Computes the exact continuous-time convolution with a 2-sample triangular
+/// kernel `h2(t)` as the sum of two independent 1-sample half-ramps (Parker,
+/// Zavalishin & Le Bivic, DAFx-16, eq. 24), avoiding any `1 / (x[n] - x[n-2])`
+/// peak-reversal singularity.
+#[derive(Clone, Copy, Debug)]
+struct FoldAdaa2 {
+    x1: f64,
+    f1_1: f64,
+    f2_1: f64,
+    d1_prev: f64,
+    dx_prev: f64,
+    primed: bool,
+}
+
+impl FoldAdaa2 {
+    const EPS: f64 = 1.0e-4;
+
+    #[inline(always)]
+    fn value_f64(x: f64) -> f64 {
+        let m = x.abs();
+        let folded = if m <= 1.0 { m } else { (2.0 - m).max(-1.0) };
+        if x >= 0.0 { folded } else { -folded }
+    }
+
+    #[inline(always)]
+    fn f1(x: f64) -> f64 {
+        let m = x.abs();
+        if m <= 1.0 {
+            0.5 * m * m
+        } else if m <= 3.0 {
+            2.0 * m - 0.5 * m * m - 1.0
+        } else {
+            3.5 - m
+        }
+    }
+
+    #[inline(always)]
+    fn f2(x: f64) -> f64 {
+        let m = x.abs();
+        let v = if m <= 1.0 {
+            m * m * m * (1.0 / 6.0)
+        } else if m <= 3.0 {
+            m * m - m * m * m * (1.0 / 6.0) - m + (1.0 / 3.0)
+        } else {
+            3.5 * m - 0.5 * m * m - (25.0 / 6.0)
+        };
+        if x >= 0.0 { v } else { -v }
+    }
+
+    fn new() -> Self {
+        Self {
+            x1: 0.0,
+            f1_1: 0.0,
+            f2_1: 0.0,
+            d1_prev: 0.0,
+            dx_prev: 0.0,
+            primed: false,
+        }
+    }
+
+    fn settle_at(&mut self, driven: f32) {
+        let x = f64::from(driven);
+        let f1 = Self::f1(x);
+        self.x1 = x;
+        self.f1_1 = f1;
+        self.f2_1 = Self::f2(x);
+        self.d1_prev = f1;
+        self.dx_prev = 0.0;
+        self.primed = true;
+    }
+
+    /// Two-point Gauss-Legendre quadrature for `int_0^1 u * f(x0 + u * dx) du`.
+    #[inline(always)]
+    fn left_ramp_small(x0: f64, dx: f64) -> f64 {
+        const U1: f64 = 0.5 - 0.288_675_134_594_812_9;
+        const U2: f64 = 0.5 + 0.288_675_134_594_812_9;
+        0.5 * (U1 * Self::value_f64(x0 + U1 * dx) + U2 * Self::value_f64(x0 + U2 * dx))
+    }
+
+    /// Two-point Gauss-Legendre quadrature for `int_0^1 (1 - u) * f(x1 + u * dx) du`.
+    #[inline(always)]
+    fn right_ramp_small(x1: f64, dx: f64) -> f64 {
+        const U1: f64 = 0.5 - 0.288_675_134_594_812_9;
+        const U2: f64 = 0.5 + 0.288_675_134_594_812_9;
+        0.5 * ((1.0 - U1) * Self::value_f64(x1 + U1 * dx)
+            + (1.0 - U2) * Self::value_f64(x1 + U2 * dx))
+    }
+
+    #[inline(always)]
+    fn process(&mut self, driven: f32) -> f32 {
+        let x2 = f64::from(driven);
+        let f1_2 = Self::f1(x2);
+        let f2_2 = Self::f2(x2);
+        if !self.primed {
+            self.x1 = x2;
+            self.f1_1 = f1_2;
+            self.f2_1 = f2_2;
+            self.d1_prev = f1_2;
+            self.dx_prev = 0.0;
+            self.primed = true;
+            return Self::value_f64(x2) as f32;
+        }
+        let dx_curr = x2 - self.x1;
+        let (d1_curr, right_ramp) = if dx_curr.abs() >= Self::EPS {
+            let d1 = (f2_2 - self.f2_1) / dx_curr;
+            (d1, (d1 - self.f1_1) / dx_curr)
+        } else {
+            let mid = 0.5 * (self.x1 + x2);
+            (Self::f1(mid), Self::right_ramp_small(self.x1, dx_curr))
+        };
+        let left_ramp = if self.dx_prev.abs() >= Self::EPS {
+            (self.f1_1 - self.d1_prev) / self.dx_prev
+        } else {
+            let x0 = self.x1 - self.dx_prev;
+            Self::left_ramp_small(x0, self.dx_prev)
+        };
+        let out = left_ramp + right_ramp;
+        self.x1 = x2;
+        self.f1_1 = f1_2;
+        self.f2_1 = f2_2;
+        self.d1_prev = d1_curr;
+        self.dx_prev = dx_curr;
+        out as f32
+    }
+}
+
 /// One channel of anti-aliased waveshaping.
 #[derive(Clone, Copy, Debug)]
 pub struct Shaper {
     emphasis: Emphasis,
     previous: f32,
     integral: f32,
+    fold_adaa2: FoldAdaa2,
     curve: Curve,
 }
 
@@ -186,6 +316,7 @@ impl Shaper {
             emphasis: Emphasis::default(),
             previous: 0.0,
             integral: f32::NAN,
+            fold_adaa2: FoldAdaa2::new(),
             curve: Curve::Tanh,
         }
     }
@@ -199,6 +330,7 @@ impl Shaper {
         self.emphasis = Emphasis::default();
         self.previous = driven;
         self.integral = f32::NAN;
+        self.fold_adaa2.settle_at(driven);
     }
 
     /// Shape `signal * gain + offset`.
@@ -207,9 +339,16 @@ impl Shaper {
         if curve != self.curve {
             self.curve = curve;
             self.integral = f32::NAN;
+            if curve == Curve::Fold {
+                self.fold_adaa2.settle_at(self.previous);
+            }
         }
         let driven = self.emphasis.process(signal) * gain + offset;
-        let shaped = curve.average(self.previous, driven, &mut self.integral);
+        let shaped = if curve == Curve::Fold {
+            self.fold_adaa2.process(driven)
+        } else {
+            curve.average(self.previous, driven, &mut self.integral)
+        };
         self.previous = driven;
         shaped
     }
@@ -311,6 +450,59 @@ mod tests {
             assert!(
                 after < before - 12.0,
                 "{curve:?}: {before:.1} dB plain, {after:.1} dB anti-aliased"
+            );
+        }
+    }
+
+    #[test]
+    fn fold_adaa2_handles_singularities_and_crushes_hf_aliasing() {
+        // Constant, near-zero, and peak-reversal sequences must stay finite with zero DC drift.
+        let mut adaa = FoldAdaa2::new();
+        adaa.settle_at(0.4);
+        for _ in 0..64 {
+            let y = adaa.process(0.4);
+            assert!(y.is_finite());
+            assert!((y - Curve::Fold.value(0.4)).abs() < 1e-6);
+        }
+        for &x in &[
+            0.0f32, 2.5, 0.0, 2.5, 0.000_01, 0.0, -10.0, 10.0, -10.0, 1.0, 1.000_001, 1.0,
+        ] {
+            let y = adaa.process(x);
+            assert!(y.is_finite() && y.abs() <= 1.001, "x={x} -> y={y}");
+        }
+
+        // Compare 1x naive Fold vs ADAA1 vs ADAA2 on 5 kHz and 7.5 kHz sines at +20 dB (gain=10).
+        let n = 4096;
+        for (cycles, label) in [(427usize, "5.0 kHz"), (641usize, "7.5 kHz")] {
+            let sine =
+                |i: usize| (std::f64::consts::TAU * (cycles * i) as f64 / n as f64).sin() as f32;
+            let plain: Vec<f32> = (0..n).map(|i| Curve::Fold.value(10.0 * sine(i))).collect();
+            let mut adaa1_prev = 0.0f32;
+            let mut adaa1_int = f32::NAN;
+            let adaa1: Vec<f32> = (0..2 * n)
+                .map(|i| {
+                    let d = 10.0 * sine(i % n);
+                    let y = Curve::Fold.average(adaa1_prev, d, &mut adaa1_int);
+                    adaa1_prev = d;
+                    y
+                })
+                .skip(n)
+                .collect();
+            let mut adaa2 = FoldAdaa2::new();
+            let adaa2_out: Vec<f32> = (0..2 * n)
+                .map(|i| adaa2.process(10.0 * sine(i % n)))
+                .skip(n)
+                .collect();
+            let db_plain = alias_db(&plain, cycles);
+            let db_adaa1 = alias_db(&adaa1, cycles);
+            let db_adaa2 = alias_db(&adaa2_out, cycles);
+            assert!(
+                db_adaa2 < db_plain - 20.0,
+                "Fold {label}: plain={db_plain:.2} dB, adaa1={db_adaa1:.2} dB, adaa2={db_adaa2:.2} dB"
+            );
+            assert!(
+                db_adaa2 < db_adaa1 - 7.0,
+                "Fold {label} ADAA2 must beat ADAA1 by >=7 dB: adaa1={db_adaa1:.2} dB, adaa2={db_adaa2:.2} dB"
             );
         }
     }

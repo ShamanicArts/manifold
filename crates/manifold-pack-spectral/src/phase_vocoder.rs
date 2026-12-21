@@ -8,6 +8,7 @@
 //! right always turn by the same angle, so the stereo image does too.
 
 use crate::stereo_fft::{StereoFft, StereoSpectrum};
+use manifold_node::simd::Simd4;
 
 pub const PARAM_COUNT: usize = 6;
 /// Mode, semitones, time stretch, wet mix, FFT order, formant preserve.
@@ -390,11 +391,20 @@ impl PhaseVocoder {
         let (synthesis_hop, extra_slot, sub_frac) = self.place_frame();
         let input_mask = self.size * 2 - 1;
         let start = self.input_write.wrapping_sub(self.size) & input_mask;
+        let first_len = (self.size * 2 - start).min(self.size);
         for (work, ring) in self.work.iter_mut().zip(&self.input) {
-            let (newer, older) = ring.split_at(start);
-            let recent = older.iter().chain(newer);
-            for ((slot, &sample), &window) in work.iter_mut().zip(recent).zip(&self.window) {
-                *slot = sample * window;
+            Self::mul_window_simd(
+                &ring[start..start + first_len],
+                &self.window[..first_len],
+                &mut work[..first_len],
+            );
+            if first_len < self.size {
+                let rem = self.size - first_len;
+                Self::mul_window_simd(
+                    &ring[..rem],
+                    &self.window[first_len..],
+                    &mut work[first_len..],
+                );
             }
         }
         let [left, right] = &mut self.work;
@@ -412,13 +422,27 @@ impl PhaseVocoder {
         let [left, right] = &mut self.work;
         self.fft.inverse(&self.shifted, left, right);
         let mask = self.weight.len() - 1;
-        let base_pos = self.read + self.lead + extra_slot;
-        for index in 0..self.size {
-            let position = (base_pos + index) & mask;
-            let window = self.window[index];
-            self.output[0][position] += left[index] * window;
-            self.output[1][position] += right[index] * window;
-            self.weight[position] += window * window;
+        let pos0 = (self.read + self.lead + extra_slot) & mask;
+        let ola_first = (self.weight.len() - pos0).min(self.size);
+        let [out_l, out_r] = &mut self.output;
+        Self::ola_segment_simd(
+            &left[..ola_first],
+            &right[..ola_first],
+            &self.window[..ola_first],
+            &mut out_l[pos0..pos0 + ola_first],
+            &mut out_r[pos0..pos0 + ola_first],
+            &mut self.weight[pos0..pos0 + ola_first],
+        );
+        if ola_first < self.size {
+            let rem = self.size - ola_first;
+            Self::ola_segment_simd(
+                &left[ola_first..],
+                &right[ola_first..],
+                &self.window[ola_first..],
+                &mut out_l[..rem],
+                &mut out_r[..rem],
+                &mut self.weight[..rem],
+            );
         }
         // Resampling upwards thins the synthesis frames out; step the analysis
         // hop down with `pitch_ratio` so overlap stays at or above 87.5% (N / 8).
@@ -431,15 +455,82 @@ impl PhaseVocoder {
         };
     }
 
+    #[inline]
+    fn mul_window_simd(src: &[f32], win: &[f32], dst: &mut [f32]) {
+        let (s_chunks, s_rem) = src.as_chunks::<4>();
+        let (w_chunks, w_rem) = win.as_chunks::<4>();
+        let (d_chunks, d_rem) = dst.as_chunks_mut::<4>();
+        for ((s, w), d) in s_chunks
+            .iter()
+            .zip(w_chunks.iter())
+            .zip(d_chunks.iter_mut())
+        {
+            (Simd4::load(s) * Simd4::load(w)).store(d);
+        }
+        for ((&s, &w), d) in s_rem.iter().zip(w_rem.iter()).zip(d_rem.iter_mut()) {
+            *d = s * w;
+        }
+    }
+
+    #[inline]
+    fn ola_segment_simd(
+        left: &[f32],
+        right: &[f32],
+        win: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        weight: &mut [f32],
+    ) {
+        let n4 = win.len() & !3;
+        let mut i = 0;
+        while i < n4 {
+            let w = Simd4::load_slice(&win[i..]);
+            let vl = Simd4::load_slice(&left[i..]);
+            let vr = Simd4::load_slice(&right[i..]);
+            w.mul_add(vl, Simd4::load_slice(&out_l[i..]))
+                .store_slice(&mut out_l[i..]);
+            w.mul_add(vr, Simd4::load_slice(&out_r[i..]))
+                .store_slice(&mut out_r[i..]);
+            w.mul_add(w, Simd4::load_slice(&weight[i..]))
+                .store_slice(&mut weight[i..]);
+            i += 4;
+        }
+        for i in n4..win.len() {
+            let w = win[i];
+            out_l[i] += left[i] * w;
+            out_r[i] += right[i] * w;
+            weight[i] += w * w;
+        }
+    }
+
     /// Half-wave-rectified spectral-flux transient detector (Duxbury et al., 2002)
     /// that resets accumulated phase rotation on sharp percussive/chord onsets so
     /// vertical phase coherence survives without pre-echo smearing.
     fn analyze_flux(&mut self) {
         let bins = self.power.len();
         let ([l_re, r_re], [l_im, r_im]) = (&self.spectrum.re, &self.spectrum.im);
-        let mut flux = 0.0f32;
-        let mut total_energy = 0.0f32;
-        for k in 0..bins {
+        let n4 = bins & !3;
+        let mut k = 0;
+        let mut total_v = Simd4::zero();
+        let mut flux_v = Simd4::zero();
+        let zero = Simd4::zero();
+        while k < n4 {
+            let lr = Simd4::load_slice(&l_re[k..]);
+            let li = Simd4::load_slice(&l_im[k..]);
+            let rr = Simd4::load_slice(&r_re[k..]);
+            let ri = Simd4::load_slice(&r_im[k..]);
+            let p = lr.mul_add(lr, li.mul_add(li, rr.mul_add(rr, ri * ri)));
+            let prev = Simd4::load_slice(&self.prev_power[k..]);
+            let diff = (p.sqrt() - prev.sqrt()).max(zero);
+            p.store_slice(&mut self.power[k..]);
+            p.store_slice(&mut self.prev_power[k..]);
+            total_v = total_v + p;
+            flux_v = flux_v + diff;
+            k += 4;
+        }
+        let mut total_energy = total_v.hsum();
+        let mut flux = flux_v.hsum();
+        for k in n4..bins {
             let p = l_re[k] * l_re[k] + l_im[k] * l_im[k] + r_re[k] * r_re[k] + r_im[k] * r_im[k];
             let prev = self.prev_power[k];
             let diff = p.sqrt() - prev.sqrt();
@@ -508,8 +599,15 @@ impl PhaseVocoder {
         } else {
             let alpha = 0.28f32;
             let keep = 1.0 - alpha;
-            for k in 0..bins {
-                self.env_smooth[k] = self.env_smooth[k] * keep + self.env[k] * alpha;
+            let av = Simd4::splat(alpha);
+            let kv = Simd4::splat(keep);
+            let (sm_chunks, sm_rem) = self.env_smooth[..bins].as_chunks_mut::<4>();
+            let (ev_chunks, ev_rem) = self.env[..bins].as_chunks::<4>();
+            for (sm, ev) in sm_chunks.iter_mut().zip(ev_chunks.iter()) {
+                av.mul_add(Simd4::load(ev), Simd4::load(sm) * kv).store(sm);
+            }
+            for (sm, &ev) in sm_rem.iter_mut().zip(ev_rem.iter()) {
+                *sm = *sm * keep + ev * alpha;
             }
         }
     }
@@ -660,7 +758,28 @@ impl PhaseVocoder {
                 self.shifted.re[channel][bins - 1] = self.spectrum.re[channel][bins - 1];
                 self.shifted.im[channel][bins - 1] = self.spectrum.im[channel][bins - 1];
             }
-            for k in 1..bins.saturating_sub(1) {
+            let end = bins.saturating_sub(1);
+            let mut k = 1;
+            while k + 4 <= end {
+                let mut cos_a = [0.0f32; 4];
+                let mut sin_a = [0.0f32; 4];
+                for j in 0..4 {
+                    let kk = k + j;
+                    let (s, c) = (self.rotation[kk] - (kk as f32) * bin_phase * sub_frac).sin_cos();
+                    sin_a[j] = s;
+                    cos_a[j] = c;
+                }
+                let cv = Simd4::load(&cos_a);
+                let sv = Simd4::load(&sin_a);
+                for channel in 0..2 {
+                    let re = Simd4::load_slice(&self.spectrum.re[channel][k..]);
+                    let im = Simd4::load_slice(&self.spectrum.im[channel][k..]);
+                    (re * cv - im * sv).store_slice(&mut self.shifted.re[channel][k..]);
+                    (re * sv + im * cv).store_slice(&mut self.shifted.im[channel][k..]);
+                }
+                k += 4;
+            }
+            while k < end {
                 let align_phase = self.rotation[k] - (k as f32) * bin_phase * sub_frac;
                 let (sin, cos) = align_phase.sin_cos();
                 for channel in 0..2 {
@@ -669,6 +788,7 @@ impl PhaseVocoder {
                     self.shifted.re[channel][k] = re * cos - im * sin;
                     self.shifted.im[channel][k] = re * sin + im * cos;
                 }
+                k += 1;
             }
             self.apply_formant_preserve(pitch_ratio);
             return;
@@ -965,5 +1085,47 @@ mod tests {
                 "mode {mode}: formantPreserve=1 should restore F1 (750 vs 1125 Hz): raw={raw_ratio:.2}, preserved={fp_ratio:.2}"
             );
         }
+    }
+
+    #[test]
+    fn simd_window_and_ola_match_scalar_reference() {
+        let n = 131; // non-multiple of 4
+        let src: Vec<f32> = (0..n).map(|i| (i as f32 * 0.19).sin()).collect();
+        let win: Vec<f32> = (0..n)
+            .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos())
+            .collect();
+        let right: Vec<f32> = (0..n).map(|i| (i as f32 * 0.31).cos()).collect();
+
+        let mut dst_simd = vec![0.0f32; n];
+        PhaseVocoder::mul_window_simd(&src, &win, &mut dst_simd);
+        let max_win_err = dst_simd
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (v - src[i] * win[i]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_win_err < 1e-6,
+            "mul_window_simd max_err={max_win_err:.2e}"
+        );
+
+        let (mut ol_s, mut or_s, mut wt_s) = (vec![0.1; n], vec![-0.2; n], vec![0.3; n]);
+        let (mut ol_r, mut or_r, mut wt_r) = (ol_s.clone(), or_s.clone(), wt_s.clone());
+        PhaseVocoder::ola_segment_simd(&src, &right, &win, &mut ol_s, &mut or_s, &mut wt_s);
+        for i in 0..n {
+            ol_r[i] += src[i] * win[i];
+            or_r[i] += right[i] * win[i];
+            wt_r[i] += win[i] * win[i];
+        }
+        let max_ola_err = ol_s
+            .iter()
+            .chain(&or_s)
+            .chain(&wt_s)
+            .zip(ol_r.iter().chain(&or_r).chain(&wt_r))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_ola_err < 1e-6,
+            "ola_segment_simd max_err={max_ola_err:.2e}"
+        );
     }
 }

@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 description = "Sampler DSP pack for Manifold (sample regions, sample instrument, offline sample analysis) — links statically in native or loads dynamically as manifold-sampler.wasm."
 repository = "https://github.com/ShamanicArts/manifold"
-homepage = "https://github.com/ShamanicArts/manifold"
 readme = "../../README.md"
 keywords = ["audio", "dsp", "wasm", "sampler", "manifold"]
 categories = ["multimedia::audio", "wasm"]

@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 description = "Real-time-safe Rust audio DSP kernels and shared graph contract for native and WebAssembly hosts; official packs plug in through the manifold-node-v1 CustomNode port."
 repository = "https://github.com/ShamanicArts/manifold"
-homepage = "https://github.com/ShamanicArts/manifold"
 readme = "README.md"
 exclude = ["examples/"]
 keywords = ["audio", "dsp", "wasm", "synthesizer", "looper"]

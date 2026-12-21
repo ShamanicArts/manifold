@@ -27,6 +27,7 @@ use crate::tank::{
     BlockAllpass, CHUNK, DelayBank, LEFT_SIGNS, LINES, MIN_DELAY, RIGHT_SIGNS, Row, Rows,
     SILENT_ROWS, Wander, collect, scatter_hadamard, scatter_householder, scatter_plate,
 };
+use manifold_node::simd::Simd4;
 use std::f64::consts::TAU;
 
 pub const PARAM_COUNT: usize = 18;
@@ -467,9 +468,15 @@ impl FdnTank {
         // Subtle diffused early cloud bridges the gap before the first tank return.
         if self.glides.freeze < 0.5 {
             let early_scale = 0.22 * (1.0 - self.glides.freeze);
+            let ev = Simd4::splat(early_scale);
             for side in 0..2 {
-                for i in 0..frames {
-                    wet[side][i] += early_scale * injected[side][i];
+                let (w_chunks, w_rem) = wet[side][..frames].as_chunks_mut::<4>();
+                let (i_chunks, i_rem) = injected[side][..frames].as_chunks::<4>();
+                for (w, x) in w_chunks.iter_mut().zip(i_chunks.iter()) {
+                    ev.mul_add(Simd4::load(x), Simd4::load(w)).store(w);
+                }
+                for (w, &x) in w_rem.iter_mut().zip(i_rem.iter()) {
+                    *w += early_scale * x;
                 }
             }
         }
@@ -483,11 +490,21 @@ impl FdnTank {
         if amount > 1e-5
             && let Some(insert) = insert
         {
+            let keep = 1.0 - amount;
+            let kv = Simd4::splat(keep);
             for pair in 0..4 {
                 for (side, signs) in [LEFT_SIGNS, RIGHT_SIGNS].iter().enumerate() {
                     let gain = amount * signs[pair];
-                    for (sample, &x) in rows[2 * pair + side].iter_mut().zip(insert[side]) {
-                        *sample = (1.0 - amount) * *sample + gain * x;
+                    let gv = Simd4::splat(gain);
+                    let row = &mut rows[2 * pair + side][..frames];
+                    let ins = &insert[side][..frames];
+                    let (r_chunks, r_rem) = row.as_chunks_mut::<4>();
+                    let (i_chunks, i_rem) = ins.as_chunks::<4>();
+                    for (r, x) in r_chunks.iter_mut().zip(i_chunks.iter()) {
+                        gv.mul_add(Simd4::load(x), Simd4::load(r) * kv).store(r);
+                    }
+                    for (sample, &x) in r_rem.iter_mut().zip(i_rem.iter()) {
+                        *sample = keep * *sample + gain * x;
                     }
                 }
             }
@@ -537,32 +554,74 @@ impl FdnTank {
     }
 
     /// Three-band decay, freeze, DC blocking and input injection for each line.
+    /// Runs 4 delay lines simultaneously in `Simd4` (lines `0..4`, then `4..8`).
     #[inline]
     fn damp_and_inject(&mut self, rows: &mut Rows, injected: &[Row; 2], frames: usize) {
         let freeze = self.glides.freeze;
         let live = 1.0 - freeze;
-        let (high_k, low_k) = (self.decay.high_coefficient, self.decay.low_coefficient);
-        for (line, row) in rows.iter_mut().enumerate() {
-            let side = line & 1;
-            let sign = [LEFT_SIGNS, RIGHT_SIGNS][side][line / 2];
-            let inject = 0.5 * live * sign;
-            // Band gains folded into weights on the input and the two low-passes.
-            let direct = self.decay.high[line] * live + freeze;
-            let high_weight = (self.decay.mid[line] - self.decay.high[line]) * live;
-            let low_weight = (self.decay.low[line] - self.decay.mid[line]) * live;
-            let mut high = self.high_state[line];
-            let mut low = self.low_state[line];
-            let mut dc = self.dc[line];
-            for (sample, &x) in row[..frames].iter_mut().zip(&injected[side]) {
-                let s = *sample;
-                high += (s - high) * high_k;
-                low += (s - low) * low_k;
-                let decayed = direct * s + high_weight * high + low_weight * low;
-                *sample = soft_ceiling(dc.process(decayed) + inject * x, 2.5, 4.0);
+        let high_k = Simd4::splat(self.decay.high_coefficient);
+        let low_k = Simd4::splat(self.decay.low_coefficient);
+        let signs = [
+            LEFT_SIGNS[0],
+            RIGHT_SIGNS[0],
+            LEFT_SIGNS[1],
+            RIGHT_SIGNS[1],
+            LEFT_SIGNS[2],
+            RIGHT_SIGNS[2],
+            LEFT_SIGNS[3],
+            RIGHT_SIGNS[3],
+        ];
+        let dc_r = Simd4::splat(self.dc[0].state().2);
+
+        for group in 0..2 {
+            let base = group * 4;
+            let direct = Simd4::load(&std::array::from_fn(|j| {
+                self.decay.high[base + j] * live + freeze
+            }));
+            let high_w = Simd4::load(&std::array::from_fn(|j| {
+                (self.decay.mid[base + j] - self.decay.high[base + j]) * live
+            }));
+            let low_w = Simd4::load(&std::array::from_fn(|j| {
+                (self.decay.low[base + j] - self.decay.mid[base + j]) * live
+            }));
+            let inject_v = Simd4::load(&std::array::from_fn(|j| 0.5 * live * signs[base + j]));
+
+            let mut high = Simd4::load(&std::array::from_fn(|j| self.high_state[base + j]));
+            let mut low = Simd4::load(&std::array::from_fn(|j| self.low_state[base + j]));
+            let mut dc_x = Simd4::load(&std::array::from_fn(|j| self.dc[base + j].state().0));
+            let mut dc_y = Simd4::load(&std::array::from_fn(|j| self.dc[base + j].state().1));
+
+            let [r0, r1, r2, r3] = rows
+                .get_disjoint_mut([base, base + 1, base + 2, base + 3])
+                .unwrap();
+            for i in 0..frames {
+                let s = Simd4::load(&[r0[i], r1[i], r2[i], r3[i]]);
+                high = (s - high).mul_add(high_k, high);
+                low = (s - low).mul_add(low_k, low);
+                let decayed = direct * s + high_w * high + low_w * low;
+                let y = decayed - dc_x + dc_r * dc_y;
+                dc_x = decayed;
+                dc_y = y;
+                let xl = injected[0][i];
+                let xr = injected[1][i];
+                let summed = inject_v
+                    .mul_add(Simd4::load(&[xl, xr, xl, xr]), y)
+                    .to_array();
+                r0[i] = soft_ceiling(summed[0], 2.5, 4.0);
+                r1[i] = soft_ceiling(summed[1], 2.5, 4.0);
+                r2[i] = soft_ceiling(summed[2], 2.5, 4.0);
+                r3[i] = soft_ceiling(summed[3], 2.5, 4.0);
             }
-            self.high_state[line] = high;
-            self.low_state[line] = low;
-            self.dc[line] = dc;
+
+            let high_arr = high.to_array();
+            let low_arr = low.to_array();
+            let dcx_arr = dc_x.to_array();
+            let dcy_arr = dc_y.to_array();
+            for j in 0..4 {
+                self.high_state[base + j] = high_arr[j];
+                self.low_state[base + j] = low_arr[j];
+                self.dc[base + j].set_state(dcx_arr[j], dcy_arr[j]);
+            }
         }
     }
 
@@ -580,10 +639,45 @@ impl FdnTank {
         let mix_step = (self.glides.mix - before.mix) * per_frame;
         let width_step = (self.glides.width - before.width) * per_frame;
         let duck_step = (self.glides.ducking - before.ducking) * per_frame;
-        let (mut mix, mut width, mut ducking) = (before.mix, before.width, before.ducking);
         let ducks = before.ducking > 1e-4 || self.glides.ducking > 1e-4;
-        let mut peak = 0.0f32;
         let [out_l, out_r] = out;
+
+        if !ducks && mix_step.abs() <= 1e-7 && width_step.abs() <= 1e-7 {
+            let mix = self.glides.mix;
+            let dry_g = Simd4::splat(1.0 - mix);
+            let mid_g = Simd4::splat(0.5 * mix);
+            let side_g = Simd4::splat(0.5 * mix * self.glides.width);
+            let mut peak = 0.0f32;
+            let n4 = frames & !3;
+            let mut i = 0;
+            while i < n4 {
+                let dl = Simd4::load_slice(&dry[0][i..]);
+                let dr = Simd4::load_slice(&dry[1][i..]);
+                let wl = Simd4::load_slice(&wet[0][i..]);
+                let wr = Simd4::load_slice(&wet[1][i..]);
+                let mid = (wl + wr) * mid_g;
+                let side = (wl - wr) * side_g;
+                (dl * dry_g + mid + side).store_slice(&mut out_l[i..]);
+                (dr * dry_g + mid - side).store_slice(&mut out_r[i..]);
+                for k in i..i + 4 {
+                    peak = peak.max(wet[0][k].abs()).max(wet[1][k].abs());
+                }
+                i += 4;
+            }
+            let dry_s = 1.0 - mix;
+            let width = self.glides.width;
+            for k in n4..frames {
+                let mid = 0.5 * (wet[0][k] + wet[1][k]);
+                let side = 0.5 * (wet[0][k] - wet[1][k]) * width;
+                out_l[k] = dry[0][k] * dry_s + (mid + side) * mix;
+                out_r[k] = dry[1][k] * dry_s + (mid - side) * mix;
+                peak = peak.max(wet[0][k].abs()).max(wet[1][k].abs());
+            }
+            return peak;
+        }
+
+        let (mut mix, mut width, mut ducking) = (before.mix, before.width, before.ducking);
+        let mut peak = 0.0f32;
         for i in 0..frames {
             mix += mix_step;
             width += width_step;
@@ -807,5 +901,63 @@ mod tests {
             tank.process_planar([input, input], None, [&mut l, &mut r], None);
             assert!(l.iter().all(|s| s.abs() < 1e-3), "stale tail at {block}");
         }
+    }
+
+    #[test]
+    fn damp_and_inject_simd_matches_scalar_reference() {
+        let mut init = DEFAULTS;
+        init[1] = 3.2;
+        init[3] = 4200.0;
+        init[4] = 0.4;
+        init[5] = 220.0;
+        init[6] = 1.25;
+        let mut tank = FdnTank::new(48_000.0, init);
+        tank.decay
+            .resolve([1.0, 0.0, 3.2, 0.4, 1.25, 4200.0, 220.0], 48_000.0);
+
+        let mut rows_simd: Rows = std::array::from_fn(|line| {
+            std::array::from_fn(|i| ((line * 13 + i) as f32 * 0.17).sin() * 0.8)
+        });
+        let mut rows_ref = rows_simd;
+        let injected: [Row; 2] = [
+            std::array::from_fn(|i| (i as f32 * 0.29).cos() * 0.5),
+            std::array::from_fn(|i| (i as f32 * 0.37).sin() * 0.4),
+        ];
+
+        // Scalar reference on identical initial state
+        let mut ref_high = tank.high_state;
+        let mut ref_low = tank.low_state;
+        let mut ref_dc = tank.dc;
+        let freeze = tank.glides.freeze;
+        let live = 1.0 - freeze;
+        let (hk, lk) = (tank.decay.high_coefficient, tank.decay.low_coefficient);
+        for (line, row) in rows_ref.iter_mut().enumerate() {
+            let side = line & 1;
+            let sign = [LEFT_SIGNS, RIGHT_SIGNS][side][line / 2];
+            let inject = 0.5 * live * sign;
+            let direct = tank.decay.high[line] * live + freeze;
+            let hw = (tank.decay.mid[line] - tank.decay.high[line]) * live;
+            let lw = (tank.decay.low[line] - tank.decay.mid[line]) * live;
+            for (sample, &x) in row.iter_mut().zip(&injected[side]) {
+                let s = *sample;
+                ref_high[line] += (s - ref_high[line]) * hk;
+                ref_low[line] += (s - ref_low[line]) * lk;
+                let decayed = direct * s + hw * ref_high[line] + lw * ref_low[line];
+                *sample = soft_ceiling(ref_dc[line].process(decayed) + inject * x, 2.5, 4.0);
+            }
+        }
+
+        tank.damp_and_inject(&mut rows_simd, &injected, CHUNK);
+
+        let max_err = rows_simd
+            .iter()
+            .flatten()
+            .zip(rows_ref.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-6,
+            "FdnTank::damp_and_inject Simd4 vs scalar max_err={max_err:.2e}"
+        );
     }
 }
