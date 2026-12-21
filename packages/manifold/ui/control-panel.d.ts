@@ -1,3 +1,8 @@
+/**
+ * Grouped parameter control panel renderer for Manifold devices.
+ * @module
+ */
+
 import type { CustomViewAPI } from './custom-view.js';
 /** Existing kit sliders/choices bound to the authored presentation layout. */
 export function mountControlPanel(

@@ -1,4 +1,5 @@
 import type { GraphWorkspace, GraphWorkspaceProject } from './graph-workspace.js';
+/** Type definition for Manifold studio graph edits. */
 export interface StudioGraphEdits {
   nodes: { type: string; id: number; path: string }[];
   connections: { from: string | null; output?: string; to: string; input: string }[];
@@ -7,6 +8,7 @@ export interface StudioGraphEdits {
   audioGraphs?: StudioAudioGraphs;
   modules?: { id: number; path: string; definition: StudioModuleDefinition }[];
 }
+/** Contract specification for Studio Module. */
 export interface StudioModuleDefinition {
   id: string;
   label: string;
@@ -26,9 +28,13 @@ export interface StudioModuleDefinition {
     choices?: string[];
   }[];
 }
+/** Validate Studio Module. */
 export function validateStudioModule(definition: unknown): StudioModuleDefinition;
+/** Apply Studio Graph to a target. */
 export function applyStudioGraph(graph: GraphWorkspace, edits: StudioGraphEdits): GraphWorkspace;
+/** Read Studio Graph from Manifold. */
 export function readStudioGraph(source: string): { declaration: unknown; value: StudioGraphEdits };
+/** Manifold helper function `planStudioGraphEdit` (plan studio graph edit). */
 export function planStudioGraphEdit(
   source: string,
   command: Record<string, unknown>,
@@ -46,6 +52,7 @@ export interface StudioAudioGraphs {
     nodes?: Record<string, { id: number; path: string; adopt?: boolean }>;
   }[];
 }
+/** Contract specification for Studio Audio Graph. */
 export interface StudioAudioGraphDefinition {
   id: string;
   label: string;

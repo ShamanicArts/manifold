@@ -1,3 +1,9 @@
+/**
+ * Synthesizer studio widgets: modulation matrix, MSEG editor, wavetable viewer, and granular cloud viewer.
+ * @module
+ */
+
+/** Type definition for Manifold UI mod route row. */
 export interface ModRouteRow {
   readonly source: string;
   readonly target: string;
@@ -6,6 +12,7 @@ export interface ModRouteRow {
   readonly palette?: string;
 }
 
+/** Contract specification for Mod Matrix. */
 export interface ModMatrixSpec {
   readonly sources?: readonly string[];
   readonly targets?: readonly string[];
@@ -13,6 +20,7 @@ export interface ModMatrixSpec {
   readonly onChange?: (rows: ModRouteRow[]) => void;
 }
 
+/** Live control handle for Mod Matrix. */
 export interface ModMatrixHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -22,14 +30,17 @@ export interface ModMatrixHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Mod Matrix widget into a DOM container. */
 export function mountModMatrix(element: HTMLElement, spec?: ModMatrixSpec): ModMatrixHandle;
 
+/** Type definition for Manifold UI mseg point. */
 export interface MsegPoint {
   readonly x: number;
   readonly y: number;
   readonly curve?: number;
 }
 
+/** Contract specification for Mseg. */
 export interface MsegSpec {
   readonly title?: string;
   readonly points?: readonly MsegPoint[];
@@ -42,6 +53,7 @@ export interface MsegSpec {
   readonly onChange?: (points: MsegPoint[]) => void;
 }
 
+/** Live control handle for Mseg. */
 export interface MsegHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -55,8 +67,10 @@ export interface MsegHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Mseg widget into a DOM container. */
 export function mountMseg(element: HTMLElement, spec?: MsegSpec): MsegHandle;
 
+/** Contract specification for Wavetable View. */
 export interface WavetableViewSpec {
   readonly title?: string;
   readonly frames?: readonly ArrayLike<number>[];
@@ -66,6 +80,7 @@ export interface WavetableViewSpec {
   readonly onChange?: (morph: number) => void;
 }
 
+/** Live control handle for Wavetable View. */
 export interface WavetableViewHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -76,17 +91,20 @@ export interface WavetableViewHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Wavetable View widget into a DOM container. */
 export function mountWavetableView(
   element: HTMLElement,
   spec?: WavetableViewSpec,
 ): WavetableViewHandle;
 
+/** Type definition for Manifold UI grain marker. */
 export interface GrainMarker {
   readonly pos: number;
   readonly amp?: number;
   readonly pan?: number;
 }
 
+/** Contract specification for Granular View. */
 export interface GranularViewSpec {
   readonly title?: string;
   readonly samples?: ArrayLike<number>;
@@ -106,6 +124,7 @@ export interface GranularViewSpec {
   }) => void;
 }
 
+/** Live control handle for Granular View. */
 export interface GranularViewHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -120,6 +139,7 @@ export interface GranularViewHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Granular View widget into a DOM container. */
 export function mountGranularView(
   element: HTMLElement,
   spec?: GranularViewSpec,

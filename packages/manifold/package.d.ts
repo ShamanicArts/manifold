@@ -1,7 +1,13 @@
+/**
+ * Portable `manifold.package` and `manifold.plugin-export` manifest creation, validation, and serialization.
+ * @module
+ */
+
 import type { Device } from './device.js';
 import type { GraphWorkspaceProject, ParameterEdit, PreparedRoute } from './graph-workspace.js';
 import type { GraphEvent, EventAdmission } from './graph-host.js';
 
+/** Type definition for Manifold project package. */
 export interface ProjectPackage {
   readonly format: 'manifold.package';
   readonly schemaVersion: 1;
@@ -17,6 +23,7 @@ export interface ProjectPackage {
   readonly state: GraphWorkspaceProject;
 }
 
+/** Type definition for Manifold plugin export manifest. */
 export interface PluginExportManifest {
   readonly format: 'manifold.plugin-export';
   readonly version: 1;
@@ -30,6 +37,7 @@ export interface PluginExportManifest {
   readonly editor?: 'native' | 'webview';
 }
 
+/** Configuration options for Create Device Package. */
 export interface CreateDevicePackageOptions {
   readonly packageId?: string;
   readonly packageVersion?: string;
@@ -38,6 +46,7 @@ export interface CreateDevicePackageOptions {
   readonly previous?: GraphWorkspaceProject;
 }
 
+/** Configuration options for Create Plugin Export Manifest. */
 export interface CreatePluginExportManifestOptions {
   readonly name: string;
   readonly id: string;
@@ -48,6 +57,7 @@ export interface CreatePluginExportManifestOptions {
   readonly editor?: 'auto' | 'native' | 'webview';
 }
 
+/** Type definition for Manifold package host. */
 export interface PackageHost {
   readPublishedParameters?(): readonly ParameterEdit[] | Promise<readonly ParameterEdit[]>;
   setParameter(edit: ParameterEdit): Promise<void | boolean> | void | boolean;
@@ -58,6 +68,7 @@ export interface PackageHost {
   encodePcmBase64?(samples: Float32Array | readonly number[]): string;
 }
 
+/** Type definition for Manifold package controller. */
 export interface PackageController {
   synchronizeParameters?(): Promise<GraphWorkspaceProject>;
   adoptPublishedParameters?(edits: readonly ParameterEdit[]): Promise<GraphWorkspaceProject>;
@@ -65,14 +76,18 @@ export interface PackageController {
   set?(path: string, value: number): Promise<GraphWorkspaceProject>;
 }
 
+/** Create a new Device Package instance. */
 export function createDevicePackage(
   deviceOrProject: Device | GraphWorkspaceProject | Pick<Device, 'toProjectJson'>,
   options?: CreateDevicePackageOptions,
 ): Promise<ProjectPackage>;
+/** Create a new Plugin Export Manifest instance. */
 export function createPluginExportManifest(
   options: CreatePluginExportManifestOptions,
 ): PluginExportManifest;
+/** Read Project Package from Manifold. */
 export function readProjectPackage(input: string | ProjectPackage): Promise<ProjectPackage>;
+/** Manifold helper function `instantiateProjectPackage` (instantiate project package). */
 export function instantiateProjectPackage<T extends PackageController = PackageController>(
   input: string | ProjectPackage,
   host: PackageHost,
@@ -80,6 +95,7 @@ export function instantiateProjectPackage<T extends PackageController = PackageC
   package: ProjectPackage;
   controller: T;
 }>;
+/** Manifold helper function `saveProjectPackage` (save project package). */
 export function saveProjectPackage(
   packaged: ProjectPackage,
   project: GraphWorkspaceProject,

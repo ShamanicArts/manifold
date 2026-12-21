@@ -1,8 +1,15 @@
+/**
+ * Deterministic offline Rust/WASM audio rendering, WAV encoding/decoding, and acoustic analysis in Node/Deno/Bun.
+ * @module
+ */
+
 import type { Device } from './device.js';
 import type { GraphWorkspaceProject } from './graph-workspace.js';
 
+/** Type definition for Manifold test input kind. */
 export type TestInputKind = 'chord' | 'saw' | 'sine' | 'noise' | 'impulse' | 'silence';
 
+/** Typed protocol payload for headless note event. */
 export interface HeadlessNoteEvent {
   readonly note: number;
   readonly velocity?: number;
@@ -18,6 +25,7 @@ export interface HeadlessControlEvent {
   readonly value: number | string | boolean;
 }
 
+/** Configuration options for Headless Render. */
 export interface HeadlessRenderOptions {
   /** Supplying an automation lane suppresses the demo chord when notes are omitted. */
   readonly automation?: readonly HeadlessControlEvent[];
@@ -31,6 +39,7 @@ export interface HeadlessRenderOptions {
   readonly modules?: readonly (string | URL | WebAssembly.Module | ArrayBuffer | Uint8Array)[];
 }
 
+/** Type definition for Manifold channel audio stats. */
 export interface ChannelAudioStats {
   readonly rms: number;
   readonly rmsDb: number;
@@ -38,6 +47,7 @@ export interface ChannelAudioStats {
   readonly peakDb: number;
 }
 
+/** Type definition for Manifold audio stats. */
 export interface AudioStats {
   readonly sampleRate: number;
   readonly channels: number;
@@ -57,6 +67,7 @@ export interface AudioStats {
   readonly perChannel: readonly ChannelAudioStats[];
 }
 
+/** Type definition for Manifold audio comparison. */
 export interface AudioComparison {
   readonly diffRms: number;
   readonly diffRmsDb: number;
@@ -69,6 +80,7 @@ export interface AudioComparison {
   readonly b: AudioStats;
 }
 
+/** Type definition for Manifold render perf. */
 export interface RenderPerf {
   readonly dspMs: number;
   readonly audioSec: number;
@@ -81,6 +93,7 @@ export interface RenderPerf {
   readonly overBudgetBlocks: number;
 }
 
+/** Structured output returned by Headless Render. */
 export interface HeadlessRenderResult {
   readonly sampleRate: number;
   readonly channels: number;
@@ -92,6 +105,7 @@ export interface HeadlessRenderResult {
   readonly perf: RenderPerf;
 }
 
+/** Type definition for Manifold pitch window. */
 export interface PitchWindow {
   readonly startSec: number;
   readonly hz: number | null;
@@ -101,6 +115,7 @@ export interface PitchWindow {
   readonly rmsDb: number;
 }
 
+/** Type definition for Manifold pitch analysis. */
 export interface PitchAnalysis {
   readonly windowMs: number;
   readonly windows: readonly PitchWindow[];
@@ -110,6 +125,7 @@ export interface PitchAnalysis {
   readonly uniqueNotes: readonly string[];
 }
 
+/** Configuration options for Analyze Pitches. */
 export interface AnalyzePitchesOptions {
   readonly windowMs?: number;
   readonly minHz?: number;
@@ -118,27 +134,34 @@ export interface AnalyzePitchesOptions {
   readonly minClarity?: number;
 }
 
+/** Manifold helper function `generateTestInput` (generate test input). */
 export function generateTestInput(
   kind?: TestInputKind,
   frames?: number,
   sampleRate?: number,
 ): [Float32Array, Float32Array];
+/** Encode Wav. */
 export function encodeWav(channels: readonly Float32Array[], sampleRate?: number): Buffer;
+/** Decode Wav. */
 export function decodeWav(buffer: Uint8Array): {
   readonly sampleRate: number;
   readonly channels: Float32Array[];
 };
+/** Run acoustic or spectral analysis for Audio. */
 export function analyzeAudio(channels: readonly Float32Array[], sampleRate?: number): AudioStats;
+/** Run acoustic or spectral analysis for Pitches. */
 export function analyzePitches(
   channels: readonly Float32Array[],
   sampleRate?: number,
   options?: AnalyzePitchesOptions,
 ): PitchAnalysis;
+/** Compare Audio. */
 export function compareAudio(
   channelsA: readonly Float32Array[],
   channelsB: readonly Float32Array[],
   sampleRate?: number,
 ): AudioComparison;
+/** Render Device deterministically through the Manifold Wasm engine. */
 export function renderDevice(
   deviceOrProject: Device | GraphWorkspaceProject,
   options?: HeadlessRenderOptions,

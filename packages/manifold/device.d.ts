@@ -10,18 +10,22 @@ import type {
 import type { PORT_CATALOG, PrimitiveType, SignalType } from './catalog.generated.js';
 import type { NamedParameters } from './parameter-names.generated.js';
 
+/** Type definition for Manifold device identity. */
 export interface DeviceIdentity {
   readonly id: string;
   readonly name: string;
   /** Opt-in universal zero-CPU idle sleep for bypassed/dry branches and silent finite-tail FX chains. */
   readonly idleSleep?: boolean;
 }
+/** Type definition for Manifold boundary. */
 export interface Boundary<S extends SignalType> {
   readonly signal: S;
 }
+/** Type definition for Manifold audio bus. */
 export interface AudioBus extends Boundary<'audio'> {
   readonly channels: number;
 }
+/** Exported Manifold binding `audio` (audio). */
 export const audio: {
   readonly mono: AudioBus & { readonly channels: 1 };
   readonly stereo: AudioBus & { readonly channels: 2 };
@@ -30,9 +34,13 @@ export const audio: {
   /** Channels of several sources as one source. */
   join(...sources: DevicePort<'audio', 'outputs'>[]): DevicePort<'audio', 'outputs'>;
 };
+/** Exported Manifold binding `midi` (midi). */
 export const midi: { readonly events: Boundary<'midi'> };
+/** Exported Manifold binding `sawOscillator` (saw oscillator). */
 export const sawOscillator: AuthorPrimitive<'oscillator'>;
+/** Exported Manifold binding `sineOscillator` (sine oscillator). */
 export const sineOscillator: AuthorPrimitive<'oscillator'>;
+/** Exported Manifold binding `lowPassFilter` (low pass filter). */
 export const lowPassFilter: AuthorPrimitive<'svf'>;
 declare const direction: unique symbol;
 interface PortReference<S extends SignalType, D extends 'inputs' | 'outputs'> {
@@ -45,6 +53,7 @@ export type DevicePort<S extends SignalType, D extends 'inputs' | 'outputs'> = P
   (S extends 'audio'
     ? { readonly channels: number; select(...channels: number[]): DevicePort<'audio', D> }
     : unknown);
+/** Type definition for Manifold device parameter. */
 export interface DeviceParameter extends ParameterDescription {
   readonly name: string;
 }
@@ -58,6 +67,7 @@ type Ports<T extends PrimitiveType, D extends 'inputs' | 'outputs'> = T extends 
   : {
       readonly [P in (typeof PORT_CATALOG)[T][D][number] as P['name']]: DevicePort<P['signal'], D>;
     };
+/** Type definition for Manifold device processor. */
 export interface DeviceProcessor<T extends PrimitiveType> {
   readonly name: string;
   readonly definition: AuthorPrimitive<T>;
@@ -118,9 +128,11 @@ export interface PartialSetData {
     | readonly number[]
   )[];
 }
+/** Type definition for Manifold sample data. */
 export interface SampleData extends SampleOptions {
   readonly pcm: Float32Array;
 }
+/** Configuration options for Sample. */
 export interface SampleOptions {
   readonly rate: number;
   readonly label?: string;
@@ -131,6 +143,7 @@ type ModulationName<
   P extends S['parameters'][number],
 > = P['name'] extends S['inputs'][number]['name'] ? `parameter:${P['id']}` : P['name'];
 
+/** Type definition for Manifold custom device processor. */
 export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec> {
   readonly name: string;
   readonly definition: CustomNodeDefinition<S>;
@@ -161,7 +174,9 @@ export interface CustomDeviceProcessor<S extends CustomNodeSpec = CustomNodeSpec
   }): this;
 }
 
+/** Type definition for Manifold control scale. */
 export type ControlScale = 'linear' | 'log' | 'exp';
+/** Type definition for Manifold portable style. */
 export interface PortableStyle {
   readonly accent?: string;
   readonly background?: string;
@@ -178,6 +193,7 @@ export interface PortableStyle {
   readonly align?: 'start' | 'center' | 'end' | 'stretch';
   readonly opacity?: number;
 }
+/** Type definition for Manifold device theme overrides. */
 export interface DeviceThemeOverrides {
   readonly base?: string;
   readonly id?: string;
@@ -220,6 +236,7 @@ export interface DeviceThemeOverrides {
     >
   >;
 }
+/** Configuration options for Device Control. */
 export interface DeviceControlOptions {
   readonly label?: string;
   /** Accessible description spoken by screen readers and exposed in tooltips/AccessKit. */
@@ -245,6 +262,7 @@ export interface DeviceControlOptions {
   readonly palette?: string;
   readonly style?: PortableStyle;
 }
+/** Type definition for Manifold device control. */
 export interface DeviceControl extends DeviceControlOptions {
   readonly label: string;
   readonly min: number;
@@ -264,6 +282,7 @@ export interface DeviceControl extends DeviceControlOptions {
 type ReversePorts<P, D extends 'inputs' | 'outputs'> = {
   readonly [K in keyof P]: P[K] extends DevicePort<infer S, any> ? DevicePort<S, D> : never;
 };
+/** Live control handle for Device. */
 export interface DeviceInstance<I, O> {
   readonly name: string;
   readonly definition: Device<I, O>;
@@ -280,10 +299,12 @@ export type DeviceNode =
   | DeviceInstance<any, any>;
 /** What a chain stage may be: a port, a processor or a nested Device. */
 export type DeviceStage = DevicePort<SignalType, 'inputs' | 'outputs'> | DeviceNode;
+/** Type definition for Manifold device preset. */
 export interface DevicePreset {
   readonly name: string;
   readonly values: Readonly<Record<string, number>>;
 }
+/** Type definition for Manifold device validation warning. */
 export interface DeviceValidationWarning {
   readonly code: 'disconnected-node' | 'disconnected-control';
   readonly nodeId: number;
@@ -291,12 +312,15 @@ export interface DeviceValidationWarning {
   readonly path: string | null;
   readonly message: string;
 }
+/** Structured output returned by Device Validation. */
 export interface DeviceValidationResult {
   readonly valid: boolean;
   readonly error?: string;
   readonly warnings: readonly DeviceValidationWarning[];
 }
+/** Type definition for Manifold macro target ref. */
 export type MacroTargetRef = DeviceParameter | DeviceControl;
+/** Type definition for Manifold macro target. */
 export type MacroTarget =
   | readonly [MacroTargetRef, ParameterInput, ParameterInput]
   | {
@@ -304,14 +328,17 @@ export type MacroTarget =
       readonly from: ParameterInput;
       readonly to: ParameterInput;
     };
+/** Type definition for Manifold mix stage. */
 export type MixStage =
   | DeviceStage
   | readonly [DeviceStage, number?, number?]
   | { readonly stage: DeviceStage; readonly gain?: number; readonly pan?: number };
+/** Type definition for Manifold expose entry. */
 export type ExposeEntry =
   | DeviceParameter
   | DeviceControl
   | readonly [DeviceParameter | DeviceControl, DeviceControlOptions];
+/** Type definition for Manifold poly voice scope. */
 export interface PolyVoiceScope {
   readonly index: number;
   readonly number: number;
@@ -348,6 +375,7 @@ export interface PolyVoiceScope {
     map: M,
   ): Readonly<{ [K in keyof M]: DeviceParameter }>;
 }
+/** Configuration options for Feedback Loop. */
 export interface FeedbackLoopOptions {
   readonly busId?: number;
   readonly delayMs?: number;
@@ -360,6 +388,7 @@ export interface FeedbackLoopOptions {
   readonly dcBlock?: ParameterInput;
   readonly mix?: number;
 }
+/** Live control handle for Feedback Loop. */
 export interface FeedbackLoopHandle {
   readonly busId: number;
   readonly output: DevicePort<'audio', 'outputs'>;
@@ -380,6 +409,7 @@ export interface FeedbackLoopHandle {
     readonly mix: DeviceParameter;
   };
 }
+/** Type definition for Manifold device. */
 export interface Device<I = Record<never, never>, O = Record<never, never>> extends DeviceIdentity {
   readonly inputs: Readonly<I>;
   readonly outputs: Readonly<O>;
@@ -601,6 +631,7 @@ export interface LiveValues {
   value(control: DeviceControl): number;
   control(path: string): DeviceControl | null;
 }
+/** Type definition for Manifold device surface. */
 export interface DeviceSurface {
   // Compositional layout containers
   group(
@@ -688,18 +719,24 @@ export interface DeviceSurface {
   transferPlot(options?: Readonly<Record<string, unknown>>): void;
   modMatrix(rows: readonly unknown[], options?: Readonly<Record<string, unknown>>): void;
 }
+/** Typed protocol payload for network event. */
 export type NetworkEvent = Readonly<Record<string, unknown>> & { readonly type: string };
+/** Type definition for Manifold network changes. */
 export interface NetworkChanges {
   readonly set?: readonly (readonly [DeviceControl, number])[];
   readonly reply?: unknown;
 }
+/** Create a new Device instance. */
 export function createDevice(identity: DeviceIdentity): Device;
+/** Create a new Effect instance. */
 export function createEffect(
   identity: DeviceIdentity,
 ): Device<{ audio: DevicePort<'audio', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+/** Create a new Instrument instance. */
 export function createInstrument(
   identity: DeviceIdentity,
 ): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+/** Manifold helper function `isDevice` (is device). */
 export function isDevice(value: unknown): value is Device;
 /** A detached expert draft in the existing contract. No live DSP state is owned here. */
 export function lowerDevice(

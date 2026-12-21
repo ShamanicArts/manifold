@@ -1,3 +1,9 @@
+/**
+ * Mixing console widgets including studio faders and 3D Ambisonics spatial panners.
+ * @module
+ */
+
+/** Contract specification for Fader. */
 export interface FaderSpec {
   readonly label?: string;
   readonly value?: number;
@@ -11,6 +17,7 @@ export interface FaderSpec {
   readonly onChange?: (db: number) => void;
 }
 
+/** Live control handle for Fader. */
 export interface FaderHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -21,10 +28,14 @@ export interface FaderHandle {
   destroy(): void;
 }
 
+/** Manifold UI helper function `dbToFaderNorm` (db to fader norm). */
 export function dbToFaderNorm(db: number, minDb?: number, maxDb?: number): number;
+/** Manifold UI helper function `faderNormToDb` (fader norm to db). */
 export function faderNormToDb(norm: number, minDb?: number, maxDb?: number): number;
+/** Mount a Manifold Fader widget into a DOM container. */
 export function mountFader(element: HTMLElement, spec?: FaderSpec): FaderHandle;
 
+/** Type definition for Manifold UI spatial source. */
 export interface SpatialSource {
   readonly id?: string;
   readonly label?: string;
@@ -34,6 +45,7 @@ export interface SpatialSource {
   readonly palette?: string;
 }
 
+/** Contract specification for Spatial Panner. */
 export interface SpatialPannerSpec {
   readonly roomName?: string;
   readonly roomSize?: number;
@@ -43,6 +55,7 @@ export interface SpatialPannerSpec {
   readonly onChange?: (index: number, source: SpatialSource, allSources: SpatialSource[]) => void;
 }
 
+/** Live control handle for Spatial Panner. */
 export interface SpatialPannerHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -53,6 +66,7 @@ export interface SpatialPannerHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Spatial Panner widget into a DOM container. */
 export function mountSpatialPanner(
   element: HTMLElement,
   spec?: SpatialPannerSpec,

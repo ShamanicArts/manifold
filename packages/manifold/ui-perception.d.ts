@@ -1,3 +1,9 @@
+/**
+ * Zero-browser deterministic UI layout solver, semantic SVG wireframe generator, and accessibility/faceplate auditor.
+ * @module
+ */
+
+/** Type definition for Manifold ui hint. */
 export interface UiHint {
   code: string;
   severity: 'info' | 'warn';
@@ -6,6 +12,7 @@ export interface UiHint {
   suggestion: string;
 }
 
+/** Structured output returned by Device Ui. */
 export interface DeviceUiReport {
   source: 'device-present';
   hasPresentFace: boolean;
@@ -34,6 +41,7 @@ export interface DeviceUiReport {
   svg: string;
 }
 
+/** Structured output returned by Html Ui. */
 export interface HtmlUiReport {
   source: 'html-static';
   score: number;
@@ -51,10 +59,13 @@ export interface HtmlUiReport {
   svg: string;
 }
 
+/** Configuration options for Ui Inspect. */
 export interface UiInspectOptions {
   width?: number;
   height?: number;
 }
 
+/** Inspect and validate Device Ui. */
 export function inspectDeviceUi(lowered: unknown, options?: UiInspectOptions): DeviceUiReport;
+/** Inspect and validate Html Ui. */
 export function inspectHtmlUi(htmlSource: string, options?: UiInspectOptions): HtmlUiReport;

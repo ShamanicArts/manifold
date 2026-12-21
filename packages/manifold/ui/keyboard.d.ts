@@ -1,7 +1,9 @@
 import type { ScaleKey } from './chord-pads.js';
 
+/** Type definition for Manifold UI keyboard scale mode. */
 export type KeyboardScaleMode = 'off' | 'highlight' | 'fold';
 
+/** Contract specification for Keyboard Component. */
 export interface KeyboardComponentSpec {
   id?: string;
   firstNote?: number;
@@ -15,6 +17,7 @@ export interface KeyboardComponentSpec {
   };
 }
 
+/** Live control handle for Keyboard. */
 export interface KeyboardHandle {
   sync(notes?: number[]): void;
   setScale(next?: {
@@ -25,6 +28,7 @@ export interface KeyboardHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Keyboard widget into a DOM container. */
 export declare function mountKeyboard(
   element: HTMLElement,
   component?: KeyboardComponentSpec,

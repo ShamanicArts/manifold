@@ -1,5 +1,12 @@
+/**
+ * Host-synchronized parameter gesture lifecycle (`begin`, `value`, `end`) controller.
+ * @module
+ */
+
 import type { LiveProjectRuntime, LiveRequest, LiveSnapshot } from '../live-project.js';
+/** Constant `PARAMETER_GESTURE` defining parameter gesture for Manifold. */
 export declare const PARAMETER_GESTURE: unique symbol;
+/** Create a new Parameter Gesture instance. */
 export function createParameterGesture(
   runtime: Pick<LiveProjectRuntime, 'snapshot' | 'subscribe'> &
     Partial<Pick<LiveProjectRuntime, 'presentation' | 'frame'>>,

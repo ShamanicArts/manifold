@@ -1,6 +1,12 @@
+/**
+ * Interactive drag-and-reorder modular Rack UI renderer (`mountRack`).
+ * @module
+ */
+
 import type { BindablePlayer, PlayerBindings } from './bind.js';
 import type { GridPackingMode } from './grid.js';
 
+/** Contract specification for Rack Host. */
 export interface RackHostSpec {
   rack: {
     readonly id: string;
@@ -39,6 +45,7 @@ export interface RackHostSpec {
   onMount?: (handle: RackHostHandle) => void;
 }
 
+/** Live control handle for Rack Host. */
 export interface RackHostHandle {
   setRack(rack: RackHostSpec['rack']): void;
   getRack(): RackHostSpec['rack'];
@@ -47,4 +54,5 @@ export interface RackHostHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Rack widget into a DOM container. */
 export function mountRack(element: HTMLElement, spec: RackHostSpec): RackHostHandle;

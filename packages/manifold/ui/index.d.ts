@@ -1,3 +1,8 @@
+/**
+ * Batteries-included Manifold House UI kit: 28 themes, accessible ARIA controls, studio scopes, synth/DAW widgets, and `mountDeviceView`.
+ * @module
+ */
+
 export { mountProjectView, mountDeviceView } from './project-view.js';
 export { mountCompactSlider } from './compact-slider.js';
 export type { SliderSpec, CompactSliderSpec, CompactSliderHandle } from './compact-slider.js';

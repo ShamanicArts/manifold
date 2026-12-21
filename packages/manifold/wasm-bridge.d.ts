@@ -1,7 +1,14 @@
+/**
+ * Low-level `manifold.wasm` and `manifold-node-v1` dynamic module bridge for meters, events, resources, and commands.
+ * @module
+ */
+
 import type { CustomNodeManifest } from './custom-nodes.js';
 
+/** Type definition for Manifold wasm module source. */
 export type WasmModuleSource = WebAssembly.Module | ArrayBuffer | Uint8Array;
 
+/** Type definition for Manifold external node bridge. */
 export interface ExternalNodeBridge {
   readonly imports: WebAssembly.Imports;
   bindCore(coreExports: WebAssembly.Exports): void;
@@ -11,8 +18,10 @@ export interface ExternalNodeBridge {
   destroyAll(): void;
 }
 
+/** Create a new External Node Bridge instance. */
 export function createExternalNodeBridge(): ExternalNodeBridge;
 
+/** Manifold helper function `instantiateManifoldEngine` (instantiate manifold engine). */
 export function instantiateManifoldEngine(
   wasmBytesOrModule: WasmModuleSource,
   moduleSources?: readonly WasmModuleSource[],
@@ -23,6 +32,7 @@ export function instantiateManifoldEngine(
   readonly manifests: readonly CustomNodeManifest[];
 }>;
 
+/** Constant `NODE_RESOURCE` defining node resource for Manifold. */
 export const NODE_RESOURCE: Readonly<{
   STEREO_PCM: 1;
   PARTIAL_SET: 2;
@@ -34,6 +44,7 @@ export const NODE_RESOURCE: Readonly<{
   MODAL_TABLE: 8;
 }>;
 
+/** Type definition for Manifold node resource. */
 export interface NodeResource {
   readonly slot?: number;
   readonly kind: number;
@@ -41,6 +52,7 @@ export interface NodeResource {
   readonly data: ArrayLike<number>;
 }
 
+/** Type definition for Manifold node resource export query. */
 export interface NodeResourceExportQuery {
   readonly slot?: number;
   readonly kind: number;
@@ -49,6 +61,7 @@ export interface NodeResourceExportQuery {
   readonly maxData?: number;
 }
 
+/** Type definition for Manifold node resource export. */
 export interface NodeResourceExport {
   readonly meta: Float32Array;
   readonly data: Float32Array;
@@ -56,13 +69,16 @@ export interface NodeResourceExport {
   readonly dataLen: number;
 }
 
+/** Manifold helper function `uploadNodeResource` (upload node resource). */
 export function uploadNodeResource(engine: any, nodeId: number, resource: NodeResource): boolean;
+/** Manifold helper function `sendNodeCommand` (send node command). */
 export function sendNodeCommand(
   engine: any,
   nodeId: number,
   opcode: number,
   args?: ArrayLike<number>,
 ): boolean;
+/** Manifold helper function `exportNodeResource` (export node resource). */
 export function exportNodeResource(
   engine: any,
   nodeId: number,

@@ -7,6 +7,7 @@ import type {
   TransportSnapshot,
 } from './graph-host.js';
 
+/** Configuration options for Browser Device. */
 export type BrowserDeviceOptions = Pick<
   NonNullable<ConstructorParameters<typeof BrowserGraphHost>[1]>,
   | 'execution'
@@ -150,6 +151,7 @@ export class BrowserDeviceHost {
   close(): Promise<void>;
 }
 
+/** State snapshot representing Audio Tap. */
 export interface AudioTapSnapshot {
   readonly sampleRate: number;
   readonly left: Float32Array;
@@ -163,6 +165,7 @@ export interface AudioTapSnapshot {
 
 /** A control by reference, name ('cutoff', 'voice/cutoff') or path ('/cutoff'). */
 export type ControlSelector = DeviceControl | string;
+/** Type definition for Manifold device control info. */
 export interface DeviceControlInfo {
   readonly id: string;
   readonly path: string;
@@ -177,6 +180,7 @@ export interface DeviceControlInfo {
   readonly choices?: readonly string[];
   readonly choiceValues?: readonly number[];
 }
+/** Type definition for Manifold control change. */
 export interface ControlChange {
   readonly name: string;
   readonly path: string;

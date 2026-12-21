@@ -1,5 +1,11 @@
+/**
+ * Modular multi-device Rack composer (`createRack`) with grid layout, routing, and live hot-swap.
+ * @module
+ */
+
 import type { Device } from './device.js';
 
+/** Type definition for Manifold rack module layout. */
 export interface RackModuleLayout {
   readonly col?: number;
   readonly row?: number;
@@ -7,6 +13,7 @@ export interface RackModuleLayout {
   readonly rowSpan?: number;
 }
 
+/** Type definition for Manifold rack module. */
 export interface RackModule {
   readonly id: string;
   readonly name?: string;
@@ -21,6 +28,7 @@ export interface RackModule {
   readonly layout?: RackModuleLayout;
 }
 
+/** Type definition for Manifold rack entry. */
 export interface RackEntry {
   readonly key: string;
   readonly module: RackModule;
@@ -28,6 +36,7 @@ export interface RackEntry {
   readonly layout: Required<RackModuleLayout>;
 }
 
+/** Type definition for Manifold rack patch. */
 export interface RackPatch {
   readonly from: string;
   readonly to: string;
@@ -35,6 +44,7 @@ export interface RackPatch {
   readonly colour?: string;
 }
 
+/** Contract specification for Rack. */
 export interface RackSpec {
   id?: string;
   name?: string;
@@ -49,6 +59,7 @@ export interface RackSpec {
   patches?: readonly RackPatch[];
 }
 
+/** Type definition for Manifold rack. */
 export interface Rack {
   readonly id: string;
   readonly name: string;
@@ -77,4 +88,5 @@ export interface Rack {
   toJSON(): Record<string, unknown>;
 }
 
+/** Create a new Rack instance. */
 export function createRack(spec?: RackSpec): Rack;

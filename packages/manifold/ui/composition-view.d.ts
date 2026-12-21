@@ -1,5 +1,11 @@
+/**
+ * Declarative composition and generative sequence visualizer widget.
+ * @module
+ */
+
 import type { LiveProjectRuntime, LiveRequest } from '../live-project.js';
 import type { AudioAnalysis } from './custom-view.js';
+/** Type definition for Manifold UI visual api. */
 export interface VisualAPI {
   /** A detached render-time observation. Null when disconnected or audio is stopped. */
   input(name: string): PresentationValue | (AudioAnalysis & { observedAt: number });
@@ -14,19 +20,24 @@ export interface VisualAPI {
   resource<T extends object>(name: string): T | null;
   exportResource(type: `resource:${string}`, value: object): PresentationResource;
 }
+/** Type definition for Manifold UI presentation resource. */
 export interface PresentationResource {
   readonly type: `resource:${string}`;
 }
+/** Type definition for Manifold UI presentation value. */
 export type PresentationValue = Field2D | number | readonly number[] | PresentationResource | null;
+/** Type definition for Manifold UI field2 d. */
 export interface Field2D {
   readonly width: number;
   readonly height: number;
   readonly values: readonly number[];
 }
+/** Type definition for Manifold UI presentation frame. */
 export interface PresentationFrame {
   readonly time: number;
   readonly delta: number;
 }
+/** Type definition for Manifold UI presentation script. */
 export interface PresentationScript {
   evaluate(
     api: VisualAPI,
@@ -34,6 +45,7 @@ export interface PresentationScript {
   ): Record<string, Field2D | number | readonly number[] | null>;
   dispose?(): void;
 }
+/** Type definition for Manifold UI scene object. */
 export interface SceneObject {
   create(api: VisualAPI): {
     outputs?(): Record<string, PresentationValue>;
@@ -41,6 +53,7 @@ export interface SceneObject {
     dispose(): void;
   };
 }
+/** Type definition for Manifold UI node preview. */
 export type NodePreview = {
   output: string;
   unit: string;
@@ -57,10 +70,12 @@ export type NodePreview = {
       resolution: [number, number];
     }
 );
+/** Type definition for Manifold UI composition observation. */
 export interface CompositionObservation {
   revision: number;
   nodes: Record<string, { status: string; outputs: Record<string, string>; preview?: NodePreview }>;
 }
+/** Mount a Manifold Composition View widget into a DOM container. */
 export function mountCompositionView(
   element: HTMLElement,
   runtime: Pick<LiveProjectRuntime, 'snapshot' | 'subscribe'>,

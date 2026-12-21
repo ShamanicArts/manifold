@@ -1,3 +1,9 @@
+/**
+ * Accessible compact slider control widget with modulation indicators, fine-drag, and keyboard stepping.
+ * @module
+ */
+
+/** Contract specification for Slider. */
 export interface SliderSpec {
   label?: string;
   min?: number;
@@ -18,7 +24,9 @@ export interface SliderSpec {
   onChange?: (value: number) => void;
   style?: { colour?: string; color?: string; bg?: string; text?: string };
 }
+/** Contract specification for Compact Slider. */
 export type CompactSliderSpec = SliderSpec;
+/** Live control handle for Compact Slider. */
 export interface CompactSliderHandle {
   getValue(): number;
   setValue(value: number, emit?: boolean): void;
@@ -29,10 +37,15 @@ export interface CompactSliderHandle {
   paint(): void;
   destroy(): void;
 }
+/** Mount a Manifold Compact Slider widget into a DOM container. */
 export function mountCompactSlider(element: HTMLElement, spec?: SliderSpec): CompactSliderHandle;
+/** Manifold UI helper function `rgba` (rgba). */
 export function rgba(colour: number | string): string;
+/** Manifold UI helper function `brighten` (brighten). */
 export function brighten(hex: string, amount: number): string;
+/** Manifold UI helper function `darken` (darken). */
 export function darken(hex: string, amount: number): string;
+/** Manifold UI helper function `fillRoundedRect` (fill rounded rect). */
 export function fillRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -42,6 +55,7 @@ export function fillRoundedRect(
   radius: number,
   color: number | string,
 ): void;
+/** Manifold UI helper function `strokeRoundedRect` (stroke rounded rect). */
 export function strokeRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -52,6 +66,7 @@ export function strokeRoundedRect(
   color: number | string,
   thickness?: number,
 ): void;
+/** Manifold UI helper function `drawText` (draw text). */
 export function drawText(
   ctx: CanvasRenderingContext2D,
   text: string,

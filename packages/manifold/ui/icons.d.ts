@@ -1,3 +1,9 @@
+/**
+ * Inline crisp SVG icon primitives used across Manifold House UI controls.
+ * @module
+ */
+
+/** Type definition for Manifold UI icon name. */
 export type IconName =
   | 'play'
   | 'pause'
@@ -52,6 +58,7 @@ export type IconName =
   | 'pin'
   | 'external';
 
+/** Configuration options for Icon. */
 export interface IconOptions {
   size?: number;
   strokeWidth?: number;
@@ -60,10 +67,15 @@ export interface IconOptions {
   ariaHidden?: boolean;
 }
 
+/** Constant `ICON_PATHS` defining icon paths for Manifold. */
 export declare const ICON_PATHS: Readonly<Record<IconName, readonly string[]>>;
+/** List available Icons. */
 export declare function listIcons(): IconName[];
+/** Manifold UI helper function `iconSvg` (icon svg). */
 export declare function iconSvg(name: IconName | string, options?: IconOptions): string;
+/** Create a new Icon instance. */
 export declare function createIcon(name: IconName | string, options?: IconOptions): SVGSVGElement;
+/** Manifold UI helper function `drawIcon` (draw icon). */
 export declare function drawIcon(
   ctx: CanvasRenderingContext2D,
   name: IconName | string,

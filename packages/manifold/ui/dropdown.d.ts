@@ -1,8 +1,15 @@
+/**
+ * Accessible dropdown selector widget for discrete Manifold controls and presets.
+ * @module
+ */
+
+/** Type definition for Manifold UI dropdown option. */
 export type DropdownOption<T = string | number> =
   | string
   | number
   | { readonly label: string; readonly value: T; readonly disabled?: boolean };
 
+/** Contract specification for Dropdown. */
 export interface DropdownSpec<T = string | number> {
   readonly id?: string;
   readonly label?: string;
@@ -18,6 +25,7 @@ export interface DropdownSpec<T = string | number> {
   readonly onChange?: (value: T, index: number) => void;
 }
 
+/** Live control handle for Dropdown. */
 export interface DropdownHandle<T = string | number> {
   readonly element: HTMLElement;
   paint(): void;
@@ -32,6 +40,7 @@ export interface DropdownHandle<T = string | number> {
   destroy(): void;
 }
 
+/** Mount a Manifold Dropdown widget into a DOM container. */
 export function mountDropdown<T = string | number>(
   element: HTMLElement,
   spec?: DropdownSpec<T>,

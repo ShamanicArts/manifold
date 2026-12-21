@@ -1,3 +1,8 @@
+/**
+ * Core accessible studio widgets: knobs, donuts, toggles, segmented buttons, radios, number boxes, XY pads, meters, tabs, and settings panels.
+ * @module
+ */
+
 import type { CompactSliderSpec, mountCompactSlider } from './compact-slider.js';
 import type { DropdownOption, DropdownSpec, DropdownHandle, mountDropdown } from './dropdown.js';
 import type { PalettePair } from './theme.js';
@@ -5,8 +10,10 @@ import type { PalettePair } from './theme.js';
 export { mountCompactSlider, mountDropdown };
 export type { CompactSliderSpec, DropdownOption, DropdownSpec, DropdownHandle };
 
+/** Constant `MANIFOLD_PALETTE` defining manifold palette for Manifold. */
 export const MANIFOLD_PALETTE: Readonly<Record<string, PalettePair>>;
 
+/** Contract specification for Toggle. */
 export interface ToggleSpec {
   readonly label?: string;
   readonly onLabel?: string;
@@ -18,6 +25,7 @@ export interface ToggleSpec {
   readonly onChange?: (value: boolean) => void;
 }
 
+/** Live control handle for Toggle. */
 export interface ToggleHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -28,8 +36,10 @@ export interface ToggleHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Toggle widget into a DOM container. */
 export function mountToggle(element: HTMLElement, spec?: ToggleSpec): ToggleHandle;
 
+/** Contract specification for Segmented. */
 export interface SegmentedSpec {
   readonly label?: string;
   readonly options: readonly (string | number | DropdownOption)[];
@@ -40,6 +50,7 @@ export interface SegmentedSpec {
   readonly onChange?: (value: string | number, index: number) => void;
 }
 
+/** Live control handle for Segmented. */
 export interface SegmentedHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -52,8 +63,10 @@ export interface SegmentedHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Segmented widget into a DOM container. */
 export function mountSegmented(element: HTMLElement, spec?: SegmentedSpec): SegmentedHandle;
 
+/** Contract specification for Radio. */
 export interface RadioSpec {
   readonly label?: string;
   readonly options: readonly (string | number | DropdownOption)[];
@@ -62,6 +75,7 @@ export interface RadioSpec {
   readonly onChange?: (value: string | number, index: number) => void;
 }
 
+/** Live control handle for Radio. */
 export interface RadioHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -73,8 +87,10 @@ export interface RadioHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Radio widget into a DOM container. */
 export function mountRadio(element: HTMLElement, spec?: RadioSpec): RadioHandle;
 
+/** Contract specification for Number Box. */
 export interface NumberBoxSpec {
   readonly label?: string;
   readonly value?: number;
@@ -86,6 +102,7 @@ export interface NumberBoxSpec {
   readonly onChange?: (value: number) => void;
 }
 
+/** Live control handle for Number Box. */
 export interface NumberBoxHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -96,8 +113,10 @@ export interface NumberBoxHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Number Box widget into a DOM container. */
 export function mountNumberBox(element: HTMLElement, spec?: NumberBoxSpec): NumberBoxHandle;
 
+/** Contract specification for Button. */
 export interface ButtonSpec {
   readonly label?: string;
   readonly icon?: string;
@@ -107,6 +126,7 @@ export interface ButtonSpec {
   readonly onClick?: () => void;
 }
 
+/** Live control handle for Button. */
 export interface ButtonHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -117,8 +137,10 @@ export interface ButtonHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Button widget into a DOM container. */
 export function mountButton(element: HTMLElement, spec?: ButtonSpec): ButtonHandle;
 
+/** Contract specification for Knob. */
 export interface KnobSpec {
   readonly label?: string;
   readonly min?: number;
@@ -135,6 +157,7 @@ export interface KnobSpec {
   readonly onChange?: (value: number) => void;
 }
 
+/** Live control handle for Knob. */
 export interface KnobHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -146,8 +169,10 @@ export interface KnobHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Knob widget into a DOM container. */
 export function mountKnob(element: HTMLElement, spec?: KnobSpec): KnobHandle;
 
+/** Contract specification for Donut. */
 export interface DonutSpec {
   readonly label?: string;
   readonly playhead?: number;
@@ -158,6 +183,7 @@ export interface DonutSpec {
   readonly onSeek?: (playhead: number) => void;
 }
 
+/** Live control handle for Donut. */
 export interface DonutHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -168,8 +194,10 @@ export interface DonutHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Donut widget into a DOM container. */
 export function mountDonut(element: HTMLElement, spec?: DonutSpec): DonutHandle;
 
+/** Contract specification for XY Pad. */
 export interface XYPadSpec {
   readonly title?: string;
   readonly xLabel?: string;
@@ -181,6 +209,7 @@ export interface XYPadSpec {
   readonly onChange?: (x: number, y: number) => void;
 }
 
+/** Live control handle for XY Pad. */
 export interface XYPadHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -190,8 +219,10 @@ export interface XYPadHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold XY Pad widget into a DOM container. */
 export function mountXYPad(element: HTMLElement, spec?: XYPadSpec): XYPadHandle;
 
+/** Contract specification for Meter. */
 export interface MeterSpec {
   readonly value?: number;
   readonly orientation?: 'horizontal' | 'vertical';
@@ -200,6 +231,7 @@ export interface MeterSpec {
   readonly decay?: number;
 }
 
+/** Live control handle for Meter. */
 export interface MeterHandle {
   readonly element: HTMLElement;
   paint(): void;
@@ -208,8 +240,10 @@ export interface MeterHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Meter widget into a DOM container. */
 export function mountMeter(element: HTMLElement, spec?: MeterSpec): MeterHandle;
 
+/** Type definition for Manifold UI settings panel item. */
 export type SettingsPanelItem =
   | ({
       readonly key: string;
@@ -238,6 +272,7 @@ export type SettingsPanelItem =
       readonly tone?: '' | 'live' | 'warn' | 'err';
     };
 
+/** Contract specification for Settings Panel. */
 export interface SettingsPanelSpec {
   readonly title?: string;
   readonly meta?: string;
@@ -247,6 +282,7 @@ export interface SettingsPanelSpec {
   readonly items: readonly SettingsPanelItem[];
 }
 
+/** Live control handle for Settings Panel. */
 export interface SettingsPanelHandle {
   readonly element: HTMLElement;
   readonly controls: Record<string, unknown>;
@@ -265,17 +301,20 @@ export interface SettingsPanelHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Settings Panel widget into a DOM container. */
 export function mountSettingsPanel(
   element: HTMLElement,
   spec?: SettingsPanelSpec,
 ): SettingsPanelHandle;
 
+/** Contract specification for Tab. */
 export interface TabSpec {
   readonly key?: string;
   readonly id?: string;
   readonly label?: string;
 }
 
+/** Contract specification for Tabs. */
 export interface TabsSpec {
   readonly tabs: readonly TabSpec[];
   readonly active?: string;
@@ -283,6 +322,7 @@ export interface TabsSpec {
   readonly onChange?: (key: string) => void;
 }
 
+/** Live control handle for Tabs. */
 export interface TabsHandle {
   readonly element: HTMLElement;
   readonly panels: Record<string, HTMLDivElement>;
@@ -293,4 +333,5 @@ export interface TabsHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Tabs widget into a DOM container. */
 export function mountTabs(element: HTMLElement, spec?: TabsSpec): TabsHandle;

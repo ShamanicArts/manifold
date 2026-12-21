@@ -1,10 +1,12 @@
 import type { LiveSnapshot, ProjectEvent } from './live-project.js';
 
+/** Live control handle for Socket. */
 export interface SocketHandle {
   id: number;
   address: string;
   peer?: string;
 }
+/** Typed protocol payload for service event. */
 export interface ServiceEvent {
   type: string;
   id?: number;
@@ -14,6 +16,7 @@ export interface ServiceEvent {
   args?: unknown[];
   state?: LinkState;
 }
+/** State snapshot representing Link. */
 export interface LinkState {
   enabled: boolean;
   peers: number;
@@ -26,6 +29,7 @@ export interface LinkState {
   startStopSync: boolean;
   clockMicros: number;
 }
+/** Manifold runtime class `HostServices` (host services). */
 export class HostServices {
   constructor(options?: {
     session?: string;
@@ -54,10 +58,12 @@ export class HostServices {
   inspectLink(): Promise<LinkState>;
   close(): Promise<void>;
 }
+/** Manifold runtime class `JsonLineDecoder` (json line decoder). */
 export class JsonLineDecoder {
   constructor(limit?: number);
   push(chunk: ArrayLike<number>): unknown[];
 }
+/** Manifold runtime class `ProjectServices` (project services). */
 export class ProjectServices {
   constructor(runtime: any, services?: HostServices, onStatus?: (status: any) => void);
   start(): Promise<this>;
@@ -65,6 +71,7 @@ export class ProjectServices {
   receive(event: ServiceEvent): Promise<void>;
 }
 
+/** Type definition for Manifold network settings. */
 export interface NetworkSettings {
   tcp?: string;
   udp?: string;
@@ -74,7 +81,9 @@ export interface NetworkSettings {
     Pick<LinkState, 'enabled' | 'tempo' | 'quantum' | 'playing' | 'tempoSync' | 'startStopSync'>
   >;
 }
+/** Type definition for Manifold network handler. */
 export type NetworkHandler = (event: ProjectEvent, accepted: LiveSnapshot) => unknown;
+/** Contract specification for Network. */
 export interface NetworkDefinition {
   readonly settings: NetworkSettings;
   readonly handler: NetworkHandler | null;

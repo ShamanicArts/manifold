@@ -1,3 +1,9 @@
+/**
+ * Sampler studio widgets: sample slicer, keyzone map, and drum rack pads.
+ * @module
+ */
+
+/** Contract specification for Sample Slicer. */
 export interface SampleSlicerSpec {
   title?: string;
   width?: number;
@@ -11,6 +17,7 @@ export interface SampleSlicerSpec {
   onTriggerSlice?: (slice: { index: number; note: number; start: number; end: number }) => void;
 }
 
+/** Live control handle for Sample Slicer. */
 export interface SampleSlicerHandle {
   setSamples(samples: Float32Array | readonly number[]): void;
   setMarkers(markers: readonly number[]): void;
@@ -21,6 +28,7 @@ export interface SampleSlicerHandle {
   destroy(): void;
 }
 
+/** Type definition for Manifold UI keyzone item. */
 export interface KeyzoneItem {
   id?: string;
   name?: string;
@@ -32,6 +40,7 @@ export interface KeyzoneItem {
   palette?: string;
 }
 
+/** Contract specification for Keyzone Map. */
 export interface KeyzoneMapSpec {
   title?: string;
   width?: number;
@@ -44,6 +53,7 @@ export interface KeyzoneMapSpec {
   onSelect?: (zone: KeyzoneItem) => void;
 }
 
+/** Live control handle for Keyzone Map. */
 export interface KeyzoneMapHandle {
   setZones(zones: readonly KeyzoneItem[]): void;
   getZones(): KeyzoneItem[];
@@ -52,6 +62,7 @@ export interface KeyzoneMapHandle {
   destroy(): void;
 }
 
+/** Contract specification for Drum Pad. */
 export interface DrumPadSpec {
   id?: string;
   name?: string;
@@ -62,6 +73,7 @@ export interface DrumPadSpec {
   solo?: boolean;
 }
 
+/** Contract specification for Drum Rack. */
 export interface DrumRackSpec {
   width?: number;
   height?: number;
@@ -73,6 +85,7 @@ export interface DrumRackSpec {
   onChange?: (pads: DrumPadSpec[]) => void;
 }
 
+/** Live control handle for Drum Rack. */
 export interface DrumRackHandle {
   triggerPad(index: number, velocity?: number): void;
   getPads(): DrumPadSpec[];
@@ -80,9 +93,12 @@ export interface DrumRackHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Sample Slicer widget into a DOM container. */
 export function mountSampleSlicer(
   element: HTMLElement,
   spec?: SampleSlicerSpec,
 ): SampleSlicerHandle;
+/** Mount a Manifold Keyzone Map widget into a DOM container. */
 export function mountKeyzoneMap(element: HTMLElement, spec?: KeyzoneMapSpec): KeyzoneMapHandle;
+/** Mount a Manifold Drum Rack widget into a DOM container. */
 export function mountDrumRack(element: HTMLElement, spec?: DrumRackSpec): DrumRackHandle;

@@ -1,3 +1,9 @@
+/**
+ * DAW UI widgets: transport bar, timeline, automation curves, clip launcher, channel strips, and media browser.
+ * @module
+ */
+
+/** Contract specification for Transport Bar. */
 export interface TransportBarSpec {
   playing?: boolean;
   recording?: boolean;
@@ -18,6 +24,7 @@ export interface TransportBarSpec {
   onTimeSigChange?: (timeSig: string) => void;
 }
 
+/** Live control handle for Transport Bar. */
 export interface TransportBarHandle {
   setPlaying(playing: boolean): void;
   setBeat(beat: number): void;
@@ -28,12 +35,14 @@ export interface TransportBarHandle {
   destroy(): void;
 }
 
+/** Type definition for Manifold UI timeline marker. */
 export interface TimelineMarker {
   beat: number;
   name: string;
   palette?: string;
 }
 
+/** Type definition for Manifold UI timeline clip. */
 export interface TimelineClip {
   id: string;
   name: string;
@@ -44,6 +53,7 @@ export interface TimelineClip {
   peaks?: readonly number[];
 }
 
+/** Type definition for Manifold UI timeline track. */
 export interface TimelineTrack {
   id: string;
   name: string;
@@ -56,6 +66,7 @@ export interface TimelineTrack {
   clips?: readonly TimelineClip[];
 }
 
+/** Contract specification for Timeline. */
 export interface TimelineSpec {
   height?: number;
   totalBeats?: number;
@@ -79,6 +90,7 @@ export interface TimelineSpec {
   onTrackToggle?: (trackId: string, kind: 'mute' | 'solo' | 'arm', value: boolean) => void;
 }
 
+/** Live control handle for Timeline. */
 export interface TimelineHandle {
   setPlayhead(beat: number): void;
   setTracks(tracks: readonly TimelineTrack[]): void;
@@ -96,12 +108,14 @@ export interface TimelineHandle {
   destroy(): void;
 }
 
+/** Type definition for Manifold UI automation point. */
 export interface AutomationPoint {
   beat: number;
   value: number;
   curve?: number;
 }
 
+/** Contract specification for Automation Curve. */
 export interface AutomationCurveSpec {
   title?: string;
   height?: number;
@@ -114,6 +128,7 @@ export interface AutomationCurveSpec {
   onChange?: (points: AutomationPoint[], commandArgs: number[]) => void;
 }
 
+/** Live control handle for Automation Curve. */
 export interface AutomationCurveHandle {
   setPlayhead(beat: number): void;
   setPoints(points: readonly AutomationPoint[]): void;
@@ -123,6 +138,7 @@ export interface AutomationCurveHandle {
   destroy(): void;
 }
 
+/** Type definition for Manifold UI launcher clip. */
 export interface LauncherClip {
   id: string;
   name: string;
@@ -131,12 +147,14 @@ export interface LauncherClip {
   notes?: ReadonlyArray<{ beat: number; duration?: number; note: number; velocity?: number }>;
 }
 
+/** Type definition for Manifold UI launcher scene. */
 export interface LauncherScene {
   id?: string;
   name: string;
   clips: readonly (LauncherClip | null)[];
 }
 
+/** Contract specification for Clip Launcher. */
 export interface ClipLauncherSpec {
   tracks: readonly { id: string; name: string; subtitle?: string; palette?: string }[];
   scenes: readonly LauncherScene[];
@@ -147,6 +165,7 @@ export interface ClipLauncherSpec {
   onLaunchScene?: (sceneIndex: number, scene: LauncherScene) => void;
 }
 
+/** Live control handle for Clip Launcher. */
 export interface ClipLauncherHandle {
   setPhase(phase01: number): void;
   setPlayingSlot(trackIndex: number, sceneIndex: number | null): void;
@@ -154,6 +173,7 @@ export interface ClipLauncherHandle {
   destroy(): void;
 }
 
+/** Contract specification for Channel Strip. */
 export interface ChannelStripSpec {
   kind?: 'track' | 'return' | 'group' | 'master';
   name?: string;
@@ -186,6 +206,7 @@ export interface ChannelStripSpec {
   onInsertToggle?: (index: number, active: boolean, name: string) => void;
 }
 
+/** Live control handle for Channel Strip. */
 export interface ChannelStripHandle {
   setLevel(left: number, right?: number): void;
   setMute(muted: boolean): void;
@@ -195,6 +216,7 @@ export interface ChannelStripHandle {
   destroy(): void;
 }
 
+/** Type definition for Manifold UI browser item. */
 export interface BrowserItem {
   id: string;
   name: string;
@@ -203,6 +225,7 @@ export interface BrowserItem {
   subtitle?: string;
 }
 
+/** Contract specification for Browser. */
 export interface BrowserSpec {
   title?: string;
   placeholder?: string;
@@ -214,6 +237,7 @@ export interface BrowserSpec {
   onInsert?: (item: BrowserItem) => void;
 }
 
+/** Live control handle for Browser. */
 export interface BrowserHandle {
   setItems(items: readonly BrowserItem[]): void;
   setQuery(query: string): void;
@@ -221,18 +245,24 @@ export interface BrowserHandle {
   destroy(): void;
 }
 
+/** Mount a Manifold Transport Bar widget into a DOM container. */
 export function mountTransportBar(
   element: HTMLElement,
   spec?: TransportBarSpec,
 ): TransportBarHandle;
+/** Mount a Manifold Timeline widget into a DOM container. */
 export function mountTimeline(element: HTMLElement, spec: TimelineSpec): TimelineHandle;
+/** Mount a Manifold Automation Curve widget into a DOM container. */
 export function mountAutomationCurve(
   element: HTMLElement,
   spec?: AutomationCurveSpec,
 ): AutomationCurveHandle;
+/** Mount a Manifold Clip Launcher widget into a DOM container. */
 export function mountClipLauncher(element: HTMLElement, spec: ClipLauncherSpec): ClipLauncherHandle;
+/** Mount a Manifold Channel Strip widget into a DOM container. */
 export function mountChannelStrip(
   element: HTMLElement,
   spec?: ChannelStripSpec,
 ): ChannelStripHandle;
+/** Mount a Manifold Browser widget into a DOM container. */
 export function mountBrowser(element: HTMLElement, spec: BrowserSpec): BrowserHandle;

@@ -1,7 +1,12 @@
 import { PORT_CATALOG } from '../packages/manifold/catalog.generated.js';
 
 const ids = Object.keys(PORT_CATALOG).sort();
+console.log('/**');
+console.log(' * Generated port, signal, configuration, and parameter catalog for all Manifold DSP primitives.');
+console.log(' * @module');
+console.log(' */');
 console.log('// Generated from manifold-core graph metadata. Run scripts/update-port-catalog.sh.');
+console.log('/** Canonical port, configuration, and parameter metadata keyed by DSP primitive type. */');
 console.log('export declare const PORT_CATALOG: {');
 for (const id of ids) {
   const spec = PORT_CATALOG[id];
@@ -24,7 +29,11 @@ for (const id of ids) {
   console.log('  };');
 }
 console.log('};');
+console.log('/** Union of every built-in and official pack Manifold DSP primitive identifier. */');
 console.log('export type PrimitiveType = keyof typeof PORT_CATALOG;');
+console.log('/** Signal domain carried by a Manifold graph port. */');
 console.log('export type SignalType = "audio" | "control" | "midi" | "partials" | "ambisonics";');
+console.log('/** Static port contract descriptor emitted by `manifold-core`. */');
 console.log('export interface PortDescription { readonly name: string; readonly signal: SignalType; readonly parameter?: number; }');
+console.log('/** Full catalog contract entry for a Manifold DSP primitive. */');
 console.log('export type PrimitiveDescription = typeof PORT_CATALOG[PrimitiveType];');

@@ -1,6 +1,12 @@
+/**
+ * Live `mountDeviceView` and `mountProjectView` presentation renderers matching Manifold native `egui` faces 1:1.
+ * @module
+ */
+
 import type { LiveProjectRuntime, LiveRequest } from '../live-project.js';
 import type { Device } from '../index.js';
 import type { StartedDevice, StartedInstrument } from '../browser.js';
+/** Mount a Manifold Project View widget into a DOM container. */
 export function mountProjectView(
   element: HTMLElement,
   runtime: LiveProjectRuntime,
