@@ -101,11 +101,24 @@ mod native_bridge {
         sample_rate: f32,
         max_frames: usize,
     ) -> u32 {
-        let type_id =
-            std::str::from_utf8(unsafe { std::slice::from_raw_parts(type_ptr, type_len) })
-                .unwrap_or("");
-        let cfg = std::str::from_utf8(unsafe { std::slice::from_raw_parts(cfg_ptr, cfg_len) })
-            .unwrap_or("{}");
+        if type_len > 0 && type_ptr.is_null() {
+            return 0;
+        }
+        if cfg_len > 0 && cfg_ptr.is_null() {
+            return 0;
+        }
+        let type_bytes = if type_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(type_ptr, type_len) }
+        };
+        let cfg_bytes = if cfg_len == 0 {
+            b"{}".as_slice()
+        } else {
+            unsafe { std::slice::from_raw_parts(cfg_ptr, cfg_len) }
+        };
+        let type_id = std::str::from_utf8(type_bytes).unwrap_or("");
+        let cfg = std::str::from_utf8(cfg_bytes).unwrap_or("{}");
         NATIVE_HOST.with_borrow_mut(|h| h.create(type_id, cfg, sample_rate, max_frames))
     }
 
@@ -122,7 +135,17 @@ mod native_bridge {
         out_ports: usize,
     ) {
         NATIVE_HOST.with_borrow_mut(|h| {
-            let in_slice = unsafe { std::slice::from_raw_parts(in_ptrs, in_ports * 2) };
+            let Some(in_len) = in_ports.checked_mul(2) else {
+                return;
+            };
+            if in_len > 0 && in_ptrs.is_null() {
+                return;
+            }
+            let in_slice = if in_len == 0 {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(in_ptrs, in_len) }
+            };
             for port in 0..in_ports {
                 let copy_len = match h.input_signal(handle, port) {
                     Some(manifold_core::graph::SignalKind::Partials) => {
@@ -149,7 +172,17 @@ mod native_bridge {
             if h.process(handle, frames) != 1 {
                 return;
             }
-            let out_slice = unsafe { std::slice::from_raw_parts(out_ptrs, out_ports * 2) };
+            let Some(out_len) = out_ports.checked_mul(2) else {
+                return;
+            };
+            if out_len > 0 && out_ptrs.is_null() {
+                return;
+            }
+            let out_slice = if out_len == 0 {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(out_ptrs, out_len) }
+            };
             for port in 0..out_ports {
                 let copy_len = match h.output_signal(handle, port) {
                     Some(manifold_core::graph::SignalKind::Partials) => {

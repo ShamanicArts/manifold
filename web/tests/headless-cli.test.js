@@ -208,3 +208,49 @@ test('manifold packs reports core + every on-demand pack, and drills into one pa
   assert.match(text, /reverb/);
   assert.throws(() => execFileSync('node', [CLI, 'packs', 'no-such-pack'], { stdio: 'pipe' }), /Unknown pack/);
 });
+
+test('boolean CLI flags (--web, --rack, --standalone) work before positional args and AUv2 script does not shell-expand manifest fields', () => {
+  const scratch = mkdtempSync(join(TEST_DIR, '.tmp-flags-'));
+  try {
+    const webDir = join(scratch, 'web-synth');
+    execFileSync('node', [CLI, 'init', '--instrument', '--web', webDir], { encoding: 'utf8' });
+    const rackDir = join(scratch, 'my-rack');
+    execFileSync('node', [CLI, 'init', '--rack', rackDir], { encoding: 'utf8' });
+
+    const check = JSON.parse(
+      execFileSync(
+        'node',
+        [CLI, 'export', '--standalone', join(webDir, 'instrument.js'), '--check', '--json'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(check.ok, true);
+    assert.equal(check.mode, 'crates.io');
+
+    // Verify build-auv2.sh does not execute $(...) or backticks from manifest strings during eval
+    const pwnMarker = join(scratch, 'should-not-exist');
+    const evilManifest = join(scratch, 'export.json');
+    writeFileSync(
+      evilManifest,
+      JSON.stringify({
+        format: 'manifold.plugin-export',
+        version: 1,
+        name: `Tape & Echo $(touch ${pwnMarker})`,
+        id: 'arts.test.escape',
+        vendor: `R&D $(touch ${pwnMarker})`,
+        pluginVersion: '0.1.0',
+        category: 'Fx',
+        package: 'project.package.json',
+      }),
+    );
+    const auv2Script = fileURLToPath(new URL('../../scripts/build-auv2.sh', import.meta.url));
+    const cmake = execFileSync('bash', [auv2Script, evilManifest, '--print-cmake'], {
+      encoding: 'utf8',
+    });
+    assert.match(cmake, /OUTPUT_NAME "Tape  Echo touch/);
+    assert.match(cmake, /MANUFACTURER_NAME "R&D \$\(touch/);
+    assert.throws(() => execFileSync('test', ['-e', pwnMarker]));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

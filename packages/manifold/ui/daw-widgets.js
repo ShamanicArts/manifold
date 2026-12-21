@@ -1250,7 +1250,11 @@ export function mountClipLauncher(element, spec = {}) {
       h.className = 'mf-daw-lhead';
       const col = resolveColor(theme, tr.palette, '#38bdf8');
       h.style.borderTop = `3px solid ${col}`;
-      h.innerHTML = `<strong>${tr.name}</strong><span>${tr.subtitle || 'TRACK'}</span>`;
+      const hTitle = document.createElement('strong');
+      hTitle.textContent = String(tr.name ?? '');
+      const hSub = document.createElement('span');
+      hSub.textContent = String(tr.subtitle || 'TRACK');
+      h.append(hTitle, hSub);
       h.addEventListener('click', () => spec.onSelectTrack?.(tr.id, ti));
       wrap.append(h);
     });
@@ -1270,11 +1274,18 @@ export function mountClipLauncher(element, spec = {}) {
         const col = resolveColor(theme, clip?.palette || tr.palette, '#38bdf8');
         if (clip) {
           cell.style.setProperty('--clip-col', col);
-          cell.innerHTML = `
-            <span class="mf-daw-clipglyph">${isPlaying ? '▶' : '▸'}</span>
-            <span class="mf-daw-clipname">${clip.name}</span>
-            <span class="mf-daw-clipbar"><i style="width:${isPlaying ? Math.round(phase * 100) : 0}%"></i></span>
-          `;
+          const glyph = document.createElement('span');
+          glyph.className = 'mf-daw-clipglyph';
+          glyph.textContent = isPlaying ? '▶' : '▸';
+          const cname = document.createElement('span');
+          cname.className = 'mf-daw-clipname';
+          cname.textContent = String(clip.name ?? '');
+          const cbar = document.createElement('span');
+          cbar.className = 'mf-daw-clipbar';
+          const cfill = document.createElement('i');
+          cfill.style.width = `${isPlaying ? Math.round(phase * 100) : 0}%`;
+          cbar.append(cfill);
+          cell.append(glyph, cname, cbar);
           cell.addEventListener('click', () => {
             playingSlots.set(ti, si);
             render();
@@ -1295,7 +1306,11 @@ export function mountClipLauncher(element, spec = {}) {
       const sbtn = document.createElement('button');
       sbtn.type = 'button';
       sbtn.className = 'mf-daw-scenebtn';
-      sbtn.innerHTML = `<span>▶</span><strong>${sc.name || `Scene ${si + 1}`}</strong>`;
+      const sGlyph = document.createElement('span');
+      sGlyph.textContent = '▶';
+      const sTitle = document.createElement('strong');
+      sTitle.textContent = String(sc.name || `Scene ${si + 1}`);
+      sbtn.append(sGlyph, sTitle);
       sbtn.addEventListener('click', () => {
         tracks.forEach((_, ti) => {
           if (sc.clips?.[ti]) playingSlots.set(ti, si);
@@ -1365,7 +1380,11 @@ export function mountChannelStrip(element, spec = {}) {
 
   const head = document.createElement('div');
   head.className = 'mf-daw-strip-head';
-  head.innerHTML = `<strong>${state.name}</strong><span>${state.subtitle}</span>`;
+  const headTitle = document.createElement('strong');
+  headTitle.textContent = String(state.name ?? '');
+  const headSub = document.createElement('span');
+  headSub.textContent = String(state.subtitle ?? '');
+  head.append(headTitle, headSub);
   head.addEventListener('click', () => spec.onSelect?.());
 
   const ioBadge = document.createElement('div');

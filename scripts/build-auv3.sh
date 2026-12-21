@@ -100,7 +100,7 @@ CARGO_FEATURES=""
 if [[ -n "$manifest" ]]; then
   manifest="$(cd "$(dirname "$manifest")" && pwd)/$(basename "$manifest")"
   eval "$(python3 - "$manifest" "$manufacturer_code" "$subtype_code" <<'PY'
-import hashlib, json, re, sys
+import hashlib, json, re, shlex, sys
 path, mfg_flag, sub_flag = sys.argv[1:4]
 m = json.load(open(path, 'r', encoding='utf-8'))
 if m.get('format') != 'manifold.plugin-export' or m.get('version') != 1:
@@ -124,7 +124,7 @@ for k, v in {
     'MANUFACTURER': mfg,
     'SUBTYPE': sub,
 }.items():
-    print(f"{k}={json.dumps(v)}")
+    print(f"{k}={shlex.quote(str(v))}")
 PY
 )"
 fi
@@ -133,11 +133,24 @@ fi
 [[ -n "$subtype_code" ]] && SUBTYPE="$subtype_code"
 [[ -n "$type_override" ]] && TYPE="$type_override"
 
-# Convert semver X.Y.Z to Apple AU integer version ((X<<16)|(Y<<8)|Z)
-AU_VERSION_INT="$(python3 - "$VERSION" <<'PY'
-import sys
-parts = [int(x) for x in (sys.argv[1].split('.') + ['0','0','0'])[:3]]
-print((parts[0] << 16) | (parts[1] << 8) | parts[2])
+# Convert semver X.Y.Z to Apple AU integer version ((X<<16)|(Y<<8)|Z) and XML-escape plist fields
+eval "$(python3 - "$VERSION" "$NAME" "$VENDOR" "$ID" "$MANUFACTURER" "$SUBTYPE" "$TYPE" <<'PY'
+import shlex, sys
+from xml.sax.saxutils import escape
+ver, name, vendor, bundle_id, mfg, sub, au_type = sys.argv[1:8]
+parts = [int(x) if x.isdigit() else 0 for x in (ver.split('.') + ['0', '0', '0'])[:3]]
+au_ver = (parts[0] << 16) | (parts[1] << 8) | parts[2]
+for k, v in {
+    'AU_VERSION_INT': str(au_ver),
+    'NAME_XML': escape(name),
+    'VENDOR_XML': escape(vendor),
+    'ID_XML': escape(bundle_id),
+    'VERSION_XML': escape(ver),
+    'MANUFACTURER_XML': escape(mfg),
+    'SUBTYPE_XML': escape(sub),
+    'TYPE_XML': escape(au_type),
+}.items():
+    print(f"{k}={shlex.quote(v)}")
 PY
 )"
 
@@ -195,12 +208,12 @@ cat > "$app_bundle/Contents/Info.plist" <<EOF
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>${SAFE_NAME}</string>
-  <key>CFBundleIdentifier</key><string>${ID}.app</string>
+  <key>CFBundleIdentifier</key><string>${ID_XML}.app</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>${NAME}</string>
+  <key>CFBundleName</key><string>${NAME_XML}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION_XML}</string>
+  <key>CFBundleVersion</key><string>${VERSION_XML}</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
@@ -239,14 +252,14 @@ cat > "$appex_bundle/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleDisplayName</key><string>${NAME}</string>
+  <key>CFBundleDisplayName</key><string>${NAME_XML}</string>
   <key>CFBundleExecutable</key><string>${SAFE_NAME}AU</string>
-  <key>CFBundleIdentifier</key><string>${ID}.app.auv3</string>
+  <key>CFBundleIdentifier</key><string>${ID_XML}.app.auv3</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>${NAME}</string>
+  <key>CFBundleName</key><string>${NAME_XML}</string>
   <key>CFBundlePackageType</key><string>XPC!</string>
-  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION_XML}</string>
+  <key>CFBundleVersion</key><string>${VERSION_XML}</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSExtension</key>
@@ -256,17 +269,17 @@ cat > "$appex_bundle/Contents/Info.plist" <<EOF
       <key>AudioComponents</key>
       <array>
         <dict>
-          <key>description</key><string>${NAME}</string>
+          <key>description</key><string>${NAME_XML}</string>
           <key>factoryFunction</key><string>ManifoldAUViewController</string>
-          <key>manufacturer</key><string>${MANUFACTURER}</string>
-          <key>name</key><string>${VENDOR}: ${NAME}</string>
+          <key>manufacturer</key><string>${MANUFACTURER_XML}</string>
+          <key>name</key><string>${VENDOR_XML}: ${NAME_XML}</string>
           <key>sandboxSafe</key><true/>
-          <key>subtype</key><string>${SUBTYPE}</string>
+          <key>subtype</key><string>${SUBTYPE_XML}</string>
           <key>tags</key>
           <array>
             <string>$( [[ "$TYPE" == "aumu" ]] && echo "Synthesizer" || echo "Effects" )</string>
           </array>
-          <key>type</key><string>${TYPE}</string>
+          <key>type</key><string>${TYPE_XML}</string>
           <key>version</key><integer>${AU_VERSION_INT}</integer>
         </dict>
       </array>
