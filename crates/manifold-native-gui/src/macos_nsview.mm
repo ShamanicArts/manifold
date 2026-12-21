@@ -28,6 +28,7 @@ void manifold_gui_pointer_button(
     ManifoldGui *gui, float x, float y, int32_t button, bool pressed, uint32_t modifiers);
 void manifold_gui_scroll(ManifoldGui *gui, float dx, float dy, uint32_t modifiers);
 void manifold_gui_set_focus(ManifoldGui *gui, bool focused);
+bool manifold_gui_wants_keyboard_input(const ManifoldGui *gui);
 void manifold_gui_key(
     ManifoldGui *gui, uint32_t key_code, bool pressed, bool repeat, uint32_t modifiers);
 void manifold_gui_text(ManifoldGui *gui, const char *text);
@@ -437,6 +438,50 @@ static void manifold_macos_a11y_action_trampoline(void *ctx) {
     });
 }
 
+- (void)setHostFocus:(BOOL)focused {
+    if (!_gui) return;
+    if (focused && self.window && self.window.firstResponder != self) {
+        [self.window makeFirstResponder:self];
+    } else if (!focused) {
+        [self syncFocusStateWithFirstResponder:NO];
+    }
+}
+
+- (BOOL)handleHostKeyCode:(uint32_t)keyCode
+              unicodeChar:(uint32_t)unicodeCh
+                  pressed:(BOOL)pressed
+                modifiers:(uint32_t)mods {
+    if (!_gui) return NO;
+    NSEventModifierFlags liveFlags = [NSEvent modifierFlags];
+    if (liveFlags & NSEventModifierFlagShift) mods |= 1;
+    if (liveFlags & NSEventModifierFlagControl) mods |= 2;
+    if (liveFlags & NSEventModifierFlagOption) mods |= 4;
+    if (liveFlags & NSEventModifierFlagCommand) mods |= 8;
+    // Leave Option/Alt chords to macOS / the DAW.
+    if (mods & 4) return NO;
+    bool hasCmd = (mods & (2 | 8)) != 0;
+    bool isNavKey = (keyCode >= 1 && keyCode <= 14) && !hasCmd;
+    bool wantsText = manifold_gui_wants_keyboard_input(_gui);
+    if (!isNavKey && !wantsText) return NO;
+    if (pressed && self.window && self.window.firstResponder != self) {
+        [self.window makeFirstResponder:self];
+    }
+    bool delivered = false;
+    if (keyCode != 0) {
+        manifold_gui_key(_gui, keyCode, pressed ? true : false, false, mods);
+        delivered = true;
+    }
+    if (pressed && wantsText && !hasCmd && unicodeCh >= 0x20 && unicodeCh < 0x7F) {
+        char utf8[2] = {(char)unicodeCh, 0};
+        manifold_gui_text(_gui, utf8);
+        delivered = true;
+    }
+    if (delivered) {
+        [self paintForce:YES];
+    }
+    return delivered ? YES : NO;
+}
+
 - (BOOL)receiveLine:(const char *)line {
     if (!_gui || !line) return NO;
     int32_t res = manifold_gui_receive_line(_gui, line);
@@ -537,6 +582,28 @@ size_t manifold_macos_view_poll_one(void *handle, char *out_buf, size_t out_cap)
     if (!handle || !out_buf || out_cap < 2) return 0;
     ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)handle;
     return [view popOutboundInto:out_buf cap:out_cap];
+}
+
+void manifold_macos_view_set_focus(void *handle, bool focused) {
+    if (!handle) return;
+    ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)handle;
+    [view setHostFocus:focused ? YES : NO];
+}
+
+bool manifold_macos_view_handle_host_key(
+    void *handle,
+    uint32_t key_code,
+    uint32_t unicode_ch,
+    bool pressed,
+    uint32_t modifiers) {
+    if (!handle) return false;
+    ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)handle;
+    return [view handleHostKeyCode:key_code
+                       unicodeChar:unicode_ch
+                           pressed:pressed ? YES : NO
+                         modifiers:modifiers]
+        ? true
+        : false;
 }
 
 void manifold_macos_view_close(void *handle) {

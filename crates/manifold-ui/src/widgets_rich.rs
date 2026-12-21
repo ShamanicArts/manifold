@@ -219,13 +219,13 @@ pub fn build_scale_chords(
 
 /// Interactive draggable ADSR envelope curve bound to 4 parameter values.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_adsr_themed(
+pub fn draw_adsr_themed<'a>(
     ui: &mut egui::Ui,
     component: &Component,
-    a: &mut Option<(&Parameter, f64)>,
-    d: &mut Option<(&Parameter, f64)>,
-    s: &mut Option<(&Parameter, f64)>,
-    r: &mut Option<(&Parameter, f64)>,
+    a: &mut Option<(&'a Parameter, f64)>,
+    d: &mut Option<(&'a Parameter, f64)>,
+    s: &mut Option<(&'a Parameter, f64)>,
+    r: &mut Option<(&'a Parameter, f64)>,
     theme: &Theme,
     group_pair: Option<PalettePair>,
 ) -> (Rect, bool) {
@@ -327,6 +327,78 @@ pub fn draw_adsr_themed(
         }
     }
 
+    let kb_stage_id = ui.id().with("adsr_kb_stage");
+    let mut kb_stage: u8 = ui.data(|d| d.get_temp(kb_stage_id)).unwrap_or(0).min(3);
+    if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            kb_stage = (kb_stage + 1) % 4;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            kb_stage = (kb_stage + 3) % 4;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Num1) || i.key_pressed(egui::Key::A)) {
+            kb_stage = 0;
+        } else if ui.input(|i| i.key_pressed(egui::Key::Num2) || i.key_pressed(egui::Key::D)) {
+            kb_stage = 1;
+        } else if ui.input(|i| i.key_pressed(egui::Key::Num3) || i.key_pressed(egui::Key::S)) {
+            kb_stage = 2;
+        } else if ui.input(|i| i.key_pressed(egui::Key::Num4) || i.key_pressed(egui::Key::R)) {
+            kb_stage = 3;
+        }
+        let step_dir = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::ArrowUp) as u8)
+                - f64::from(i.key_pressed(egui::Key::ArrowDown) as u8)
+        });
+        let page_dir = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::PageUp) as u8)
+                - f64::from(i.key_pressed(egui::Key::PageDown) as u8)
+        });
+        let reset =
+            ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete));
+        let fine = if ui.input(|i| i.modifiers.shift) {
+            0.008
+        } else {
+            0.04
+        };
+        let delta_norm = step_dir * fine + page_dir * 0.12;
+        if delta_norm != 0.0 || reset {
+            let slot: &mut Option<(&Parameter, f64)> = match kb_stage {
+                0 => a,
+                1 => d,
+                2 => s,
+                _ => r,
+            };
+            if let Some((p, v)) = slot.as_mut() {
+                if reset {
+                    *v = p.default.clamp(p.min, p.max);
+                } else {
+                    *v = (*v + delta_norm * (p.max - p.min)).clamp(p.min, p.max);
+                }
+                changed = true;
+            }
+            a_sec = a.map(|(_, v)| v as f32).unwrap_or(a_sec).clamp(0.001, 5.0);
+            d_sec = d.map(|(_, v)| v as f32).unwrap_or(d_sec).clamp(0.001, 5.0);
+            s_val = s
+                .map(|(p, v)| ((v - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0) as f32)
+                .unwrap_or(s_val);
+            r_sec = r.map(|(_, v)| v as f32).unwrap_or(r_sec).clamp(0.001, 10.0);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
+        ui.data_mut(|d| d.insert_temp(kb_stage_id, kb_stage));
+    }
+
     let (ax, dx, sustain_end_x, _) = compute_xs(a_sec, d_sec, r_sec);
     let sy = inner.bottom() - s_val * h;
     let rx = inner.right();
@@ -412,13 +484,23 @@ pub fn draw_adsr_themed(
     .into_iter()
     .enumerate()
     {
-        let active = active_node == Some(idx as u8);
+        let kb_hit = response.has_focus()
+            && match idx {
+                0 => kb_stage == 0,
+                1 => kb_stage == 1 || kb_stage == 2,
+                _ => kb_stage == 3,
+            };
+        let active = active_node == Some(idx as u8) || kb_hit;
         painter.circle_filled(
             center,
-            if active { 5.0 } else { 4.0 },
+            if active { 5.5 } else { 4.0 },
             if active { accent } else { bg },
         );
-        painter.circle_stroke(center, 4.2, Stroke::new(1.8, accent));
+        painter.circle_stroke(
+            center,
+            if active { 5.5 } else { 4.2 },
+            Stroke::new(1.8, accent),
+        );
     }
 
     let label = if component.label.is_empty() {
@@ -462,10 +544,20 @@ pub fn draw_adsr_themed(
         FontId::monospace(9.5),
         theme.text_muted,
     );
+    let stage_names = ["Attack", "Decay", "Sustain", "Release"];
+    let stage_text = if response.has_focus() {
+        format!("Selected {}: {summary}", stage_names[kb_stage as usize])
+    } else {
+        summary
+    };
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Group);
         builder.set_label(label.to_owned());
-        builder.set_value(summary);
+        builder.set_value(stage_text);
+        builder.set_description(
+            "Left/Right or 1-4 selects Attack/Decay/Sustain/Release, Up/Down adjusts, Shift fine, Delete resets"
+                .to_owned(),
+        );
         builder.add_action(egui::accesskit::Action::Focus);
     });
     painter.rect_stroke(rect, cr, Stroke::new(1.0, theme.border), StrokeKind::Inside);
@@ -956,12 +1048,58 @@ pub fn draw_chord_pads_themed(
         }
     };
 
+    let cursor_id = ui.id().with("chord_pad_cursor");
+    let mut kb_cursor: usize = ui
+        .data(|d| d.get_temp::<usize>(cursor_id))
+        .unwrap_or(0)
+        .min(n.saturating_sub(1));
+    let mut kb_held_pad: Option<usize> = None;
+    if response.has_focus() && n > 0 {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            kb_cursor = (kb_cursor + 1) % n;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            kb_cursor = (kb_cursor + n - 1) % n;
+        }
+        let digit_keys = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+            egui::Key::Num7,
+        ];
+        for (di, dk) in digit_keys.into_iter().enumerate().take(n) {
+            if ui.input(|i| i.key_down(dk) && !i.modifiers.command && !i.modifiers.alt) {
+                kb_cursor = di;
+                kb_held_pad = Some(di);
+            }
+        }
+        if ui.input(|i| i.key_down(egui::Key::Space) || i.key_down(egui::Key::Enter)) {
+            kb_held_pad = Some(kb_cursor);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
+        ui.data_mut(|d| d.insert_temp(cursor_id, kb_cursor));
+    }
+
     let primary_down = ui.input(|i| i.pointer.primary_down());
     let desired_pad =
         if primary_down && (response.is_pointer_button_down_on() || response.dragged()) {
             response.interact_pointer_pos().and_then(pad_at)
         } else {
-            None
+            kb_held_pad
         };
 
     if response.clicked()
@@ -969,11 +1107,29 @@ pub fn draw_chord_pads_themed(
         && let Some(idx) = response.interact_pointer_pos().and_then(pad_at)
     {
         response.request_focus();
+        kb_cursor = idx;
+        ui.data_mut(|d| d.insert_temp(cursor_id, kb_cursor));
         for &note in &pads[idx].notes {
             events.push((note, true));
             events.push((note, false));
         }
     }
+    let chord_val = if response.has_focus() && kb_cursor < pads.len() {
+        let p = &pads[kb_cursor];
+        format!(
+            "Pad {} of {}: {} {} ({})",
+            kb_cursor + 1,
+            pads.len(),
+            p.degree,
+            p.symbol,
+            p.note_names
+        )
+    } else {
+        pads.iter()
+            .map(|p| p.symbol.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     ui.ctx().accesskit_node_builder(response.id, |b| {
         b.set_role(egui::accesskit::Role::Group);
         b.set_label(if component.label.is_empty() {
@@ -981,11 +1137,9 @@ pub fn draw_chord_pads_themed(
         } else {
             component.label.clone()
         });
-        b.set_value(
-            pads.iter()
-                .map(|p| p.symbol.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+        b.set_value(chord_val);
+        b.set_description(
+            "Left/Right selects chord pad, Space or Enter plays, 1-7 triggers pads".to_owned(),
         );
         b.add_action(egui::accesskit::Action::Focus);
     });
@@ -1025,10 +1179,17 @@ pub fn draw_chord_pads_themed(
         };
         let border = if active {
             brighten(pair.colour, 30)
+        } else if response.has_focus() && kb_cursor == idx {
+            theme.accent
         } else if hovered {
             pair.colour
         } else {
             Color32::from_rgba_unmultiplied(pair.colour.r(), pair.colour.g(), pair.colour.b(), 140)
+        };
+        let stroke_w = if response.has_focus() && kb_cursor == idx {
+            2.0
+        } else {
+            1.0
         };
         painter.rect_filled(cell, cr, fill);
         // Top accent rail for crisp studio pad silhouette
@@ -1039,7 +1200,7 @@ pub fn draw_chord_pads_themed(
                 pair.colour,
             );
         }
-        painter.rect_stroke(cell, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+        painter.rect_stroke(cell, cr, Stroke::new(stroke_w, border), StrokeKind::Inside);
 
         let fg_main = if active { theme.accent_ink } else { theme.text };
         let fg_sub = if active {

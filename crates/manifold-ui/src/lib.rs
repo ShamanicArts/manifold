@@ -1107,6 +1107,21 @@ impl ProjectView {
                 egui::StrokeKind::Outside,
             );
         }
+        if focused && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
+        let held_names: Vec<String> = notes
+            .iter()
+            .copied()
+            .filter(|n| held(*n))
+            .map(|n| {
+                format!(
+                    "{}{}",
+                    widgets_rich::NOTE_NAMES[(n % 12) as usize],
+                    i16::from(n) / 12 - 1
+                )
+            })
+            .collect();
         ui.ctx().accesskit_node_builder(response.id, |b| {
             b.set_role(egui::accesskit::Role::Group);
             b.set_label(if component.label.is_empty() {
@@ -1114,8 +1129,11 @@ impl ProjectView {
             } else {
                 component.label.clone()
             });
+            if !held_names.is_empty() {
+                b.set_value(format!("Playing {}", held_names.join(", ")));
+            }
             b.set_description(
-                "Click or focus and play notes with computer keys A through L".to_owned(),
+                "Focus and play notes with computer keys A through L, Escape to exit".to_owned(),
             );
             b.add_action(egui::accesskit::Action::Focus);
         });
@@ -2746,6 +2764,186 @@ mod interaction_tests {
         assert!(
             drive_after_2 > drive_after,
             "2nd ArrowUp should keep incrementing Drive"
+        );
+    }
+
+    #[test]
+    fn rich_widgets_keyboard_navigation_and_accesskit_metadata() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut view = ProjectView::default();
+        let snapshot = serde_json::json!({
+            "revision": 1,
+            "parameters": [
+                { "path": "/a", "min": 0.001, "max": 2.0, "value": 0.02, "default": 0.02 },
+                { "path": "/d", "min": 0.001, "max": 2.0, "value": 0.25, "default": 0.25 },
+                { "path": "/s", "min": 0.0, "max": 1.0, "value": 0.65, "default": 0.65 },
+                { "path": "/r", "min": 0.005, "max": 4.0, "value": 0.6, "default": 0.6 },
+                { "path": "/eq1_f", "min": 20.0, "max": 20000.0, "value": 200.0, "default": 200.0 },
+                { "path": "/eq1_g", "min": -18.0, "max": 18.0, "value": 0.0, "default": 0.0 },
+                { "path": "/st0", "min": 0.0, "max": 1.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/st1", "min": 0.0, "max": 1.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/bpm", "min": 40.0, "max": 240.0, "value": 120.0, "default": 120.0, "discrete": true }
+            ],
+            "components": [
+                { "id": "bpm", "type": "parameter", "path": "/bpm", "label": "Tempo", "widget": "numberbox", "unit": "BPM" },
+                { "id": "env", "type": "adsr", "label": "Amp Env", "attackPath": "/a", "decayPath": "/d", "sustainPath": "/s", "releasePath": "/r" },
+                {
+                    "id": "eq",
+                    "type": "eq",
+                    "label": "Master EQ",
+                    "bands": [
+                        { "label": "1", "freqPath": "/eq1_f", "gainPath": "/eq1_g", "type": "bell" }
+                    ]
+                },
+                {
+                    "id": "seq",
+                    "type": "step-grid",
+                    "label": "Drum Seq",
+                    "steps": 4,
+                    "rows": ["KD"],
+                    "stepPaths": ["/st0", "/st1"]
+                },
+                {
+                    "id": "chords",
+                    "type": "chord-pads",
+                    "label": "Chords",
+                    "root": "C",
+                    "scale": "natural-minor",
+                    "chordSet": "dub-9ths",
+                    "octave": 3
+                }
+            ]
+        });
+        view.receive(&snapshot.to_string()).unwrap();
+
+        let run_frame = |events: Vec<egui::Event>, view: &mut ProjectView| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(760.0, 900.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| view.frame(ui));
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let key_press = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let focus_ak = |id: egui::accesskit::NodeId| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Focus,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: id,
+                data: None,
+            })
+        };
+
+        let out1 = run_frame(vec![], &mut view);
+        let up1 = out1.platform_output.accesskit_update.expect("tree 1");
+        let find_id = |name: &str| {
+            up1.nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(name))
+                .unwrap_or_else(|| panic!("missing AccessKit node {name}"))
+                .0
+        };
+
+        // 1. NumberBox direct keyboard entry: focus Tempo -> type "145" -> Enter
+        let bpm_id = find_id("Tempo");
+        let _ = run_frame(vec![focus_ak(bpm_id)], &mut view);
+        let _ = run_frame(vec![egui::Event::Text("145".into())], &mut view);
+        let _ = run_frame(vec![key_press(egui::Key::Enter)], &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/bpm" && c["value"] == 145.0),
+            "NumberBox typing + Enter should set /bpm = 145, got {:?}",
+            view.commands
+        );
+        view.commands.clear();
+
+        // 2. ADSR keyboard edit: focus Amp Env -> ArrowUp increments Attack
+        let env_id = find_id("Amp Env");
+        let _ = run_frame(vec![focus_ak(env_id)], &mut view);
+        let _ = run_frame(vec![], &mut view);
+        let _ = run_frame(vec![key_press(egui::Key::ArrowUp)], &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/a" && c["value"].as_f64().unwrap_or(0.0) > 0.02),
+            "ADSR ArrowUp should increment Attack /a, got {:?}",
+            view.commands
+        );
+        view.commands.clear();
+
+        // 3. EQ keyboard edit: focus Master EQ -> ArrowUp boosts band 1 gain
+        let eq_id = find_id("Master EQ");
+        let _ = run_frame(vec![focus_ak(eq_id)], &mut view);
+        let _ = run_frame(vec![], &mut view);
+        let _ = run_frame(vec![key_press(egui::Key::ArrowUp)], &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/eq1_g" && c["value"].as_f64().unwrap_or(0.0) > 0.0),
+            "EQ ArrowUp should boost band 1 gain, got {:?}",
+            view.commands
+        );
+        view.commands.clear();
+
+        // 4. Step Grid keyboard toggle: focus Drum Seq -> ArrowRight -> Space toggles step 2 (/st1)
+        let seq_id = find_id("Drum Seq");
+        let _ = run_frame(vec![focus_ak(seq_id)], &mut view);
+        let _ = run_frame(vec![], &mut view);
+        let _ = run_frame(vec![key_press(egui::Key::ArrowRight)], &mut view);
+        let _ = run_frame(vec![key_press(egui::Key::Space)], &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/st1" && c["value"] == 1.0),
+            "Step Grid ArrowRight + Space should toggle /st1 = 1.0, got {:?}",
+            view.commands
+        );
+        view.commands.clear();
+
+        // 5. Chord Pads keyboard trigger: focus Chords -> Space plays pad 1 notes
+        let chords_id = find_id("Chords");
+        let _ = run_frame(vec![focus_ak(chords_id)], &mut view);
+        let _ = run_frame(vec![], &mut view);
+        let _ = run_frame(vec![key_press(egui::Key::Space)], &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["operation"] == "event.send" && c["event"]["type"] == "note-on"),
+            "Chord Pads Space should emit note-on events, got {:?}",
+            view.commands
+        );
+
+        // 6. Slider quantization suppresses DAW f32 round-trip dust
+        let drive_param = Parameter {
+            path: "/drive".into(),
+            min: 1.0,
+            max: 30.0,
+            value: 7.48,
+            default: 4.0,
+            discrete: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            widgets::quantize_a11y_value(7.48, &drive_param),
+            widgets::quantize_a11y_value(7.480000019073486, &drive_param)
         );
     }
 }

@@ -28,6 +28,14 @@ unsafe extern "C" {
         out_buf: *mut c_char,
         out_cap: usize,
     ) -> usize;
+    fn manifold_macos_view_set_focus(handle: *mut c_void, focused: bool);
+    fn manifold_macos_view_handle_host_key(
+        handle: *mut c_void,
+        key_code: u32,
+        unicode_ch: u32,
+        pressed: bool,
+        modifiers: u32,
+    ) -> bool;
     fn manifold_macos_view_close(handle: *mut c_void);
     fn manifold_macos_run_a11y_selftest(state_json: *const c_char) -> std::ffi::c_int;
 }
@@ -211,6 +219,34 @@ impl MacosEditor {
 
     pub fn view_ptr(&self) -> *mut c_void {
         self.handle
+    }
+
+    pub fn set_focus(&self, focused: bool) {
+        if !self.handle.is_null() {
+            unsafe { manifold_macos_view_set_focus(self.handle, focused) };
+        }
+    }
+
+    pub fn handle_host_key(
+        &self,
+        key_code: u32,
+        text: Option<char>,
+        pressed: bool,
+        modifier_bits: u32,
+    ) -> bool {
+        if self.handle.is_null() {
+            return false;
+        }
+        let unicode_ch = text.map_or(0u32, u32::from);
+        unsafe {
+            manifold_macos_view_handle_host_key(
+                self.handle,
+                key_code,
+                unicode_ch,
+                pressed,
+                modifier_bits,
+            )
+        }
     }
 
     pub fn send(&mut self, line: &str) -> bool {

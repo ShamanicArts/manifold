@@ -24,6 +24,28 @@ fn sample_state_line() -> String {
             {"id": SLOT + 3, "nodeId": 5, "parameterId": 1, "min": 0.0, "max": 2.0,
              "discrete": true, "normalized": 0.0},
             {"id": SLOT + 4, "nodeId": 5, "parameterId": 2, "min": 0.0, "max": 2.0,
+             "discrete": true, "normalized": 0.0},
+            {"id": SLOT + 5, "nodeId": 6, "parameterId": 0, "min": 40.0, "max": 240.0,
+             "discrete": true, "normalized": 0.4},
+            {"id": SLOT + 6, "nodeId": 6, "parameterId": 1, "min": 0.001, "max": 2.0,
+             "discrete": false, "normalized": 0.1},
+            {"id": SLOT + 7, "nodeId": 6, "parameterId": 2, "min": 0.001, "max": 2.0,
+             "discrete": false, "normalized": 0.2},
+            {"id": SLOT + 8, "nodeId": 6, "parameterId": 3, "min": 0.0, "max": 1.0,
+             "discrete": false, "normalized": 0.65},
+            {"id": SLOT + 9, "nodeId": 6, "parameterId": 4, "min": 0.005, "max": 4.0,
+             "discrete": false, "normalized": 0.15},
+            {"id": SLOT + 10, "nodeId": 7, "parameterId": 0, "min": 20.0, "max": 20000.0,
+             "discrete": false, "normalized": 0.3},
+            {"id": SLOT + 11, "nodeId": 7, "parameterId": 1, "min": -18.0, "max": 18.0,
+             "discrete": false, "normalized": 0.5},
+            {"id": SLOT + 12, "nodeId": 8, "parameterId": 0, "min": 0.0, "max": 1.0,
+             "discrete": false, "normalized": 0.5},
+            {"id": SLOT + 13, "nodeId": 8, "parameterId": 1, "min": 0.0, "max": 1.0,
+             "discrete": false, "normalized": 0.5},
+            {"id": SLOT + 14, "nodeId": 9, "parameterId": 0, "min": 0.0, "max": 1.0,
+             "discrete": true, "normalized": 0.0},
+            {"id": SLOT + 15, "nodeId": 9, "parameterId": 1, "min": 0.0, "max": 1.0,
              "discrete": true, "normalized": 0.0}
         ],
         "device": {
@@ -48,8 +70,21 @@ fn sample_state_line() -> String {
                              "choices": ["Soft", "Hard", "Fold"]}
                         ]}
                     ]},
-                    {"id": "space", "label": "Space", "children": [
-                        {"id": "lbl", "type": "label", "label": "Space Parameters"}
+                    {"id": "rich", "label": "Rich", "children": [
+                        {"id": "bpm", "type": "parameter", "label": "Tempo", "path": "/rich/bpm",
+                         "widget": "numberbox", "unit": "BPM"},
+                        {"id": "env", "type": "adsr", "label": "Amp Env",
+                         "attackPath": "/rich/a", "decayPath": "/rich/d",
+                         "sustainPath": "/rich/s", "releasePath": "/rich/r"},
+                        {"id": "eq", "type": "eq", "label": "Master EQ", "bands": [
+                            {"label": "1", "freqPath": "/rich/eq_f", "gainPath": "/rich/eq_g", "type": "bell"}
+                        ]},
+                        {"id": "xy", "type": "xypad", "label": "Morph",
+                         "xPath": "/rich/x", "yPath": "/rich/y"},
+                        {"id": "seq", "type": "step-grid", "label": "Drum Seq", "steps": 4,
+                         "rows": ["KD"], "stepPaths": ["/rich/st0", "/rich/st1"]},
+                        {"id": "chords", "type": "chord-pads", "label": "Chords",
+                         "root": "C", "scale": "natural-minor", "chordSet": "dub-9ths", "octave": 3}
                     ]}
                 ]}
             ]},
@@ -58,7 +93,18 @@ fn sample_state_line() -> String {
                 {"path": "/fx/cutoff", "nodeId": 4, "id": 1, "min": 20, "max": 20000, "default": 1200},
                 {"path": "/fx/sync", "nodeId": 5, "id": 0, "min": 0, "max": 1, "default": 0},
                 {"path": "/fx/topo", "nodeId": 5, "id": 1, "min": 0, "max": 2, "default": 0},
-                {"path": "/fx/mode", "nodeId": 5, "id": 2, "min": 0, "max": 2, "default": 0}
+                {"path": "/fx/mode", "nodeId": 5, "id": 2, "min": 0, "max": 2, "default": 0},
+                {"path": "/rich/bpm", "nodeId": 6, "id": 0, "min": 40, "max": 240, "default": 120},
+                {"path": "/rich/a", "nodeId": 6, "id": 1, "min": 0.001, "max": 2.0, "default": 0.02},
+                {"path": "/rich/d", "nodeId": 6, "id": 2, "min": 0.001, "max": 2.0, "default": 0.25},
+                {"path": "/rich/s", "nodeId": 6, "id": 3, "min": 0.0, "max": 1.0, "default": 0.65},
+                {"path": "/rich/r", "nodeId": 6, "id": 4, "min": 0.005, "max": 4.0, "default": 0.6},
+                {"path": "/rich/eq_f", "nodeId": 7, "id": 0, "min": 20, "max": 20000, "default": 200},
+                {"path": "/rich/eq_g", "nodeId": 7, "id": 1, "min": -18, "max": 18, "default": 0},
+                {"path": "/rich/x", "nodeId": 8, "id": 0, "min": 0, "max": 1, "default": 0.5},
+                {"path": "/rich/y", "nodeId": 8, "id": 1, "min": 0, "max": 1, "default": 0.5},
+                {"path": "/rich/st0", "nodeId": 9, "id": 0, "min": 0, "max": 1, "default": 0},
+                {"path": "/rich/st1", "nodeId": 9, "id": 1, "min": 0, "max": 1, "default": 0}
             ],
             "initialParameters": []
         }

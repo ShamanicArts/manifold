@@ -97,7 +97,7 @@ impl PluginView {
     }
 
     pub fn wants_keyboard_input(&self) -> bool {
-        self.context.egui_wants_keyboard_input()
+        self.context.egui_wants_keyboard_input() || self.context.memory(|m| m.focused().is_some())
     }
 
     pub fn mark_dirty(&mut self) {
