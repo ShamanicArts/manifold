@@ -24,10 +24,11 @@ npm i -g https://github.com/ShamanicArts/manifold/releases/latest/download/manif
 deno install -gA -n manifold jsr:@shamanicarts/manifold/cli
 ```
 
-Or add the unified library package to an existing JS/TS project from **[JSR](https://jsr.io/@shamanicarts/manifold)** (includes the Rust/WASM engine, all 11 DSP packs, and the entire UI kit under `@shamanicarts/manifold/ui*`):
+Or add the unified library package to an existing JS/TS project from **[JSR](https://jsr.io/@shamanicarts/manifold)** (includes the Rust/WASM engine, all 11 DSP packs, and the entire UI kit under `@shamanicarts/manifold/ui*`; regular `npm update` / `pnpm update` / `yarn up` / `bun update` work normally):
 
 ```sh
-pnpm add jsr:@shamanicarts/manifold
+npx jsr add @shamanicarts/manifold
+# or pnpm: pnpm add jsr:@shamanicarts/manifold
 # or Bun:  bunx jsr add --bun @shamanicarts/manifold
 # or Yarn: yarn add jsr:@shamanicarts/manifold
 # or Deno: deno add jsr:@shamanicarts/manifold

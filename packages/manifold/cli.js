@@ -8,6 +8,7 @@ import { cmdInit } from './cli/init.js';
 import { cmdInspect, cmdRender } from './cli/inspect-render.js';
 import { cmdExport, cmdPackage } from './cli/package-export.js';
 import { cmdPreview } from './cli/preview.js';
+import { cmdUpgrade } from './cli/upgrade.js';
 
 const PKG_VERSION = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
@@ -31,6 +32,7 @@ Usage:
   manifold export   <device.js | export.json> [--out <dir>] [--format clap,vst3]
                     [--repo <manifold-checkout>] [--target <triple>] [--no-web-build] [--json]
   manifold init     <dir> [--effect | --instrument]
+  manifold upgrade  [--check] [--force] [--version <x.y.z>] [--json]
 
 Run 'manifold <command> --help' for command options.`;
 
@@ -64,6 +66,9 @@ async function main() {
       return await cmdExport(positionals, flags);
     case 'init':
       return await cmdInit(positionals, flags);
+    case 'upgrade':
+    case 'update':
+      return await cmdUpgrade(positionals, flags);
     default:
       console.error(`Unknown manifold command: ${command}\n\n${HELP}`);
       return 2;

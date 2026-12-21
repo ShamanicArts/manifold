@@ -22,8 +22,8 @@ manifold preview my-synth
 manifold export my-synth/instrument.js
 ```
 
-Or install directly as a library in an existing project:
-- **JS/TS ([JSR](https://jsr.io/@shamanicarts/manifold)):** `pnpm add jsr:@shamanicarts/manifold` (or `bunx jsr add --bun @shamanicarts/manifold`, `yarn add jsr:@shamanicarts/manifold`, `deno add jsr:@shamanicarts/manifold`)
+Or install directly as a library in an existing project (regular `npm update` / `pnpm update` / `yarn up` / `bun update` and `cargo update` work as normal):
+- **JS/TS ([JSR](https://jsr.io/@shamanicarts/manifold)):** `npx jsr add @shamanicarts/manifold` (or `pnpm add jsr:@shamanicarts/manifold`, `bunx jsr add --bun @shamanicarts/manifold`, `yarn add jsr:@shamanicarts/manifold`, `deno add jsr:@shamanicarts/manifold`)
 - **Rust ([crates.io](https://crates.io/crates/manifold-audio)):** `cargo add manifold-audio --features full` (or `cargo add manifold-core` for lean zero-pack DSP)
 
 `manifold export` automatically pulls `manifold-clap` / `manifold-vst3` from crates.io to compile native plug-ins from any folder with **zero repo clone** (only `rustc`/`cargo` on PATH).
