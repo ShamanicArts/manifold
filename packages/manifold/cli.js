@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // @ts-self-types="./cli.d.ts"
+import { readFileSync } from 'node:fs';
 import { parseArgs } from './cli/args.js';
 import { cmdDescribe, cmdPacks } from './cli/describe.js';
 import { cmdGuide } from './cli/guide.js';
@@ -7,6 +8,10 @@ import { cmdInit } from './cli/init.js';
 import { cmdInspect, cmdRender } from './cli/inspect-render.js';
 import { cmdExport, cmdPackage } from './cli/package-export.js';
 import { cmdPreview } from './cli/preview.js';
+
+const PKG_VERSION = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+).version;
 
 const HELP = `manifold — inspect, render, preview, package, export, and scaffold Manifold audio devices
 
@@ -33,6 +38,10 @@ async function main() {
   const [command, ...rest] = process.argv.slice(2);
   if (!command || command === '--help' || command === '-h' || command === 'help') {
     console.log(HELP);
+    return 0;
+  }
+  if (command === '--version' || command === '-v' || command === '-V' || command === 'version') {
+    console.log(`manifold ${PKG_VERSION}`);
     return 0;
   }
   const { positionals, flags } = parseArgs(rest);
