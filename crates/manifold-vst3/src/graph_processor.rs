@@ -1637,19 +1637,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         if !data.outputEvents.is_null() && !runtime.midi_out_nodes.is_empty() {
             unsafe { emit_vst3_midi_output_events(data.outputEvents, runtime) };
         }
-        let rms = runtime.io_buffers.as_ref().map_or_else(
-            || runtime.buffers.output_rms(frames),
-            |buffers| buffers.output_rms(frames),
-        );
-        self.output_rms.store(rms.to_bits(), Ordering::Relaxed);
-        let channels = runtime.io_buffers.as_ref().map_or_else(
-            || runtime.buffers.output_stereo(frames),
-            |buffers| buffers.output_stereo(frames),
-        );
-        runtime.spectrum.process(channels, &self.output_spectrum);
-        if let Some(worker) = runtime.capture_worker.as_mut() {
-            worker.service(&mut runtime.prepared.processor);
-        }
+        self.core.service_audio_telemetry(runtime, frames);
         if let Some(worker) = runtime.loop_worker.as_mut() {
             worker.service(&runtime.prepared.processor);
         }

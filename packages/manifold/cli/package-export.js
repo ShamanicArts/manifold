@@ -224,10 +224,11 @@ export async function cmdPackage(positionals, flags) {
   return 0;
 }
 
-async function readPackageVersion() {
+async function readCratesVersion() {
   const pkgJson = JSON.parse(await readFile(join(PKG_DIR, 'package.json'), 'utf8'));
-  if (!pkgJson.version) throw new Error('packages/manifold/package.json is missing version');
-  return String(pkgJson.version);
+  const ver = pkgJson.manifoldCratesVersion || pkgJson.version;
+  if (!ver) throw new Error('packages/manifold/package.json is missing version');
+  return String(ver);
 }
 
 function tomlStringArray(items) {
@@ -325,9 +326,16 @@ manifold-auv3 = { version = ${JSON.stringify(cratesVersion)}, default-features =
       join(cargoDir, 'auv3', 'src', 'lib.rs'),
       `pub use manifold_auv3::*;
 
+#[repr(transparent)]
+struct SyncPtr(*const ());
+unsafe impl Sync for SyncPtr {}
+
 #[used]
-static _MANIFOLD_AUV3_KEEP: extern "C" fn() -> *const std::ffi::c_char =
-    manifold_auv3::manifold_auv3_product_name;
+static _MANIFOLD_AUV3_KEEP: [SyncPtr; 3] = [
+    SyncPtr(manifold_auv3::manifold_auv3_product_name as *const ()),
+    SyncPtr(manifold_auv3::manifold_auv3_macos_view_attach as *const ()),
+    SyncPtr(manifold_auv3::manifold_auv3_macos_view_detach as *const ()),
+];
 `,
     );
   }
@@ -417,7 +425,7 @@ export async function cmdExport(positionals, flags) {
   const repoRoot = flags.standalone ? null : findManifoldRepo(flags.repo);
   const standalone = !repoRoot;
   const cratesVersion = String(
-    flags['crates-version'] ?? process.env.MANIFOLD_CRATES_VERSION ?? (await readPackageVersion()),
+    flags['crates-version'] ?? process.env.MANIFOLD_CRATES_VERSION ?? (await readCratesVersion()),
   );
 
   const formats = new Set(

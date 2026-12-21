@@ -309,6 +309,58 @@ impl<E> GraphHost<E> {
         }
     }
 
+    /// Apply any pending live route or live parameter edits on the audio thread
+    /// with zero locks or allocations. Returns `(route_applied, param_applied)`.
+    pub fn apply_live_control(
+        &self,
+        runtime: &mut GraphRuntime<E>,
+        mut on_snapshot: impl FnMut(&GraphRuntime<E>),
+    ) -> (bool, bool) {
+        let mut route_changed = false;
+        if let Some((generation, accepted)) =
+            self.live_routes.apply(&mut runtime.prepared.processor)
+        {
+            if accepted {
+                self.record_published_latency(runtime.prepared.processor.latency_samples());
+                self.publish_snapshot(runtime);
+                on_snapshot(runtime);
+                self.published_generation
+                    .store(generation, Ordering::Release);
+            }
+            route_changed = true;
+        }
+        let mut param_changed = false;
+        if let Some((generation, accepted)) =
+            self.live_parameters.apply(&mut runtime.prepared.processor)
+            && accepted
+        {
+            self.publish_snapshot(runtime);
+            on_snapshot(runtime);
+            self.published_generation
+                .store(generation, Ordering::Release);
+            param_changed = true;
+        }
+        (route_changed, param_changed)
+    }
+
+    /// Publish lock-free output RMS, FFT/waveform spectrum, and service any
+    /// attached retrospective capture worker on the audio thread.
+    pub fn service_audio_telemetry(&self, runtime: &mut GraphRuntime<E>, frames: usize) {
+        let rms = runtime.io_buffers.as_ref().map_or_else(
+            || runtime.buffers.output_rms(frames),
+            |buffers| buffers.output_rms(frames),
+        );
+        self.output_rms.store(rms.to_bits(), Ordering::Relaxed);
+        let channels = runtime.io_buffers.as_ref().map_or_else(
+            || runtime.buffers.output_stereo(frames),
+            |buffers| buffers.output_stereo(frames),
+        );
+        runtime.spectrum.process(channels, &self.output_spectrum);
+        if let Some(worker) = runtime.capture_worker.as_mut() {
+            worker.service(&mut runtime.prepared.processor);
+        }
+    }
+
     /// Snapshot live audio analysis (`rms`, `peak`, `bands`, `waveform`, `peakHz`)
     /// from the lock-free mailboxes for editor scopes, FFTs, and meters.
     pub fn analysis_json(&self) -> serde_json::Value {

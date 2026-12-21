@@ -6,6 +6,25 @@ use std::{
     io::Read,
     time::{Duration, Instant},
 };
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| host.split(':').next().unwrap_or(""));
+    matches!(bare, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_allowed_origin(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    is_loopback_host(authority)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let address = std::env::args().nth(1).unwrap_or("127.0.0.1:4180".into());
     let server = tiny_http::Server::http(&address)?;
@@ -23,6 +42,36 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if request.method() != &tiny_http::Method::Post || request.url() != "/__manifold/services" {
             let _ = request.respond(
                 tiny_http::Response::from_string("POST a service command").with_status_code(404),
+            );
+            continue;
+        }
+        let host_ok = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Host"))
+            .is_some_and(|h| is_loopback_host(h.value.as_str()));
+        let content_type_ok = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Content-Type"))
+            .is_some_and(|h| {
+                h.value
+                    .as_str()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("application/json")
+            });
+        let origin_ok = request
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("Origin"))
+            .all(|h| is_allowed_origin(h.value.as_str()));
+        if !host_ok || !content_type_ok || !origin_ok {
+            let _ = request.respond(
+                tiny_http::Response::from_string(
+                    "Forbidden: loopback application/json requests only",
+                )
+                .with_status_code(403),
             );
             continue;
         }
@@ -61,5 +110,32 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
             );
         let _ = request.respond(response);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_allowed_origin, is_loopback_host};
+
+    #[test]
+    fn loopback_host_accepts_only_loopback_authorities() {
+        assert!(is_loopback_host("127.0.0.1:4180"));
+        assert!(is_loopback_host("localhost:5173"));
+        assert!(is_loopback_host("[::1]:4180"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(!is_loopback_host("evil.example:4180"));
+        assert!(!is_loopback_host("127.0.0.1.evil.example"));
+        assert!(!is_loopback_host(""));
+    }
+
+    #[test]
+    fn allowed_origin_rejects_cross_origin_and_non_http() {
+        assert!(is_allowed_origin("http://127.0.0.1:4180"));
+        assert!(is_allowed_origin("http://localhost:5173"));
+        assert!(is_allowed_origin("https://[::1]:8443"));
+        assert!(!is_allowed_origin("https://evil.example"));
+        assert!(!is_allowed_origin("http://localhost.evil.example"));
+        assert!(!is_allowed_origin("file:///tmp/x.html"));
+        assert!(!is_allowed_origin("null"));
     }
 }
