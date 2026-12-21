@@ -61,10 +61,10 @@ pub struct TapeTrack {
 }
 
 impl TapeTrack {
-    fn empty() -> Self {
+    fn with_capacity(cap_frames: usize) -> Self {
         Self {
-            left: Vec::new(),
-            right: Vec::new(),
+            left: Vec::with_capacity(cap_frames),
+            right: Vec::with_capacity(cap_frames),
             gain: 1.0,
             target_gain: 1.0,
             bars: 0.0,
@@ -164,6 +164,8 @@ pub struct TapeDeck {
     total_frames: u64,
     first_loop_active: bool,
     first_loop_start_frame: u64,
+    commit_scratch_l: Vec<f32>,
+    commit_scratch_r: Vec<f32>,
 }
 
 impl TapeDeck {
@@ -182,7 +184,7 @@ impl TapeDeck {
         };
         let cap_frames = ((sr * secs).ceil() as usize).max(1024);
         let tracks = (0..track_count.max(1))
-            .map(|_| TapeTrack::empty())
+            .map(|_| TapeTrack::with_capacity(cap_frames))
             .collect();
         Self {
             sample_rate: sr,
@@ -212,6 +214,8 @@ impl TapeDeck {
             total_frames: 0,
             first_loop_active: false,
             first_loop_start_frame: 0,
+            commit_scratch_l: vec![0.0_f32; cap_frames],
+            commit_scratch_r: vec![0.0_f32; cap_frames],
         }
     }
 
@@ -465,16 +469,17 @@ impl TapeDeck {
         if track_index >= self.tracks.len() {
             return None;
         }
-        let avail = frames.min(self.ring.capacity().saturating_sub(1)).max(1);
-        let start = self.ring.start_of_recent(avail);
         let cap = self.ring.capacity();
+        let avail = frames
+            .min(cap.saturating_sub(1))
+            .min(self.commit_scratch_l.len())
+            .max(1);
+        let start = self.ring.start_of_recent(avail);
 
-        let mut new_l = vec![0.0_f32; avail];
-        let mut new_r = vec![0.0_f32; avail];
         for i in 0..avail {
             let p = (start + i) % cap;
-            new_l[i] = self.ring.sample(p, 0);
-            new_r[i] = self.ring.sample(p, 1);
+            self.commit_scratch_l[i] = self.ring.sample(p, 0);
+            self.commit_scratch_r[i] = self.ring.sample(p, 1);
         }
 
         // Crisp <=4ms (192-sample @ 48kHz) de-click seam crossfade so short 1/16th beats stay punchy
@@ -482,28 +487,41 @@ impl TapeDeck {
         for i in 0..fade {
             let w = i as f32 / fade as f32;
             let tail = avail - fade + i;
-            new_l[i] = new_l[i] * w + new_l[tail] * (1.0 - w);
-            new_r[i] = new_r[i] * w + new_r[tail] * (1.0 - w);
-            new_l[tail] *= w;
-            new_r[tail] *= w;
+            self.commit_scratch_l[i] =
+                self.commit_scratch_l[i] * w + self.commit_scratch_l[tail] * (1.0 - w);
+            self.commit_scratch_r[i] =
+                self.commit_scratch_r[i] * w + self.commit_scratch_r[tail] * (1.0 - w);
+            self.commit_scratch_l[tail] *= w;
+            self.commit_scratch_r[tail] *= w;
         }
 
         let track = &mut self.tracks[track_index];
+        let new_l = &self.commit_scratch_l[..avail];
+        let new_r = &self.commit_scratch_r[..avail];
         if overdub && !track.is_empty() {
             let old_len = track.len();
-            let out_len = old_len.max(avail);
-            let mut mix_l = vec![0.0_f32; out_len];
-            let mut mix_r = vec![0.0_f32; out_len];
-            for i in 0..out_len {
-                mix_l[i] = (track.left[i % old_len] + new_l[i % avail]).clamp(-0.98, 0.98);
-                mix_r[i] = (track.right[i % old_len] + new_r[i % avail]).clamp(-0.98, 0.98);
+            let max_cap = track.left.capacity().min(track.right.capacity());
+            let out_len = old_len.max(avail).min(max_cap).max(old_len);
+            if out_len > old_len {
+                track.left.resize(out_len, 0.0);
+                track.right.resize(out_len, 0.0);
+                for i in old_len..out_len {
+                    track.left[i] = track.left[i % old_len];
+                    track.right[i] = track.right[i % old_len];
+                }
             }
-            track.left = mix_l;
-            track.right = mix_r;
+            for i in 0..out_len {
+                track.left[i] = (track.left[i] + new_l[i % avail]).clamp(-0.98, 0.98);
+                track.right[i] = (track.right[i] + new_r[i % avail]).clamp(-0.98, 0.98);
+            }
             track.bars = track.bars.max(bars);
         } else {
-            track.left = new_l;
-            track.right = new_r;
+            let max_cap = track.left.capacity().min(track.right.capacity());
+            let write_len = avail.min(max_cap);
+            track.left.clear();
+            track.right.clear();
+            track.left.extend_from_slice(&new_l[..write_len]);
+            track.right.extend_from_slice(&new_r[..write_len]);
             track.bars = bars;
         }
         track.target_gain = 1.0;

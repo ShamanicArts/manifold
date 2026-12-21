@@ -32,19 +32,19 @@ webview-editor = ["dep:manifold-editor"]
 [dependencies]
 base64 = "0.22.1"
 crossbeam-queue = "0.3.14"
-manifold-core = { version = "0.2.34", path = "../manifold-core" }
-manifold-native = { version = "0.2.34", path = "../manifold-native", default-features = false }
-manifold-project-js = { version = "0.2.34", path = "../manifold-project-js", default-features = false }
+manifold-core = { version = "0.2.35", path = "../manifold-core" }
+manifold-native = { version = "0.2.35", path = "../manifold-native", default-features = false }
+manifold-project-js = { version = "0.2.35", path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-manifold-native-gui = { version = "0.2.34", path = "../manifold-native-gui", optional = true }
+manifold-native-gui = { version = "0.2.35", path = "../manifold-native-gui", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-manifold-editor = { version = "0.2.34", path = "../manifold-editor", optional = true }
+manifold-editor = { version = "0.2.35", path = "../manifold-editor", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
