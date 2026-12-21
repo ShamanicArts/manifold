@@ -650,11 +650,14 @@ impl Win32Editor {
         if self.state.is_null() || self.hwnd.is_null() {
             return false;
         }
+        // Merge live Win32 modifier state because some VST3 hosts (e.g. Ableton Live)
+        // pass `modifiers = 0` on `IPlugView::onKeyDown` even while Shift is held.
+        let mods = modifier_bits | key_modifiers();
         // Leave Alt chords (e.g. Alt+F4, host menus) to Windows / the DAW.
-        if modifier_bits & 4 != 0 {
+        if mods & 4 != 0 {
             return false;
         }
-        let has_cmd = modifier_bits & (2 | 8) != 0;
+        let has_cmd = mods & (2 | 8) != 0;
         let is_nav_key = matches!(key_code, 1..=14) && !has_cmd;
         let state = unsafe { &*self.state };
         let wants_text = state
@@ -674,7 +677,7 @@ impl Win32Editor {
                 view.gui.set_focused(true);
             }
             if let Some(key) = crate::ffi::decode_key_code(key_code) {
-                view.gui.key_event(key, pressed, false, modifier_bits);
+                view.gui.key_event(key, pressed, false, mods);
                 delivered = true;
             }
             if pressed

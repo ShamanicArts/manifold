@@ -566,8 +566,13 @@ pub fn draw_eq_themed(
         );
     }
 
-    // Interaction: drag nearest band node
+    // Interaction: drag nearest band node + keyboard band selection/editing
     let mut edits = Vec::new();
+    let sel_id = ui.id().with("eq_selected_band");
+    let mut sel_band: usize = ui
+        .data(|d| d.get_temp::<usize>(sel_id))
+        .unwrap_or(0)
+        .min(bands_live.len().saturating_sub(1));
     if (response.dragged() || response.clicked())
         && !bands_live.is_empty()
         && let Some(pos) = response.interact_pointer_pos()
@@ -584,6 +589,8 @@ pub fn draw_eq_themed(
                 best = i;
             }
         }
+        sel_band = best;
+        ui.data_mut(|d| d.insert_temp(sel_id, sel_band));
         let (spec, _, _, _, _) = &bands_live[best];
         if !spec.freq_path.is_empty() {
             edits.push((spec.freq_path.clone(), x_to_freq(pos.x)));
@@ -591,6 +598,69 @@ pub fn draw_eq_themed(
         if !spec.gain_path.is_empty() {
             edits.push((spec.gain_path.clone(), y_to_db(pos.y)));
         }
+    }
+    if response.has_focus() && !bands_live.is_empty() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let nb = bands_live.len();
+        if ui.input(|i| i.key_pressed(egui::Key::PageUp)) {
+            sel_band = (sel_band + 1) % nb;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::PageDown)) {
+            sel_band = (sel_band + nb - 1) % nb;
+        }
+        let digit_keys = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+            egui::Key::Num7,
+            egui::Key::Num8,
+        ];
+        for (idx, dk) in digit_keys.into_iter().enumerate().take(nb) {
+            if ui.input(|i| i.key_pressed(dk) && !i.modifiers.command && !i.modifiers.alt) {
+                sel_band = idx;
+            }
+        }
+        let fine = ui.input(|i| i.modifiers.shift);
+        let df = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::ArrowRight) as u8)
+                - f64::from(i.key_pressed(egui::Key::ArrowLeft) as u8)
+        });
+        let dg = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::ArrowUp) as u8)
+                - f64::from(i.key_pressed(egui::Key::ArrowDown) as u8)
+        });
+        let reset =
+            ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete));
+        let (spec, bf, bg, _, _) = &bands_live[sel_band];
+        if df != 0.0 && !spec.freq_path.is_empty() {
+            let ratio = if fine { 1.02_f64 } else { 1.12_f64 };
+            let next_f = (*bf * ratio.powf(df)).clamp(20.0, 20000.0);
+            edits.push((spec.freq_path.clone(), next_f));
+        }
+        if dg != 0.0 && !spec.gain_path.is_empty() {
+            let step_db = if fine { 0.1 } else { 0.5 };
+            let next_g = (*bg + dg * step_db).clamp(-18.0, 18.0);
+            edits.push((spec.gain_path.clone(), next_g));
+        }
+        if reset && !spec.gain_path.is_empty() {
+            edits.push((spec.gain_path.clone(), 0.0));
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
+        ui.data_mut(|d| d.insert_temp(sel_id, sel_band));
     }
 
     // Combined bell/shelf response curve
@@ -635,8 +705,20 @@ pub fn draw_eq_themed(
             .map(|p| p.colour)
             .unwrap_or_else(|| theme.group_palette(i).colour);
         let center = Pos2::new(freq_to_x(*bf), db_to_y(*bg));
-        painter.circle_filled(center, 6.5, if *enabled { col } else { theme.control });
-        painter.circle_stroke(center, 6.5, Stroke::new(1.2, theme.canvas));
+        let selected = response.has_focus() && sel_band == i;
+        painter.circle_filled(
+            center,
+            if selected { 7.5 } else { 6.5 },
+            if *enabled { col } else { theme.control },
+        );
+        painter.circle_stroke(
+            center,
+            if selected { 8.5 } else { 6.5 },
+            Stroke::new(
+                if selected { 2.0 } else { 1.2 },
+                if selected { theme.text } else { theme.canvas },
+            ),
+        );
         painter.text(
             center,
             egui::Align2::CENTER_CENTER,
@@ -674,10 +756,27 @@ pub fn draw_eq_themed(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let eq_value = if response.has_focus() && sel_band < bands_live.len() {
+        let (s, bf, bg, _, en) = &bands_live[sel_band];
+        if *en {
+            format!(
+                "Selected {} {:.0} Hz {:+.1} dB ({eq_summary})",
+                s.label, bf, bg
+            )
+        } else {
+            format!("Selected {} bypassed ({eq_summary})", s.label)
+        }
+    } else {
+        eq_summary
+    };
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Group);
         builder.set_label(eq_label.to_owned());
-        builder.set_value(eq_summary);
+        builder.set_value(eq_value);
+        builder.set_description(
+            "1-8 or PageUp/PageDown selects band, Left/Right adjusts frequency, Up/Down adjusts gain, Delete flattens"
+                .to_owned(),
+        );
         builder.add_action(egui::accesskit::Action::Focus);
     });
     painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
@@ -821,6 +920,18 @@ pub fn draw_spatial_panner_themed(
                 (dist + dd * step_d).clamp(dist_range.0, dist_range.1),
             ));
         }
+        if ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)) {
+            if !component.azimuth_path.is_empty() {
+                edits.push((component.azimuth_path.clone(), 0.0));
+            }
+            if !component.distance_path.is_empty() {
+                let mid = dist_range.0 + (dist_range.1 - dist_range.0) * 0.25;
+                edits.push((component.distance_path.clone(), mid));
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
     }
     let sp_label = if component.label.is_empty() {
         "360 Soundfield Panner"
@@ -829,11 +940,19 @@ pub fn draw_spatial_panner_themed(
     };
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Slider);
+        builder.set_orientation(egui::accesskit::Orientation::Horizontal);
         builder.set_label(sp_label.to_owned());
         builder.set_value(format!("Azimuth {az_deg:+.0} deg, Distance {dist:.1} m"));
-        builder.set_min_numeric_value(-180.0);
-        builder.set_max_numeric_value(180.0);
-        builder.set_numeric_value(az_deg);
+        builder.set_description(
+            "Left/Right adjusts azimuth, Up/Down adjusts distance, Shift fine, Delete resets front"
+                .to_owned(),
+        );
+        #[cfg(not(target_os = "windows"))]
+        {
+            builder.set_min_numeric_value(-180.0);
+            builder.set_max_numeric_value(180.0);
+            builder.set_numeric_value(az_deg.round());
+        }
         builder.add_action(egui::accesskit::Action::Focus);
     });
 
@@ -1088,6 +1207,10 @@ pub fn draw_step_grid_themed(
     let cell_h = ((rect.bottom() - top_y - pad) / row_count as f32).max(10.0);
 
     let mut edits = Vec::new();
+    let cur_id = ui.id().with("step_grid_cursor");
+    let (mut cur_r, mut cur_c): (usize, usize) = ui.data(|d| d.get_temp(cur_id)).unwrap_or((0, 0));
+    cur_r = cur_r.min(row_count.saturating_sub(1));
+    cur_c = cur_c.min(steps.saturating_sub(1));
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
@@ -1097,6 +1220,9 @@ pub fn draw_step_grid_themed(
         if row >= 0 && (row as usize) < row_count && col >= 0 && (col as usize) < steps {
             let rr = row as usize;
             let cc = col as usize;
+            cur_r = rr;
+            cur_c = cc;
+            ui.data_mut(|d| d.insert_temp(cur_id, (cur_r, cur_c)));
             grid_state[rr][cc] = !grid_state[rr][cc];
             let flat = rr * steps + cc;
             if let Some(path) = component.step_paths.get(flat)
@@ -1105,6 +1231,52 @@ pub fn draw_step_grid_themed(
                 edits.push((path.clone(), if grid_state[rr][cc] { 1.0 } else { 0.0 }));
             }
         }
+    }
+    if response.has_focus() && row_count > 0 && steps > 0 {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            cur_c = (cur_c + 1) % steps;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            cur_c = (cur_c + steps - 1) % steps;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            cur_r = (cur_r + 1) % row_count;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            cur_r = (cur_r + row_count - 1) % row_count;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Home)) {
+            cur_c = 0;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::End)) {
+            cur_c = steps - 1;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)) {
+            grid_state[cur_r][cur_c] = !grid_state[cur_r][cur_c];
+            let flat = cur_r * steps + cur_c;
+            if let Some(path) = component.step_paths.get(flat)
+                && !path.is_empty()
+            {
+                edits.push((
+                    path.clone(),
+                    if grid_state[cur_r][cur_c] { 1.0 } else { 0.0 },
+                ));
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
+        ui.data_mut(|d| d.insert_temp(cur_id, (cur_r, cur_c)));
     }
 
     painter.text(
@@ -1149,6 +1321,9 @@ pub fn draw_step_grid_themed(
                 theme.panel
             };
             painter.rect_filled(cell, 2.0, fill);
+            if response.has_focus() && rr == cur_r && cc == cur_c {
+                painter.rect_stroke(cell, 2.0, Stroke::new(1.8, theme.text), StrokeKind::Inside);
+            }
         }
     }
 
@@ -1156,6 +1331,26 @@ pub fn draw_step_grid_themed(
         .iter()
         .map(|row| row.iter().filter(|&&b| b).count())
         .sum();
+    let cur_row_lbl = component
+        .rows
+        .get(cur_r)
+        .map(String::as_str)
+        .unwrap_or_else(|| default_rows[cur_r % default_rows.len()]);
+    let cur_on = grid_state
+        .get(cur_r)
+        .and_then(|r| r.get(cur_c))
+        .copied()
+        .unwrap_or(false);
+    let grid_val = if response.has_focus() {
+        format!(
+            "Row {cur_row_lbl} Step {} of {} {} ({active_steps} active)",
+            cur_c + 1,
+            steps,
+            if cur_on { "On" } else { "Off" },
+        )
+    } else {
+        format!("{active_steps} active steps across {row_count} rows")
+    };
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Grid);
         builder.set_label(if component.label.is_empty() {
@@ -1163,9 +1358,11 @@ pub fn draw_step_grid_themed(
         } else {
             component.label.clone()
         });
-        builder.set_value(format!(
-            "{active_steps} active steps across {row_count} rows"
-        ));
+        builder.set_value(grid_val);
+        builder.set_description(
+            "Arrow keys move step cursor, Space or Enter toggles step, Home/End jump, Escape exits"
+                .to_owned(),
+        );
         builder.add_action(egui::accesskit::Action::Focus);
     });
     painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);

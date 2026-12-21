@@ -346,6 +346,15 @@ pub extern "C" fn manifold_gui_set_focus(gui: *mut ManifoldGui, focused: bool) {
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
 #[unsafe(no_mangle)]
+pub extern "C" fn manifold_gui_wants_keyboard_input(gui: *const ManifoldGui) -> bool {
+    if gui.is_null() {
+        return false;
+    }
+    unsafe { &*gui }.wants_keyboard_input()
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
+#[unsafe(no_mangle)]
 pub extern "C" fn manifold_gui_key(
     gui: *mut ManifoldGui,
     key_code: u32,

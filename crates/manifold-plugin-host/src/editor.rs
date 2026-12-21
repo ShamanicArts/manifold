@@ -1025,7 +1025,10 @@ impl EditorSession {
 
     pub fn set_focus(&self, focused: bool) {
         match &self.backend {
-            #[cfg(all(target_os = "windows", feature = "native-gui"))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                feature = "native-gui"
+            ))]
             EmbeddedBackend::Native(editor) => editor.set_focus(focused),
             #[allow(unreachable_patterns)]
             _ => {
@@ -1042,7 +1045,10 @@ impl EditorSession {
         modifier_bits: u32,
     ) -> bool {
         match &self.backend {
-            #[cfg(all(target_os = "windows", feature = "native-gui"))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                feature = "native-gui"
+            ))]
             EmbeddedBackend::Native(editor) => {
                 editor.handle_host_key(key_code, text, pressed, modifier_bits)
             }

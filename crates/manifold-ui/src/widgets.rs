@@ -77,6 +77,27 @@ pub fn apply_monitor_accessibility(
     });
 }
 
+/// Quantize a slider's AccessKit numeric value to match its displayed
+/// precision so DAW host `f32` quantization round-trips (e.g. `7.48` vs
+/// `7.480000019073486`) do not trigger phantom screen-reader change events.
+pub fn quantize_a11y_value(value: f64, parameter: &Parameter) -> f64 {
+    if !value.is_finite() {
+        return value;
+    }
+    if parameter.discrete {
+        return value.round();
+    }
+    let span = (parameter.max - parameter.min).abs();
+    let scale = if span < 1.0 {
+        10_000.0
+    } else if span < 20.0 {
+        1_000.0
+    } else {
+        100.0
+    };
+    (value * scale).round() / scale
+}
+
 /// Apply keyboard navigation, AccessKit action handling (`Focus`, `Increment`, `Decrement`,
 /// `SetValue`), and semantic screen-reader metadata (`Role::Slider`, label, formatted value,
 /// description, numeric bounds) to any custom Manifold numeric parameter widget
@@ -163,6 +184,9 @@ pub fn apply_slider_accessibility(
         if ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)) {
             *value = parameter.default;
         }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
     }
 
     let ak_id = response.id.accesskit_id();
@@ -218,7 +242,8 @@ pub fn apply_slider_accessibility(
         *value = value.round().clamp(parameter.min, parameter.max);
     }
 
-    let formatted = format_value(*value, parameter, &component.unit);
+    let ak_numeric = quantize_a11y_value(*value, parameter);
+    let formatted = format_value(ak_numeric, parameter, &component.unit);
     let label = if component.label.is_empty() {
         component.path.trim_start_matches('/')
     } else {
@@ -234,18 +259,22 @@ pub fn apply_slider_accessibility(
             format_value(parameter.default, parameter, &component.unit),
         )
     };
-    response
-        .widget_info(|| egui::WidgetInfo::slider(true, *value, format!("{label}: {formatted}")));
+    response.widget_info(|| {
+        egui::WidgetInfo::slider(true, ak_numeric, format!("{label}: {formatted}"))
+    });
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Slider);
         builder.set_orientation(orientation);
         builder.set_label(label.to_owned());
+        // Always expose formatted display text (`4.58`, `1.20 kHz`, `-6.0 dB`)
+        // alongside quantized `numeric_value` so VoiceOver, Orca, NVDA, and
+        // Narrator announce real physical units instead of generic `%` ratios.
         builder.set_value(formatted);
         builder.set_description(description);
-        builder.set_min_numeric_value(parameter.min);
-        builder.set_max_numeric_value(parameter.max);
-        builder.set_numeric_value(*value);
-        builder.set_numeric_value_step(advertised_step);
+        builder.set_min_numeric_value(quantize_a11y_value(parameter.min, parameter));
+        builder.set_max_numeric_value(quantize_a11y_value(parameter.max, parameter));
+        builder.set_numeric_value(ak_numeric);
+        builder.set_numeric_value_step(quantize_a11y_value(advertised_step, parameter));
         builder.add_action(egui::accesskit::Action::Focus);
         builder.add_action(egui::accesskit::Action::Increment);
         builder.add_action(egui::accesskit::Action::Decrement);
@@ -795,6 +824,57 @@ pub fn draw_numberbox_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
+    // Support direct keyboard numeric entry when focused (`0-9`, `.`, `-`, Enter commits, Escape cancels).
+    let buf_id = response.id.with("numberbox_edit_buf");
+    let mut edit_buf: Option<String> = ui.data(|d| d.get_temp(buf_id));
+    if response.has_focus() {
+        let mut typed = String::new();
+        ui.input(|i| {
+            for ev in &i.events {
+                if let egui::Event::Text(t) = ev {
+                    for ch in t.chars() {
+                        if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+                            typed.push(ch);
+                        }
+                    }
+                }
+            }
+        });
+        if !typed.is_empty() {
+            let buf = edit_buf.get_or_insert_with(String::new);
+            buf.push_str(&typed);
+        }
+        if let Some(buf) = edit_buf.as_mut() {
+            if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+                buf.pop();
+                if buf.is_empty() {
+                    edit_buf = None;
+                }
+            } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if let Ok(parsed) = buf.trim().parse::<f64>() {
+                    *value = parsed.clamp(parameter.min, parameter.max);
+                    if parameter.discrete {
+                        *value = value.round();
+                    }
+                }
+                edit_buf = None;
+            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                edit_buf = None;
+            }
+        }
+    } else if let Some(buf) = edit_buf.take()
+        && let Ok(parsed) = buf.trim().parse::<f64>()
+    {
+        *value = parsed.clamp(parameter.min, parameter.max);
+        if parameter.discrete {
+            *value = value.round();
+        }
+    }
+    if let Some(ref buf) = edit_buf {
+        ui.data_mut(|d| d.insert_temp(buf_id, buf.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(buf_id));
+    }
     apply_slider_accessibility(
         ui,
         &response,
@@ -847,7 +927,11 @@ pub fn draw_numberbox_themed(
             muted,
         );
     }
-    let text = format_value(*value, parameter, &component.unit);
+    let text = if let Some(ref buf) = edit_buf {
+        format!("{buf}_")
+    } else {
+        format_value(*value, parameter, &component.unit)
+    };
     let val_y = if component.label.is_empty() {
         rect.center().y
     } else {
@@ -916,6 +1000,57 @@ pub fn draw_knob_themed(
     }
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
+    }
+    // Support direct keyboard numeric entry when focused (`0-9`, `.`, `-`, Enter commits, Escape cancels).
+    let buf_id = response.id.with("numberbox_edit_buf");
+    let mut edit_buf: Option<String> = ui.data(|d| d.get_temp(buf_id));
+    if response.has_focus() {
+        let mut typed = String::new();
+        ui.input(|i| {
+            for ev in &i.events {
+                if let egui::Event::Text(t) = ev {
+                    for ch in t.chars() {
+                        if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+                            typed.push(ch);
+                        }
+                    }
+                }
+            }
+        });
+        if !typed.is_empty() {
+            let buf = edit_buf.get_or_insert_with(String::new);
+            buf.push_str(&typed);
+        }
+        if let Some(buf) = edit_buf.as_mut() {
+            if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+                buf.pop();
+                if buf.is_empty() {
+                    edit_buf = None;
+                }
+            } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if let Ok(parsed) = buf.trim().parse::<f64>() {
+                    *value = parsed.clamp(parameter.min, parameter.max);
+                    if parameter.discrete {
+                        *value = value.round();
+                    }
+                }
+                edit_buf = None;
+            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                edit_buf = None;
+            }
+        }
+    } else if let Some(buf) = edit_buf.take()
+        && let Ok(parsed) = buf.trim().parse::<f64>()
+    {
+        *value = parsed.clamp(parameter.min, parameter.max);
+        if parameter.discrete {
+            *value = value.round();
+        }
+    }
+    if let Some(ref buf) = edit_buf {
+        ui.data_mut(|d| d.insert_temp(buf_id, buf.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(buf_id));
     }
     apply_slider_accessibility(
         ui,
@@ -1074,6 +1209,9 @@ pub fn draw_xypad_themed(
             *y_norm = 0.5;
             changed = true;
         }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.surrender_focus(response.id));
+        }
     }
     let ak_id = response.id.accesskit_id();
     let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
@@ -1130,14 +1268,19 @@ pub fn draw_xypad_themed(
     });
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Slider);
+        builder.set_orientation(egui::accesskit::Orientation::Horizontal);
         builder.set_label(xy_label.to_owned());
         builder.set_value(xy_val);
         builder.set_description(
-            "Arrow keys adjust X and Y, Shift for fine control, Delete to center".to_owned(),
+            "Arrow keys adjust X and Y, Shift for fine control, Delete to center, Escape to exit"
+                .to_owned(),
         );
-        builder.set_min_numeric_value(0.0);
-        builder.set_max_numeric_value(100.0);
-        builder.set_numeric_value((*x_norm * 100.0).round());
+        #[cfg(not(target_os = "windows"))]
+        {
+            builder.set_min_numeric_value(0.0);
+            builder.set_max_numeric_value(100.0);
+            builder.set_numeric_value((*x_norm * 100.0).round());
+        }
         builder.add_action(egui::accesskit::Action::Focus);
         builder.add_action(egui::accesskit::Action::Increment);
         builder.add_action(egui::accesskit::Action::Decrement);
