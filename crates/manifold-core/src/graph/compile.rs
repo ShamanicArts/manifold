@@ -61,10 +61,14 @@ impl GraphDescription {
         io: Option<&IoLayout>,
         registry: &NodeRegistry,
     ) -> Result<ExecutionPlan, GraphError> {
+        const MAX_SAMPLE_RATE: f32 = 1_000_000.0;
+        const MAX_BLOCK_FRAMES: usize = 1_048_576;
         if !sample_rate.is_finite()
             || sample_rate <= 1.0
+            || sample_rate > MAX_SAMPLE_RATE
             || max_frames == 0
-            || max_frames.checked_mul(2).is_none()
+            || max_frames > MAX_BLOCK_FRAMES
+            || max_frames.checked_mul(crate::FOA_CHANNELS).is_none()
         {
             return Err(GraphError::InvalidPreparation);
         }
@@ -769,4 +773,33 @@ pub(super) fn refresh_voice_owners_and_sub_block(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod compile_bounds_tests {
+    use super::*;
+
+    fn minimal_graph() -> GraphDescription {
+        GraphDescription {
+            nodes: vec![NodeSpec {
+                id: 1,
+                kind: NodeKind::Output,
+            }],
+            connections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn compile_rejects_unbounded_sample_rate_and_block_size() {
+        let graph = minimal_graph();
+        assert_eq!(
+            graph.compile(1e9, 128).err(),
+            Some(GraphError::InvalidPreparation)
+        );
+        assert_eq!(
+            graph.compile(48_000.0, 2_000_000).err(),
+            Some(GraphError::InvalidPreparation)
+        );
+        assert!(graph.compile(48_000.0, 128).is_ok());
+    }
 }

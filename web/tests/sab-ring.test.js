@@ -149,6 +149,33 @@ test('AudioWorkletProcessor SAB ring drives real manifold.wasm manifold_event_pu
     assert.equal(ring.allNotesOff(1), true);
     proc.process([], [[outL, outR]]);
     assert.equal(ring.readMeters().processedCount, 6);
+
+    // Regression: scheduled events across multiple blocks must shift pendingValue in lockstep.
+    const pushedValues = [];
+    const origEngine = proc.engine;
+    const f32 = new Float32Array(1);
+    const i32 = new Int32Array(f32.buffer);
+    proc.engine = {
+      manifold_event_push(nodeId, offset, kind, ch, note, vel, valBits) {
+        i32[0] = valBits;
+        pushedValues.push({ frame: globalThis.currentFrame + offset, val: f32[0] });
+        return origEngine.manifold_event_push(nodeId, offset, kind, ch, note, vel, valBits);
+      },
+    };
+    const baseFrame = globalThis.currentFrame;
+    proc.queueEvent({ nodeId: 1, kind: 5, channel: 0, note: 60, frame: baseFrame + 10, value: 0.25 });
+    proc.queueEvent({ nodeId: 1, kind: 5, channel: 0, note: 60, frame: baseFrame + 140, value: 0.5 });
+    proc.queueEvent({ nodeId: 1, kind: 5, channel: 0, note: 60, frame: baseFrame + 280, value: 0.75 });
+    proc.pushDueEvents(128);
+    globalThis.currentFrame += 128;
+    proc.pushDueEvents(128);
+    globalThis.currentFrame += 128;
+    proc.pushDueEvents(128);
+    proc.engine = origEngine;
+    assert.deepEqual(
+      pushedValues.map((e) => e.val),
+      [0.25, 0.5, 0.75],
+    );
   } finally {
     globalThis.AudioWorkletProcessor = prevAWP;
     globalThis.registerProcessor = prevReg;

@@ -31,11 +31,11 @@ case "$(uname -s)" in
     fi
     ;;
   Darwin)
-    echo "macOS CLAP bundle packaging is not implemented yet." >&2
+    echo "Use 'manifold export <device.js> --format clap' for macOS CLAP bundles (this legacy script packages Linux only)." >&2
     exit 1
     ;;
   *)
-    echo "CLAP packaging is currently supported on Linux only." >&2
+    echo "Use 'manifold export <device.js> --format clap' on $(uname -s) (this legacy script packages Linux only)." >&2
     exit 1
     ;;
 esac
