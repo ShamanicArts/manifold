@@ -1525,8 +1525,11 @@ impl IAudioProcessorTrait for GraphProcessor {
             else {
                 return kResultFalse;
             };
+            let Some(io_buffers) = runtime.io_buffers.as_mut() else {
+                return kResultFalse;
+            };
             unsafe {
-                runtime.io_buffers.as_mut().unwrap().render_buffers(
+                io_buffers.render_buffers(
                     &mut runtime.prepared.processor,
                     &channels,
                     &channels,

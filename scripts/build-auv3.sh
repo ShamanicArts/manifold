@@ -36,6 +36,8 @@ do_validate=0
 prebuilt_staticlib=""
 macos_src_override=""
 inc_dir_override=""
+assets_dir=""
+use_webview=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -47,6 +49,8 @@ while [[ $# -gt 0 ]]; do
     --staticlib) prebuilt_staticlib="$2"; shift 2 ;;
     --macos-src) macos_src_override="$2"; shift 2 ;;
     --inc-dir) inc_dir_override="$2"; shift 2 ;;
+    --assets-dir) assets_dir="$2"; use_webview=1; shift 2 ;;
+    --webview) use_webview=1; shift ;;
     --register) do_register=1; shift ;;
     --validate) do_register=1; do_validate=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -145,12 +149,16 @@ if [[ -n "$prebuilt_staticlib" ]]; then
   cp "$prebuilt_staticlib" "$combined_lib"
 else
   static_libs=()
+  feature_args=()
+  if [[ "$use_webview" == "1" ]]; then
+    feature_args=(--features webview-editor)
+  fi
   for triple in "${triples[@]}"; do
-    echo "  -> cargo build --release -p manifold-auv3 --target $triple"
+    echo "  -> cargo build --release -p manifold-auv3 ${feature_args[*]} --target $triple"
     if [[ -n "$manifest" ]]; then
-      MANIFOLD_EXPORT_CONFIG="$manifest" cargo build --release -p manifold-auv3 --target "$triple"
+      MANIFOLD_EXPORT_CONFIG="$manifest" cargo build --release -p manifold-auv3 "${feature_args[@]}" --target "$triple"
     else
-      cargo build --release -p manifold-auv3 --target "$triple"
+      cargo build --release -p manifold-auv3 "${feature_args[@]}" --target "$triple"
     fi
     static_libs+=("$project_root/target/$triple/release/libmanifold_auv3.a")
   done
@@ -216,8 +224,14 @@ clang++ -std=c++17 -fobjc-arc -fapplication-extension -O2 "${clang_archs[@]}" \
   -framework CoreAudio \
   -framework CoreAudioKit \
   -framework CoreMIDI \
+  -framework WebKit \
   -liconv \
   -o "$appex_bundle/Contents/MacOS/${SAFE_NAME}AU"
+
+if [[ -n "$assets_dir" && -d "$assets_dir" ]]; then
+  mkdir -p "$appex_bundle/Contents/Resources/assets"
+  cp -R "$assets_dir"/. "$appex_bundle/Contents/Resources/assets/"
+fi
 
 cat > "$appex_bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

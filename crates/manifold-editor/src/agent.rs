@@ -7,6 +7,14 @@ use std::sync::{Arc, Mutex, mpsc};
 
 const MAX_AGENT_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| host.split(':').next().unwrap_or(""));
+    matches!(bare, "127.0.0.1" | "localhost" | "::1")
+}
+
 pub struct AgentBridge {
     pub address: String,
     pub incoming: mpsc::Receiver<(u64, Value)>,
@@ -31,7 +39,13 @@ impl AgentBridge {
                     Ok(None) => continue,
                     Err(_) => break,
                 };
-                if request.method() != &tiny_http::Method::Post
+                let host_ok = request
+                    .headers()
+                    .iter()
+                    .find(|header| header.field.equiv("Host"))
+                    .is_some_and(|header| is_loopback_host(header.value.as_str()));
+                if !host_ok
+                    || request.method() != &tiny_http::Method::Post
                     || request.url() != "/__manifold/request"
                     || request
                         .headers()
@@ -40,7 +54,7 @@ impl AgentBridge {
                 {
                     let _ = request.respond(
                         tiny_http::Response::from_string("Invalid local agent request")
-                            .with_status_code(400),
+                            .with_status_code(if host_ok { 400 } else { 403 }),
                     );
                     continue;
                 }

@@ -1508,19 +1508,24 @@ pub extern "C" fn manifold_auv3_view_pop_gesture(
 pub type ManifoldAuv3GestureCallback =
     Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const ManifoldAuv3GuiGesture)>;
 
-#[cfg(all(target_os = "macos", feature = "native-gui"))]
+#[cfg(all(
+    target_os = "macos",
+    any(feature = "native-gui", feature = "webview-editor")
+))]
 mod macos_host {
     use super::*;
     use std::ffi::c_void;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
 
-    use manifold_native_gui::macos::MacosEditor;
-    use manifold_plugin_host::editor::preferred_size;
+    use manifold_plugin_host::editor::{
+        EditorBackend, EditorBundle, EditorPreference, EditorSession, SHOW_COMMAND,
+        loaded_module_path, native_editor_bundle, preferred_size,
+    };
 
     struct Shared {
         inst: usize,
-        editor: Mutex<Option<MacosEditor>>,
+        editor: Mutex<Option<EditorSession>>,
         inbox: Mutex<EditorInbox>,
         sent_device: AtomicBool,
         on_gesture: ManifoldAuv3GestureCallback,
@@ -1529,6 +1534,32 @@ mod macos_host {
 
     pub struct ManifoldAuv3MacosHost {
         shared: Arc<Shared>,
+    }
+
+    fn discover_auv3_bundle() -> Option<EditorBundle> {
+        let module = loaded_module_path()?;
+        // `.appex/Contents/MacOS/<Name>AU` -> `.appex/Contents/Resources/assets`
+        let contents = module.parent()?.parent()?;
+        native_editor_bundle(module.clone(), contents.join("Resources").join("assets"))
+    }
+
+    fn send_state(
+        shared: &Shared,
+        editor: &mut EditorSession,
+        inst: &ManifoldAuv3,
+        force_device: bool,
+    ) {
+        if let Some(mut doc) = inst.presentation_document() {
+            if (force_device || !shared.sent_device.load(Ordering::Acquire))
+                && !inst.editor_json.is_empty()
+                && let Ok(device) = serde_json::from_slice::<serde_json::Value>(&inst.editor_json)
+            {
+                doc["device"] = device;
+                shared.sent_device.store(true, Ordering::Release);
+            }
+            let line = serde_json::json!({ "kind": "state", "document": doc }).to_string();
+            let _ = editor.send(&line);
+        }
     }
 
     fn tick(shared: &Shared) {
@@ -1544,25 +1575,18 @@ mod macos_host {
             let Some(editor) = guard.as_mut() else {
                 return;
             };
-            if let Some(mut doc) = inst.presentation_document() {
-                if !shared.sent_device.load(Ordering::Acquire)
-                    && !inst.editor_json.is_empty()
-                    && let Ok(device) =
-                        serde_json::from_slice::<serde_json::Value>(&inst.editor_json)
-                {
-                    doc["device"] = device;
-                    shared.sent_device.store(true, Ordering::Release);
-                }
-                let line = serde_json::json!({ "kind": "state", "document": doc }).to_string();
-                let _ = editor.send(&line);
-            }
+            send_state(shared, editor, inst, false);
             editor.poll()
         };
         let Ok(mut inbox) = shared.inbox.lock() else {
             return;
         };
+        let mut needs_resend = false;
         for line in outbound {
             match inbox.decode(&line) {
+                Some(EditorRequest::Ready) => {
+                    needs_resend = true;
+                }
                 Some(EditorRequest::Gesture { kind, id, value }) => {
                     let slot = id.saturating_sub(HOST_SLOT_BASE) as usize;
                     let desc = inst.displays.get(&slot).and_then(|d| d.parameter);
@@ -1595,6 +1619,13 @@ mod macos_host {
                 _ => {}
             }
         }
+        if needs_resend
+            && let Ok(mut guard) = shared.editor.lock()
+            && let Some(editor) = guard.as_mut()
+        {
+            send_state(shared, editor, inst, true);
+            let _ = editor.send(SHOW_COMMAND);
+        }
     }
 
     pub fn attach(
@@ -1609,13 +1640,18 @@ mod macos_host {
             return null_mut();
         }
         let inst_ref = unsafe { &*inst };
-        let (w, h) = preferred_size(&inst_ref.editor_json, true);
+        let pref = EditorPreference::parse(product::EDITOR_BACKEND);
+        let backend = EditorBackend::select(&inst_ref.editor_json, false, pref);
+        let (w, h) = preferred_size(&inst_ref.editor_json, backend == EditorBackend::Native);
         if !out_w.is_null() {
             unsafe { *out_w = w };
         }
         if !out_h.is_null() {
             unsafe { *out_h = h };
         }
+        let bundle = (backend == EditorBackend::WebView)
+            .then(discover_auv3_bundle)
+            .flatten();
         let shared = Arc::new(Shared {
             inst: inst as usize,
             editor: Mutex::new(None),
@@ -1625,16 +1661,42 @@ mod macos_host {
             on_gesture_ctx: on_gesture_ctx as usize,
         });
         let tick_shared = Arc::clone(&shared);
-        let Ok(editor) = (unsafe {
-            MacosEditor::open(parent_nsview as usize, w, h, move || tick(&tick_shared))
+        let Some(mut editor) = (unsafe {
+            EditorSession::open_embedded(
+                backend,
+                bundle.as_ref(),
+                parent_nsview as usize,
+                (w, h),
+                false,
+                move || tick(&tick_shared),
+            )
         }) else {
             return null_mut();
         };
+        let _ = editor.send(SHOW_COMMAND);
         if let Ok(mut guard) = shared.editor.lock() {
             *guard = Some(editor);
         }
         tick(&shared);
         Box::into_raw(Box::new(ManifoldAuv3MacosHost { shared }))
+    }
+
+    pub fn resize(host: *mut ManifoldAuv3MacosHost, width: u32, height: u32) {
+        if host.is_null() || width == 0 || height == 0 {
+            return;
+        }
+        let host_ref = unsafe { &*host };
+        if let Ok(mut guard) = host_ref.shared.editor.lock()
+            && let Some(editor) = guard.as_mut()
+        {
+            let line = serde_json::json!({
+                "kind": "resize",
+                "width": width,
+                "height": height,
+            })
+            .to_string();
+            let _ = editor.send(&line);
+        }
     }
 
     pub fn detach(host: *mut ManifoldAuv3MacosHost) {
@@ -1650,10 +1712,16 @@ mod macos_host {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "native-gui"))]
+#[cfg(all(
+    target_os = "macos",
+    any(feature = "native-gui", feature = "webview-editor")
+))]
 pub use macos_host::ManifoldAuv3MacosHost;
 
-#[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+#[cfg(not(all(
+    target_os = "macos",
+    any(feature = "native-gui", feature = "webview-editor")
+)))]
 pub struct ManifoldAuv3MacosHost {
     _private: (),
 }
@@ -1668,7 +1736,10 @@ pub extern "C" fn manifold_auv3_macos_view_attach(
     on_gesture: ManifoldAuv3GestureCallback,
     on_gesture_ctx: *mut std::ffi::c_void,
 ) -> *mut ManifoldAuv3MacosHost {
-    #[cfg(all(target_os = "macos", feature = "native-gui"))]
+    #[cfg(all(
+        target_os = "macos",
+        any(feature = "native-gui", feature = "webview-editor")
+    ))]
     {
         macos_host::attach(
             inst,
@@ -1679,7 +1750,10 @@ pub extern "C" fn manifold_auv3_macos_view_attach(
             on_gesture_ctx,
         )
     }
-    #[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+    #[cfg(not(all(
+        target_os = "macos",
+        any(feature = "native-gui", feature = "webview-editor")
+    )))]
     {
         let _ = (
             inst,
@@ -1695,12 +1769,41 @@ pub extern "C" fn manifold_auv3_macos_view_attach(
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_macos_view_resize(
+    host: *mut ManifoldAuv3MacosHost,
+    width: u32,
+    height: u32,
+) {
+    #[cfg(all(
+        target_os = "macos",
+        any(feature = "native-gui", feature = "webview-editor")
+    ))]
+    {
+        macos_host::resize(host, width, height);
+    }
+    #[cfg(not(all(
+        target_os = "macos",
+        any(feature = "native-gui", feature = "webview-editor")
+    )))]
+    {
+        let _ = (host, width, height);
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_macos_view_detach(host: *mut ManifoldAuv3MacosHost) {
-    #[cfg(all(target_os = "macos", feature = "native-gui"))]
+    #[cfg(all(
+        target_os = "macos",
+        any(feature = "native-gui", feature = "webview-editor")
+    ))]
     {
         macos_host::detach(host);
     }
-    #[cfg(not(all(target_os = "macos", feature = "native-gui")))]
+    #[cfg(not(all(
+        target_os = "macos",
+        any(feature = "native-gui", feature = "webview-editor")
+    )))]
     {
         let _ = host;
     }

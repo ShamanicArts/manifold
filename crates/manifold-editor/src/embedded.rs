@@ -218,6 +218,18 @@ impl NativeView {
             view.receiver.try_iter().take(32).collect()
         })
     }
+    pub fn focus(&self) -> bool {
+        if self.owner != thread::current().id() {
+            return false;
+        }
+        VIEWS.with(|views| {
+            let views = views.borrow();
+            let Some(view) = views.get(&self.id) else {
+                return false;
+            };
+            view.webview.focus().is_ok()
+        })
+    }
     pub fn send(&self, text: &str) -> bool {
         if self.owner != thread::current().id() {
             return false;
@@ -230,7 +242,16 @@ impl NativeView {
             match message["kind"].as_str() {
                 Some("state")=>{if let Some(agent) = &view.agent {message["document"]["agentAddress"]=agent.address.clone().into();}let document=&message["document"];view.webview.evaluate_script(&format!("window.manifoldEditorReceive?window.manifoldEditorReceive({document}):(window.__manifoldPendingState={document});")).is_ok()},
                 Some("creator-result")=>view.webview.evaluate_script(&format!("window.manifoldCreatorResult?.({message});")).is_ok(),
-                Some("show")=>view.webview.set_visible(true).is_ok(),Some("hide")=>view.webview.set_visible(false).is_ok(),
+                Some("show")=>view.webview.set_visible(true).is_ok(),
+                Some("hide")=>view.webview.set_visible(false).is_ok(),
+                Some("resize")=>{
+                    let width = message["width"].as_u64().unwrap_or(0).clamp(1, 4096) as u32;
+                    let height = message["height"].as_u64().unwrap_or(0).clamp(1, 4096) as u32;
+                    view.webview.set_bounds(wry::Rect {
+                        position: wry::dpi::LogicalPosition::new(0, 0).into(),
+                        size: wry::dpi::LogicalSize::new(width, height).into(),
+                    }).is_ok()
+                }
                 _=>true,
             }
         })
