@@ -290,6 +290,11 @@ export async function cmdPreview(positionals, flags) {
     );
     return positionals[0] ? 0 : 2;
   }
+  if (!PKG_DIR) {
+    throw new Error(
+      'manifold preview serves bundled local runtime and UI assets, which are not on disk when run from a remote JSR URL. Install the local CLI with install.sh or `npm i -g https://github.com/ShamanicArts/manifold/releases/latest/download/manifold.tgz`.',
+    );
+  }
   const target = resolve(positionals[0]);
   const info = await stat(target);
   const rootDir = info.isDirectory() ? target : dirname(target);

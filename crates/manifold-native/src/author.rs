@@ -708,10 +708,11 @@ impl GraphWorkspace {
             .into_iter()
             .flatten()
         {
-            graph.assets.insert(
-                asset["nodeId"].as_u64().unwrap() as u32,
-                Arc::new(asset.clone()),
-            );
+            let node_id = asset
+                .get("nodeId")
+                .and_then(Value::as_u64)
+                .ok_or(AuthorError::UnsupportedProject)? as u32;
+            graph.assets.insert(node_id, Arc::new(asset.clone()));
         }
         for binding in root
             .get("sampleBindings")
@@ -719,10 +720,15 @@ impl GraphWorkspace {
             .into_iter()
             .flatten()
         {
-            graph.sample_bindings.insert(
-                binding["nodeId"].as_u64().unwrap() as u32,
-                binding["sourceNodeId"].as_u64().unwrap() as u32,
-            );
+            let node_id = binding
+                .get("nodeId")
+                .and_then(Value::as_u64)
+                .ok_or(AuthorError::UnsupportedProject)? as u32;
+            let source_node_id = binding
+                .get("sourceNodeId")
+                .and_then(Value::as_u64)
+                .ok_or(AuthorError::UnsupportedProject)? as u32;
+            graph.sample_bindings.insert(node_id, source_node_id);
         }
         if let Some(value) = signal.get("io") {
             let description = GraphDescription {
@@ -749,12 +755,16 @@ impl GraphWorkspace {
             graph.host_assignments = assignments
                 .iter()
                 .map(|a| {
-                    (
-                        a["slot"].as_u64().unwrap() as u32,
-                        a["path"].as_str().map(str::to_owned),
-                    )
+                    let slot =
+                        a.get("slot")
+                            .and_then(Value::as_u64)
+                            .ok_or(AuthorError::UnsupportedProject)? as u32;
+                    Ok((
+                        slot,
+                        a.get("path").and_then(Value::as_str).map(str::to_owned),
+                    ))
                 })
-                .collect();
+                .collect::<Result<_, AuthorError>>()?;
         }
         Ok(graph)
     }

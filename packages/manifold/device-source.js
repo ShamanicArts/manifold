@@ -482,7 +482,7 @@ export function planDeviceEdit(source, command, project, editor) {
       edits.push({
         start: 0,
         end: 0,
-        text: `import { ${additions.join(', ')} } from 'manifold';\n`,
+        text: `import { ${additions.join(', ')} } from '@shamanicarts/manifold';\n`,
       });
   }
   return { source: pruneImports(source, compactGaps(replace(source, edits))), identityMoves };

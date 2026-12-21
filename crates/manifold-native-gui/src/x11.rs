@@ -149,6 +149,8 @@ struct Surface {
 }
 
 fn open_surface(parent: u32, width: u16, height: u16) -> Result<Surface, String> {
+    let width = width.max(1);
+    let height = height.max(1);
     let fail = |error: &dyn std::fmt::Display| error.to_string();
     let (connection, screen_num) = x11rb::connect(None).map_err(|e| fail(&e))?;
     let root = connection.setup().roots[screen_num].root;
@@ -248,6 +250,9 @@ impl Surface {
 
     fn present(&mut self, view: &PluginView) -> Result<(), String> {
         let (width, height) = view.size();
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
         let needed = width * height * 4;
         self.pixel_scratch.clear();
         if self.pixel_scratch.capacity() < needed {
@@ -578,6 +583,7 @@ fn run(
                     Inbound::Show => {
                         visible = true;
                         let _ = surface.connection.map_window(surface.window);
+                        let _ = surface.connection.flush();
                         if let (Some(a), Some(bounds)) = (adapter.as_mut(), surface.screen_bounds())
                         {
                             a.set_root_window_bounds(bounds, bounds);
@@ -586,13 +592,14 @@ fn run(
                     Inbound::Hide => {
                         visible = false;
                         let _ = surface.connection.unmap_window(surface.window);
+                        let _ = surface.connection.flush();
                     }
                     Inbound::Resize { width, height } => {
+                        let w = (width as u32).max(1);
+                        let h = (height as u32).max(1);
                         let _ = surface.connection.configure_window(
                             surface.window,
-                            &ConfigureWindowAux::new()
-                                .width(width as u32)
-                                .height(height as u32),
+                            &ConfigureWindowAux::new().width(w).height(h),
                         );
                         let _ = surface.connection.flush();
                         if let (Some(a), Some(bounds)) = (adapter.as_mut(), surface.screen_bounds())

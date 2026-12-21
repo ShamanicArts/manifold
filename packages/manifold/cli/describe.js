@@ -95,11 +95,19 @@ export function cmdDescribe(positionals, flags) {
 }
 
 async function wasmSize(url) {
+  if (url.protocol !== 'file:') return null;
   try {
     return (await stat(fileURLToPath(url))).size;
   } catch {
     return null;
   }
+}
+
+function wasmDisplayPath(url) {
+  if (PKG_DIR && url.protocol === 'file:') {
+    return relative(PKG_DIR, fileURLToPath(url));
+  }
+  return url.href;
 }
 
 function packPrimitive(p) {
@@ -122,7 +130,7 @@ async function packInventory() {
   const entries = [
     {
       id: 'core',
-      wasm: relative(PKG_DIR, fileURLToPath(coreUrl)),
+      wasm: wasmDisplayPath(coreUrl),
       bytes: await wasmSize(coreUrl),
       primitives: primitives.filter((p) => !packed.has(p.type)).map(packPrimitive),
     },
@@ -130,7 +138,7 @@ async function packInventory() {
   for (const pack of Object.values(PACK_MANIFEST)) {
     entries.push({
       id: pack.id,
-      wasm: relative(PKG_DIR, fileURLToPath(pack.url)),
+      wasm: wasmDisplayPath(pack.url),
       bytes: await wasmSize(pack.url),
       primitives: primitives
         .filter((p) => p.type in pack.types)

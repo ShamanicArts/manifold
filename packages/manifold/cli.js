@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // @ts-self-types="./cli.d.ts"
-import { readFileSync } from 'node:fs';
 import { parseArgs } from './cli/args.js';
 import { cmdDescribe, cmdPacks } from './cli/describe.js';
 import { cmdGuide } from './cli/guide.js';
@@ -8,11 +7,10 @@ import { cmdInit } from './cli/init.js';
 import { cmdInspect, cmdRender } from './cli/inspect-render.js';
 import { cmdExport, cmdPackage } from './cli/package-export.js';
 import { cmdPreview } from './cli/preview.js';
+import { PKG_META } from './cli/shared.js';
 import { cmdUpgrade } from './cli/upgrade.js';
 
-const PKG_VERSION = JSON.parse(
-  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
-).version;
+const PKG_VERSION = PKG_META.version;
 
 const HELP = `manifold — inspect, render, preview, package, export, and scaffold Manifold audio devices
 

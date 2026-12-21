@@ -1,10 +1,10 @@
 // `manifold init`: scaffold a starter effect or instrument project.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
-import { PKG_DIR } from './shared.js';
+import { PKG_META } from './shared.js';
 
-const PKG_VERSION = JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8')).version;
+const PKG_VERSION = PKG_META.version;
 
 export async function cmdInit(positionals, flags) {
   if (flags.help || !positionals[0]) {

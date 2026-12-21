@@ -31,8 +31,9 @@ struct Biquad2 {
 impl Biquad2 {
     fn k_pre_shelf(sr: f64) -> Self {
         // ITU-R BS.1770-4 Stage 1 acoustic head-effect high shelf (+4 dB @ 1681.97 Hz)
+        let sr = sr.max(1.0);
         let db = 3.999_843_853_973_347_f64;
-        let f0 = 1_681.974_450_955_533_f64;
+        let f0 = 1_681.974_450_955_533_f64.min(sr * 0.45);
         let q = 0.707_175_236_955_419_6_f64;
         let k = (std::f64::consts::PI * f0 / sr).tan();
         let vh = 10.0_f64.powf(db / 20.0);
@@ -51,7 +52,8 @@ impl Biquad2 {
 
     fn k_rlb_hpf(sr: f64) -> Self {
         // ITU-R BS.1770-4 Stage 2 RLB highpass (~38.135 Hz)
-        let f0 = 38.135_470_876_024_44_f64;
+        let sr = sr.max(1.0);
+        let f0 = 38.135_470_876_024_44_f64.min(sr * 0.45);
         let q = 0.500_327_037_323_877_3_f64;
         let k = (std::f64::consts::PI * f0 / sr).tan();
         let a0 = 1.0 + k / q + k * k;
