@@ -1679,6 +1679,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       this.pendingChannel.copyWithin(0, due, this.pendingCount);
       this.pendingNote.copyWithin(0, due, this.pendingCount);
       this.pendingVelocity.copyWithin(0, due, this.pendingCount);
+      this.pendingValue.copyWithin(0, due, this.pendingCount);
       this.pendingCount -= due;
     }
   }
@@ -1771,6 +1772,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       }
       return true;
     }
+    if (!this.inputView || this.inputView.buffer !== this.engine.memory.buffer) {
+      this.refreshViews();
+    }
     const buffer = this.inputView;
     let invalidIo = false;
     if (this.io) {
@@ -1838,6 +1842,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
         }
       }
       this.publishTransportTelemetry();
+    }
+    if (!this.outputView || this.outputView.buffer !== this.engine.memory.buffer) {
+      this.refreshViews();
     }
     const result = this.outputView;
     if (this.sabWords) {

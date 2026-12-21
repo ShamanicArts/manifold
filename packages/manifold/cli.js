@@ -29,9 +29,10 @@ Usage:
   manifold preview  <device.js | dir> [--port 0] [--isolated]
   manifold package  <device.js> [--out <dir>] [--id <reverse.dns>] [--name <Name>]
                     [--vendor <Vendor>] [--plugin-version 0.1.0] [--category Fx|Instrument] [--json]
-  manifold export   <device.js | export.json> [--out <dir>] [--format clap,vst3]
-                    [--repo <manifold-checkout>] [--target <triple>] [--no-web-build] [--json]
-  manifold init     <dir> [--effect | --instrument]
+  manifold export   <device.js | export.json> [--out <dir>] [--format clap,vst3,auv2,auv3]
+                    [--standalone] [--editor auto|native|webview] [--repo <manifold-checkout>]
+                    [--target <triple>] [--no-web-build] [--json]
+  manifold init     <dir> [--effect | --instrument] [--web]
   manifold upgrade  [--check] [--force] [--version <x.y.z>] [--json]
 
 Run 'manifold <command> --help' for command options.`;

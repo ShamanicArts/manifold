@@ -4,7 +4,7 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-$project_root/target}"
 if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
-  echo "The first VST3 bundle target is Linux x86_64." >&2
+  echo "Use 'manifold export <device.js> --format vst3' on $(uname -s)/$(uname -m) (this legacy script packages Linux x86_64 only)." >&2
   exit 1
 fi
 

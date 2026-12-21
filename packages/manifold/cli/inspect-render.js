@@ -1,7 +1,7 @@
 // `manifold inspect` and `manifold render`: device summaries and headless renders.
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { lowerDevice } from '../device.js';
 import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from '../headless.js';
 import { inspectDeviceUi, inspectHtmlUi } from '../ui-perception.js';
@@ -143,6 +143,8 @@ export async function cmdInspect(positionals, flags) {
       if (!clean || /^(?:https?:|data:|\/\/)/.test(clean) || clean.includes('node_modules'))
         return null;
       const candidate = resolve(baseDir, clean);
+      const basePrefix = baseDir.endsWith(sep) ? baseDir : baseDir + sep;
+      if (candidate !== baseDir && !candidate.startsWith(basePrefix)) return null;
       if (!existsSync(candidate)) return null;
       try {
         return await readFile(candidate, 'utf8');

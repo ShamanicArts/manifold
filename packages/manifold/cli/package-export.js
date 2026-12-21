@@ -382,10 +382,11 @@ export async function cmdExport(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
       'Usage: manifold export <device.js | export.json> [options]\n' +
-        '  Compile a Manifold Device into native CLAP and/or VST3 plug-in bundles.\n' +
+        '  Compile a Manifold Device into native CLAP, VST3, AUv2, and/or AUv3 plug-in bundles.\n' +
         '  Works standalone from crates.io with zero repo clone, or inside a local Manifold checkout.\n' +
         '  --out <dir>               Output directory (default: ./manifold-export)\n' +
-        '  --format <clap,vst3>      Comma-separated formats to build (default: clap,vst3)\n' +
+        '  --format <clap,vst3,auv2,auv3> Comma-separated formats to build (default: clap,vst3)\n' +
+        '  --standalone              Build from crates.io even when invoked inside a Manifold checkout\n' +
         '  --repo <dir>              Optional local Manifold Rust workspace checkout (or MANIFOLD_REPO)\n' +
         '  --crates-version <ver>    Manifold crates.io version for standalone builds (default: package version)\n' +
         '  --target <triple>         Rust target triple (default: current host)\n' +

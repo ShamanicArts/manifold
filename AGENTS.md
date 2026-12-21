@@ -117,10 +117,9 @@ cargo check -p manifold-core --no-default-features
 
 ### Release Cycle Checklist (Mandatory on Every `vX.Y.Z` Release)
 Manifold distributes **Rust crates on crates.io** (`manifold-audio` + workspace crates) and **ONE unified JS/TS package on JSR (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`)** plus offline GitHub Release `.tgz` tarballs — **never** on npmjs.org. A release is **not** finished until every step below is done:
-1. Bump workspace `Cargo.toml`, internal crate dependency versions, `packages/manifold/package.json`, and `packages/manifold/jsr.json` to `X.Y.Z`.
-2. Update release version references across `README.md`, `docs/authoring.md`, `packages/manifold/README.md`, `skills/manifold/SKILL.md`, and `packages/manifold/SKILL.md` (keeping `skills/manifold` and `packages/manifold` byte-identical; never write bare `npx manifold` or imply npmjs.org publication).
-3. Run the verification checks above + `bunx jsr publish --dry-run --allow-dirty`, tag `vX.Y.Z`, push to `main` + tag (which automatically triggers `.github/workflows/publish-jsr.yml` via GitHub OIDC), and publish the GitHub Release with offline `.tgz` tarball + native Linux artifacts.
-4. Publish all 23 library crates to crates.io in topological order via `./scripts/publish-crates.sh` and verify `manifold-audio`, `manifold-core`, `manifold-clap`, `manifold-vst3`, `manifold-editor`, `manifold-ui`, and `manifold-native-gui` resolve at `X.Y.Z` on crates.io, and verify live `pnpm add jsr:@shamanicarts/manifold` resolves, renders audio, imports `@shamanicarts/manifold/ui`, and exports CLAP/VST3 standalone.
+1. Run `./scripts/release.sh js --push` for JS/CLI/UI-only releases (keeps `manifoldCratesVersion` pinned to `Cargo.toml`, skipping crates.io churn), or `./scripts/release.sh patch --push` (or `minor` / `X.Y.Z`) to bump both Rust crates and JS/JSR in lockstep.
+2. Pushing `vX.Y.Z` runs the full 4-job CI gate (`commit-attribution`, Linux `verify`, `verify-macos`, `verify-windows`) first in `.github/workflows/publish-jsr.yml`, then publishes `@shamanicarts/manifold` to JSR via OIDC, uploads `manifold.tgz` + `shamanicarts-manifold-X.Y.Z.tgz` to the GitHub Release, and publishes all 24 crates in 9 parallel topological waves via `./scripts/publish-crates.sh --no-verify` (when `CARGO_REGISTRY_TOKEN` is configured; or run `./scripts/publish-crates.sh --no-verify` locally).
+3. Keep `skills/manifold/SKILL.md` & `references/*` byte-identical to `packages/manifold/` and never imply npmjs.org publication.
 
 Write tests that verify real behavior someone depends on (audio output, state round-trip, real-time safety, port routing, rejection of invalid edits) — not brittle snapshots of incidental implementation details.
 
