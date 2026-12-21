@@ -17,7 +17,7 @@ Read focused references only when you need them:
 **Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`); JS/TS packages publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`), and the self-contained `manifold` CLI installs from GitHub Releases (`install.sh` / `manifold.tgz`) or Deno JSR — never run bare `npx manifold`.
 
 ```bash
-# CLI (self-contained, zero npmjs.org):
+# CLI (self-contained, zero npmjs.org; run `manifold upgrade` to update):
 curl -fsSL https://raw.githubusercontent.com/ShamanicArts/manifold/main/install.sh | sh
 # Cross-platform / Windows: npm i -g https://github.com/ShamanicArts/manifold/releases/latest/download/manifold.tgz
 # Deno (straight from JSR): deno install -gA -n manifold jsr:@shamanicarts/manifold/cli
@@ -26,8 +26,9 @@ curl -fsSL https://raw.githubusercontent.com/ShamanicArts/manifold/main/install.
 cargo add manifold-audio
 # Or full native UI + editor + CLAP/VST3 export: cargo add manifold-audio --features full
 
-# JavaScript / TypeScript library — from JSR (Deno, pnpm, Yarn, Bun — NOT on npmjs.org):
-pnpm add jsr:@shamanicarts/manifold
+# JavaScript / TypeScript library — from JSR (npm, pnpm, Yarn, Bun, Deno — NOT on npmjs.org):
+npx jsr add @shamanicarts/manifold
+# or pnpm: pnpm add jsr:@shamanicarts/manifold
 # or Bun:  bunx jsr add --bun @shamanicarts/manifold
 # or Yarn: yarn add jsr:@shamanicarts/manifold
 # or Deno: deno add jsr:@shamanicarts/manifold

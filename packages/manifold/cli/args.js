@@ -132,6 +132,7 @@ export function parseArgs(argv) {
             'no-editor',
             'confined',
             'check',
+            'force',
             'install',
             'ui',
             'propose-layouts',

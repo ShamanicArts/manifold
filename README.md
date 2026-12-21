@@ -14,7 +14,7 @@ manifold preview my-synth
 manifold export my-synth/instrument.js
 ```
 
-`manifold` is self-contained (Rust/WASM core + all 11 DSP packs + 28-theme House UI kit + bundled WebView editor assets) — no monorepo clone and no `pnpm install` required to scaffold, preview, render, or export. `manifold export` compiles native CLAP and VST3 plug-ins directly against `manifold-clap` / `manifold-vst3` on crates.io (requires `rustc`/`cargo` on PATH).
+`manifold` is self-contained (Rust/WASM core + all 11 DSP packs + 28-theme House UI kit + bundled WebView editor assets) — no monorepo clone and no `pnpm install` required to scaffold, preview, render, or export. Run `manifold upgrade` anytime to update the CLI to the latest release. `manifold export` compiles native CLAP and VST3 plug-ins directly against `manifold-clap` / `manifold-vst3` on crates.io (requires `rustc`/`cargo` on PATH).
 
 ### Other Ways to Install
 
@@ -24,14 +24,15 @@ Manifold is **not published to npmjs.org — by design.**
   ```sh
   npm i -g https://github.com/ShamanicArts/manifold/releases/latest/download/manifold.tgz
   ```
-  *(Works one-off with `npx` or `pnpm dlx` on that same URL too.)*
+  *(Works one-off with `npx` or `pnpm dlx` on that same URL too; run `manifold upgrade` to update.)*
 - **CLI via Deno (straight from JSR):**
   ```sh
   deno install -gA -n manifold jsr:@shamanicarts/manifold/cli
   ```
-- **JS/TS library ([JSR](https://jsr.io/@shamanicarts/manifold) — one package with engine, 11 packs, and `@shamanicarts/manifold/ui*`):**
+- **JS/TS library ([JSR](https://jsr.io/@shamanicarts/manifold) — one package with engine, 11 packs, and `@shamanicarts/manifold/ui*`; regular `npm update` / `pnpm update` / `yarn up` / `bun update` work as normal):**
   ```sh
-  pnpm add jsr:@shamanicarts/manifold
+  npx jsr add @shamanicarts/manifold
+  # or pnpm: pnpm add jsr:@shamanicarts/manifold
   # or Bun:  bunx jsr add --bun @shamanicarts/manifold
   # or Yarn: yarn add jsr:@shamanicarts/manifold
   # or Deno: deno add jsr:@shamanicarts/manifold
