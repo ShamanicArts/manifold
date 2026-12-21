@@ -1,10 +1,6 @@
 // @ts-self-types="./custom-view.d.ts"
 import { presentationControls } from './presentation-controls.js';
-import {
-  evaluateSource,
-  projectFileDataUrl,
-  validateWebView,
-} from '@shamanicarts/manifold/presentation';
+import { evaluateSource, projectFileDataUrl, validateWebView } from '../presentation.js';
 
 /** Mount authored web code over the existing project; modules are host supplied. */
 export async function mountCustomView(

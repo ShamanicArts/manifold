@@ -138,13 +138,14 @@ Presets automatically flow into:
   browser: `Topic: Browser Hosting & Manifold House UI Kit
 ==============================================
 
-  import '@shamanicarts/manifold-ui-web/project-view.css'; // imports manifold-ui.css
   import { startInstrument, startEffect } from '@shamanicarts/manifold/browser';
   import {
     MANIFOLD_PALETTE,
+    injectManifoldStyles,
     mountDeviceView,
     mountSettingsPanel,
-  } from '@shamanicarts/manifold-ui-web';
+  } from '@shamanicarts/manifold/ui';
+  injectManifoldStyles();
 
   // Always call inside a trusted click / touchend / keydown gesture (avoid touch pointerdown):
   const player = await startInstrument(synth);

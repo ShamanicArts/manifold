@@ -11,7 +11,7 @@ import {
   saveProjectPackage,
   readProjectPackage,
 } from '@shamanicarts/manifold/package';
-import { mountCustomView } from '@shamanicarts/manifold-ui-web/custom-view';
+import { mountCustomView } from '@shamanicarts/manifold/ui/custom-view';
 import { pluginRuntime } from '../src/plugin-runtime.js';
 import orbit from '../../packages/manifold/examples/orbit.js';
 

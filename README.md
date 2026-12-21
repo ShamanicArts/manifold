@@ -15,7 +15,7 @@ It is also a different philosophy for how audio plug-ins and instruments are put
 - **Pure MIT-licensed Rust at the core** (`crates/manifold-core` — zero pack dependencies!), with a lean `~429 KiB` core (`manifold.wasm`, 66 core primitives, 39 generic exports) plus **11 modular `.wasm` DSP packs** (`fx`, `synth`, `spatial`, `daw`, `compose`, `spectral`, `main`, `sampler`, `looper`, `tape`, `analysis`) running through one unified `manifold-node-v1` port across Wasm, native Rust, CLAP, VST3, AUv2, and AUv3 — **151 real-time-safe DSP primitives** total (First-Order Ambisonics 3D spatialization over single-wire `SignalKind::Ambisonics`, DAW channel strips / bus mixer / MIDI clips / automation / EBU R128 loudness, true stereo partitioned convolution reverb, OTT multiband dynamics, 20-band vocoder, bowed-string / membrane-drum / chaotic attractor synths, Euclidean / Turing Machine / chord-engine / Markov / microtonal Scala composition nodes, analog filters, thru-zero FM, wavefolders, 8-channel Jot FDN reverb tanks, phase vocoders, granulators, and varispeed tape/loopers).
 - **[Custom DSP nodes](docs/custom-nodes.md) & opt-in [`manifold-faust`](crates/manifold-faust/README.md):** implement `CustomNode` against the lightweight `manifold-node` crate, compile a standalone dynamic `.wasm` module with stable Rust (`export_node_module!`), or bridge Faust-compiled Rust DSP (`faust -lang rust`) via the pure-MIT `manifold-faust` adapter crate — zero GPL/LGPL dependencies in Manifold core — and load it straight into stock `manifold.wasm`, `manifold-prepared.wasm`, headless Node (`./node_modules/.bin/manifold render --module`), or native CLAP/VST3/AUv3 hosts.
 - **High-level JS/TS when you want speed, Rust when you want raw performance.** Declare graphs, controls, MPE polyphony (`poly`), modular racks (`createRack`), and UI faces in plain JS/TS (or directly in Rust). Every graph is compiled and allocated **off** the audio thread and swapped atomically across a lock-free boundary, with a SharedArrayBuffer SPSC ring for sub-millisecond AudioWorklet MIDI/parameter delivery, 64-sample sub-block modulation, single-sample `feedbackZone` loops, and exact PDC latency reporting.
-- **Built to embed and talk to everything else.** The exact same engine runs in a browser `AudioWorklet` (WebAssembly), inside inline HTML widgets, wired up to Three.js or WebGL, inside live-coding tools, in standalone desktop apps, and in native **CLAP** (MIT), **VST3**, **AUv2**, and **macOS AUv3** (`auval`-validated, App Sandbox–compliant) plug-ins — with a **zero-WebView native egui GUI** (`manifold-ui` + `manifold-native-gui` with native OS AccessKit screen-reader support for VoiceOver, NVDA, Narrator, and Orca) alongside the zero-dependency 28-theme browser House UI kit (`@shamanicarts/manifold-ui-web`).
+- **Built to embed and talk to everything else.** The exact same engine runs in a browser `AudioWorklet` (WebAssembly), inside inline HTML widgets, wired up to Three.js or WebGL, inside live-coding tools, in standalone desktop apps, and in native **CLAP** (MIT), **VST3**, **AUv2**, and **macOS AUv3** (`auval`-validated, App Sandbox–compliant) plug-ins — with a **zero-WebView native egui GUI** (`manifold-ui` + `manifold-native-gui` with native OS AccessKit screen-reader support for VoiceOver, NVDA, Narrator, and Orca) alongside the zero-dependency 28-theme browser House UI kit (`@shamanicarts/manifold/ui`).
 
 ---
 
@@ -72,7 +72,7 @@ setTimeout(() => player.noteOff(60), 500);
 
 Pass `{ output: analyser }` to use your own Web Audio routing. Call `await player.close()` during teardown. For effects, use `startEffect(effect, { input: source })` from the same browser entry point. See the [browser examples and required headers](packages/manifold/README.md#play-an-instrument-on-a-website).
 
-Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold-ui-web` (`mountDeviceView(el, synth, player)`) renders the full grouped control surface, live readouts, reactive curves, and keyboard directly from the script — or hook `player.values` + `player.onControl` straight into React (`useSyncExternalStore`), Solid, Canvas, or Three.js.
+Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold/ui` (`mountDeviceView(el, synth, player)`) renders the full grouped control surface, live readouts, reactive curves, and keyboard directly from the script — or hook `player.values` + `player.onControl` straight into React (`useSyncExternalStore`), Solid, Canvas, or Three.js.
 
 ---
 
@@ -90,39 +90,38 @@ The same arrays work with `renderDevice(synth, { seconds: 3, notes, automation }
 ## Install & Ship Targets
 
 **Distribution policy:** Manifold is **not published to npmjs.org — by design.**
-- **Rust crates** publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`).
-- **JavaScript / TypeScript packages** publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold` & `jsr:@shamanicarts/manifold-ui-web`) with Deno, pnpm, Yarn, and Bun support — plus offline `.tgz` tarballs on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.
+- **Rust:** **one** umbrella crate on **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`, plus optional features like `--features ui,native-gui` or `--features full`).
+- **JavaScript / TypeScript:** **one** unified package on **[JSR](https://jsr.io/@shamanicarts/manifold)** (`jsr:@shamanicarts/manifold`) containing the Rust/WASM engine, all 11 DSP packs, the CLI, and the entire accessible UI kit (`@shamanicarts/manifold/ui*`). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.
 
-You don't need to clone or run Manifold's local dev server to use it as a library. Pick whichever ecosystem you work in:
+You don't need to clone or run Manifold's local dev server to use it as a library.
 
 ### Rust (Cargo / crates.io)
 ```sh
 # Batteries-included umbrella crate (core graph engine + all 10 official DSP packs):
 cargo add manifold-audio
 
-# Pick specific packs or enable native host + accessible egui UI crates:
-cargo add manifold-audio --no-default-features --features fx,synth,spatial
+# Enable native accessible egui UI (VoiceOver, NVDA, Narrator, Orca) or full host stack:
+cargo add manifold-audio --features ui,native-gui
 cargo add manifold-audio --features full
-cargo add manifold-ui manifold-native-gui
 
-# Zero-pack minimal core or custom-node contract only:
+# Or pick specific packs / zero-pack core:
+cargo add manifold-audio --no-default-features --features fx,synth,spatial
 cargo add manifold-core
-cargo add manifold-node
 ```
 
-### JavaScript / TypeScript (JSR — Deno, pnpm, Yarn, Bun — NOT on npmjs.org)
+### JavaScript / TypeScript (JSR — ONE package — Deno, pnpm, Yarn, Bun — NOT on npmjs.org)
 ```sh
 # Deno:
-deno add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+deno add jsr:@shamanicarts/manifold
 
 # pnpm (10.9+ native JSR):
-pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+pnpm add jsr:@shamanicarts/manifold
 
 # Yarn (4.9+ native JSR):
-yarn add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+yarn add jsr:@shamanicarts/manifold
 
 # Bun:
-bunx jsr add --bun @shamanicarts/manifold @shamanicarts/manifold-ui-web
+bunx jsr add --bun @shamanicarts/manifold
 
 # Run the local CLI directly (never queries npmjs.org):
 node ./node_modules/@shamanicarts/manifold/cli.js init my-synth --instrument --web
@@ -130,9 +129,8 @@ node ./node_modules/@shamanicarts/manifold/cli.js init my-synth --instrument --w
 ```
 
 ### Offline Release Artifacts (GitHub Releases)
-Prebuilt `.tgz` tarballs and native Linux plug-in binaries are also published on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.20):
-- `shamanicarts-manifold-0.2.20.tgz` — JS/TS engine, local `manifold` CLI (`init`, `describe`, `packs`, `inspect`, `render`, `preview`, `package`, `export`), lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 11 modular `.wasm` DSP packs (151 primitives), and `SKILL.md` + visual references
-- `shamanicarts-manifold-ui-web-0.2.20.tgz` — zero-dependency 28-theme Manifold House UI kit (~40 accessible, touch-ready studio primitives: sliders, knobs, scopes, FFT+waterfall, vectorscope, ADSR/EQ/LFO/wavetable editors, mixer strips, patchbay, rack, keyboard, `createBindings` + `audioTap`, `/styles`, `/a11y`, `/icons`)
+Prebuilt `.tgz` tarballs and native Linux plug-in binaries are also published on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases):
+- `shamanicarts-manifold-<version>.tgz` — unified JS/TS engine, 28-theme accessible House UI kit (`@shamanicarts/manifold/ui*`), local `manifold` CLI, lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 11 modular `.wasm` DSP packs (151 primitives), and `SKILL.md` + visual references
 
 | Target | How you run or export it |
 |---|---|
@@ -169,7 +167,6 @@ Requires Rust (`rustup target add wasm32-unknown-unknown`) and Node 24+:
 ```sh
 ./scripts/build-wasm.sh
 npm --prefix packages/manifold ci
-npm --prefix packages/manifold-ui-web ci
 npm --prefix web install
 npm --prefix web run dev
 ```
@@ -190,9 +187,8 @@ The audio-thread guarantee is enforced at the crate boundary:
   - `manifold-native`, `manifold-plugin-host`, `manifold-clap`, `manifold-vst3`, `manifold-auv3`, `manifold-editor` — native audio preparation, shared lock-free plug-in host runtime, thin CLAP / VST3 / macOS AUv3 format adapters, and WebView editor host.
   - `manifold-ui` & `manifold-native-gui` — presentation-only `egui` client + zero-WebView CPU-rasterized native plug-in view with OS AccessKit screen-reader adapters across all three desktop OSes (X11 + AT-SPI2 on Linux, Retina Cocoa `NSView` + NSAccessibility on macOS CLAP/VST3/AUv3, Win32 `HWND` + UIA on Windows CLAP/VST3; WebView `manifold-editor` is strictly opt-in).
   - `manifold-services` — OSC / TCP / UDP / Link clock adapters (strictly off the audio thread).
-- **JS/TS packages (`packages/`, published to [JSR](https://jsr.io/@shamanicarts) — NOT on npmjs.org):**
-  - `@shamanicarts/manifold` (lean core `.wasm` + 11 on-demand packs + local `manifold` CLI + `SKILL.md`) — `createDevice`, `createEffect`, `createInstrument`, `createRack`, `createReverbEngine`, `createDelayEngine`, `defineCustomNode`, `BrowserDeviceHost`, `BrowserGraphHost`, `LiveProjectRuntime`, `GraphWorkspace`, and confined PsychoScript runner.
-  - `@shamanicarts/manifold-ui-web` — optional zero-dependency 28-theme studio UI kit (`mountDeviceView`, `mountProjectView`, `mountRack`, `mountGridSurface`, `createBindings`, `audioTap`, `mountCompactSlider`, `mountKnob`, `mountOscilloscope`, `mountSpectrum`, `mountVectorscope`, `mountKeyboard`, `/a11y`, `/icons`, and ~30 more studio widgets).
+- **JS/TS package (`packages/manifold`, published to [JSR](https://jsr.io/@shamanicarts/manifold) — NOT on npmjs.org):**
+  - `@shamanicarts/manifold` (lean core `.wasm` + 11 on-demand packs + local `manifold` CLI + `SKILL.md` + built-in 28-theme zero-dependency UI kit under `@shamanicarts/manifold/ui*`) — `createDevice`, `createEffect`, `createInstrument`, `createRack`, `createReverbEngine`, `createDelayEngine`, `defineCustomNode`, `BrowserDeviceHost`, `BrowserGraphHost`, `LiveProjectRuntime`, `GraphWorkspace`, confined PsychoScript runner, and `mountDeviceView`, `mountProjectView`, `mountRack`, `mountGridSurface`, `createBindings`, `injectManifoldStyles`, `mountCompactSlider`, `mountKnob`, `mountOscilloscope`, `mountSpectrum`, `mountVectorscope`, `mountKeyboard`, `/ui/a11y`, `/ui/icons`, and ~30 more studio widgets.
 
 ### Verification
 

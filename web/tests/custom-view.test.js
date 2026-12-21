@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { LiveProjectRuntime } from 'manifold/live-project';
 import { replaceWebViewSource } from '../../packages/manifold/web-view.js';
 import { getProgram } from '../../packages/manifold/examples/primitive-library.mjs';
-import { mountCustomView } from '@manifold/ui-web/custom-view';
+import { mountCustomView } from '@shamanicarts/manifold/ui/custom-view';
 
 test('custom view source follows accepted edits, undo and cold recall; malformed edits never reach audio', async () => {
   let replacements = 0;

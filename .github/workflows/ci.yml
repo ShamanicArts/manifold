@@ -106,7 +106,6 @@ jobs:
       - name: Install JS packages
         run: |
           npm --prefix packages/manifold ci --no-audit --no-fund
-          npm --prefix packages/manifold-ui-web ci --no-audit --no-fund
           npm --prefix web install --no-audit --no-fund
 
       - name: Prettier formatting

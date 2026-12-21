@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createParameterGesture } from '@shamanicarts/manifold-ui-web/parameter-gesture';
-import { mountDeviceView } from '@shamanicarts/manifold-ui-web/project-view';
+import { createParameterGesture } from '@shamanicarts/manifold/ui/parameter-gesture';
+import { mountDeviceView } from '@shamanicarts/manifold/ui/project-view';
 import { createEffect, lowPassFilter } from '@shamanicarts/manifold';
 
 test('program retirement waits for the latest coalesced pointer target',async()=>{

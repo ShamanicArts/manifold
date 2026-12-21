@@ -9,15 +9,15 @@ MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/nativ
 
 Full documentation, Rust crates on **[crates.io](https://crates.io/crates/manifold-audio)** (`manifold-audio`, `manifold-core`, `manifold-ui`, `manifold-native-gui`, `manifold-native`, `manifold-services`), and plug-in export scripts live at [github.com/ShamanicArts/manifold](https://github.com/ShamanicArts/manifold).
 
-## Install (JSR — Not on npmjs.org)
+## Install (JSR — ONE Package — Not on npmjs.org)
 
-Manifold is **not published to npmjs.org**. Install from **[JSR](https://jsr.io/@shamanicarts/manifold)** using Deno, pnpm, Yarn, or Bun:
+Manifold is **not published to npmjs.org**. Install the single unified package from **[JSR](https://jsr.io/@shamanicarts/manifold)** (includes the Rust/WASM engine, all 11 DSP packs, the CLI, and the entire UI kit under `@shamanicarts/manifold/ui*`):
 
 ```sh
-pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
-# or Bun:  bunx jsr add --bun @shamanicarts/manifold @shamanicarts/manifold-ui-web
-# or Yarn: yarn add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
-# or Deno: deno add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+pnpm add jsr:@shamanicarts/manifold
+# or Bun:  bunx jsr add --bun @shamanicarts/manifold
+# or Yarn: yarn add jsr:@shamanicarts/manifold
+# or Deno: deno add jsr:@shamanicarts/manifold
 ```
 
 Offline `.tgz` tarballs are also available on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases).
@@ -137,7 +137,8 @@ Use `createDevicePackage(player)` to carry accepted browser edits and the author
 | `@shamanicarts/manifold/package` | `createDevicePackage`, `readProjectPackage`, `saveProjectPackage`, `createPluginExportManifest` — portable device packages and plug-in export manifests |
 | `@shamanicarts/manifold/catalog` | `PORT_CATALOG` — the generated port/parameter catalog of every Rust primitive |
 | `@shamanicarts/manifold/visual-primitives` | Presentation-side visual primitives (image frames, transforms, layers) for composition views |
-| `@shamanicarts/manifold/presentation` | Project, file and view helpers a UI host needs (`evaluateProjectModules`, `projectFileDataUrl`, `validateWebView`, `WORKSPACE_TYPES`, …); used by `@shamanicarts/manifold-ui-web` |
+| `@shamanicarts/manifold/presentation` | Project, file and view helpers a UI host needs (`evaluateProjectModules`, `projectFileDataUrl`, `validateWebView`, `WORKSPACE_TYPES`, …) |
+| `@shamanicarts/manifold/ui` | Built-in zero-dependency 28-theme House UI kit (`mountDeviceView`, `mountProjectView`, `injectManifoldStyles`, `applyTheme`, `mountRack`, `mountGridSurface`, `createBindings`, `mountCompactSlider`, `mountKnob`, `mountKeyboard`, plus subpaths `/ui/styles`, `/ui/theme`, `/ui/widgets`, `/ui/a11y`, `/ui/icons`, `/ui/touch-drag`, `/ui/dsp-widgets`, `/ui/daw-widgets`, `/ui/audition-bar`, etc.) |
 
 Only these subpaths (plus `./SKILL.md`) are exported; every other module in the package is internal.
 
@@ -153,9 +154,9 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-## Companion UI Kit
+## Built-in UI Kit (`@shamanicarts/manifold/ui`)
 
-Pair with `@shamanicarts/manifold-ui-web`: `mountDeviceView(el, device, player)` renders a started device's live face declared by `device.present((ui, live) => ...)` (or its controls by group); `mountCompactSlider` and `mountControlPanel` are there for bespoke faces. Players also expose `values`, `controls`, `setControls` and `onControl` for React, Solid or Canvas UIs.
+Everything ships in this single package — import `injectManifoldStyles` and `mountDeviceView` from `@shamanicarts/manifold/ui` to render a started device's live face declared by `device.present((ui, live) => ...)` (or its controls by group), or use `mountCompactSlider`, `mountKnob`, and `mountControlPanel` for bespoke faces. Players also expose `values`, `controls`, `setControls`, and `onControl` for React, Solid, or Canvas UIs.
 
 ## License
 

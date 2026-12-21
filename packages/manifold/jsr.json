@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.21",
+  "version": "0.2.22",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
@@ -20,7 +20,38 @@
     "./rack": "./rack.js",
     "./ui-perception": "./ui-perception.js",
     "./ui-propose": "./ui-propose.js",
-    "./cli": "./cli.js"
+    "./cli": "./cli.js",
+    "./ui": "./ui/index.js",
+    "./ui/filter": "./ui/filter.js",
+    "./ui/slider": "./ui/compact-slider.js",
+    "./ui/dropdown": "./ui/dropdown.js",
+    "./ui/widgets": "./ui/widgets.js",
+    "./ui/theme": "./ui/theme.js",
+    "./ui/dsp-widgets": "./ui/dsp-widgets.js",
+    "./ui/analysis-widgets": "./ui/analysis-widgets.js",
+    "./ui/mixing-widgets": "./ui/mixing-widgets.js",
+    "./ui/synth-widgets": "./ui/synth-widgets.js",
+    "./ui/workflow-widgets": "./ui/workflow-widgets.js",
+    "./ui/sampler-widgets": "./ui/sampler-widgets.js",
+    "./ui/scope-widgets": "./ui/scope-widgets.js",
+    "./ui/generative-widgets": "./ui/generative-widgets.js",
+    "./ui/daw-widgets": "./ui/daw-widgets.js",
+    "./ui/chord-pads": "./ui/chord-pads.js",
+    "./ui/audition-bar": "./ui/audition-bar.js",
+    "./ui/touch-drag": "./ui/touch-drag.js",
+    "./ui/icons": "./ui/icons.js",
+    "./ui/a11y": "./ui/a11y.js",
+    "./ui/styles": "./ui/styles.js",
+    "./ui/bind": "./ui/bind.js",
+    "./ui/grid": "./ui/grid.js",
+    "./ui/rack": "./ui/rack.js",
+    "./ui/project-view": "./ui/project-view.js",
+    "./ui/parameter-gesture": "./ui/parameter-gesture.js",
+    "./ui/custom-view": "./ui/custom-view.js",
+    "./ui/control-panel": "./ui/control-panel.js",
+    "./ui/diegetic": "./ui/diegetic.js",
+    "./ui/composition-view": "./ui/composition-view.js",
+    "./ui/gesture-commits": "./ui/gesture-commits.js"
   },
   "publish": {
     "include": [
@@ -144,7 +175,8 @@
       "ui-propose.js",
       "ui-propose.d.ts",
       "jsr.json",
-      "package.json"
+      "package.json",
+      "ui"
     ]
   }
 }

@@ -2,7 +2,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/600.css';
 import '@fontsource-variable/ibm-plex-sans';
 import '@fontsource-variable/space-grotesk';
-import '@shamanicarts/manifold-ui-web/project-view.css';
+import '@shamanicarts/manifold/ui/project-view.css';
 
 import { EditorView, basicSetup } from 'codemirror';
 import { Compartment, EditorState, Prec, StateEffect, StateField } from '@codemirror/state';
@@ -16,7 +16,7 @@ import { autocompletion } from '@codemirror/autocomplete';
 import * as manifoldApi from '@shamanicarts/manifold';
 import { LiveProjectRuntime } from '@shamanicarts/manifold/live-project';
 import { BrowserGraphHost } from '@shamanicarts/manifold/browser';
-import { mountProjectView } from '@shamanicarts/manifold-ui-web/project-view';
+import { mountProjectView } from '@shamanicarts/manifold/ui/project-view';
 
 import manifoldSkillMd from '../../skills/manifold/SKILL.md?raw';
 import reactiveToneSource from '../../packages/manifold/examples/reactive-tone.js?raw';
@@ -539,7 +539,7 @@ function hasMidiInput() {
   return Boolean(runtime?.project?.signal?.nodes?.some((n) => n.type === 'midi-input'));
 }
 
-// --- Real Manifold Device Face via @shamanicarts/manifold-ui-web/project-view ---
+// --- Real Manifold Device Face via @shamanicarts/manifold/ui/project-view ---
 function remountDeviceFace() {
   projectView?.destroy?.();
   projectView = null;
@@ -1113,7 +1113,7 @@ async function runConsoleCommand(raw) {
   if (cmd === 'skill') {
     btnCopySkill.click();
     logLine(
-      'Install directly without dev server: npm install @shamanicarts/manifold @shamanicarts/manifold-ui-web',
+      'Install directly from JSR: pnpm add jsr:@shamanicarts/manifold (or bunx jsr add --bun @shamanicarts/manifold)',
       { tag: 'SKILL', cls: 'dim' },
     );
     logLine(
@@ -1258,7 +1258,7 @@ PRESETS.forEach((p, idx) => {
 
 // Boot initial preset + concise welcome line
 logLine(
-  'Manifold experiment bench ready. Device Face above is rendered live from the ES module via @shamanicarts/manifold-ui-web/project-view.',
+  'Manifold experiment bench ready. Device Face above is rendered live from the ES module via @shamanicarts/manifold/ui/project-view.',
   { tag: 'INFO', cls: 'dim' },
 );
 logLine(

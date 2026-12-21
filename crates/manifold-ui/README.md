@@ -30,7 +30,7 @@ For a standalone desktop window shell powered by `eframe`, keep the default `app
 cargo add manifold-ui
 ```
 
-*(Looking for the browser UI kit instead? See [`packages/manifold-ui-web/README.md`](../../packages/manifold-ui-web/README.md) — distributed via GitHub Release tarballs, not npmjs.org.)*
+*(Using JavaScript / TypeScript instead? The same UI model ships inside the single `@shamanicarts/manifold` package on [JSR](https://jsr.io/@shamanicarts/manifold) under `@shamanicarts/manifold/ui` — not on npmjs.org.)*
 
 ## Accessibility & Keyboard Controls
 

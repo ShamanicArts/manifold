@@ -1,7 +1,7 @@
-import { mountCustomView } from '@shamanicarts/manifold-ui-web/custom-view';
-import { mountProjectView } from '@shamanicarts/manifold-ui-web/project-view';
-import { applyTheme } from '@shamanicarts/manifold-ui-web/theme';
-import '@shamanicarts/manifold-ui-web/project-view.css';
+import { mountCustomView } from '@shamanicarts/manifold/ui/custom-view';
+import { mountProjectView } from '@shamanicarts/manifold/ui/project-view';
+import { applyTheme } from '@shamanicarts/manifold/ui/theme';
+import '@shamanicarts/manifold/ui/project-view.css';
 import { pluginRuntime } from './plugin-runtime.js';
 import { editorModules } from '../editor-modules.js';
 

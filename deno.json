@@ -1,18 +1,15 @@
 {
   "compilerOptions": {
-    "lib": ["deno.window", "dom", "dom.iterable"]
+    "lib": [
+      "deno.window",
+      "dom",
+      "dom.iterable"
+    ]
   },
   "imports": {
-    "@shamanicarts/manifold": "jsr:@shamanicarts/manifold@^0.2.21",
-    "@shamanicarts/manifold/browser": "jsr:@shamanicarts/manifold@^0.2.21/browser",
-    "@shamanicarts/manifold/graph": "jsr:@shamanicarts/manifold@^0.2.21/graph",
-    "@shamanicarts/manifold/live-project": "jsr:@shamanicarts/manifold@^0.2.21/live-project",
-    "@shamanicarts/manifold/presentation": "jsr:@shamanicarts/manifold@^0.2.21/presentation",
-    "@shamanicarts/manifold/visual-primitives": "jsr:@shamanicarts/manifold@^0.2.21/visual-primitives",
     "acorn": "npm:acorn@8.15.0"
   },
   "workspace": [
-    "./packages/manifold",
-    "./packages/manifold-ui-web"
+    "./packages/manifold"
   ]
 }

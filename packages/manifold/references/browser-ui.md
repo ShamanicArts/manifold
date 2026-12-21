@@ -2,7 +2,7 @@
 
 ## 1. Quickest Browser Hosting (`startInstrument` & `startEffect`)
 
-Call `startInstrument`, `startEffect`, or `createAudioSession().unlock()` inside a **trusted activation gesture** (`click`, `touchend`, or `keydown` — avoid touch `pointerdown`, which Chrome Android does not treat as a user activation). On mobile, call `preloadDevice(device)` on page load so `.wasm` packs compile before the user taps Play, pass `onBeforePlay` to `mountAuditionBar`, and wrap any custom drag canvas with `bindContinuousDrag(el, ...)` / `enableTouchSurface(el)` from `@shamanicarts/manifold-ui-web` so touch drags never get hijacked by page scroll. If `AudioContext.resume()` is blocked by browser autoplay policy (e.g., synthetic `.click()`), `startInstrument` and `startEffect` reject clearly instead of hanging.
+Call `startInstrument`, `startEffect`, or `createAudioSession().unlock()` inside a **trusted activation gesture** (`click`, `touchend`, or `keydown` — avoid touch `pointerdown`, which Chrome Android does not treat as a user activation). On mobile, call `preloadDevice(device)` on page load so `.wasm` packs compile before the user taps Play, pass `onBeforePlay` to `mountAuditionBar`, and wrap any custom drag canvas with `bindContinuousDrag(el, ...)` / `enableTouchSurface(el)` from `@shamanicarts/manifold/ui` so touch drags never get hijacked by page scroll. If `AudioContext.resume()` is blocked by browser autoplay policy (e.g., synthetic `.click()`), `startInstrument` and `startEffect` reject clearly instead of hanging.
 
 ```js
 import { startInstrument, startEffect } from '@shamanicarts/manifold/browser';
@@ -39,8 +39,8 @@ await fxPlayer.setControl(drive, 6.0);
 **The device's own face, live, in one call:**
 
 ```js
-import '@shamanicarts/manifold-ui-web/project-view.css';
-import { mountDeviceView } from '@shamanicarts/manifold-ui-web';
+import '@shamanicarts/manifold/ui/project-view.css';
+import { mountDeviceView } from '@shamanicarts/manifold/ui';
 
 const view = mountDeviceView(panelEl, synth, player); // synth.present(ui, live) or its controls by group, + keyboard
 // view.update() repaints; view.dispose() unmounts
@@ -120,33 +120,33 @@ When serving plain HTML without a bundler:
     "@shamanicarts/manifold/browser": "/node_modules/@shamanicarts/manifold/browser.js",
     "@shamanicarts/manifold/graph": "/node_modules/@shamanicarts/manifold/graph.js",
     "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
-    "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
-    "@shamanicarts/manifold-ui-web/theme": "/node_modules/@shamanicarts/manifold-ui-web/theme.js",
-    "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
-    "@shamanicarts/manifold-ui-web/dsp-widgets": "/node_modules/@shamanicarts/manifold-ui-web/dsp-widgets.js",
-    "@shamanicarts/manifold-ui-web/analysis-widgets": "/node_modules/@shamanicarts/manifold-ui-web/analysis-widgets.js",
-    "@shamanicarts/manifold-ui-web/mixing-widgets": "/node_modules/@shamanicarts/manifold-ui-web/mixing-widgets.js",
-    "@shamanicarts/manifold-ui-web/synth-widgets": "/node_modules/@shamanicarts/manifold-ui-web/synth-widgets.js",
-    "@shamanicarts/manifold-ui-web/workflow-widgets": "/node_modules/@shamanicarts/manifold-ui-web/workflow-widgets.js",
-    "@shamanicarts/manifold-ui-web/sampler-widgets": "/node_modules/@shamanicarts/manifold-ui-web/sampler-widgets.js",
-    "@shamanicarts/manifold-ui-web/scope-widgets": "/node_modules/@shamanicarts/manifold-ui-web/scope-widgets.js",
-    "@shamanicarts/manifold-ui-web/generative-widgets": "/node_modules/@shamanicarts/manifold-ui-web/generative-widgets.js",
-    "@shamanicarts/manifold-ui-web/bind": "/node_modules/@shamanicarts/manifold-ui-web/bind.js",
-    "@shamanicarts/manifold-ui-web/grid": "/node_modules/@shamanicarts/manifold-ui-web/grid.js",
-    "@shamanicarts/manifold-ui-web/rack": "/node_modules/@shamanicarts/manifold-ui-web/rack.js",
-    "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
-    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
-    "@shamanicarts/manifold-ui-web/diegetic": "/node_modules/@shamanicarts/manifold-ui-web/diegetic.js",
-    "@shamanicarts/manifold-ui-web/control-panel": "/node_modules/@shamanicarts/manifold-ui-web/control-panel.js",
-    "@shamanicarts/manifold-ui-web/icons": "/node_modules/@shamanicarts/manifold-ui-web/icons.js",
-    "@shamanicarts/manifold-ui-web/a11y": "/node_modules/@shamanicarts/manifold-ui-web/a11y.js"
+    "@shamanicarts/manifold/ui": "/node_modules/@shamanicarts/manifold/ui/index.js",
+    "@shamanicarts/manifold/ui/theme": "/node_modules/@shamanicarts/manifold/ui/theme.js",
+    "@shamanicarts/manifold/ui/widgets": "/node_modules/@shamanicarts/manifold/ui/widgets.js",
+    "@shamanicarts/manifold/ui/dsp-widgets": "/node_modules/@shamanicarts/manifold/ui/dsp-widgets.js",
+    "@shamanicarts/manifold/ui/analysis-widgets": "/node_modules/@shamanicarts/manifold/ui/analysis-widgets.js",
+    "@shamanicarts/manifold/ui/mixing-widgets": "/node_modules/@shamanicarts/manifold/ui/mixing-widgets.js",
+    "@shamanicarts/manifold/ui/synth-widgets": "/node_modules/@shamanicarts/manifold/ui/synth-widgets.js",
+    "@shamanicarts/manifold/ui/workflow-widgets": "/node_modules/@shamanicarts/manifold/ui/workflow-widgets.js",
+    "@shamanicarts/manifold/ui/sampler-widgets": "/node_modules/@shamanicarts/manifold/ui/sampler-widgets.js",
+    "@shamanicarts/manifold/ui/scope-widgets": "/node_modules/@shamanicarts/manifold/ui/scope-widgets.js",
+    "@shamanicarts/manifold/ui/generative-widgets": "/node_modules/@shamanicarts/manifold/ui/generative-widgets.js",
+    "@shamanicarts/manifold/ui/bind": "/node_modules/@shamanicarts/manifold/ui/bind.js",
+    "@shamanicarts/manifold/ui/grid": "/node_modules/@shamanicarts/manifold/ui/grid.js",
+    "@shamanicarts/manifold/ui/rack": "/node_modules/@shamanicarts/manifold/ui/rack.js",
+    "@shamanicarts/manifold/ui/slider": "/node_modules/@shamanicarts/manifold/ui/compact-slider.js",
+    "@shamanicarts/manifold/ui/dropdown": "/node_modules/@shamanicarts/manifold/ui/dropdown.js",
+    "@shamanicarts/manifold/ui/diegetic": "/node_modules/@shamanicarts/manifold/ui/diegetic.js",
+    "@shamanicarts/manifold/ui/control-panel": "/node_modules/@shamanicarts/manifold/ui/control-panel.js",
+    "@shamanicarts/manifold/ui/icons": "/node_modules/@shamanicarts/manifold/ui/icons.js",
+    "@shamanicarts/manifold/ui/a11y": "/node_modules/@shamanicarts/manifold/ui/a11y.js"
   }
 }
 </script>
-<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold/ui/project-view.css">
 ```
 
-Importing `@shamanicarts/manifold-ui-web`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/bind`, `/grid`, `/rack`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
+Importing `@shamanicarts/manifold/ui`, `/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/bind`, `/grid`, `/rack`, `/diegetic`, or `/control-panel` requires **zero** extra bundler or `acorn` mapping (`acorn` is only loaded when you explicitly import `@shamanicarts/manifold/live-project` or `@shamanicarts/manifold/presentation` for live script editing).
 
 If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl, wasmUrl }` pointing to `worklet-processor.js` and `manifold.wasm`.
 
@@ -165,9 +165,9 @@ If self-hosting runtime assets elsewhere (or via Blob URLs), pass `{ workletUrl,
    - Both Browser and Native plug-ins support live presets, A/B compare, live theme switching, real-time stereo audio scope/FFT/vectorscope telemetry, and playable MIDI from composed pads and keyboards into the audio thread.
 2. **Opt-in Custom Web / Canvas / 3D Face (`device.webView({ role, height, dependencies, layout, source })`):**
    - Use ONLY when opting into external web technologies (Three.js, bespoke CSS/SVG/Canvas, diegetic 3D artwork like `packages/manifold/examples/orbit.js`) that should ship inside exported CLAP/VST3/AUv3 plug-ins (`manifold export device.js --editor auto` / `--editor webview`).
-   - All `@shamanicarts/manifold-ui-web` subpaths (`/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/daw-widgets`, `/chord-pads`, `/grid`, `/rack`, `/bind`, `/control-panel`, `/diegetic`, `/composition-view`) and `three` are resolved offline through `web/editor-modules.js` and bundled into the plug-in.
+   - All `@shamanicarts/manifold/ui` subpaths (`/theme`, `/widgets`, `/dsp-widgets`, `/analysis-widgets`, `/mixing-widgets`, `/synth-widgets`, `/workflow-widgets`, `/sampler-widgets`, `/scope-widgets`, `/generative-widgets`, `/daw-widgets`, `/chord-pads`, `/grid`, `/rack`, `/bind`, `/control-panel`, `/diegetic`, `/composition-view`) and `three` are resolved offline through `web/editor-modules.js` and bundled into the plug-in.
 3. **Standalone browser apps (`index.html`):**
-   - If you are building a standalone browser page that is NOT exported as a native plug-in (or wrapping an app-level MIDI/sync shell around `mountDeviceView`), default to the **Manifold UI Kit** (`@shamanicarts/manifold-ui-web/project-view.css` + `@shamanicarts/manifold-ui-web`) for **every control on the page**. Never mix unstyled browser `<input type="range">`, raw radios/checkboxes, raw `<input type="number">`, or unstyled `<select>` elements alongside Manifold widgets.
+   - If you are building a standalone browser page that is NOT exported as a native plug-in (or wrapping an app-level MIDI/sync shell around `mountDeviceView`), default to the **Manifold UI Kit** (`@shamanicarts/manifold/ui/project-view.css` + `@shamanicarts/manifold/ui`) for **every control on the page**. Never mix unstyled browser `<input type="range">`, raw radios/checkboxes, raw `<input type="number">`, or unstyled `<select>` elements alongside Manifold widgets.
 
 ### Unified ThemeTokens & Skin Packs (`theme.js` / Rust `manifold_ui::theme`)
 
@@ -204,7 +204,7 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 | Live peak-hold level / gain-reduction meter | `mountMeter` (`.mf-meter`) | CSS width div |
 | Compact bottom-underlined settings / tool tabs | `mountTabs` (`.mf-tabs-wrap` + `bare: true` panels) | Hand-rolled tab divs |
 | Composed app-level settings panel | `mountSettingsPanel` (composes all controls above) | Hand-rolled `<form>` |
-| Interactive ADSR envelope graph | `mountAdsr` (`@shamanicarts/manifold-ui-web/dsp-widgets`) | Static SVG envelope |
+| Interactive ADSR envelope graph | `mountAdsr` (`@shamanicarts/manifold/ui/dsp-widgets`) | Static SVG envelope |
 | Interactive multi-band parametric EQ curve | `mountEq` / `mountFilterResponse` | Raw `<canvas>` |
 | Live LFO waveform / phase visualizer | `mountLfo` (`dsp-widgets`) | Raw `<canvas>` |
 | Sample / oscilloscope waveform display + scrub | `mountWaveform` (`dsp-widgets`) | Raw `<canvas>` |
@@ -243,20 +243,20 @@ Every Manifold widget (CSS chrome AND Canvas renderers, mirrored in Rust `crates
 
 ### Diegetic Artwork & Projected 3D Panels (Already Built-In)
 
-When an artist wants a **bespoke painted, skeuomorphic, or 3D instrument face** (like the bundled Orbit example), `@shamanicarts/manifold-ui-web` ships the renderer-neutral bridge:
-- **`@shamanicarts/manifold-ui-web/diegetic`:** `imagePixelPoint(x, y, imgW, imgH, worldW, worldH)`, `imagePixelRect(...)`, and `followTelemetry(current, target, dt, response)` map painted artwork pixel anchors onto world-space interactive controls bound to graph parameters.
-- **`@shamanicarts/manifold-ui-web/control-panel`:** `mountControlPanel` + `placeProjectedPanel(el, corners, { width, height })` project live accessible Manifold controls onto an angled 3D/artwork panel via CSS `matrix3d` homography.
+When an artist wants a **bespoke painted, skeuomorphic, or 3D instrument face** (like the bundled Orbit example), `@shamanicarts/manifold/ui` ships the renderer-neutral bridge:
+- **`@shamanicarts/manifold/ui/diegetic`:** `imagePixelPoint(x, y, imgW, imgH, worldW, worldH)`, `imagePixelRect(...)`, and `followTelemetry(current, target, dt, response)` map painted artwork pixel anchors onto world-space interactive controls bound to graph parameters.
+- **`@shamanicarts/manifold/ui/control-panel`:** `mountControlPanel` + `placeProjectedPanel(el, corners, { width, height })` project live accessible Manifold controls onto an angled 3D/artwork panel via CSS `matrix3d` homography.
 
 ### Quick Example: Theme + Settings + Live Device Face
 
 ```js
-import '@shamanicarts/manifold-ui-web/project-view.css';
+import '@shamanicarts/manifold/ui/project-view.css';
 import {
   applyTheme,
   mountDeviceView,
   mountSettingsPanel,
   mountTabs,
-} from '@shamanicarts/manifold-ui-web';
+} from '@shamanicarts/manifold/ui';
 
 // Optional: pick any built-in theme ('manifold-slate' | 'studio-charcoal' | 'eurorack' | 'daylight-lab' | 'phosphor')
 applyTheme(document.documentElement, 'studio-charcoal');
@@ -284,10 +284,10 @@ Unless the user explicitly asks for written documentation, lore, or a tutorial o
 - **Prefer `device.present(ui, live)` first** (and run `./node_modules/.bin/manifold inspect device.js --propose-layouts` to start from a balanced, prose-free chassis that renders 1:1 in Browser and Native `egui`).
 - **Use `.mf-app` on the root/body element:** `manifold-ui.css` automatically applies `user-select: none` (while keeping text inputs selectable), themed slim scrollbars (`scrollbar-width: thin` + `::-webkit-scrollbar`), and `:focus-visible` keyboard outlines. Never let dragging near knobs or plugin headers highlight text.
 - **Use exact `--mf-*` CSS tokens and functional `palette` props:** Always reference the real token names from `theme.js` (`--mf-bg`, `--mf-surface`, `--mf-surface-alt`, `--mf-surface-elevated`, `--mf-surface-well`, `--mf-control`, `--mf-border`, `--mf-radius-card`, `--mf-radius-control`, `--mf-font`, `--mf-mono` — **never** invent `--mf-surface-panel` or `--mf-radius-panel`, which silently break light/dark theme switching). Color-code functional sections with `palette: 'cyan' | 'amber' | 'violet' | 'pink' | 'green' | 'blue'` instead of making every knob monochrome `--mf-accent`.
-- **Never put color emoji in plugin UI, theme labels, or buttons:** Developers do not ship `☀`, `❄`, `🎲`, `🔒`, `✂`, or `🎛` emoji in instruments or theme dropdowns. Use monochrome geometric SVG icons from **`@shamanicarts/manifold-ui-web/icons`** (`iconSvg`, `createIcon`, `drawIcon`, or `mountButton(el, { icon: 'dice' })`) or concise text labels.
+- **Never put color emoji in plugin UI, theme labels, or buttons:** Developers do not ship `☀`, `❄`, `🎲`, `🔒`, `✂`, or `🎛` emoji in instruments or theme dropdowns. Use monochrome geometric SVG icons from **`@shamanicarts/manifold/ui/icons`** (`iconSvg`, `createIcon`, `drawIcon`, or `mountButton(el, { icon: 'dice' })`) or concise text labels.
 - **No `border-radius: 999px` pill/bubble button slop:** Respect `--mf-radius-control` (`2–4px`) and `--mf-radius-card` (`3–6px`). Reserve `border-radius: 50%` strictly for rotary dials and tiny status LEDs. Never squash knobs into `< 36px` slots.
 - **Never fake audio-thread playheads or meters with `Date.now()`:** Drive playheads, scopes, and level meters from real Rust/WASM telemetry (`host.getTransport()`, `host.readMeters(...)`, `host.readTap(...)`). Enable `idleSleep: true` on multi-slot FX chains and multi-track hosts.
-- **Accessibility is first-class:** `mountKnob`, `mountCompactSlider`, `mountDropdown`, and `mountPresetBar` expose `aria-valuetext`, keyboard shortcuts (`Arrow`, `PageUp/Down`, `Home/End`, `Backspace` reset, `Escape`), modal focus traps, and `aria-live` announcements via `@shamanicarts/manifold-ui-web/a11y` (`createAnnouncer`, `bindDialogFocus`). Add `aria-label` to any custom button/canvas.
+- **Accessibility is first-class:** `mountKnob`, `mountCompactSlider`, `mountDropdown`, and `mountPresetBar` expose `aria-valuetext`, keyboard shortcuts (`Arrow`, `PageUp/Down`, `Home/End`, `Backspace` reset, `Escape`), modal focus traps, and `aria-live` announcements via `@shamanicarts/manifold/ui/a11y` (`createAnnouncer`, `bindDialogFocus`). Add `aria-label` to any custom button/canvas.
 - **Keep faceplates prose-free by default:** avoid unsolicited explanatory paragraphs under preset bars or control cards (`"Use the preset drawer to..."`, `"Every voice runs..."`), bulleted `SIGNAL CHAIN` recaps used to pad a short column, and website `<footer>` banners enumerating widgets or specs. Concise technical labels (`CUTOFF`, `480 Hz`, `FDN 4.5s`) carry the faceplate.
 - **Balance uneven columns structurally, not with text or `margin-top: auto` voids:** if one group has 2–3 controls next to an 8-control group, pair it with a compact live visualizer (`ui.scope`, `ui.meter`, `ui.adsr`) in the same column or run it as a full-width horizontal control strip (`columns: 3`).
 - **Keep controls high in the viewport:** dock passive scopes/FFT in a side rail or keep them compact rather than letting tall monitors push primary controls below the fold.

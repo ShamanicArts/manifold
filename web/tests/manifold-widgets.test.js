@@ -12,7 +12,7 @@ import {
   applyTheme,
   createTheme,
   resolveTheme,
-} from '../../packages/manifold-ui-web/theme.js';
+} from '../../packages/manifold/ui/theme.js';
 import {
   MANIFOLD_PALETTE,
   mountButton,
@@ -27,7 +27,7 @@ import {
   mountTabs,
   mountToggle,
   mountXYPad,
-} from '../../packages/manifold-ui-web/widgets.js';
+} from '../../packages/manifold/ui/widgets.js';
 import {
   mountAdsr,
   mountCurve,
@@ -36,53 +36,53 @@ import {
   mountPadGrid,
   mountStepGrid,
   mountWaveform,
-} from '../../packages/manifold-ui-web/dsp-widgets.js';
+} from '../../packages/manifold/ui/dsp-widgets.js';
 import {
   mountDynamicsHistory,
   mountSpectrum,
   mountVectorscope,
-} from '../../packages/manifold-ui-web/analysis-widgets.js';
+} from '../../packages/manifold/ui/analysis-widgets.js';
 import {
   dbToFaderNorm,
   faderNormToDb,
   mountFader,
   mountSpatialPanner,
-} from '../../packages/manifold-ui-web/mixing-widgets.js';
+} from '../../packages/manifold/ui/mixing-widgets.js';
 import {
   mountGranularView,
   mountModMatrix,
   mountMseg,
   mountWavetableView,
-} from '../../packages/manifold-ui-web/synth-widgets.js';
+} from '../../packages/manifold/ui/synth-widgets.js';
 import {
   mountPatchbay,
   mountPianoRoll,
   mountPresetBar,
-} from '../../packages/manifold-ui-web/workflow-widgets.js';
+} from '../../packages/manifold/ui/workflow-widgets.js';
 import {
   mountDrumRack,
   mountKeyzoneMap,
   mountSampleSlicer,
-} from '../../packages/manifold-ui-web/sampler-widgets.js';
+} from '../../packages/manifold/ui/sampler-widgets.js';
 import {
   mountLoudnessMeter,
   mountOscilloscope,
   mountTransferPlot,
-} from '../../packages/manifold-ui-web/scope-widgets.js';
+} from '../../packages/manifold/ui/scope-widgets.js';
 import {
   computeEuclidean,
   mountChainRack,
   mountEuclidean,
   mountHarmonicEditor,
   mountHarmonicGrid,
-} from '../../packages/manifold-ui-web/generative-widgets.js';
-import { createBindings } from '../../packages/manifold-ui-web/bind.js';
+} from '../../packages/manifold/ui/generative-widgets.js';
+import { createBindings } from '../../packages/manifold/ui/bind.js';
 import {
   canPlaceStrict,
   mountGridSurface,
   resolvePushLayout,
-} from '../../packages/manifold-ui-web/grid.js';
-import { mountRack } from '../../packages/manifold-ui-web/rack.js';
+} from '../../packages/manifold/ui/grid.js';
+import { mountRack } from '../../packages/manifold/ui/rack.js';
 import { createEffect, createRack, gain, wavefolder } from '../../packages/manifold/index.js';
 import { renderDevice } from '../../packages/manifold/headless.js';
 
@@ -823,11 +823,11 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
   }
 });
 
-test('@shamanicarts/manifold-ui-web and /widgets never pull in bare acorn imports', async () => {
+test('@shamanicarts/manifold/ui and /ui/widgets never pull in bare acorn imports', async () => {
   const seen = new Set();
   const external = new Set();
   const manifoldRoot = join(REPO_ROOT, 'packages/manifold');
-  const uiRoot = join(REPO_ROOT, 'packages/manifold-ui-web');
+  const uiRoot = join(REPO_ROOT, 'packages/manifold/ui');
   const pkgMap = {
     '@shamanicarts/manifold': join(manifoldRoot, 'index.js'),
     '@shamanicarts/manifold/graph': join(manifoldRoot, 'graph.js'),
@@ -885,7 +885,8 @@ test('manifold init --instrument --web scaffolds a Manifold House UI index.html 
     assert.ok(html.includes('mountSettingsPanel'));
     assert.ok(html.includes('mountButton'));
     const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
-    assert.ok(pkg.dependencies['@shamanicarts/manifold-ui-web']);
+    assert.ok(pkg.dependencies['@shamanicarts/manifold']);
+    assert.equal(pkg.dependencies['@shamanicarts/manifold-ui-web'], undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -909,9 +910,9 @@ test('manifold init --rack scaffolds a runnable modular Rack + House UI shell', 
   }
 });
 
-test('every var(--mf-*) referenced in manifold-ui-web is defined in manifold-ui.css and theme.js', async () => {
+test('every var(--mf-*) referenced in manifold/ui is defined in manifold-ui.css and theme.js', async () => {
   const { readdir } = await import('node:fs/promises');
-  const uiRoot = join(REPO_ROOT, 'packages/manifold-ui-web');
+  const uiRoot = join(REPO_ROOT, 'packages/manifold/ui');
   const cssSrc = await readFile(join(uiRoot, 'manifold-ui.css'), 'utf8');
   const themeSrc = await readFile(join(uiRoot, 'theme.js'), 'utf8');
   const cssDefined = new Set([...cssSrc.matchAll(/(--mf-[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
@@ -971,7 +972,7 @@ test('createRack cross-module patches lower into real Device connections and sur
 });
 
 test('studio canvases expose ARIA roles, valuetext, and keyboard editing across ADSR, EQ, MSEG, Slicer, Automation, Piano Roll, and Patchbay', async () => {
-  const { mountAutomationCurve } = await import('../../packages/manifold-ui-web/daw-widgets.js');
+  const { mountAutomationCurve } = await import('../../packages/manifold/ui/daw-widgets.js');
   const dom = installMiniDom();
   try {
     // 1. ADSR keyboard stage stepping + value edits
