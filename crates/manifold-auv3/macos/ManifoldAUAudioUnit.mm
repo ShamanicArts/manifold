@@ -163,18 +163,26 @@ struct RealtimeRenderState {
     }
 
     _parameterTree = [AUParameterTree createTreeWithChildren:params];
-    ManifoldAuv3 *engine = _engine;
+    __weak ManifoldAUAudioUnit *weakSelf = self;
 
     _parameterTree.implementorValueObserver = ^(AUParameter *param, AUValue value) {
-        manifold_auv3_param_set(engine, param.address, value);
+        ManifoldAUAudioUnit *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_engine) return;
+        manifold_auv3_param_set(strongSelf->_engine, param.address, value);
     };
     _parameterTree.implementorValueProvider = ^AUValue(AUParameter *param) {
-        return manifold_auv3_param_get(engine, param.address);
+        ManifoldAUAudioUnit *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_engine) return 0.0f;
+        return manifold_auv3_param_get(strongSelf->_engine, param.address);
     };
     _parameterTree.implementorStringFromValueCallback = ^NSString *(AUParameter *param, const AUValue *valuePtr) {
-        float val = valuePtr ? *valuePtr : manifold_auv3_param_get(engine, param.address);
+        ManifoldAUAudioUnit *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_engine) {
+            return [NSString stringWithFormat:@"%.3f", valuePtr ? *valuePtr : 0.0f];
+        }
+        float val = valuePtr ? *valuePtr : manifold_auv3_param_get(strongSelf->_engine, param.address);
         char buf[128];
-        size_t len = manifold_auv3_param_format(engine, param.address, val, buf, sizeof(buf));
+        size_t len = manifold_auv3_param_format(strongSelf->_engine, param.address, val, buf, sizeof(buf));
         if (len > 0) {
             return [NSString stringWithUTF8String:buf];
         }

@@ -393,11 +393,14 @@ const sessionSettings = mountSettingsPanel(document.getElementById('sessionSetti
   ],
 });
 
-let ctx = null, player = null, view = null, analyser = null, stopSrc = null;
+let ctx = null, player = null, view = null, analyser = null, stopSrc = null, scopeBuf = null;
 
 function tickScope() {
   if (analyser && sessionSettings.get('scopeMode') !== 1) {
-    const data = new Float32Array(analyser.fftSize);
+    if (!scopeBuf || scopeBuf.length !== analyser.fftSize) {
+      scopeBuf = new Float32Array(analyser.fftSize);
+    }
+    const data = scopeBuf;
     analyser.getFloatTimeDomainData(data);
     const scale = Number(sessionSettings.get('scopeGain') ?? 1.4);
     for (let i = 0; i < data.length; i++) data[i] *= scale;

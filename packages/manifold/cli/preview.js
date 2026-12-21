@@ -7,7 +7,34 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { MIME, PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
 
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function isLoopbackHost(host) {
+  if (!host) return false;
+  const h = String(host).trim();
+  const bare = h.startsWith('[') ? h.slice(1, h.indexOf(']')) : h.split(':')[0];
+  return bare === '127.0.0.1' || bare === 'localhost' || bare === '::1';
+}
+
+function isLoopbackOrigin(origin) {
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && isLoopbackHost(u.host);
+  } catch {
+    return false;
+  }
+}
+
 function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
+  const safeName = escapeHtml(device.name);
   const hasAudioIn = Object.values(device.inputs ?? {}).some((p) => p?.signal === 'audio');
   const hasMidiIn = device.inputs.midi?.signal === 'midi';
   const isInst = hasMidiIn && !hasAudioIn;
@@ -62,7 +89,7 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${device.name} — Manifold Preview</title>
+<title>${safeName} — Manifold Preview</title>
 <script type="importmap">${JSON.stringify(importMap)}</script>
 ${uiHead}
 </head>
@@ -70,7 +97,7 @@ ${uiHead}
   <header class="mf-header">
     <div class="mf-brand">
       <span class="mf-brand-wordmark">MANIFOLD</span>
-      <strong>${device.name}</strong>
+      <strong>${safeName}</strong>
       <span class="mf-sub">${isInst ? 'Instrument' : 'Effect'}</span>
     </div>
     <span class="mf-status" id="status">Idle</span>
@@ -81,7 +108,7 @@ ${uiHead}
   <main class="mf-main">
     ${hasUiWeb && hasAudioIn ? '<div id="auditionHost"></div>' : ''}
     <section class="mf-card">
-      <canvas class="mf-scope" id="scope" width="960" height="112"></canvas>
+      <canvas class="mf-scope" id="scope" width="960" height="112" role="img" aria-label="Output waveform oscilloscope"></canvas>
     </section>
     ${!hasUiWeb && isInst ? '<div class="keys" id="keys"></div>' : ''}
     <div id="controls" class="${hasUiWeb ? 'mf-card' : 'mf-card grid'}"></div>
@@ -156,6 +183,7 @@ if (hasUiWeb) {
   }
 }
 
+let scopeBuf = null;
 function drawScope() {
   const canvas = document.getElementById('scope');
   const c2d = canvas.getContext('2d');
@@ -163,7 +191,10 @@ function drawScope() {
   c2d.strokeStyle = '#1a1a3a'; c2d.lineWidth = 1;
   c2d.beginPath(); c2d.moveTo(0, canvas.height / 2); c2d.lineTo(canvas.width, canvas.height / 2); c2d.stroke();
   if (analyser) {
-    const data = new Float32Array(analyser.fftSize);
+    if (!scopeBuf || scopeBuf.length !== analyser.fftSize) {
+      scopeBuf = new Float32Array(analyser.fftSize);
+    }
+    const data = scopeBuf;
     analyser.getFloatTimeDomainData(data);
     c2d.strokeStyle = '#22d3ee'; c2d.lineWidth = 1.75; c2d.beginPath();
     for (let i = 0; i < data.length; i++) {
@@ -281,11 +312,24 @@ export async function cmdPreview(positionals, flags) {
     candidate === dir || candidate.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
   const server = createServer(async (req, res) => {
+    const rawPath = (req.url || '/').split('?')[0];
+    let urlPath;
     try {
-      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+      urlPath = decodeURIComponent(rawPath);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
+    if (!isLoopbackHost(req.headers.host) || !isLoopbackOrigin(req.headers.origin)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+    try {
       const headers = {
         'Cache-Control': 'no-cache',
-        'Access-Control-Allow-Origin': '*',
+        ...(req.headers.origin ? { 'Access-Control-Allow-Origin': req.headers.origin } : {}),
         'Cross-Origin-Resource-Policy': isolated ? 'same-origin' : 'cross-origin',
       };
       if (isolated) {
@@ -356,7 +400,6 @@ export async function cmdPreview(positionals, flags) {
       });
       res.end(body);
     } catch {
-      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
       if (urlPath === '/favicon.ico') {
         res.writeHead(204);
         res.end();

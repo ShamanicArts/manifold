@@ -76,7 +76,10 @@ export async function cmdUpgrade(positionals, flags) {
 
   const current = readCurrentVersion();
   const kind = detectInstallKind();
-  const explicit = flags.version ? String(flags.version).replace(/^v/, '') : null;
+  const explicit = flags.version ? String(flags.version).replace(/^v/, '').trim() : null;
+  if (explicit !== null && !/^\d+\.\d+\.\d+$/.test(explicit)) {
+    throw new Error(`Invalid --version value "${flags.version}": expected semver X.Y.Z`);
+  }
   const target = explicit
     ? {
         version: explicit,
