@@ -442,6 +442,8 @@ export function createExternalNodeBridge() {
       },
     },
   };
+  // JSR's npm-compat Wasm rewriter prefixes bare import module names (`manifold_ext` -> `./manifold_ext`).
+  imports['./manifold_ext'] = imports.manifold_ext;
 
   function bindCore(coreExports) {
     core = coreExports;

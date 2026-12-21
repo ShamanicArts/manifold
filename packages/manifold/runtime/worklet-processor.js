@@ -377,6 +377,7 @@ function createExternalNodeBridge() {
       },
     },
   };
+  imports['./manifold_ext'] = imports.manifold_ext;
   return {
     imports,
     bindCore(engine) {

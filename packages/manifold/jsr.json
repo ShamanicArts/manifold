@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.20",
+  "version": "0.2.21",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
@@ -146,8 +146,5 @@
       "jsr.json",
       "package.json"
     ]
-  },
-  "imports": {
-    "acorn": "npm:acorn@8.15.0"
   }
 }
