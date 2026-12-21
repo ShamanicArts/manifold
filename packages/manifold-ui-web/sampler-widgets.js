@@ -6,6 +6,7 @@
 
 import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
 import { getSharedAnnouncer } from './a11y.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -18,12 +19,12 @@ function noteName(midi) {
 
 function setupCanvas(element, widthHint, heightHint) {
   if (!element.style.height) element.style.height = `${heightHint}px`;
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
-  canvas.style.userSelect = 'none';
-  canvas.style.touchAction = 'none';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
   const measure = () => {
     const rect = canvas.getBoundingClientRect?.() ?? { width: 0, height: 0 };
@@ -285,10 +286,10 @@ export function mountSampleSlicer(element, spec = {}) {
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
-  function findMarkerAt(x, lay) {
+  function findMarkerAt(x, lay, tolerance = 7) {
     for (let i = 1; i < markers.length; i++) {
       const mx = lay.waveX + markers[i] * lay.waveW;
-      if (Math.abs(x - mx) <= 7) return i;
+      if (Math.abs(x - mx) <= tolerance) return i;
     }
     return -1;
   }
@@ -300,15 +301,22 @@ export function mountSampleSlicer(element, spec = {}) {
     return 0;
   }
 
+  let slicerPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     const { width: w, height: h } = measure();
     const lay = layout(w, h);
     const p = pointerCoords(e);
-    const hitM = p.y >= lay.waveY ? findMarkerAt(p.x, lay) : -1;
+    const tol = e.pointerType === 'touch' ? 18 : 7;
+    const hitM = p.y >= lay.waveY ? findMarkerAt(p.x, lay, tol) : -1;
     if (hitM >= 1) {
       dragIdx = hitM;
-      canvas.setPointerCapture?.(e.pointerId);
+      slicerPointerId = e.pointerId;
+      try {
+        canvas.setPointerCapture?.(e.pointerId);
+      } catch {}
       draw();
       return;
     }
@@ -332,6 +340,8 @@ export function mountSampleSlicer(element, spec = {}) {
     const lay = layout(w, h);
     const p = pointerCoords(e);
     if (dragIdx >= 1) {
+      if (slicerPointerId !== null && e.pointerId !== slicerPointerId) return;
+      e.preventDefault();
       const lo = markers[dragIdx - 1] + 0.025;
       const hi = (dragIdx + 1 < markers.length ? markers[dragIdx + 1] : 1) - 0.025;
       markers[dragIdx] = clamp((p.x - lay.waveX) / lay.waveW, lo, hi);
@@ -347,10 +357,16 @@ export function mountSampleSlicer(element, spec = {}) {
     }
   });
 
-  canvas.addEventListener('pointerup', () => {
-    dragIdx = -1;
-    draw();
-  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(ev, (e) => {
+      if (slicerPointerId !== null && e.pointerId !== slicerPointerId) return;
+      if (dragIdx >= 1) {
+        dragIdx = -1;
+        slicerPointerId = null;
+        draw();
+      }
+    });
+  }
 
   canvas.addEventListener('dblclick', (e) => {
     const { width: w, height: h } = measure();
@@ -714,16 +730,22 @@ export function mountKeyzoneMap(element, spec = {}) {
     return null;
   }
 
+  let kzPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const { width: w, height: h } = measure();
     const lay = layout(w, h);
     const p = pointerCoords(e);
     const hit = hitZone(p.x, p.y, lay);
     if (!hit) return;
+    e.preventDefault();
     selectedId = hit.zone.id;
     onSelect({ ...hit.zone });
-    canvas.setPointerCapture?.(e.pointerId);
+    kzPointerId = e.pointerId;
+    try {
+      canvas.setPointerCapture?.(e.pointerId);
+    } catch {}
     drag = {
       zone: hit.zone,
       mode: hit.mode,
@@ -749,6 +771,8 @@ export function mountKeyzoneMap(element, spec = {}) {
             : 'grab';
       return;
     }
+    if (kzPointerId !== null && e.pointerId !== kzPointerId) return;
+    e.preventDefault();
     const dKeys = Math.round((p.x - drag.startX) / lay.keyW);
     const dVel = Math.round(-((p.y - drag.startY) / lay.gridH) * 127);
     const z = drag.zone;
@@ -773,9 +797,13 @@ export function mountKeyzoneMap(element, spec = {}) {
     emit();
   });
 
-  canvas.addEventListener('pointerup', () => {
-    drag = null;
-  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(ev, (e) => {
+      if (kzPointerId !== null && e.pointerId !== kzPointerId) return;
+      drag = null;
+      kzPointerId = null;
+    });
+  }
 
   const unsub = onThemeChange(draw);
   const stopResize = observeResize(element, draw);
@@ -978,7 +1006,8 @@ export function mountDrumRack(element, spec = {}) {
   }
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;

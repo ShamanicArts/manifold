@@ -548,17 +548,24 @@ export function mountMseg(element, spec = {}) {
     );
   });
 
+  let msegPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const rect = element.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
+    const hitR = e.pointerType === 'touch' ? 20 : 10;
     for (let i = 0; i < points.length; i++) {
       const pos = ptToPx(points[i], rect.width, rect.height);
-      if (Math.hypot(mx - pos.px, my - pos.py) <= 10) {
+      if (Math.hypot(mx - pos.px, my - pos.py) <= hitR) {
+        e.preventDefault();
         dragMode = 'point';
         dragIdx = i;
-        element.setPointerCapture?.(e.pointerId);
+        msegPointerId = e.pointerId;
+        try {
+          element.setPointerCapture?.(e.pointerId);
+        } catch {}
         paint();
         return;
       }
@@ -571,17 +578,22 @@ export function mountMseg(element, spec = {}) {
         rect.width,
         rect.height,
       );
-      if (Math.hypot(mx - pos.px, my - pos.py) <= 10) {
+      if (Math.hypot(mx - pos.px, my - pos.py) <= hitR) {
+        e.preventDefault();
         dragMode = 'curve';
         dragIdx = i + 1;
-        element.setPointerCapture?.(e.pointerId);
+        msegPointerId = e.pointerId;
+        try {
+          element.setPointerCapture?.(e.pointerId);
+        } catch {}
         paint();
         return;
       }
     }
   });
   element.addEventListener('pointermove', (e) => {
-    if (dragIdx < 0) return;
+    if (dragIdx < 0 || (msegPointerId !== null && e.pointerId !== msegPointerId)) return;
+    e.preventDefault();
     const rect = element.getBoundingClientRect();
     const gw = Math.max(10, rect.width - padL - padR);
     const gh = Math.max(10, rect.height - padT - padB);
@@ -606,10 +618,12 @@ export function mountMseg(element, spec = {}) {
     onChange(points.map((p) => ({ ...p })));
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (msegPointerId !== null && e.pointerId !== msegPointerId) return;
       if (dragIdx >= 0) {
         dragIdx = -1;
         dragMode = '';
+        msegPointerId = null;
         paint();
       }
     });
@@ -920,19 +934,29 @@ export function mountWavetableView(element, spec = {}) {
     paint();
     onChange(morph);
   };
+  let wtPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     dragging = true;
-    element.setPointerCapture?.(e.pointerId);
+    wtPointerId = e.pointerId;
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     scrub(e);
   });
   element.addEventListener('pointermove', (e) => {
-    if (dragging) scrub(e);
+    if (!dragging || (wtPointerId !== null && e.pointerId !== wtPointerId)) return;
+    e.preventDefault();
+    scrub(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (wtPointerId !== null && e.pointerId !== wtPointerId) return;
       if (dragging) {
         dragging = false;
+        wtPointerId = null;
         paint();
       }
     });
@@ -1123,26 +1147,37 @@ export function mountGranularView(element, spec = {}) {
     onChange({ position, spray, loopStart, loopEnd });
   }
 
+  let granPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     const rect = element.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const gw = Math.max(10, rect.width - pad * 2);
     const lx0 = pad + loopStart * gw;
     const lx1 = pad + loopEnd * gw;
-    if (Math.abs(mx - lx0) <= 10) dragTarget = 'start';
-    else if (Math.abs(mx - lx1) <= 10) dragTarget = 'end';
+    const hitR = e.pointerType === 'touch' ? 20 : 10;
+    if (Math.abs(mx - lx0) <= hitR) dragTarget = 'start';
+    else if (Math.abs(mx - lx1) <= hitR) dragTarget = 'end';
     else dragTarget = 'pos';
-    element.setPointerCapture?.(e.pointerId);
+    granPointerId = e.pointerId;
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     applyDrag(e);
   });
   element.addEventListener('pointermove', (e) => {
-    if (dragTarget) applyDrag(e);
+    if (!dragTarget || (granPointerId !== null && e.pointerId !== granPointerId)) return;
+    e.preventDefault();
+    applyDrag(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (granPointerId !== null && e.pointerId !== granPointerId) return;
       if (dragTarget) {
         dragTarget = '';
+        granPointerId = null;
         paint();
       }
     });

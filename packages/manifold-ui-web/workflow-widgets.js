@@ -6,6 +6,7 @@
 
 import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
 import { bindDialogFocus, getSharedAnnouncer } from './a11y.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
@@ -21,12 +22,12 @@ function setupCanvas(element, widthHint, heightHint) {
   if (heightHint && !element.style.height) {
     element.style.height = `${heightHint}px`;
   }
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
-  canvas.style.userSelect = 'none';
-  canvas.style.touchAction = 'none';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
   const measure = () => {
     const rect = canvas.getBoundingClientRect?.() ?? { width: 0, height: 0 };
@@ -356,8 +357,12 @@ export function mountPianoRoll(element, spec = {}) {
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
+  let prPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0 && e.button !== 2) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0 && e.button !== 2)
+      return;
+    e.preventDefault();
     const { width: w, height: h } = measure();
     const lay = layout(w, h);
     const p = pointerCoords(e);
@@ -371,7 +376,10 @@ export function mountPianoRoll(element, spec = {}) {
 
     // Velocity lane edit
     if (p.x >= lay.gridX && p.y >= lay.velY) {
-      canvas.setPointerCapture?.(e.pointerId);
+      prPointerId = e.pointerId;
+      try {
+        canvas.setPointerCapture?.(e.pointerId);
+      } catch {}
       const editVel = (pt) => {
         const beat = (pt.x - lay.gridX) / lay.pxPerBeat;
         const vel = clamp(1 - (pt.y - (lay.velY + 8)) / Math.max(10, lay.velH - 12), 0.05, 1);
@@ -407,7 +415,10 @@ export function mountPianoRoll(element, spec = {}) {
       return;
     }
 
-    canvas.setPointerCapture?.(e.pointerId);
+    prPointerId = e.pointerId;
+    try {
+      canvas.setPointerCapture?.(e.pointerId);
+    } catch {}
     if (hit) {
       selectedId = hit.note.id;
       onAudition(hit.note.note, hit.note.velocity);
@@ -468,6 +479,8 @@ export function mountPianoRoll(element, spec = {}) {
       }
       return;
     }
+    if (prPointerId !== null && e.pointerId !== prPointerId) return;
+    e.preventDefault();
     if (drag.mode === 'vel') {
       drag.editVel(p);
       return;
@@ -502,10 +515,14 @@ export function mountPianoRoll(element, spec = {}) {
     }
   });
 
-  canvas.addEventListener('pointerup', () => {
-    drag = null;
-    syncPianoAria(false);
-  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(ev, (e) => {
+      if (prPointerId !== null && e.pointerId !== prPointerId) return;
+      drag = null;
+      prPointerId = null;
+      syncPianoAria(false);
+    });
+  }
 
   canvas.addEventListener('keydown', (e) => {
     const ordered = sortedNotes();
@@ -996,13 +1013,16 @@ export function mountPatchbay(element, spec = {}) {
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
+  let patchPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const { width: w, height: h } = measure();
     const posMap = jackPositions(w, h);
     const p = pointerCoords(e);
     const jack = findJackAt(p.x, p.y, posMap);
     if (!jack) return;
+    e.preventDefault();
 
     // Clicking an already-connected input jack unplugs its cable cleanly
     if (jack.direction === 'in' && connections.some((c) => c.to === jack.id)) {
@@ -1012,7 +1032,10 @@ export function mountPatchbay(element, spec = {}) {
       return;
     }
 
-    canvas.setPointerCapture?.(e.pointerId);
+    patchPointerId = e.pointerId;
+    try {
+      canvas.setPointerCapture?.(e.pointerId);
+    } catch {}
     dragCable = { fromJack: jack, x: p.x, y: p.y };
     draw();
   });
@@ -1025,37 +1048,44 @@ export function mountPatchbay(element, spec = {}) {
     hoverJackId = jack?.id ?? null;
     canvas.style.cursor = dragCable ? 'grabbing' : jack ? 'pointer' : 'default';
     if (dragCable) {
+      if (patchPointerId !== null && e.pointerId !== patchPointerId) return;
+      e.preventDefault();
       dragCable.x = p.x;
       dragCable.y = p.y;
     }
     draw();
   });
 
-  canvas.addEventListener('pointerup', (e) => {
+  const finishPatchDrag = (e, commit) => {
+    if (patchPointerId !== null && e.pointerId !== patchPointerId) return;
     if (!dragCable) return;
-    const { width: w, height: h } = measure();
-    const posMap = jackPositions(w, h);
-    const p = pointerCoords(e);
-    const target = findJackAt(p.x, p.y, posMap);
     const start = dragCable.fromJack;
     dragCable = null;
-
-    if (target && target.id !== start.id && target.direction !== start.direction) {
-      const from = start.direction === 'out' ? start : target;
-      const to = start.direction === 'in' ? start : target;
-      const paletteBySignal = { audio: 'cyan', cv: 'violet', gate: 'amber', clock: 'green' };
-      // Replace any existing cable into the same input (standard Eurorack 1-in rule)
-      connections = connections.filter((c) => c.to !== to.id);
-      connections.push({
-        from: from.id,
-        to: to.id,
-        colour: paletteBySignal[from.signal] ?? 'cyan',
-      });
-      emit();
+    patchPointerId = null;
+    if (commit) {
+      const { width: w, height: h } = measure();
+      const posMap = jackPositions(w, h);
+      const p = pointerCoords(e);
+      const target = findJackAt(p.x, p.y, posMap);
+      if (target && target.id !== start.id && target.direction !== start.direction) {
+        const from = start.direction === 'out' ? start : target;
+        const to = start.direction === 'in' ? start : target;
+        const paletteBySignal = { audio: 'cyan', cv: 'violet', gate: 'amber', clock: 'green' };
+        connections = connections.filter((c) => c.to !== to.id);
+        connections.push({
+          from: from.id,
+          to: to.id,
+          colour: paletteBySignal[from.signal] ?? 'cyan',
+        });
+        emit();
+      }
     }
     draw();
     syncPatchAria(false);
-  });
+  };
+  canvas.addEventListener('pointerup', (e) => finishPatchDrag(e, true));
+  canvas.addEventListener('pointercancel', (e) => finishPatchDrag(e, false));
+  canvas.addEventListener('lostpointercapture', (e) => finishPatchDrag(e, false));
 
   canvas.addEventListener('keydown', (e) => {
     if (!jacks.length) return;
@@ -1249,7 +1279,10 @@ export function mountPresetBar(element, spec = {}) {
     onSelect(next);
   }
 
+  let cleanupDialogFocus = null;
   function render() {
+    cleanupDialogFocus?.();
+    cleanupDialogFocus = null;
     root.replaceChildren();
     const current = presets.find((p) => p.id === activeId) ?? presets[0];
 
@@ -1263,6 +1296,9 @@ export function mountPresetBar(element, spec = {}) {
 
     const trigger = document.createElement('button');
     trigger.type = 'button';
+    trigger.className = 'mf-preset-trigger';
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.setAttribute('aria-expanded', String(drawerOpen));
     trigger.style.width = '100%';
     trigger.style.height = 'var(--mf-control-h, 24px)';
     trigger.style.padding = '0 9px';
@@ -1401,12 +1437,6 @@ export function mountPresetBar(element, spec = {}) {
         search = input.value;
         renderList();
       });
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-          drawerOpen = false;
-          render();
-        }
-      });
 
       const cats = ['All', ...new Set(presets.map((p) => p.category))];
       const catRow = document.createElement('div');
@@ -1480,6 +1510,7 @@ export function mountPresetBar(element, spec = {}) {
             dirty = false;
             drawerOpen = false;
             render();
+            root.querySelector?.('.mf-preset-trigger')?.focus?.({ preventScroll: true });
             getSharedAnnouncer(element).announce(`Preset: ${p.name}`);
             onSelect(p);
           });
@@ -1490,7 +1521,7 @@ export function mountPresetBar(element, spec = {}) {
       renderList();
       drawer.append(input, catRow, listEl);
       triggerWrap.append(drawer);
-      bindDialogFocus(drawer, trigger, {
+      cleanupDialogFocus = bindDialogFocus(drawer, trigger, {
         label: 'Preset browser',
         onClose: () => {
           drawerOpen = false;
@@ -1536,6 +1567,8 @@ export function mountPresetBar(element, spec = {}) {
         render();
       },
       destroy() {
+        cleanupDialogFocus?.();
+        cleanupDialogFocus = null;
         document.removeEventListener?.('pointerdown', onDocPointer);
         unsub();
       },

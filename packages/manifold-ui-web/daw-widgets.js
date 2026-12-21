@@ -18,6 +18,7 @@ import { mountCompactSlider } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
 import { mountFader } from './mixing-widgets.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { createIcon } from './icons.js';
 import { getSharedAnnouncer } from './a11y.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -63,22 +64,27 @@ export function mountTransportBar(element, spec = {}) {
   bar.className = 'mf-daw-transport';
   element.replaceChildren(bar);
 
-  const mkBtn = (label, title, cls = '') => {
+  const mkBtn = (label, title, cls = '', iconName = null) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = `mf-daw-tbtn ${cls}`.trim();
-    b.textContent = label;
+    if (iconName) {
+      b.append(createIcon(iconName, { size: 12 }));
+      b.setAttribute('aria-label', title);
+    } else {
+      b.textContent = label;
+    }
     b.title = title;
     return b;
   };
 
   const left = document.createElement('div');
   left.className = 'mf-daw-tgroup';
-  const playBtn = mkBtn('▶', 'Play / Pause (Space)', 'mf-daw-play');
-  const stopBtn = mkBtn('■', 'Stop & Rewind');
-  const recBtn = mkBtn('●', 'Record Arm', 'mf-daw-rec');
-  const loopBtn = mkBtn('↻', 'Toggle Loop');
-  const metroBtn = mkBtn('♩', 'Metronome');
+  const playBtn = mkBtn('', 'Play / Pause (Space)', 'mf-daw-play', 'play');
+  const stopBtn = mkBtn('', 'Stop & Rewind', '', 'stop');
+  const recBtn = mkBtn('', 'Record Arm', 'mf-daw-rec', 'record');
+  const loopBtn = mkBtn('', 'Toggle Loop', '', 'loop');
+  const metroBtn = mkBtn('', 'Metronome', '', 'metronome');
   left.append(playBtn, stopBtn, recBtn, loopBtn, metroBtn);
 
   const center = document.createElement('div');
@@ -125,7 +131,7 @@ export function mountTransportBar(element, spec = {}) {
   }
 
   function render() {
-    playBtn.textContent = state.playing ? '❚❚' : '▶';
+    playBtn.replaceChildren(createIcon(state.playing ? 'pause' : 'play', { size: 12 }));
     playBtn.classList.toggle('is-active', state.playing);
     recBtn.classList.toggle('is-active', state.recording);
     loopBtn.classList.toggle('is-active', state.loop);
@@ -268,12 +274,12 @@ export function mountTransportBar(element, spec = {}) {
 export function mountTimeline(element, spec = {}) {
   const heightHint = spec.height ?? 270;
   if (!element.style.height) element.style.height = `${heightHint}px`;
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
-  canvas.style.userSelect = 'none';
-  canvas.style.touchAction = 'none';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
   const HEADER_W = 158;
@@ -595,13 +601,17 @@ export function mountTimeline(element, spec = {}) {
     return { type: 'empty', tr, ti };
   }
 
+  let tlPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
     const lay = layout();
     const hit = hitTest(x, y);
     if (!hit) return;
+    e.preventDefault();
 
     if (hit.type === 'marker') {
       playhead = clamp(hit.marker.beat, 0, totalBeats);
@@ -644,28 +654,38 @@ export function mountTimeline(element, spec = {}) {
     if (hit.type === 'ruler') {
       playhead = xToBeat(x, lay, 0.25);
       drag = { type: 'ruler' };
-      canvas.setPointerCapture(e.pointerId);
+      tlPointerId = e.pointerId;
+      try {
+        canvas.setPointerCapture?.(e.pointerId);
+      } catch {}
       paint();
       spec.onSeek?.(playhead);
       return;
     }
     if (hit.type === 'loop-start' || hit.type === 'loop-end') {
       drag = { type: hit.type };
-      canvas.setPointerCapture(e.pointerId);
+      tlPointerId = e.pointerId;
+      try {
+        canvas.setPointerCapture?.(e.pointerId);
+      } catch {}
       return;
     }
     if (hit.type === 'clip' || hit.type === 'resize') {
       selectedTrackId = hit.tr.id;
       selectedClipId = hit.clip.id;
       drag = hit;
-      canvas.setPointerCapture(e.pointerId);
+      tlPointerId = e.pointerId;
+      try {
+        canvas.setPointerCapture?.(e.pointerId);
+      } catch {}
       paint();
       spec.onSelectClip?.(hit.tr.id, { ...hit.clip });
     }
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    if (!drag) return;
+    if (!drag || (tlPointerId !== null && e.pointerId !== tlPointerId)) return;
+    e.preventDefault();
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left;
     const lay = layout();
@@ -703,9 +723,13 @@ export function mountTimeline(element, spec = {}) {
     }
   });
 
-  canvas.addEventListener('pointerup', () => {
-    drag = null;
-  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(ev, (e) => {
+      if (tlPointerId !== null && e.pointerId !== tlPointerId) return;
+      drag = null;
+      tlPointerId = null;
+    });
+  }
 
   canvas.addEventListener('dblclick', (e) => {
     const r = canvas.getBoundingClientRect();
@@ -783,12 +807,12 @@ function evalAutomationAt(points, beat) {
 export function mountAutomationCurve(element, spec = {}) {
   const heightHint = spec.height ?? 148;
   if (!element.style.height) element.style.height = `${heightHint}px`;
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
-  canvas.style.userSelect = 'none';
-  canvas.style.touchAction = 'none';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
   const lengthBeats = spec.lengthBeats ?? 4;
@@ -1000,16 +1024,22 @@ export function mountAutomationCurve(element, spec = {}) {
     ctx.fill();
   }
 
+  let autoPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0 && e.button !== 2)
+      return;
+    e.preventDefault();
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
     const { width: w, height: h } = measure();
+    const hitR = e.pointerType === 'touch' ? 18 : 9;
 
     // Check existing point handle
     for (let i = 0; i < points.length; i++) {
       const p = toXY(points[i], w, h);
-      if (Math.hypot(x - p.x, y - p.y) <= 9) {
+      if (Math.hypot(x - p.x, y - p.y) <= hitR) {
         if (e.button === 2 && i > 0 && i < points.length - 1) {
           points.splice(i, 1);
           paint();
@@ -1017,7 +1047,10 @@ export function mountAutomationCurve(element, spec = {}) {
           return;
         }
         dragIdx = i;
-        canvas.setPointerCapture(e.pointerId);
+        autoPointerId = e.pointerId;
+        try {
+          canvas.setPointerCapture?.(e.pointerId);
+        } catch {}
         paint();
         return;
       }
@@ -1027,7 +1060,7 @@ export function mountAutomationCurve(element, spec = {}) {
     for (let i = 0; i < points.length - 1; i++) {
       const midBeat = 0.5 * (points[i].beat + points[i + 1].beat);
       const mp = toXY({ beat: midBeat, value: evalAutomationAt(points, midBeat) }, w, h);
-      if (Math.hypot(x - mp.x, y - mp.y) <= 10) {
+      if (Math.hypot(x - mp.x, y - mp.y) <= Math.max(10, hitR)) {
         points[i].curve = (points[i].curve + 1) % 4;
         paint();
         emitChange();
@@ -1043,14 +1076,18 @@ export function mountAutomationCurve(element, spec = {}) {
       dragIdx = points.findIndex(
         (p) => Math.abs(p.beat - np.beat) < 0.2 && Math.abs(p.value - np.value) < 0.05,
       );
-      canvas.setPointerCapture(e.pointerId);
+      autoPointerId = e.pointerId;
+      try {
+        canvas.setPointerCapture?.(e.pointerId);
+      } catch {}
       paint();
       emitChange();
     }
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    if (dragIdx < 0) return;
+    if (dragIdx < 0 || (autoPointerId !== null && e.pointerId !== autoPointerId)) return;
+    e.preventDefault();
     const r = canvas.getBoundingClientRect();
     const { width: w, height: h } = measure();
     const np = fromXY(e.clientX - r.left, e.clientY - r.top, w, h);
@@ -1066,10 +1103,16 @@ export function mountAutomationCurve(element, spec = {}) {
     emitChange();
   });
 
-  canvas.addEventListener('pointerup', () => {
-    dragIdx = -1;
-    paint();
-  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(ev, (e) => {
+      if (autoPointerId !== null && e.pointerId !== autoPointerId) return;
+      if (dragIdx >= 0) {
+        dragIdx = -1;
+        autoPointerId = null;
+        paint();
+      }
+    });
+  }
 
   canvas.addEventListener('dblclick', (e) => {
     const r = canvas.getBoundingClientRect();

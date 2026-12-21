@@ -6,6 +6,7 @@
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
 import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -17,12 +18,12 @@ function noteLabel(midi) {
 
 function setupCanvas(element, widthHint, heightHint) {
   if (!element.style.height) element.style.height = `${heightHint}px`;
+  enableTouchSurface(element);
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
-  canvas.style.userSelect = 'none';
-  canvas.style.touchAction = 'none';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
   const measure = () => {
     const rect = canvas.getBoundingClientRect?.() ?? { width: 0, height: 0 };
@@ -214,10 +215,16 @@ export function mountHarmonicEditor(element, spec = {}) {
     emit();
   }
 
+  let harmPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     dragging = true;
-    canvas.setPointerCapture?.(e.pointerId);
+    harmPointerId = e.pointerId;
+    try {
+      canvas.setPointerCapture?.(e.pointerId);
+    } catch {}
     paintFromPointer(e);
   });
   canvas.addEventListener('pointermove', (e) => {
@@ -231,15 +238,21 @@ export function mountHarmonicEditor(element, spec = {}) {
       partials.length - 1,
     );
     if (dragging) {
+      if (harmPointerId !== null && e.pointerId !== harmPointerId) return;
+      e.preventDefault();
       paintFromPointer(e);
     } else if (idx !== hoverBar) {
       hoverBar = idx;
       draw();
     }
   });
-  canvas.addEventListener('pointerup', () => {
-    dragging = false;
-  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(ev, (e) => {
+      if (harmPointerId !== null && e.pointerId !== harmPointerId) return;
+      dragging = false;
+      harmPointerId = null;
+    });
+  }
   canvas.addEventListener('pointerleave', () => {
     if (!dragging) {
       hoverBar = -1;
@@ -427,7 +440,8 @@ export function mountEuclidean(element, spec = {}) {
   }
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const { width: w, height: h } = measure();
     const cx = w * 0.5;
@@ -647,8 +661,11 @@ export function mountHarmonicGrid(element, spec = {}) {
   }
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
-    canvas.setPointerCapture?.(e.pointerId);
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    try {
+      canvas.setPointerCapture?.(e.pointerId);
+    } catch {}
     const midi = cellAt(e);
     if (midi !== null) {
       pointerNotes.set(e.pointerId, midi);
@@ -659,6 +676,7 @@ export function mountHarmonicGrid(element, spec = {}) {
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!pointerNotes.has(e.pointerId)) return;
+    e.preventDefault();
     const midi = cellAt(e);
     const prev = pointerNotes.get(e.pointerId);
     if (midi !== null && midi !== prev) {
@@ -670,8 +688,9 @@ export function mountHarmonicGrid(element, spec = {}) {
       draw();
     }
   });
-  canvas.addEventListener('pointerup', (e) => releasePointer(e.pointerId));
-  canvas.addEventListener('pointercancel', (e) => releasePointer(e.pointerId));
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(ev, (e) => releasePointer(e.pointerId));
+  }
 
   const unsub = onThemeChange(draw);
   const stopResize = observeResize(element, draw);
@@ -894,8 +913,11 @@ export function mountChainRack(element, spec = {}) {
     ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
   }
 
+  let chainPointerId = null;
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
@@ -927,7 +949,10 @@ export function mountChainRack(element, spec = {}) {
         }
         dragIdx = i;
         dragOverIdx = i;
-        canvas.setPointerCapture?.(e.pointerId);
+        chainPointerId = e.pointerId;
+        try {
+          canvas.setPointerCapture?.(e.pointerId);
+        } catch {}
         draw();
         return;
       }
@@ -935,7 +960,8 @@ export function mountChainRack(element, spec = {}) {
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    if (dragIdx < 0) return;
+    if (dragIdx < 0 || (chainPointerId !== null && e.pointerId !== chainPointerId)) return;
+    e.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const { width: w, height: h } = measure();
@@ -947,16 +973,21 @@ export function mountChainRack(element, spec = {}) {
     }
   });
 
-  canvas.addEventListener('pointerup', () => {
-    if (dragIdx >= 0 && dragOverIdx >= 0 && dragIdx !== dragOverIdx) {
+  const finishChainDrag = (e, commit) => {
+    if (chainPointerId !== null && e.pointerId !== chainPointerId) return;
+    if (commit && dragIdx >= 0 && dragOverIdx >= 0 && dragIdx !== dragOverIdx) {
       const [moved] = modules.splice(dragIdx, 1);
       modules.splice(dragOverIdx, 0, moved);
       onReorder(modules.map((mod) => ({ ...mod })));
     }
     dragIdx = -1;
     dragOverIdx = -1;
+    chainPointerId = null;
     draw();
-  });
+  };
+  canvas.addEventListener('pointerup', (e) => finishChainDrag(e, true));
+  canvas.addEventListener('pointercancel', (e) => finishChainDrag(e, false));
+  canvas.addEventListener('lostpointercapture', (e) => finishChainDrag(e, false));
 
   const unsub = onThemeChange(draw);
   const stopResize = observeResize(element, draw);

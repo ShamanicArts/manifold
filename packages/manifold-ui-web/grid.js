@@ -5,6 +5,7 @@
 // never shoves other bolted modules out of the way). Zero external dependencies.
 
 import { finishMount, onThemeChange, resolveTheme, withAlpha } from './theme.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -304,13 +305,17 @@ export function mountGridSurface(element, spec = {}) {
       card.append(resizeHandle);
 
       const startDrag = (mode, e) => {
-        if (e.button !== undefined && e.button !== 0) return;
+        if (e.isPrimary === false) return;
+        if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
         if (mode === 'move' && e.target.closest?.('button, input, select, canvas, .mf-dropdown'))
           return;
         e.preventDefault();
-        e.target.setPointerCapture?.(e.pointerId);
+        try {
+          e.currentTarget?.setPointerCapture?.(e.pointerId);
+        } catch {}
         activeDrag = {
           mode,
+          pointerId: e.pointerId,
           item,
           startX: e.clientX,
           startY: e.clientY,
@@ -331,10 +336,12 @@ export function mountGridSurface(element, spec = {}) {
         updateGhost(activeDrag.candidate, true);
       };
 
-      head.style.touchAction = 'none';
-      resizeHandle.style.touchAction = 'none';
+      enableTouchSurface(head);
+      enableTouchSurface(resizeHandle);
       head.addEventListener('pointerdown', (e) => startDrag('move', e));
       resizeHandle.addEventListener('pointerdown', (e) => startDrag('resize', e));
+      head.addEventListener('lostpointercapture', () => finishDrag(false));
+      resizeHandle.addEventListener('lostpointercapture', () => finishDrag(false));
     }
 
     surface.append(card);
@@ -353,7 +360,9 @@ export function mountGridSurface(element, spec = {}) {
   }
 
   const onPointerMove = (e) => {
-    if (!activeDrag) return;
+    if (!activeDrag || (activeDrag.pointerId !== undefined && e.pointerId !== activeDrag.pointerId))
+      return;
+    e.preventDefault();
     const { colStep, rowStep } = cellMetrics();
     const dCol = Math.round((e.clientX - activeDrag.startX) / colStep);
     const dRow = Math.round((e.clientY - activeDrag.startY) / rowStep);

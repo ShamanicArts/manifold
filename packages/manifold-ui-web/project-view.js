@@ -7,6 +7,7 @@ import { mountFader, mountSpatialPanner } from './mixing-widgets.js';
 import { mountOscilloscope, mountLoudnessMeter } from './scope-widgets.js';
 import { mountChordPads } from './chord-pads.js';
 import { applyTheme, onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
+import { enableTouchSurface } from './touch-drag.js';
 import { GROUP_PALETTES, UI_METRICS } from './ui-spec.generated.js';
 import {
   formatControlValue,
@@ -849,9 +850,13 @@ export function mountProjectView(
           }
         };
 
+        enableTouchSurface(padBtn);
         padBtn.addEventListener('pointerdown', (e) => {
-          if (e.button !== 0) return;
-          padBtn.setPointerCapture?.(e.pointerId);
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          e.preventDefault();
+          try {
+            padBtn.setPointerCapture?.(e.pointerId);
+          } catch {}
           trigger(true);
         });
         for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
