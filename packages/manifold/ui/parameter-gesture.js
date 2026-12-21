@@ -54,11 +54,25 @@ export function createParameterGesture(
     for (const listener of listeners) listener(state);
     if (!busy && !pending.size) for (const waiter of idleWaiters.splice(0)) waiter.resolve();
   };
+  let flushTimer = null;
+  const triggerFlush = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (scheduled) flush();
+  };
   const schedule = () => {
     if (busy || scheduled || !pending.size) return;
     scheduled = true;
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
-    else queueMicrotask(flush);
+    const occluded = typeof document !== 'undefined' && document.hidden === true;
+    if (!occluded && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(triggerFlush);
+      // Fallback if WebKit/Chromium throttles rAF (occluded plugin window, screen off, VoiceOver focus).
+      flushTimer = setTimeout(triggerFlush, 32);
+    } else {
+      queueMicrotask(triggerFlush);
+    }
   };
   async function flush() {
     scheduled = false;
@@ -178,6 +192,11 @@ export function createParameterGesture(
     },
     settled,
     destroy() {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      scheduled = false;
       unsubscribe();
       commits?.dispose();
       const error = new Error('View closed');

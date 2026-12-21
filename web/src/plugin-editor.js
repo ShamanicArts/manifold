@@ -22,7 +22,10 @@ async function mount(device) {
   document.title = device.name;
   if (webView?.role !== 'instrument') {
     document.querySelector('h1').textContent = device.name;
-    panel = mountProjectView(document.getElementById('panel'), runtime, { onError: error });
+    panel = mountProjectView(document.getElementById('panel'), runtime, {
+      onError: error,
+      undo: false,
+    });
   }
   if (webView) {
     if (webView.role === 'instrument') document.getElementById('face').className = 'instrument';
@@ -51,4 +54,9 @@ window.addEventListener(
   },
   { once: true },
 );
+if (window.__manifoldPendingState) {
+  const pending = window.__manifoldPendingState;
+  delete window.__manifoldPendingState;
+  window.manifoldEditorReceive(pending);
+}
 send({ kind: 'editor-ready' });
