@@ -561,14 +561,37 @@ export function mountAuditionBar(container, options = {}) {
       cb.className = 'mf-audition-btn';
       cb.textContent = ch.label;
       enableTouchSurface(cb);
+      let activePointerId = null;
       cb.addEventListener('pointerdown', (e) => {
+        if (e.isPrimary === false) return;
         e.preventDefault();
+        activePointerId = e.pointerId ?? null;
+        if (activePointerId != null) {
+          try {
+            cb.setPointerCapture?.(activePointerId);
+          } catch {}
+        }
         triggerChord(ch.notes, cb);
       });
-      cb.addEventListener('pointerup', () => {
+      const finishChord = (e) => {
+        if (activePointerId != null && e.pointerId != null && e.pointerId !== activePointerId) {
+          return;
+        }
+        if (activePointerId != null) {
+          try {
+            if (cb.hasPointerCapture?.(activePointerId)) {
+              cb.releasePointerCapture?.(activePointerId);
+            }
+          } catch {}
+        }
+        activePointerId = null;
         if (!chordHold) releaseHeldChord();
-      });
-      cb.addEventListener('pointerleave', () => {
+      };
+      cb.addEventListener('pointerup', finishChord);
+      cb.addEventListener('pointercancel', finishChord);
+      cb.addEventListener('lostpointercapture', finishChord);
+      cb.addEventListener('pointerleave', (e) => {
+        if (activePointerId != null && cb.hasPointerCapture?.(activePointerId)) return;
         if (!chordHold) releaseHeldChord();
       });
       chordButtons.push(cb);

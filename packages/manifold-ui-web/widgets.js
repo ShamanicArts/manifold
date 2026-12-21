@@ -259,10 +259,12 @@ export function mountToggle(element, spec = {}) {
     pressed = true;
     paint();
   });
-  element.addEventListener('pointerup', () => {
-    pressed = false;
-    paint();
-  });
+  for (const ev of ['pointerup', 'pointercancel']) {
+    element.addEventListener(ev, () => {
+      pressed = false;
+      paint();
+    });
+  }
   element.addEventListener('pointerenter', () => {
     hovered = true;
     paint();
@@ -407,18 +409,36 @@ export function mountSegmented(element, spec = {}) {
     return clamp(Math.floor(rx * options.length), 0, Math.max(0, options.length - 1));
   };
 
+  let choicePointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     element.focus({ preventScroll: true });
+    choicePointerId = e.pointerId;
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     selectIndex(indexAt(e), true);
   });
   element.addEventListener('pointermove', (e) => {
+    if (choicePointerId !== null && e.pointerId === choicePointerId) {
+      e.preventDefault();
+      selectIndex(indexAt(e), true);
+      return;
+    }
     const idx = indexAt(e);
     if (idx !== hoverIdx) {
       hoverIdx = idx;
       paint();
     }
   });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, (e) => {
+      if (choicePointerId !== null && e.pointerId !== choicePointerId) return;
+      choicePointerId = null;
+    });
+  }
   element.addEventListener('pointerleave', () => {
     hoverIdx = -1;
     paint();
@@ -568,18 +588,36 @@ export function mountRadio(element, spec = {}) {
     return clamp(Math.floor(rx * options.length), 0, Math.max(0, options.length - 1));
   };
 
+  let choicePointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     element.focus({ preventScroll: true });
+    choicePointerId = e.pointerId;
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     selectIndex(indexAt(e), true);
   });
   element.addEventListener('pointermove', (e) => {
+    if (choicePointerId !== null && e.pointerId === choicePointerId) {
+      e.preventDefault();
+      selectIndex(indexAt(e), true);
+      return;
+    }
     const idx = indexAt(e);
     if (idx !== hoverIdx) {
       hoverIdx = idx;
       paint();
     }
   });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    element.addEventListener(ev, (e) => {
+      if (choicePointerId !== null && e.pointerId !== choicePointerId) return;
+      choicePointerId = null;
+    });
+  }
   element.addEventListener('pointerleave', () => {
     hoverIdx = -1;
     paint();

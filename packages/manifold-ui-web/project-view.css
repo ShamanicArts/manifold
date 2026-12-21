@@ -286,7 +286,9 @@
   cursor: pointer;
   user-select: none;
   touch-action: none;
-  transition: transform 0.05s ease, filter 0.08s ease;
+  transition:
+    transform 0.05s ease,
+    filter 0.08s ease;
 }
 
 .manifold-midi-pad:hover {

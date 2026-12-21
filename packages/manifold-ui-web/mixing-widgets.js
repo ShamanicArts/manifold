@@ -295,17 +295,24 @@ export function mountFader(element, spec = {}) {
     if (emit) onChange(value);
   }
 
+  let faderPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     element.focus({ preventScroll: true });
     dragging = true;
+    faderPointerId = e.pointerId;
     dragStartY = e.clientY;
     dragStartNorm = toNorm(value);
-    element.setPointerCapture?.(e.pointerId);
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     paint();
   });
   element.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
+    if (!dragging || (faderPointerId !== null && e.pointerId !== faderPointerId)) return;
+    e.preventDefault();
     const rect = element.getBoundingClientRect();
     const travel = Math.max(40, rect.height - 64);
     const mult = e.shiftKey ? 0.2 : 1;
@@ -313,9 +320,11 @@ export function mountFader(element, spec = {}) {
     setValue(fromNorm(dragStartNorm + deltaNorm), true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (faderPointerId !== null && e.pointerId !== faderPointerId) return;
       if (dragging) {
         dragging = false;
+        faderPointerId = null;
         paint();
       }
     });
@@ -618,14 +627,17 @@ export function mountSpatialPanner(element, spec = {}) {
     );
   }
 
+  let panPointerId = null;
   element.addEventListener('pointerdown', (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
     const rect = element.getBoundingClientRect();
     const box = roomBounds(rect.width, rect.height);
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     let best = activeIdx;
-    let bestD = 22;
+    let bestD = e.pointerType === 'touch' ? 30 : 22;
     sources.forEach((src, i) => {
       const { px, py } = srcToPx(src, box);
       const d = Math.hypot(mx - px, my - py);
@@ -636,16 +648,23 @@ export function mountSpatialPanner(element, spec = {}) {
     });
     activeIdx = best;
     dragging = true;
-    element.setPointerCapture?.(e.pointerId);
+    panPointerId = e.pointerId;
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {}
     updateActiveFromPointer(e);
   });
   element.addEventListener('pointermove', (e) => {
-    if (dragging) updateActiveFromPointer(e);
+    if (!dragging || (panPointerId !== null && e.pointerId !== panPointerId)) return;
+    e.preventDefault();
+    updateActiveFromPointer(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, () => {
+    element.addEventListener(ev, (e) => {
+      if (panPointerId !== null && e.pointerId !== panPointerId) return;
       if (dragging) {
         dragging = false;
+        panPointerId = null;
         paint();
       }
     });

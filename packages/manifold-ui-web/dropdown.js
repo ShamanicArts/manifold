@@ -3,6 +3,7 @@
 import { drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import { onThemeChange, resolveTheme, finishMount } from './theme.js';
 import { getSharedAnnouncer } from './a11y.js';
+import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -36,11 +37,13 @@ function normalizeOptions(options = []) {
 export function mountDropdown(element, spec = {}, overlayHost = null) {
   const host = overlayHost ?? document.body ?? element;
   element.classList?.add?.('mf-dropdown');
+  enableTouchSurface(element);
 
   const canvas = document.createElement('canvas');
   canvas.style.display = 'block';
   canvas.style.width = '100%';
   canvas.style.height = '100%';
+  enableTouchSurface(canvas);
   element.replaceChildren(canvas);
   element.tabIndex = 0;
   element.setAttribute('role', 'combobox');
@@ -50,15 +53,23 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     spec.label || (spec.id ? String(spec.id).replaceAll('_', ' ') : 'Dropdown');
   element.setAttribute('aria-label', accessibleName);
 
+  const listboxId = `mf-dd-${Math.random().toString(36).slice(2, 9)}`;
+  element.setAttribute('aria-controls', listboxId);
+
   const overlay = document.createElement('div');
+  overlay.id = listboxId;
   overlay.className = 'mf-dropdown-overlay';
   overlay.hidden = true;
+  overlay.tabIndex = -1;
   overlay.setAttribute('role', 'listbox');
+  overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-label', `${accessibleName} options`);
+  enableTouchSurface(overlay);
   const overlayCanvas = document.createElement('canvas');
   overlayCanvas.style.display = 'block';
   overlayCanvas.style.width = '100%';
   overlayCanvas.style.height = '100%';
+  enableTouchSurface(overlayCanvas);
   overlay.append(overlayCanvas);
   host.append(overlay);
 
@@ -228,13 +239,16 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     }
   }
 
-  function close() {
+  function close(restoreFocus = false) {
     if (!opened) return;
     opened = false;
     hoveredRow = -1;
     overlay.hidden = true;
     element.setAttribute('aria-expanded', 'false');
     paint();
+    if (restoreFocus) {
+      element.focus?.({ preventScroll: true });
+    }
   }
 
   function open() {
@@ -253,6 +267,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     if (selected < scrollRow) scrollRow = selected;
     if (selected >= scrollRow + visibleRows) scrollRow = selected - visibleRows + 1;
     scrollRow = clamp(scrollRow, 0, maxScroll);
+    hoveredRow = selected;
 
     const vw = globalThis.innerWidth || 1280;
     const vh = globalThis.innerHeight || 800;
@@ -272,6 +287,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     element.setAttribute('aria-expanded', 'true');
     paint();
     paintOverlay();
+    overlay.focus?.({ preventScroll: true });
   }
 
   function setSelected(index, emit = false) {
@@ -308,26 +324,75 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     hovered = false;
     paint();
   });
-  overlay.addEventListener('pointermove', (event) => {
+  let overlayPointerId = null;
+  let overlayDownY = 0;
+  let overlayStartScroll = 0;
+  let overlayDragScrolled = false;
+
+  const rowAtClientY = (clientY) => {
     const bounds = overlay.getBoundingClientRect();
-    const y = (event.clientY - bounds.top) / scaleOf(overlay);
-    const row = Math.floor((y - 2) / itemHeight);
+    const y = (clientY - bounds.top) / scaleOf(overlay);
+    return Math.floor((y - 2) / itemHeight);
+  };
+
+  overlay.addEventListener('pointerdown', (event) => {
+    if (event.isPrimary === false) return;
+    if (event.pointerType === 'mouse' && event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    overlayPointerId = event.pointerId;
+    overlayDownY = event.clientY;
+    overlayStartScroll = scrollRow;
+    overlayDragScrolled = false;
+    try {
+      overlay.setPointerCapture?.(event.pointerId);
+    } catch {}
+    const row = rowAtClientY(event.clientY);
     const idx = row >= 0 && row < Math.min(options.length, maxRows) ? scrollRow + row : -1;
     if (idx !== hoveredRow) {
       hoveredRow = idx;
       paintOverlay();
     }
   });
-  overlay.addEventListener('pointerdown', (event) => {
-    const bounds = overlay.getBoundingClientRect();
-    const y = (event.clientY - bounds.top) / scaleOf(overlay);
-    const row = Math.floor((y - 2) / itemHeight);
+  overlay.addEventListener('pointermove', (event) => {
+    if (overlayPointerId !== null && event.pointerId === overlayPointerId) {
+      event.preventDefault();
+      const dy = event.clientY - overlayDownY;
+      const rows = Math.max(1, Math.min(options.length, maxRows));
+      const maxScroll = Math.max(0, options.length - rows);
+      if (maxScroll > 0 && Math.abs(dy) > 6) {
+        overlayDragScrolled = true;
+        scrollRow = clamp(overlayStartScroll - Math.round(dy / itemHeight), 0, maxScroll);
+        paintOverlay();
+        return;
+      }
+    }
+    const row = rowAtClientY(event.clientY);
+    const idx = row >= 0 && row < Math.min(options.length, maxRows) ? scrollRow + row : -1;
+    if (idx !== hoveredRow) {
+      hoveredRow = idx;
+      paintOverlay();
+    }
+  });
+  const finishOverlayPointer = (event, cancelled) => {
+    if (overlayPointerId === null || event.pointerId !== overlayPointerId) return;
+    const wasScroll = overlayDragScrolled;
+    overlayPointerId = null;
+    overlayDragScrolled = false;
+    try {
+      if (overlay.hasPointerCapture?.(event.pointerId)) {
+        overlay.releasePointerCapture(event.pointerId);
+      }
+    } catch {}
+    if (cancelled || wasScroll) return;
+    const row = rowAtClientY(event.clientY);
     if (row >= 0 && row < Math.min(options.length, maxRows)) {
       setSelected(scrollRow + row, true);
     }
-    close();
-    event.preventDefault();
-  });
+    close(true);
+  };
+  overlay.addEventListener('pointerup', (event) => finishOverlayPointer(event, false));
+  overlay.addEventListener('pointercancel', (event) => finishOverlayPointer(event, true));
+  overlay.addEventListener('lostpointercapture', (event) => finishOverlayPointer(event, true));
   overlay.addEventListener(
     'wheel',
     (event) => {
@@ -338,18 +403,58 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     },
     { passive: false },
   );
-  element.addEventListener('keydown', (event) => {
+
+  const handleKeyNavigation = (event) => {
     if (event.key === 'Escape') {
-      close();
-      element.focus?.({ preventScroll: true });
-    } else if (event.key === 'Enter' || event.key === ' ') opened ? close() : open();
-    else if (event.key === 'Home') setSelected(0, true);
-    else if (event.key === 'End') setSelected(options.length - 1, true);
-    else if (event.key === 'ArrowDown') setSelected(selected + 1, true);
-    else if (event.key === 'ArrowUp') setSelected(selected - 1, true);
+      if (opened) {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      }
+      return;
+    }
+    if (event.key === 'Tab' && opened) {
+      // Trap Tab inside the modal listbox overlay while open.
+      event.preventDefault();
+      overlay.focus?.({ preventScroll: true });
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (opened) {
+        if (hoveredRow >= 0 && hoveredRow < options.length) {
+          setSelected(hoveredRow, true);
+        }
+        close(true);
+      } else {
+        open();
+      }
+      return;
+    }
+    const moveTo = (idx) => {
+      const next = clamp(idx, 0, Math.max(0, options.length - 1));
+      if (opened) {
+        hoveredRow = next;
+        const rows = Math.max(1, Math.min(options.length, maxRows));
+        if (hoveredRow < scrollRow) scrollRow = hoveredRow;
+        if (hoveredRow >= scrollRow + rows) scrollRow = hoveredRow - rows + 1;
+        setSelected(next, true);
+        paintOverlay();
+      } else {
+        setSelected(next, true);
+      }
+    };
+    if (event.key === 'Home') moveTo(0);
+    else if (event.key === 'End') moveTo(options.length - 1);
+    else if (event.key === 'ArrowDown')
+      moveTo((opened && hoveredRow >= 0 ? hoveredRow : selected) + 1);
+    else if (event.key === 'ArrowUp')
+      moveTo((opened && hoveredRow >= 0 ? hoveredRow : selected) - 1);
     else return;
     event.preventDefault();
-  });
+  };
+  element.addEventListener('keydown', handleKeyNavigation);
+  overlay.addEventListener('keydown', handleKeyNavigation);
 
   const closeOnOutsidePointer = (event) => {
     if (opened && !element.contains?.(event.target) && !overlay.contains?.(event.target)) close();
