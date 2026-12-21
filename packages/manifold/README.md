@@ -9,16 +9,18 @@ MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/nativ
 
 Full documentation, Rust crates on **[crates.io](https://crates.io/crates/manifold-audio)** (`manifold-audio`, `manifold-core`, `manifold-ui`, `manifold-native-gui`, `manifold-native`, `manifold-services`), and plug-in export scripts live at [github.com/ShamanicArts/manifold](https://github.com/ShamanicArts/manifold).
 
-## Install (GitHub Release Tarballs — Not on npmjs.org)
+## Install (JSR — Not on npmjs.org)
 
-Manifold is **not published to npmjs.org**. Install the prebuilt `.tgz` tarball directly from [GitHub Releases (`v0.2.20`)](https://github.com/ShamanicArts/manifold/releases/tag/v0.2.20), then run the local CLI binary (`./node_modules/.bin/manifold`):
+Manifold is **not published to npmjs.org**. Install from **[JSR](https://jsr.io/@shamanicarts/manifold)** using Deno, pnpm, Yarn, or Bun:
 
 ```sh
-bun add \
-  https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-0.2.20.tgz \
-  https://github.com/ShamanicArts/manifold/releases/download/v0.2.20/shamanicarts-manifold-ui-web-0.2.20.tgz
-# (Or `npm install` / `pnpm add` with the same URLs.)
+pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+# or Bun:  bunx jsr add --bun @shamanicarts/manifold @shamanicarts/manifold-ui-web
+# or Yarn: yarn add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+# or Deno: deno add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
 ```
+
+Offline `.tgz` tarballs are also available on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases).
 
 ## Play an instrument on a website
 
