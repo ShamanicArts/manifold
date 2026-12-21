@@ -43,7 +43,7 @@ done
 
 VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
 
-# Exact topological wave order across all 21 publishable library crates,
+# Exact topological wave order across all 23 publishable library crates,
 # front-loading the core Rust SDK so the initial crates.io burst publishes
 # manifold-node, manifold-core, manifold-faust, manifold-pack-fx, manifold-pack-synth first.
 CRATES=(
@@ -63,7 +63,7 @@ CRATES=(
   manifold-pack-spectral
   manifold-pack-tape
   manifold-pack-main
-  # Host services, UI, native runtime, and one-liner umbrella crate
+  # Host services, UI, native runtime, plug-in format adapters, and one-liner umbrella crate
   manifold-services
   manifold-ui
   manifold-editor
@@ -71,8 +71,30 @@ CRATES=(
   manifold-native
   manifold-project-js
   manifold-plugin-host
+  manifold-clap
+  manifold-vst3
   manifold-audio
 )
+
+# Stage the built standard Manifold web UI bundle into crates/manifold-editor/assets
+# so published crates.io tarballs embed the standard web face without a monorepo checkout.
+stage_editor_assets() {
+  if [ ! -f "$ROOT/web/dist/editor/editor.js" ]; then
+    echo "==> Building standard web editor bundle (npm --prefix web run build:editor)"
+    npm --prefix "$ROOT/web" run build:editor
+  fi
+  rm -rf "$ROOT/crates/manifold-editor/assets"
+  mkdir -p "$ROOT/crates/manifold-editor/assets"
+  for f in index.html editor.js editor.css modules.json; do
+    cp "$ROOT/web/dist/editor/$f" "$ROOT/crates/manifold-editor/assets/$f"
+  done
+}
+
+cleanup_editor_assets() {
+  rm -rf "$ROOT/crates/manifold-editor/assets"
+}
+trap cleanup_editor_assets EXIT
+stage_editor_assets
 
 # Crates that need --no-verify on headless Linux (GTK/WebKit headers for manifold-editor)
 needs_no_verify() {
@@ -131,6 +153,9 @@ for crate in "${CRATES[@]}"; do
   extra_flags=()
   if [ "$SKIP_VERIFY" -eq 1 ] || needs_no_verify "$crate"; then
     extra_flags+=(--no-verify)
+  fi
+  if [ "$crate" = "manifold-editor" ]; then
+    extra_flags+=(--allow-dirty)
   fi
 
   while true; do

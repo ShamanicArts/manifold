@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.22",
+  "version": "0.2.23",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -26,7 +26,7 @@
     "rust"
   ],
   "scripts": {
-    "prepack": "../../scripts/build-wasm.sh && bash ../../scripts/build-prepared-wasm.sh"
+    "prepack": "../../scripts/build-wasm.sh && bash ../../scripts/build-prepared-wasm.sh && npm --prefix ../../web run build:editor && mkdir -p runtime/editor && cp ../../web/dist/editor/index.html ../../web/dist/editor/editor.js ../../web/dist/editor/editor.css ../../web/dist/editor/modules.json runtime/editor/"
   },
   "bin": {
     "manifold": "./cli.js"

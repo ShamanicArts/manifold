@@ -1,11 +1,6 @@
 #[cfg(target_os = "linux")]
-mod agent;
-#[cfg(target_os = "linux")]
-mod linux;
-
-#[cfg(target_os = "linux")]
 fn main() {
-    if let Err(error) = linux::run() {
+    if let Err(error) = manifold_editor::run_linux_editor() {
         eprintln!("Manifold editor: {error}");
         std::process::exit(1);
     }

@@ -141,48 +141,106 @@ impl IPluginFactory2Trait for Factory {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Create the VST3 `IPluginFactory` COM pointer for this build's configured Manifold product.
+pub fn create_plugin_factory() -> *mut c_void {
+    ComWrapper::new(Factory)
+        .to_com_ptr::<IPluginFactory>()
+        .unwrap()
+        .into_raw()
+        .cast()
+}
+
+#[cfg(all(feature = "export-symbols", target_os = "linux"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn ModuleEntry(_library_handle: *mut c_void) -> bool {
     true
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "export-symbols", target_os = "linux"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn ModuleExit() -> bool {
     true
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "export-symbols", target_os = "windows"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn InitDll() -> bool {
     true
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "export-symbols", target_os = "windows"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn ExitDll() -> bool {
     true
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "export-symbols", target_os = "macos"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn bundleEntry(_bundle: *mut c_void) -> bool {
     true
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "export-symbols", target_os = "macos"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn bundleExit() -> bool {
     true
 }
 
+#[cfg(feature = "export-symbols")]
 #[unsafe(no_mangle)]
 pub extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
-    ComWrapper::new(Factory)
-        .to_com_ptr::<IPluginFactory>()
-        .unwrap()
-        .into_raw()
+    create_plugin_factory().cast()
+}
+
+/// Export the VST3 C-ABI entry symbols (`GetPluginFactory` and platform module
+/// init/exit hooks) from a downstream `cdylib` crate.
+///
+/// Use with `manifold-vst3 = { version = "...", default-features = false, features = [...] }`
+/// (or via `manifold_audio::vst3::export_vst3_plugin!()`).
+#[macro_export]
+macro_rules! export_vst3_plugin {
+    () => {
+        #[cfg(target_os = "linux")]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn ModuleEntry(_library_handle: *mut ::core::ffi::c_void) -> bool {
+            true
+        }
+
+        #[cfg(target_os = "linux")]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn ModuleExit() -> bool {
+            true
+        }
+
+        #[cfg(target_os = "windows")]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn InitDll() -> bool {
+            true
+        }
+
+        #[cfg(target_os = "windows")]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn ExitDll() -> bool {
+            true
+        }
+
+        #[cfg(target_os = "macos")]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn bundleEntry(_bundle: *mut ::core::ffi::c_void) -> bool {
+            true
+        }
+
+        #[cfg(target_os = "macos")]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn bundleExit() -> bool {
+            true
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "system" fn GetPluginFactory() -> *mut ::core::ffi::c_void {
+            $crate::create_plugin_factory()
+        }
+    };
 }
 
 #[cfg(test)]

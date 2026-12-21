@@ -32,44 +32,51 @@ all-packs = [
 # on headless Linux, macOS, Windows, and docs.rs.
 full = ["all-packs", "faust", "native", "services"]
 
-fx = ["dep:manifold-pack-fx"]
-synth = ["dep:manifold-pack-synth"]
-spatial = ["dep:manifold-pack-spatial"]
-daw = ["dep:manifold-pack-daw"]
-compose = ["dep:manifold-pack-compose"]
-spectral = ["dep:manifold-pack-spectral"]
-main = ["dep:manifold-pack-main"]
-sampler = ["dep:manifold-pack-sampler"]
-looper = ["dep:manifold-pack-looper"]
-tape = ["dep:manifold-pack-tape"]
+fx = ["dep:manifold-pack-fx", "manifold-clap?/pack-fx", "manifold-vst3?/pack-fx"]
+synth = ["dep:manifold-pack-synth", "manifold-clap?/pack-synth", "manifold-vst3?/pack-synth"]
+spatial = ["dep:manifold-pack-spatial", "manifold-clap?/pack-spatial", "manifold-vst3?/pack-spatial"]
+daw = ["dep:manifold-pack-daw", "manifold-clap?/pack-daw", "manifold-vst3?/pack-daw"]
+compose = ["dep:manifold-pack-compose", "manifold-clap?/pack-compose", "manifold-vst3?/pack-compose"]
+spectral = ["dep:manifold-pack-spectral", "manifold-clap?/pack-spectral", "manifold-vst3?/pack-spectral"]
+main = ["dep:manifold-pack-main", "manifold-clap?/pack-main", "manifold-vst3?/pack-main"]
+sampler = ["dep:manifold-pack-sampler", "manifold-clap?/pack-sampler", "manifold-vst3?/pack-sampler"]
+looper = ["dep:manifold-pack-looper", "manifold-clap?/pack-looper", "manifold-vst3?/pack-looper"]
+tape = ["dep:manifold-pack-tape", "manifold-clap?/pack-tape", "manifold-vst3?/pack-tape"]
 
 faust = ["dep:manifold-faust"]
 native = ["dep:manifold-native"]
 services = ["dep:manifold-services"]
-project-js = ["dep:manifold-project-js"]
+project-js = ["dep:manifold-project-js", "manifold-clap?/scripting", "manifold-vst3?/scripting"]
 plugin-host = ["dep:manifold-plugin-host"]
 ui = ["dep:manifold-ui"]
-native-gui = ["dep:manifold-native-gui"]
+ui-app = ["ui", "manifold-ui/app"]
+native-gui = ["dep:manifold-native-gui", "manifold-clap?/native-gui", "manifold-vst3?/native-gui"]
+editor = ["dep:manifold-editor", "manifold-clap?/webview-editor", "manifold-vst3?/webview-editor"]
+clap = ["dep:manifold-clap"]
+vst3 = ["dep:manifold-vst3"]
 
 [dependencies]
-manifold-node = { version = "0.2.20", path = "../manifold-node" }
-manifold-core = { version = "0.2.20", path = "../manifold-core" }
+manifold-node = { version = "0.2.23", path = "../manifold-node" }
+manifold-core = { version = "0.2.23", path = "../manifold-core" }
 
-manifold-pack-fx = { version = "0.2.20", path = "../manifold-pack-fx", default-features = false, optional = true }
-manifold-pack-synth = { version = "0.2.20", path = "../manifold-pack-synth", default-features = false, optional = true }
-manifold-pack-spatial = { version = "0.2.20", path = "../manifold-pack-spatial", default-features = false, optional = true }
-manifold-pack-daw = { version = "0.2.20", path = "../manifold-pack-daw", default-features = false, optional = true }
-manifold-pack-compose = { version = "0.2.20", path = "../manifold-pack-compose", default-features = false, optional = true }
-manifold-pack-spectral = { version = "0.2.20", path = "../manifold-pack-spectral", default-features = false, optional = true }
-manifold-pack-main = { version = "0.2.20", path = "../manifold-pack-main", default-features = false, optional = true }
-manifold-pack-sampler = { version = "0.2.20", path = "../manifold-pack-sampler", default-features = false, optional = true }
-manifold-pack-looper = { version = "0.2.20", path = "../manifold-pack-looper", default-features = false, optional = true }
-manifold-pack-tape = { version = "0.2.20", path = "../manifold-pack-tape", default-features = false, optional = true }
+manifold-pack-fx = { version = "0.2.23", path = "../manifold-pack-fx", default-features = false, optional = true }
+manifold-pack-synth = { version = "0.2.23", path = "../manifold-pack-synth", default-features = false, optional = true }
+manifold-pack-spatial = { version = "0.2.23", path = "../manifold-pack-spatial", default-features = false, optional = true }
+manifold-pack-daw = { version = "0.2.23", path = "../manifold-pack-daw", default-features = false, optional = true }
+manifold-pack-compose = { version = "0.2.23", path = "../manifold-pack-compose", default-features = false, optional = true }
+manifold-pack-spectral = { version = "0.2.23", path = "../manifold-pack-spectral", default-features = false, optional = true }
+manifold-pack-main = { version = "0.2.23", path = "../manifold-pack-main", default-features = false, optional = true }
+manifold-pack-sampler = { version = "0.2.23", path = "../manifold-pack-sampler", default-features = false, optional = true }
+manifold-pack-looper = { version = "0.2.23", path = "../manifold-pack-looper", default-features = false, optional = true }
+manifold-pack-tape = { version = "0.2.23", path = "../manifold-pack-tape", default-features = false, optional = true }
 
-manifold-faust = { version = "0.2.20", path = "../manifold-faust", optional = true }
-manifold-native = { version = "0.2.20", path = "../manifold-native", default-features = false, optional = true }
-manifold-services = { version = "0.2.20", path = "../manifold-services", optional = true }
-manifold-project-js = { version = "0.2.20", path = "../manifold-project-js", optional = true }
-manifold-plugin-host = { version = "0.2.20", path = "../manifold-plugin-host", optional = true }
-manifold-ui = { version = "0.2.20", path = "../manifold-ui", default-features = false, optional = true }
-manifold-native-gui = { version = "0.2.20", path = "../manifold-native-gui", optional = true }
+manifold-faust = { version = "0.2.23", path = "../manifold-faust", optional = true }
+manifold-native = { version = "0.2.23", path = "../manifold-native", default-features = false, optional = true }
+manifold-services = { version = "0.2.23", path = "../manifold-services", optional = true }
+manifold-project-js = { version = "0.2.23", path = "../manifold-project-js", optional = true }
+manifold-plugin-host = { version = "0.2.23", path = "../manifold-plugin-host", optional = true }
+manifold-ui = { version = "0.2.23", path = "../manifold-ui", default-features = false, optional = true }
+manifold-native-gui = { version = "0.2.23", path = "../manifold-native-gui", optional = true }
+manifold-editor = { version = "0.2.23", path = "../manifold-editor", optional = true }
+manifold-clap = { version = "0.2.23", path = "../manifold-clap", default-features = false, optional = true }
+manifold-vst3 = { version = "0.2.23", path = "../manifold-vst3", default-features = false, optional = true }

@@ -89,19 +89,19 @@ The same arrays work with `renderDevice(synth, { seconds: 3, notes, automation }
 
 ## Install & Ship Targets
 
-**Distribution policy:** Manifold is **not published to npmjs.org — by design.**
-- **Rust:** **one** umbrella crate on **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`, plus optional features like `--features ui,native-gui` or `--features full`).
-- **JavaScript / TypeScript:** **one** unified package on **[JSR](https://jsr.io/@shamanicarts/manifold)** (`jsr:@shamanicarts/manifold`) containing the Rust/WASM engine, all 11 DSP packs, the CLI, and the entire accessible UI kit (`@shamanicarts/manifold/ui*`). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.
+**Distribution policy:** Manifold is **not published to npmjs.org — by design.** One framework, two language package managers working together seamlessly (zero monorepo clone required):
+- **JS/TS (`jsr:@shamanicarts/manifold` on [JSR](https://jsr.io/@shamanicarts/manifold)):** One unified package with the Rust/WASM engine, all 11 DSP packs, the Device DSL, the entire accessible UI kit (`@shamanicarts/manifold/ui*`), bundled WebView editor assets, and the CLI (`init`, `render`, `preview`, `export`). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.
+- **Rust (`manifold-audio` on [crates.io](https://crates.io/crates/manifold-audio)):** One umbrella crate giving direct access to the DSP core, all 10 native packs, `manifold-node` custom DSP, `manifold-ui` / `manifold-native-gui` (AccessKit), `manifold-editor` (embedded WebView + HTTP web UI assets), and `manifold-clap` / `manifold-vst3` plug-in export. `manifold export` automatically compiles against `manifold-clap` / `manifold-vst3` from crates.io with zero repo clone.
 
-You don't need to clone or run Manifold's local dev server to use it as a library.
+You don't need to clone or run Manifold's local dev server to use or export Manifold plug-ins.
 
 ### Rust (Cargo / crates.io)
 ```sh
 # Batteries-included umbrella crate (core graph engine + all 10 official DSP packs):
 cargo add manifold-audio
 
-# Enable native accessible egui UI (VoiceOver, NVDA, Narrator, Orca) or full host stack:
-cargo add manifold-audio --features ui,native-gui
+# Enable native accessible egui UI (VoiceOver, NVDA, Narrator, Orca), embedded WebView editor, and CLAP/VST3 export:
+cargo add manifold-audio --features native,ui,native-gui,editor,clap,vst3
 cargo add manifold-audio --features full
 
 # Or pick specific packs / zero-pack core:
@@ -125,19 +125,20 @@ bunx jsr add --bun @shamanicarts/manifold
 
 # Run the local CLI directly (never queries npmjs.org):
 node ./node_modules/@shamanicarts/manifold/cli.js init my-synth --instrument --web
+node ./node_modules/@shamanicarts/manifold/cli.js export my-synth/instrument.js --format clap,vst3 --out ./dist-plugin
 # (Or with Bun / Deno: `bun ./node_modules/@shamanicarts/manifold/cli.js ...` / `deno run -A jsr:@shamanicarts/manifold/cli ...`)
 ```
 
 ### Offline Release Artifacts (GitHub Releases)
 Prebuilt `.tgz` tarballs and native Linux plug-in binaries are also published on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases):
-- `shamanicarts-manifold-<version>.tgz` — unified JS/TS engine, 28-theme accessible House UI kit (`@shamanicarts/manifold/ui*`), local `manifold` CLI, lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 11 modular `.wasm` DSP packs (151 primitives), and `SKILL.md` + visual references
+- `shamanicarts-manifold-<version>.tgz` — unified JS/TS engine, 28-theme accessible House UI kit (`@shamanicarts/manifold/ui*`), local `manifold` CLI, lean core `.wasm` runtimes (`manifold.wasm` + `manifold-prepared.wasm`), 11 modular `.wasm` DSP packs (151 primitives), bundled WebView editor assets, and `SKILL.md` + visual references
 
 | Target | How you run or export it |
 |---|---|
-| **Native Rust hosts** | `manifold-audio`, `manifold-node`, `manifold-core`, `manifold-native`, `manifold-services`, `manifold-ui`, and `manifold-native-gui` from **crates.io** via Cargo |
+| **Native Rust hosts** | `manifold-audio` (`--features native,ui,ui-app,native-gui,editor,clap,vst3,services`) from **crates.io** via Cargo |
 | **Websites, apps & plain iframes** | `startInstrument(keys)` or `startEffect(fx, { input })` (or `BrowserDeviceHost` for explicit bus routing). Auto-selects `prepared` off-thread execution with lock-free SAB ring on COOP/COEP pages, or `AudioWorklet` execution in plain iframes; loads needed DSP packs and custom `.wasm` modules dynamically. |
-| **Native CLAP plug-in** | `./node_modules/.bin/manifold export my-synth.js --format clap` or `./scripts/build-clap.sh` |
-| **Native VST3 plug-in** | `./node_modules/.bin/manifold export my-synth.js --format vst3` or `./scripts/build-vst3.sh` |
+| **Native CLAP plug-in** | `node ./node_modules/@shamanicarts/manifold/cli.js export my-synth.js --format clap` (standalone via crates.io, zero repo clone) or `manifold_audio::clap::export_clap_plugin!()` |
+| **Native VST3 plug-in** | `node ./node_modules/@shamanicarts/manifold/cli.js export my-synth.js --format vst3` (standalone via crates.io, zero repo clone) or `manifold_audio::vst3::export_vst3_plugin!()` |
 | **macOS AUv2 (`.component`)** | `./node_modules/.bin/manifold export my-synth.js --format auv2` or `./scripts/build-auv2.sh` |
 | **macOS AUv3 (`.app` + `.appex`)** | `./node_modules/.bin/manifold export my-synth.js --format auv3` or `./scripts/build-auv3.sh --validate` (zero CMake, zero WebView, App Sandbox–compliant, Apple `auval`-validated) |
 

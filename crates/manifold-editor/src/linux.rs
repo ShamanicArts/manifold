@@ -37,13 +37,17 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 
-fn asset(root: &Path, path: &str) -> Option<(Vec<u8>, &'static str)> {
+fn asset(root: Option<&Path>, path: &str) -> Option<(Vec<u8>, &'static str)> {
     let relative = path.trim_start_matches('/');
-    let full = fs::canonicalize(root.join(relative)).ok()?;
-    if !full.starts_with(root) || !full.is_file() {
-        return None;
+    if let Some(root) = root
+        && let Ok(full) = fs::canonicalize(root.join(relative))
+        && full.starts_with(root)
+        && full.is_file()
+        && let Ok(bytes) = fs::read(&full)
+    {
+        return Some((bytes, mime(&full)));
     }
-    Some((fs::read(&full).ok()?, mime(&full)))
+    crate::assets::embedded_asset(relative).map(|(bytes, ct)| (bytes.to_vec(), ct))
 }
 
 fn write_message(message: &str) {
@@ -58,7 +62,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if parent == 0 {
         return Err("invalid X11 parent".into());
     }
-    let root = fs::canonicalize(PathBuf::from(args.next().ok_or("missing assets path")?))?;
+    let root_arg = args.next().ok_or("missing assets path")?;
+    let root = if root_arg == "--embedded" {
+        if !crate::assets::has_embedded_assets() {
+            return Err("embedded Manifold editor assets are not present in this build".into());
+        }
+        None
+    } else {
+        Some(fs::canonicalize(PathBuf::from(root_arg))?)
+    };
     let surface = match args.next().as_deref() {
         None | Some("graph") => Surface::Graph,
         Some("creator") => Surface::Creator,
@@ -99,7 +111,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_initialization_script("window.addEventListener('error', e => window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:e.message}))); window.addEventListener('unhandledrejection', e => window.ipc.postMessage(JSON.stringify({kind:'editor-error',message:String(e.reason)}))); ")
         .with_url("manifold://editor/index.html?editor=1")
         .with_custom_protocol("manifold".into(), move |_, request| {
-            let (status, body, content_type) = match asset(&root, request.uri().path()) {
+            let (status, body, content_type) = match asset(root.as_deref(), request.uri().path()) {
                 Some((body, content_type)) => (200, body, content_type),
                 None => (404, b"Asset not found".to_vec(), "text/plain"),
             };
@@ -294,8 +306,9 @@ mod tests {
     #[test]
     fn asset_path_stays_within_bundle() {
         let root = fs::canonicalize("../../web/dist").unwrap();
-        assert!(asset(&root, "/index.html").is_some());
-        assert!(asset(&root, "/manifold.wasm").is_some());
-        assert!(asset(&root, "/../../Cargo.toml").is_none());
+        assert!(asset(Some(&root), "/index.html").is_some());
+        assert!(asset(Some(&root), "/manifold.wasm").is_some());
+        assert!(asset(Some(&root), "/../../Cargo.toml").is_none());
+        assert!(asset(None, "/index.html").is_some());
     }
 }

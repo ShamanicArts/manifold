@@ -38,7 +38,9 @@ cargo add manifold-core
 | `services` | `manifold-services` | Off-thread OSC, TCP/UDP, and clock/Link host services |
 | `project-js` | `manifold-project-js` | Pure-Rust PsychoScript control-thread runtime |
 | `plugin-host` | `manifold-plugin-host` | Shared lock-free native plug-in runtime (`GraphHost`) |
-| `ui` / `native-gui` | `manifold-ui` / `manifold-native-gui` | Presentation-only `egui` client + zero-WebView native plug-in editor |
+| `ui` / `ui-app` / `native-gui` | `manifold-ui` / `manifold-native-gui` | Presentation-only `egui` client, standalone `eframe`/Wasm shell (`ui-app`), and zero-WebView native plug-in editor with OS AccessKit |
+| `editor` | `manifold-editor` | Cross-platform WebView editor host + embedded standard Manifold web UI assets + local `WebAssetServer` |
+| `clap` / `vst3` | `manifold-clap` / `manifold-vst3` | Native CLAP and VST3 plug-in adapters (`export_clap_plugin!()` / `export_vst3_plugin!()`, automatically forwarding enabled packs & GUI features) |
 | `full` | — | `all-packs` + `faust` + `native` + `services` |
 
 ## Example

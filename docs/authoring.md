@@ -6,11 +6,11 @@ All audio executes lock-free inside Rust/WebAssembly — never on the JS main th
 
 ---
 
-## 0. Install (One Package: JSR or Cargo / crates.io)
+## 0. Install
 
-**Manifold is not published to npmjs.org — by design.**
+**Manifold is not published to npmjs.org — by design.** One framework spans both layers:
 
-- **JavaScript / TypeScript ([JSR](https://jsr.io/@shamanicarts/manifold)):** Install **one** package containing the Rust/WASM engine, all 11 DSP packs, the CLI, and the entire UI kit (`@shamanicarts/manifold/ui*`):
+- **JS/TS Device DSL, Rust/WASM engine, all 11 DSP packs, UI kit (`@shamanicarts/manifold/ui*`), and CLI (`init`, `render`, `preview`, `export`)** — one package on **[JSR](https://jsr.io/@shamanicarts/manifold)**:
   ```sh
   mkdir my-synth && cd my-synth
 
@@ -25,11 +25,11 @@ All audio executes lock-free inside Rust/WebAssembly — never on the JS main th
   # or for an audio effect:
   node ./node_modules/@shamanicarts/manifold/cli.js init . --effect --web
   ```
-- **Rust ([crates.io](https://crates.io/crates/manifold-audio)):** Install **one** umbrella crate directly with Cargo:
+- **Direct Rust layer (DSP core, all 10 native packs, custom `CustomNode`s, native AccessKit `egui` UI, embedded WebView editor, and CLAP/VST3 plug-in export)** — one umbrella crate on **[crates.io](https://crates.io/crates/manifold-audio)**:
   ```sh
-  cargo add manifold-audio --features ui,native-gui
+  cargo add manifold-audio --features native,ui,native-gui,editor,clap,vst3
   ```
-  *(Offline `.tgz` tarballs are also attached to [GitHub Releases](https://github.com/ShamanicArts/manifold/releases). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.)*
+  `manifold export` automatically pulls `manifold-clap` / `manifold-vst3` from crates.io to compile native plug-ins from any folder with **zero repo clone** (only `rustc`/`cargo` on PATH). *(Offline `.tgz` tarballs are also attached to [GitHub Releases](https://github.com/ShamanicArts/manifold/releases). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.)*
 
 ---
 
@@ -273,9 +273,8 @@ Validate graphs, check audio output deterministically, and preview live before o
 # Portable package manifest (hostable in Manifold DAW or re-importable)
 ./node_modules/.bin/manifold package my-synth.js --out ./dist-pkg
 
-# Native DAW plug-in bundles
-./node_modules/.bin/manifold export my-synth.js --format clap --out ./dist-plugin --repo /path/to/manifold
-./node_modules/.bin/manifold export my-synth.js --format vst3 --out ./dist-plugin --repo /path/to/manifold
+# Native DAW plug-in bundles (compiles directly against crates.io — zero repo clone required)
+node ./node_modules/@shamanicarts/manifold/cli.js export my-synth.js --format clap,vst3 --out ./dist-plugin
 ```
 
 - **Native GUI (`--editor native`, default):** Draws `device.present(ui)` directly inside the host's native window (`NSView`, `HWND`, X11) via Manifold's CPU-rasterized Rust `egui` client (`manifold-ui` + `manifold-native-gui`) with zero WebView/Chromium/GTK dependency.

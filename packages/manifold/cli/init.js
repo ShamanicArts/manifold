@@ -162,9 +162,12 @@ export default fx;
     private: true,
     type: 'module',
     scripts: {
-      inspect: `manifold inspect ${deviceFile}`,
-      render: `manifold render ${deviceFile}`,
-      preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
+      inspect: `node ./node_modules/@shamanicarts/manifold/cli.js inspect ${deviceFile}`,
+      render: `node ./node_modules/@shamanicarts/manifold/cli.js render ${deviceFile}`,
+      preview: withWeb
+        ? 'node ./node_modules/@shamanicarts/manifold/cli.js preview . --isolated'
+        : `node ./node_modules/@shamanicarts/manifold/cli.js preview ${deviceFile}`,
+      export: `node ./node_modules/@shamanicarts/manifold/cli.js export ${deviceFile}`,
     },
     dependencies: {
       '@shamanicarts/manifold': `npm:@jsr/shamanicarts__manifold@^${PKG_VERSION}`,
@@ -470,7 +473,7 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   if (withWeb) console.log(`  - index.html (Manifold House UI${isRack ? ' + Rack' : ''})`);
   console.log(`  - package.json`);
   console.log(
-    `\nNext:\n  node ./node_modules/@shamanicarts/manifold/cli.js inspect ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js render ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
+    `\nNext:\n  node ./node_modules/@shamanicarts/manifold/cli.js inspect ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js render ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js export ${join(dir, deviceFile)} --format clap,vst3`,
   );
   return 0;
 }
