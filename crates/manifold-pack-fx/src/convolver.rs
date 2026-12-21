@@ -797,16 +797,18 @@ impl Convolver {
             let run = (frames - start).min(CHUNK).min(BLOCK_SIZE - self.position);
             let at = BLOCK_SIZE + self.position;
             let mut wet = [[0.0f32; CHUNK]; 2];
-            for channel in 0..2 {
-                for i in 0..run {
-                    let sample = input[channel][start + i];
-                    self.input[channel][at + i] = if sample.is_finite() { sample } else { 0.0 };
+            for (in_ch, dst_ch) in input.iter().zip(self.input.iter_mut()) {
+                for (src, dst) in in_ch[start..start + run]
+                    .iter()
+                    .zip(&mut dst_ch[at..at + run])
+                {
+                    *dst = if src.is_finite() { *src } else { 0.0 };
                 }
             }
-            for channel in 0..2 {
+            for (channel, wet_ch) in wet.iter_mut().enumerate() {
                 let tail = &self.block_out[channel][self.position..self.position + run];
-                wet[channel][..run].copy_from_slice(tail);
-                self.head(channel, &mut wet[channel][..run]);
+                wet_ch[..run].copy_from_slice(tail);
+                self.head(channel, &mut wet_ch[..run]);
             }
             activity = activity.max(block_peak([&wet[0][..run], &wet[1][..run]]));
 
@@ -823,9 +825,9 @@ impl Convolver {
                 self.fade = (self.fade + fade_step).clamp(0.0, 1.0);
                 let [mix, gain, width] = self.current;
                 let gain = gain * self.fade;
-                for channel in 0..2 {
-                    let rest = wet[channel][i] * gain - self.low_pass[channel];
-                    self.low_pass[channel] += rest * self.high_cut;
+                for (wet_ch, lp) in wet.iter().zip(self.low_pass.iter_mut()) {
+                    let rest = wet_ch[i] * gain - *lp;
+                    *lp += rest * self.high_cut;
                 }
                 let mid = 0.5 * (self.low_pass[0] + self.low_pass[1]);
                 let side = 0.5 * (self.low_pass[0] - self.low_pass[1]) * width;

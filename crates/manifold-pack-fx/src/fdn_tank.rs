@@ -432,9 +432,9 @@ impl FdnTank {
         let frames = dry[0].len();
         let ms = 0.001 * self.sample_rate;
         let mut injected = self.pre_delay_chunk(dry);
-        for side in 0..2 {
-            let row = &mut injected[side][..frames];
-            for (allpass, gain) in self.input_diff[side].iter_mut().zip(INPUT_DIFF_GAINS) {
+        for (row_buf, diff_bank) in injected.iter_mut().zip(self.input_diff.iter_mut()) {
+            let row = &mut row_buf[..frames];
+            for (allpass, gain) in diff_bank.iter_mut().zip(INPUT_DIFF_GAINS) {
                 allpass.process(row, gain, 0.0);
             }
         }
@@ -659,8 +659,8 @@ impl FdnTank {
                 let side = (wl - wr) * side_g;
                 (dl * dry_g + mid + side).store_slice(&mut out_l[i..]);
                 (dr * dry_g + mid - side).store_slice(&mut out_r[i..]);
-                for k in i..i + 4 {
-                    peak = peak.max(wet[0][k].abs()).max(wet[1][k].abs());
+                for (&l, &r) in wet[0][i..i + 4].iter().zip(&wet[1][i..i + 4]) {
+                    peak = peak.max(l.abs()).max(r.abs());
                 }
                 i += 4;
             }

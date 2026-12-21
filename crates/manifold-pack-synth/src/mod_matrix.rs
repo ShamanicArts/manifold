@@ -356,9 +356,9 @@ impl ModMatrix {
                 mod_acc[dst as usize] += eff[src as usize] * depth;
             }
 
-            for dst in 0..MAX_TARGETS {
+            for (dst, &mod_val) in mod_acc.iter().enumerate() {
                 let cfg = self.targets[dst];
-                let tgt = (cfg.base + mod_acc[dst] * cfg.span).clamp(cfg.min, cfg.max);
+                let tgt = (cfg.base + mod_val * cfg.span).clamp(cfg.min, cfg.max);
                 let val = if !self.smoothed_init[dst] || coeff >= 0.9999 {
                     self.smoothed_init[dst] = true;
                     self.smoothed[dst] = tgt;

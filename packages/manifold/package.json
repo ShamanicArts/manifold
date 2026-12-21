@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -26,7 +26,7 @@
     "rust"
   ],
   "scripts": {
-    "prepack": "../../scripts/build-wasm.sh && bash ../../scripts/build-prepared-wasm.sh && npm --prefix ../../web run build:editor && mkdir -p runtime/editor && cp ../../web/dist/editor/index.html ../../web/dist/editor/editor.js ../../web/dist/editor/editor.css ../../web/dist/editor/modules.json runtime/editor/"
+    "prepack": "../../scripts/build-wasm.sh && bash ../../scripts/build-prepared-wasm.sh && npm --prefix ../../web run build:editor && mkdir -p runtime/editor runtime/apple/macos runtime/apple/include && cp ../../web/dist/editor/index.html ../../web/dist/editor/editor.js ../../web/dist/editor/editor.css ../../web/dist/editor/modules.json runtime/editor/ && cp ../../scripts/build-auv2.sh ../../scripts/build-auv3.sh runtime/apple/ && cp ../../crates/manifold-auv3/macos/* runtime/apple/macos/ && cp ../../crates/manifold-auv3/include/* runtime/apple/include/"
   },
   "bin": {
     "manifold": "./cli.js"

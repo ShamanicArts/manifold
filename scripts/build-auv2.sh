@@ -58,6 +58,8 @@ manufacturer_code=""
 subtype_code=""
 wrapper_dir=""
 print_cmake=0
+cli_path=""
+standalone=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out_dir="$2"; shift 2 ;;
@@ -65,6 +67,8 @@ while [[ $# -gt 0 ]]; do
     --manufacturer-code) manufacturer_code="$2"; shift 2 ;;
     --subtype-code) subtype_code="$2"; shift 2 ;;
     --clap-wrapper) wrapper_dir="$2"; shift 2 ;;
+    --cli) cli_path="$2"; shift 2 ;;
+    --standalone) standalone=1; shift ;;
     --print-cmake) print_cmake=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -173,11 +177,24 @@ for tool in cmake node lipo codesign git; do
 done
 
 # 1. One CLAP per architecture through the normal exporter, then one universal bundle.
+if [[ -z "$cli_path" ]]; then
+  if [[ -f "$project_root/packages/manifold/cli.js" ]]; then
+    cli_path="$project_root/packages/manifold/cli.js"
+  elif [[ -f "$project_root/../cli.js" ]]; then
+    cli_path="$project_root/../cli.js"
+  fi
+fi
+export_mode_args=()
+if [[ "$standalone" == "1" || ! -f "$project_root/Cargo.toml" ]]; then
+  export_mode_args=(--standalone)
+else
+  export_mode_args=(--repo "$project_root")
+fi
 slices=()
 for triple in "${triples[@]}"; do
   rustup target add "$triple" >/dev/null
-  node "$project_root/packages/manifold/cli.js" export "$manifest" \
-    --format clap --target "$triple" --repo "$project_root" --out "$out_dir/$triple"
+  node "$cli_path" export "$manifest" \
+    --format clap --target "$triple" "${export_mode_args[@]}" --out "$out_dir/$triple"
   slices+=("$out_dir/$triple/$NAME.clap/Contents/MacOS/$NAME")
 done
 rm -rf "$clap_bundle"

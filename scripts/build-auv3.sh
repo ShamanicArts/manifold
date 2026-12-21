@@ -33,6 +33,9 @@ subtype_code=""
 type_override=""
 do_register=0
 do_validate=0
+prebuilt_staticlib=""
+macos_src_override=""
+inc_dir_override=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -41,6 +44,9 @@ while [[ $# -gt 0 ]]; do
     --manufacturer-code) manufacturer_code="$2"; shift 2 ;;
     --subtype-code) subtype_code="$2"; shift 2 ;;
     --type) type_override="$2"; shift 2 ;;
+    --staticlib) prebuilt_staticlib="$2"; shift 2 ;;
+    --macos-src) macos_src_override="$2"; shift 2 ;;
+    --inc-dir) inc_dir_override="$2"; shift 2 ;;
     --register) do_register=1; shift ;;
     --validate) do_register=1; do_validate=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -130,23 +136,27 @@ PY
 
 echo "==> Building Manifold AUv3: $VENDOR: $NAME ($TYPE $SUBTYPE $MANUFACTURER, arch=$arch)"
 
-# 1. Build Rust staticlib (libmanifold_auv3.a) for each target slice
-static_libs=()
-for triple in "${triples[@]}"; do
-  echo "  -> cargo build --release -p manifold-auv3 --target $triple"
-  if [[ -n "$manifest" ]]; then
-    MANIFOLD_EXPORT_CONFIG="$manifest" cargo build --release -p manifold-auv3 --target "$triple"
-  else
-    cargo build --release -p manifold-auv3 --target "$triple"
-  fi
-  static_libs+=("$project_root/target/$triple/release/libmanifold_auv3.a")
-done
-
+# 1. Build Rust staticlib (libmanifold_auv3.a) for each target slice (or use prebuilt standalone staticlib)
 combined_lib="$out_dir/libmanifold_auv3.a"
-if [[ ${#static_libs[@]} -gt 1 ]]; then
-  lipo -create "${static_libs[@]}" -output "$combined_lib"
+if [[ -n "$prebuilt_staticlib" ]]; then
+  cp "$prebuilt_staticlib" "$combined_lib"
 else
-  cp "${static_libs[0]}" "$combined_lib"
+  static_libs=()
+  for triple in "${triples[@]}"; do
+    echo "  -> cargo build --release -p manifold-auv3 --target $triple"
+    if [[ -n "$manifest" ]]; then
+      MANIFOLD_EXPORT_CONFIG="$manifest" cargo build --release -p manifold-auv3 --target "$triple"
+    else
+      cargo build --release -p manifold-auv3 --target "$triple"
+    fi
+    static_libs+=("$project_root/target/$triple/release/libmanifold_auv3.a")
+  done
+
+  if [[ ${#static_libs[@]} -gt 1 ]]; then
+    lipo -create "${static_libs[@]}" -output "$combined_lib"
+  else
+    cp "${static_libs[0]}" "$combined_lib"
+  fi
 fi
 
 # 2. Bundle structure: <SAFE_NAME>.app/Contents/PlugIns/<SAFE_NAME>AU.appex
@@ -156,8 +166,8 @@ rm -rf "$app_bundle"
 mkdir -p "$app_bundle/Contents/MacOS"
 mkdir -p "$appex_bundle/Contents/MacOS"
 
-macos_src="$project_root/crates/manifold-auv3/macos"
-inc_dir="$project_root/crates/manifold-auv3/include"
+macos_src="${macos_src_override:-$project_root/crates/manifold-auv3/macos}"
+inc_dir="${inc_dir_override:-$project_root/crates/manifold-auv3/include}"
 
 # 3. Compile container Host .app binary
 echo "  -> Compiling container app (${SAFE_NAME}.app)"

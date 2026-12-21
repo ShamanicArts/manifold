@@ -1019,8 +1019,8 @@ mod tests {
                 let clean = purity(steady, 440.0 * 2.0f32.powf(semitones / 12.0));
                 let label = format!("mode {mode}, {semitones} st: {level} dB, {clean} dB clean");
                 assert!(level.abs() < 0.3 && clean > 35.0, "{label}");
-                for n in 16_000..count {
-                    assert!((out[0][n] * -0.25 - out[1][n]).abs() < 1e-3, "{label}");
+                for (&l, &r) in out[0][16_000..count].iter().zip(&out[1][16_000..count]) {
+                    assert!((l * -0.25 - r).abs() < 1e-3, "{label}");
                 }
             }
         }

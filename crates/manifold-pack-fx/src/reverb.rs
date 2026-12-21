@@ -67,8 +67,8 @@ impl Room {
         let treble_rate = ((1.0 - comb_damping) / (1.0 + comb_damping)).ln() / REFERENCE_LOOP;
         let scale = 0.62 + 0.38 * room_size;
         let mut room = Self::default();
-        for line in 0..LINES {
-            let seconds = LINE_MS[line] * scale * 0.001;
+        for (line, &ms) in LINE_MS.iter().enumerate() {
+            let seconds = ms * scale * 0.001;
             let treble = (treble_rate * seconds).exp();
             room.delays[line] = seconds * sample_rate;
             room.gains[line] = (decay_rate * seconds).exp();

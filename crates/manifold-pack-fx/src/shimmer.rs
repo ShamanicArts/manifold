@@ -75,8 +75,8 @@ impl TankParams {
             gains: [0.0; LINES],
             damp_alpha,
         };
-        for line in 0..LINES {
-            let seconds = LINE_MS[line] * scale * 0.001;
+        for (line, &ms) in LINE_MS.iter().enumerate() {
+            let seconds = ms * scale * 0.001;
             out.delays[line] = (seconds * sample_rate).max(MIN_DELAY);
             out.gains[line] = if decay_sec <= 0.0 {
                 0.0
