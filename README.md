@@ -2,8 +2,6 @@
 
 **An MIT-licensed Rust audio engine and plug-in framework — authored in JavaScript/TypeScript or Rust — for building instruments, effects, web audio widgets, and plug-ins that make plug-ins.**
 
-![Manifold Live Audio Workbench](docs/workbench-preview.png)
-
 ## Quick Start
 
 ```sh
@@ -84,6 +82,9 @@ setTimeout(() => player.noteOff(60), 500);
 Pass `{ output: analyser }` to use your own Web Audio routing. Call `await player.close()` during teardown. For effects, use `startEffect(effect, { input: source })` from the same browser entry point. See the [browser examples and required headers](packages/manifold/README.md#play-an-instrument-on-a-website).
 
 Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold/ui` (`mountDeviceView(el, synth, player)`) renders the full grouped control surface, live readouts, reactive curves, and keyboard directly from the script — or hook `player.values` + `player.onControl` straight into React (`useSyncExternalStore`), Solid, Canvas, or Three.js.
+
+![Example modular rack UI built with Manifold](skills/manifold/references/house-eurorack.png)
+*Example modular rack plug-in interface built with Manifold (`createRack` + `@shamanicarts/manifold/ui`). Manifold itself is the underlying audio engine, DSL, and UI kit — not a fixed app.*
 
 ### Score a movement offline
 
