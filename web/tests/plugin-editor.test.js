@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,25 +13,56 @@ import {
 } from '@shamanicarts/manifold/package';
 import { mountCustomView } from '@shamanicarts/manifold/ui/custom-view';
 import { pluginRuntime } from '../src/plugin-runtime.js';
-import orbit from '../../packages/manifold/examples/orbit.js';
 
-test('packaging Orbit and reopening a saved package retains the authored layout and imports', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'manifold-orbit-'));
-  const example = fileURLToPath(
-    new URL('../../packages/manifold/examples/orbit.js', import.meta.url),
+test('packaging a custom-WebView Device and reopening a saved package retains the authored layout and imports', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'manifold-webview-pkg-'));
+  const fixturePath = join(directory, 'custom-face.mjs');
+  const expectedWebView = {
+    version: 1,
+    role: 'instrument',
+    height: 360,
+    dependencies: { '@shamanicarts/manifold/ui/control-panel': '0.2.38' },
+    layout: [{ path: '/cutoff', x: 4, y: 12, width: 40, label: 'Cutoff' }],
+    source: `import { mountControlPanel } from '@shamanicarts/manifold/ui/control-panel';
+export default function createView() {
+  return {
+    mount(el, api) {
+      const panel = mountControlPanel(el, api, { layout: api.layout() });
+      return { update() { panel.update(); }, dispose() { panel.dispose(); } };
+    },
+  };
+}`,
+  };
+  writeFileSync(
+    fixturePath,
+    `import { createEffect, svf } from '@shamanicarts/manifold';
+const fx = createEffect({ id: 'custom-face', name: 'Custom Face' });
+const filter = fx.add('filter', svf);
+fx.control('cutoff', filter.parameters.cutoff, { min: 100, max: 8000, default: 1200 });
+fx.chain(fx.inputs.audio, filter, fx.outputs.audio);
+fx.webView(${JSON.stringify({
+      role: expectedWebView.role,
+      height: expectedWebView.height,
+      dependencies: expectedWebView.dependencies,
+      layout: expectedWebView.layout,
+      source: expectedWebView.source,
+    })});
+export default fx;
+`,
   );
   const cli = fileURLToPath(new URL('../../packages/manifold/cli.js', import.meta.url));
+  const outDir = join(directory, 'out');
   let original;
   try {
-    execFileSync(process.execPath, [cli, 'package', example, '--out', directory]);
-    const manifest = JSON.parse(readFileSync(join(directory, 'export.json'), 'utf8'));
-    original = await readProjectPackage(readFileSync(join(directory, manifest.package), 'utf8'));
+    execFileSync(process.execPath, [cli, 'package', fixturePath, '--out', outDir]);
+    const manifest = JSON.parse(readFileSync(join(outDir, 'export.json'), 'utf8'));
+    original = await readProjectPackage(readFileSync(join(outDir, manifest.package), 'utf8'));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
   const saved = saveProjectPackage(original, original.state);
   const reopened = await readProjectPackage(JSON.stringify(saved));
-  assert.deepEqual(reopened.presentation.webView, orbit.toPresentation().webView);
+  assert.deepEqual(reopened.presentation.webView, expectedWebView);
   const plain = await createDevicePackage(original.state);
   assert.equal(plain.presentation, undefined);
   await assert.rejects(

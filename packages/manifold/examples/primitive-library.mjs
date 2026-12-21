@@ -3,7 +3,6 @@
 import { source as networkSource } from './network-services.mjs';
 import { WORKSPACE_TYPES } from '../workspace-types.js';
 import { PORT_CATALOG } from '@shamanicarts/manifold/catalog';
-import { source as orbitSource } from './ui-orbit-source.generated.mjs';
 import { source as threeToneSource } from './ui-three-tone-source.generated.mjs';
 import { source as styledToneSource } from './ui-styled-tone-source.generated.mjs';
 import { source as reactiveToneSource } from './ui-reactive-tone-source.generated.mjs';
@@ -209,14 +208,6 @@ const pair = [
   a(5, 'oscillator', 'high', { 0: 1, 1: 330, 2: 0.16 }),
 ];
 export const programs = Object.freeze([
-  Object.freeze({
-    id: 'ui-orbit',
-    label: 'Orbit · Authored plugin face',
-    description:
-      'An eight-voice spectral drone with its own playable face, live inspector and editable control layout.',
-    reference: 'Authored instrument presentation over public Rust primitives',
-    source: orbitSource,
-  }),
   Object.freeze({
     id: 'layered-looper',
     label: 'Layered looper',
