@@ -84,9 +84,6 @@ Pass `{ output: analyser }` to use your own Web Audio routing. Call `await playe
 
 Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold/ui` (`mountDeviceView(el, synth, player)`) renders the full grouped control surface, live readouts, reactive curves, and keyboard directly from the script — or hook `player.values` + `player.onControl` straight into React (`useSyncExternalStore`), Solid, Canvas, or Three.js.
 
-![Example modular rack UI built with Manifold](skills/manifold/references/house-eurorack.png)
-*Example modular rack plug-in interface built with Manifold (`createRack` + `@shamanicarts/manifold/ui`). Manifold itself is the underlying audio engine, DSL, and UI kit — not a fixed app.*
-
 ### Score a movement offline
 
 Export the Device above as the default export of `synth.js`, leaving browser playback in the page. Play a note for two seconds and open the filter partway through it:
