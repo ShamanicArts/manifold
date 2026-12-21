@@ -88,11 +88,11 @@ Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold/ui` (`mou
 
 Manifold is the audio engine, DSL, and UI kit underneath — not a fixed app. The screenshots below are example plug-in views built with `@shamanicarts/manifold/ui` across three of the 28 built-in themes (all backed by CSS design tokens and extensible with `registerTheme()` or your own custom renderer):
 
-![Example sampler, drum rack, loudness, and scope view built with Manifold in the Manifold Slate theme](docs/showcase/ui-crate-slate.png)
+![Example sampler, drum rack, loudness, and scope view built with Manifold in the Eurorack theme](docs/showcase/ui-crate-eurorack.png)
 
-| Mod & Wavetable — *Daylight Lab* theme | Workflow, Patchbay & Diegetic Face — *Eurorack* theme |
+| Synth & House Default Sliders — *Manifold Slate* theme | Mod & Wavetable — *Daylight Lab* theme |
 |---|---|
-| ![Example wavetable, MSEG, granular, and mod matrix view in Daylight Lab theme](docs/showcase/ui-mod-daylight.png) | ![Example piano roll, semi-modular patchbay, keyboard, and diegetic face in Eurorack theme](docs/showcase/ui-flow-eurorack.png) |
+| ![Example synth deck with Manifold house default compact sliders, pad matrix, DSP scopes, and poly sequencer in Manifold Slate theme](docs/showcase/ui-synth-slate.png) | ![Example wavetable, MSEG, granular, and mod matrix view in Daylight Lab theme](docs/showcase/ui-mod-daylight.png) |
 
 ### Score a movement offline
 
