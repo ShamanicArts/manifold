@@ -8,7 +8,10 @@ use egui::{Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
 use crate::spec_generated::metrics;
 use crate::theme::{PalettePair, Theme};
-use crate::widgets::{format_value, norm_to_value, resolve_palette, value_to_norm};
+use crate::widgets::{
+    apply_monitor_accessibility, apply_slider_accessibility, draw_focus_ring, format_value,
+    norm_to_value, resolve_palette, value_to_norm,
+};
 use crate::{Component, EqBandSpec, Parameter, ViewAnalysis};
 
 fn with_alpha(c: Color32, alpha: u8) -> Color32 {
@@ -50,6 +53,7 @@ pub fn draw_fader_themed(
     if (response.dragged() || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
     {
+        response.request_focus();
         let norm = (1.0 - ((pos.y - track_top) / track_h)).clamp(0.0, 1.0) as f64;
         let next = norm_to_value(norm, parameter.min, parameter.max, &component.scale);
         *value = if parameter.discrete {
@@ -62,6 +66,7 @@ pub fn draw_fader_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
+    apply_slider_accessibility(ui, &response, component, parameter, value);
 
     let painter = ui.painter_at(rect);
     let bg = parse_hex(&component.style.background, theme.well);
@@ -173,6 +178,9 @@ pub fn draw_fader_themed(
         FontId::proportional(9.5),
         theme.text_muted,
     );
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, r, theme);
+    }
 
     rect
 }
@@ -193,7 +201,11 @@ pub fn draw_donut_themed(
         ui.allocate_exact_size(Vec2::new(avail_w, total_h), Sense::click_and_drag());
     let pair = resolve_palette(component, theme, group_pair);
 
+    if response.clicked() {
+        response.request_focus();
+    }
     if response.dragged() {
+        response.request_focus();
         let fine = if ui.input(|i| i.modifiers.shift) {
             0.2
         } else {
@@ -213,6 +225,7 @@ pub fn draw_donut_themed(
     if response.double_clicked() {
         *value = parameter.default.clamp(parameter.min, parameter.max);
     }
+    apply_slider_accessibility(ui, &response, component, parameter, value);
 
     let painter = ui.painter_at(rect);
     let cx = rect.center().x;
@@ -256,6 +269,9 @@ pub fn draw_donut_themed(
         FontId::proportional(9.5),
         theme.text_muted,
     );
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, theme.control_radius, theme);
+    }
     rect
 }
 
@@ -296,14 +312,62 @@ pub fn draw_midi_pad_themed(
             })
         });
 
-    let now_held = response.is_pointer_button_down_on() || key_down;
+    if response.clicked() {
+        response.request_focus();
+    }
+    let focus_trigger = response.has_focus()
+        && ui.input(|i| i.key_down(egui::Key::Space) || i.key_down(egui::Key::Enter));
+    let ak_id = response.id.accesskit_id();
+    let mut ak_click = false;
+    let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::AccessKitActionRequest(req) if req.target_node == ak_id => {
+                    Some(req.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    for req in ak_actions {
+        match req.action {
+            egui::accesskit::Action::Focus => response.request_focus(),
+            egui::accesskit::Action::Click => ak_click = true,
+            _ => {}
+        }
+    }
+    let now_held = response.is_pointer_button_down_on() || key_down || focus_trigger;
     let mut events = Vec::new();
+    if ak_click && !now_held {
+        for &n in &component.notes {
+            events.push((n.min(127), true));
+            events.push((n.min(127), false));
+        }
+    }
     if now_held != *was_held {
         *was_held = now_held;
         for &n in &component.notes {
             events.push((n.min(127), now_held));
         }
     }
+    let pad_label = if component.label.is_empty() {
+        "MIDI Pad"
+    } else {
+        component.label.as_str()
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, pad_label));
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Button);
+        builder.set_label(pad_label.to_owned());
+        if !component.hint.is_empty() {
+            builder.set_description(component.hint.clone());
+        } else if !component.sublabel.is_empty() {
+            builder.set_description(component.sublabel.clone());
+        }
+        builder.add_action(egui::accesskit::Action::Focus);
+        builder.add_action(egui::accesskit::Action::Click);
+    });
 
     let painter = ui.painter_at(rect);
     let r = component.style.radius.unwrap_or(theme.control_radius);
@@ -391,6 +455,9 @@ pub fn draw_midi_pad_themed(
             FontId::monospace(9.0),
             dim_col,
         );
+    }
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, r, theme);
     }
 
     (rect, events)
@@ -491,6 +558,7 @@ pub fn draw_eq_themed(
         && !bands_live.is_empty()
         && let Some(pos) = response.interact_pointer_pos()
     {
+        response.request_focus();
         let mut best = 0usize;
         let mut best_d = f32::INFINITY;
         for (i, (_, f, g, _, _)) in bands_live.iter().enumerate() {
@@ -576,7 +644,32 @@ pub fn draw_eq_themed(
         FontId::monospace(9.5),
         theme.accent,
     );
+    let eq_label = if component.label.is_empty() {
+        "Parametric EQ"
+    } else {
+        component.label.as_str()
+    };
+    let eq_summary = bands_live
+        .iter()
+        .map(|(s, bf, bg, _, en)| {
+            if *en {
+                format!("{} {:.0} Hz {:+.1} dB", s.label, bf, bg)
+            } else {
+                format!("{} bypassed", s.label)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Group);
+        builder.set_label(eq_label.to_owned());
+        builder.set_value(eq_summary);
+        builder.add_action(egui::accesskit::Action::Focus);
+    });
     painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, r, theme);
+    }
     (rect, edits)
 }
 
@@ -656,6 +749,7 @@ pub fn draw_spatial_panner_themed(
     if (response.dragged() || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
     {
+        response.request_focus();
         let nx = ((pos.x - cx) / rad).clamp(-1.0, 1.0) as f64;
         let ny = ((cy - pos.y) / rad).clamp(-1.0, 1.0) as f64;
         let new_az = (-nx.atan2(ny)).to_degrees();
@@ -668,6 +762,56 @@ pub fn draw_spatial_panner_themed(
             edits.push((component.distance_path.clone(), new_dist));
         }
     }
+    if response.has_focus() {
+        let step_az = if ui.input(|i| i.modifiers.shift) {
+            2.0
+        } else {
+            10.0
+        };
+        let step_d = (dist_range.1 - dist_range.0)
+            * if ui.input(|i| i.modifiers.shift) {
+                0.02
+            } else {
+                0.08
+            };
+        let daz = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::ArrowLeft) as u8)
+                - f64::from(i.key_pressed(egui::Key::ArrowRight) as u8)
+        });
+        let dd = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::ArrowUp) as u8)
+                - f64::from(i.key_pressed(egui::Key::ArrowDown) as u8)
+        });
+        if daz != 0.0 && !component.azimuth_path.is_empty() {
+            let mut next_az = az_deg + daz * step_az;
+            if next_az > 180.0 {
+                next_az -= 360.0;
+            } else if next_az < -180.0 {
+                next_az += 360.0;
+            }
+            edits.push((component.azimuth_path.clone(), next_az));
+        }
+        if dd != 0.0 && !component.distance_path.is_empty() {
+            edits.push((
+                component.distance_path.clone(),
+                (dist + dd * step_d).clamp(dist_range.0, dist_range.1),
+            ));
+        }
+    }
+    let sp_label = if component.label.is_empty() {
+        "360 Soundfield Panner"
+    } else {
+        component.label.as_str()
+    };
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Slider);
+        builder.set_label(sp_label.to_owned());
+        builder.set_value(format!("Azimuth {az_deg:+.0} deg, Distance {dist:.1} m"));
+        builder.set_min_numeric_value(-180.0);
+        builder.set_max_numeric_value(180.0);
+        builder.set_numeric_value(az_deg);
+        builder.add_action(egui::accesskit::Action::Focus);
+    });
 
     // Listener dot
     painter.circle_filled(Pos2::new(cx, cy), 4.0, theme.text_muted);
@@ -709,6 +853,9 @@ pub fn draw_spatial_panner_themed(
         theme.text_muted,
     );
     painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, r, theme);
+    }
     (rect, edits)
 }
 
@@ -724,7 +871,8 @@ pub fn draw_vectorscope_themed(
         .height
         .unwrap_or(metrics::VECTORSCOPE_HEIGHT)
         .clamp(96.0, 260.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
     let painter = ui.painter_at(rect);
     let pair = resolve_palette(component, theme, group_pair);
     let r = component.style.radius.unwrap_or(theme.well_radius);
@@ -847,6 +995,22 @@ pub fn draw_vectorscope_themed(
         FontId::monospace(9.0),
         theme.text_muted,
     );
+    apply_monitor_accessibility(
+        ui,
+        &response,
+        egui::accesskit::Role::Meter,
+        if component.label.is_empty() {
+            "Vectorscope"
+        } else {
+            &component.label
+        },
+        if peak > 1e-4 {
+            format!("Phase correlation {corr:+.2}")
+        } else {
+            "Idle".to_owned()
+        },
+        Some((f64::from(corr), -1.0, 1.0)),
+    );
     painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
     rect
 }
@@ -903,6 +1067,7 @@ pub fn draw_step_grid_themed(
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
+        response.request_focus();
         let col = ((pos.x - (rect.left() + lbl_w)) / cell_w).floor() as isize;
         let row = ((pos.y - top_y) / cell_h).floor() as isize;
         if row >= 0 && (row as usize) < row_count && col >= 0 && (col as usize) < steps {
@@ -963,6 +1128,25 @@ pub fn draw_step_grid_themed(
         }
     }
 
+    let active_steps: usize = grid_state
+        .iter()
+        .map(|row| row.iter().filter(|&&b| b).count())
+        .sum();
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Grid);
+        builder.set_label(if component.label.is_empty() {
+            "Step Sequencer".to_owned()
+        } else {
+            component.label.clone()
+        });
+        builder.set_value(format!(
+            "{active_steps} active steps across {row_count} rows"
+        ));
+        builder.add_action(egui::accesskit::Action::Focus);
+    });
     painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, r, theme);
+    }
     (rect, edits)
 }

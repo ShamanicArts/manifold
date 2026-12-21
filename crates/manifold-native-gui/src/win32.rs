@@ -2,34 +2,44 @@
 //!
 //! Creates a child Win32 window inside the host's parent `HWND`, drives
 //! `ManifoldGui` (`PluginView` + CPU rasterizer) on the UI thread via
-//! `WM_TIMER` + mouse/wheel messages, and blits BGRA32 pixels with
-//! `StretchDIBits` — zero WebView2, zero Direct3D/OpenGL context conflicts.
+//! `WM_TIMER`, mouse/wheel/keyboard/focus messages, exposes native Windows
+//! UI Automation via `accesskit_windows::Adapter`, and blits BGRA32 pixels
+//! with `StretchDIBits` — zero WebView2, zero Direct3D/OpenGL context conflicts.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use egui::Key;
+use egui::accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, InvalidateRect,
     PAINTSTRUCT, SRCCOPY, StretchDIBits,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT,
+    VK_OEM_1, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
-    GetWindowLongPtrW, IDC_ARROW, KillTimer, LoadCursorW, RegisterClassW, SetTimer,
-    SetWindowLongPtrW, WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_TIMER,
-    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CS_OWNDC, CreateWindowExW, DLGC_WANTALLKEYS, DLGC_WANTARROWS, DLGC_WANTTAB, DefWindowProcW,
+    DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, IDC_ARROW, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_APP,
+    WM_CHAR, WM_GETDLGCODE, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
 };
 
 const MK_SHIFT: u32 = 0x0004;
 const MK_CONTROL: u32 = 0x0008;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_APP_ACCESSKIT_ACTION: u32 = WM_APP + 1;
 
 use crate::ffi::ManifoldGui;
 
@@ -66,35 +76,102 @@ fn ensure_window_class() -> Result<(), String> {
         .clone()
 }
 
-struct WindowState {
+fn window_dpi_scale(hwnd: HWND) -> f32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi >= 48 {
+        (dpi as f32 / 96.0).clamp(0.5, 4.0)
+    } else {
+        1.0
+    }
+}
+
+struct WinActionHandler {
+    hwnd: usize,
+    pending: Arc<Mutex<VecDeque<ActionRequest>>>,
+}
+
+impl ActionHandler for WinActionHandler {
+    fn do_action(&mut self, request: ActionRequest) {
+        if let Ok(mut queue) = self.pending.lock() {
+            queue.push_back(request);
+        }
+        unsafe {
+            PostMessageW(self.hwnd as HWND, WM_APP_ACCESSKIT_ACTION, 0, 0);
+        }
+    }
+}
+
+struct WinViewState {
     gui: ManifoldGui,
     rgba: Vec<u8>,
     bgra: Vec<u8>,
     width: u32,
     height: u32,
+    scale: f32,
     start: Instant,
     tracking_leave: bool,
     outbound: VecDeque<String>,
+}
+
+/// Shared window state owned by `Win32Editor`.
+///
+/// Every mutable field uses tightly-scoped interior mutability (`RefCell` /
+/// `Mutex`) so re-entrant Win32 calls (`SetFocus`, `WM_GETOBJECT`,
+/// `QueuedEvents::raise()`, `DefWindowProcW`) NEVER alias an active `&mut`.
+struct WindowState {
+    view: RefCell<WinViewState>,
+    adapter: RefCell<accesskit_windows::Adapter>,
+    pending_actions: Arc<Mutex<VecDeque<ActionRequest>>>,
     on_tick: Box<dyn Fn() + 'static>,
 }
 
-impl WindowState {
-    fn resize(&mut self, width: u32, height: u32) {
+struct WinActivation<'a> {
+    state: &'a WindowState,
+}
+
+impl ActivationHandler for WinActivation<'_> {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        let Ok(mut view) = self.state.view.try_borrow_mut() else {
+            return None;
+        };
+        if let Some(tree) = view.gui.clone_last_accesskit_update() {
+            return Some(tree);
+        }
+        let elapsed = view.start.elapsed().as_secs_f64();
+        let mut scratch = std::mem::take(&mut view.rgba);
+        let painted = view.gui.render_into(elapsed, true, &mut scratch);
+        view.rgba = scratch;
+        if painted {
+            while let Some(line) = view.gui.pop_outbound() {
+                view.outbound.push_back(line);
+            }
+        }
+        view.gui.clone_last_accesskit_update()
+    }
+}
+
+impl WinViewState {
+    fn resize(&mut self, width: u32, height: u32, scale: f32) {
         let w = width.clamp(320, 4096);
         let h = height.clamp(160, 2560);
-        if w != self.width || h != self.height {
+        let s = scale.clamp(0.5, 4.0);
+        if w != self.width || h != self.height || (s - self.scale).abs() > 1e-3 {
             self.width = w;
             self.height = h;
+            self.scale = s;
             let bytes = (w as usize) * (h as usize) * 4;
             self.rgba.resize(bytes, 0);
             self.bgra.resize(bytes, 0);
-            self.gui.resize(w as usize, h as usize, 1.0);
+            self.gui.resize(w as usize, h as usize, s);
         }
     }
 
-    fn paint(&mut self, hwnd: HWND, force: bool) {
+    fn render_frame(&mut self, force: bool) -> (bool, Option<TreeUpdate>) {
         let elapsed = self.start.elapsed().as_secs_f64();
-        if self.gui.render_into(elapsed, force, &mut self.rgba) {
+        let mut rgba = std::mem::take(&mut self.rgba);
+        let painted = self.gui.render_into(elapsed, force, &mut rgba);
+        self.rgba = rgba;
+        let tree_update = if painted {
             for (dst, src) in self
                 .bgra
                 .as_chunks_mut::<4>()
@@ -104,19 +181,47 @@ impl WindowState {
             {
                 *dst = [src[2], src[1], src[0], src[3]];
             }
-            unsafe {
-                InvalidateRect(hwnd, null(), 0);
-            }
-        }
+            self.gui.clone_last_accesskit_update()
+        } else {
+            None
+        };
         while let Some(line) = self.gui.pop_outbound() {
             self.outbound.push_back(line);
+        }
+        (painted, tree_update)
+    }
+}
+
+/// Paint a frame (if needed), push any AccessKit tree update to UIA, and raise
+/// queued UIA events ONLY AFTER all `RefCell` borrows are dropped.
+fn paint_and_sync(state: &WindowState, hwnd: HWND, force: bool) {
+    let (painted, tree_update) = {
+        let Ok(mut view) = state.view.try_borrow_mut() else {
+            return;
+        };
+        view.render_frame(force)
+    };
+    if let Some(update) = tree_update {
+        let queued = state
+            .adapter
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut a| a.update_if_active(|| update));
+        if let Some(events) = queued {
+            events.raise();
+        }
+    }
+    if painted {
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
         }
     }
 }
 
-fn pointer_xy(lparam: LPARAM) -> (f32, f32) {
-    let x = (lparam & 0xFFFF) as i16 as f32;
-    let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+fn pointer_xy(lparam: LPARAM, scale: f32) -> (f32, f32) {
+    let inv = 1.0 / scale.max(0.5);
+    let x = (lparam & 0xFFFF) as i16 as f32 * inv;
+    let y = ((lparam >> 16) & 0xFFFF) as i16 as f32 * inv;
     (x, y)
 }
 
@@ -131,36 +236,170 @@ fn pointer_modifiers(wparam: WPARAM) -> u32 {
     bits
 }
 
+fn key_modifiers() -> u32 {
+    let mut bits = 0u32;
+    unsafe {
+        if (GetKeyState(i32::from(VK_SHIFT)) as u16) & 0x8000 != 0 {
+            bits |= 1;
+        }
+        if (GetKeyState(i32::from(VK_CONTROL)) as u16) & 0x8000 != 0 {
+            bits |= 2;
+        }
+        if (GetKeyState(i32::from(VK_MENU)) as u16) & 0x8000 != 0 {
+            bits |= 4;
+        }
+    }
+    bits
+}
+
+fn translate_vk(vk: u16) -> Option<Key> {
+    match vk {
+        x if x == VK_TAB => Some(Key::Tab),
+        x if x == VK_RETURN => Some(Key::Enter),
+        x if x == VK_SPACE => Some(Key::Space),
+        x if x == VK_ESCAPE => Some(Key::Escape),
+        x if x == VK_BACK => Some(Key::Backspace),
+        x if x == VK_DELETE => Some(Key::Delete),
+        x if x == VK_LEFT => Some(Key::ArrowLeft),
+        x if x == VK_RIGHT => Some(Key::ArrowRight),
+        x if x == VK_UP => Some(Key::ArrowUp),
+        x if x == VK_DOWN => Some(Key::ArrowDown),
+        x if x == VK_HOME => Some(Key::Home),
+        x if x == VK_END => Some(Key::End),
+        x if x == VK_PRIOR => Some(Key::PageUp),
+        x if x == VK_NEXT => Some(Key::PageDown),
+        x if x == VK_OEM_1 => Some(Key::Semicolon),
+        0x41..=0x5A => crate::ffi::decode_key_code(u32::from(vk)),
+        0x30..=0x39 => crate::ffi::decode_key_code(u32::from(vk)),
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let state = unsafe { &mut *ptr };
+    let state = unsafe { &*ptr };
     match msg {
+        WM_GETOBJECT => {
+            let result = {
+                let Ok(mut adapter) = state.adapter.try_borrow_mut() else {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                };
+                let mut activation = WinActivation { state };
+                adapter
+                    .handle_wm_getobject(
+                        accesskit_windows::WPARAM(wparam),
+                        accesskit_windows::LPARAM(lparam),
+                        &mut activation,
+                    )
+                    .map(Into::<accesskit_windows::LRESULT>::into)
+            };
+            if let Some(res) = result {
+                res.0
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
+        WM_GETDLGCODE => (DLGC_WANTARROWS | DLGC_WANTTAB | DLGC_WANTALLKEYS) as LRESULT,
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            let focused = msg == WM_SETFOCUS;
+            if let Ok(mut view) = state.view.try_borrow_mut() {
+                view.gui.set_focused(focused);
+            }
+            paint_and_sync(state, hwnd, true);
+            let queued = state
+                .adapter
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut a| a.update_window_focus_state(focused));
+            if let Some(events) = queued {
+                events.raise();
+            }
+            0
+        }
+        WM_APP_ACCESSKIT_ACTION => {
+            let drained: Vec<ActionRequest> = state
+                .pending_actions
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
+            if !drained.is_empty() {
+                if let Ok(mut view) = state.view.try_borrow_mut() {
+                    for req in drained {
+                        view.gui.handle_accesskit_action(req);
+                    }
+                }
+                paint_and_sync(state, hwnd, true);
+                (state.on_tick)();
+            }
+            0
+        }
         WM_SIZE => {
             let w = (lparam & 0xFFFF) as u32;
             let h = ((lparam >> 16) & 0xFFFF) as u32;
             if w > 0 && h > 0 {
-                state.resize(w, h);
-                state.paint(hwnd, true);
+                let scale = window_dpi_scale(hwnd);
+                if let Ok(mut view) = state.view.try_borrow_mut() {
+                    view.resize(w, h, scale);
+                }
+                paint_and_sync(state, hwnd, true);
             }
             0
         }
         WM_TIMER => {
             if wparam == TIMER_ID {
-                state.paint(hwnd, false);
+                paint_and_sync(state, hwnd, false);
                 (state.on_tick)();
             }
             0
         }
+        WM_KEYDOWN | WM_KEYUP => {
+            let pressed = msg == WM_KEYDOWN;
+            let repeat = pressed && ((lparam >> 30) & 1) != 0;
+            if let Some(key) = translate_vk((wparam & 0xFFFF) as u16) {
+                let mods = key_modifiers();
+                if let Ok(mut view) = state.view.try_borrow_mut() {
+                    view.gui.key_event(key, pressed, repeat, mods);
+                }
+                paint_and_sync(state, hwnd, true);
+                (state.on_tick)();
+                return 0;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CHAR => {
+            let ch = (wparam & 0xFFFF) as u32;
+            if (0x20..0x7F).contains(&ch)
+                && let Some(c) = char::from_u32(ch)
+            {
+                if let Ok(mut view) = state.view.try_borrow_mut() {
+                    view.gui.text_event(&c.to_string());
+                }
+                paint_and_sync(state, hwnd, true);
+                return 0;
+            }
+            0
+        }
         WM_MOUSEMOVE => {
-            if !state.tracking_leave {
+            let need_track = state
+                .view
+                .try_borrow_mut()
+                .map(|mut v| {
+                    let prev = v.tracking_leave;
+                    v.tracking_leave = true;
+                    let (x, y) = pointer_xy(lparam, v.scale);
+                    v.gui.pointer_move(x, y);
+                    !prev
+                })
+                .unwrap_or(false);
+            if need_track {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -168,17 +407,16 @@ unsafe extern "system" fn wnd_proc(
                     dwHoverTime: 0,
                 };
                 unsafe { TrackMouseEvent(&mut tme) };
-                state.tracking_leave = true;
             }
-            let (x, y) = pointer_xy(lparam);
-            state.gui.pointer_move(x, y);
-            state.paint(hwnd, false);
+            paint_and_sync(state, hwnd, false);
             0
         }
         WM_MOUSELEAVE => {
-            state.tracking_leave = false;
-            state.gui.pointer_gone();
-            state.paint(hwnd, false);
+            if let Ok(mut view) = state.view.try_borrow_mut() {
+                view.tracking_leave = false;
+                view.gui.pointer_gone();
+            }
+            paint_and_sync(state, hwnd, false);
             0
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -187,12 +425,18 @@ unsafe extern "system" fn wnd_proc(
                 WM_RBUTTONDOWN => 1,
                 _ => 2,
             };
-            unsafe { SetCapture(hwnd) };
-            let (x, y) = pointer_xy(lparam);
-            state
-                .gui
-                .pointer_button(x, y, button, true, pointer_modifiers(wparam));
-            state.paint(hwnd, true);
+            // Call SetFocus / SetCapture OUTSIDE any RefCell borrow to stay re-entrancy-safe.
+            unsafe {
+                SetFocus(hwnd);
+                SetCapture(hwnd);
+            }
+            if let Ok(mut view) = state.view.try_borrow_mut() {
+                let (x, y) = pointer_xy(lparam, view.scale);
+                view.gui
+                    .pointer_button(x, y, button, true, pointer_modifiers(wparam));
+            }
+            paint_and_sync(state, hwnd, true);
+            (state.on_tick)();
             0
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
@@ -202,29 +446,36 @@ unsafe extern "system" fn wnd_proc(
                 _ => 2,
             };
             unsafe { ReleaseCapture() };
-            let (x, y) = pointer_xy(lparam);
-            state
-                .gui
-                .pointer_button(x, y, button, false, pointer_modifiers(wparam));
-            state.paint(hwnd, true);
+            if let Ok(mut view) = state.view.try_borrow_mut() {
+                let (x, y) = pointer_xy(lparam, view.scale);
+                view.gui
+                    .pointer_button(x, y, button, false, pointer_modifiers(wparam));
+            }
+            paint_and_sync(state, hwnd, true);
+            (state.on_tick)();
             0
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) as i16) as f32 / WHEEL_DELTA as f32 * 24.0;
-            state.gui.scroll(0.0, delta, pointer_modifiers(wparam));
-            state.paint(hwnd, true);
+            if let Ok(mut view) = state.view.try_borrow_mut() {
+                view.gui.scroll(0.0, delta, pointer_modifiers(wparam));
+            }
+            paint_and_sync(state, hwnd, true);
             0
         }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            if !hdc.is_null() && !state.bgra.is_empty() {
+            if !hdc.is_null()
+                && let Ok(view) = state.view.try_borrow()
+                && !view.bgra.is_empty()
+            {
                 let bmi = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
                         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: state.width as i32,
+                        biWidth: view.width as i32,
                         // Negative height = top-down DIB matching egui row 0 at top.
-                        biHeight: -(state.height as i32),
+                        biHeight: -(view.height as i32),
                         biPlanes: 1,
                         biBitCount: 32,
                         biCompression: BI_RGB,
@@ -241,13 +492,13 @@ unsafe extern "system" fn wnd_proc(
                         hdc,
                         0,
                         0,
-                        state.width as i32,
-                        state.height as i32,
+                        view.width as i32,
+                        view.height as i32,
                         0,
                         0,
-                        state.width as i32,
-                        state.height as i32,
-                        state.bgra.as_ptr().cast(),
+                        view.width as i32,
+                        view.height as i32,
+                        view.bgra.as_ptr().cast(),
                         &bmi,
                         DIB_RGB_COLORS,
                         SRCCOPY,
@@ -299,30 +550,13 @@ impl Win32Editor {
         };
         let w = w.clamp(320, 4096);
         let h = h.clamp(160, 2560);
-        let bytes = (w as usize) * (h as usize) * 4;
-        let mut gui = ManifoldGui::new(w as usize, h as usize, 1.0);
-        let mut outbound = VecDeque::new();
-        while let Some(line) = gui.pop_outbound() {
-            outbound.push_back(line);
-        }
-        let state = Box::into_raw(Box::new(WindowState {
-            gui,
-            rgba: vec![0; bytes],
-            bgra: vec![0; bytes],
-            width: w,
-            height: h,
-            start: Instant::now(),
-            tracking_leave: false,
-            outbound,
-            on_tick: Box::new(on_tick),
-        }));
         let hinstance = unsafe { GetModuleHandleW(null()) };
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
                 wide_class_name().as_ptr(),
                 null(),
-                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP,
                 0,
                 0,
                 w as i32,
@@ -334,25 +568,65 @@ impl Win32Editor {
             )
         };
         if hwnd.is_null() {
-            unsafe { drop(Box::from_raw(state)) };
             return Err("CreateWindowExW failed for ManifoldNativeGuiView".into());
         }
+        let scale = window_dpi_scale(hwnd);
+        let bytes = (w as usize) * (h as usize) * 4;
+        let mut gui = ManifoldGui::new(w as usize, h as usize, scale);
+        gui.set_focused(false);
+        let mut outbound = VecDeque::new();
+        while let Some(line) = gui.pop_outbound() {
+            outbound.push_back(line);
+        }
+        let pending_actions = Arc::new(Mutex::new(VecDeque::new()));
+        let adapter = accesskit_windows::Adapter::new(
+            accesskit_windows::HWND(hwnd as _),
+            false,
+            WinActionHandler {
+                hwnd: hwnd as usize,
+                pending: Arc::clone(&pending_actions),
+            },
+        );
+        let state = Box::into_raw(Box::new(WindowState {
+            view: RefCell::new(WinViewState {
+                gui,
+                rgba: vec![0; bytes],
+                bgra: vec![0; bytes],
+                width: w,
+                height: h,
+                scale,
+                start: Instant::now(),
+                tracking_leave: false,
+                outbound,
+            }),
+            adapter: RefCell::new(adapter),
+            pending_actions,
+            on_tick: Box::new(on_tick),
+        }));
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             SetTimer(hwnd, TIMER_ID, TIMER_MS, None);
-            (*state).paint(hwnd, true);
+            paint_and_sync(&*state, hwnd, true);
         }
         Ok(Self { hwnd, state })
+    }
+
+    pub fn hwnd(&self) -> usize {
+        self.hwnd as usize
     }
 
     pub fn send(&mut self, line: &str) -> bool {
         if self.state.is_null() {
             return false;
         }
-        let state = unsafe { &mut *self.state };
-        let inbound = state.gui.receive_line(line);
-        if !matches!(inbound, crate::view::Inbound::Ignored) {
-            state.paint(self.hwnd, false);
+        let state = unsafe { &*self.state };
+        let redraw = state
+            .view
+            .try_borrow_mut()
+            .map(|mut v| !matches!(v.gui.receive_line(line), crate::view::Inbound::Ignored))
+            .unwrap_or(false);
+        if redraw {
+            paint_and_sync(state, self.hwnd, false);
         }
         true
     }
@@ -361,11 +635,14 @@ impl Win32Editor {
         if self.state.is_null() {
             return Vec::new();
         }
-        let state = unsafe { &mut *self.state };
-        while let Some(line) = state.gui.pop_outbound() {
-            state.outbound.push_back(line);
+        let state = unsafe { &*self.state };
+        let Ok(mut view) = state.view.try_borrow_mut() else {
+            return Vec::new();
+        };
+        while let Some(line) = view.gui.pop_outbound() {
+            view.outbound.push_back(line);
         }
-        state.outbound.drain(..).collect()
+        view.outbound.drain(..).collect()
     }
 
     pub fn stop(mut self) {

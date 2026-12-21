@@ -6,9 +6,81 @@ use crate::theme::{PalettePair, Theme, ToggleStyle};
 use crate::{Component, Parameter};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
-/// Apply keyboard navigation, AccessKit action handling (`Increment`, `Decrement`, `SetValue`),
-/// and semantic screen-reader metadata (`Role::Slider`, label, formatted value, numeric bounds)
-/// to any custom Manifold numeric parameter widget (`knob`, `slider`, `numberbox`).
+/// Draw a crisp keyboard focus ring around any focused custom Manifold widget.
+pub fn draw_focus_ring(painter: &egui::Painter, rect: Rect, radius: f32, theme: &Theme) {
+    painter.rect_stroke(
+        rect.expand(1.5),
+        (radius + 1.5).max(2.0),
+        Stroke::new(2.0, theme.accent),
+        StrokeKind::Outside,
+    );
+}
+
+/// Upgrade the current scoped `Ui`'s AccessKit container node (`ui.unique_id()`)
+/// into a semantic landmark (`Role::Group`, `Role::TabList`, `Role::RadioGroup`,
+/// `Role::Toolbar`) so every widget drawn inside `ui` becomes a real child of
+/// that container in AT-SPI2 / NSAccessibility / Windows UIA.
+pub fn begin_container_accessibility(
+    ui: &egui::Ui,
+    role: egui::accesskit::Role,
+    label: &str,
+) -> egui::Id {
+    let id = ui.unique_id();
+    ui.ctx().accesskit_node_builder(id, |builder| {
+        builder.set_role(role);
+        if !label.is_empty() {
+            builder.set_label(label.to_owned());
+        }
+    });
+    id
+}
+
+/// Update a previously registered AccessKit container node's bounds once its
+/// children have been laid out.
+pub fn finish_container_accessibility(ui: &egui::Ui, id: egui::Id, rect: Rect) {
+    ui.ctx().accesskit_node_builder(id, |builder| {
+        builder.set_bounds(egui::accesskit::Rect {
+            x0: f64::from(rect.min.x),
+            y0: f64::from(rect.min.y),
+            x1: f64::from(rect.max.x),
+            y1: f64::from(rect.max.y),
+        });
+    });
+}
+
+/// Register a read-only meter or status monitor (`meter`, `scope`, `spectrum`,
+/// `loudness`, `vectorscope`) in AccessKit so screen readers can inspect live
+/// readouts.
+pub fn apply_monitor_accessibility(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    role: egui::accesskit::Role,
+    label: &str,
+    value_text: String,
+    numeric: Option<(f64, f64, f64)>,
+) {
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(role);
+        builder.set_label(label.to_owned());
+        builder.set_value(value_text);
+        builder.set_bounds(egui::accesskit::Rect {
+            x0: f64::from(response.rect.min.x),
+            y0: f64::from(response.rect.min.y),
+            x1: f64::from(response.rect.max.x),
+            y1: f64::from(response.rect.max.y),
+        });
+        if let Some((val, min, max)) = numeric {
+            builder.set_numeric_value(val);
+            builder.set_min_numeric_value(min);
+            builder.set_max_numeric_value(max);
+        }
+    });
+}
+
+/// Apply keyboard navigation, AccessKit action handling (`Focus`, `Increment`, `Decrement`,
+/// `SetValue`), and semantic screen-reader metadata (`Role::Slider`, label, formatted value,
+/// description, numeric bounds) to any custom Manifold numeric parameter widget
+/// (`knob`, `slider`, `numberbox`, `fader`, `donut`).
 pub fn apply_slider_accessibility(
     ui: &egui::Ui,
     response: &egui::Response,
@@ -16,10 +88,25 @@ pub fn apply_slider_accessibility(
     parameter: &Parameter,
     value: &mut f64,
 ) {
-    let step = if parameter.discrete {
+    let is_log =
+        component.scale.eq_ignore_ascii_case("log") && !parameter.discrete && parameter.min > 0.0;
+    let linear_step = if parameter.discrete {
         1.0
     } else {
         ((parameter.max - parameter.min).abs() / 50.0).max(1e-4)
+    };
+    let advertised_step = if is_log {
+        let cur_t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+        let next_t = (cur_t + 0.02).min(1.0);
+        let prev_t = (cur_t - 0.02).max(0.0);
+        let next_v = norm_to_value(next_t, parameter.min, parameter.max, &component.scale);
+        let prev_v = norm_to_value(prev_t, parameter.min, parameter.max, &component.scale);
+        (next_v - *value)
+            .abs()
+            .max((*value - prev_v).abs())
+            .max(1e-4)
+    } else {
+        linear_step
     };
     if response.has_focus() {
         let shift = ui.input(|i| i.modifiers.shift);
@@ -36,7 +123,7 @@ pub fn apply_slider_accessibility(
             )
         });
         if delta != 0.0 {
-            if component.scale.eq_ignore_ascii_case("log") && !parameter.discrete {
+            if is_log {
                 let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
                 *value = norm_to_value(
                     t + delta * 0.02 * fine,
@@ -45,7 +132,7 @@ pub fn apply_slider_accessibility(
                     &component.scale,
                 );
             } else {
-                *value += delta * step * fine;
+                *value += delta * linear_step * fine;
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::PageUp)) {
@@ -81,22 +168,25 @@ pub fn apply_slider_accessibility(
     });
     for req in ak_actions {
         match req.action {
+            egui::accesskit::Action::Focus => {
+                response.request_focus();
+            }
             egui::accesskit::Action::Increment => {
-                if component.scale.eq_ignore_ascii_case("log") && !parameter.discrete {
+                if is_log {
                     let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
                     *value =
                         norm_to_value(t + 0.02, parameter.min, parameter.max, &component.scale);
                 } else {
-                    *value += step;
+                    *value += linear_step;
                 }
             }
             egui::accesskit::Action::Decrement => {
-                if component.scale.eq_ignore_ascii_case("log") && !parameter.discrete {
+                if is_log {
                     let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
                     *value =
                         norm_to_value(t - 0.02, parameter.min, parameter.max, &component.scale);
                 } else {
-                    *value -= step;
+                    *value -= linear_step;
                 }
             }
             egui::accesskit::Action::SetValue => {
@@ -123,16 +213,28 @@ pub fn apply_slider_accessibility(
     } else {
         component.label.as_str()
     };
+    let description = if !component.hint.is_empty() {
+        component.hint.clone()
+    } else {
+        format!(
+            "Range {} to {}, default {}",
+            format_value(parameter.min, parameter, &component.unit),
+            format_value(parameter.max, parameter, &component.unit),
+            format_value(parameter.default, parameter, &component.unit),
+        )
+    };
     response
         .widget_info(|| egui::WidgetInfo::slider(true, *value, format!("{label}: {formatted}")));
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::Slider);
         builder.set_label(label.to_owned());
         builder.set_value(formatted);
+        builder.set_description(description);
         builder.set_min_numeric_value(parameter.min);
         builder.set_max_numeric_value(parameter.max);
         builder.set_numeric_value(*value);
-        builder.set_numeric_value_step(step);
+        builder.set_numeric_value_step(advertised_step);
+        builder.add_action(egui::accesskit::Action::Focus);
         builder.add_action(egui::accesskit::Action::Increment);
         builder.add_action(egui::accesskit::Action::Decrement);
         builder.add_action(egui::accesskit::Action::SetValue);
@@ -286,7 +388,35 @@ pub fn draw_toggle_themed(
         Vec2::new(ui.available_width(), theme.control_height),
         Sense::click(),
     );
+    let mut toggled_now = response.clicked();
     if response.clicked() {
+        response.request_focus();
+    }
+    if response.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter))
+    {
+        toggled_now = true;
+    }
+    let ak_id = response.id.accesskit_id();
+    let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::AccessKitActionRequest(req) if req.target_node == ak_id => {
+                    Some(req.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    for req in ak_actions {
+        match req.action {
+            egui::accesskit::Action::Focus => response.request_focus(),
+            egui::accesskit::Action::Click => toggled_now = true,
+            _ => {}
+        }
+    }
+    if toggled_now {
         *value = if *value >= 0.5 { 0.0 } else { 1.0 };
     }
     let on = *value >= 0.5;
@@ -301,11 +431,16 @@ pub fn draw_toggle_themed(
     ui.ctx().accesskit_node_builder(response.id, |builder| {
         builder.set_role(egui::accesskit::Role::CheckBox);
         builder.set_label(a11y_label.to_owned());
+        if !component.hint.is_empty() {
+            builder.set_description(component.hint.clone());
+        }
         builder.set_toggled(if on {
             egui::accesskit::Toggled::True
         } else {
             egui::accesskit::Toggled::False
         });
+        builder.add_action(egui::accesskit::Action::Focus);
+        builder.add_action(egui::accesskit::Action::Click);
     });
     let accent = resolve_palette(component, theme, None).colour;
     let r = theme.control_radius;
@@ -333,6 +468,9 @@ pub fn draw_toggle_themed(
             parse_hex(&component.style.text, theme.text)
         };
         painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+        if response.has_focus() {
+            draw_focus_ring(painter, rect, r, theme);
+        }
         return rect;
     }
 
@@ -402,6 +540,9 @@ pub fn draw_toggle_themed(
             },
         );
     }
+    if response.has_focus() {
+        draw_focus_ring(painter, rect, r, theme);
+    }
     rect
 }
 
@@ -417,10 +558,6 @@ pub fn draw_segmented_themed(
     theme: &Theme,
 ) -> Rect {
     let count = component.choices.len().max(1);
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), theme.control_height),
-        Sense::click(),
-    );
     let choice_value = |index: usize| {
         component
             .choice_values
@@ -428,60 +565,162 @@ pub fn draw_segmented_themed(
             .copied()
             .unwrap_or(index as f64)
     };
-    if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        let idx = (((pos.x - rect.left()) / rect.width().max(1.0)) * count as f32)
-            .floor()
-            .clamp(0.0, (count - 1) as f32) as usize;
-        if !component.disabled_choices.contains(&idx) {
-            *value = choice_value(idx);
-        }
-    }
+    let group_label = if component.label.is_empty() {
+        component.path.trim_start_matches('/')
+    } else {
+        component.label.as_str()
+    };
     let bg = parse_hex(&component.style.background, theme.well);
     let selected_bg = resolve_palette(component, theme, None).colour;
     let text_col = parse_hex(&component.style.text, theme.well_text_muted);
     let r = theme.control_radius;
-    let painter = ui.painter();
-    painter.rect_filled(rect, r, bg);
 
-    let cell_w = rect.width() / count as f32;
-    for (index, label) in component.choices.iter().enumerate() {
-        let cell = Rect::from_min_size(
-            Pos2::new(rect.left() + cell_w * index as f32, rect.top()),
-            Vec2::new(cell_w, rect.height()),
-        );
-        let active = (*value - choice_value(index)).abs() < 1e-6;
-        let disabled = component.disabled_choices.contains(&index);
-        if active {
-            painter.rect_filled(cell.shrink(1.0), (r - 0.5).max(0.0), selected_bg);
-        }
-        if index > 0 {
-            painter.line_segment(
-                [
-                    Pos2::new(cell.left(), rect.top() + 2.0),
-                    Pos2::new(cell.left(), rect.bottom() - 2.0),
-                ],
-                Stroke::new(1.0, theme.border),
+    let total_w = ui.available_width();
+    let h = theme.control_height;
+    let cell_w = total_w / count as f32;
+
+    let scope = ui.scope(|ui| {
+        let group_id =
+            begin_container_accessibility(ui, egui::accesskit::Role::RadioGroup, group_label);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
+        ui.painter().rect_filled(rect, r, bg);
+
+        let mut focused_index: Option<usize> = None;
+        for (index, label) in component.choices.iter().enumerate() {
+            let cell = Rect::from_min_size(
+                Pos2::new(rect.left() + cell_w * index as f32, rect.top()),
+                Vec2::new(cell_w, rect.height()),
             );
+            let disabled = component.disabled_choices.contains(&index);
+            let cell_id = ui.id().with(("seg", index));
+            let cell_resp = ui.interact(
+                cell,
+                cell_id,
+                if disabled {
+                    Sense::hover()
+                } else {
+                    Sense::click()
+                },
+            );
+            let mut activate = !disabled && cell_resp.clicked();
+            if activate {
+                cell_resp.request_focus();
+            }
+            if !disabled
+                && cell_resp.has_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter))
+            {
+                activate = true;
+            }
+            let ak_id = cell_resp.id.accesskit_id();
+            let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        egui::Event::AccessKitActionRequest(req) if req.target_node == ak_id => {
+                            Some(req.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for req in ak_actions {
+                match req.action {
+                    egui::accesskit::Action::Focus if !disabled => cell_resp.request_focus(),
+                    egui::accesskit::Action::Click if !disabled => activate = true,
+                    _ => {}
+                }
+            }
+            if activate {
+                *value = choice_value(index);
+            }
+            if cell_resp.has_focus() {
+                focused_index = Some(index);
+            }
+            let active = (*value - choice_value(index)).abs() < 1e-6;
+            cell_resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::RadioButton, !disabled, active, label)
+            });
+            ui.ctx().accesskit_node_builder(cell_resp.id, |builder| {
+                builder.set_role(egui::accesskit::Role::RadioButton);
+                builder.set_label(if group_label.is_empty() {
+                    label.clone()
+                } else {
+                    format!("{group_label}: {label}")
+                });
+                builder.set_toggled(if active {
+                    egui::accesskit::Toggled::True
+                } else {
+                    egui::accesskit::Toggled::False
+                });
+                if disabled {
+                    builder.set_disabled();
+                } else {
+                    builder.add_action(egui::accesskit::Action::Focus);
+                    builder.add_action(egui::accesskit::Action::Click);
+                }
+            });
+
+            let painter = ui.painter();
+            if active {
+                painter.rect_filled(cell.shrink(1.0), (r - 0.5).max(0.0), selected_bg);
+            }
+            if index > 0 {
+                painter.line_segment(
+                    [
+                        Pos2::new(cell.left(), rect.top() + 2.0),
+                        Pos2::new(cell.left(), rect.bottom() - 2.0),
+                    ],
+                    Stroke::new(1.0, theme.border),
+                );
+            }
+            let fg = if disabled {
+                theme.text_dim
+            } else if active {
+                theme.accent_ink
+            } else {
+                text_col
+            };
+            painter.text(
+                cell.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(11.0),
+                fg,
+            );
+            if cell_resp.has_focus() {
+                draw_focus_ring(painter, cell.shrink(1.0), (r - 0.5).max(0.0), theme);
+            }
         }
-        let fg = if disabled {
-            theme.text_dim
-        } else if active {
-            theme.accent_ink
-        } else {
-            text_col
-        };
-        painter.text(
-            cell.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(11.0),
-            fg,
-        );
-    }
-    painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
-    rect
+
+        if let Some(cur_idx) = focused_index {
+            let dir = ui.input(|i| {
+                i32::from(
+                    i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowDown),
+                ) - i32::from(
+                    i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowUp),
+                )
+            });
+            if dir != 0 && count > 1 {
+                let mut next = cur_idx as i32;
+                for _ in 0..count {
+                    next = (next + dir).rem_euclid(count as i32);
+                    if !component.disabled_choices.contains(&(next as usize)) {
+                        let next_u = next as usize;
+                        *value = choice_value(next_u);
+                        ui.memory_mut(|m| m.request_focus(ui.id().with(("seg", next_u))));
+                        break;
+                    }
+                }
+            }
+        }
+
+        ui.painter()
+            .rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
+        finish_container_accessibility(ui, group_id, rect);
+        rect
+    });
+    scope.inner
 }
 
 /// Port of `numberbox.lua`: box with flanking `−`/`+` buttons,
@@ -515,6 +754,7 @@ pub fn draw_numberbox_themed(
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
+        response.request_focus();
         if pos.x < rect.left() + btn_w {
             *value = (*value - step).clamp(parameter.min, parameter.max);
         } else if pos.x > rect.right() - btn_w {
@@ -522,6 +762,7 @@ pub fn draw_numberbox_themed(
         }
     }
     if response.dragged() {
+        response.request_focus();
         let dy = -response.drag_delta().y as f64;
         let range = (parameter.max - parameter.min).max(1e-6);
         *value = (*value + (dy / 140.0) * range).clamp(parameter.min, parameter.max);
@@ -607,6 +848,9 @@ pub fn draw_numberbox_themed(
         ),
         StrokeKind::Inside,
     );
+    if response.has_focus() {
+        draw_focus_ring(painter, rect, r, theme);
+    }
     rect
 }
 
@@ -628,7 +872,11 @@ pub fn draw_knob_themed(
     theme: &Theme,
 ) -> Rect {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(68.0, 76.0), Sense::click_and_drag());
+    if response.clicked() {
+        response.request_focus();
+    }
     if response.dragged() {
+        response.request_focus();
         let dy = -response.drag_delta().y as f64;
         let cur_t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
         let next_t = (cur_t + dy / 150.0).clamp(0.0, 1.0);
@@ -718,6 +966,9 @@ pub fn draw_knob_themed(
             theme.text_muted,
         );
     }
+    if response.has_focus() {
+        draw_focus_ring(painter, rect, theme.control_radius, theme);
+    }
     rect
 }
 
@@ -748,10 +999,103 @@ pub fn draw_xypad_themed(
     if (response.dragged() || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
     {
+        response.request_focus();
         *x_norm = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64;
         *y_norm = (1.0 - (pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0) as f64;
         changed = true;
     }
+    if response.has_focus() {
+        let step = if ui.input(|i| i.modifiers.shift) {
+            0.01
+        } else {
+            0.05
+        };
+        let dx = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::ArrowRight) as u8)
+                - f64::from(i.key_pressed(egui::Key::ArrowLeft) as u8)
+        });
+        let dy = ui.input(|i| {
+            f64::from(i.key_pressed(egui::Key::ArrowUp) as u8)
+                - f64::from(i.key_pressed(egui::Key::ArrowDown) as u8)
+        });
+        if dx != 0.0 || dy != 0.0 {
+            *x_norm = (*x_norm + dx * step).clamp(0.0, 1.0);
+            *y_norm = (*y_norm + dy * step).clamp(0.0, 1.0);
+            changed = true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)) {
+            *x_norm = 0.5;
+            *y_norm = 0.5;
+            changed = true;
+        }
+    }
+    let ak_id = response.id.accesskit_id();
+    let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::AccessKitActionRequest(req) if req.target_node == ak_id => {
+                    Some(req.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    for req in ak_actions {
+        match req.action {
+            egui::accesskit::Action::Focus => response.request_focus(),
+            egui::accesskit::Action::Increment => {
+                *x_norm = (*x_norm + 0.05).clamp(0.0, 1.0);
+                changed = true;
+            }
+            egui::accesskit::Action::Decrement => {
+                *x_norm = (*x_norm - 0.05).clamp(0.0, 1.0);
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    let xy_label = if component.label.is_empty() {
+        "XY Pad"
+    } else {
+        component.label.as_str()
+    };
+    let xy_val = format!(
+        "{} {:.0}%, {} {:.0}%",
+        if component.x_label.is_empty() {
+            "X"
+        } else {
+            component.x_label.as_str()
+        },
+        *x_norm * 100.0,
+        if component.y_label.is_empty() {
+            "Y"
+        } else {
+            component.y_label.as_str()
+        },
+        *y_norm * 100.0,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Other,
+            true,
+            format!("{xy_label}: {xy_val}"),
+        )
+    });
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Slider);
+        builder.set_label(xy_label.to_owned());
+        builder.set_value(xy_val);
+        builder.set_description(
+            "Arrow keys adjust X and Y, Shift for fine control, Delete to center".to_owned(),
+        );
+        builder.set_min_numeric_value(0.0);
+        builder.set_max_numeric_value(100.0);
+        builder.set_numeric_value((*x_norm * 100.0).round());
+        builder.add_action(egui::accesskit::Action::Focus);
+        builder.add_action(egui::accesskit::Action::Increment);
+        builder.add_action(egui::accesskit::Action::Decrement);
+    });
 
     let bg = parse_hex(&component.style.background, theme.well);
     let accent = resolve_palette(component, theme, None).colour;
@@ -809,6 +1153,9 @@ pub fn draw_xypad_themed(
         handle_col,
     );
     painter.rect_stroke(rect, r, Stroke::new(1.0, theme.border), StrokeKind::Inside);
+    if response.has_focus() {
+        draw_focus_ring(ui.painter(), rect, r, theme);
+    }
     (rect, changed)
 }
 
@@ -829,7 +1176,24 @@ pub fn draw_meter_themed(
     } else {
         Vec2::new(ui.available_width(), component.height.unwrap_or(12.0))
     };
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let meter_label = if component.label.is_empty() {
+        if component.path.is_empty() {
+            "Level Meter"
+        } else {
+            component.path.trim_start_matches('/')
+        }
+    } else {
+        component.label.as_str()
+    };
+    apply_monitor_accessibility(
+        ui,
+        &response,
+        egui::accesskit::Role::Meter,
+        meter_label,
+        format!("{:.0}%", level.clamp(0.0, 1.0) * 100.0),
+        Some((level.clamp(0.0, 1.0), 0.0, 1.0)),
+    );
     let bg = parse_hex(&component.style.background, theme.well);
     let fg = if component.style.accent.is_empty() && component.palette.is_empty() {
         theme.live
@@ -905,11 +1269,51 @@ pub fn draw_button_themed(ui: &mut egui::Ui, component: &Component, theme: &Them
     } else {
         &component.label
     };
+    let mut activated = response.clicked();
+    if response.clicked() {
+        response.request_focus();
+    }
+    if response.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter))
+    {
+        activated = true;
+    }
+    let ak_id = response.id.accesskit_id();
+    let ak_actions: Vec<egui::accesskit::ActionRequest> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::AccessKitActionRequest(req) if req.target_node == ak_id => {
+                    Some(req.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    for req in ak_actions {
+        match req.action {
+            egui::accesskit::Action::Focus => response.request_focus(),
+            egui::accesskit::Action::Click => activated = true,
+            _ => {}
+        }
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    ui.ctx().accesskit_node_builder(response.id, |builder| {
+        builder.set_role(egui::accesskit::Role::Button);
+        builder.set_label(label.to_owned());
+        if !component.hint.is_empty() {
+            builder.set_description(component.hint.clone());
+        }
+        builder.add_action(egui::accesskit::Action::Focus);
+        builder.add_action(egui::accesskit::Action::Click);
+    });
     let font = FontId::proportional(11.5);
     let fg = parse_hex(&component.style.text, theme.text);
     painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
-    (rect, response.clicked())
+    if response.has_focus() {
+        draw_focus_ring(painter, rect, r, theme);
+    }
+    (rect, activated)
 }
 
 #[cfg(test)]
