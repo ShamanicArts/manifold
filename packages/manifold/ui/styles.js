@@ -2,8 +2,9 @@
 // Portable stylesheet loader for @shamanicarts/manifold-ui-web.
 // Works across JSR, Deno, Bun, Vite, and plain browser ESM without CSS import syntax.
 
-export const MANIFOLD_UI_CSS_URL = new URL('./manifold-ui.css', import.meta.url);
-export const PROJECT_VIEW_CSS_URL = new URL('./project-view.css', import.meta.url);
+const BASE_URL = typeof import.meta?.url === 'string' && import.meta.url ? import.meta.url : null;
+export const MANIFOLD_UI_CSS_URL = BASE_URL ? new URL('./manifold-ui.css', BASE_URL) : null;
+export const PROJECT_VIEW_CSS_URL = BASE_URL ? new URL('./project-view.css', BASE_URL) : null;
 
 function ensureLink(doc, id, href) {
   const existing = doc.getElementById(id);
@@ -22,9 +23,9 @@ function ensureLink(doc, id, href) {
  */
 export function injectManifoldStyles(options = {}) {
   const { document: doc = globalThis.document, projectView = true } = options;
-  if (!doc) return [];
+  if (!doc || !MANIFOLD_UI_CSS_URL) return [];
   const links = [ensureLink(doc, 'manifold-ui-css', MANIFOLD_UI_CSS_URL.href)];
-  if (projectView) {
+  if (projectView && PROJECT_VIEW_CSS_URL) {
     links.push(ensureLink(doc, 'manifold-project-view-css', PROJECT_VIEW_CSS_URL.href));
   }
   return links;

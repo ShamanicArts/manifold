@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.21",
+  "version": "0.2.22",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -104,7 +104,133 @@
       "types": "./cli.d.ts",
       "default": "./cli.js"
     },
-    "./SKILL.md": "./SKILL.md"
+    "./SKILL.md": "./SKILL.md",
+    "./ui": {
+      "types": "./ui/index.d.ts",
+      "default": "./ui/index.js"
+    },
+    "./ui/filter": {
+      "types": "./ui/filter.d.ts",
+      "default": "./ui/filter.js"
+    },
+    "./ui/slider": {
+      "types": "./ui/compact-slider.d.ts",
+      "default": "./ui/compact-slider.js"
+    },
+    "./ui/dropdown": {
+      "types": "./ui/dropdown.d.ts",
+      "default": "./ui/dropdown.js"
+    },
+    "./ui/widgets": {
+      "types": "./ui/widgets.d.ts",
+      "default": "./ui/widgets.js"
+    },
+    "./ui/theme": {
+      "types": "./ui/theme.d.ts",
+      "default": "./ui/theme.js"
+    },
+    "./ui/dsp-widgets": {
+      "types": "./ui/dsp-widgets.d.ts",
+      "default": "./ui/dsp-widgets.js"
+    },
+    "./ui/analysis-widgets": {
+      "types": "./ui/analysis-widgets.d.ts",
+      "default": "./ui/analysis-widgets.js"
+    },
+    "./ui/mixing-widgets": {
+      "types": "./ui/mixing-widgets.d.ts",
+      "default": "./ui/mixing-widgets.js"
+    },
+    "./ui/synth-widgets": {
+      "types": "./ui/synth-widgets.d.ts",
+      "default": "./ui/synth-widgets.js"
+    },
+    "./ui/workflow-widgets": {
+      "types": "./ui/workflow-widgets.d.ts",
+      "default": "./ui/workflow-widgets.js"
+    },
+    "./ui/sampler-widgets": {
+      "types": "./ui/sampler-widgets.d.ts",
+      "default": "./ui/sampler-widgets.js"
+    },
+    "./ui/scope-widgets": {
+      "types": "./ui/scope-widgets.d.ts",
+      "default": "./ui/scope-widgets.js"
+    },
+    "./ui/generative-widgets": {
+      "types": "./ui/generative-widgets.d.ts",
+      "default": "./ui/generative-widgets.js"
+    },
+    "./ui/daw-widgets": {
+      "types": "./ui/daw-widgets.d.ts",
+      "default": "./ui/daw-widgets.js"
+    },
+    "./ui/chord-pads": {
+      "types": "./ui/chord-pads.d.ts",
+      "default": "./ui/chord-pads.js"
+    },
+    "./ui/audition-bar": {
+      "types": "./ui/audition-bar.d.ts",
+      "default": "./ui/audition-bar.js"
+    },
+    "./ui/touch-drag": {
+      "types": "./ui/touch-drag.d.ts",
+      "default": "./ui/touch-drag.js"
+    },
+    "./ui/icons": {
+      "types": "./ui/icons.d.ts",
+      "default": "./ui/icons.js"
+    },
+    "./ui/a11y": {
+      "types": "./ui/a11y.d.ts",
+      "default": "./ui/a11y.js"
+    },
+    "./ui/styles": {
+      "types": "./ui/styles.d.ts",
+      "default": "./ui/styles.js"
+    },
+    "./ui/bind": {
+      "types": "./ui/bind.d.ts",
+      "default": "./ui/bind.js"
+    },
+    "./ui/grid": {
+      "types": "./ui/grid.d.ts",
+      "default": "./ui/grid.js"
+    },
+    "./ui/rack": {
+      "types": "./ui/rack.d.ts",
+      "default": "./ui/rack.js"
+    },
+    "./ui/manifold-ui.css": "./ui/manifold-ui.css",
+    "./ui/project-view": {
+      "types": "./ui/project-view.d.ts",
+      "default": "./ui/project-view.js"
+    },
+    "./ui/project-view.css": "./ui/project-view.css",
+    "./ui/parameter-gesture": {
+      "types": "./ui/parameter-gesture.d.ts",
+      "default": "./ui/parameter-gesture.js"
+    },
+    "./ui/custom-view": {
+      "types": "./ui/custom-view.d.ts",
+      "default": "./ui/custom-view.js"
+    },
+    "./ui/control-panel": {
+      "types": "./ui/control-panel.d.ts",
+      "default": "./ui/control-panel.js"
+    },
+    "./ui/diegetic": {
+      "types": "./ui/diegetic.d.ts",
+      "default": "./ui/diegetic.js"
+    },
+    "./ui/composition-view": {
+      "types": "./ui/composition-view.d.ts",
+      "default": "./ui/composition-view.js"
+    },
+    "./ui/gesture-commits": {
+      "types": "./ui/gesture-commits.d.ts",
+      "default": "./ui/gesture-commits.js"
+    }
   },
   "files": [
     "device-browser.js",
@@ -225,7 +351,8 @@
     "ui-perception.js",
     "ui-perception.d.ts",
     "ui-propose.js",
-    "ui-propose.d.ts"
+    "ui-propose.d.ts",
+    "ui"
   ],
   "dependencies": {
     "acorn": "8.15.0"

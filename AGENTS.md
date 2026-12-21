@@ -67,8 +67,7 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 ### JavaScript / TypeScript (`packages/`, `web/`, `skills/`)
 | Path | Responsibility |
 |---|---|
-| `packages/manifold` | Published `@shamanicarts/manifold` library: Device DSL (`createDevice`, `createEffect`, `createInstrument`), `defineCustomNode`, `startInstrument` / `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost`, `LiveProjectRuntime`, `GraphWorkspace`, and compiled `.wasm` runtimes. |
-| `packages/manifold-ui-web` | Zero-dependency `@shamanicarts/manifold-ui-web` browser UI kit (`mountProjectView`, `mountCompactSlider`, keyboard, control panels). |
+| `packages/manifold` | Unified `@shamanicarts/manifold` package on JSR: Device DSL (`createDevice`, `createEffect`, `createInstrument`), `defineCustomNode`, `startInstrument` / `startEffect`, `BrowserDeviceHost`, `BrowserGraphHost`, `LiveProjectRuntime`, `GraphWorkspace`, compiled `.wasm` runtimes, AND the zero-dependency 28-theme UI kit under `packages/manifold/ui/` (`@shamanicarts/manifold/ui*`). |
 | `skills/manifold/SKILL.md` | Consumer-facing Agent Skill (kept byte-identical to `packages/manifold/SKILL.md`). |
 | `web/` | Standalone live experiment workbench (`index.html`, `src/public-start.js`) and Node integration test suite (`web/tests/`). |
 | `examples/` | Standalone authoring examples, including [`examples/custom-tape-saturator/`](examples/custom-tape-saturator/). |
@@ -98,7 +97,6 @@ cargo test $RUST_PACKAGES
 
 # JS/TS catalog parity, TypeScript check, Node tests, and workbench build
 npm --prefix packages/manifold ci
-npm --prefix packages/manifold-ui-web ci
 npm --prefix web install
 npm --prefix web run format:check
 npx --prefix web tsc --project packages/manifold/tsconfig.json
@@ -118,11 +116,11 @@ cargo check -p manifold-core --no-default-features
 ```
 
 ### Release Cycle Checklist (Mandatory on Every `vX.Y.Z` Release)
-Manifold distributes **Rust crates on crates.io** and **JS/TS packages on JSR (`jsr:@shamanicarts/manifold`, `jsr:@shamanicarts/manifold-ui-web`)** plus offline GitHub Release `.tgz` tarballs — **never** on npmjs.org. A release is **not** finished until every step below is done:
-1. Bump workspace `Cargo.toml`, internal crate dependency versions, `packages/*/package.json`, `packages/*/jsr.json`, and `deno.json` `imports` to `X.Y.Z`.
-2. Update release version references across `README.md`, `docs/authoring.md`, `packages/manifold/README.md`, `packages/manifold-ui-web/README.md`, `skills/manifold/SKILL.md`, and `packages/manifold/SKILL.md` (keeping `skills/manifold` and `packages/manifold` byte-identical; never write bare `npx manifold` or imply npmjs.org publication).
-3. Run the verification checks above + `bunx jsr publish --dry-run --allow-dirty`, tag `vX.Y.Z`, push to `main` + tag (which automatically triggers `.github/workflows/publish-jsr.yml` via GitHub OIDC), and publish the GitHub Release with offline `.tgz` tarballs + native Linux artifacts.
-4. Publish all 21 library crates to crates.io in topological order via `./scripts/publish-crates.sh` and verify `manifold-audio`, `manifold-core`, `manifold-ui`, and `manifold-native-gui` resolve at `X.Y.Z` on crates.io, and verify live `pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web` resolves and renders audio.
+Manifold distributes **Rust crates on crates.io** (`manifold-audio` + workspace crates) and **ONE unified JS/TS package on JSR (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`)** plus offline GitHub Release `.tgz` tarballs — **never** on npmjs.org. A release is **not** finished until every step below is done:
+1. Bump workspace `Cargo.toml`, internal crate dependency versions, `packages/manifold/package.json`, and `packages/manifold/jsr.json` to `X.Y.Z`.
+2. Update release version references across `README.md`, `docs/authoring.md`, `packages/manifold/README.md`, `skills/manifold/SKILL.md`, and `packages/manifold/SKILL.md` (keeping `skills/manifold` and `packages/manifold` byte-identical; never write bare `npx manifold` or imply npmjs.org publication).
+3. Run the verification checks above + `bunx jsr publish --dry-run --allow-dirty`, tag `vX.Y.Z`, push to `main` + tag (which automatically triggers `.github/workflows/publish-jsr.yml` via GitHub OIDC), and publish the GitHub Release with offline `.tgz` tarball + native Linux artifacts.
+4. Publish all 21 library crates to crates.io in topological order via `./scripts/publish-crates.sh` and verify `manifold-audio`, `manifold-core`, `manifold-ui`, and `manifold-native-gui` resolve at `X.Y.Z` on crates.io, and verify live `pnpm add jsr:@shamanicarts/manifold` resolves and renders audio + imports `@shamanicarts/manifold/ui`.
 
 Write tests that verify real behavior someone depends on (audio output, state round-trip, real-time safety, port routing, rejection of invalid edits) — not brittle snapshots of incidental implementation details.
 

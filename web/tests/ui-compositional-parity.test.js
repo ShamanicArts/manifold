@@ -10,8 +10,8 @@ import {
   listThemes,
   registerTheme,
   THEME_PRESETS,
-} from '@shamanicarts/manifold-ui-web/theme';
-import { THEME_SPEC, UI_METRICS } from '../../packages/manifold-ui-web/ui-spec.generated.js';
+} from '@shamanicarts/manifold/ui/theme';
+import { THEME_SPEC, UI_METRICS } from '../../packages/manifold/ui/ui-spec.generated.js';
 
 function walkTree(list, fn) {
   for (const item of list ?? []) {

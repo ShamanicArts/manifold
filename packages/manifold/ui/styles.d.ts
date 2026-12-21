@@ -1,5 +1,5 @@
-export declare const MANIFOLD_UI_CSS_URL: URL;
-export declare const PROJECT_VIEW_CSS_URL: URL;
+export declare const MANIFOLD_UI_CSS_URL: URL | null;
+export declare const PROJECT_VIEW_CSS_URL: URL | null;
 
 export interface InjectManifoldStylesOptions {
   /** Target Document (defaults to globalThis.document). */

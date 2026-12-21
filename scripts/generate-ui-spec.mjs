@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generates shared UI design-token modules for JS (@shamanicarts/manifold-ui-web)
+// Generates shared UI design-token modules for JS (@shamanicarts/manifold/ui)
 // and Rust (crates/manifold-ui) from packages/manifold/ui-spec.json so themes,
 // palette pairs, palette aliases, and layout metrics have ONE source of truth.
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { writeGeneratedFile } from './write-generated-file.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC_PATH = resolve(ROOT, 'packages/manifold/ui-spec.json');
-const JS_OUT = resolve(ROOT, 'packages/manifold-ui-web/ui-spec.generated.js');
+const JS_OUT = resolve(ROOT, 'packages/manifold/ui/ui-spec.generated.js');
 const RS_OUT = resolve(ROOT, 'crates/manifold-ui/src/spec_generated.rs');
 
 const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8'));

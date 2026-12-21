@@ -6,31 +6,30 @@ All audio executes lock-free inside Rust/WebAssembly — never on the JS main th
 
 ---
 
-## 0. Install (Cargo / crates.io & JSR)
+## 0. Install (One Package: JSR or Cargo / crates.io)
 
 **Manifold is not published to npmjs.org — by design.**
 
-- **Rust ([crates.io](https://crates.io/crates/manifold-audio)):** Install the Rust engine and native accessible UI crates directly with Cargo:
-  ```sh
-  cargo add manifold-audio                  # core engine + all 10 official DSP packs
-  cargo add manifold-ui manifold-native-gui  # presentation-only egui client + OS AccessKit adapters
-  ```
-- **JavaScript / TypeScript ([JSR](https://jsr.io/@shamanicarts)):** Install from JSR using Deno, pnpm, Yarn, or Bun (zero npmjs.org), then invoke the local CLI directly:
+- **JavaScript / TypeScript ([JSR](https://jsr.io/@shamanicarts/manifold)):** Install **one** package containing the Rust/WASM engine, all 11 DSP packs, the CLI, and the entire UI kit (`@shamanicarts/manifold/ui*`):
   ```sh
   mkdir my-synth && cd my-synth
 
-  # Pick your runtime / package manager:
-  pnpm add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
-  # or Bun:  bunx jsr add --bun @shamanicarts/manifold @shamanicarts/manifold-ui-web
-  # or Yarn: yarn add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
-  # or Deno: deno add jsr:@shamanicarts/manifold jsr:@shamanicarts/manifold-ui-web
+  # Pick your runtime / package manager (one package):
+  pnpm add jsr:@shamanicarts/manifold
+  # or Bun:  bunx jsr add --bun @shamanicarts/manifold
+  # or Yarn: yarn add jsr:@shamanicarts/manifold
+  # or Deno: deno add jsr:@shamanicarts/manifold
 
   # Scaffold a working instrument or effect starter using the local CLI (never queries npmjs.org):
   node ./node_modules/@shamanicarts/manifold/cli.js init . --instrument --web
   # or for an audio effect:
   node ./node_modules/@shamanicarts/manifold/cli.js init . --effect --web
   ```
-  *(Offline `.tgz` tarballs are also attached to every [GitHub Release](https://github.com/ShamanicArts/manifold/releases). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.)*
+- **Rust ([crates.io](https://crates.io/crates/manifold-audio)):** Install **one** umbrella crate directly with Cargo:
+  ```sh
+  cargo add manifold-audio --features ui,native-gui
+  ```
+  *(Offline `.tgz` tarballs are also attached to [GitHub Releases](https://github.com/ShamanicArts/manifold/releases). Do not run bare `npx manifold`, because Manifold is not on npmjs.org.)*
 
 ---
 
@@ -41,7 +40,7 @@ Every Manifold `Device` has four clean boundaries:
 1. **DSP Graph** — Typed `audio`, `midi`, `control` (CV), `partials`, and `ambisonics` ports connecting built-in Rust primitives (lean core + 11 on-demand `.wasm` packs) or your own custom Rust nodes.
 2. **Controls** — Named parameters with explicit ranges, units, scales (`linear`/`log`/`exp`), discrete choices, and optional accessible descriptions/formatters. Every control exports as a first-class DAW host parameter and browser control automatically.
 3. **Presets** — Validated snapshots of control values usable via `player.loadPreset()`, `mountDeviceView()`, native plug-in menus, and CLI renders.
-4. **Interface** — Either a portable declarative face (`device.present(ui)`) that renders 1:1 in both the browser and native zero-WebView `egui`, **or** a custom web UI (`@shamanicarts/manifold-ui-web`, React/Solid/Canvas/WebGL, or `device.webView(...)`).
+4. **Interface** — Either a portable declarative face (`device.present(ui)`) that renders 1:1 in both the browser and native zero-WebView `egui`, **or** a custom web UI (`@shamanicarts/manifold/ui`, React/Solid/Canvas/WebGL, or `device.webView(...)`).
 
 ---
 
@@ -177,7 +176,7 @@ Manifold supports two interface paths. Start with **Path A** if you want instant
 
 ### Path A: Portable Face (`device.present(ui)`)
 
-Declare a layout directly on the `Device`. Both `@shamanicarts/manifold-ui-web` (`mountDeviceView`) and Manifold's zero-WebView native Rust `egui` renderer draw the exact same tree:
+Declare a layout directly on the `Device`. Both `@shamanicarts/manifold/ui` (`mountDeviceView`) and Manifold's zero-WebView native Rust `egui` renderer draw the exact same tree:
 
 ```js
 synth.theme('manifold-slate');
@@ -206,14 +205,14 @@ synth.present((ui) => {
 });
 ```
 
-### Path B: Custom Web UI (`@shamanicarts/manifold-ui-web` or Any Framework)
+### Path B: Custom Web UI (`@shamanicarts/manifold/ui` or Any Framework)
 
 The UI kit is completely optional — `player.values` keeps reference identity until a control changes (so it plugs straight into React `useSyncExternalStore`, Solid, Svelte, WebGL, or plain DOM).
 
-If you build on `@shamanicarts/manifold-ui-web`:
-- Load Manifold House CSS either via `import { injectManifoldStyles } from '@shamanicarts/manifold-ui-web/styles'` (works across JSR, Deno, Bun, Vite, and plain browser ESM — call `injectManifoldStyles()` once at startup) or `import '@shamanicarts/manifold-ui-web/manifold-ui.css'` in CSS-aware bundlers, and add `class="mf-app"` to your root container to get theme-aware slim scrollbars, `user-select: none` on chrome, and `:focus-visible` keyboard outlines automatically.
+If you build on `@shamanicarts/manifold/ui`:
+- Load Manifold House CSS either via `import { injectManifoldStyles } from '@shamanicarts/manifold/ui/styles'` (works across JSR, Deno, Bun, Vite, and plain browser ESM — call `injectManifoldStyles()` once at startup) or `import '@shamanicarts/manifold/ui/manifold-ui.css'` in CSS-aware bundlers, and add `class="mf-app"` to your root container to get theme-aware slim scrollbars, `user-select: none` on chrome, and `:focus-visible` keyboard outlines automatically.
 - Use `applyTheme(...)` across the 28 built-in `THEME_PRESETS` and functional `palette` props (`cyan`, `amber`, `violet`, `pink`, `green`, `blue`).
-- Import crisp monochrome SVG icons from `@shamanicarts/manifold-ui-web/icons` (`iconSvg`, `createIcon`, or `mountButton({ icon: 'play' })`) instead of Unicode emoji.
+- Import crisp monochrome SVG icons from `@shamanicarts/manifold/ui/icons` (`iconSvg`, `createIcon`, or `mountButton({ icon: 'play' })`) instead of Unicode emoji.
 - Read live DSP telemetry from the audio thread — never fake playheads or meters with `Date.now()`:
   - **Single node:** `await player.readMeters('meterKey', 4)`
   - **Multi-track / multi-slot batch:** `const meters = await player.readMetersBatch({ master: 6, drums: 4, bass: 4 })` (zero-IPC lock-free SAB reads in `prepared` mode, single MessagePort round-trip in `worklet` mode)
@@ -226,7 +225,7 @@ If you build on `@shamanicarts/manifold-ui-web`:
 
 ```js
 import { createAudioSession } from '@shamanicarts/manifold/browser';
-import { injectManifoldStyles, mountDeviceView } from '@shamanicarts/manifold-ui-web';
+import { injectManifoldStyles, mountDeviceView } from '@shamanicarts/manifold/ui';
 import synth from './my-synth.js';
 
 injectManifoldStyles();
@@ -244,7 +243,7 @@ playButton.addEventListener('click', async () => {
 ```
 
 - **Automatic execution modes:** On cross-origin isolated pages (`Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: require-corp` or `credentialless`), Manifold automatically uses **`prepared` mode** (off-thread graph compiler Worker + lock-free `SharedArrayBuffer` ring + click-free `player.replaceDevice()`). On plain static hosts or iframes without those headers, it transparently falls back to **`worklet` mode** with the same API.
-- **Auditioning effects during development:** Mount `mountAuditionBar` from `@shamanicarts/manifold-ui-web/audition-bar` (passing `onBeforePlay`) to route drum breaks, chord progressions, vocals, or live mic input through your effect without baking test generators into `device.js`.
+- **Auditioning effects during development:** Mount `mountAuditionBar` from `@shamanicarts/manifold/ui/audition-bar` (passing `onBeforePlay`) to route drum breaks, chord progressions, vocals, or live mic input through your effect without baking test generators into `device.js`.
 
 ---
 
@@ -293,8 +292,8 @@ When built-in primitives aren't enough, implement `CustomNode` against `manifold
 Because Manifold separates a `Device`'s semantic declaration (`controls` + `present(ui)`) from its pixels, accessibility works across every target without per-platform rewrites:
 
 - **DAW Host Parameters (`manifold-clap`, `manifold-vst3`, `manifold-auv3`):** Every declared control exports as a typed native parameter (name, unit, range, discrete choices), working directly with **REAPER + OSARA**, **Logic Pro + VoiceOver**, and **Ableton Live + NVDA**.
-- **Web Faces (`@shamanicarts/manifold-ui-web`):**
-  - Core widgets (`mountKnob`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountButton`, `mountXYPad`) and studio canvases (`mountAdsr`, `mountEq`, `mountMseg`, `mountSampleSlicer`, `mountAutomationCurve`, `mountPianoRoll`, `mountPatchbay`) expose ARIA roles, formatted `aria-valuetext`, keyboard stepping, and shared `aria-live` announcements (`@shamanicarts/manifold-ui-web/a11y`).
+- **Web Faces (`@shamanicarts/manifold/ui`):**
+  - Core widgets (`mountKnob`, `mountCompactSlider`, `mountDropdown`, `mountToggle`, `mountButton`, `mountXYPad`) and studio canvases (`mountAdsr`, `mountEq`, `mountMseg`, `mountSampleSlicer`, `mountAutomationCurve`, `mountPianoRoll`, `mountPatchbay`) expose ARIA roles, formatted `aria-valuetext`, keyboard stepping, and shared `aria-live` announcements (`@shamanicarts/manifold/ui/a11y`).
   - `mountDeviceView` wraps `ui.group()` in `role="region"` landmarks, wires WAI-ARIA `tablist`/`tab`/`tabpanel` keyboard navigation on `ui.tabs()`, and honors `description`, `valueFormatter`, and `landmark` options declared on your `Device`.
   - `./node_modules/.bin/manifold inspect <file> --ui` checks for unlabeled controls/buttons, unfocusable custom ARIA widgets, and missing document `lang`.
 - **Native Plug-in Windows (`manifold-ui` + `manifold-native-gui`):** `manifold-ui` emits semantic `AccessKit` tree metadata and action handlers directly from `ProjectView`, and `manifold-native-gui` wires the native OS AccessKit adapters across all three desktop platforms — **macOS** (`accesskit_macos` / VoiceOver), **Windows** (`accesskit_windows` / NVDA & Narrator), and **Linux** (`accesskit_unix` / Orca AT-SPI2) — with full keyboard focus, arrow stepping, fine `Shift` stepping, `Home`/`End`, `Backspace`/`Delete` default reset, and DAW parameter automation gestures. See [`crates/manifold-ui/README.md`](../crates/manifold-ui/README.md).

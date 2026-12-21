@@ -1,14 +1,6 @@
-import {
-  isImageType,
-  imageValue,
-  evaluateVisualPrimitive,
-} from '@shamanicarts/manifold/visual-primitives';
+import { isImageType, imageValue, evaluateVisualPrimitive } from '../visual-primitives.js';
 import { createNodePreviews } from './node-previews.js';
-import {
-  compositionOrder,
-  isResourceType,
-  projectParameterValue,
-} from '@shamanicarts/manifold/presentation';
+import { compositionOrder, isResourceType, projectParameterValue } from '../presentation.js';
 
 const resources = new WeakMap();
 export function presentationResource(type, value) {

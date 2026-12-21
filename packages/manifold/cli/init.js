@@ -167,12 +167,7 @@ export default fx;
       preview: withWeb ? 'manifold preview . --isolated' : `manifold preview ${deviceFile}`,
     },
     dependencies: {
-      '@shamanicarts/manifold': `https://github.com/ShamanicArts/manifold/releases/download/v${PKG_VERSION}/shamanicarts-manifold-${PKG_VERSION}.tgz`,
-      ...(withWeb
-        ? {
-            '@shamanicarts/manifold-ui-web': `https://github.com/ShamanicArts/manifold/releases/download/v${PKG_VERSION}/shamanicarts-manifold-ui-web-${PKG_VERSION}.tgz`,
-          }
-        : {}),
+      '@shamanicarts/manifold': `npm:@jsr/shamanicarts__manifold@^${PKG_VERSION}`,
     },
   };
 
@@ -185,18 +180,18 @@ export default fx;
     "@shamanicarts/manifold/presentation": "/node_modules/@shamanicarts/manifold/presentation.js",
     "@shamanicarts/manifold/visual-primitives": "/node_modules/@shamanicarts/manifold/visual-primitives.js",
     "@shamanicarts/manifold/catalog": "/node_modules/@shamanicarts/manifold/catalog.generated.js",
-    "@shamanicarts/manifold/": "/node_modules/@shamanicarts/manifold/",
-    "@shamanicarts/manifold-ui-web": "/node_modules/@shamanicarts/manifold-ui-web/index.js",
-    "@shamanicarts/manifold-ui-web/theme": "/node_modules/@shamanicarts/manifold-ui-web/theme.js",
-    "@shamanicarts/manifold-ui-web/widgets": "/node_modules/@shamanicarts/manifold-ui-web/widgets.js",
-    "@shamanicarts/manifold-ui-web/daw-widgets": "/node_modules/@shamanicarts/manifold-ui-web/daw-widgets.js",
-    "@shamanicarts/manifold-ui-web/bind": "/node_modules/@shamanicarts/manifold-ui-web/bind.js",
-    "@shamanicarts/manifold-ui-web/grid": "/node_modules/@shamanicarts/manifold-ui-web/grid.js",
-    "@shamanicarts/manifold-ui-web/rack": "/node_modules/@shamanicarts/manifold-ui-web/rack.js",
-    "@shamanicarts/manifold-ui-web/slider": "/node_modules/@shamanicarts/manifold-ui-web/compact-slider.js",
-    "@shamanicarts/manifold-ui-web/dropdown": "/node_modules/@shamanicarts/manifold-ui-web/dropdown.js",
-    "@shamanicarts/manifold-ui-web/scope-widgets": "/node_modules/@shamanicarts/manifold-ui-web/scope-widgets.js",
-    "@shamanicarts/manifold-ui-web/": "/node_modules/@shamanicarts/manifold-ui-web/"
+    "@shamanicarts/manifold/ui": "/node_modules/@shamanicarts/manifold/ui/index.js",
+    "@shamanicarts/manifold/ui/styles": "/node_modules/@shamanicarts/manifold/ui/styles.js",
+    "@shamanicarts/manifold/ui/theme": "/node_modules/@shamanicarts/manifold/ui/theme.js",
+    "@shamanicarts/manifold/ui/widgets": "/node_modules/@shamanicarts/manifold/ui/widgets.js",
+    "@shamanicarts/manifold/ui/daw-widgets": "/node_modules/@shamanicarts/manifold/ui/daw-widgets.js",
+    "@shamanicarts/manifold/ui/bind": "/node_modules/@shamanicarts/manifold/ui/bind.js",
+    "@shamanicarts/manifold/ui/grid": "/node_modules/@shamanicarts/manifold/ui/grid.js",
+    "@shamanicarts/manifold/ui/rack": "/node_modules/@shamanicarts/manifold/ui/rack.js",
+    "@shamanicarts/manifold/ui/slider": "/node_modules/@shamanicarts/manifold/ui/compact-slider.js",
+    "@shamanicarts/manifold/ui/dropdown": "/node_modules/@shamanicarts/manifold/ui/dropdown.js",
+    "@shamanicarts/manifold/ui/scope-widgets": "/node_modules/@shamanicarts/manifold/ui/scope-widgets.js",
+    "@shamanicarts/manifold/": "/node_modules/@shamanicarts/manifold/"
   }
 }`;
 
@@ -206,8 +201,8 @@ export default fx;
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${name} — Manifold Modular Rack</title>
-<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/manifold-ui.css">
-<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold/ui/manifold-ui.css">
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold/ui/project-view.css">
 <script type="importmap">
 ${importMapJson}
 </script>
@@ -239,7 +234,7 @@ import {
   mountButton,
   mountDropdown,
   mountRack,
-} from '@shamanicarts/manifold-ui-web';
+} from '@shamanicarts/manifold/ui';
 
 applyTheme(document.documentElement, 'manifold-slate');
 const themes = listThemes();
@@ -321,8 +316,8 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${name} — Manifold</title>
-<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/manifold-ui.css">
-<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold-ui-web/project-view.css">
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold/ui/manifold-ui.css">
+<link rel="stylesheet" href="/node_modules/@shamanicarts/manifold/ui/project-view.css">
 <script type="importmap">
 ${importMapJson}
 </script>
@@ -369,7 +364,7 @@ import {
   mountDropdown,
   mountOscilloscope,
   mountSettingsPanel,
-} from '@shamanicarts/manifold-ui-web';
+} from '@shamanicarts/manifold/ui';
 
 applyTheme(document.documentElement, 'manifold-slate');
 const themes = listThemes();
@@ -475,7 +470,7 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   if (withWeb) console.log(`  - index.html (Manifold House UI${isRack ? ' + Rack' : ''})`);
   console.log(`  - package.json`);
   console.log(
-    `\nNext:\n  ./node_modules/.bin/manifold inspect ${join(dir, deviceFile)}\n  ./node_modules/.bin/manifold render ${join(dir, deviceFile)}\n  ./node_modules/.bin/manifold preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
+    `\nNext:\n  node ./node_modules/@shamanicarts/manifold/cli.js inspect ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js render ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}`,
   );
   return 0;
 }

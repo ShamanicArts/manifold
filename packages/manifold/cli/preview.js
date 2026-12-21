@@ -28,10 +28,11 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
       '@shamanicarts/manifold/catalog': '/__manifold/catalog.generated.js',
       ...(hasUiWeb
         ? {
-            '@shamanicarts/manifold-ui-web': '/__manifold_ui/index.js',
-            '@shamanicarts/manifold-ui-web/widgets': '/__manifold_ui/widgets.js',
-            '@shamanicarts/manifold-ui-web/slider': '/__manifold_ui/compact-slider.js',
-            '@shamanicarts/manifold-ui-web/dropdown': '/__manifold_ui/dropdown.js',
+            '@shamanicarts/manifold/ui': '/__manifold_ui/index.js',
+            '@shamanicarts/manifold/ui/widgets': '/__manifold_ui/widgets.js',
+            '@shamanicarts/manifold/ui/slider': '/__manifold_ui/compact-slider.js',
+            '@shamanicarts/manifold/ui/dropdown': '/__manifold_ui/dropdown.js',
+            '@shamanicarts/manifold/ui/': '/__manifold_ui/',
           }
         : {}),
     },
@@ -88,7 +89,7 @@ ${uiHead}
 <script type="module">
 import mod from ${JSON.stringify(moduleRelUrl)};
 import { startEffect, startInstrument } from '@shamanicarts/manifold/browser';
-${hasUiWeb ? "import { mountAuditionBar, mountButton, mountDeviceView } from '@shamanicarts/manifold-ui-web';" : ''}
+${hasUiWeb ? "import { mountAuditionBar, mountButton, mountDeviceView } from '@shamanicarts/manifold/ui';" : ''}
 const device = mod;
 const specs = ${JSON.stringify(controls)};
 const hasAudioIn = ${JSON.stringify(hasAudioIn)};
@@ -267,12 +268,12 @@ export async function cmdPreview(positionals, flags) {
     const previewDevice = device ?? foreignDevice;
     if (!previewDevice)
       throw new Error('manifold preview expects a directory or a JS module exporting a Device');
-    const uiPkg = resolve(PKG_DIR, '../manifold-ui-web');
+    const uiPkg = resolve(PKG_DIR, 'ui');
     const rel = '/' + relative(rootDir, target).replaceAll('\\', '/');
     generatedHtml = previewHtmlForDevice(rel, previewDevice, existsSync(uiPkg));
   }
 
-  const uiDir = resolve(PKG_DIR, '../manifold-ui-web');
+  const uiDir = resolve(PKG_DIR, 'ui');
   const requestedPort = Number(flags.port ?? 0);
   const isolated = Boolean(flags.isolated);
 

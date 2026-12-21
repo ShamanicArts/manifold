@@ -1,4 +1,4 @@
-import { isImageType } from '@shamanicarts/manifold/visual-primitives';
+import { isImageType } from '../visual-primitives.js';
 // Observation budget shared by native and browser. This consumes accepted outputs;
 // it never calls a node, retains a renderer resource or advances a simulation.
 export const previewBudget = Object.freeze({

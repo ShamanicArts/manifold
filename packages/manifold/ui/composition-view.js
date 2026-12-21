@@ -1,12 +1,8 @@
 // @ts-self-types="./composition-view.d.ts"
 import { createImageRenderer } from './image-renderer.js';
-import { isVisualSurface } from '@shamanicarts/manifold/visual-primitives';
+import { isVisualSurface } from '../visual-primitives.js';
 import { createPresentationClock } from './presentation-clock.js';
-import {
-  evaluateProjectModules,
-  isResourceType,
-  projectFileDataUrl,
-} from '@shamanicarts/manifold/presentation';
+import { evaluateProjectModules, isResourceType, projectFileDataUrl } from '../presentation.js';
 import {
   createPresentationGraph,
   presentationResource,

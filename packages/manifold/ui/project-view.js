@@ -24,7 +24,7 @@ import {
 } from './widgets.js';
 import { createParameterGesture, PARAMETER_GESTURE } from './parameter-gesture.js';
 import { getSharedAnnouncer } from './a11y.js';
-import { createViewCollector, lowerDevice } from '@shamanicarts/manifold/graph';
+import { createViewCollector, lowerDevice } from '../graph.js';
 
 function findComponentById(list, id) {
   if (!Array.isArray(list)) return null;

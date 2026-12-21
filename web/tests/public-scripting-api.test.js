@@ -21,7 +21,7 @@ import {
 } from '@shamanicarts/manifold';
 import { lowerDevice, GraphWorkspace } from '@shamanicarts/manifold/graph';
 import { startEffect, startInstrument } from '@shamanicarts/manifold/browser';
-import { mountDeviceView } from '@shamanicarts/manifold-ui-web';
+import { mountDeviceView } from '@shamanicarts/manifold/ui';
 import { withIframeAudioWorklet, rms } from './support/iframe-worklet.js';
 
 // The accepted initial value of a processor parameter in the lowered graph.
