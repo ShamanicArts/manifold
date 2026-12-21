@@ -2,13 +2,34 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveProjectRuntime } from 'manifold/live-project';
 import { replaceWebViewSource } from '../../packages/manifold/web-view.js';
-import { getProgram } from '../../packages/manifold/examples/primitive-library.mjs';
 import { mountCustomView } from '@shamanicarts/manifold/ui/custom-view';
+
+const webViewDeviceSource = `import { createDevice, audio, oscillator, svf } from '@shamanicarts/manifold';
+const device = createDevice({ id: 'view-test', name: 'View Test' });
+device.output('audio', audio.stereo);
+const voice = device.add('voice', oscillator, { waveform: 'saw' });
+const filter = device.add('filter', svf, { resonance: 0.6 });
+device.control('pitch', voice.parameters.frequency, { min: 55, max: 880, default: 220 });
+device.control('cutoff', filter.parameters.cutoff, { min: 80, max: 8000, default: 2400 });
+device.chain(voice, filter, device.outputs.audio);
+const webViewSource = \`import * as THREE from 'three';
+export default function createView() {
+  return {
+    mount() {
+      const palette = { tone: '#38bdf8' };
+      void THREE; void palette;
+      return { dispose() {} };
+    },
+  };
+}\`;
+device.webView({ source: webViewSource, dependencies: { three: '0.184.0' }, height: 300 });
+export default device;
+`;
 
 test('custom view source follows accepted edits, undo and cold recall; malformed edits never reach audio', async () => {
   let replacements = 0;
   const host = { ready:true, replaceGraph:async () => { replacements++; return true; }, setParameter:async()=>true };
-  const runtime = new LiveProjectRuntime(host,getProgram('ui-three-tone').source);
+  const runtime = new LiveProjectRuntime(host, webViewDeviceSource);
   await runtime.request({operation:'parameter.set',path:'/pitch',value:440});
   const before = runtime.snapshot().webView;
   assert.equal(before.dependencies.three,'0.184.0');
@@ -30,7 +51,7 @@ test('custom view source follows accepted edits, undo and cold recall; malformed
 });
 
 test('custom modules use versioned explicit imports, shared controls and a disposable subscription', async () => {
-  const runtime = new LiveProjectRuntime(null,getProgram('ui-three-tone').source);
+  const runtime = new LiveProjectRuntime(null, webViewDeviceSource);
   const calls = [];
   const element = {style:{},replaceChildren(){calls.push('clear');}};
   const source = `import {record} from 'test-view';

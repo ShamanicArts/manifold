@@ -17,7 +17,6 @@ if (process.argv.includes('--check')) {
 const deviceExamples = {
   'ui-styled-tone': 'styled-tone',
   'ui-reactive-tone': 'reactive-tone',
-  'ui-three-tone': 'three-tone',
   'layered-looper': 'layered-looper',
   'arbitrary-io': 'arbitrary-io',
 };

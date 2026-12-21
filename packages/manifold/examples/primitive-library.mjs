@@ -3,7 +3,6 @@
 import { source as networkSource } from './network-services.mjs';
 import { WORKSPACE_TYPES } from '../workspace-types.js';
 import { PORT_CATALOG } from '@shamanicarts/manifold/catalog';
-import { source as threeToneSource } from './ui-three-tone-source.generated.mjs';
 import { source as styledToneSource } from './ui-styled-tone-source.generated.mjs';
 import { source as reactiveToneSource } from './ui-reactive-tone-source.generated.mjs';
 import { source as layeredLooperSource } from './layered-looper-source.generated.mjs';
@@ -223,14 +222,6 @@ export const programs = Object.freeze([
       'Buses of any width: a three-channel and an optional mono input, four independent channels and a mono send, routed channel by channel.',
     reference: 'Hand-written Device over the public bus contract',
     source: arbitraryIoSource,
-  }),
-  Object.freeze({
-    id: 'ui-three-tone',
-    label: 'UI · Three.js instrument',
-    description:
-      'Drag the 3D tone to change pitch and cutoff; edit its scene module alongside the sounding graph.',
-    reference: 'Custom web view over public graph bindings',
-    source: threeToneSource,
   }),
   Object.freeze({
     id: 'ui-styled-tone',
