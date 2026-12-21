@@ -1,6 +1,6 @@
 // `manifold init`: scaffold a starter effect or instrument project.
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import pkgMeta from '../package.json' with { type: 'json' };
 
@@ -463,8 +463,30 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   if (withWeb) {
     await writeFile(join(dir, 'index.html'), isRack ? rackHtml : webHtml);
   }
-  if (!existsSync(join(dir, 'package.json'))) {
-    await writeFile(join(dir, 'package.json'), JSON.stringify(pkgJson, null, 2) + '\n');
+  const pkgPath = join(dir, 'package.json');
+  if (!existsSync(pkgPath)) {
+    await writeFile(pkgPath, JSON.stringify(pkgJson, null, 2) + '\n');
+  } else {
+    try {
+      const existing = JSON.parse(await readFile(pkgPath, 'utf8'));
+      let changed = false;
+      if (!existing.type) {
+        existing.type = 'module';
+        changed = true;
+      }
+      existing.scripts = { ...(existing.scripts ?? {}) };
+      for (const [key, cmd] of Object.entries(pkgJson.scripts)) {
+        if (!existing.scripts[key]) {
+          existing.scripts[key] = cmd;
+          changed = true;
+        }
+      }
+      if (changed) {
+        await writeFile(pkgPath, JSON.stringify(existing, null, 2) + '\n');
+      }
+    } catch {
+      // Leave custom package.json untouched if not valid JSON.
+    }
   }
   console.log(
     `Scaffolded ${isRack ? 'modular rack' : isInst ? 'instrument' : 'effect'} in ${dir}:`,

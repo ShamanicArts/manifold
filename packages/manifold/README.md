@@ -2,7 +2,7 @@
 
 MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/native host runtime.
 
-- **Lean Rust/WASM core (`manifold.wasm`, 39 generic exports) + 11 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spatial,daw,compose,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 151 real-time-safe DSP primitives loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `./node_modules/.bin/manifold packs` to inspect every module.
+- **Lean Rust/WASM core (`manifold.wasm`, 39 generic exports) + 11 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spatial,daw,compose,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 151 real-time-safe DSP primitives loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `node ./node_modules/@shamanicarts/manifold/cli.js packs` to inspect every module.
 - **One declarative JS/TS Device file** describes DSP graph, parameters, controls, MPE polyphony (`poly`), modular racks (`createRack`), presets, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
 - **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT **CLAP, VST3, AUv2, and macOS AUv3** plug-in.
 - **Agent-ready:** ships with [`SKILL.md`](SKILL.md) bundled directly inside the package (`@shamanicarts/manifold/SKILL.md`).
