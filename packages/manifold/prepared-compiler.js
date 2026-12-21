@@ -325,13 +325,16 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === 'init') {
       const coreMod = data.module ?? (await WebAssembly.compile(data.bytes));
+      const envImports = {
+        memory: data.memory,
+        manifold_allocation_probe() {},
+      };
       wasm = (
         await WebAssembly.instantiate(coreMod, {
-          env: {
-            memory: data.memory,
-            manifold_allocation_probe() {},
-          },
+          env: envImports,
+          './env': envImports,
           manifold_ext: extImports,
+          './manifold_ext': extImports,
         })
       ).exports;
       if (

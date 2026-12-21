@@ -489,17 +489,21 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.nodeModules.bind(this.memory);
     this.wasm = null;
     const initFromModule = (mod) => {
-      this.wasm = new WebAssembly.Instance(mod, {
-        env: {
-          memory: this.memory,
-          manifold_allocation_probe: (kind) => {
-            if (this.inProcess) {
-              if (kind === 1) this.processAllocations++;
-              else this.processDeallocations++;
-            }
-          },
+      const envImports = {
+        memory: this.memory,
+        manifold_allocation_probe: (kind) => {
+          if (this.inProcess) {
+            if (kind === 1) this.processAllocations++;
+            else this.processDeallocations++;
+          }
         },
-        manifold_ext: this.nodeModules.imports(),
+      };
+      const extImports = this.nodeModules.imports();
+      this.wasm = new WebAssembly.Instance(mod, {
+        env: envImports,
+        './env': envImports,
+        manifold_ext: extImports,
+        './manifold_ext': extImports,
       }).exports;
       if (
         this.wasm.memory !== this.memory ||

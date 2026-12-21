@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold-ui-web",
-  "version": "0.2.20",
+  "version": "0.2.21",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
@@ -112,12 +112,7 @@
       "image-renderer.js",
       "README.md",
       "LICENSE",
-      "jsr.json",
-      "package.json"
+      "jsr.json"
     ]
-  },
-  "imports": {
-    "@shamanicarts/manifold": "jsr:@shamanicarts/manifold@^0.2.20",
-    "@shamanicarts/manifold/": "jsr:@shamanicarts/manifold@^0.2.20/"
   }
 }
