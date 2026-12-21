@@ -1,4 +1,7 @@
 {
+  "compilerOptions": {
+    "lib": ["deno.window", "dom", "dom.iterable"]
+  },
   "workspace": [
     "./packages/manifold",
     "./packages/manifold-ui-web"
