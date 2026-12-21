@@ -84,16 +84,6 @@ Pass `{ output: analyser }` to use your own Web Audio routing. Call `await playe
 
 Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold/ui` (`mountDeviceView(el, synth, player)`) renders the full grouped control surface, live readouts, reactive curves, and keyboard directly from the script — or hook `player.values` + `player.onControl` straight into React (`useSyncExternalStore`), Solid, Canvas, or Three.js.
 
-### Example Interfaces Built with Manifold
-
-Manifold is the audio engine, DSL, and UI kit underneath — not a fixed app. The screenshots below are example plug-in views built with `@shamanicarts/manifold/ui` across three of the 28 built-in themes (all backed by CSS design tokens and extensible with `registerTheme()` or your own custom renderer):
-
-![Example sampler, drum rack, loudness, and scope view built with Manifold in the Eurorack theme](docs/showcase/ui-crate-eurorack.png)
-
-| Synth & House Default Sliders — *Manifold Slate* theme | Mod & Wavetable — *Daylight Lab* theme |
-|---|---|
-| ![Example synth deck with Manifold house default compact sliders, pad matrix, DSP scopes, and poly sequencer in Manifold Slate theme](docs/showcase/ui-synth-slate.png) | ![Example wavetable, MSEG, granular, and mod matrix view in Daylight Lab theme](docs/showcase/ui-mod-daylight.png) |
-
 ### Score a movement offline
 
 Export the Device above as the default export of `synth.js`, leaving browser playback in the page. Play a note for two seconds and open the filter partway through it:
@@ -150,6 +140,18 @@ If you build audio software, you run into two walls fast:
 | **Max/MSP + RNBO** | Proprietary (paid) | RNBO exports to web and VST3/CLAP, but locks your workflow inside a paid proprietary environment with black-box compiled output. Manifold is open-source **MIT**, runs directly from readable JS/TS + Rust source, and embeds cleanly into any app, site, or toolchain. |
 | **Cmajor / Faust** | GPLv3 or commercial (Cmajor) / LGPL (Faust) | Dedicated sample-level DSP languages for writing math kernels. Manifold sits one layer up: compose studio-ready Rust processors, MIDI routing, and reactive UI faces in normal JS/TS — implement custom sample processing in your own Rust crate, or bridge `faust -lang rust` DSP directly through the pure-MIT opt-in `manifold-faust` adapter crate. |
 | **Raw Web Audio / Tone.js** | MIT / Browser API | Great for basic browser routing, but hits a ceiling quickly (no Ambisonics binaural/3D reverb, DAW strips/R128, OTT, vocoder, waveguide synths, Jot FDN tanks, phase vocoder, granulator, generative/microtonal sequencers, or MPE/PPQ-synced arpeggiator) and can never leave the browser to become a native DAW plug-in. Manifold ships a lean core plus 11 on-demand Rust packs for both web and native CLAP/VST3/AUv2/AUv3. |
+
+---
+
+## Example Interfaces Built with Manifold
+
+Manifold is the audio engine, DSL, and UI kit underneath — not a fixed app. The screenshots below are example plug-in views built with `@shamanicarts/manifold/ui` across three of the 28 built-in themes (all backed by CSS design tokens and extensible with `registerTheme()` or your own custom renderer):
+
+![Example sampler, drum rack, loudness, and scope view built with Manifold in the Eurorack theme](docs/showcase/ui-crate-eurorack.png)
+
+| Synth & House Default Sliders — *Manifold Slate* theme | Mod & Wavetable — *Daylight Lab* theme |
+|---|---|
+| ![Example synth deck with Manifold house default compact sliders, pad matrix, DSP scopes, and poly sequencer in Manifold Slate theme](docs/showcase/ui-synth-slate.png) | ![Example wavetable, MSEG, granular, and mod matrix view in Daylight Lab theme](docs/showcase/ui-mod-daylight.png) |
 
 ---
 
