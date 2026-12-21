@@ -1,7 +1,7 @@
 // `manifold init`: scaffold a starter effect or instrument project.
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import pkgMeta from '../package.json' with { type: 'json' };
 
 const PKG_VERSION = pkgMeta.version;
@@ -494,8 +494,10 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   console.log(`  - ${deviceFile}`);
   if (withWeb) console.log(`  - index.html (Manifold House UI${isRack ? ' + Rack' : ''})`);
   console.log(`  - package.json`);
+  const relDir = relative(process.cwd(), dir) || '.';
+  const relDevice = relative(process.cwd(), join(dir, deviceFile)) || deviceFile;
   console.log(
-    `\nNext:\n  node ./node_modules/@shamanicarts/manifold/cli.js inspect ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js render ${join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js preview ${withWeb ? `${dir} --isolated` : join(dir, deviceFile)}\n  node ./node_modules/@shamanicarts/manifold/cli.js export ${join(dir, deviceFile)} --format clap,vst3`,
+    `\nNext:\n  manifold preview ${withWeb ? relDir : relDevice}\n  manifold render ${relDevice}\n  manifold export ${relDevice}`,
   );
   return 0;
 }

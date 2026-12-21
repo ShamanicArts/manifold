@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.25",
+  "version": "0.2.26",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -357,6 +357,9 @@
   "dependencies": {
     "acorn": "8.15.0"
   },
+  "bundledDependencies": [
+    "acorn"
+  ],
   "peerDependencies": {
     "psychoscript": "^0.20.0"
   },

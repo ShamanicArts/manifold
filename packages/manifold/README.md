@@ -2,16 +2,29 @@
 
 MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/native host runtime.
 
-- **Lean Rust/WASM core (`manifold.wasm`, 39 generic exports) + 11 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spatial,daw,compose,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 151 real-time-safe DSP primitives loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `node ./node_modules/@shamanicarts/manifold/cli.js packs` to inspect every module.
+- **Lean Rust/WASM core (`manifold.wasm`, 39 generic exports) + 11 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spatial,daw,compose,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 151 real-time-safe DSP primitives loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `manifold packs` to inspect every module.
 - **One declarative JS/TS Device file** describes DSP graph, parameters, controls, MPE polyphony (`poly`), modular racks (`createRack`), presets, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
 - **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT **CLAP, VST3, AUv2, and macOS AUv3** plug-in.
 - **Agent-ready:** ships with [`SKILL.md`](SKILL.md) bundled directly inside the package (`@shamanicarts/manifold/SKILL.md`).
 
 Full documentation, Rust crates on **[crates.io](https://crates.io/crates/manifold-audio)** (`manifold-audio`, `manifold-core`, `manifold-ui`, `manifold-native-gui`, `manifold-native`, `manifold-services`), and plug-in export scripts live at [github.com/ShamanicArts/manifold](https://github.com/ShamanicArts/manifold).
 
-## Install (JSR — ONE Package — Not on npmjs.org)
+## Install (Not on npmjs.org)
 
-Manifold is **not published to npmjs.org**. Install the single unified package from **[JSR](https://jsr.io/@shamanicarts/manifold)** (includes the Rust/WASM engine, all 11 DSP packs, the CLI, and the entire UI kit under `@shamanicarts/manifold/ui*`):
+Install the `manifold` CLI (self-contained, zero npmjs.org):
+
+```sh
+# macOS / Linux:
+curl -fsSL https://raw.githubusercontent.com/ShamanicArts/manifold/main/install.sh | sh
+
+# Cross-platform / Windows (zero npmjs.org):
+npm i -g https://github.com/ShamanicArts/manifold/releases/latest/download/manifold.tgz
+
+# Deno (straight from JSR):
+deno install -gA -n manifold jsr:@shamanicarts/manifold/cli
+```
+
+Or add the unified library package to an existing JS/TS project from **[JSR](https://jsr.io/@shamanicarts/manifold)** (includes the Rust/WASM engine, all 11 DSP packs, and the entire UI kit under `@shamanicarts/manifold/ui*`):
 
 ```sh
 pnpm add jsr:@shamanicarts/manifold
@@ -19,8 +32,6 @@ pnpm add jsr:@shamanicarts/manifold
 # or Yarn: yarn add jsr:@shamanicarts/manifold
 # or Deno: deno add jsr:@shamanicarts/manifold
 ```
-
-Offline `.tgz` tarballs are also available on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases).
 
 ## Play an instrument on a website
 

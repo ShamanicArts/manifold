@@ -1,9 +1,98 @@
 // Argument parsing and device loading shared by every manifold CLI command.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import * as nodeModule from 'node:module';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDevice } from '../device.js';
+import { PKG_DIR } from './shared.js';
+
+let selfResolveRegistered = false;
+
+function buildBundledExportMap() {
+  const pkg = JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8'));
+  const map = {};
+  for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
+    const rel = typeof target === 'string' ? target : target?.default;
+    if (!rel) continue;
+    const key =
+      subpath === '.' ? '@shamanicarts/manifold' : `@shamanicarts/manifold/${subpath.slice(2)}`;
+    map[key] = pathToFileURL(resolve(PKG_DIR, rel)).href;
+  }
+  return map;
+}
+
+function resolveBundledSpecifier(specifier, exportMap) {
+  if (exportMap[specifier]) return exportMap[specifier];
+  const prefix = '@shamanicarts/manifold/';
+  if (!specifier.startsWith(prefix)) return null;
+  const candidate = resolve(PKG_DIR, specifier.slice(prefix.length));
+  if (!candidate.startsWith(PKG_DIR) || !existsSync(candidate)) return null;
+  return pathToFileURL(candidate).href;
+}
+
+/**
+ * Let a globally installed `manifold` CLI import user Device files that write
+ * `import ... from '@shamanicarts/manifold'` even when no local `node_modules`
+ * has been installed yet. Project-local `node_modules` always wins when present.
+ */
+function ensureManifoldSelfResolve() {
+  if (selfResolveRegistered) return;
+  selfResolveRegistered = true;
+  let exportMap;
+  try {
+    exportMap = buildBundledExportMap();
+  } catch {
+    return;
+  }
+  try {
+    if (typeof nodeModule.registerHooks === 'function') {
+      nodeModule.registerHooks({
+        resolve(specifier, context, nextResolve) {
+          try {
+            return nextResolve(specifier, context);
+          } catch (err) {
+            const fallback = resolveBundledSpecifier(specifier, exportMap);
+            if (fallback) return { url: fallback, shortCircuit: true };
+            throw err;
+          }
+        },
+      });
+      return;
+    }
+    if (typeof nodeModule.register === 'function') {
+      const loaderSource = `
+        import { existsSync } from 'node:fs';
+        import { resolve } from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        let cfg = { pkgDir: '', exportMap: {} };
+        export function initialize(data) { cfg = data; }
+        export async function resolve(specifier, context, nextResolve) {
+          try {
+            return await nextResolve(specifier, context);
+          } catch (err) {
+            if (cfg.exportMap[specifier]) {
+              return { url: cfg.exportMap[specifier], shortCircuit: true };
+            }
+            const prefix = '@shamanicarts/manifold/';
+            if (specifier.startsWith(prefix)) {
+              const candidate = resolve(cfg.pkgDir, specifier.slice(prefix.length));
+              if (candidate.startsWith(cfg.pkgDir) && existsSync(candidate)) {
+                return { url: pathToFileURL(candidate).href, shortCircuit: true };
+              }
+            }
+            throw err;
+          }
+        }
+      `;
+      nodeModule.register(`data:text/javascript,${encodeURIComponent(loaderSource)}`, {
+        data: { pkgDir: PKG_DIR, exportMap },
+      });
+    }
+  } catch {
+    // Non-Node runtimes (e.g. Deno/Bun) resolve via their own loader.
+  }
+}
 
 export function parseArgs(argv) {
   const positionals = [];
@@ -69,6 +158,7 @@ export async function loadDeviceModule(filePath) {
   if (abs.endsWith('.json')) {
     return { abs, device: null, project: JSON.parse(await readFile(abs, 'utf8')) };
   }
+  ensureManifoldSelfResolve();
   const mod = await import(pathToFileURL(abs).href);
   const candidates = [mod.default, ...Object.values(mod)];
   for (const val of candidates) {
