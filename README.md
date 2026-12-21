@@ -84,6 +84,16 @@ Pass `{ output: analyser }` to use your own Web Audio routing. Call `await playe
 
 Add `synth.present((ui, live) => { ... })` and `@shamanicarts/manifold/ui` (`mountDeviceView(el, synth, player)`) renders the full grouped control surface, live readouts, reactive curves, and keyboard directly from the script — or hook `player.values` + `player.onControl` straight into React (`useSyncExternalStore`), Solid, Canvas, or Three.js.
 
+### Example Interfaces Built with Manifold
+
+Manifold is the audio engine, DSL, and UI kit underneath — not a fixed app. The screenshots below are example plug-in views built with `@shamanicarts/manifold/ui` across three of the 28 built-in themes (all backed by CSS design tokens and extensible with `registerTheme()` or your own custom renderer):
+
+![Example sampler, drum rack, loudness, and scope view built with Manifold in the Manifold Slate theme](docs/showcase/ui-crate-slate.png)
+
+| Mod & Wavetable — *Daylight Lab* theme | Workflow, Patchbay & Diegetic Face — *Eurorack* theme |
+|---|---|
+| ![Example wavetable, MSEG, granular, and mod matrix view in Daylight Lab theme](docs/showcase/ui-mod-daylight.png) | ![Example piano roll, semi-modular patchbay, keyboard, and diegetic face in Eurorack theme](docs/showcase/ui-flow-eurorack.png) |
+
 ### Score a movement offline
 
 Export the Device above as the default export of `synth.js`, leaving browser playback in the page. Play a note for two seconds and open the filter partway through it:
