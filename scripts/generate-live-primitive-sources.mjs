@@ -18,7 +18,6 @@ const deviceExamples = {
   'ui-styled-tone': 'styled-tone',
   'ui-reactive-tone': 'reactive-tone',
   'ui-three-tone': 'three-tone',
-  'ui-orbit': 'orbit',
   'layered-looper': 'layered-looper',
   'arbitrary-io': 'arbitrary-io',
 };

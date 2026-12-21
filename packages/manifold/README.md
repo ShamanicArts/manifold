@@ -120,11 +120,9 @@ Both helpers accept `{ modules: ['./my_node.wasm'] }` for dynamic custom Rust `.
 
 Declare an instrument UI on the Device with `device.webView({ role: 'instrument', source, dependencies, height, layout })`. The source is an ES module whose default factory returns `mount(element, api)`. Return a synchronous instance with `dispose()` and optionally `update(state)`. Read `api.value('/pitch')`, write with `api.set('/pitch', hz)` or `api.setBatch(edits)`, and let host updates refresh the view. A visual-only face (`role: 'visual'`, the default) appears alongside generated controls.
 
-From a source checkout with the web dependencies installed, try the bundled [Orbit example](https://github.com/ShamanicArts/manifold/blob/main/packages/manifold/examples/orbit.js).
-
 ```sh
-node packages/manifold/cli.js package packages/manifold/examples/orbit.js --out ./orbit-pkg
-node packages/manifold/cli.js export ./orbit-pkg/export.json --out ./orbit-plugin
+manifold package my-device.js --out ./my-pkg
+manifold export ./my-pkg/export.json --out ./my-plugin
 ```
 
 The CLI also takes the Device module directly. Install the entire output including companion files. The editor runs offline with the packaged view and pinned Three.js and control-panel/diegetic modules. Unsupported imports fail at export. Only export trusted view code. The plug-in uses the face compiled into the product when loading DAW presets.

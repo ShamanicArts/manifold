@@ -7,7 +7,7 @@ import {getProgram} from '../../packages/manifold/examples/primitive-library.mjs
 test('project files survive save, restore and undo without publishing an audio graph', async () => {
   let graphPublications=0;
   const host={ready:true,replaceGraph:async()=>{graphPublications++;return true;},readPublishedParameters:()=>[]};
-  const runtime=new LiveProjectRuntime(host,getProgram('ui-orbit').source);
+  const runtime=new LiveProjectRuntime(host,getProgram('layered-looper').source);
   const projectSource=runtime.source;
   const file={path:'/assets/crest.svg',mediaType:'image/svg+xml',encoding:'utf8',content:'<svg xmlns="http://www.w3.org/2000/svg"/>'};
   await runtime.request({operation:'file.write',...file,expectedRevision:0});
@@ -33,7 +33,7 @@ test('project files survive save, restore and undo without publishing an audio g
 });
 
 test('project files reject traversal and accept large content', async () => {
-  const runtime=new LiveProjectRuntime(null,getProgram('ui-orbit').source);
+  const runtime=new LiveProjectRuntime(null,getProgram('layered-looper').source);
   const write=(path,content)=>runtime.request({operation:'file.write',path,mediaType:'image/svg+xml',encoding:'utf8',content,expectedRevision:runtime.revision});
   await assert.rejects(write('/assets/../escape.svg','x'),/path/);
   assert.equal(runtime.revision,0);

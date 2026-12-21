@@ -53,9 +53,30 @@ export default function createView(){return {mount(element,api){
   assert.deepEqual(calls,['clear']);
 });
 
+const arrangedInstrumentSource = `import { createDevice, audio, extendedOscillator, svf } from '@shamanicarts/manifold';
+const device = createDevice({ id: 'arranged-test', name: 'Arranged Test' });
+device.output('audio', audio.stereo);
+const voice = device.add('voice', extendedOscillator);
+const filter = device.add('filter', svf);
+device.control('pitch', voice.parameters.frequency, { min: 55, max: 880, default: 110 });
+device.control('cutoff', filter.parameters.cutoff, { min: 80, max: 8000, default: 1200 });
+device.chain(voice, filter, device.outputs.audio);
+const presentationLayout = [
+  { path: '/pitch', x: 4, y: 12, width: 32 },
+  { path: '/cutoff', x: 42, y: 12, width: 32 },
+];
+device.webView({
+  role: 'instrument',
+  height: 360,
+  layout: presentationLayout,
+  source: 'export default function() { return { mount() { return { dispose() {} }; } }; }',
+});
+export default device;
+`;
+
 test('arranged instrument presentation survives undo and cold recall with sound targets intact', async () => {
   const { replacePresentationLayout, validateWebView } = await import('../../packages/manifold/web-view.js');
-  const runtime = new LiveProjectRuntime(null,getProgram('ui-orbit').source);
+  const runtime = new LiveProjectRuntime(null, arrangedInstrumentSource);
   await runtime.request({operation:'parameter.set',path:'/cutoff',value:2345});
   const before = runtime.snapshot().webView;
   assert.equal(before.role,'instrument');
@@ -72,7 +93,7 @@ test('arranged instrument presentation survives undo and cold recall with sound 
 });
 
 test('opted-in layout edits keep the mounted scene and update the public layout without extra subscriptions', async () => {
-  const runtime=new LiveProjectRuntime(null,getProgram('ui-orbit').source),record={mounts:0,disposals:0,layouts:[]};
+  const runtime=new LiveProjectRuntime(null, arrangedInstrumentSource),record={mounts:0,disposals:0,layouts:[]};
   const element={style:{},replaceChildren(){}};
   const source=`import {record} from 'test-view';export default function(){return {mount(element,api){record.mounts++;return {updateLayout(){record.layouts.push(api.layout);},dispose(){record.disposals++;}};}};}`;
   const definition={version:1,source,dependencies:{'test-view':'1.0.0'},layout:[{path:'/pitch',x:3,y:4,width:30}]};
