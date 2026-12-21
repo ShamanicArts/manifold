@@ -41,6 +41,7 @@
       "host-services.js",
       "network-definition.js",
       "parameter-names.js",
+      "parameter-names.generated.js",
       "parameter-names.generated.d.ts",
       "host-services.d.ts",
       "index.js",
