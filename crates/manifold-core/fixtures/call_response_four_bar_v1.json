@@ -1,0 +1,104 @@
+{
+  "schema": "manifold.call_response_four_bar.v1",
+  "title": "D-Dorian Four-Bar Call & Response (Pattern -> Strings -> Granular)",
+  "meter": "4/4",
+  "bpm": 96,
+  "ppq": 960,
+  "sample_rate_hz": 48000,
+  "bars": 4,
+  "total_ticks": 15360,
+  "root_midi": 50,
+  "scale": {
+    "name": "Dorian",
+    "intervals_semitones": [0, 2, 3, 5, 7, 9, 10]
+  },
+  "initial_values": {
+    "strings_call_plucked_7key": {
+      "decay": 1.1,
+      "brightness": 0.74,
+      "pickPosition": 0.24,
+      "stiffness": 0.12,
+      "bowPressure": 0.0,
+      "stereoWidth": 0.32,
+      "level": 0.84
+    },
+    "strings_response_bowed_7key": {
+      "decay": 2.6,
+      "brightness": 0.58,
+      "pickPosition": 0.18,
+      "stiffness": 0.08,
+      "bowPressure": 0.46,
+      "stereoWidth": 0.44,
+      "level": 0.82
+    },
+    "strings_response_plucked_alt_7key": {
+      "decay": 1.4,
+      "brightness": 0.78,
+      "pickPosition": 0.26,
+      "stiffness": 0.14,
+      "bowPressure": 0.0,
+      "stereoWidth": 0.38,
+      "level": 0.88
+    },
+    "granular_reply_studio_compat": {
+      "source_rate_hz": 44100,
+      "source_duration_ms": 450,
+      "precrop_frac": [0.1, 0.85],
+      "grainSize": 95.0,
+      "density": 16.0,
+      "position": 0.35,
+      "pitch": 12.0,
+      "spray": 0.14,
+      "envelope": "Hann",
+      "delayed_onset_samples_48k": 3000,
+      "delayed_onset_ticks_ppq960": 96
+    }
+  },
+  "minimal_bow_host_events": [
+    "SetFreqHz (param 0) + optional soft pluck seed (vel 0.22) at note start",
+    "BowSwell (param 5 ramp: start -> peak -> sustain on 64-sample host control grid)",
+    "VoiceRelease (param 5 = 0.0 at note_end - 96 ticks for click-free natural decay)"
+  ],
+  "editable_rest_slot": {
+    "slot_id": "bar3_beat3_pickup",
+    "bar": 3,
+    "start_tick": 9600,
+    "length_ticks": 480,
+    "default_is_rest": true,
+    "fill_midi_note": 55,
+    "fill_velocity": 84,
+    "fill_accent": "medium"
+  },
+  "events": [
+    { "seq": 0,  "tick": 0,     "lane": "call",     "kind": "note", "midi": 50, "len": 720,  "vel": 112, "accent": "strong" },
+    { "seq": 1,  "tick": 960,   "lane": "call",     "kind": "note", "midi": 53, "len": 480,  "vel": 82,  "accent": "medium" },
+    { "seq": 2,  "tick": 1440,  "lane": "call",     "kind": "note", "midi": 57, "len": 480,  "vel": 68,  "accent": "ghost" },
+    { "seq": 3,  "tick": 1920,  "lane": "call",     "kind": "note", "midi": 60, "len": 720,  "vel": 104, "accent": "strong" },
+    { "seq": 4,  "tick": 2880,  "lane": "call",     "kind": "note", "midi": 59, "len": 480,  "vel": 86,  "accent": "medium" },
+    { "seq": 5,  "tick": 3360,  "lane": "call",     "kind": "note", "midi": 57, "len": 360,  "vel": 74,  "accent": "ghost" },
+
+    { "seq": 6,  "tick": 3840,  "lane": "granular", "kind": "quarter_reply", "beat_index": 0, "position": 0.22 },
+    { "seq": 7,  "tick": 3840,  "lane": "response", "kind": "note", "midi": 57, "len": 1680, "vel": 96,  "accent": "strong", "bow_peak": 0.48 },
+    { "seq": 8,  "tick": 4800,  "lane": "granular", "kind": "quarter_reply", "beat_index": 1, "position": 0.42 },
+    { "seq": 9,  "tick": 5760,  "lane": "granular", "kind": "quarter_reply", "beat_index": 2, "position": 0.62 },
+    { "seq": 10, "tick": 5760,  "lane": "response", "kind": "note", "midi": 60, "len": 960,  "vel": 92,  "accent": "medium", "bow_peak": 0.56 },
+    { "seq": 11, "tick": 6720,  "lane": "granular", "kind": "quarter_reply", "beat_index": 3, "position": 0.32 },
+    { "seq": 12, "tick": 6720,  "lane": "response", "kind": "note", "midi": 59, "len": 840,  "vel": 84,  "accent": "medium", "bow_peak": 0.40 },
+
+    { "seq": 13, "tick": 7680,  "lane": "call",     "kind": "note", "midi": 50, "len": 720,  "vel": 116, "accent": "strong" },
+    { "seq": 14, "tick": 8640,  "lane": "call",     "kind": "note", "midi": 53, "len": 480,  "vel": 84,  "accent": "medium" },
+    { "seq": 15, "tick": 9120,  "lane": "call",     "kind": "note", "midi": 57, "len": 480,  "vel": 70,  "accent": "ghost" },
+    { "seq": 16, "tick": 9600,  "lane": "call",     "kind": "editable_rest", "slot_id": "bar3_beat3_pickup", "len": 480 },
+    { "seq": 17, "tick": 10080, "lane": "call",     "kind": "note", "midi": 62, "len": 720,  "vel": 108, "accent": "strong" },
+    { "seq": 18, "tick": 11040, "lane": "call",     "kind": "note", "midi": 60, "len": 360,  "vel": 78,  "accent": "ghost" },
+
+    { "seq": 19, "tick": 11520, "lane": "granular", "kind": "quarter_reply", "beat_index": 4, "position": 0.28 },
+    { "seq": 20, "tick": 11520, "lane": "response", "kind": "note", "midi": 57, "len": 960,  "vel": 94,  "accent": "strong", "bow_peak": 0.50 },
+    { "seq": 21, "tick": 12480, "lane": "granular", "kind": "quarter_reply", "beat_index": 5, "position": 0.48 },
+    { "seq": 22, "tick": 12480, "lane": "response", "kind": "note", "midi": 53, "len": 960,  "vel": 88,  "accent": "medium", "bow_peak": 0.44 },
+    { "seq": 23, "tick": 13440, "lane": "granular", "kind": "quarter_reply", "beat_index": 6, "position": 0.68 },
+    { "seq": 24, "tick": 13440, "lane": "response", "kind": "note", "midi": 52, "len": 960,  "vel": 82,  "accent": "medium", "bow_peak": 0.38 },
+    { "seq": 25, "tick": 14400, "lane": "granular", "kind": "quarter_reply", "beat_index": 7, "position": 0.18 },
+    { "seq": 26, "tick": 14400, "lane": "response", "kind": "note", "midi": 50, "len": 864,  "vel": 90,  "accent": "strong", "bow_peak": 0.34 }
+  ]
+}
