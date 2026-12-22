@@ -328,10 +328,125 @@ impl<T> Drop for SpscRing<T> {
     }
 }
 
+/// Lock-free bounded SPSC receipt ring with per-slot sequence visibility so
+/// the producer can verify that no unread receipt aliases a newly submitted
+/// explicit sequence ID.
+struct ReceiptRing {
+    slots: Box<[UnsafeCell<MaybeUninit<TransactionReceipt>>]>,
+    slot_seqs: Box<[AtomicU64]>,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+    capacity: usize,
+}
+
+impl ReceiptRing {
+    fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        let ring_len = cap + 1;
+        let slots = (0..ring_len)
+            .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let slot_seqs = (0..ring_len)
+            .map(|_| AtomicU64::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            slots,
+            slot_seqs,
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            capacity: cap,
+        }
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    fn len(&self) -> usize {
+        let head = self.head.load(Ordering::Acquire);
+        let tail = self.tail.load(Ordering::Acquire);
+        let ring_len = self.slots.len();
+        if tail >= head {
+            tail - head
+        } else {
+            ring_len - head + tail
+        }
+    }
+
+    #[inline]
+    fn next_index(&self, index: usize) -> usize {
+        let next = index + 1;
+        if next == self.slots.len() { 0 } else { next }
+    }
+
+    /// Consumer-side (audio thread) wait-free push of one terminal receipt.
+    ///
+    /// # Safety
+    /// Caller must hold exclusive consumer ownership (`TransactionConsumer` `&mut self`).
+    unsafe fn push(&self, receipt: TransactionReceipt) -> Result<(), TransactionReceipt> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let next_tail = self.next_index(tail);
+        if next_tail == self.head.load(Ordering::Acquire) {
+            return Err(receipt);
+        }
+        // SAFETY: `tail` slot is exclusively owned by consumer until `tail` advances.
+        unsafe {
+            (*self.slots[tail].get()).write(receipt);
+        }
+        self.slot_seqs[tail].store(receipt.sequence, Ordering::Release);
+        self.tail.store(next_tail, Ordering::Release);
+        Ok(())
+    }
+
+    /// Producer-side (control thread) wait-free pop of one terminal receipt.
+    ///
+    /// # Safety
+    /// Caller must hold exclusive producer ownership (`TransactionProducer` `&mut self`).
+    unsafe fn pop(&self) -> Option<TransactionReceipt> {
+        let head = self.head.load(Ordering::Relaxed);
+        if head == self.tail.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: `head` slot was published with `Release` by consumer and is
+        // exclusively owned by producer until `head` advances.
+        let receipt = unsafe { (*self.slots[head].get()).assume_init_read() };
+        self.slot_seqs[head].store(0, Ordering::Release);
+        self.head.store(self.next_index(head), Ordering::Release);
+        Some(receipt)
+    }
+
+    fn contains_unread(&self, sequence: u64) -> bool {
+        self.slot_seqs
+            .iter()
+            .any(|slot| slot.load(Ordering::Acquire) == sequence)
+    }
+}
+
+impl Drop for ReceiptRing {
+    fn drop(&mut self) {
+        // SAFETY: `&mut self` guarantees exclusive access during drop.
+        while unsafe { self.pop() }.is_some() {}
+    }
+}
+
+// SAFETY: `ReceiptRing` enforces SPSC discipline via exclusive `&mut self`
+// ownership on `TransactionConsumer` (push) and `TransactionProducer` (pop/scan)
+// with Acquire/Release synchronization on `head`, `tail`, and `slot_seqs`.
+unsafe impl Send for ReceiptRing {}
+unsafe impl Sync for ReceiptRing {}
+
 struct RingInner {
     queue: SpscRing<ParameterTransaction>,
     retired: ArrayQueue<Box<[ParameterEdit]>>,
-    receipts: ArrayQueue<TransactionReceipt>,
+    receipts: ReceiptRing,
+    /// Sequences currently staged by the consumer (popped from `queue`, not yet
+    /// pushed into `receipts`). Written `Release` BEFORE `queue.pop()` clears
+    /// the queue slot, and cleared `Release` AFTER `receipts.push()` publishes
+    /// the terminal receipt — closing every aliasing window between dequeue and
+    /// receipt readback.
+    staged_seqs: Box<[AtomicU64]>,
     max_entries: usize,
     max_drain_per_block: usize,
     block_epoch: AtomicU64,
@@ -351,10 +466,16 @@ struct RingInner {
 impl RingInner {
     fn new(capacity: usize, max_entries: usize, max_drain_per_block: usize) -> Self {
         let cap = capacity.max(1);
+        let receipt_cap = (cap * 4).max(16);
+        let staged_seqs = (0..receipt_cap)
+            .map(|_| AtomicU64::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
             queue: SpscRing::new(cap),
             retired: ArrayQueue::new(cap),
-            receipts: ArrayQueue::new((cap * 4).max(16)),
+            receipts: ReceiptRing::new(receipt_cap),
+            staged_seqs,
             max_entries: max_entries.max(1),
             max_drain_per_block: max_drain_per_block.max(1),
             block_epoch: AtomicU64::new(0),
@@ -495,7 +616,9 @@ impl TransactionProducer {
 
     /// Pop the next recorded terminal transaction receipt on the control thread.
     pub fn pop_receipt(&mut self) -> Option<TransactionReceipt> {
-        self.inner.receipts.pop()
+        // SAFETY: `&mut self` on `TransactionProducer` guarantees exclusive
+        // receipt-consumer ownership.
+        unsafe { self.inner.receipts.pop() }
     }
 
     /// Submit a single parameter edit (always inline — zero heap allocation).
@@ -529,10 +652,13 @@ impl TransactionProducer {
     /// Submit an atomic batch with a caller-assigned sequence number.
     ///
     /// Synchronously rejects `sequence == 0`, `sequence > MAX_TRANSACTION_SEQUENCE`,
-    /// or a sequence already live (queued/cancelled) in the ring with
-    /// [`SubmitError::InvalidSequence`] in all build profiles. Advances the
-    /// automatic sequence counter past `sequence` so mixed explicit and
-    /// automatic submissions never reuse live IDs.
+    /// or a sequence already live (queued, cancelled-in-ring, staged on audio,
+    /// or holding an unread terminal receipt) with [`SubmitError::InvalidSequence`]
+    /// in all build profiles. An explicit sequence ID may only be reused after
+    /// its terminal receipt has been consumed via [`Self::pop_receipt`], so a
+    /// subsequent `Stale`/`Cancelled` receipt can never alias an unread commit
+    /// receipt. Advances the automatic sequence counter past `sequence` so mixed
+    /// explicit and automatic submissions never collide.
     ///
     /// Synchronous control-side rejections (`EmptyBatch`, `ExceedsMaxEntries`,
     /// `InvalidSequence`, `SequenceExhausted`, `QueueFull`) are reported via
@@ -557,15 +683,25 @@ impl TransactionProducer {
             self.inner.rejected_invalid.fetch_add(1, Ordering::Relaxed);
             return Err(SubmitError::InvalidSequence);
         }
-        for slot in &self.inner.queue.slot_states {
+        // Forward-order lock-free scan (`queue` -> `staged_seqs` -> `receipts`):
+        // matches the consumer's handoff order (`queue` -> `staged` -> `receipt`),
+        // where each stage is published `Release` before clearing the prior stage.
+        // Because `pop_receipt` requires `&mut self` on this producer, an unread
+        // receipt cannot be popped concurrently with this check.
+        let in_queue = self.inner.queue.slot_states.iter().any(|slot| {
             let raw = slot.load(Ordering::Acquire);
             let st = decode_slot_state(raw);
-            if (st == STATE_QUEUED || st == STATE_CANCELLED)
-                && decode_slot_sequence(raw) == sequence
-            {
-                self.inner.rejected_invalid.fetch_add(1, Ordering::Relaxed);
-                return Err(SubmitError::InvalidSequence);
-            }
+            (st == STATE_QUEUED || st == STATE_CANCELLED) && decode_slot_sequence(raw) == sequence
+        });
+        let in_staged = self
+            .inner
+            .staged_seqs
+            .iter()
+            .any(|slot| slot.load(Ordering::Acquire) == sequence);
+        let in_receipts = self.inner.receipts.contains_unread(sequence);
+        if in_queue || in_staged || in_receipts {
+            self.inner.rejected_invalid.fetch_add(1, Ordering::Relaxed);
+            return Err(SubmitError::InvalidSequence);
         }
         let payload = if edits.len() <= INLINE_BATCH_MAX {
             let mut inline = [ParameterEdit {
@@ -643,6 +779,34 @@ impl TransactionConsumer {
         free.saturating_sub(self.pending_staged_receipts)
     }
 
+    #[inline]
+    fn mark_staged_sequence(&self, sequence: u64) -> Option<usize> {
+        for (idx, slot) in self.inner.staged_seqs.iter().enumerate() {
+            if slot.load(Ordering::Relaxed) == 0 {
+                slot.store(sequence, Ordering::Release);
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn clear_staged_slot(&self, slot_idx: Option<usize>) {
+        if let Some(idx) = slot_idx {
+            self.inner.staged_seqs[idx].store(0, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    fn clear_staged_sequence(&self, sequence: u64) {
+        for slot in &self.inner.staged_seqs {
+            if slot.load(Ordering::Relaxed) == sequence {
+                slot.store(0, Ordering::Release);
+                return;
+            }
+        }
+    }
+
     /// Audio-thread only: emit the single authoritative terminal receipt for a
     /// previously staged transaction and release its reserved receipt slot.
     /// Returns `true` when the receipt was pushed (guaranteed `true` for every
@@ -671,11 +835,15 @@ impl TransactionConsumer {
                 self.inner.overflow_drops.fetch_add(1, Ordering::Release);
             }
         }
-        let pushed = self
-            .inner
-            .receipts
-            .push(TransactionReceipt { sequence, outcome })
-            .is_ok();
+        // SAFETY: `&mut self` on `TransactionConsumer` guarantees exclusive
+        // receipt-producer ownership. Publish receipt BEFORE clearing `staged_seqs`.
+        let pushed = unsafe {
+            self.inner
+                .receipts
+                .push(TransactionReceipt { sequence, outcome })
+        }
+        .is_ok();
+        self.clear_staged_sequence(sequence);
         debug_assert!(
             pushed,
             "receipt reservation violated for sequence {sequence}"
@@ -769,10 +937,16 @@ impl TransactionConsumer {
                 Err(actual) => decode_slot_state(actual) == STATE_CANCELLED,
             };
 
+            // Publish `head_seq` into `staged_seqs` BEFORE `queue.pop()` clears
+            // `slot_states[head_idx]`, so the producer's forward scan
+            // (`queue -> staged -> receipts`) can never miss an in-flight ID.
+            let staged_slot = self.mark_staged_sequence(head_seq);
+
             // SAFETY: `&mut self` on the unique `TransactionConsumer` guarantees
             // exclusive consumer access. `pop` clears `slot_states[head_idx]`
             // to `STATE_EMPTY` before advancing `head`.
             let Some(tx) = (unsafe { self.inner.queue.pop() }) else {
+                self.clear_staged_slot(staged_slot);
                 break;
             };
             drained += 1;
@@ -787,10 +961,14 @@ impl TransactionConsumer {
                 ret_payload(tx.payload);
                 summary.cancelled += 1;
                 self.inner.cancelled_count.fetch_add(1, Ordering::Release);
-                let _ = self.inner.receipts.push(TransactionReceipt {
-                    sequence: tx.sequence,
-                    outcome: TransactionOutcome::Cancelled,
-                });
+                // SAFETY: exclusive consumer ownership.
+                let _ = unsafe {
+                    self.inner.receipts.push(TransactionReceipt {
+                        sequence: tx.sequence,
+                        outcome: TransactionOutcome::Cancelled,
+                    })
+                };
+                self.clear_staged_slot(staged_slot);
                 continue;
             }
 
@@ -800,10 +978,14 @@ impl TransactionConsumer {
                 ret_payload(tx.payload);
                 summary.rejected_stale += 1;
                 self.inner.rejected_stale.fetch_add(1, Ordering::Release);
-                let _ = self.inner.receipts.push(TransactionReceipt {
-                    sequence: tx.sequence,
-                    outcome: TransactionOutcome::Stale,
-                });
+                // SAFETY: exclusive consumer ownership.
+                let _ = unsafe {
+                    self.inner.receipts.push(TransactionReceipt {
+                        sequence: tx.sequence,
+                        outcome: TransactionOutcome::Stale,
+                    })
+                };
+                self.clear_staged_slot(staged_slot);
                 continue;
             }
 
@@ -813,10 +995,14 @@ impl TransactionConsumer {
                 ret_payload(tx.payload);
                 summary.rejected_expired += 1;
                 self.inner.rejected_refused.fetch_add(1, Ordering::Release);
-                let _ = self.inner.receipts.push(TransactionReceipt {
-                    sequence: tx.sequence,
-                    outcome: TransactionOutcome::Rejected,
-                });
+                // SAFETY: exclusive consumer ownership.
+                let _ = unsafe {
+                    self.inner.receipts.push(TransactionReceipt {
+                        sequence: tx.sequence,
+                        outcome: TransactionOutcome::Rejected,
+                    })
+                };
+                self.clear_staged_slot(staged_slot);
                 continue;
             }
 
@@ -825,10 +1011,14 @@ impl TransactionConsumer {
                 ret_payload(tx.payload);
                 summary.rejected_invalid += 1;
                 self.inner.rejected_invalid.fetch_add(1, Ordering::Release);
-                let _ = self.inner.receipts.push(TransactionReceipt {
-                    sequence: tx.sequence,
-                    outcome: TransactionOutcome::Invalid,
-                });
+                // SAFETY: exclusive consumer ownership.
+                let _ = unsafe {
+                    self.inner.receipts.push(TransactionReceipt {
+                        sequence: tx.sequence,
+                        outcome: TransactionOutcome::Invalid,
+                    })
+                };
+                self.clear_staged_slot(staged_slot);
                 continue;
             }
 
@@ -839,10 +1029,14 @@ impl TransactionConsumer {
                 ret_payload(tx.payload);
                 summary.rejected_invalid += 1;
                 self.inner.rejected_invalid.fetch_add(1, Ordering::Release);
-                let _ = self.inner.receipts.push(TransactionReceipt {
-                    sequence: tx.sequence,
-                    outcome: TransactionOutcome::Invalid,
-                });
+                // SAFETY: exclusive consumer ownership.
+                let _ = unsafe {
+                    self.inner.receipts.push(TransactionReceipt {
+                        sequence: tx.sequence,
+                        outcome: TransactionOutcome::Invalid,
+                    })
+                };
+                self.clear_staged_slot(staged_slot);
                 continue;
             }
 
@@ -851,10 +1045,14 @@ impl TransactionConsumer {
                 ret_payload(tx.payload);
                 summary.rejected_invalid += 1;
                 self.inner.rejected_invalid.fetch_add(1, Ordering::Release);
-                let _ = self.inner.receipts.push(TransactionReceipt {
-                    sequence: tx.sequence,
-                    outcome: TransactionOutcome::Capacity,
-                });
+                // SAFETY: exclusive consumer ownership.
+                let _ = unsafe {
+                    self.inner.receipts.push(TransactionReceipt {
+                        sequence: tx.sequence,
+                        outcome: TransactionOutcome::Capacity,
+                    })
+                };
+                self.clear_staged_slot(staged_slot);
                 continue;
             }
 
@@ -1147,6 +1345,8 @@ mod tests {
         assert_eq!(scratch.len(), 1);
         assert_eq!(scratch[0].sample_offset, 63);
         assert!(ring.record_commit_outcome(2, TransactionOutcome::Applied));
+        // Drain prior receipts before testing audio-side stale rejection on reuse.
+        while ring.pop_receipt().is_some() {}
 
         // Submitting an already-applied sequence on the next block is rejected as Stale.
         ring.submit_with_sequence(2, 2, 0, &[edit(1, 1.0)]).unwrap();
@@ -1540,6 +1740,61 @@ mod tests {
         assert_eq!(
             ring2.submit_single(1, 0, edit(1, 0.25)),
             Err(SubmitError::SequenceExhausted)
+        );
+    }
+
+    #[test]
+    fn explicit_sequence_cannot_be_reused_while_staged_or_unread_receipt() {
+        let (mut producer, mut consumer) = ParameterTransactionRing::new(4).split();
+        producer
+            .submit_with_sequence(1, 1, 0, &[edit(1, 0.5)])
+            .unwrap();
+
+        // Still queued -> rejected.
+        assert_eq!(
+            producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
+            Err(SubmitError::InvalidSequence)
+        );
+
+        // Staged by audio thread, before commit receipt -> still rejected.
+        let mut out = Vec::with_capacity(8);
+        let drained = consumer.drain_for_block(1, 64, &mut out);
+        assert_eq!(drained.applied_transactions, 1);
+        assert_eq!(
+            producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
+            Err(SubmitError::InvalidSequence)
+        );
+
+        // Committed, receipt unread in receipt ring -> still rejected so no
+        // subsequent Stale/Cancelled receipt can alias the unread Applied receipt.
+        assert!(consumer.record_commit_outcome(1, TransactionOutcome::Applied));
+        assert_eq!(
+            producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
+            Err(SubmitError::InvalidSequence)
+        );
+
+        // Once the producer consumes the terminal receipt, reuse boundary clears;
+        // if the caller explicitly resubmits seq 1 on the same generation, the
+        // audio thread cleanly rejects it as Stale without aliasing any prior receipt.
+        assert_eq!(
+            producer.pop_receipt(),
+            Some(TransactionReceipt {
+                sequence: 1,
+                outcome: TransactionOutcome::Applied,
+            })
+        );
+        producer
+            .submit_with_sequence(1, 1, 0, &[edit(1, 0.25)])
+            .unwrap();
+        out.clear();
+        let d2 = consumer.drain_for_block(1, 64, &mut out);
+        assert_eq!(d2.rejected_stale, 1);
+        assert_eq!(
+            producer.pop_receipt(),
+            Some(TransactionReceipt {
+                sequence: 1,
+                outcome: TransactionOutcome::Stale,
+            })
         );
     }
 

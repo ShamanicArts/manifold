@@ -988,6 +988,12 @@ impl NodeRegistry {
         self.factories.values().map(|f| f.spec().clone()).collect()
     }
 
+    /// Iterate over all registered custom node factories in deterministic
+    /// `type_id` order (backed by `BTreeMap`).
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Arc<dyn CustomNodeFactory>)> {
+        self.factories.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
     /// Export a portable JSON manifest of every registered custom node spec
     /// (consumed by JS/TS `defineCustomNode` and registry tooling).
     pub fn manifest_json(&self) -> Value {

@@ -1298,6 +1298,47 @@ impl ExecutionPlan {
             .sum()
     }
 
+    /// Total bytes allocated across graph signal buffers (scratch pool, silence
+    /// buffer, additional multi-port outputs, Ambisonics planes, and feedback
+    /// buses). Excludes PDC aligners (reported separately via
+    /// [`Self::pdc_buffer_bytes`]). Uses checked arithmetic, saturating only on
+    /// unreachable overflow.
+    pub fn graph_buffer_bytes(&self) -> usize {
+        let f32_bytes = std::mem::size_of::<f32>();
+        let mut total = 0usize;
+        for buf in &self.scratch_pool {
+            total = total.saturating_add(buf.capacity().saturating_mul(f32_bytes));
+        }
+        total = total.saturating_add(self.silence.capacity().saturating_mul(f32_bytes));
+        for node in &self.nodes {
+            for extra in &node.additional_outputs {
+                total = total.saturating_add(extra.capacity().saturating_mul(f32_bytes));
+            }
+            total =
+                total.saturating_add(node.ambisonics_output.capacity().saturating_mul(f32_bytes));
+        }
+        for bus in &self.feedback_buses {
+            total = total.saturating_add(bus.left.capacity().saturating_mul(f32_bytes));
+            total = total.saturating_add(bus.right.capacity().saturating_mul(f32_bytes));
+        }
+        total
+    }
+
+    /// Total bytes allocated for MIDI/event routing stacks and output queues in
+    /// this compiled plan.
+    pub fn event_scratch_bytes(&self) -> usize {
+        let stack = self
+            .midi_stack
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(usize, usize, EventKind)>());
+        let outputs = self
+            .midi_output_events
+            .capacity()
+            .saturating_mul(std::mem::size_of::<TimedEvent>());
+        let trace = std::mem::size_of_val(&self.midi_trace);
+        stack.saturating_add(outputs).saturating_add(trace)
+    }
+
     /// Tail length in samples after audio input goes silent, or `None` for
     /// infinite tails (generators, synths, loopers, samplers, or feedback loops).
     pub fn tail_samples(&self) -> Option<u32> {

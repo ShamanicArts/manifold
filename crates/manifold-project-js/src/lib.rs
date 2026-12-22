@@ -1,6 +1,8 @@
 //! Native control-thread execution of bundled `manifold/graph` projects.
 //! JavaScript state advances only after the audio host acknowledges a command.
 
+pub mod command_scope;
+pub mod deterministic_replay;
 pub mod engine;
 pub mod native_host;
 pub mod package;
@@ -21,7 +23,12 @@ use serde_json::{Value, json};
 
 use crate::engine::ScriptEngine;
 #[cfg(feature = "scripting")]
-pub use crate::psychoscript_adapter::CompiledBundle;
+pub use crate::psychoscript_adapter::{CompiledBundle, session_build_fingerprint};
+
+#[cfg(not(feature = "scripting"))]
+pub fn session_build_fingerprint() -> [u8; 32] {
+    [0u8; 32]
+}
 
 #[cfg(not(feature = "scripting"))]
 #[derive(Clone, Debug)]
@@ -144,8 +151,52 @@ pub(crate) fn parse_command(source: &str, registry: &Arc<NodeRegistry>) -> Optio
                     index: note,
                     value: value["value"].as_f64().filter(|v| v.is_finite())? as f32,
                 },
+                6 => EventKind::ChannelPressure {
+                    channel,
+                    pressure: integer("pressure", velocity as u64, 127)? as u8,
+                },
+                7 => EventKind::PolyPressure {
+                    channel,
+                    note,
+                    pressure: integer("pressure", velocity as u64, 127)? as u8,
+                },
+                8 => EventKind::NoteExpression {
+                    channel: integer("channel", 255, 255)? as u8,
+                    note: integer("note", 255, 255)? as u8,
+                    expression_id: integer("expressionId", 0, u32::MAX as u64)? as u32,
+                    value: value["value"].as_f64().filter(|v| v.is_finite())?,
+                },
+                9 => {
+                    let note_id = value["noteId"]
+                        .as_i64()
+                        .and_then(|v| i32::try_from(v).ok())?;
+                    let vel = value["value"]
+                        .as_f64()
+                        .or_else(|| value["velocity"].as_f64())
+                        .filter(|v| v.is_finite())? as f32;
+                    EventKind::NoteOnId {
+                        channel,
+                        note,
+                        note_id,
+                        velocity: vel,
+                    }
+                }
+                10 => {
+                    let note_id = value["noteId"]
+                        .as_i64()
+                        .and_then(|v| i32::try_from(v).ok())?;
+                    EventKind::NoteOffId {
+                        channel,
+                        note,
+                        note_id,
+                    }
+                }
+                11 => EventKind::Panic,
                 _ => return None,
             };
+            if !kind.is_valid() {
+                return None;
+            }
             HostCommandKind::Event {
                 event: TimedEvent { node, offset, kind },
             }
@@ -260,26 +311,46 @@ impl ProjectJsRuntime {
     }
 
     /// Continue a live controller from [`Self::save_session_state`] bytes. The
-    /// bundle must be the one it was saved from; its JS closures, counters and
-    /// PRNG state carry on exactly where the saved instance stopped.
+    /// bundle must be the one it was saved from, and the build fingerprint must
+    /// match this build; its JS closures, counters and PRNG state carry on
+    /// exactly where the saved instance stopped.
     pub fn load_with_session_state(
         bundle: &str,
         session_state: &[u8],
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
+        Self::load_with_session_state_checked(
+            bundle,
+            session_state,
+            session_build_fingerprint(),
+            registry,
+        )
+    }
+
+    /// Continue a live controller from [`Self::save_session_state`] bytes,
+    /// validating against an explicit expected build fingerprint.
+    pub fn load_with_session_state_checked(
+        bundle: &str,
+        session_state: &[u8],
+        expected_build_fingerprint: [u8; 32],
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
         #[cfg(feature = "scripting")]
         {
             Ok(Self {
-                engine: Box::new(psychoscript_adapter::PsychoscriptEngine::restore_session(
-                    bundle,
-                    session_state,
-                    registry,
-                )?),
+                engine: Box::new(
+                    psychoscript_adapter::PsychoscriptEngine::restore_session_with_fingerprint(
+                        bundle,
+                        session_state,
+                        expected_build_fingerprint,
+                        registry,
+                    )?,
+                ),
             })
         }
         #[cfg(not(feature = "scripting"))]
         {
-            let _ = (bundle, session_state, registry);
+            let _ = (bundle, session_state, expected_build_fingerprint, registry);
             Err(ScriptError::Rejected(
                 "scripting feature is disabled in this build".into(),
             ))
