@@ -502,18 +502,36 @@ impl Granulator {
         self.source.as_ref()
     }
 
-    /// Install a rate-matched [`SharedStereoSource`] and return any displaced
-    /// previous source handle so the caller can drop it off the audio thread
-    /// (preventing a final `Arc` deallocation on an audio callback).
+    /// Install a rate-matched [`SharedStereoSource`] on a **worker / off-audio
+    /// thread** and return any displaced previous source handle for off-thread
+    /// retirement.
+    ///
+    /// Note: if validation fails (`TargetRateMismatch`), the incoming `source`
+    /// is dropped inside this call; use [`Self::try_install_shared_source`] if
+    /// you also need rejected ownership returned without dropping.
     pub fn install_shared_source(
         &mut self,
         source: SharedStereoSource,
     ) -> Result<Option<SharedStereoSource>, GranularSourceError> {
+        self.try_install_shared_source(source)
+            .map_err(|(err, _)| err)
+    }
+
+    /// Install a rate-matched [`SharedStereoSource`] without ever dropping the
+    /// incoming or displaced `Arc` inside this method: returns `Ok(previous)`
+    /// on success or `Err((error, rejected_source))` on rate mismatch.
+    pub fn try_install_shared_source(
+        &mut self,
+        source: SharedStereoSource,
+    ) -> Result<Option<SharedStereoSource>, (GranularSourceError, SharedStereoSource)> {
         if (source.sample_rate - self.sample_rate).abs() >= 0.01 {
-            return Err(GranularSourceError::TargetRateMismatch {
-                source_rate: source.sample_rate,
-                target_rate: self.sample_rate,
-            });
+            return Err((
+                GranularSourceError::TargetRateMismatch {
+                    source_rate: source.sample_rate,
+                    target_rate: self.sample_rate,
+                },
+                source,
+            ));
         }
         let previous = self.source.replace(source);
         let targets = self.target;
@@ -618,6 +636,34 @@ impl Granulator {
         self.source.as_ref().map_or(0, SharedStereoSource::frames)
     }
 
+    /// Active half-open frame crop `[start, end)` within the preloaded source.
+    ///
+    /// Returns `None` when no source is installed or when `regionStart >= regionEnd`
+    /// (empty or reversed range) or the mapped crop rounds to 0 frames — silencing
+    /// output cleanly rather than exposing adjacent samples outside the crop.
+    ///
+    /// Stale-grain containment: if the crop shrinks while grains are already
+    /// sounding, both [`Self::read_source_stereo`] and the per-sample read-head
+    /// advance wrap strictly inside the live `[start, end)` (or silence when
+    /// `None`), so an already-active grain never reads outside the current crop.
+    pub fn source_region_bounds(&self) -> Option<(usize, usize)> {
+        let source_len = self.source_length();
+        if source_len == 0 {
+            return None;
+        }
+        let r0 = self.target[9];
+        let r1 = self.target[10];
+        if !r0.is_finite() || !r1.is_finite() || r0 >= r1 {
+            return None;
+        }
+        let start = ((r0 * source_len as f32).round() as usize).min(source_len);
+        let end = ((r1 * source_len as f32).round() as usize).min(source_len);
+        if end <= start {
+            return None;
+        }
+        Some((start, end))
+    }
+
     fn next_float(&mut self) -> f32 {
         self.random_seed =
             self.random_seed.wrapping_mul(0x5deece66d).wrapping_add(11) & 0xffffffffffff;
@@ -631,18 +677,18 @@ impl Granulator {
         };
         let length = (self.current[0] * 0.001 * self.sample_rate) as i32;
         let length = length.max(4);
-        let source_len = self.source_length();
-        let (base, max_offset, region_start) = if source_len > 1 {
-            let first = self.target[9].min(self.target[10]);
-            let last = self.target[9].max(self.target[10]);
-            let region_start = (first * (source_len - 1) as f32) as i32;
-            let region_end = (last * source_len as f32).round() as i32;
-            let region_end = region_end.clamp(region_start + 1, source_len as i32);
-            let max_offset = (region_end - region_start - 1).max(1) as f32;
+        let has_source = self.source.is_some();
+        let (base, max_offset, region_start, region_len) = if has_source {
+            let Some((start, end)) = self.source_region_bounds() else {
+                return;
+            };
+            let region_len = end - start;
+            let max_offset = region_len.saturating_sub(1) as f32;
             (
                 self.current[2] * max_offset,
                 max_offset,
-                region_start as f32,
+                start as f32,
+                region_len,
             )
         } else {
             // In live Capture mode, scale `position` across the actually-captured
@@ -656,15 +702,19 @@ impl Granulator {
                 // Before a full grain has filled, anchor near the start of captured history.
                 (max_cap.saturating_sub(1) as f32 * self.current[2]).max(0.0)
             };
-            (lag, max_offset.max(1.0), 0.0)
+            (lag, max_offset.max(1.0), 0.0, 0)
         };
         let spray_range = self.current[4] * 0.2 * max_offset;
         let spray = (self.next_float() * 2.0 - 1.0) * spray_range;
         let start = region_start + (base + spray).clamp(0.0, max_offset);
         self.grains[index] = Grain {
             active: true,
-            read_pos: if source_len > 1 {
-                start
+            read_pos: if has_source {
+                if region_len <= 1 {
+                    region_start
+                } else {
+                    region_start + (start - region_start).rem_euclid(region_len as f32)
+                }
             } else {
                 // Offset at least `length` behind write head when possible so a forward
                 // grain at pitch=0 reads valid captured samples rather than overtaking write_index.
@@ -709,18 +759,25 @@ impl Granulator {
     }
 
     #[inline(always)]
-    fn read_source_stereo(&self, pos: f32) -> (f32, f32) {
+    fn read_source_stereo(&self, pos: f32, start: usize, end: usize) -> (f32, f32) {
         let Some(source) = &self.source else {
             return (0.0, 0.0);
         };
+        let region_len = end.saturating_sub(start);
+        if region_len == 0 {
+            return (0.0, 0.0);
+        }
         let samples = source.as_interleaved();
-        let size = source.frames();
-        let wrapped = pos.rem_euclid(size as f32);
-        let base = (wrapped as usize).min(size - 1);
-        let weights = cubic_weights((wrapped - base as f32).clamp(0.0, 1.0));
+        if region_len == 1 {
+            return (samples[start * 2], samples[start * 2 + 1]);
+        }
+        let rel = (pos - start as f32).rem_euclid(region_len as f32);
+        let base = (rel as usize).min(region_len - 1);
+        let weights = cubic_weights((rel - base as f32).clamp(0.0, 1.0));
         let mut out = (0.0, 0.0);
         for (offset, weight) in weights.into_iter().enumerate() {
-            let index = (base + size + offset - 1) % size;
+            let rel_idx = (base + region_len + offset - 1) % region_len;
+            let index = start + rel_idx;
             out.0 += samples[index * 2] * weight;
             out.1 += samples[index * 2 + 1] * weight;
         }
@@ -844,6 +901,11 @@ impl Granulator {
         }
 
         let env_mode = self.target[7] as u32;
+        let active_region = if has_source {
+            self.source_region_bounds()
+        } else {
+            None
+        };
         for i in 0..frames {
             for id in 0..6 {
                 let diff = self.target[id] - self.current[id];
@@ -883,7 +945,11 @@ impl Granulator {
                 }
                 let env = self.envelope(&grain, env_mode);
                 let (gl, gr) = if has_source {
-                    self.read_source_stereo(grain.read_pos)
+                    if let Some((start, end)) = active_region {
+                        self.read_source_stereo(grain.read_pos, start, end)
+                    } else {
+                        (0.0, 0.0)
+                    }
                 } else {
                     self.read_ring_stereo(grain.read_pos)
                 };
@@ -891,7 +957,18 @@ impl Granulator {
                 wet_r += gr * env;
                 sum_w += env;
                 let grain = &mut self.grains[index];
-                grain.read_pos += grain.increment;
+                if let Some((start, end)) = active_region {
+                    let region_len = (end - start) as f32;
+                    grain.read_pos = if region_len <= 1.0 {
+                        start as f32
+                    } else {
+                        start as f32
+                            + (grain.read_pos + grain.increment - start as f32)
+                                .rem_euclid(region_len)
+                    };
+                } else {
+                    grain.read_pos += grain.increment;
+                }
                 grain.age += 1;
                 if grain.age >= grain.length {
                     grain.active = false;

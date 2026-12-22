@@ -1,6 +1,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use manifold_pack_spectral::granulator::{
     DEFAULTS, GranularSourceError, Granulator, GranulatorBehavior, SharedStereoSource,
@@ -8,22 +8,28 @@ use manifold_pack_spectral::granulator::{
 
 struct CountingAlloc;
 
-static TRACK_ALLOCS: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static DEALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static TRACK_ALLOCS: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+    static DEALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
 
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if TRACK_ALLOCS.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        }
+        let _ = TRACK_ALLOCS.try_with(|t| {
+            if t.get() {
+                let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+            }
+        });
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if TRACK_ALLOCS.load(Ordering::Relaxed) {
-            DEALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        }
+        let _ = TRACK_ALLOCS.try_with(|t| {
+            if t.get() {
+                let _ = DEALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+            }
+        });
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -32,15 +38,15 @@ unsafe impl GlobalAlloc for CountingAlloc {
 static GLOBAL: CountingAlloc = CountingAlloc;
 
 fn measure_no_alloc_or_dealloc<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    DEALLOC_COUNT.store(0, Ordering::SeqCst);
-    TRACK_ALLOCS.store(true, Ordering::SeqCst);
+    ALLOC_COUNT.with(|c| c.set(0));
+    DEALLOC_COUNT.with(|c| c.set(0));
+    TRACK_ALLOCS.with(|t| t.set(true));
     let out = f();
-    TRACK_ALLOCS.store(false, Ordering::SeqCst);
+    TRACK_ALLOCS.with(|t| t.set(false));
     (
         out,
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        DEALLOC_COUNT.load(Ordering::SeqCst),
+        ALLOC_COUNT.with(Cell::get),
+        DEALLOC_COUNT.with(Cell::get),
     )
 }
 
@@ -398,4 +404,196 @@ fn opt_in_seeded_reset_immediate_first_grain_and_irregular_partition_invariance(
             "prime-partition R mismatch at sample {i}"
         );
     }
+}
+
+#[test]
+fn region_crop_containment_short_sources_empty_reversed_stale_shrink_and_try_install() {
+    let rate = 48_000.0;
+
+    // 1. try_install_shared_source returns rejected Arc without dropping it on error.
+    let pcm_44k =
+        SharedStereoSource::from_interleaved(&[0.1, -0.1, 0.2, -0.2], 44_100.0, 44_100.0, 16)
+            .unwrap();
+    let mut voice_48k = Granulator::new_source_only_unloaded(rate, DEFAULTS);
+    let (res, a_err, d_err) =
+        measure_no_alloc_or_dealloc(|| voice_48k.try_install_shared_source(pcm_44k));
+    assert_eq!((a_err, d_err), (0, 0));
+    let (err, returned_src) = res.unwrap_err();
+    assert_eq!(
+        err,
+        GranularSourceError::TargetRateMismatch {
+            source_rate: 44_100.0,
+            target_rate: 48_000.0,
+        }
+    );
+    assert_eq!(returned_src.strong_count(), 1);
+    drop(returned_src);
+
+    // 2. Guard-region tests for 1, 2, 3, and 4-frame crops surrounded by +-100.0 sentinels
+    //    at +24 st (4x speed) and -24 st (0.25x speed), max spray, 500 ms grains.
+    let n = 100usize;
+    let crop_start = 40usize;
+    let zero = vec![0.0f32; 512];
+    let mut out_l = vec![0.0f32; 512];
+    let mut out_r = vec![0.0f32; 512];
+
+    for crop_len in 1usize..=4 {
+        let mut left = vec![100.0f32; n];
+        let mut right = vec![-100.0f32; n];
+        for i in crop_start..(crop_start + crop_len) {
+            left[i] = 0.2;
+            right[i] = -0.2;
+        }
+        let src = SharedStereoSource::from_planar(&left, &right, rate, rate, n).unwrap();
+
+        for pitch_st in [-24.0f32, 24.0f32] {
+            for pos in [0.0f32, 0.5, 1.0] {
+                let mut params = DEFAULTS;
+                params[0] = 500.0; // max grain size -> traverses huge distance at +24 st
+                params[1] = 80.0; // dense overlap
+                params[2] = pos;
+                params[3] = pitch_st;
+                params[4] = 1.0; // max spray
+                params[5] = 1.0; // wetMix = 1.0
+                params[7] = 4.0; // Rectangular envelope (unit gain at sample 0)
+                params[9] = crop_start as f32 / n as f32;
+                params[10] = (crop_start + crop_len) as f32 / n as f32;
+
+                let mut g = Granulator::new_source_only(rate, params, src.clone())
+                    .unwrap()
+                    .with_behavior(GranulatorBehavior {
+                        reset_seed: Some(0), // also verifies seed 0 is non-degenerate
+                        immediate_first_grain: true,
+                    });
+                assert_eq!(
+                    g.source_region_bounds(),
+                    Some((crop_start, crop_start + crop_len))
+                );
+
+                let mut peak_l = 0.0f32;
+                let mut peak_r = 0.0f32;
+                for _ in 0..8 {
+                    g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+                    for i in 0..512 {
+                        assert!(
+                            out_l[i].is_finite() && out_r[i].is_finite(),
+                            "non-finite output for crop_len={crop_len} pitch={pitch_st}"
+                        );
+                        // Any sentinel leakage would jump well above 1.0 (sentinel is +-100.0).
+                        assert!(
+                            out_l[i].abs() < 1.0 && out_r[i].abs() < 1.0,
+                            "sentinel leaked outside [{crop_start}, {}) at pitch={pitch_st}: L={} R={}",
+                            crop_start + crop_len,
+                            out_l[i],
+                            out_r[i]
+                        );
+                        peak_l = peak_l.max(out_l[i].abs());
+                        peak_r = peak_r.max(out_r[i].abs());
+                    }
+                }
+                assert!(
+                    peak_l > 0.1 && peak_r > 0.1,
+                    "crop_len={crop_len} pitch={pitch_st} pos={pos} fell silent: L={peak_l} R={peak_r}"
+                );
+            }
+        }
+    }
+
+    // 3. Very short total sources (2, 3, 4 frames) at +-24 st.
+    for total_len in 2usize..=4 {
+        let left = vec![0.3f32; total_len];
+        let right = vec![-0.3f32; total_len];
+        let src = SharedStereoSource::from_planar(&left, &right, rate, rate, total_len).unwrap();
+        for pitch_st in [-24.0f32, 24.0f32] {
+            let mut params = DEFAULTS;
+            params[3] = pitch_st;
+            params[4] = 1.0;
+            params[7] = 4.0;
+            let mut g = Granulator::new_source_only(rate, params, src.clone())
+                .unwrap()
+                .with_behavior(GranulatorBehavior {
+                    reset_seed: Some(7),
+                    immediate_first_grain: true,
+                });
+            g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+            assert!(out_l.iter().all(|s| s.is_finite() && s.abs() < 1.0));
+            assert!(out_r.iter().all(|s| s.is_finite() && s.abs() < 1.0));
+            assert!(out_l.iter().any(|s| s.abs() > 0.1));
+        }
+    }
+
+    // 4. Empty (start == end) and reversed (start > end) ranges silence cleanly
+    //    without exposing any adjacent samples.
+    let mut left = vec![100.0f32; n];
+    let mut right = vec![-100.0f32; n];
+    for i in 40..43 {
+        left[i] = 0.125;
+        right[i] = -0.125;
+    }
+    let sentinel_src = SharedStereoSource::from_planar(&left, &right, rate, rate, n).unwrap();
+
+    for (r0, r1) in [(0.5f32, 0.5f32), (0.7f32, 0.3f32), (1.0f32, 0.0f32)] {
+        let mut params = DEFAULTS;
+        params[7] = 4.0;
+        params[9] = r0;
+        params[10] = r1;
+        let mut g = Granulator::new_source_only(rate, params, sentinel_src.clone())
+            .unwrap()
+            .with_behavior(GranulatorBehavior {
+                reset_seed: Some(1),
+                immediate_first_grain: true,
+            });
+        assert_eq!(g.source_region_bounds(), None);
+        g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+        assert!(
+            out_l.iter().all(|&s| s == 0.0) && out_r.iter().all(|&s| s == 0.0),
+            "empty/reversed range ({r0}, {r1}) must stay strictly silent"
+        );
+    }
+
+    // 5. Dynamic region shrink with stale active grains: start full-range (reading +-100.0
+    //    sentinels), then shrink mid-stream to [40, 43) (interior +-0.125) and verify ZERO
+    //    sentinel energy leaks from already-sounding stale grains on the very next sample.
+    let mut params = DEFAULTS;
+    params[0] = 200.0;
+    params[1] = 80.0;
+    params[3] = 24.0;
+    params[7] = 4.0;
+    params[9] = 0.0;
+    params[10] = 1.0;
+    let mut g = Granulator::new_source_only(rate, params, sentinel_src)
+        .unwrap()
+        .with_behavior(GranulatorBehavior {
+            reset_seed: Some(42),
+            immediate_first_grain: true,
+        });
+    g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+    assert!(
+        out_l.iter().any(|s| s.abs() > 10.0),
+        "pre-shrink full range should see sentinel values"
+    );
+
+    assert!(g.set_parameter(9, 40.0 / n as f32));
+    assert!(g.set_parameter(10, 43.0 / n as f32));
+    assert_eq!(g.source_region_bounds(), Some((40, 43)));
+    g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+    for i in 0..512 {
+        assert!(
+            out_l[i].abs() < 0.5 && out_r[i].abs() < 0.5,
+            "stale grain leaked sentinel at sample {i} after shrink: L={} R={}",
+            out_l[i],
+            out_r[i]
+        );
+    }
+    // Shrinking further to empty silences stale grains immediately.
+    assert!(g.set_parameter(9, 0.5));
+    assert!(g.set_parameter(10, 0.5));
+    g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+    assert!(out_l.iter().all(|&s| s == 0.0) && out_r.iter().all(|&s| s == 0.0));
+
+    // 6. Non-finite parameter and load_stereo refusals.
+    assert!(!g.set_parameter(2, f32::NAN));
+    assert!(!g.set_parameter(3, f32::INFINITY));
+    assert!(!g.set_parameter(9, f32::NEG_INFINITY));
+    assert!(!g.load_stereo(vec![0.0, 0.0, f32::NAN, 0.0], rate));
 }
