@@ -23,11 +23,43 @@ use serde_json::{Value, json};
 
 use crate::engine::ScriptEngine;
 #[cfg(feature = "scripting")]
-pub use crate::psychoscript_adapter::{CompiledBundle, session_build_fingerprint};
+pub use crate::psychoscript_adapter::{
+    CompiledBundle, session_build_fingerprint, session_build_fingerprint_with_features,
+};
 
 #[cfg(not(feature = "scripting"))]
 pub fn session_build_fingerprint() -> [u8; 32] {
-    [0u8; 32]
+    session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
+}
+
+#[cfg(not(feature = "scripting"))]
+pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSSES2\0");
+    hasher.update(env!("CARGO_PKG_NAME").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_RUSTC_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_TARGET").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_PROFILE").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(features_csv.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_GIT_REV").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(std::mem::size_of::<usize>().to_le_bytes());
+    hasher.update(if cfg!(target_endian = "little") {
+        b"le"
+    } else {
+        b"be"
+    });
+    hasher.finalize().into()
 }
 
 #[cfg(not(feature = "scripting"))]
@@ -127,38 +159,43 @@ pub(crate) fn parse_command(source: &str, registry: &Arc<NodeRegistry>) -> Optio
             };
             let node = integer("nodeId", 0, u32::MAX as u64).filter(|v| *v > 0)?;
             let offset = integer("offset", 0, 4096)? as usize;
-            let channel = integer("channel", 0, 15)? as u8;
-            let note = integer("note", 0, 127)? as u8;
-            let velocity = integer("velocity", 0, 127)? as u8;
             let kind = match value["eventKind"].as_u64()? {
                 0 => EventKind::NoteOn {
-                    channel,
-                    note,
-                    velocity,
+                    channel: integer("channel", 0, 15)? as u8,
+                    note: integer("note", 0, 127)? as u8,
+                    velocity: integer("velocity", 0, 127)? as u8,
                 },
-                1 => EventKind::NoteOff { channel, note },
+                1 => EventKind::NoteOff {
+                    channel: integer("channel", 0, 15)? as u8,
+                    note: integer("note", 0, 127)? as u8,
+                },
                 2 => EventKind::AllNotesOff,
-                3 => EventKind::PitchBend {
-                    channel,
-                    value: note as u16 | ((velocity as u16) << 7),
-                },
+                3 => {
+                    let channel = integer("channel", 0, 15)? as u8;
+                    let note = integer("note", 0, 127)? as u8;
+                    let velocity = integer("velocity", 0, 127)? as u8;
+                    EventKind::PitchBend {
+                        channel,
+                        value: note as u16 | ((velocity as u16) << 7),
+                    }
+                }
                 4 => EventKind::ControlChange {
-                    channel,
-                    controller: note,
-                    value: velocity,
+                    channel: integer("channel", 0, 15)? as u8,
+                    controller: integer("controller", integer("note", 0, 127)?, 127)? as u8,
+                    value: integer("velocity", integer("value", 0, 127)?, 127)? as u8,
                 },
                 5 => EventKind::Control {
-                    index: note,
+                    index: integer("index", integer("note", 0, 127)?, 127)? as u8,
                     value: value["value"].as_f64().filter(|v| v.is_finite())? as f32,
                 },
                 6 => EventKind::ChannelPressure {
-                    channel,
-                    pressure: integer("pressure", velocity as u64, 127)? as u8,
+                    channel: integer("channel", 0, 15)? as u8,
+                    pressure: integer("pressure", integer("velocity", 0, 127)?, 127)? as u8,
                 },
                 7 => EventKind::PolyPressure {
-                    channel,
-                    note,
-                    pressure: integer("pressure", velocity as u64, 127)? as u8,
+                    channel: integer("channel", 0, 15)? as u8,
+                    note: integer("note", 0, 127)? as u8,
+                    pressure: integer("pressure", integer("velocity", 0, 127)?, 127)? as u8,
                 },
                 8 => EventKind::NoteExpression {
                     channel: integer("channel", 255, 255)? as u8,
@@ -175,8 +212,8 @@ pub(crate) fn parse_command(source: &str, registry: &Arc<NodeRegistry>) -> Optio
                         .or_else(|| value["velocity"].as_f64())
                         .filter(|v| v.is_finite())? as f32;
                     EventKind::NoteOnId {
-                        channel,
-                        note,
+                        channel: integer("channel", 0, 15)? as u8,
+                        note: integer("note", 0, 127)? as u8,
                         note_id,
                         velocity: vel,
                     }
@@ -186,8 +223,8 @@ pub(crate) fn parse_command(source: &str, registry: &Arc<NodeRegistry>) -> Optio
                         .as_i64()
                         .and_then(|v| i32::try_from(v).ok())?;
                     EventKind::NoteOffId {
-                        channel,
-                        note,
+                        channel: integer("channel", 0, 15)? as u8,
+                        note: integer("note", 0, 127)? as u8,
                         note_id,
                     }
                 }

@@ -48,18 +48,35 @@ const COMPILE_CACHE_ENTRIES: usize = 8;
 const SESSION_MAGIC: &[u8; 8] = b"MFJSSES2";
 
 /// Deterministic build fingerprint binding saved PsychoScript sessions to the
-/// exact crate version, target architecture/OS/endianness, and enabled feature
-/// set so a stale compiled session is never resumed under a different build.
+/// exact crate version, enabled feature set, rustc compiler version, target
+/// triple, build profile, git build revision, locked `psychoscript` VM
+/// identity, and session wire magic (`MFJSSES2`) so a stale compiled session
+/// can never be resumed under a different build.
 pub fn session_build_fingerprint() -> [u8; 32] {
+    session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
+}
+
+/// Compute the deterministic build fingerprint for this build while
+/// substituting a caller-specified sorted feature list (useful for testing
+/// cross-feature incompatibility between equal-version builds).
+pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"MFJSSES2\0");
     hasher.update(env!("CARGO_PKG_NAME").as_bytes());
     hasher.update(b"\0");
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     hasher.update(b"\0");
-    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.update(env!("MANIFOLD_BUILD_RUSTC_VERSION").as_bytes());
     hasher.update(b"\0");
-    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update(env!("MANIFOLD_BUILD_TARGET").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_PROFILE").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(features_csv.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_GIT_REV").as_bytes());
     hasher.update(b"\0");
     hasher.update(std::mem::size_of::<usize>().to_le_bytes());
     hasher.update(if cfg!(target_endian = "little") {
@@ -67,7 +84,6 @@ pub fn session_build_fingerprint() -> [u8; 32] {
     } else {
         b"be"
     });
-    hasher.update(b"\0psychoscript-0.9.0\0");
     hasher.finalize().into()
 }
 
@@ -386,7 +402,10 @@ impl PsychoscriptEngine {
     }
 
     /// Continue a live controller saved by [`ScriptEngine::save_session_state`],
-    /// validating against an explicit expected build fingerprint.
+    /// validating that BOTH the caller-supplied `expected_build_fingerprint`
+    /// AND the session header match the running build's
+    /// [`session_build_fingerprint`]. Foreign builds are always refused before
+    /// VM deserialization.
     pub(crate) fn restore_session_with_fingerprint(
         bundle: &str,
         state: &[u8],
@@ -394,6 +413,12 @@ impl PsychoscriptEngine {
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
         let refused = |why: &str| ScriptError::InvalidSession(why.into());
+        let running_build = session_build_fingerprint();
+        if expected_build_fingerprint != running_build {
+            return Err(refused(
+                "expected build fingerprint does not match the running build",
+            ));
+        }
         let bundle_end = SESSION_MAGIC.len() + 32;
         let header = bundle_end + 32;
         if state.len() <= header || &state[..SESSION_MAGIC.len()] != SESSION_MAGIC {
@@ -403,7 +428,7 @@ impl PsychoscriptEngine {
         if state[SESSION_MAGIC.len()..bundle_end] != digest {
             return Err(refused("saved session belongs to a different bundle"));
         }
-        if state[bundle_end..header] != expected_build_fingerprint {
+        if state[bundle_end..header] != running_build {
             return Err(refused("saved session belongs to a different build"));
         }
         let snapshot = psychoscript::from_bytes(&state[header..])

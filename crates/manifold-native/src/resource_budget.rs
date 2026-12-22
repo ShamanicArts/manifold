@@ -316,6 +316,10 @@ pub enum ResourceBudgetError {
     UnknownInstance(u64),
     ReplacementAlreadyStaged(u64),
     NoStagedReplacement(u64),
+    /// A previous retired generation (or staged candidate on close) has not yet
+    /// been reclaimed off the audio thread. Hosts must reclaim before staging a
+    /// subsequent replacement or releasing the instance.
+    RetirementBackpressure(u64),
     PerInstanceLimitExceeded {
         instance_id: u64,
         category: ResourceCategory,
@@ -453,8 +457,16 @@ impl ResourceLedger {
     }
 
     /// Stage a replacement graph/controller candidate for an existing instance.
-    /// Charges the active instance AND the staged candidate AND accounts for
-    /// the retiring generation before allowing the swap to proceed.
+    ///
+    /// Enforces a single retirement slot per instance: if a prior retired
+    /// generation has not yet been reclaimed via [`Self::reclaim_retired`],
+    /// returns [`ResourceBudgetError::RetirementBackpressure`] without mutating
+    /// ledger state.
+    ///
+    /// Validates **both** the pre-swap staged peak (`active + candidate`, per
+    /// category and total bytes) and the post-swap pre-reclaim peak
+    /// (`candidate + retired(active)`, including `retained_generations += 1`)
+    /// against both per-instance and aggregate ceilings before mutating state.
     pub fn stage_replacement(
         &mut self,
         instance_id: u64,
@@ -464,10 +476,27 @@ impl ResourceLedger {
             self.high_water.rejected_count += 1;
             return Err(ResourceBudgetError::UnknownInstance(instance_id));
         };
+        if existing.retired_generation.is_some() {
+            self.high_water.rejected_count += 1;
+            return Err(ResourceBudgetError::RetirementBackpressure(instance_id));
+        }
         if existing.staged_candidate.is_some() {
             self.high_water.rejected_count += 1;
             return Err(ResourceBudgetError::ReplacementAlreadyStaged(instance_id));
         }
+        // 1. Pre-swap staged peak: active + staged candidate (preserves all category sums).
+        let staged_instance = match existing.active.checked_add(candidate) {
+            Ok(c) => c,
+            Err(err) => {
+                self.high_water.rejected_count += 1;
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.validate_candidate(instance_id, staged_instance, Some(instance_id)) {
+            self.high_water.rejected_count += 1;
+            return Err(err);
+        }
+        // 2. Post-swap pre-reclaim peak: candidate active + previous active retained.
         let retired_bytes = match existing.active.checked_total_bytes() {
             Ok(b) => b,
             Err(err) => {
@@ -475,8 +504,15 @@ impl ResourceLedger {
                 return Err(err);
             }
         };
-        let peak_instance = match candidate.checked_add(ResourceCharge {
-            retained_generations: 1,
+        let retired_gens = match 1usize.checked_add(existing.active.retained_generations) {
+            Some(g) => g,
+            None => {
+                self.high_water.rejected_count += 1;
+                return Err(ResourceBudgetError::ArithmeticOverflow);
+            }
+        };
+        let post_swap_instance = match candidate.checked_add(ResourceCharge {
+            retained_generations: retired_gens,
             retained_generations_bytes: retired_bytes,
             ..ResourceCharge::default()
         }) {
@@ -486,7 +522,9 @@ impl ResourceLedger {
                 return Err(err);
             }
         };
-        if let Err(err) = self.validate_candidate(instance_id, peak_instance, Some(instance_id)) {
+        if let Err(err) =
+            self.validate_candidate(instance_id, post_swap_instance, Some(instance_id))
+        {
             self.high_water.rejected_count += 1;
             return Err(err);
         }
@@ -542,11 +580,20 @@ impl ResourceLedger {
         self.current_aggregate()
     }
 
-    /// Release all charges for a closed/revoked instance after reclamation.
+    /// Release all charges for a closed/revoked instance after its staged
+    /// candidate (if any) has been aborted and any retired generation has been
+    /// reclaimed off the audio thread. Refuses with
+    /// [`ResourceBudgetError::RetirementBackpressure`] if a retired generation
+    /// or staged candidate is still live, preserving its charge until reclaim.
     pub fn release(&mut self, instance_id: u64) -> Result<ResourceCharge, ResourceBudgetError> {
-        if self.instances.remove(&instance_id).is_none() {
+        let Some(entry) = self.instances.get(&instance_id) else {
             return Err(ResourceBudgetError::UnknownInstance(instance_id));
+        };
+        if entry.retired_generation.is_some() || entry.staged_candidate.is_some() {
+            self.high_water.rejected_count += 1;
+            return Err(ResourceBudgetError::RetirementBackpressure(instance_id));
         }
+        self.instances.remove(&instance_id);
         self.current_aggregate()
     }
 
@@ -674,10 +721,11 @@ mod tests {
         );
         assert_eq!(ledger.active_instance_count(), 2);
 
-        // Replacement of instance 1 accounts for candidate + retiring generation together.
+        // Replacement of instance 1 accounts for candidate + active (staged peak)
+        // AND candidate + retiring generation (post-swap peak): 16 + 8 + 24 = 48 <= 48.
         let bigger_dev1 = ResourceCharge {
             decoded_resources_bytes: 1024 * 1024,
-            voices: 16,
+            voices: 8,
             graph_buffer_bytes: 256 * 1024,
             script_heap_bytes: 512 * 1024,
             ..ResourceCharge::default()
@@ -694,5 +742,92 @@ mod tests {
         assert_eq!(after_reclaim.retained_generations_bytes, 0);
         assert!(ledger.high_water().peak_total_bytes >= after_swap.checked_total_bytes().unwrap());
         assert_eq!(ledger.high_water().rejected_count, 1);
+    }
+
+    #[test]
+    fn replacement_enforces_retirement_backpressure_staged_and_post_swap_categories_and_close_abort()
+     {
+        // Three 40-byte generations vs 100-byte ceiling: A -> B -> C before A is
+        // reclaimed must fail with A and B still charged.
+        let limits = ResourceLimits::with_total_bytes(100)
+            .max_voices(10)
+            .max_retained_generations(1);
+        let mut ledger = ResourceLedger::new(limits, limits);
+
+        let gen_40 = |voices: usize| ResourceCharge {
+            graph_buffer_bytes: 40,
+            voices,
+            ..ResourceCharge::default()
+        };
+
+        // Admit A (40 bytes, 6 voices).
+        let agg_a = ledger.admit(1, gen_40(6)).unwrap();
+        assert_eq!(agg_a.checked_total_bytes().unwrap(), 40);
+
+        // Staged category check: B with 6 voices would stage 6 + 6 = 12 > 10 voices
+        // even though 40 + 40 = 80 <= 100 bytes; must fail before mutation.
+        assert_eq!(
+            ledger.stage_replacement(1, gen_40(6)),
+            Err(ResourceBudgetError::PerInstanceLimitExceeded {
+                instance_id: 1,
+                category: ResourceCategory::Voices,
+                requested: 12,
+                limit: 10,
+            })
+        );
+        assert_eq!(
+            ledger
+                .current_aggregate()
+                .unwrap()
+                .checked_total_bytes()
+                .unwrap(),
+            40
+        );
+
+        // Stage B (40 bytes, 4 voices) -> staged 80B / 10 voices, post-swap 80B / 4 voices / 1 ret -> OK.
+        let staged_b = ledger.stage_replacement(1, gen_40(4)).unwrap();
+        assert_eq!(staged_b.checked_total_bytes().unwrap(), 80);
+
+        // Close before abort/reclaim is refused while staged replacement exists.
+        assert_eq!(
+            ledger.release(1),
+            Err(ResourceBudgetError::RetirementBackpressure(1))
+        );
+
+        // Abort B restores exact A charge (40 bytes).
+        let after_abort = ledger.abort_replacement(1).unwrap();
+        assert_eq!(after_abort.checked_total_bytes().unwrap(), 40);
+
+        // Stage and commit B -> active=B(40), retired=A(40), total=80.
+        ledger.stage_replacement(1, gen_40(4)).unwrap();
+        let after_swap = ledger.commit_swap(1).unwrap();
+        assert_eq!(after_swap.checked_total_bytes().unwrap(), 80);
+        assert_eq!(after_swap.retained_generations, 1);
+        assert_eq!(after_swap.retained_generations_bytes, 40);
+
+        // Staging C (40 bytes) before A is reclaimed MUST fail with backpressure,
+        // leaving both A and B charged (80 bytes).
+        assert_eq!(
+            ledger.stage_replacement(1, gen_40(4)),
+            Err(ResourceBudgetError::RetirementBackpressure(1))
+        );
+        let unchanged = ledger.current_aggregate().unwrap();
+        assert_eq!(unchanged.checked_total_bytes().unwrap(), 80);
+        assert_eq!(unchanged.retained_generations, 1);
+        assert_eq!(unchanged.retained_generations_bytes, 40);
+
+        // Close before reclaiming A MUST also fail with backpressure.
+        assert_eq!(
+            ledger.release(1),
+            Err(ResourceBudgetError::RetirementBackpressure(1))
+        );
+
+        // Reclaim A -> only B (40 bytes) remains -> now C stages or close succeeds cleanly.
+        let after_reclaim = ledger.reclaim_retired(1).unwrap();
+        assert_eq!(after_reclaim.checked_total_bytes().unwrap(), 40);
+        assert_eq!(after_reclaim.retained_generations, 0);
+        let after_close = ledger.release(1).unwrap();
+        assert_eq!(after_close.checked_total_bytes().unwrap(), 0);
+        assert_eq!(ledger.active_instance_count(), 0);
     }
 }

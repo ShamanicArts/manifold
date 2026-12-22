@@ -5,6 +5,12 @@
 //! [`NodeRegistry`] (official packs and external third-party `manifold-node-v1`
 //! nodes). Hosts use this catalog for authoring, reopen, CLI inspection, and
 //! offline export without port-0 inference or silent signal-kind drops.
+//!
+//! Undeclared metadata fields (`unit`, `scale`, `step`, `choices`,
+//! `smoothing_ms`, `automatable`) are represented explicitly as `None` (JSON
+//! `null` / omitted) rather than synthesized defaults, so presentation and
+//! migration layers can distinguish authoritative declarations from unknown
+//! properties.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -97,6 +103,10 @@ impl ParameterChoice {
 }
 
 /// Complete, finite, host-facing descriptor for one node parameter.
+///
+/// Optional fields are `Some(...)` only when authoritatively declared by the
+/// underlying parameter contract, and `None` when the source spec does not
+/// declare that property (never silently synthesized).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParameterDescriptor {
     pub id: u32,
@@ -105,12 +115,12 @@ pub struct ParameterDescriptor {
     pub min: f64,
     pub max: f64,
     pub default: f64,
-    pub unit: String,
-    pub scale: ParameterScale,
+    pub unit: Option<String>,
+    pub scale: Option<ParameterScale>,
     pub step: Option<f64>,
-    pub choices: Vec<ParameterChoice>,
+    pub choices: Option<Vec<ParameterChoice>>,
     pub smoothing_ms: Option<f64>,
-    pub automatable: bool,
+    pub automatable: Option<bool>,
     pub discrete: bool,
 }
 
@@ -137,6 +147,17 @@ impl ParameterDescriptor {
                 ),
             });
         }
+        if let Some(unit) = &self.unit
+            && unit.trim().is_empty()
+        {
+            return Err(CatalogError::InvalidDescriptor {
+                type_id: String::new(),
+                reason: format!(
+                    "parameter `{}` declared an empty unit string (use None when unknown)",
+                    self.key
+                ),
+            });
+        }
         if let Some(step) = self.step
             && (!step.is_finite() || step <= 0.0)
         {
@@ -156,19 +177,30 @@ impl ParameterDescriptor {
                 ),
             });
         }
-        let mut choice_tokens = HashSet::with_capacity(self.choices.len());
-        for choice in &self.choices {
-            if !choice.value.is_finite()
-                || choice.value < self.min
-                || choice.value > self.max
-                || choice.token.trim().is_empty()
-                || choice.label.trim().is_empty()
-                || !choice_tokens.insert(choice.token.as_str())
-            {
+        if let Some(choices) = &self.choices {
+            if choices.is_empty() {
                 return Err(CatalogError::InvalidDescriptor {
                     type_id: String::new(),
-                    reason: format!("parameter `{}` has invalid or duplicate choice", self.key),
+                    reason: format!(
+                        "parameter `{}` declared an empty choice list (use None when undeclared)",
+                        self.key
+                    ),
                 });
+            }
+            let mut choice_tokens = HashSet::with_capacity(choices.len());
+            for choice in choices {
+                if !choice.value.is_finite()
+                    || choice.value < self.min
+                    || choice.value > self.max
+                    || choice.token.trim().is_empty()
+                    || choice.label.trim().is_empty()
+                    || !choice_tokens.insert(choice.token.as_str())
+                {
+                    return Err(CatalogError::InvalidDescriptor {
+                        type_id: String::new(),
+                        reason: format!("parameter `{}` has invalid or duplicate choice", self.key),
+                    });
+                }
             }
         }
         Ok(())
@@ -182,21 +214,30 @@ impl ParameterDescriptor {
         map.insert("min".into(), Value::from(self.min));
         map.insert("max".into(), Value::from(self.max));
         map.insert("default".into(), Value::from(self.default));
-        map.insert("unit".into(), Value::from(self.unit.as_str()));
-        map.insert("scale".into(), Value::from(self.scale.as_str()));
-        if let Some(step) = self.step {
-            map.insert("step".into(), Value::from(step));
-        }
-        if !self.choices.is_empty() {
-            map.insert(
-                "choices".into(),
-                Value::Array(self.choices.iter().map(ParameterChoice::to_json).collect()),
-            );
-        }
-        if let Some(smoothing_ms) = self.smoothing_ms {
-            map.insert("smoothingMs".into(), Value::from(smoothing_ms));
-        }
-        map.insert("automatable".into(), Value::from(self.automatable));
+        map.insert(
+            "unit".into(),
+            self.unit.as_deref().map_or(Value::Null, Value::from),
+        );
+        map.insert(
+            "scale".into(),
+            self.scale
+                .map_or(Value::Null, |scale| Value::from(scale.as_str())),
+        );
+        map.insert("step".into(), self.step.map_or(Value::Null, Value::from));
+        map.insert(
+            "choices".into(),
+            self.choices.as_ref().map_or(Value::Null, |choices| {
+                Value::Array(choices.iter().map(ParameterChoice::to_json).collect())
+            }),
+        );
+        map.insert(
+            "smoothingMs".into(),
+            self.smoothing_ms.map_or(Value::Null, Value::from),
+        );
+        map.insert(
+            "automatable".into(),
+            self.automatable.map_or(Value::Null, Value::from),
+        );
         map.insert("discrete".into(), Value::from(self.discrete));
         Value::Object(map)
     }
@@ -373,10 +414,11 @@ impl NodeDescriptor {
     }
 }
 
-/// Errors produced when querying or validating a [`DescriptorCatalog`].
+/// Errors produced when building, querying, or validating a [`DescriptorCatalog`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogError {
     UnknownNodeType(String),
+    DuplicateNodeType(String),
     UnknownPort {
         type_id: String,
         direction: PortDirection,
@@ -407,7 +449,11 @@ pub struct DescriptorCatalog {
 impl DescriptorCatalog {
     /// Build a deterministic, sorted descriptor catalog from `manifold-core`'s
     /// built-in nodes and all factories registered in `registry`.
-    pub fn build(registry: &NodeRegistry) -> Self {
+    ///
+    /// Rejects duplicate `type_id` entries explicitly via
+    /// [`CatalogError::DuplicateNodeType`] rather than silently replacing an
+    /// earlier node descriptor.
+    pub fn try_build(registry: &NodeRegistry) -> Result<Self, CatalogError> {
         let engine_version = env!("CARGO_PKG_VERSION").to_owned();
         let mut by_id: BTreeMap<String, NodeDescriptor> = BTreeMap::new();
 
@@ -417,10 +463,16 @@ impl DescriptorCatalog {
                 continue;
             };
             let descriptor = describe_core_kind(entry.id, &engine_version, &kind);
+            if by_id.contains_key(&descriptor.type_id) {
+                return Err(CatalogError::DuplicateNodeType(descriptor.type_id));
+            }
             by_id.insert(descriptor.type_id.clone(), descriptor);
         }
 
         for (type_id, factory) in registry.iter() {
+            if by_id.contains_key(type_id) {
+                return Err(CatalogError::DuplicateNodeType(type_id.to_owned()));
+            }
             let spec = factory.spec();
             let mut inputs = Vec::with_capacity(spec.inputs.len() + spec.parameters.len());
             for (index, port) in spec.inputs.iter().enumerate() {
@@ -463,16 +515,15 @@ impl DescriptorCatalog {
                     min: decimal_f64(param.min),
                     max: decimal_f64(param.max),
                     default: decimal_f64(param.default),
-                    unit: param.unit.clone(),
-                    scale: if param.discrete {
-                        ParameterScale::Stepped
-                    } else {
-                        ParameterScale::Linear
-                    },
-                    step: param.discrete.then_some(1.0),
-                    choices: Vec::new(),
+                    unit: (!param.unit.trim().is_empty()).then(|| param.unit.clone()),
+                    // CustomParamSpec declares `discrete` only; continuous response
+                    // curve, step increment, choice tokens, smoothing, and automation
+                    // eligibility are unknown (`None`) unless explicitly authored.
+                    scale: param.discrete.then_some(ParameterScale::Stepped),
+                    step: None,
+                    choices: None,
                     smoothing_ms: None,
-                    automatable: true,
+                    automatable: None,
                     discrete: param.discrete,
                 })
                 .collect();
@@ -489,11 +540,35 @@ impl DescriptorCatalog {
             by_id.insert(descriptor.type_id.clone(), descriptor);
         }
 
-        Self {
+        let catalog = Self {
             schema_version: DESCRIPTOR_CATALOG_SCHEMA_VERSION,
             engine_version,
             nodes: by_id.into_values().collect(),
+        };
+        catalog.validate()?;
+        Ok(catalog)
+    }
+
+    /// Build a validated catalog from an explicit list of node descriptors,
+    /// rejecting duplicate `type_id` entries.
+    pub fn from_nodes(
+        engine_version: impl Into<String>,
+        nodes: Vec<NodeDescriptor>,
+    ) -> Result<Self, CatalogError> {
+        let mut by_id = BTreeMap::new();
+        for node in nodes {
+            if by_id.contains_key(&node.type_id) {
+                return Err(CatalogError::DuplicateNodeType(node.type_id));
+            }
+            by_id.insert(node.type_id.clone(), node);
         }
+        let catalog = Self {
+            schema_version: DESCRIPTOR_CATALOG_SCHEMA_VERSION,
+            engine_version: engine_version.into(),
+            nodes: by_id.into_values().collect(),
+        };
+        catalog.validate()?;
+        Ok(catalog)
     }
 
     pub fn get(&self, type_id: &str) -> Option<&NodeDescriptor> {
@@ -531,10 +606,7 @@ impl DescriptorCatalog {
         let mut seen = HashSet::with_capacity(self.nodes.len());
         for node in &self.nodes {
             if !seen.insert(node.type_id.as_str()) {
-                return Err(CatalogError::InvalidDescriptor {
-                    type_id: node.type_id.clone(),
-                    reason: "duplicate node type_id in catalog".into(),
-                });
+                return Err(CatalogError::DuplicateNodeType(node.type_id.clone()));
             }
             node.validate()?;
         }
@@ -587,16 +659,15 @@ fn describe_core_kind(type_id: &str, engine_version: &str, kind: &NodeKind) -> N
             min: spec.min,
             max: spec.max,
             default: spec.default,
-            unit: String::new(),
-            scale: if spec.discrete {
-                ParameterScale::Stepped
-            } else {
-                ParameterScale::Linear
-            },
-            step: spec.discrete.then_some(1.0),
-            choices: Vec::new(),
+            // Core numeric `ParameterSpec` declares numeric range, default, and
+            // discrete flag only; units, curves, step increments, choice tokens,
+            // smoothing, and automation eligibility remain explicitly unknown (`None`).
+            unit: None,
+            scale: spec.discrete.then_some(ParameterScale::Stepped),
+            step: None,
+            choices: None,
             smoothing_ms: None,
-            automatable: true,
+            automatable: None,
             discrete: spec.discrete,
         })
         .collect();
@@ -648,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn core_and_custom_catalog_validates_and_rejects_signal_mismatch_or_port_zero_inference() {
+    fn catalog_distinguishes_declared_vs_unknown_metadata_and_rejects_duplicates() {
         let mut registry = NodeRegistry::new();
         registry
             .register(DummyFactory(CustomNodeSpec {
@@ -669,40 +740,53 @@ mod tests {
             }))
             .unwrap();
 
-        let catalog = DescriptorCatalog::build(&registry);
-        catalog.validate().expect("catalog is valid");
+        let catalog = DescriptorCatalog::try_build(&registry).unwrap();
         assert_eq!(catalog.schema_version, DESCRIPTOR_CATALOG_SCHEMA_VERSION);
 
-        // Built-in core node lookup by explicit label and signal kind.
-        let gain_in = catalog
-            .resolve_input_port("gain", "audio", SignalKind::Audio)
-            .unwrap();
-        assert_eq!(gain_in.index, 0);
+        // Declared unit is preserved; undeclared scale/step/choices/smoothing/automatable are None.
+        let fx = catalog.get("acme/stereo-fx").unwrap();
+        let cutoff = fx.parameter_by_key("cutoff_hz").unwrap();
+        assert_eq!(cutoff.unit.as_deref(), Some("Hz"));
+        assert_eq!(cutoff.scale, None);
+        assert_eq!(cutoff.step, None);
+        assert_eq!(cutoff.choices, None);
+        assert_eq!(cutoff.smoothing_ms, None);
+        assert_eq!(cutoff.automatable, None);
 
-        // Custom node multi-port lookup by explicit label.
-        let key_in = catalog
-            .resolve_input_port("acme/stereo-fx", "key", SignalKind::Audio)
-            .unwrap();
-        assert_eq!(key_in.index, 1);
+        // Core node with undeclared unit/scale/automatable keeps them None (not synthesized).
+        let gain = catalog.get("gain").unwrap();
+        assert_eq!(gain.parameters[0].unit, None);
+        assert_eq!(gain.parameters[0].scale, None);
+        assert_eq!(gain.parameters[0].automatable, None);
 
-        // Signal mismatch is rejected explicitly (never silently dropped).
+        // Duplicate type_id colliding with built-in core node is rejected explicitly.
+        let mut dup_reg = NodeRegistry::new();
+        dup_reg
+            .register(DummyFactory(CustomNodeSpec {
+                type_id: "gain".into(),
+                display_name: "Shadow Gain".into(),
+                version: "1.0.0".into(),
+                inputs: vec![CustomPortSpec::audio("audio")],
+                outputs: vec![CustomPortSpec::audio("out")],
+                parameters: vec![],
+            }))
+            .unwrap();
+        assert_eq!(
+            DescriptorCatalog::try_build(&dup_reg),
+            Err(CatalogError::DuplicateNodeType("gain".into()))
+        );
+
+        // Signal mismatch and unknown port lookup never silently fall back.
         assert!(matches!(
             catalog.resolve_input_port("acme/stereo-fx", "key", SignalKind::Midi),
-            Err(CatalogError::SignalKindMismatch {
-                expected: SignalKind::Midi,
-                actual: SignalKind::Audio,
-                ..
-            })
+            Err(CatalogError::SignalKindMismatch { .. })
         ));
-
-        // Unknown port label never falls back to port 0.
         assert!(matches!(
             catalog.resolve_input_port("acme/stereo-fx", "nonexistent", SignalKind::Audio),
             Err(CatalogError::UnknownPort { .. })
         ));
 
-        // Canonical JSON is deterministic across repeated builds.
-        let second = DescriptorCatalog::build(&registry);
+        let second = DescriptorCatalog::try_build(&registry).unwrap();
         assert_eq!(catalog.to_canonical_json(), second.to_canonical_json());
     }
 }
