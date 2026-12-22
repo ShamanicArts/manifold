@@ -1,0 +1,68 @@
+{
+  "block_size": 256,
+  "multiband_dynamics": {
+    "audio_settled_exact_zero_frame": 3584,
+    "bypass_gr_db": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "bypass_max_dry_error": 0.0,
+    "bypass_retains_lr4_state_until_reset": true,
+    "declared_latency_samples": 0,
+    "declared_tail_samples": 0,
+    "last_nonzero_audio_frame": 3328,
+    "last_nonzero_meter_frame": 24832,
+    "loud_burst_output_peak": 0.796772,
+    "loud_downward_gr_db": [
+      -3.855763,
+      -4.390935,
+      -4.212158
+    ],
+    "measured_impulse_onset_frame": 0,
+    "meter_band_count": 3,
+    "meter_out_of_range_is_none": true,
+    "meter_reenters_ott_window_during_silent_release": true,
+    "meter_settled_exact_zero_frame": 25088,
+    "offline_stop_peak_limit": 4.0,
+    "post_reset_gr_db": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "post_reset_silence_peak": 0.0,
+    "quiet_upward_ott_gr_db": [
+      3.609541,
+      3.438212,
+      3.497463
+    ],
+    "reenable_without_reset_ring_peak": 0.240643,
+    "settled_silence_gr_db": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "truncation_immediate_tail_block_peak": 0.260331,
+    "type_id": "manifold/multiband-dynamics"
+  },
+  "offline_stop_peak_limit": 4.0,
+  "sample_rate_hz": 48000.0,
+  "schema": "manifold.shimmer_multiband_policy.v1",
+  "shimmer": {
+    "active_burst_peak": 0.390589,
+    "bypass_charges_internal_tank": true,
+    "bypass_max_dry_error": 0.0,
+    "declared_latency_samples": 0,
+    "declared_tail_samples": 384000,
+    "last_nonzero_tail_frame": 73216,
+    "meter_available": false,
+    "offline_stop_peak_limit": 4.0,
+    "post_reset_silence_peak": 0.0,
+    "precharged_enable_peak": 0.188253,
+    "settled_exact_zero_frame": 73472,
+    "truncation_0_5s_block_peak": 0.001235,
+    "truncation_1_0s_block_peak": 3e-6,
+    "type_id": "manifold/shimmer",
+    "wet_impulse_onset_frame": 0
+  }
+}
