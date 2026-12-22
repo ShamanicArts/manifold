@@ -1,0 +1,227 @@
+{
+  "schema": "manifold.granular_loaded_crop_parity.v1",
+  "witnesses": [
+    {
+      "cubic_taps_distinct": false,
+      "plateau_frames_260_to_267_l": [
+        0.1,
+        0.28375,
+        0.4675,
+        0.28375,
+        0.1,
+        0.28375,
+        0.4675,
+        0.28375
+      ],
+      "plateau_frames_260_to_267_r": [
+        -0.2,
+        -0.38375,
+        -0.5675,
+        -0.38375,
+        -0.2,
+        -0.38375,
+        -0.5675,
+        -0.38375
+      ],
+      "post_frame_320_snapshot_norm_pos": 0.0,
+      "rate_pair": "44100_to_48000",
+      "resampled_interleaved_lr": [
+        0.1,
+        -0.2,
+        0.4675,
+        -0.5675
+      ],
+      "source_frames": 2,
+      "source_rate_hz": 44100.0,
+      "target_frames": 2,
+      "target_rate_hz": 48000.0
+    },
+    {
+      "cubic_taps_distinct": false,
+      "plateau_frames_260_to_267_l": [
+        0.28375,
+        0.410078,
+        0.4675,
+        0.28375,
+        0.1,
+        0.157422,
+        0.28375,
+        0.410078
+      ],
+      "plateau_frames_260_to_267_r": [
+        -0.38375,
+        -0.510078,
+        -0.5675,
+        -0.38375,
+        -0.2,
+        -0.257422,
+        -0.38375,
+        -0.510078
+      ],
+      "post_frame_320_snapshot_norm_pos": 0.333333,
+      "rate_pair": "44100_to_48000",
+      "resampled_interleaved_lr": [
+        0.1,
+        -0.2,
+        0.28375,
+        -0.38375,
+        0.4675,
+        -0.5675
+      ],
+      "source_frames": 3,
+      "source_rate_hz": 44100.0,
+      "target_frames": 3,
+      "target_rate_hz": 48000.0
+    },
+    {
+      "cubic_taps_distinct": true,
+      "plateau_frames_260_to_267_l": [
+        0.345,
+        0.436875,
+        0.4675,
+        0.28375,
+        0.1,
+        0.130625,
+        0.2225,
+        0.28375
+      ],
+      "plateau_frames_260_to_267_r": [
+        -0.445,
+        -0.536875,
+        -0.5675,
+        -0.38375,
+        -0.2,
+        -0.230625,
+        -0.3225,
+        -0.38375
+      ],
+      "post_frame_320_snapshot_norm_pos": 0.0,
+      "rate_pair": "44100_to_48000",
+      "resampled_interleaved_lr": [
+        0.1,
+        -0.2,
+        0.2225,
+        -0.3225,
+        0.345,
+        -0.445,
+        0.4675,
+        -0.5675
+      ],
+      "source_frames": 4,
+      "source_rate_hz": 44100.0,
+      "target_frames": 4,
+      "target_rate_hz": 48000.0
+    },
+    {
+      "cubic_taps_distinct": false,
+      "plateau_frames_260_to_267_l": [
+        0.1,
+        0.245125,
+        0.390249,
+        0.245125,
+        0.1,
+        0.245125,
+        0.390249,
+        0.245125
+      ],
+      "plateau_frames_260_to_267_r": [
+        -0.2,
+        -0.345125,
+        -0.490249,
+        -0.345125,
+        -0.2,
+        -0.345125,
+        -0.490249,
+        -0.345125
+      ],
+      "post_frame_320_snapshot_norm_pos": 0.0,
+      "rate_pair": "96000_to_44100",
+      "resampled_interleaved_lr": [
+        0.1,
+        -0.2,
+        0.390249,
+        -0.490249
+      ],
+      "source_frames": 4,
+      "source_rate_hz": 96000.0,
+      "target_frames": 2,
+      "target_rate_hz": 44100.0
+    },
+    {
+      "cubic_taps_distinct": false,
+      "plateau_frames_260_to_267_l": [
+        0.27415,
+        0.393878,
+        0.448299,
+        0.27415,
+        0.1,
+        0.154422,
+        0.27415,
+        0.393878
+      ],
+      "plateau_frames_260_to_267_r": [
+        -0.37415,
+        -0.493878,
+        -0.548299,
+        -0.37415,
+        -0.2,
+        -0.254422,
+        -0.37415,
+        -0.493878
+      ],
+      "post_frame_320_snapshot_norm_pos": 0.333333,
+      "rate_pair": "96000_to_44100",
+      "resampled_interleaved_lr": [
+        0.1,
+        -0.2,
+        0.27415,
+        -0.37415,
+        0.448299,
+        -0.548299
+      ],
+      "source_frames": 6,
+      "source_rate_hz": 96000.0,
+      "target_frames": 3,
+      "target_rate_hz": 44100.0
+    },
+    {
+      "cubic_taps_distinct": true,
+      "plateau_frames_260_to_267_l": [
+        0.317687,
+        0.39932,
+        0.426531,
+        0.263265,
+        0.1,
+        0.127211,
+        0.208844,
+        0.263265
+      ],
+      "plateau_frames_260_to_267_r": [
+        -0.417687,
+        -0.49932,
+        -0.526531,
+        -0.363265,
+        -0.2,
+        -0.227211,
+        -0.308844,
+        -0.363265
+      ],
+      "post_frame_320_snapshot_norm_pos": 0.0,
+      "rate_pair": "96000_to_44100",
+      "resampled_interleaved_lr": [
+        0.1,
+        -0.2,
+        0.208844,
+        -0.308844,
+        0.317687,
+        -0.417687,
+        0.426531,
+        -0.526531
+      ],
+      "source_frames": 9,
+      "source_rate_hz": 96000.0,
+      "target_frames": 4,
+      "target_rate_hz": 44100.0
+    }
+  ]
+}
