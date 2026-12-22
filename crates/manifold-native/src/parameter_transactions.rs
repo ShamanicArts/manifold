@@ -1,7 +1,7 @@
 //! Multi-slot lock-free parameter transaction ring for DAW-grade hosts.
 //!
-//! Designed to satisfy all 12 RizzDAW × Manifold G2 transaction vectors
-//! (`rizz-transaction-proposal/v1`) and adversarial downstream probes:
+//! Designed for DAW-grade lock-free parameter transaction contracts and
+//! adversarial host probes:
 //! - Safe Rust SPSC ownership: `ParameterTransactionRing`, `TransactionProducer`,
 //!   and `TransactionConsumer` are all `Send`, `!Sync`, and `!Clone`, requiring
 //!   `&mut self` on each role so concurrent multi-producer or multi-consumer
