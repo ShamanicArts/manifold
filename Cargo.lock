@@ -2563,6 +2563,7 @@ version = "0.2.38"
 dependencies = [
  "manifold-node",
  "manifold-pack-sampler",
+ "serde_json",
 ]
 
 [[package]]
