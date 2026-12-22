@@ -1582,3 +1582,132 @@ fn long_horizon_delivery_window_table_bounds_reclaims_and_reports_saturation_tel
     assert_eq!(telemetry.to_json()["reclaimedWindowsTotal"], 2);
     assert_eq!(telemetry.to_json()["expiredWindowRejectionsTotal"], 1);
 }
+
+#[test]
+fn simultaneous_exhausted_emission_and_stale_window_enforces_temporal_precedence() {
+    let scope_gen = ScopeGeneration {
+        graph_generation: 1,
+        timeline_generation: 1,
+    };
+    // 2 total events per window, 1 reserved for release => max 1 non-release + 1 release.
+    let policy = CommandScopePolicy::for_subgraph([4])
+        .with_event_window(EventWindowBudget::new(2, 1))
+        .with_max_tracked_delivery_windows(2)
+        .with_max_delivery_horizon_windows(Some(3));
+    let mut guard = CommandScopeGuard::new(policy, scope_gen);
+
+    let make_note_on = |id: u64| HostCommand {
+        id,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 4,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: id as i32,
+                    velocity: 0.8,
+                },
+            },
+        },
+    };
+    let make_note_off = |id: u64| HostCommand {
+        id,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 4,
+                kind: EventKind::NoteOffId {
+                    channel: 0,
+                    note: 60,
+                    note_id: 1,
+                },
+            },
+        },
+    };
+
+    // Advance current delivery window to 5 so windows 0..=4 are expired.
+    assert_eq!(guard.prune_delivery_windows_before(5), 0);
+
+    // 1. Exhaust the non-release emission budget in the current emission window.
+    guard
+        .validate_command_with_delivery_window(&make_note_on(1), scope_gen, None, Some(5))
+        .unwrap();
+    assert_eq!(guard.validate_ack(1, scope_gen, true), Ok(true));
+
+    // Simultaneous exhausted non-release emission budget + expired delivery window (4 < 5):
+    // temporal validity precedes transient emission backpressure.
+    assert_eq!(
+        guard
+            .validate_command_with_delivery_window(&make_note_on(2), scope_gen, None, Some(4))
+            .unwrap_err(),
+        ScopeViolation::ExpiredDeliveryWindow {
+            delivery_window: 4,
+            current_window: 5,
+        }
+    );
+
+    // Simultaneous exhausted non-release emission budget + out-of-horizon window (9 - 5 > 3):
+    // temporal horizon check also precedes emission saturation.
+    assert_eq!(
+        guard
+            .validate_command_with_delivery_window(&make_note_on(2), scope_gen, None, Some(9))
+            .unwrap_err(),
+        ScopeViolation::DeliveryHorizonExceeded {
+            delivery_window: 9,
+            current_window: 5,
+            max_horizon: 3,
+        }
+    );
+
+    // A temporally valid future window (6) under the same exhausted emission budget
+    // hits emission saturation cleanly.
+    assert_eq!(
+        guard
+            .validate_command_with_delivery_window(&make_note_on(2), scope_gen, None, Some(6))
+            .unwrap_err(),
+        ScopeViolation::EventWindowSaturated {
+            is_release: false,
+            used: 1,
+            limit: 1,
+        }
+    );
+
+    // 2. Now also exhaust the reserved release slot in the current emission window.
+    guard
+        .validate_command_with_delivery_window(&make_note_off(2), scope_gen, None, Some(5))
+        .unwrap();
+    assert_eq!(guard.validate_ack(2, scope_gen, true), Ok(true));
+
+    // Simultaneous fully-exhausted emission budget (total=2/2) + expired delivery window
+    // on a release event STILL reports ExpiredDeliveryWindow, not release saturation.
+    assert_eq!(
+        guard
+            .validate_command_with_delivery_window(&make_note_off(3), scope_gen, None, Some(3))
+            .unwrap_err(),
+        ScopeViolation::ExpiredDeliveryWindow {
+            delivery_window: 3,
+            current_window: 5,
+        }
+    );
+
+    // Temporally valid release in window 5 now reports total/release saturation.
+    assert_eq!(
+        guard
+            .validate_command_with_delivery_window(&make_note_off(3), scope_gen, None, Some(5))
+            .unwrap_err(),
+        ScopeViolation::EventWindowSaturated {
+            is_release: true,
+            used: 2,
+            limit: 2,
+        }
+    );
+
+    let telemetry = guard.delivery_window_telemetry();
+    assert_eq!(telemetry.current_window, 5);
+    assert_eq!(telemetry.tracked_windows, 1);
+    assert_eq!(telemetry.expired_window_rejections_total, 2);
+    assert_eq!(telemetry.horizon_rejections_total, 1);
+    assert_eq!(telemetry.event_saturation_rejections_total, 1);
+    assert_eq!(telemetry.release_saturation_rejections_total, 1);
+}

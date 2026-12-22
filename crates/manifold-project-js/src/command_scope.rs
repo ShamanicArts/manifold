@@ -727,6 +727,22 @@ impl CommandScopeGuard {
     /// Validate a controller-emitted [`HostCommand`], atomically checking and
     /// reserving BOTH the current emission window AND (when `delivery_window`
     /// is `Some(win)`) the target delivery window capacity before ACK.
+    ///
+    /// Rejection precedence for `HostCommandKind::Event` is deterministic:
+    /// 1. Generation & ordering: `StaleGeneration` -> `CommandAlreadyInFlight`
+    ///    -> `NonMonotonicCommandId` -> `DisallowedCommandKind`.
+    /// 2. Structural & scope validity: `InvalidEvent` -> `NodeOutsideSubgraph`.
+    /// 3. Target delivery-window temporal validity (when `Some(win)`):
+    ///    `ExpiredDeliveryWindow` (`win < current_delivery_window`) ->
+    ///    `DeliveryHorizonExceeded` (`win - current_delivery_window > max_horizon`).
+    /// 4. Window capacity / rate limits: emission-window budget
+    ///    (`EventWindowSaturated`) -> delivery-window table cap
+    ///    (`DeliveryWindowTableSaturated`) -> delivery-window budget
+    ///    (`EventWindowSaturated`).
+    ///
+    /// Checking temporal validity before transient emission-window capacity
+    /// ensures a permanently expired or out-of-horizon delivery window is
+    /// never masked as transient emission backpressure.
     pub fn validate_command_with_delivery_window(
         &mut self,
         command: &HostCommand,
@@ -1055,11 +1071,6 @@ impl CommandScopeGuard {
                     return Err(ScopeViolation::NodeOutsideSubgraph { node });
                 }
                 let is_release = is_note_release_event(event.kind);
-                let emission_counts = WindowEventCounts {
-                    non_release: self.non_release_events_in_window,
-                    release: self.release_events_in_window,
-                };
-                self.check_window_budget(emission_counts, is_release)?;
                 if let Some(win) = delivery_window {
                     if win < self.current_delivery_window {
                         return Err(ScopeViolation::ExpiredDeliveryWindow {
@@ -1076,6 +1087,13 @@ impl CommandScopeGuard {
                             max_horizon,
                         });
                     }
+                }
+                let emission_counts = WindowEventCounts {
+                    non_release: self.non_release_events_in_window,
+                    release: self.release_events_in_window,
+                };
+                self.check_window_budget(emission_counts, is_release)?;
+                if let Some(win) = delivery_window {
                     if !self.delivery_windows.contains_key(&win)
                         && self.delivery_windows.len() >= self.policy.max_tracked_delivery_windows
                     {
