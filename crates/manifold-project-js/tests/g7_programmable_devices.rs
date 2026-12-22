@@ -1376,3 +1376,170 @@ checksum = "1111111111111111111111111111111111111111111111111111111111111111"
         Err(ScriptError::InvalidSession(ref msg)) if msg.contains("found 2")
     ));
 }
+
+#[test]
+fn long_horizon_delivery_window_table_bounds_reclaims_and_reports_saturation_telemetry() {
+    let scope_gen = ScopeGeneration {
+        graph_generation: 1,
+        timeline_generation: 1,
+    };
+    let policy = CommandScopePolicy::for_subgraph([10])
+        .with_event_window(EventWindowBudget::new(4, 2))
+        .with_max_tracked_delivery_windows(4)
+        .with_max_delivery_horizon_windows(Some(10));
+    let mut guard = CommandScopeGuard::new(policy, scope_gen);
+
+    let make_note_on = |id: u64| HostCommand {
+        id,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 10,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: id as i32,
+                    velocity: 0.75,
+                },
+            },
+        },
+    };
+    let make_note_off = |id: u64, note_id: i32| HostCommand {
+        id,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 10,
+                kind: EventKind::NoteOffId {
+                    channel: 0,
+                    note: 60,
+                    note_id,
+                },
+            },
+        },
+    };
+
+    // 1. Beyond lookahead horizon (current=0, max_horizon=10 -> win=11 rejected).
+    let horizon_err = guard
+        .validate_command_with_delivery_window(&make_note_on(1), scope_gen, None, Some(11))
+        .unwrap_err();
+    assert_eq!(
+        horizon_err,
+        ScopeViolation::DeliveryHorizonExceeded {
+            delivery_window: 11,
+            current_window: 0,
+            max_horizon: 10,
+        }
+    );
+
+    // 2. Fill all 4 distinct tracked future windows (windows 1, 3, 5, 7).
+    let mut cmd_id = 2u64;
+    for win in [1usize, 3, 5, 7] {
+        guard.begin_window();
+        guard
+            .validate_command_with_delivery_window(
+                &make_note_on(cmd_id),
+                scope_gen,
+                None,
+                Some(win),
+            )
+            .unwrap();
+        assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+        cmd_id += 1;
+    }
+
+    // 3. A 5th distinct future window (win=9, within horizon) hits the table cap cleanly.
+    guard.begin_window();
+    let table_err = guard
+        .validate_command_with_delivery_window(&make_note_on(cmd_id), scope_gen, None, Some(9))
+        .unwrap_err();
+    assert_eq!(
+        table_err,
+        ScopeViolation::DeliveryWindowTableSaturated {
+            tracked_windows: 4,
+            limit: 4,
+        }
+    );
+
+    // 4. Even while the window table is full (4/4), a note release targeting an
+    //    ALREADY-tracked window (win=1) MUST still succeed into its reserved slots.
+    guard
+        .validate_command_with_delivery_window(&make_note_off(cmd_id, 2), scope_gen, None, Some(1))
+        .unwrap();
+    assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+    cmd_id += 1;
+
+    // 5. Fill remaining non-release + release slots on win=1 to verify per-window
+    //    saturation telemetry separates non-release vs release rejections.
+    guard.begin_window();
+    guard
+        .validate_command_with_delivery_window(&make_note_on(cmd_id), scope_gen, None, Some(1))
+        .unwrap();
+    assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+    cmd_id += 1;
+
+    // Non-release limit on win=1 is 4 - 2 = 2 -> next NoteOn on win=1 saturates.
+    assert!(matches!(
+        guard.validate_command_with_delivery_window(
+            &make_note_on(cmd_id),
+            scope_gen,
+            None,
+            Some(1)
+        ),
+        Err(ScopeViolation::EventWindowSaturated {
+            is_release: false,
+            used: 2,
+            limit: 2,
+        })
+    ));
+
+    // One more release fits (3 -> 4), then release saturation hits total limit 4.
+    guard
+        .validate_command_with_delivery_window(&make_note_off(cmd_id, 3), scope_gen, None, Some(1))
+        .unwrap();
+    assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+    cmd_id += 1;
+    assert!(matches!(
+        guard.validate_command_with_delivery_window(
+            &make_note_off(cmd_id, 4),
+            scope_gen,
+            None,
+            Some(1)
+        ),
+        Err(ScopeViolation::EventWindowSaturated {
+            is_release: true,
+            used: 4,
+            limit: 4,
+        })
+    ));
+
+    // 6. Advance current_window to 4: reclaims windows 1 and 3 (2 reclaimed),
+    //    keeping future windows 5 and 7 intact and admitting windows 9 and 14.
+    let reclaimed = guard.prune_delivery_windows_before(4);
+    assert_eq!(reclaimed, 2);
+    guard.begin_window();
+    for win in [9usize, 14] {
+        guard
+            .validate_command_with_delivery_window(
+                &make_note_on(cmd_id),
+                scope_gen,
+                None,
+                Some(win),
+            )
+            .unwrap();
+        assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+        cmd_id += 1;
+    }
+
+    let telemetry = guard.delivery_window_telemetry();
+    assert_eq!(telemetry.current_window, 4);
+    assert_eq!(telemetry.tracked_windows, 4);
+    assert_eq!(telemetry.max_tracked_windows, 4);
+    assert_eq!(telemetry.peak_tracked_windows, 4);
+    assert_eq!(telemetry.reclaimed_windows_total, 2);
+    assert_eq!(telemetry.horizon_rejections_total, 1);
+    assert_eq!(telemetry.window_table_saturation_rejections_total, 1);
+    assert_eq!(telemetry.event_saturation_rejections_total, 1);
+    assert_eq!(telemetry.release_saturation_rejections_total, 1);
+    assert_eq!(telemetry.to_json()["reclaimedWindowsTotal"], 2);
+}
