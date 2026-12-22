@@ -1,0 +1,77 @@
+{
+  "schema": "manifold.bowed_duet_study.v1",
+  "title": "Two Bows on Slate (4-Bar D-Aeolian Bowed Duet + Open Drone)",
+  "pin_compat": "cc42fb66",
+  "ppq": 960,
+  "bars": 4,
+  "total_ticks": 15360,
+  "tempo_bpm": 120.0,
+  "sample_rate": 48000,
+  "base_patch": {
+    "decay": 2.10,
+    "brightness": 0.58,
+    "pick_position": 0.25,
+    "stiffness": 0.08,
+    "stereo_width": 0.42
+  },
+  "voices": {
+    "voice1_call_upper": [
+      { "tick": 0, "midi": 57, "bend_st": 0.0, "bow_pressure": 0.36, "level": 0.76, "decay": 2.10 },
+      { "tick": 960, "midi": 60, "bend_st": 0.0, "bow_pressure": 0.42, "level": 0.80, "decay": 2.10 },
+      { "tick": 1920, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.46, "level": 0.84, "decay": 2.10 },
+      { "tick": 2880, "midi": 64, "bend_st": 0.0, "bow_pressure": 0.40, "level": 0.78, "decay": 2.10 },
+      { "tick": 3840, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.44, "level": 0.82, "decay": 2.10 },
+      { "tick": 4800, "midi": 64, "bend_st": 0.0, "bow_pressure": 0.46, "level": 0.84, "decay": 2.10 },
+      { "tick": 5760, "midi": 65, "bend_st": 0.0, "bow_pressure": 0.48, "level": 0.86, "decay": 2.10 },
+      { "tick": 6240, "midi": 69, "bend_st": 0.0, "bow_pressure": 0.50, "level": 0.88, "decay": 2.10 },
+      { "tick": 6720, "midi": 69, "bend_st": 0.0, "bow_pressure": 0.0, "level": 0.88, "decay": 0.22 },
+      { "tick": 7680, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.16, "level": 0.55, "decay": 2.10 },
+      { "tick": 8640, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.28, "level": 0.68, "decay": 2.10 },
+      { "tick": 9600, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.42, "level": 0.80, "decay": 2.10 },
+      { "tick": 10560, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.56, "level": 0.90, "decay": 2.10 },
+      { "tick": 11040, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.0, "level": 0.90, "decay": 0.18 },
+      { "tick": 11520, "midi": 62, "bend_st": -1.5, "bow_pressure": 0.42, "level": 0.78, "decay": 2.10 },
+      { "tick": 12480, "midi": 74, "bend_st": 0.0, "bow_pressure": 0.34, "level": 0.64, "decay": 2.10 },
+      { "tick": 13440, "midi": 74, "bend_st": 0.0, "bow_pressure": 0.18, "level": 0.36, "decay": 0.22 },
+      { "tick": 13920, "midi": 74, "bend_st": 0.0, "bow_pressure": 0.0, "level": 0.36, "decay": 0.18 }
+    ],
+    "voice2_answer_lower": [
+      { "tick": 3840, "midi": 57, "bend_st": 0.0, "bow_pressure": 0.40, "level": 0.76, "decay": 2.10 },
+      { "tick": 4800, "midi": 55, "bend_st": 0.0, "bow_pressure": 0.44, "level": 0.80, "decay": 2.10 },
+      { "tick": 5760, "midi": 53, "bend_st": 0.0, "bow_pressure": 0.46, "level": 0.82, "decay": 2.10 },
+      { "tick": 6240, "midi": 50, "bend_st": 0.0, "bow_pressure": 0.48, "level": 0.84, "decay": 2.10 },
+      { "tick": 7200, "midi": 50, "bend_st": 0.0, "bow_pressure": 0.0, "level": 0.84, "decay": 0.22 },
+      { "tick": 11520, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.40, "level": 0.74, "decay": 2.10 },
+      { "tick": 13440, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.18, "level": 0.36, "decay": 0.22 },
+      { "tick": 13920, "midi": 62, "bend_st": 0.0, "bow_pressure": 0.0, "level": 0.36, "decay": 0.18 }
+    ],
+    "voice3_open_drone": [
+      { "tick": 0, "midi": 50, "bend_st": 0.0, "bow_pressure": 0.30, "level": 0.52, "decay": 2.10 },
+      { "tick": 7440, "midi": 50, "bend_st": 0.0, "bow_pressure": 0.0, "level": 0.52, "decay": 0.22 },
+      { "tick": 11520, "midi": 50, "bend_st": 0.0, "bow_pressure": 0.26, "level": 0.46, "decay": 2.10 },
+      { "tick": 13440, "midi": 50, "bend_st": 0.0, "bow_pressure": 0.0, "level": 0.46, "decay": 0.18 }
+    ]
+  },
+  "contrary_motion_ticks": [3840, 4800, 5760, 6240],
+  "staggered_release_ticks": { "voice1": 6720, "voice2": 7200, "drone": 7440 },
+  "dry_playback_listening_guide": [
+    { "bar": 1, "ticks": [0, 3840], "landmark": "Call line (A3-C4-D4-E4) over open D3 drone" },
+    { "bar": 2, "ticks": [3840, 7680], "landmark": "Independent answer & contrary motion (V1 up D4->A4, V2 down A3->D3) + staggered releases (6720/7200/7440)" },
+    { "bar": 3, "ticks": [7680, 11520], "landmark": "Controlled 4-step pressure rise (0.16->0.56) -> explicit zero pressure rest at 11040" },
+    { "bar": 4, "ticks": [11520, 15360], "landmark": "Fresh phrase: -1.5 st bend resolving to exact D5/D4 octave (12480) -> soft ending to 0.0e0 (zero stuck drone)" }
+  ],
+  "fallbacks": {
+    "narrow_range_bounds": [50, 62],
+    "single_staff_events": [
+      { "tick": 0, "midi": 57, "bow_pressure": 0.38, "level": 0.78, "decay": 2.10 },
+      { "tick": 1920, "midi": 62, "bow_pressure": 0.44, "level": 0.82, "decay": 2.10 },
+      { "tick": 3840, "midi": 53, "bow_pressure": 0.46, "level": 0.84, "decay": 2.10 },
+      { "tick": 6720, "midi": 50, "bow_pressure": 0.0, "level": 0.84, "decay": 0.22 },
+      { "tick": 7680, "midi": 62, "bow_pressure": 0.22, "level": 0.64, "decay": 2.10 },
+      { "tick": 9600, "midi": 62, "bow_pressure": 0.52, "level": 0.86, "decay": 2.10 },
+      { "tick": 11040, "midi": 62, "bow_pressure": 0.0, "level": 0.86, "decay": 0.18 },
+      { "tick": 11520, "midi": 62, "bow_pressure": 0.36, "level": 0.72, "decay": 2.10 },
+      { "tick": 13440, "midi": 62, "bow_pressure": 0.0, "level": 0.36, "decay": 0.18 }
+    ]
+  }
+}
