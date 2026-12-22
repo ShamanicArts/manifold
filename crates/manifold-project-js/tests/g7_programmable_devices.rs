@@ -35,7 +35,8 @@ use manifold_project_js::command_scope::{
     ScopeGeneration, ScopeViolation,
 };
 use manifold_project_js::deterministic_replay::{
-    OfflineReplayManifest, ReplayError, StampedControllerCall, run_deterministic_offline_replay,
+    MAX_COMMAND_CONTINUATIONS_PER_CALL, OfflineReplayManifest, ReplayError, StampedControllerCall,
+    run_deterministic_offline_replay,
 };
 use manifold_project_js::{
     HostCommand, HostCommandKind, ProjectJsRuntime, ScriptError,
@@ -1710,4 +1711,115 @@ fn simultaneous_exhausted_emission_and_stale_window_enforces_temporal_precedence
     assert_eq!(telemetry.horizon_rejections_total, 1);
     assert_eq!(telemetry.event_saturation_rejections_total, 1);
     assert_eq!(telemetry.release_saturation_rejections_total, 1);
+}
+
+#[test]
+fn deterministic_replay_bounds_unbounded_command_continuation_loops() {
+    let project = midi_synth_project();
+    let bundle = r#"var ManifoldProject = (() => {
+      function make(host, doc) {
+        return {
+          toProject() { return doc; },
+          presentation() { return {}; },
+          async spin() {
+            while (true) {
+              await host.setParameter({ nodeId: 9999, id: 0, value: 0.5 });
+            }
+          },
+        };
+      }
+      return {
+        createProject() { throw new Error('saved required'); },
+        restoreProject(host, saved) { return make(host, structuredClone(saved)); },
+      };
+    })();"#;
+
+    let calls = vec![StampedControllerCall {
+        sample_frame: 0,
+        method: "spin".into(),
+        args: vec![],
+    }];
+    let manifest = OfflineReplayManifest::build(bundle, &project, &calls, 48_000.0, 128, 256, None);
+    let policy = CommandScopePolicy::for_subgraph([4, 6]);
+    let err = run_deterministic_offline_replay(
+        bundle,
+        &project,
+        Arc::new(NodeRegistry::new()),
+        &manifest,
+        policy,
+        &calls,
+        &[256],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        ReplayError::ContinuationLimitExceeded {
+            sample_frame: 0,
+            limit,
+            ..
+        } if limit == MAX_COMMAND_CONTINUATIONS_PER_CALL
+    ));
+}
+
+#[test]
+fn zero_velocity_note_on_uses_reserved_release_capacity_under_saturation() {
+    let policy =
+        CommandScopePolicy::for_subgraph([4]).with_event_window(EventWindowBudget::new(3, 2));
+    let scope_gen = ScopeGeneration {
+        graph_generation: 1,
+        timeline_generation: 1,
+    };
+    let mut guard = CommandScopeGuard::new(policy, scope_gen);
+
+    let note_on = HostCommand {
+        id: 1,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 4,
+                kind: EventKind::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 100,
+                },
+            },
+        },
+    };
+    guard.validate_command(&note_on, scope_gen).unwrap();
+    assert_eq!(guard.validate_ack(1, scope_gen, true), Ok(true));
+
+    // Non-release budget (3 - 2 = 1) is now saturated.
+    let zero_vel_legacy = HostCommand {
+        id: 2,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 4,
+                kind: EventKind::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 0,
+                },
+            },
+        },
+    };
+    let zero_vel_id = HostCommand {
+        id: 3,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 4,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 64,
+                    note_id: 7,
+                    velocity: 0.0,
+                },
+            },
+        },
+    };
+    guard.validate_command(&zero_vel_legacy, scope_gen).unwrap();
+    assert_eq!(guard.validate_ack(2, scope_gen, true), Ok(true));
+    guard.validate_command(&zero_vel_id, scope_gen).unwrap();
+    assert_eq!(guard.validate_ack(3, scope_gen, true), Ok(true));
 }

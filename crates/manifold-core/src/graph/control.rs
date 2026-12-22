@@ -410,11 +410,12 @@ impl ExecutionPlan {
         }
         // Pack and third-party nodes that declare `transfers_live_state` carry
         // their bounded processing history through the generic CustomNode port.
-        // Track per-node continuity in preallocated `resource_match_scratch`
-        // (zero allocations, O(N log N) via `find_node`) so downstream PDC
-        // aligners only inherit ring history when their upstream feed and
-        // source kernel actually stayed continuous.
-        let mut continuity = std::mem::take(&mut self.resource_match_scratch);
+        // Track per-node continuity in preallocated `live_continuity_scratch`
+        // (zero allocations, O(N log N) via `find_node`, without clobbering
+        // `resource_match_scratch` from the resource-continuity pass) so
+        // downstream PDC aligners only inherit ring history when their upstream
+        // feed, resource assets, and source kernel actually stayed continuous.
+        let mut continuity = std::mem::take(&mut self.live_continuity_scratch);
         continuity.resize(self.nodes.len(), false);
         continuity.fill(false);
 
@@ -461,12 +462,26 @@ impl ExecutionPlan {
             let mut node_ok = feeds_continuous;
             let accepts_midi = match &self.nodes[index].kernel {
                 Kernel::Custom { spec, caps, .. } if caps.transfers_live_state => {
+                    if caps.accepts_pcm_asset
+                        && !(self.resource_history_evaluated && self.resource_match_scratch[index])
+                    {
+                        node_ok = false;
+                    }
                     Some(spec.accepts_midi())
                 }
-                Kernel::Custom { spec, .. } => {
+                Kernel::Custom { spec, caps, .. } => {
                     if let Kernel::Custom { spec: old_spec, .. } = &previous.nodes[old_index].kernel
                     {
                         node_ok &= spec.type_id == old_spec.type_id;
+                    }
+                    if caps.accepts_pcm_asset {
+                        node_ok &=
+                            self.resource_history_evaluated && self.resource_match_scratch[index];
+                    } else if self.resource_history_evaluated
+                        && caps.transfers_state
+                        && !self.resource_match_scratch[index]
+                    {
+                        node_ok = false;
                     }
                     None
                 }
@@ -530,7 +545,7 @@ impl ExecutionPlan {
             }
             continuity[index] = node_ok;
         }
-        self.resource_match_scratch = continuity;
+        self.live_continuity_scratch = continuity;
         // Every voice must own its old state before any transform emits a
         // candidate parameter's held-note off/on remap into the new graph.
         for index in 0..self.nodes.len() {
@@ -605,7 +620,9 @@ impl ExecutionPlan {
         resources: &[(NodeId, NodeId)],
         previous_id: impl Fn(NodeId) -> Option<NodeId>,
     ) -> usize {
+        self.resource_history_evaluated = true;
         if self.sample_rate != previous.sample_rate {
+            self.resource_match_scratch.fill(false);
             return 0;
         }
         // Plans store nodes in topological order, including after route edits.
@@ -895,6 +912,12 @@ impl ExecutionPlan {
                 let _ = self.recompute_latency_and_tail();
             }
             return Err(err);
+        }
+        if prev_edge_id != source
+            && let Some(ti) = self.find_node(target)
+            && let Some(aligner) = self.nodes[ti].input_aligners[port].as_mut()
+        {
+            aligner.reset();
         }
         self.has_modulated_nodes = super::compile::refresh_voice_owners_and_sub_block(
             &mut self.nodes,

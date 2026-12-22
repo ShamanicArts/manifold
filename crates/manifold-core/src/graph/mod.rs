@@ -1237,6 +1237,8 @@ impl FeedbackBus {
 
 pub struct ExecutionPlan {
     resource_match_scratch: Vec<bool>,
+    resource_history_evaluated: bool,
+    live_continuity_scratch: Vec<bool>,
     nodes: Vec<CompiledNode>,
     feedback_buses: Vec<FeedbackBus>,
     /// Sorted `(NodeId, node_index)` map for zero-alloc O(log N) lookups.

@@ -734,7 +734,7 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, 
     } else {
         return false;
     }
-    instance.record_published_runtime_meta(&runtime);
+    instance.record_published_runtime_meta_control(&runtime);
     instance.latency_changed.store(false, Ordering::Release);
     instance.snapshot(&runtime);
     instance

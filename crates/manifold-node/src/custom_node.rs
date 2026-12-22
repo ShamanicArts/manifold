@@ -434,6 +434,12 @@ pub struct NodeCapabilities {
     /// broadcasting to channel-wide [`EventKind::ChannelPressure`] (separate
     /// from `supports_note_occurrence_id`; default `false`).
     pub supports_poly_pressure: bool,
+    /// Guarantees that if [`CustomNode::validate_parameter`] returns `true` for
+    /// `(id, value)`, then [`CustomNode::set_parameter`] will also succeed
+    /// (`true`) during the same audio block. Required for multi-edit atomic
+    /// parameter batches so no earlier edit can fire irreversible side effects
+    /// (excitations, emitted MIDI) before a later edit refuses (default `false`).
+    pub supports_atomic_parameter_commit: bool,
 }
 
 impl NodeCapabilities {
@@ -450,6 +456,7 @@ impl NodeCapabilities {
         supports_panic: false,
         supports_note_expression: false,
         supports_poly_pressure: false,
+        supports_atomic_parameter_commit: false,
     };
 
     pub fn is_none(&self) -> bool {
@@ -523,6 +530,10 @@ impl NodeCapabilities {
             ("supportsPanic", self.supports_panic),
             ("supportsNoteExpression", self.supports_note_expression),
             ("supportsPolyPressure", self.supports_poly_pressure),
+            (
+                "supportsAtomicParameterCommit",
+                self.supports_atomic_parameter_commit,
+            ),
         ] {
             if enabled {
                 map.insert(key.into(), Value::Bool(true));
@@ -570,6 +581,7 @@ impl NodeCapabilities {
             supports_panic: flag("supportsPanic")?,
             supports_note_expression: flag("supportsNoteExpression")?,
             supports_poly_pressure: flag("supportsPolyPressure")?,
+            supports_atomic_parameter_commit: flag("supportsAtomicParameterCommit")?,
         })
     }
 }

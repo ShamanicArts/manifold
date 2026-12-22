@@ -32,6 +32,11 @@ use crate::command_scope::{
 };
 use crate::{HostCommandKind, ProjectJsRuntime, ScriptError};
 
+/// Hard cap on command/acknowledgement continuations per single controller call
+/// during offline replay so a controller repeatedly awaiting host commands
+/// (accepted or rejected) cannot spin past bounded replay execution.
+pub const MAX_COMMAND_CONTINUATIONS_PER_CALL: usize = 256;
+
 /// Frozen replay contract verified before offline execution starts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OfflineReplayManifest {
@@ -158,6 +163,11 @@ pub enum ReplayError {
     CallOutOfRange {
         sample_frame: usize,
         total_frames: usize,
+    },
+    ContinuationLimitExceeded {
+        sample_frame: usize,
+        method: String,
+        limit: usize,
     },
     Script(ScriptError),
     Project(String),
@@ -371,7 +381,16 @@ pub fn run_deterministic_offline_replay(
                     Err(ScriptError::Rejected(_)) => continue,
                     Err(err) => return Err(ReplayError::Script(err)),
                 };
+                let mut continuations = 0usize;
                 while reply.is_none() {
+                    if continuations >= MAX_COMMAND_CONTINUATIONS_PER_CALL {
+                        return Err(ReplayError::ContinuationLimitExceeded {
+                            sample_frame: sub_start,
+                            method: call.method.clone(),
+                            limit: MAX_COMMAND_CONTINUATIONS_PER_CALL,
+                        });
+                    }
+                    continuations += 1;
                     let Some(command) = script.take_command() else {
                         return Err(ReplayError::IncompleteWindow(
                             "controller paused without issuing a command",

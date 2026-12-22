@@ -223,17 +223,49 @@ impl NativeProject {
             if !processor.has_prepared_node(asset.node.into()) {
                 continue;
             }
-            let asset_bytes = asset
-                .stereo
-                .len()
+            let raw_floats = asset.stereo.len();
+            let source_rate = asset.rate;
+            if !processor.load_sample_stereo(asset.node.into(), asset.stereo, source_rate) {
+                return Err(ProjectError::Invalid("unavailable sample slot"));
+            }
+            // Query the actual stored float count after loading (captures
+            // upsampling/resampling performed by nodes such as Granulator).
+            // Fall back to the conservative upper bound between raw and
+            // target-rate resampled storage if a custom node omits export_resource.
+            let stored_floats = processor
+                .plan
+                .export_node_resource(
+                    asset.node.into(),
+                    0,
+                    manifold_node::resource::STEREO_PCM,
+                    0,
+                    &mut [],
+                    &mut [],
+                )
+                .map(|(_, data_len)| data_len)
+                .unwrap_or_else(|| {
+                    if source_rate.is_finite()
+                        && source_rate > 1.0
+                        && sample_rate.is_finite()
+                        && sample_rate > 1.0
+                        && (source_rate - sample_rate).abs() >= 0.01
+                    {
+                        let raw_frames = raw_floats / 2;
+                        let resampled_frames = ((raw_frames as f64 * f64::from(sample_rate)
+                            / f64::from(source_rate))
+                        .round() as usize)
+                            .max(2);
+                        raw_floats.max(resampled_frames.saturating_mul(2))
+                    } else {
+                        raw_floats
+                    }
+                });
+            let asset_bytes = stored_floats
                 .checked_mul(std::mem::size_of::<f32>())
                 .ok_or(ProjectError::Invalid("asset byte size overflow"))?;
             decoded_asset_bytes = decoded_asset_bytes
                 .checked_add(asset_bytes)
                 .ok_or(ProjectError::Invalid("aggregate asset byte size overflow"))?;
-            if !processor.load_sample_stereo(asset.node.into(), asset.stereo, asset.rate) {
-                return Err(ProjectError::Invalid("unavailable sample slot"));
-            }
         }
         for (node, id, value) in loop_controls {
             if !processor.set_parameter(node.into(), id, value) {

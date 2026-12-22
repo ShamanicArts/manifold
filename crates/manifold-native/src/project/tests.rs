@@ -2348,3 +2348,34 @@ fn accepts_f32_decimal_minimum_boundary_from_json() {
         Err(ProjectError::Invalid("number range"))
     ));
 }
+
+#[test]
+fn prepared_project_asset_accounting_reflects_upsampled_granulator_storage() {
+    let mut bundle: Value = serde_json::from_slice(include_bytes!(
+        "../../../../projects/graph-workspace/granular-source.json"
+    ))
+    .unwrap();
+    // 1000 stereo frames at 24 kHz -> 2000 stereo frames (4000 f32 = 16000 bytes) after 48 kHz upsampling.
+    let raw_frames = 1000usize;
+    let pcm = vec![0.25f32; raw_frames * 2];
+    let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+    bundle["assets"] = json!([{
+        "nodeId": 5,
+        "sourceRate": 24000,
+        "frames": raw_frames,
+        "label": "Half-rate source",
+        "pcmF32Base64": STANDARD.encode(bytes),
+    }]);
+
+    let prepared = parse(&bundle)
+        .unwrap()
+        .prepare_with_state(48_000.0, 128)
+        .unwrap();
+    let raw_bytes = raw_frames * 2 * std::mem::size_of::<f32>();
+    let expected_upsampled_bytes = raw_bytes * 2;
+    assert_eq!(
+        prepared.decoded_asset_bytes(),
+        expected_upsampled_bytes,
+        "upsampled granulator asset must charge post-resampling storage ({expected_upsampled_bytes}), not raw ({raw_bytes})"
+    );
+}

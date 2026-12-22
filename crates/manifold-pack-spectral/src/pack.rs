@@ -411,6 +411,33 @@ impl CustomNode for GranulatorNode {
         }
         self.0.load_stereo(data.to_vec(), meta[0])
     }
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        if slot != 0 || kind != resource::STEREO_PCM {
+            return None;
+        }
+        let source = self.0.shared_source()?;
+        let samples = source.as_interleaved();
+        if meta_out.is_empty() && data_out.is_empty() {
+            return Some((1, samples.len()));
+        }
+        let meta_written = if !meta_out.is_empty() {
+            meta_out[0] = source.sample_rate();
+            1
+        } else {
+            0
+        };
+        let start = (offset as usize).min(samples.len());
+        let count = (samples.len() - start).min(data_out.len());
+        data_out[..count].copy_from_slice(&samples[start..start + count]);
+        Some((meta_written, count))
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
             return false;

@@ -108,20 +108,23 @@ impl EventWindowBudget {
 }
 
 /// Returns `true` when `kind` releases held/sustained voices and is therefore
-/// eligible for reserved note-release capacity under event-window saturation.
+/// eligible for reserved note-release capacity under event-window saturation
+/// (including zero-velocity `NoteOn` / `NoteOnId` releases).
 pub const fn is_note_release_event(kind: EventKind) -> bool {
-    matches!(
-        kind,
+    match kind {
         EventKind::NoteOff { .. }
-            | EventKind::NoteOffId { .. }
-            | EventKind::AllNotesOff
-            | EventKind::Panic
-            | EventKind::ControlChange {
-                controller: 64,
-                value: 0..=63,
-                ..
-            }
-    )
+        | EventKind::NoteOffId { .. }
+        | EventKind::NoteOn { velocity: 0, .. }
+        | EventKind::AllNotesOff
+        | EventKind::Panic
+        | EventKind::ControlChange {
+            controller: 64,
+            value: 0..=63,
+            ..
+        } => true,
+        EventKind::NoteOnId { velocity, .. } => !velocity.is_finite() || velocity <= 0.0,
+        _ => false,
+    }
 }
 
 /// Declarative authorization policy for one confined programmable device
