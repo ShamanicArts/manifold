@@ -142,6 +142,7 @@ pub struct PreparedNativeProject {
     sample_rate: f32,
     loop_specs: Vec<(u32, usize)>,
     capture_capacity: usize,
+    decoded_asset_bytes: usize,
 }
 
 struct InheritedParameter {

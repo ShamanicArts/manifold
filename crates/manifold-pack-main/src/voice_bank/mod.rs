@@ -543,6 +543,11 @@ impl MainVoiceBank {
     }
 
     pub fn event(&mut self, event: EventKind) {
+        if matches!(event, EventKind::Panic) {
+            self.panic();
+            return;
+        }
+        let event = event.into_legacy_midi();
         if self.arp_connected {
             match event {
                 EventKind::NoteOn {
@@ -562,13 +567,8 @@ impl MainVoiceBank {
                 EventKind::NoteOn { note, velocity, .. } => {
                     self.arp_sources.note_on(note, velocity);
                 }
-                EventKind::AllNotesOff => self.panic(),
-                EventKind::PitchBend { .. }
-                | EventKind::ControlChange { .. }
-                | EventKind::ChannelPressure { .. }
-                | EventKind::PolyPressure { .. }
-                | EventKind::NoteExpression { .. }
-                | EventKind::Control { .. } => {}
+                EventKind::AllNotesOff | EventKind::Panic => self.panic(),
+                _ => {}
             }
             return;
         }
@@ -582,13 +582,8 @@ impl MainVoiceBank {
                 self.prepare_voice(index, note, target_amp);
             }
             EventKind::NoteOff { note, .. } => self.release(note),
-            EventKind::AllNotesOff => self.panic(),
-            EventKind::PitchBend { .. }
-            | EventKind::ControlChange { .. }
-            | EventKind::ChannelPressure { .. }
-            | EventKind::PolyPressure { .. }
-            | EventKind::NoteExpression { .. }
-            | EventKind::Control { .. } => {}
+            EventKind::AllNotesOff | EventKind::Panic => self.panic(),
+            _ => {}
         }
     }
 

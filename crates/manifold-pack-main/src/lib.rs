@@ -25,6 +25,7 @@ pub const MAIN_VOICE_BANK_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     accepts_pcm_asset: true,
     partial_target_slots: 2,
     transfers_state: true,
+    supports_panic: true,
     ..NodeCapabilities::NONE
 };
 use voice_bank::{MAX_MAIN_TEMPORAL_TARGETS, MainTemporalRecipe, MainVoiceBank};
@@ -411,5 +412,24 @@ mod tests {
         assert_eq!(plan.node_meter(1, 0), Some(1.0));
         assert!(left[100] > 0.01);
         assert_eq!(left, right);
+
+        // EventKind::Panic must reach MainVoiceBank::panic() directly (not be
+        // downgraded to ignored CC 120) and silence the active note.
+        assert_eq!(
+            MAIN_VOICE_BANK_CAPABILITIES.negotiate_event(EventKind::Panic),
+            manifold_node::EventNegotiation::Native
+        );
+        let panic_events = [TimedEvent {
+            offset: 0,
+            node: 1,
+            kind: EventKind::Panic,
+        }];
+        plan.process_with_events([&silence, &silence], [&mut left, &mut right], &panic_events)
+            .unwrap();
+        plan.process([&silence, &silence], [&mut left, &mut right]);
+        assert!(
+            left.iter().all(|&v| v.abs() < 1e-5),
+            "expected EventKind::Panic to silence active MainVoiceBank voices"
+        );
     }
 }

@@ -17,6 +17,9 @@ crate-type = ["cdylib", "rlib"]
 manifold-node = { version = "0.2.38", path = "../manifold-node" }
 manifold-pack-sampler = { version = "0.2.38", path = "../manifold-pack-sampler", default-features = false }
 
+[dev-dependencies]
+serde_json = "1"
+
 [features]
 default = ["module"]
 # Export the manifold-node-v1 module ABI (manifold-spectral.wasm). Crates that

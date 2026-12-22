@@ -25,4 +25,14 @@ pub trait ScriptEngine {
     fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
         Ok(None)
     }
+
+    /// Save the live controller stamped with an explicit build fingerprint
+    /// (for example combining the crate fingerprint with a verified external
+    /// host build identity).
+    fn save_session_state_with_fingerprint(
+        &self,
+        _build_fingerprint: [u8; 32],
+    ) -> Result<Option<Vec<u8>>, ScriptError> {
+        Ok(None)
+    }
 }

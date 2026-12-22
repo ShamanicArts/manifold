@@ -26,6 +26,41 @@ struct Lane {
     close_at: u64,
 }
 
+/// Read-only, GUI-independent timing snapshot derived strictly from existing
+/// [`MidiArpeggiator`] state with zero additional counters or behavior changes.
+///
+/// # Units & Availability
+/// - All `*_frame` and `*_frames` fields are in audio sample frames at the node's
+///   `sample_rate_hz`.
+/// - `next_step_index` is `None` when `active_sequence_len == 0` or in Random mode
+///   (`mode == 3`, where selection occurs at fire time via xorshift).
+/// - `direction` is `Some(1)` (Up), `Some(-1)` (Down), `Some(self.direction)` (UpDown),
+///   or `None` when idle or in Random mode.
+/// - `step_phase` (`[0.0, 1.0]` within the interval leading to `next_step_frame`) is
+///   derived from `next_step` and the previous-parity step period; it is explicitly
+///   `None` when idle, during the initial 30 ms `capture_pending` window, or if
+///   `now_frame` falls outside `[next_step - prev_period, next_step]` (for example
+///   immediately after an abrupt tempo increase).
+/// - Exact `last_fired_step_frame` and host `ppq_position` phase are not tracked by
+///   `MidiArpeggiator` and are intentionally omitted rather than guessed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArpTimingSnapshot {
+    pub sample_rate_hz: f64,
+    pub active_sequence_len: usize,
+    pub next_step_index: Option<usize>,
+    pub direction: Option<i8>,
+    pub capture_pending: bool,
+    pub hold: bool,
+    pub sync: bool,
+    pub active_lane_count: usize,
+    pub next_step_frame: Option<u64>,
+    pub next_gate_close_frame: Option<u64>,
+    pub next_deadline_frame: Option<u64>,
+    pub upcoming_step_period_frames: f64,
+    pub frames_until_next_step: Option<u64>,
+    pub step_phase: Option<f32>,
+}
+
 pub struct MidiArpeggiator {
     sample_rate: f64,
     rate: f32,
@@ -174,7 +209,7 @@ impl MidiArpeggiator {
         now: u64,
         out: &mut [EventKind; MAX_OUTPUT_EVENTS],
     ) -> usize {
-        match event {
+        match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,
                 note,
@@ -223,6 +258,7 @@ impl MidiArpeggiator {
                 out[0] = event;
                 1
             }
+            _ => 0,
         }
     }
 
@@ -234,6 +270,82 @@ impl MidiArpeggiator {
             .map(|lane| lane.close_at)
             .chain(step)
             .min()
+    }
+
+    /// Read-only timing & active-state snapshot at `now_frame`, computed solely from
+    /// existing fields with zero allocations, zero mutation, and zero behavior changes.
+    pub fn timing_snapshot(&self, now_frame: u64) -> ArpTimingSnapshot {
+        let next_step_frame = self.next_step.map(|time| time.ceil() as u64);
+        let next_gate_close_frame = self
+            .lanes
+            .iter()
+            .filter(|lane| lane.active)
+            .map(|lane| lane.close_at)
+            .min();
+        let next_deadline_frame = match (next_step_frame, next_gate_close_frame) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let active_lane_count = self.lanes.iter().filter(|lane| lane.active).count();
+
+        let (next_step_index, direction) = if self.sequence_len == 0 {
+            (None, None)
+        } else {
+            match self.mode {
+                1 => (Some(self.sequence_len - 1 - self.step_index), Some(-1)),
+                2 => (Some(self.step_index), Some(self.direction)),
+                3 => (None, None),
+                _ => (Some(self.step_index), Some(1)),
+            }
+        };
+
+        let base_period = self.base_step_frames();
+        let upcoming_swing_scale = if self.swing_odd {
+            1.0 - f64::from(self.swing) * 0.5
+        } else {
+            1.0 + f64::from(self.swing) * 0.5
+        };
+        let upcoming_step_period_frames = (base_period * upcoming_swing_scale).max(1.0);
+        let frames_until_next_step = next_step_frame.map(|target| target.saturating_sub(now_frame));
+
+        let step_phase = if self.sequence_len == 0 || self.capture_pending {
+            None
+        } else if let Some(target_f) = self.next_step {
+            let prev_swing_scale = if !self.swing_odd {
+                1.0 - f64::from(self.swing) * 0.5
+            } else {
+                1.0 + f64::from(self.swing) * 0.5
+            };
+            let prev_period = (base_period * prev_swing_scale).max(1.0);
+            let now_f = now_frame as f64;
+            let remaining = target_f - now_f;
+            if remaining >= 0.0 && remaining <= prev_period {
+                Some(((prev_period - remaining) / prev_period).clamp(0.0, 1.0) as f32)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        ArpTimingSnapshot {
+            sample_rate_hz: self.sample_rate,
+            active_sequence_len: self.sequence_len,
+            next_step_index,
+            direction,
+            capture_pending: self.capture_pending,
+            hold: self.hold,
+            sync: self.sync,
+            active_lane_count,
+            next_step_frame,
+            next_gate_close_frame,
+            next_deadline_frame,
+            upcoming_step_period_frames,
+            frames_until_next_step,
+            step_phase,
+        }
     }
 
     pub fn fire_due(&mut self, now: u64, out: &mut [EventKind; MAX_OUTPUT_EVENTS]) -> usize {

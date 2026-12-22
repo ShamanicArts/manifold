@@ -45,4 +45,6 @@ pub mod wavefolder;
 pub mod waveshaper;
 
 pub mod pack;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod presentation;
 pub use pack::register_all;

@@ -719,9 +719,12 @@ fn project_import_save_ignores_snapshots_from_the_retired_generation() {
         .unwrap();
     let running = AtomicBool::new(true);
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while running.load(Ordering::Acquire) {
-                instance.snapshot(&old_runtime);
+        let instance_ref = &instance;
+        let running_ref = &running;
+        scope.spawn(move || {
+            let old_runtime = old_runtime;
+            while running_ref.load(Ordering::Acquire) {
+                instance_ref.snapshot(&old_runtime);
             }
         });
         let tone = include_bytes!("../../../projects/graph-workspace/tone-texture.json");

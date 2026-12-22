@@ -44,8 +44,8 @@ const CALL_BUDGET_MS: u64 = 2_000;
 const MAX_QUEUED_COMMANDS: usize = 16;
 /// Distinct compiled bundles kept per process for instant re-instantiation.
 const COMPILE_CACHE_ENTRIES: usize = 8;
-/// Header of a saved live session: magic, then the SHA-256 of its bundle.
-const SESSION_MAGIC: &[u8; 8] = b"MFJSSES1";
+/// Header of a saved live session: magic, bundle SHA-256, and build fingerprint.
+const SESSION_MAGIC: &[u8; 8] = b"MFJSSES2";
 
 fn map_diagnostic(diag: &Diagnostic) -> ScriptError {
     match diag.kind {
@@ -361,22 +361,60 @@ impl PsychoscriptEngine {
         Self::adopt(session, commands, registry, bundle.digest)
     }
 
-    /// Continue a live controller saved by [`ScriptEngine::save_session_state`]. The bundle
-    /// must be the one the session was saved from, and this build the one that
-    /// saved it; anything else is refused rather than resumed.
-    pub(crate) fn restore_session(
+    /// Continue a live controller saved by [`ScriptEngine::save_session_state`],
+    /// validating that BOTH the caller-supplied `expected_build_fingerprint`
+    /// AND the session header match the running build's
+    /// [`session_build_fingerprint`]. Foreign builds are always refused before
+    /// VM deserialization.
+    pub(crate) fn restore_session_with_fingerprint(
         bundle: &str,
         state: &[u8],
+        expected_build_fingerprint: [u8; 32],
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
+        Self::restore_session_against(
+            bundle,
+            state,
+            expected_build_fingerprint,
+            crate::session_build_fingerprint(),
+            registry,
+        )
+    }
+
+    pub(crate) fn restore_session_with_host_identity(
+        bundle: &str,
+        state: &[u8],
+        host_build_identity: [u8; 32],
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
+        let bound_fp = crate::session_build_fingerprint_with_host_identity(host_build_identity)?;
+        Self::restore_session_against(bundle, state, bound_fp, bound_fp, registry)
+    }
+
+    pub(crate) fn restore_session_against(
+        bundle: &str,
+        state: &[u8],
+        expected_build_fingerprint: [u8; 32],
+        running_build: [u8; 32],
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
         let refused = |why: &str| ScriptError::InvalidSession(why.into());
-        let header = SESSION_MAGIC.len() + 32;
+        if expected_build_fingerprint != running_build {
+            return Err(refused(
+                "expected build fingerprint does not match the running build",
+            ));
+        }
+        let bundle_end = SESSION_MAGIC.len() + 32;
+        let header = bundle_end + 32;
         if state.len() <= header || &state[..SESSION_MAGIC.len()] != SESSION_MAGIC {
             return Err(refused("not a saved Manifold controller session"));
         }
         let digest = bundle_digest(bundle);
-        if state[SESSION_MAGIC.len()..header] != digest {
+        if state[SESSION_MAGIC.len()..bundle_end] != digest {
             return Err(refused("saved session belongs to a different bundle"));
+        }
+        if state[bundle_end..header] != running_build {
+            return Err(refused("saved session belongs to a different build"));
         }
         let snapshot = psychoscript::from_bytes(&state[header..])
             .map_err(|error| ScriptError::InvalidSession(error.to_string()))?;
@@ -535,9 +573,15 @@ impl ScriptEngine for PsychoscriptEngine {
     }
 
     /// Save the live controller between calls. Refused while a call is still
-    /// waiting on the audio host: the saved controller would hold a promise
-    /// nothing can ever acknowledge.
+    /// waiting on the audio host.
     fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
+        self.save_session_state_with_fingerprint(crate::session_build_fingerprint())
+    }
+
+    fn save_session_state_with_fingerprint(
+        &self,
+        build_fp: [u8; 32],
+    ) -> Result<Option<Vec<u8>>, ScriptError> {
         if self.poisoned.get() {
             return Err(ScriptError::Poisoned);
         }
@@ -551,9 +595,10 @@ impl ScriptEngine for PsychoscriptEngine {
             .save()
             .map_err(|error| ScriptError::InvalidSession(error.to_string()))?;
         let body = psychoscript::to_bytes(&snapshot);
-        let mut state = Vec::with_capacity(SESSION_MAGIC.len() + 32 + body.len());
+        let mut state = Vec::with_capacity(SESSION_MAGIC.len() + 32 + 32 + body.len());
         state.extend_from_slice(SESSION_MAGIC);
         state.extend_from_slice(&self.digest);
+        state.extend_from_slice(&build_fp);
         state.extend_from_slice(&body);
         Ok(Some(state))
     }
