@@ -1,0 +1,119 @@
+{
+  "baseline_pin": "cc42fb663b94811eea403b369a63cc8c53659d03",
+  "block_frames": 256,
+  "note_hz": 220.0,
+  "omitted_controls_policy": [
+    {
+      "default_on_load": 220.0,
+      "owner": "host_voice_allocator",
+      "param_id": 0,
+      "rule": "Omitted from 7-key timbre patches; defaulted to 220.0 Hz and overwritten per MIDI note-on / pitch bend.",
+      "stable_key": "freqHz"
+    },
+    {
+      "default_on_load": 0.0,
+      "owner": "host_trigger_adapter",
+      "param_id": 8,
+      "rule": "Omitted from 7-key timbre patches; must remain 0.0 on load so deserializing never fires a spurious rising-edge pluck.",
+      "stable_key": "trigger"
+    }
+  ],
+  "sample_rate_hz": 48000,
+  "schema": "manifold.strings_seven_key_migration.v1",
+  "seven_key_mapping": [
+    {
+      "default": 2.5,
+      "max": 20.0,
+      "min": 0.05,
+      "param_id": 1,
+      "saved_key": "decay"
+    },
+    {
+      "default": 0.72,
+      "max": 1.0,
+      "min": 0.0,
+      "param_id": 2,
+      "saved_key": "brightness"
+    },
+    {
+      "default": 0.22,
+      "max": 0.95,
+      "min": 0.05,
+      "param_id": 3,
+      "saved_key": "pickPosition"
+    },
+    {
+      "default": 0.12,
+      "max": 0.95,
+      "min": 0.0,
+      "param_id": 4,
+      "saved_key": "stiffness"
+    },
+    {
+      "default": 0.0,
+      "max": 1.0,
+      "min": 0.0,
+      "param_id": 5,
+      "saved_key": "bowPressure"
+    },
+    {
+      "default": 0.35,
+      "max": 1.0,
+      "min": 0.0,
+      "param_id": 6,
+      "saved_key": "stereoWidth"
+    },
+    {
+      "default": 0.85,
+      "max": 2.0,
+      "min": 0.0,
+      "param_id": 7,
+      "saved_key": "level"
+    }
+  ],
+  "two_pin_comparison": {
+    "bow_nominal_2s": {
+      "bit_identical": true,
+      "cc42fb66_fnv1a_hex": "0xdbd4b50961fcf816",
+      "current_fnv1a_hex": "0xdbd4b50961fcf816",
+      "first_audible_diff_gt_1e_6_frame": null,
+      "first_bit_diff_frame": null,
+      "max_abs_diff": 0.0,
+      "preservation_note": "Bit-for-bit identical; bowPressure > 0.001 disables idle wipe on both pins."
+    },
+    "bow_with_initial_pluck_2s": {
+      "bit_identical": true,
+      "cc42fb66_fnv1a_hex": "0x1df809278675b851",
+      "current_fnv1a_hex": "0x1df809278675b851",
+      "first_audible_diff_gt_1e_6_frame": null,
+      "first_bit_diff_frame": null,
+      "max_abs_diff": 0.0,
+      "preservation_note": "Bit-for-bit identical across attack and sustained bow."
+    },
+    "pluck_mute_restore_2s": {
+      "bit_identical": false,
+      "cc42fb66_fnv1a_hex": "0x97e373c707b42e0f",
+      "cc42fb66_post_unmute_peak": 0.0,
+      "current_fnv1a_hex": "0xba922e9b4b5a16cf",
+      "current_post_unmute_peak_min": 0.011,
+      "first_audible_diff_gt_1e_6_frame": 20480,
+      "mute_frames": [
+        4096,
+        20480
+      ],
+      "preservation_note": "If a legacy project intentionally relied on level=0 silencing a ringing string permanently, call voice.reset() on host mute; otherwise current behavior is a bugfix.",
+      "root_cause": "On cc42fb66, level=0.0 for >= DELAY_SIZE (8192) samples caused post-level block_peak==0 to prematurely wipe the waveguide; current keeps ringing tail intact during output mute."
+    },
+    "pluck_nominal_4s": {
+      "bit_identical": false,
+      "cc42fb66_fnv1a_hex": "0x31c1c708f1b6cdf2",
+      "current_fnv1a_hex": "0x97c86a9fb66b00a1",
+      "first_audible_diff_gt_1e_6_frame": null,
+      "first_bit_diff_frame": 120320,
+      "max_abs_diff": 3.606355747e-8,
+      "preservation_note": "No migration action needed for audible playback; identical across entire audible decay.",
+      "root_cause": "cc42fb66 tracked post-level block_peak <= 1e-7 per block; current tracks pre-level waveguide_peak <= 1e-7 per sample. Divergence is strictly sub-audible (-148.9 dBFS) at idle-wipe boundary."
+    }
+  },
+  "unsupported_key_policy": "reject_explicitly_no_silent_drop_or_id_shift"
+}
