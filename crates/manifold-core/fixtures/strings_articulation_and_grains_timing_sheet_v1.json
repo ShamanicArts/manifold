@@ -1,0 +1,118 @@
+{
+  "schema_version": "strings_articulation_and_grains_timing_sheet_v1",
+  "target_pin": "cc42fb66",
+  "intended_consumers": [
+    "Astra Strings monitor / performance / print",
+    "Astra Grains monitor / performance / print"
+  ],
+  "musical_grid": {
+    "bpm": 108.0,
+    "time_signature": "4/4",
+    "ppq": 960,
+    "key": "D minor",
+    "sample_rates_hz": [44100, 48000],
+    "block_frames": 256
+  },
+  "units": {
+    "freq_hz": "Hz (20.0..8000.0; exact un-clamped domain via PluckedString::supported_freq_range_hz(sr))",
+    "decay_sec": "seconds (0.05..20.0 analytical T60)",
+    "brightness": "normalized 0.0..1.0 (one-pole loop damping)",
+    "pick_position": "normalized 0.05..0.95 (comb notch position along string)",
+    "stiffness": "normalized 0.0..0.95 (first-order allpass dispersion)",
+    "bow_pressure": "normalized 0.0..1.0 (active strictly when f32 as f64 > 0.001; exact off <= 0.000999 or 0.0)",
+    "stereo_width": "normalized 0.0..1.0 (dual-pickup stereo tap spread)",
+    "level": "linear gain 0.0..2.0",
+    "trigger": "normalized 0.0..1.0 (rising edge >= 0.5 triggers pluck(1.0))",
+    "grain_ms": "milliseconds (10.0..500.0)",
+    "density_hz": "grains per second (1.0..60.0)",
+    "position": "normalized 0.0..1.0 across source crop",
+    "pitch_st": "semitones (-24.0..+24.0)",
+    "spray": "normalized 0.0..1.0",
+    "wet_mix": "normalized 0.0..1.0 (10 ms one-pole smoother)"
+  },
+  "strings_playable_ranges": {
+    "safe_musical_midi": [28, 96],
+    "safe_musical_hz": [41.203, 2093.005],
+    "hard_waveguide_hz_44k1_48k": [20.0, 8000.0],
+    "pluck_velocity_floor_midi": 6,
+    "pluck_velocity_first_step_above_floor_midi": 7,
+    "pluck_velocity_clamp_normalized": [0.05, 1.5],
+    "bow_pressure_exact_off_max_f32": 0.000999,
+    "bow_pressure_sweet_spot": [0.22, 0.78],
+    "stiffness_musical_range": [0.02, 0.35],
+    "decay_sec_palm_damp": [0.10, 0.22],
+    "decay_sec_open_sustain": [1.80, 6.50]
+  },
+  "strings_articulations": {
+    "p220_pluck_velocity_ladder": {
+      "midi_note": 50,
+      "freq_hz": 146.8324,
+      "velocities_midi": [0, 6, 7, 32, 64, 96, 127],
+      "host_rule": "Filter MIDI vel == 0 as rest/release before calling pluck(); vel 1..=6 collapse bit-identically onto burst_vel = 0.05."
+    },
+    "p221_bow_pressure_stages": {
+      "midi_note": 57,
+      "freq_hz": 220.0,
+      "stages": [
+        { "name": "exact_off", "bow_pressure": 0.0, "duration_ms": 100.0 },
+        { "name": "sul_tasto_whisper", "bow_pressure": 0.28, "duration_ms": 450.0 },
+        { "name": "cantabile_sustain", "bow_pressure": 0.54, "duration_ms": 400.0 },
+        { "name": "forte_press", "bow_pressure": 0.80, "duration_ms": 350.0 },
+        { "name": "bow_lift_release", "bow_pressure": 0.0, "duration_ms": 400.0 }
+      ]
+    },
+    "p224_release_modes": {
+      "open_ring": { "bow_pressure": 0.0, "decay_sec": 2.50, "brightness": 0.62, "reset": false },
+      "palm_damp": { "bow_pressure": 0.0, "decay_sec": 0.14, "brightness": 0.25, "reset": false },
+      "hard_panic": { "bow_pressure": 0.0, "decay_sec": 0.14, "brightness": 0.25, "reset": true }
+    },
+    "p226_human_variation": {
+      "seed_hex": "0x52495a5a_2260_0001",
+      "timing_jitter_max_ms": 9.0,
+      "velocity_jitter_max_midi": 8,
+      "pick_position_jitter_max": 0.06,
+      "pitch_cents_jitter_max": 4.5,
+      "determinism": "100% bit-exact for identical seed and block schedule"
+    },
+    "p227_resonance_audit": {
+      "supported_on_cc42fb66": [
+        "Single-string waveguide T60 decay (decaySec), HF damping (brightness), dispersion (stiffness), pick comb (pickPosition)",
+        "Sympathetic open-string resonance via PluckedString::process_planar(Some([send_l, send_r]), None, ...) audio exciter input"
+      ],
+      "explicit_capability_gap_in_plucked_string": [
+        "No internal wooden body / soundboard IR or modal resonator inside PluckedString",
+        "No internal cross-voice sympathetic coupling matrix inside PluckedString"
+      ],
+      "recommended_current_pin_approach": "Feed a scaled (-16 to -20 dB) post-mix send into open sympathetic PluckedString voice(s) via exciter input, and optionally route the Strings bus into external manifold/modal-bank or manifold/convolver for wooden body coloration."
+    }
+  },
+  "grains_timing_landmarks": {
+    "retained_from_comment": 7958456044,
+    "densities_hz": [8.0, 20.0, 40.0],
+    "warm_gate_ms": 450.0,
+    "short_held_gap_ms": 35.0,
+    "guaranteed_vs_observed": {
+      "guaranteed_by_cc42fb66_formula": [
+        "Cold first nonzero frame under GranulatorBehavior::default() == floor(sr / density_hz) when source at position is nonzero and wet_mix > 0",
+        "Zero-input (silent source) control produces exact 0.0e0 on both L and R for all frames",
+        "Hard-left (R == 0.0) and hard-right (L == 0.0) stereo sources have exact 0.0e0 crosstalk on the silent channel",
+        "PluckedString::supported_freq_range_hz(sr) returns (20.0, 8000.0) at 44.1/48/88.2/96 kHz",
+        "PluckedString idle/reset silence and filtered MIDI vel == 0 produce exact 0.0e0"
+      ],
+      "observed_runtime_measurements": [
+        "Warm retrigger latency inside a 450 ms gate depends on residual grain_timer phase accumulated since the prior grain spawn (bounded in [0, floor(sr / density_hz)] frames)",
+        "Short held gap (35 ms) decay floor depends on 10 ms wetMix smoother vs host 80 ms cosine release gate",
+        "Sympathetic resonance harmonic-vs-dissonant RMS selectivity ratio (dB)",
+        "Per-block CPU wall-clock timing (us)"
+      ]
+    }
+  },
+  "fallbacks": [
+    "mono_fold",
+    "narrow_range",
+    "lower_polyphony",
+    "rest_first_variant",
+    "hard_left_control",
+    "hard_right_control"
+  ]
+}
