@@ -671,12 +671,23 @@ fn describe_core_kind(type_id: &str, engine_version: &str, kind: &NodeKind) -> N
             discrete: spec.discrete,
         })
         .collect();
+    let capabilities = match kind {
+        NodeKind::MidiTranspose { .. }
+        | NodeKind::MidiNoteFilter { .. }
+        | NodeKind::MidiScaleQuantizer { .. }
+        | NodeKind::MidiVelocityMapper { .. } => NodeCapabilities {
+            supports_note_occurrence_id: true,
+            supports_panic: true,
+            ..NodeCapabilities::NONE
+        },
+        _ => NodeCapabilities::NONE,
+    };
     NodeDescriptor {
         type_id: type_id.to_owned(),
         version: engine_version.to_owned(),
         display_name: type_id.to_owned(),
         always_active: false,
-        capabilities: NodeCapabilities::NONE,
+        capabilities,
         inputs,
         outputs,
         parameters,
@@ -785,6 +796,57 @@ mod tests {
             catalog.resolve_input_port("acme/stereo-fx", "nonexistent", SignalKind::Audio),
             Err(CatalogError::UnknownPort { .. })
         ));
+
+        // Capability negotiation: MidiNoteRouter-backed transforms declare native
+        // signed-occurrence and Panic support; legacy 7-bit sinks stay NONE.
+        let transpose = catalog.get("midi-transpose").unwrap();
+        assert_eq!(
+            transpose.capabilities,
+            NodeCapabilities {
+                supports_note_occurrence_id: true,
+                supports_panic: true,
+                ..NodeCapabilities::NONE
+            }
+        );
+        assert_eq!(
+            transpose
+                .capabilities
+                .negotiate_event(crate::events::EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: -2,
+                    velocity: 0.75,
+                }),
+            crate::custom_node::EventNegotiation::Native
+        );
+        assert_eq!(
+            transpose
+                .capabilities
+                .negotiate_event(crate::events::EventKind::Panic),
+            crate::custom_node::EventNegotiation::Native
+        );
+        let voice_synth = catalog.get("voice-synth").unwrap();
+        assert_eq!(voice_synth.capabilities, NodeCapabilities::NONE);
+        assert_eq!(
+            voice_synth
+                .capabilities
+                .negotiate_event(crate::events::EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: -2,
+                    velocity: 0.75,
+                }),
+            crate::custom_node::EventNegotiation::LegacyDowngradeRequired
+        );
+        assert_eq!(
+            voice_synth
+                .capabilities
+                .negotiate_event(crate::events::EventKind::Panic),
+            crate::custom_node::EventNegotiation::LegacyDowngradeRequired
+        );
+        let roundtrip_caps =
+            NodeCapabilities::from_json(&transpose.capabilities.to_json()).unwrap();
+        assert_eq!(roundtrip_caps, transpose.capabilities);
 
         let second = DescriptorCatalog::try_build(&registry).unwrap();
         assert_eq!(catalog.to_canonical_json(), second.to_canonical_json());

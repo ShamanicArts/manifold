@@ -369,6 +369,19 @@ impl CustomNodeSpec {
     }
 }
 
+/// Outcome of negotiating whether a node natively supports a typed [`EventKind`]
+/// or requires legacy 7-bit MIDI / CC120 downgrading via [`EventKind::into_legacy_midi`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventNegotiation {
+    /// Node declares native support for this event kind (no semantic loss).
+    Native,
+    /// Node does not declare native support; callers must either downgrade via
+    /// [`EventKind::into_legacy_midi`] (when 7-bit pitch collapse / CC120 is
+    /// acceptable) or refuse/fail closed when exact signed-occurrence isolation
+    /// or hard-silence [`EventKind::Panic`] is required.
+    LegacyDowngradeRequired,
+}
+
 /// Host-facing behaviour a node type opts into, declared by its factory
 /// ([`CustomNodeFactory::capabilities`]) rather than inferred from its type id.
 ///
@@ -398,6 +411,13 @@ pub struct NodeCapabilities {
     pub transfers_live_state: bool,
     /// Can share another node's asset through a project `sampleBindings` entry.
     pub supports_sample_sharing: bool,
+    /// Natively preserves signed 32-bit `note_id` and `f32` normalized velocity
+    /// on [`EventKind::NoteOnId`] / [`EventKind::NoteOffId`] for overlapping
+    /// same-pitch note isolation (default `false`: legacy 7-bit MIDI semantics).
+    pub supports_note_occurrence_id: bool,
+    /// Natively handles [`EventKind::Panic`] as immediate hard silence (distinct
+    /// from sustain-preserving [`EventKind::AllNotesOff`]; default `false`).
+    pub supports_panic: bool,
 }
 
 impl NodeCapabilities {
@@ -410,10 +430,34 @@ impl NodeCapabilities {
         transfers_state: false,
         transfers_live_state: false,
         supports_sample_sharing: false,
+        supports_note_occurrence_id: false,
+        supports_panic: false,
     };
 
     pub fn is_none(&self) -> bool {
         *self == Self::NONE
+    }
+
+    /// Negotiate whether a node declaring `self` natively supports `kind` or
+    /// requires explicit legacy downgrading / refusal by the host.
+    pub const fn negotiate_event(&self, kind: EventKind) -> EventNegotiation {
+        match kind {
+            EventKind::NoteOnId { .. } | EventKind::NoteOffId { .. } => {
+                if self.supports_note_occurrence_id {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::LegacyDowngradeRequired
+                }
+            }
+            EventKind::Panic => {
+                if self.supports_panic {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::LegacyDowngradeRequired
+                }
+            }
+            _ => EventNegotiation::Native,
+        }
     }
 
     /// JSON object holding only the enabled capabilities (manifest `"capabilities"`).
@@ -426,6 +470,8 @@ impl NodeCapabilities {
             ("transfersState", self.transfers_state),
             ("transfersLiveState", self.transfers_live_state),
             ("supportsSampleSharing", self.supports_sample_sharing),
+            ("supportsNoteOccurrenceId", self.supports_note_occurrence_id),
+            ("supportsPanic", self.supports_panic),
         ] {
             if enabled {
                 map.insert(key.into(), Value::Bool(true));
@@ -469,6 +515,8 @@ impl NodeCapabilities {
             transfers_state: flag("transfersState")?,
             transfers_live_state: flag("transfersLiveState")?,
             supports_sample_sharing: flag("supportsSampleSharing")?,
+            supports_note_occurrence_id: flag("supportsNoteOccurrenceId")?,
+            supports_panic: flag("supportsPanic")?,
         })
     }
 }

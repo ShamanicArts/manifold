@@ -543,6 +543,10 @@ impl MainVoiceBank {
     }
 
     pub fn event(&mut self, event: EventKind) {
+        if matches!(event, EventKind::Panic) {
+            self.panic();
+            return;
+        }
         let event = event.into_legacy_midi();
         if self.arp_connected {
             match event {
