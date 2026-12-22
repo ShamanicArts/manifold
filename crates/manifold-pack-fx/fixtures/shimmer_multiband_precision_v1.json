@@ -1,0 +1,236 @@
+{
+  "index_definitions": {
+    "first_sustained_silence_sample_index": "last_nonzero_lr_sample_index_plus_1_when_resolved_before_cap_else_null",
+    "last_nonzero_block_end_exclusive": "cursor_end_of_final_block_containing_any_nonzero_sample",
+    "last_nonzero_lr_sample_index": "exact_inclusive_0_based_sample_index_of_final_nonzero_L_or_R_sample"
+  },
+  "multiband_dynamics_cases": [
+    {
+      "block_pattern": [
+        256
+      ],
+      "case": "default_44100_uniform256",
+      "high_xover_hz": 2500.0,
+      "low_xover_hz": 160.0,
+      "release_ms": 90.0,
+      "sample_rate_hz": 44100.0,
+      "tail": {
+        "first_sustained_silence_sample_index": 3072,
+        "last_nonzero_block_end_exclusive": 3072,
+        "last_nonzero_lr_sample_index": 3071,
+        "last_nonzero_meter_block_end_exclusive": 22528,
+        "meter_unresolved_at_cap": false,
+        "observation_cap_samples": 132300,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      }
+    },
+    {
+      "block_pattern": [
+        256
+      ],
+      "case": "default_48000_uniform256",
+      "high_xover_hz": 2500.0,
+      "low_xover_hz": 160.0,
+      "release_ms": 90.0,
+      "sample_rate_hz": 48000.0,
+      "tail": {
+        "first_sustained_silence_sample_index": 3328,
+        "last_nonzero_block_end_exclusive": 3328,
+        "last_nonzero_lr_sample_index": 3327,
+        "last_nonzero_meter_block_end_exclusive": 24576,
+        "meter_unresolved_at_cap": false,
+        "observation_cap_samples": 144000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      }
+    },
+    {
+      "block_pattern": [
+        256,
+        137,
+        73,
+        19
+      ],
+      "case": "default_48000_uneven_tail",
+      "high_xover_hz": 2500.0,
+      "low_xover_hz": 160.0,
+      "release_ms": 90.0,
+      "sample_rate_hz": 48000.0,
+      "tail": {
+        "first_sustained_silence_sample_index": 3166,
+        "last_nonzero_block_end_exclusive": 3166,
+        "last_nonzero_lr_sample_index": 3165,
+        "last_nonzero_meter_block_end_exclusive": 24643,
+        "meter_unresolved_at_cap": false,
+        "observation_cap_samples": 144000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      }
+    },
+    {
+      "block_pattern": [
+        256
+      ],
+      "case": "default_96000_uniform256",
+      "high_xover_hz": 2500.0,
+      "low_xover_hz": 160.0,
+      "release_ms": 90.0,
+      "sample_rate_hz": 96000.0,
+      "tail": {
+        "first_sustained_silence_sample_index": 6400,
+        "last_nonzero_block_end_exclusive": 6400,
+        "last_nonzero_lr_sample_index": 6399,
+        "last_nonzero_meter_block_end_exclusive": 49408,
+        "meter_unresolved_at_cap": false,
+        "observation_cap_samples": 288000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      }
+    },
+    {
+      "block_pattern": [
+        256
+      ],
+      "case": "extreme_wide_fast_release_48000",
+      "high_xover_hz": 9000.0,
+      "low_xover_hz": 60.0,
+      "release_ms": 10.0,
+      "sample_rate_hz": 48000.0,
+      "tail": {
+        "first_sustained_silence_sample_index": 4864,
+        "last_nonzero_block_end_exclusive": 4864,
+        "last_nonzero_lr_sample_index": 4863,
+        "last_nonzero_meter_block_end_exclusive": 2816,
+        "meter_unresolved_at_cap": false,
+        "observation_cap_samples": 144000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      }
+    },
+    {
+      "block_pattern": [
+        256
+      ],
+      "case": "extreme_narrow_slow_release_48000",
+      "high_xover_hz": 900.0,
+      "low_xover_hz": 600.0,
+      "release_ms": 800.0,
+      "sample_rate_hz": 48000.0,
+      "tail": {
+        "first_sustained_silence_sample_index": 1024,
+        "last_nonzero_block_end_exclusive": 1024,
+        "last_nonzero_lr_sample_index": 1023,
+        "last_nonzero_meter_block_end_exclusive": 144000,
+        "meter_unresolved_at_cap": true,
+        "observation_cap_samples": 144000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      }
+    }
+  ],
+  "offline_stop_peak_limit": 4.0,
+  "schema": "manifold.shimmer_multiband_precision.v1",
+  "shimmer_rate_cases": [
+    {
+      "cold_start": {
+        "first_sustained_silence_sample_index": 67584,
+        "last_nonzero_block_end_exclusive": 67584,
+        "last_nonzero_lr_sample_index": 67583,
+        "observation_cap_samples": 132300,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "decay": 0.35,
+      "dry_precharged_enable": {
+        "first_sustained_silence_sample_index": 67584,
+        "last_nonzero_block_end_exclusive": 67584,
+        "last_nonzero_lr_sample_index": 67583,
+        "observation_cap_samples": 132300,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "post_reset": {
+        "first_sustained_silence_sample_index": 0,
+        "last_nonzero_block_end_exclusive": null,
+        "last_nonzero_lr_sample_index": null,
+        "observation_cap_samples": 11025,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "sample_rate_hz": 44100.0,
+      "shimmer": 0.3
+    },
+    {
+      "cold_start": {
+        "first_sustained_silence_sample_index": 73216,
+        "last_nonzero_block_end_exclusive": 73216,
+        "last_nonzero_lr_sample_index": 73215,
+        "observation_cap_samples": 144000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "decay": 0.35,
+      "dry_precharged_enable": {
+        "first_sustained_silence_sample_index": 73216,
+        "last_nonzero_block_end_exclusive": 73216,
+        "last_nonzero_lr_sample_index": 73215,
+        "observation_cap_samples": 144000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "post_reset": {
+        "first_sustained_silence_sample_index": 0,
+        "last_nonzero_block_end_exclusive": null,
+        "last_nonzero_lr_sample_index": null,
+        "observation_cap_samples": 12000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "sample_rate_hz": 48000.0,
+      "shimmer": 0.3
+    },
+    {
+      "cold_start": {
+        "first_sustained_silence_sample_index": 147200,
+        "last_nonzero_block_end_exclusive": 147200,
+        "last_nonzero_lr_sample_index": 147199,
+        "observation_cap_samples": 288000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "decay": 0.35,
+      "dry_precharged_enable": {
+        "first_sustained_silence_sample_index": 147200,
+        "last_nonzero_block_end_exclusive": 147200,
+        "last_nonzero_lr_sample_index": 147199,
+        "observation_cap_samples": 288000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "post_reset": {
+        "first_sustained_silence_sample_index": 0,
+        "last_nonzero_block_end_exclusive": null,
+        "last_nonzero_lr_sample_index": null,
+        "observation_cap_samples": 24000,
+        "residual_peak_at_cap": 0.0,
+        "tail_unresolved_at_cap": false
+      },
+      "sample_rate_hz": 96000.0,
+      "shimmer": 0.3
+    }
+  ],
+  "shimmer_unresolved_cap_witness": {
+    "decay": 0.92,
+    "sample_rate_hz": 48000.0,
+    "shimmer": 0.8,
+    "tail": {
+      "first_sustained_silence_sample_index": null,
+      "last_nonzero_block_end_exclusive": 96000,
+      "last_nonzero_lr_sample_index": 95999,
+      "observation_cap_samples": 96000,
+      "residual_peak_at_cap": 0.000112,
+      "tail_unresolved_at_cap": true
+    }
+  }
+}
