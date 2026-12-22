@@ -9,6 +9,7 @@ pub mod dsp_math;
 pub mod events;
 pub mod node_abi;
 pub mod oversample;
+pub mod presentation;
 pub mod protocol;
 pub mod simd;
 
@@ -151,3 +152,11 @@ pub use custom_node::{
 };
 pub use events::{EventError, EventKind, TimedEvent};
 pub use oversample::{Decimator2x, Decimator4x, Oversampler2x, Oversampler4x, Oversampler8x};
+pub use presentation::{
+    BufferCoordSpace, ChoiceLabel, DevicePresentationSpec, PRESENTATION_SCHEMA_VERSION_V1,
+    ParamModeRole, ParamPresentationSpec, ParamRole, ParamScale, ParamStepHint,
+    ParsedPresentationEnvelope, ParsedVisualHint, ParsedWidgetHint, PresentationFallbackReason,
+    PresentationGroupSpec, PresentationTier, PresentationValidationError, ResolvedParamRole,
+    ResolvedPresentation, STEP_UNITS_RAW_FACTORY, VisualHintSpec, WidgetHint,
+    parse_presentation_json,
+};
