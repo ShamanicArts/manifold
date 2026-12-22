@@ -1,0 +1,129 @@
+{
+  "schema": "manifold.fixed_source_arrangement.v1",
+  "title": "Glass & Flint (E Phrygian Q/A, 4 Bars, Fixed-Source Studio Ingestion)",
+  "ppq": 960,
+  "bars": 4,
+  "beats_per_bar": 4,
+  "total_ticks": 15360,
+  "sample_rate": 48000,
+  "tempo_bpm": 120.0,
+  "half_time_bpm": 60.0,
+  "conservative_mix_gains": {
+    "pluck": 0.34,
+    "bow": 0.32,
+    "perc": 0.20,
+    "cloud": 0.22
+  },
+  "patches": {
+    "pluck_glass": {
+      "decay": 1.35,
+      "brightness": 0.86,
+      "pick_position": 0.20,
+      "stiffness": 0.14,
+      "bow_pressure": 0.0,
+      "stereo_width": 0.38,
+      "level": 0.85
+    },
+    "bow_flint": {
+      "decay": 2.20,
+      "brightness": 0.54,
+      "pick_position": 0.28,
+      "stiffness": 0.08,
+      "bow_pressure": 0.0,
+      "stereo_width": 0.44,
+      "level": 0.82
+    },
+    "perc_flint": {
+      "decay": 0.14,
+      "brightness": 0.42,
+      "pick_position": 0.50,
+      "stiffness": 0.22,
+      "bow_pressure": 0.0,
+      "stereo_width": 0.25,
+      "level": 0.80
+    }
+  },
+  "pluck_events": [
+    { "tick": 0, "midi_note": 64, "velocity": 36, "role": "q_repeat_1" },
+    { "tick": 480, "midi_note": 64, "velocity": 68, "role": "q_repeat_2" },
+    { "tick": 960, "midi_note": 64, "velocity": 96, "role": "q_repeat_3" },
+    { "tick": 1440, "midi_note": 64, "velocity": 122, "role": "q_repeat_4" },
+    { "tick": 1920, "midi_note": 65, "velocity": 108, "role": "q_peak_f4" },
+    { "tick": 2400, "midi_note": 71, "velocity": 94, "role": "q_lift_b4" },
+    { "tick": 2880, "midi_note": 64, "velocity": 0, "role": "explicit_zero_rest" },
+    { "tick": 7680, "midi_note": 76, "velocity": 92, "role": "breakdown_chime" },
+    { "tick": 8160, "midi_note": 76, "velocity": 0, "role": "breakdown_isolated_release" },
+    { "tick": 11520, "midi_note": 64, "velocity": 102, "role": "reprise_e4" },
+    { "tick": 12000, "midi_note": 65, "velocity": 96, "role": "reprise_f4" },
+    { "tick": 12480, "midi_note": 67, "velocity": 108, "role": "reprise_g4" },
+    { "tick": 12960, "midi_note": 71, "velocity": 116, "role": "reprise_b4" },
+    { "tick": 13440, "midi_note": 76, "velocity": 112, "role": "reprise_e5" },
+    { "tick": 14400, "midi_note": 76, "velocity": 0, "role": "final_rest" }
+  ],
+  "bow_events": [
+    { "tick": 3840, "midi_note": 52, "bow_pressure": 0.22, "level": 0.64, "role": "answer_swell_in" },
+    { "tick": 4560, "midi_note": 53, "bow_pressure": 0.56, "level": 0.88, "role": "answer_crest_f3" },
+    { "tick": 5760, "midi_note": 52, "bow_pressure": 0.30, "level": 0.72, "role": "answer_ease_e3" },
+    { "tick": 6720, "midi_note": 52, "bow_pressure": 0.0, "level": 0.72, "role": "answer_explicit_zero_release" },
+    { "tick": 11520, "midi_note": 52, "bow_pressure": 0.48, "level": 0.82, "role": "reprise_pedal_e3" },
+    { "tick": 13440, "midi_note": 59, "bow_pressure": 0.42, "level": 0.78, "role": "reprise_lift_b3" },
+    { "tick": 14160, "midi_note": 59, "bow_pressure": 0.0, "level": 0.78, "role": "reprise_explicit_zero_release" }
+  ],
+  "perc_euclidean": {
+    "steps": 16,
+    "pulses": 5,
+    "rotation": 2,
+    "step_ticks": 240,
+    "gated_bars": [0, 3],
+    "notes": [45, 52, 47, 52, 45],
+    "velocities": [104, 74, 88, 66, 96]
+  },
+  "source_recipe": {
+    "asymmetric_stereo": {
+      "bar1_pluck_lr_gain": [1.0, 0.45],
+      "bar2_bow_lr_gain": [0.45, 1.0]
+    },
+    "crop_1_frames_48k": [14400, 43200],
+    "crop_2_frames_48k": [134400, 163200],
+    "crop_1_frames_44k1": [13230, 39690],
+    "crop_duration_ms": 600
+  },
+  "grains_fixed_source": {
+    "grain_size_ms": 64.0,
+    "density_hz": 32.0,
+    "position": 0.28,
+    "pitch_semitones": 0.0,
+    "spray": 0.16,
+    "wet_mix": 1.0,
+    "window_mode": 0,
+    "immediate_first_grain": false,
+    "host_release_ms": 80,
+    "rapid_pad_schedule_ticks": [
+      { "on_tick": 9600, "off_tick": 9984, "role": "rapid_pad_1_200ms" },
+      { "on_tick": 10099, "off_tick": 10483, "role": "rapid_pad_2_200ms" },
+      { "on_tick": 10598, "off_tick": 13440, "role": "long_cloud_into_reprise" }
+    ]
+  },
+  "landmarks": {
+    "bar1_question_ticks": [0, 3840],
+    "bar2_answer_ticks": [3840, 7680],
+    "bar3_breakdown_ticks": [7680, 11520],
+    "bar4_reprise_ticks": [11520, 15360],
+    "attack_tail_expectations": {
+      "pluck_first_nonzero_offset_frames": 1,
+      "bow_first_nonzero_offset_frames": 0,
+      "grains_delayed_first_nonzero_offset_frames_48k": 1500,
+      "host_80ms_release_exact_zero_offset_frames_48k": 3840,
+      "grains_wetmix_1pole_1e5_release_window_frames_48k": [4000, 5200]
+    }
+  },
+  "current_pin_fallback_notes": {
+    "pin": "cc42fb66",
+    "compatible": true,
+    "requirements": [
+      "Use single fixed pre-cropped [0.0, 1.0] SharedStereoSource (crop_1) with GranulatorBehavior::default().",
+      "Apply 80 ms host cosine/linear release envelope outside Granulator when exact-zero note-off cutoff is required (internal wetMix 1-pole stays asymptotically nonzero in f32).",
+      "Filter MIDI vel=0 as release before calling PluckedString::pluck(), and release Bow via explicit bowPressure=0.0 (reserve reset() for panic only)."
+    ]
+  }
+}
