@@ -1,0 +1,85 @@
+{
+  "schema": "manifold.transport_chase_cue_map.v1",
+  "title": "Glass & Flint — Portable Seek/Loop & Transport-Chase Cue Map",
+  "base_arrangement": "glass_and_flint_fixed_source_arrangement_v1.json",
+  "pin_compat": "cc42fb66",
+  "ppq": 960,
+  "tempo_bpm": 120.0,
+  "cue_markers": [
+    {
+      "id": "cue_attack",
+      "phase": "attack",
+      "tick": 1440,
+      "frame_48k": 36000,
+      "frame_44k1": 33075,
+      "active_part": "pluck_glass",
+      "deviation_class": "plain_controller_chase",
+      "recommended_preroll_ms": 0,
+      "last_active_controller_tuple": {
+        "freq_hz": 329.62756,
+        "decay": 1.35,
+        "brightness": 0.86,
+        "pick_position": 0.20,
+        "stiffness": 0.14,
+        "bow_pressure": 0.0,
+        "stereo_width": 0.38,
+        "level": 0.85,
+        "cloud_wet_mix": 0.0
+      }
+    },
+    {
+      "id": "cue_sustain",
+      "phase": "sustain",
+      "tick": 5040,
+      "frame_48k": 126000,
+      "frame_44k1": 115763,
+      "active_part": "bow_flint",
+      "deviation_class": "controller_chase_plus_bounded_preroll",
+      "recommended_preroll_ms": 500,
+      "last_active_controller_tuple": {
+        "freq_hz": 174.61412,
+        "decay": 2.20,
+        "brightness": 0.54,
+        "pick_position": 0.28,
+        "stiffness": 0.08,
+        "bow_pressure": 0.56,
+        "stereo_width": 0.44,
+        "level": 0.88,
+        "cloud_wet_mix": 0.0
+      }
+    },
+    {
+      "id": "cue_decay",
+      "phase": "decay",
+      "tick": 7200,
+      "frame_48k": 180000,
+      "frame_44k1": 165375,
+      "active_part": "bow_flint_release_tail",
+      "deviation_class": "dsp_state_preroll_required",
+      "recommended_preroll_ms": 750,
+      "last_active_controller_tuple": {
+        "freq_hz": 164.81378,
+        "decay": 2.20,
+        "brightness": 0.54,
+        "pick_position": 0.28,
+        "stiffness": 0.08,
+        "bow_pressure": 0.0,
+        "stereo_width": 0.44,
+        "level": 0.72,
+        "cloud_wet_mix": 0.0
+      }
+    }
+  ],
+  "short_source_fallback": {
+    "min_safe_frames_48k": 256,
+    "example_short_clip_frames_48k": 3840,
+    "fallback_region": [0.0, 1.0],
+    "rule": "When source_frames < requested_crop_end, clamp to full integer [0..source_frames) and keep region=[0.0, 1.0] so Granulator never enters empty/reversed silent crop."
+  },
+  "sparse_cold_entry_bars": [
+    { "mark": "A", "bar": 0, "tick": 0, "midi": 64, "vel": 96, "decay": 0.35, "bow_pressure": 0.0 },
+    { "mark": "B", "bar": 1, "tick": 3840, "midi": 65, "vel": 102, "decay": 0.35, "bow_pressure": 0.0 },
+    { "mark": "C", "bar": 2, "tick": 7680, "midi": 71, "vel": 92, "decay": 0.35, "bow_pressure": 0.0 },
+    { "mark": "D", "bar": 3, "tick": 11520, "midi": 76, "vel": 108, "decay": 0.35, "bow_pressure": 0.0 }
+  ]
+}
