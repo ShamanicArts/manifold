@@ -1823,3 +1823,182 @@ fn zero_velocity_note_on_uses_reserved_release_capacity_under_saturation() {
     guard.validate_command(&zero_vel_id, scope_gen).unwrap();
     assert_eq!(guard.validate_ack(3, scope_gen, true), Ok(true));
 }
+
+#[test]
+fn deterministic_replay_parameter_batch_rejects_unguaranteed_custom_node_without_side_effects() {
+    use manifold_core::custom_node::{
+        CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+        CustomPortSpec, CustomProcessCtx, NodeCapabilities,
+    };
+    use manifold_core::graph::GraphError;
+
+    struct BurstNode {
+        trigger: f32,
+        burst_remaining: usize,
+    }
+    impl CustomNode for BurstNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let f = ctx.frames();
+            if let Some([ol, or]) = ctx.output_audio(0) {
+                for i in 0..f {
+                    let s = if self.burst_remaining > 0 {
+                        self.burst_remaining -= 1;
+                        0.75
+                    } else {
+                        0.0
+                    };
+                    ol[i] = s;
+                    or[i] = s;
+                }
+            }
+        }
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id != 0 || !value.is_finite() {
+                return false;
+            }
+            self.trigger = value;
+            if value > 0.5 {
+                self.burst_remaining = 128;
+            }
+            true
+        }
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.trigger)
+        }
+    }
+    struct BurstFactory(CustomNodeSpec);
+    impl CustomNodeFactory for BurstFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn capabilities(&self) -> NodeCapabilities {
+            NodeCapabilities {
+                supports_atomic_parameter_commit: true,
+                ..NodeCapabilities::NONE
+            }
+        }
+        fn prepare(
+            &self,
+            _: &CustomNodeConfig,
+            _: f32,
+            _: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(BurstNode {
+                trigger: 0.0,
+                burst_remaining: 0,
+            }))
+        }
+    }
+
+    struct RefusingNode(f32);
+    impl CustomNode for RefusingNode {
+        fn process(&mut self, _: &mut CustomProcessCtx<'_>) {}
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id == 0 && value <= 0.5 {
+                self.0 = value;
+                true
+            } else {
+                false
+            }
+        }
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.0)
+        }
+    }
+    struct RefusingFactory(CustomNodeSpec);
+    impl CustomNodeFactory for RefusingFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(
+            &self,
+            _: &CustomNodeConfig,
+            _: f32,
+            _: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(RefusingNode(0.0)))
+        }
+    }
+
+    let burst_spec = CustomNodeSpec {
+        type_id: "test/replay-burst".into(),
+        display_name: "Replay Burst".into(),
+        version: "1.0.0".into(),
+        inputs: vec![],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![CustomParamSpec::float(
+            0, "trigger", "Trigger", 0.0, 1.0, 0.0, "",
+        )],
+    };
+    let refuse_spec = CustomNodeSpec {
+        type_id: "test/replay-refuse".into(),
+        display_name: "Replay Refuse".into(),
+        version: "1.0.0".into(),
+        inputs: vec![],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![CustomParamSpec::float(
+            0, "level", "Level", 0.0, 1.0, 0.0, "",
+        )],
+    };
+    let mut reg = NodeRegistry::new();
+    reg.register(BurstFactory(burst_spec)).unwrap();
+    reg.register(RefusingFactory(refuse_spec)).unwrap();
+    let registry = Arc::new(reg);
+
+    let mut ws = GraphWorkspace::with_registry(Arc::clone(&registry));
+    ws.add(4, "test/replay-burst").unwrap();
+    ws.add(5, "test/replay-refuse").unwrap();
+    ws.add(6, "sum2").unwrap();
+    ws.connect(4, "out", 6, "a").unwrap();
+    ws.connect(5, "out", 6, "b").unwrap();
+    ws.connect(6, "out", 3, "in").unwrap();
+    ws.register_parameter("/burst/trigger", 4, 0, 0.0, 1.0, 0.0)
+        .unwrap();
+    ws.register_parameter("/refuse/level", 5, 0, 0.0, 1.0, 0.0)
+        .unwrap();
+    let project = ws.to_project_json().unwrap();
+
+    let bundle = r#"var ManifoldProject = (() => {
+      function make(host, doc) {
+        return {
+          toProject() { return doc; },
+          presentation() { return {}; },
+          async triggerBatch() {
+            const ok = await host.setParameterBatch([
+              { nodeId: 4, id: 0, value: 1.0 },
+              { nodeId: 5, id: 0, value: 0.9 },
+            ]);
+            return ok ? doc : doc;
+          },
+        };
+      }
+      return {
+        createProject() { throw new Error('saved required'); },
+        restoreProject(host, saved) { return make(host, structuredClone(saved)); },
+      };
+    })();"#;
+
+    let calls = vec![StampedControllerCall {
+        sample_frame: 0,
+        method: "triggerBatch".into(),
+        args: vec![],
+    }];
+    let manifest = OfflineReplayManifest::build(bundle, &project, &calls, 48_000.0, 128, 256, None);
+    let policy = CommandScopePolicy::for_subgraph([4, 5, 6]);
+    let res = run_deterministic_offline_replay(
+        bundle,
+        &project,
+        registry,
+        &manifest,
+        policy,
+        &calls,
+        &[256],
+    )
+    .unwrap();
+    assert_eq!(res.accepted_commands, 0);
+    assert_eq!(res.rejected_commands, 1);
+    assert!(
+        res.stereo_interleaved.iter().all(|&s| s == 0.0),
+        "rejected replay ParameterBatch must not leave audible burst side effects"
+    );
+}

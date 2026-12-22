@@ -1116,6 +1116,9 @@ impl TransactionConsumer {
     /// Audio-thread helper: apply an atomic batch and emit its single terminal
     /// receipt (`Applied` on commit, or the failure `TransactionOutcome`),
     /// releasing its reserved receipt slot.
+    ///
+    /// Unknown or already-committed sequences fail closed (`TransactionOutcome::Invalid`)
+    /// before mutating any DSP parameter.
     pub fn apply_atomic_batch_with_receipt(
         &mut self,
         plan: &mut ExecutionPlan,
@@ -1123,11 +1126,15 @@ impl TransactionConsumer {
         edits: &[ParameterEdit],
         rollback: &mut Vec<(NodeId, u32, f32)>,
     ) -> TransactionOutcome {
+        if self.find_staged_sequence(sequence).is_none() {
+            return TransactionOutcome::Invalid;
+        }
         let outcome = match ParameterTransactionRing::apply_atomic_batch(plan, edits, rollback) {
             Ok(()) => TransactionOutcome::Applied,
             Err(err) => err,
         };
-        let _ = self.record_commit_outcome(sequence, outcome);
+        let recorded = self.record_commit_outcome(sequence, outcome);
+        debug_assert!(recorded, "validated staged sequence must record receipt");
         outcome
     }
 }
@@ -1963,6 +1970,54 @@ mod tests {
             })
         );
         assert_eq!(ring.pop_receipt(), None);
+
+        // apply_atomic_batch_with_receipt must refuse unknown/duplicate sequences BEFORE mutating DSP.
+        let graph = manifold_core::graph::GraphDescription {
+            nodes: vec![
+                manifold_core::graph::NodeSpec {
+                    id: 1,
+                    kind: manifold_core::graph::NodeKind::InputRaw,
+                },
+                manifold_core::graph::NodeSpec {
+                    id: 2,
+                    kind: manifold_core::graph::NodeKind::Gain { gain: 0.25 },
+                },
+                manifold_core::graph::NodeSpec {
+                    id: 3,
+                    kind: manifold_core::graph::NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                manifold_core::graph::Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                manifold_core::graph::Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph.compile(48_000.0, 64).unwrap();
+        let mut rollback = Vec::with_capacity(4);
+        assert_eq!(
+            ring.apply_atomic_batch_with_receipt(&mut plan, 999, &[edit(2, 0.9)], &mut rollback),
+            TransactionOutcome::Invalid
+        );
+        assert_eq!(
+            ring.apply_atomic_batch_with_receipt(&mut plan, 7, &[edit(2, 0.9)], &mut rollback),
+            TransactionOutcome::Invalid
+        );
+        assert_eq!(
+            plan.parameter_target(2, 0),
+            Some(0.25),
+            "unknown/duplicate apply_atomic_batch_with_receipt must not mutate DSP"
+        );
+        assert_eq!(ring.pop_receipt(), None);
     }
 
     #[test]
@@ -2184,6 +2239,10 @@ mod tests {
         plan.process_with_events([&silence, &silence], [&mut out_l, &mut out_r], &note_on)
             .unwrap();
         assert_eq!(plan.midi_output_events().len(), 1);
+        // Clear the prior NoteOn output queue by rendering one empty block before the batch test.
+        plan.process_with_events([&silence, &silence], [&mut out_l, &mut out_r], &[])
+            .unwrap();
+        assert!(plan.midi_output_events().is_empty());
 
         // Multi-edit batch tries to trigger BurstTriggerNode + change MidiTranspose + hit RefusingSetterNode.
         // Must reject UP FRONT before calling set_parameter on any node -> zero burst audio AND zero MIDI emitted!
@@ -2209,17 +2268,47 @@ mod tests {
             ParameterTransactionRing::apply_atomic_batch(&mut plan, &batch, &mut rollback),
             Err(TransactionOutcome::Rejected)
         );
+        // Inspect MIDI queue IMMEDIATELY after rejection (before process_with_events clears it!).
+        assert!(
+            plan.midi_output_events().is_empty(),
+            "rejected batch must not emit MIDI side effects"
+        );
         plan.process_with_events([&silence, &silence], [&mut out_l, &mut out_r], &[])
             .unwrap();
         assert!(
             out_l.iter().all(|&s| s == 0.0),
             "rejected batch must not trigger audio side effects"
         );
-        assert!(
-            plan.midi_output_events().is_empty(),
-            "rejected batch must not emit MIDI side effects"
-        );
         assert_eq!(plan.parameter_target(1, 0), Some(0.0));
         assert_eq!(plan.parameter_target(4, 0), Some(0.0));
+
+        // Exercise the exact same refusing-setter batch through NativeProcessor::set_parameter_batch.
+        let mut processor = crate::NativeProcessor::from_plan(plan, 64);
+        processor.host_parameters = vec![
+            crate::parameters::HostParameter::new(1, 0, 0.0, 1.0, false, 0.0),
+            crate::parameters::HostParameter::new(4, 0, -24.0, 24.0, false, 0.0),
+            crate::parameters::HostParameter::new(2, 0, 0.0, 1.0, false, 0.0),
+        ];
+        processor.current_parameter_values = vec![0.0, 0.0, 0.0];
+        assert!(
+            !processor.set_parameter_batch(&[(1, 0, 1.0), (4, 0, 7.0), (2, 0, 0.9)]),
+            "NativeProcessor::set_parameter_batch must reject unguaranteed custom node up front"
+        );
+        assert!(
+            processor.plan.midi_output_events().is_empty(),
+            "rejected NativeProcessor batch must not emit MIDI side effects"
+        );
+        processor
+            .process(crate::AudioBlock {
+                main: Some([&silence, &silence]),
+                sidechain: None,
+                output: [&mut out_l, &mut out_r],
+                events: &[],
+            })
+            .unwrap();
+        assert!(
+            out_l.iter().all(|&s| s == 0.0),
+            "rejected NativeProcessor batch must not trigger audio side effects"
+        );
     }
 }

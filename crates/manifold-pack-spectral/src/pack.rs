@@ -20,6 +20,7 @@ pub const LIVE_STATE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
 pub const GRANULATOR_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     accepts_pcm_asset: true,
     transfers_state: true,
+    supports_atomic_parameter_commit: true,
     ..NodeCapabilities::NONE
 };
 

@@ -1464,8 +1464,11 @@ impl ExecutionPlan {
                     SignalKind::Audio | SignalKind::Ambisonics
                 ) && let Some(aligner) = node.input_aligners[port].as_mut()
                 {
-                    let src_lat = node.sources[port].map_or(0, |(src, _)| self.node_latencies[src]);
-                    let ok = aligner.set_delay(arrival.saturating_sub(src_lat));
+                    let delay = match node.sources[port] {
+                        Some((src, _)) => arrival.saturating_sub(self.node_latencies[src]),
+                        None => 0,
+                    };
+                    let ok = aligner.set_delay(delay);
                     debug_assert!(ok);
                 }
             }
