@@ -230,6 +230,12 @@ impl PluckedString {
         ((c3 * frac + c2) * frac + c1) * frac + c0
     }
 
+    /// Process `frames = output[0].len().min(output[1].len())` stereo samples.
+    ///
+    /// Optional `exciter` and `gate` slices normally match `frames`; if an
+    /// optional input slice is shorter (including empty), missing trailing
+    /// samples are treated deterministically as `0.0` so all `frames` output
+    /// samples are always overwritten cleanly with no stale samples or panics.
     pub fn process_planar(
         &mut self,
         exciter: Option<[&[f32]; 2]>,
@@ -238,9 +244,6 @@ impl PluckedString {
     ) {
         let [out_l, out_r] = output;
         let frames = out_l.len().min(out_r.len());
-        let gate_len = gate.map_or(frames, <[f32]>::len);
-        let exc_len = exciter.map_or(frames, |[el, er]| el.len().min(er.len()));
-        let frames = frames.min(gate_len).min(exc_len);
 
         // Fast idle skip when no pluck, bow, exciter, or rising gate is present and
         // the waveguide has decayed silent for a full ring length.
@@ -260,7 +263,7 @@ impl PluckedString {
             if let Some(g) = gate
                 && frames > 0
             {
-                self.prev_gate_in = g[frames - 1];
+                self.prev_gate_in = g.get(frames - 1).copied().unwrap_or(0.0);
             }
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
@@ -325,7 +328,7 @@ impl PluckedString {
         let mut block_peak = 0.0f32;
         for i in 0..frames {
             if let Some(g_buf) = gate {
-                let g = g_buf[i];
+                let g = g_buf.get(i).copied().unwrap_or(0.0);
                 if g > 0.5 && self.prev_gate_in <= 0.5 {
                     self.pluck(g.clamp(0.25, 1.0));
                 }
@@ -348,7 +351,9 @@ impl PluckedString {
                 self.burst_remaining -= 1;
             }
             if let Some([el, er]) = exciter {
-                excite += 0.5 * (el[i] as f64 + er[i] as f64);
+                let l_in = el.get(i).copied().unwrap_or(0.0) as f64;
+                let r_in = er.get(i).copied().unwrap_or(0.0) as f64;
+                excite += 0.5 * (l_in + r_in);
             }
 
             // Read delayed waveguide sample
@@ -680,5 +685,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn short_and_empty_optional_inputs_overwrite_full_sentinel_output_deterministically() {
+        let sr = 48_000.0;
+        let sentinel = 1234.5f32;
+        let n = 256usize;
+
+        // 1. Short gate (32 samples) + short exciter (16 samples) vs zero-padded full 256-sample inputs.
+        let short_gate = vec![1.0f32; 32];
+        let mut padded_gate = vec![0.0f32; n];
+        padded_gate[..32].fill(1.0);
+        let short_exc_l = vec![0.15f32; 16];
+        let short_exc_r = vec![-0.05f32; 8];
+        let mut padded_exc_l = vec![0.0f32; n];
+        let mut padded_exc_r = vec![0.0f32; n];
+        padded_exc_l[..16].fill(0.15);
+        padded_exc_r[..8].fill(-0.05);
+
+        let mut a = PluckedString::new(sr, DEFAULTS);
+        let mut b = PluckedString::new(sr, DEFAULTS);
+        let mut al = vec![sentinel; n];
+        let mut ar = vec![sentinel; n];
+        let mut bl = vec![sentinel; n];
+        let mut br = vec![sentinel; n];
+        a.process_planar(
+            Some([&short_exc_l, &short_exc_r]),
+            Some(&short_gate),
+            [&mut al, &mut ar],
+        );
+        b.process_planar(
+            Some([&padded_exc_l, &padded_exc_r]),
+            Some(&padded_gate),
+            [&mut bl, &mut br],
+        );
+        assert_eq!(al, bl);
+        assert_eq!(ar, br);
+        assert!(al.iter().all(|&v| v != sentinel && v.is_finite()));
+        assert!(ar.iter().all(|&v| v != sentinel && v.is_finite()));
+        assert_eq!(a.prev_gate_in, 0.0);
+
+        // 2. Zero-length gate & exciter on an idle string overwrite sentinel outputs with exact silence.
+        let mut idle = PluckedString::new(sr, DEFAULTS);
+        let mut il = vec![sentinel; n];
+        let mut ir = vec![sentinel; n];
+        idle.process_planar(Some([&[], &[]]), Some(&[]), [&mut il, &mut ir]);
+        assert!(il.iter().all(|&v| v == 0.0));
+        assert!(ir.iter().all(|&v| v == 0.0));
     }
 }
