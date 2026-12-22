@@ -179,7 +179,7 @@ impl VoiceAllocator {
     }
 
     pub fn event(&mut self, event: EventKind) {
-        match event {
+        match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,
                 note,
@@ -309,7 +309,11 @@ impl VoiceAllocator {
                     }
                 }
             }
-            EventKind::ControlChange { .. } | EventKind::Control { .. } => {}
+            EventKind::ControlChange { .. }
+            | EventKind::Control { .. }
+            | EventKind::NoteOnId { .. }
+            | EventKind::NoteOffId { .. }
+            | EventKind::Panic => {}
         }
     }
 

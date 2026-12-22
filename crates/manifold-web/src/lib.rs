@@ -508,7 +508,19 @@ fn midi_trace_field(entry: manifold_core::graph::MidiTraceEntry, field: u32) -> 
             velocity,
         } => (0, channel as u32, note as u32, velocity as u32),
         EventKind::NoteOff { channel, note } => (1, channel as u32, note as u32, 0),
-        EventKind::AllNotesOff => (2, 0, 0, 0),
+        EventKind::NoteOnId {
+            channel,
+            note,
+            velocity,
+            ..
+        } => (
+            0,
+            channel as u32,
+            note as u32,
+            (velocity.clamp(0.0, 1.0) * 127.0).round() as u32,
+        ),
+        EventKind::NoteOffId { channel, note, .. } => (1, channel as u32, note as u32, 0),
+        EventKind::AllNotesOff | EventKind::Panic => (2, 0, 0, 0),
         EventKind::PitchBend { channel, value } => {
             (3, channel as u32, (value & 127) as u32, (value >> 7) as u32)
         }

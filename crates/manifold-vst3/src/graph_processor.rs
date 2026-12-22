@@ -585,12 +585,11 @@ impl Class for GraphProcessor {
 impl GraphProcessor {
     fn event_bus_count(&self, direction: BusDirection) -> i32 {
         let is_input = direction == BusDirections_::kInput as BusDirection;
-        let current = self.current.load(Ordering::Acquire);
-        if !current.is_null() {
+        if let Some((in_count, out_count)) = self.published_midi_counts() {
             return if is_input {
-                unsafe { (*current).midi_nodes.len().max(1) as i32 }
+                in_count as i32
             } else {
-                unsafe { (*current).midi_out_nodes.len() as i32 }
+                out_count as i32
             };
         }
         let node_type = if is_input {
@@ -833,7 +832,7 @@ impl IComponentTrait for GraphProcessor {
         } else {
             return kResultFalse;
         }
-        self.record_published_latency(runtime.prepared.processor.latency_samples());
+        self.record_published_runtime_meta(&runtime);
         self.latency_changed.store(false, Ordering::Release);
         self.publish_snapshot(&runtime);
         self.current
@@ -1655,12 +1654,10 @@ impl IAudioProcessorTrait for GraphProcessor {
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {
-        if crate::product::EXPORTED {
-            let current = self.current.load(Ordering::Acquire);
-            if !current.is_null() {
-                return unsafe { (*current).prepared.processor.tail_samples() }
-                    .unwrap_or(kInfiniteTail);
-            }
+        if crate::product::EXPORTED
+            && let Some(samples) = self.published_tail_samples()
+        {
+            return samples;
         }
         kInfiniteTail
     }

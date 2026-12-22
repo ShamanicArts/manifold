@@ -734,7 +734,7 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, 
     } else {
         return false;
     }
-    instance.record_published_latency(runtime.prepared.processor.latency_samples());
+    instance.record_published_runtime_meta(&runtime);
     instance.latency_changed.store(false, Ordering::Release);
     instance.snapshot(&runtime);
     instance
@@ -1008,12 +1008,9 @@ static LATENCY: clap_plugin_latency = clap_plugin_latency {
 unsafe extern "C" fn tail(plugin: *const clap_plugin) -> u32 {
     if crate::product::EXPORTED
         && let Some(instance) = (unsafe { get(plugin) })
+        && let Some(samples) = instance.published_tail_samples()
     {
-        let current = instance.current.load(Ordering::Acquire);
-        if !current.is_null() {
-            return unsafe { (*current).prepared.processor.tail_samples() }
-                .unwrap_or(i32::MAX as u32);
-        }
+        return samples.min(i32::MAX as u32);
     }
     i32::MAX as u32
 }
@@ -1028,13 +1025,8 @@ unsafe extern "C" fn note_count(plugin: *const clap_plugin, input: bool) -> u32 
     let Some(instance) = (unsafe { get(plugin) }) else {
         return u32::from(input);
     };
-    let current = instance.current.load(Ordering::Acquire);
-    if !current.is_null() {
-        return if input {
-            unsafe { (*current).midi_nodes.len().max(1) as u32 }
-        } else {
-            unsafe { (*current).midi_out_nodes.len() as u32 }
-        };
+    if let Some((in_count, out_count)) = instance.published_midi_counts() {
+        return if input { in_count } else { out_count };
     }
     let node_type = if input { "midi-input" } else { "midi-output" };
     let fallback = u32::from(input);
@@ -1641,6 +1633,63 @@ unsafe fn emit_midi_output_events(out: *const clap_output_events, runtime: &Runt
                     channel: i16::from(channel & 0x0F),
                     key: i16::from(note & 0x7F),
                     velocity: 0.0,
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                velocity,
+            } => {
+                let ev = clap_event_note {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_note>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_NOTE_ON,
+                        flags: 0,
+                    },
+                    note_id,
+                    port_index: port_i16,
+                    channel: i16::from(channel & 0x0F),
+                    key: i16::from(note & 0x7F),
+                    velocity: f64::from(velocity.clamp(0.0, 1.0)),
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::NoteOffId {
+                channel,
+                note,
+                note_id,
+            } => {
+                let ev = clap_event_note {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_note>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_NOTE_OFF,
+                        flags: 0,
+                    },
+                    note_id,
+                    port_index: port_i16,
+                    channel: i16::from(channel & 0x0F),
+                    key: i16::from(note & 0x7F),
+                    velocity: 0.0,
+                };
+                unsafe { try_push(out, &ev.header) };
+            }
+            EventKind::Panic => {
+                let ev = clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: port_u16,
+                    data: [0xB0, 120, 0],
                 };
                 unsafe { try_push(out, &ev.header) };
             }

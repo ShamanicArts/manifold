@@ -176,7 +176,7 @@ impl VoiceSynth {
     }
 
     pub fn event(&mut self, event: EventKind) {
-        match event {
+        match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,
                 note,
@@ -305,7 +305,10 @@ impl VoiceSynth {
             }
             EventKind::ControlChange { .. }
             | EventKind::ChannelPressure { .. }
-            | EventKind::Control { .. } => {}
+            | EventKind::Control { .. }
+            | EventKind::NoteOnId { .. }
+            | EventKind::NoteOffId { .. }
+            | EventKind::Panic => {}
         }
     }
 

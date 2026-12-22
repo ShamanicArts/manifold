@@ -699,6 +699,24 @@ pub fn encode_event(event: EventKind) -> (u32, u32, u32, u32, f32) {
         ),
         EventKind::NoteOff { channel, note } => (1, u32::from(channel), u32::from(note), 0, 0.0),
         EventKind::AllNotesOff => (2, 0, 0, 0, 0.0),
+        EventKind::NoteOnId {
+            channel,
+            note,
+            note_id,
+            velocity,
+        } => (
+            9,
+            u32::from(channel),
+            u32::from(note),
+            note_id as u32,
+            velocity,
+        ),
+        EventKind::NoteOffId {
+            channel,
+            note,
+            note_id,
+        } => (10, u32::from(channel), u32::from(note), note_id as u32, 0.0),
+        EventKind::Panic => (11, 0, 0, 0, 0.0),
         EventKind::PitchBend { channel, value } => {
             (3, u32::from(channel), u32::from(value), 0, 0.0)
         }
@@ -755,6 +773,18 @@ pub fn decode_event(kind: u32, a: u32, b: u32, c: u32, value: f32) -> Option<Eve
             note: u8::try_from(b).ok()?,
         }),
         2 => Some(EventKind::AllNotesOff),
+        9 if value.is_finite() => Some(EventKind::NoteOnId {
+            channel: u8::try_from(a).ok()?,
+            note: u8::try_from(b).ok()?,
+            note_id: c as i32,
+            velocity: value,
+        }),
+        10 => Some(EventKind::NoteOffId {
+            channel: u8::try_from(a).ok()?,
+            note: u8::try_from(b).ok()?,
+            note_id: c as i32,
+        }),
+        11 => Some(EventKind::Panic),
         3 => Some(EventKind::PitchBend {
             channel: u8::try_from(a).ok()?,
             value: u16::try_from(b).ok()?,

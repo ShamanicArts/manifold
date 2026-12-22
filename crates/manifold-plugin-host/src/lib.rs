@@ -172,6 +172,10 @@ pub struct GraphHost<E> {
     pub output_spectrum: SpectrumMailbox,
     pub output_rms: AtomicU32,
     pub published_latency: AtomicU32,
+    pub published_tail_samples: AtomicU32,
+    pub published_midi_in_count: AtomicU32,
+    pub published_midi_out_count: AtomicU32,
+    pub published_meta_valid: AtomicBool,
     pub latency_changed: AtomicBool,
     pub control: Mutex<()>,
     pub script: Mutex<Option<InstalledScript>>,
@@ -244,6 +248,10 @@ impl<E> GraphHost<E> {
             output_spectrum: SpectrumMailbox::new(),
             output_rms: AtomicU32::new(0),
             published_latency: AtomicU32::new(0),
+            published_tail_samples: AtomicU32::new(u32::MAX),
+            published_midi_in_count: AtomicU32::new(0),
+            published_midi_out_count: AtomicU32::new(0),
+            published_meta_valid: AtomicBool::new(false),
             latency_changed: AtomicBool::new(false),
             control: Mutex::new(()),
             script: Mutex::new(None),
@@ -321,7 +329,7 @@ impl<E> GraphHost<E> {
             self.live_routes.apply(&mut runtime.prepared.processor)
         {
             if accepted {
-                self.record_published_latency(runtime.prepared.processor.latency_samples());
+                self.record_published_runtime_meta(runtime);
                 self.publish_snapshot(runtime);
                 on_snapshot(runtime);
                 self.published_generation
@@ -391,6 +399,41 @@ impl<E> GraphHost<E> {
         } else {
             false
         }
+    }
+
+    /// Publish read-only runtime metadata (latency, tail, MIDI port counts)
+    /// into atomics so main-thread and host-query callbacks never dereference
+    /// the raw `current` pointer concurrently with the audio thread.
+    pub fn record_published_runtime_meta(&self, runtime: &GraphRuntime<E>) {
+        self.record_published_latency(runtime.prepared.processor.latency_samples());
+        let tail = runtime
+            .prepared
+            .processor
+            .tail_samples()
+            .unwrap_or(u32::MAX);
+        self.published_tail_samples.store(tail, Ordering::Release);
+        self.published_midi_in_count
+            .store(runtime.midi_nodes.len().max(1) as u32, Ordering::Release);
+        self.published_midi_out_count
+            .store(runtime.midi_out_nodes.len() as u32, Ordering::Release);
+        self.published_meta_valid.store(true, Ordering::Release);
+    }
+
+    pub fn published_tail_samples(&self) -> Option<u32> {
+        if !self.published_meta_valid.load(Ordering::Acquire) {
+            return None;
+        }
+        let raw = self.published_tail_samples.load(Ordering::Acquire);
+        (raw != u32::MAX).then_some(raw)
+    }
+
+    pub fn published_midi_counts(&self) -> Option<(u32, u32)> {
+        self.published_meta_valid.load(Ordering::Acquire).then(|| {
+            (
+                self.published_midi_in_count.load(Ordering::Acquire),
+                self.published_midi_out_count.load(Ordering::Acquire),
+            )
+        })
     }
 
     /// Parse a project with this host's custom node registry.

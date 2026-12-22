@@ -96,7 +96,7 @@ impl MidiNoteRouter {
         map: impl Fn(u8, u8) -> Option<(u8, u8)>,
         out: &mut [EventKind; MAX_OUTPUT_EVENTS],
     ) -> usize {
-        match event {
+        match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,
                 note,
@@ -191,6 +191,7 @@ impl MidiNoteRouter {
                 out[0] = event;
                 1
             }
+            EventKind::NoteOnId { .. } | EventKind::NoteOffId { .. } | EventKind::Panic => 0,
         }
     }
 }

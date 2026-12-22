@@ -130,6 +130,10 @@ pub enum GraphError {
     UnknownCustomNode(String),
     DuplicateCustomNode(String),
     CustomNodeMismatch(NodeId),
+    PdcBudgetExceeded {
+        required_bytes: usize,
+        limit_bytes: usize,
+    },
 }
 
 impl std::fmt::Display for GraphError {

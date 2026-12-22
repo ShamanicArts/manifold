@@ -6,7 +6,14 @@ impl GraphDescription {
         sample_rate: f32,
         max_frames: usize,
     ) -> Result<ExecutionPlan, GraphError> {
-        self.compile_inner(sample_rate, max_frames, false, None, &NodeRegistry::new())
+        self.compile_inner(
+            sample_rate,
+            max_frames,
+            false,
+            None,
+            &NodeRegistry::new(),
+            CompileLimits::default(),
+        )
     }
 
     /// Retain disconnected kernels so a bounded route change can activate them later.
@@ -15,7 +22,14 @@ impl GraphDescription {
         sample_rate: f32,
         max_frames: usize,
     ) -> Result<ExecutionPlan, GraphError> {
-        self.compile_inner(sample_rate, max_frames, true, None, &NodeRegistry::new())
+        self.compile_inner(
+            sample_rate,
+            max_frames,
+            true,
+            None,
+            &NodeRegistry::new(),
+            CompileLimits::default(),
+        )
     }
 
     /// Compile arbitrary named host buses and explicit channel maps into the
@@ -34,6 +48,7 @@ impl GraphDescription {
             patchable,
             Some(layout),
             &NodeRegistry::new(),
+            CompileLimits::default(),
         )
     }
 
@@ -47,10 +62,31 @@ impl GraphDescription {
         layout: Option<&IoLayout>,
         registry: &NodeRegistry,
     ) -> Result<ExecutionPlan, GraphError> {
+        self.compile_with_limits(
+            sample_rate,
+            max_frames,
+            patchable,
+            layout,
+            registry,
+            CompileLimits::default(),
+        )
+    }
+
+    /// Compile a graph with explicit [`CompileLimits`] (such as PDC delay-ring
+    /// memory admission bounds).
+    pub fn compile_with_limits(
+        &self,
+        sample_rate: f32,
+        max_frames: usize,
+        patchable: bool,
+        layout: Option<&IoLayout>,
+        registry: &NodeRegistry,
+        limits: CompileLimits,
+    ) -> Result<ExecutionPlan, GraphError> {
         if let Some(io) = layout {
             io.validate(self)?;
         }
-        self.compile_inner(sample_rate, max_frames, patchable, layout, registry)
+        self.compile_inner(sample_rate, max_frames, patchable, layout, registry, limits)
     }
 
     fn compile_inner(
@@ -60,6 +96,7 @@ impl GraphDescription {
         patchable: bool,
         io: Option<&IoLayout>,
         registry: &NodeRegistry,
+        limits: CompileLimits,
     ) -> Result<ExecutionPlan, GraphError> {
         const MAX_SAMPLE_RATE: f32 = 1_000_000.0;
         const MAX_BLOCK_FRAMES: usize = 1_048_576;
@@ -344,9 +381,11 @@ impl GraphDescription {
         }
         let has_modulated_nodes = refresh_voice_owners_and_sub_block(&mut nodes, false);
 
-        // Compute critical-path audio latencies and insert pre-allocated
-        // parallel-branch delay aligners so wet/dry parallel sums never comb-filter.
+        // Compute critical-path audio/Ambisonics latencies and insert
+        // pre-allocated parallel-branch delay aligners so wet/dry or parallel
+        // sums never comb-filter, subject to `limits.max_pdc_bytes`.
         let mut node_latencies = vec![0usize; nodes.len()];
+        let mut pdc_bytes = 0usize;
         for index in 0..nodes.len() {
             if !nodes[index].active {
                 continue;
@@ -361,13 +400,30 @@ impl GraphDescription {
             }
             if arrival > 0 {
                 for port in 0..nodes[index].input_signals.len() {
-                    if nodes[index].input_signals[port] == SignalKind::Audio
-                        && let Some((src, _)) = nodes[index].sources[port]
-                    {
+                    let channels = match nodes[index].input_signals[port] {
+                        SignalKind::Audio => 2,
+                        SignalKind::Ambisonics => crate::FOA_CHANNELS,
+                        _ => continue,
+                    };
+                    if let Some((src, _)) = nodes[index].sources[port] {
                         let delta = arrival.saturating_sub(node_latencies[src]);
                         if delta > 0 {
+                            let bytes = DelayAligner::required_bytes(channels, delta, max_frames)
+                                .ok_or(GraphError::ResourceSizeOverflow)?;
+                            let next_total = pdc_bytes
+                                .checked_add(bytes)
+                                .ok_or(GraphError::ResourceSizeOverflow)?;
+                            if let Some(limit_bytes) = limits.max_pdc_bytes
+                                && next_total > limit_bytes
+                            {
+                                return Err(GraphError::PdcBudgetExceeded {
+                                    required_bytes: next_total,
+                                    limit_bytes,
+                                });
+                            }
+                            pdc_bytes = next_total;
                             nodes[index].input_aligners[port] =
-                                Some(DelayAligner::new(delta, max_frames));
+                                Some(DelayAligner::new(channels, delta, max_frames));
                         }
                     }
                 }
