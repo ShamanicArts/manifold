@@ -597,3 +597,319 @@ fn expression_capabilities_stay_separate_from_occurrence_ownership_with_no_silen
         Some(EventNegotiation::LegacyDowngradeRequired)
     );
 }
+
+#[test]
+fn inactive_branches_do_not_poison_negotiation_and_panic_mixed_fanout_downgrades() {
+    use std::sync::Mutex;
+
+    struct RecordingSink {
+        log: Arc<Mutex<Vec<EventKind>>>,
+    }
+    impl CustomNode for RecordingSink {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            if let Some([l, r]) = ctx.output_audio(0) {
+                l[..frames].fill(0.0);
+                r[..frames].fill(0.0);
+            }
+        }
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+        fn send_event(&mut self, event: EventKind) {
+            self.log.lock().unwrap().push(event);
+        }
+    }
+    struct RecordingFactory {
+        spec: CustomNodeSpec,
+        caps: NodeCapabilities,
+        log: Arc<Mutex<Vec<EventKind>>>,
+    }
+    impl RecordingFactory {
+        fn new(type_id: &str, caps: NodeCapabilities) -> (Self, Arc<Mutex<Vec<EventKind>>>) {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let factory = Self {
+                spec: CustomNodeSpec {
+                    type_id: type_id.into(),
+                    display_name: type_id.into(),
+                    version: "1.0.0".into(),
+                    inputs: vec![CustomPortSpec::midi("midi")],
+                    outputs: vec![CustomPortSpec::audio("out")],
+                    parameters: vec![],
+                },
+                caps,
+                log: Arc::clone(&log),
+            };
+            (factory, log)
+        }
+    }
+    impl CustomNodeFactory for RecordingFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+        fn capabilities(&self) -> NodeCapabilities {
+            self.caps
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sr: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(RecordingSink {
+                log: Arc::clone(&self.log),
+            }))
+        }
+    }
+
+    let mut reg = NodeRegistry::new();
+    let (panic_occ_f, panic_occ_log) = RecordingFactory::new(
+        "test/rec-panic-occ",
+        NodeCapabilities {
+            supports_note_occurrence_id: true,
+            supports_panic: true,
+            ..NodeCapabilities::NONE
+        },
+    );
+    let panic_occ_spec = Arc::new(panic_occ_f.spec.clone());
+    reg.register(panic_occ_f).unwrap();
+
+    let (occ_no_panic_f, occ_no_panic_log) = RecordingFactory::new(
+        "test/rec-occ-no-panic",
+        NodeCapabilities {
+            supports_note_occurrence_id: true,
+            supports_panic: false,
+            ..NodeCapabilities::NONE
+        },
+    );
+    let occ_no_panic_spec = Arc::new(occ_no_panic_f.spec.clone());
+    reg.register(occ_no_panic_f).unwrap();
+
+    let (inactive_legacy_f, inactive_legacy_log) =
+        RecordingFactory::new("test/rec-inactive-legacy", NodeCapabilities::NONE);
+    let inactive_legacy_spec = Arc::new(inactive_legacy_f.spec.clone());
+    reg.register(inactive_legacy_f).unwrap();
+
+    let note_on = EventKind::NoteOnId {
+        channel: 0,
+        note: 60,
+        note_id: 42,
+        velocity: 0.75,
+    };
+
+    // 1. Inactive legacy branch (30, NOT connected to Output) beside an active native
+    //    sink (31 -> Output): negotiation ignores the inactive branch and runtime dispatch
+    //    delivers zero events to it while delivering native NoteOnId + Panic to (31).
+    let inactive_branch_desc = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 10,
+                kind: NodeKind::MidiTranspose { semitones: 2.0 },
+            },
+            NodeSpec {
+                id: 30,
+                kind: NodeKind::Custom {
+                    spec: Arc::clone(&inactive_legacy_spec),
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 31,
+                kind: NodeKind::Custom {
+                    spec: Arc::clone(&panic_occ_spec),
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 99,
+                kind: NodeKind::Output,
+            },
+        ],
+        connections: vec![
+            Connection {
+                from: 10,
+                output_port: 0,
+                to: 30,
+                input_port: 0,
+            },
+            Connection {
+                from: 10,
+                output_port: 0,
+                to: 31,
+                input_port: 0,
+            },
+            Connection {
+                from: 31,
+                output_port: 0,
+                to: 99,
+                input_port: 0,
+            },
+        ],
+    };
+    let mut inactive_plan = inactive_branch_desc
+        .compile_with_registry(48_000.0, 64, false, None, &reg)
+        .unwrap();
+    assert_eq!(
+        inactive_plan.negotiate_event_route(10, note_on),
+        Some(EventNegotiation::Native)
+    );
+    assert_eq!(
+        inactive_plan.negotiate_event_route(10, EventKind::Panic),
+        Some(EventNegotiation::Native)
+    );
+
+    let silence = [0.0f32; 64];
+    let mut out_l = [0.0f32; 64];
+    let mut out_r = [0.0f32; 64];
+    inactive_plan
+        .process_with_events(
+            [&silence, &silence],
+            [&mut out_l, &mut out_r],
+            &[
+                manifold_core::events::TimedEvent {
+                    offset: 0,
+                    node: 10,
+                    kind: note_on,
+                },
+                manifold_core::events::TimedEvent {
+                    offset: 16,
+                    node: 10,
+                    kind: EventKind::Panic,
+                },
+            ],
+        )
+        .unwrap();
+    assert!(
+        inactive_legacy_log.lock().unwrap().is_empty(),
+        "inactive branch must receive zero MIDI events"
+    );
+    assert_eq!(
+        *panic_occ_log.lock().unwrap(),
+        vec![
+            EventKind::NoteOnId {
+                channel: 0,
+                note: 62,
+                note_id: 42,
+                velocity: 0.75,
+            },
+            EventKind::Panic,
+        ]
+    );
+    panic_occ_log.lock().unwrap().clear();
+
+    // 2. Mixed Panic fan-out: both active sinks support NoteOnId, but only (31) supports
+    //    Panic while (32) lacks Panic. Route MUST negotiate NoteOnId as Native and Panic
+    //    as LegacyDowngradeRequired, while direct addressing of (31) keeps Panic Native.
+    let mixed_panic_desc = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 10,
+                kind: NodeKind::MidiTranspose { semitones: 0.0 },
+            },
+            NodeSpec {
+                id: 31,
+                kind: NodeKind::Custom {
+                    spec: panic_occ_spec,
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 32,
+                kind: NodeKind::Custom {
+                    spec: occ_no_panic_spec,
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 40,
+                kind: NodeKind::Sum2 {
+                    gain_a: 1.0,
+                    gain_b: 1.0,
+                },
+            },
+            NodeSpec {
+                id: 99,
+                kind: NodeKind::Output,
+            },
+        ],
+        connections: vec![
+            Connection {
+                from: 10,
+                output_port: 0,
+                to: 31,
+                input_port: 0,
+            },
+            Connection {
+                from: 10,
+                output_port: 0,
+                to: 32,
+                input_port: 0,
+            },
+            Connection {
+                from: 31,
+                output_port: 0,
+                to: 40,
+                input_port: 0,
+            },
+            Connection {
+                from: 32,
+                output_port: 0,
+                to: 40,
+                input_port: 1,
+            },
+            Connection {
+                from: 40,
+                output_port: 0,
+                to: 99,
+                input_port: 0,
+            },
+        ],
+    };
+    let mut mixed_panic_plan = mixed_panic_desc
+        .compile_with_registry(48_000.0, 64, false, None, &reg)
+        .unwrap();
+    assert_eq!(
+        mixed_panic_plan.negotiate_event_route(10, note_on),
+        Some(EventNegotiation::Native)
+    );
+    assert_eq!(
+        mixed_panic_plan.negotiate_event_route(10, EventKind::Panic),
+        Some(EventNegotiation::LegacyDowngradeRequired)
+    );
+    assert_eq!(
+        mixed_panic_plan.negotiate_event_route(31, EventKind::Panic),
+        Some(EventNegotiation::Native)
+    );
+    assert_eq!(
+        mixed_panic_plan.negotiate_event_route(32, EventKind::Panic),
+        Some(EventNegotiation::LegacyDowngradeRequired)
+    );
+
+    // Host honoring LegacyDowngradeRequired converts Panic -> legacy CC 120 (All Sound Off)
+    // and both active fan-out sinks receive it cleanly.
+    let downgraded = EventKind::Panic.into_legacy_midi();
+    assert_eq!(
+        downgraded,
+        EventKind::ControlChange {
+            channel: 0,
+            controller: 120,
+            value: 0,
+        }
+    );
+    mixed_panic_plan
+        .process_with_events(
+            [&silence, &silence],
+            [&mut out_l, &mut out_r],
+            &[manifold_core::events::TimedEvent {
+                offset: 0,
+                node: 10,
+                kind: downgraded,
+            }],
+        )
+        .unwrap();
+    assert_eq!(*panic_occ_log.lock().unwrap(), vec![downgraded]);
+    assert_eq!(*occ_no_panic_log.lock().unwrap(), vec![downgraded]);
+}
