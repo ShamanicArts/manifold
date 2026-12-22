@@ -1,0 +1,95 @@
+{
+  "schema_version": "grains_forge_transitions_recipe_v1",
+  "target_pin": "cc42fb66",
+  "forge_phrase_map_ref": {
+    "repo": "mojomast/rizzdaw",
+    "commit": "0fa3bcd9c8dbb4219921ff2e3eb4535491d7a273",
+    "path": "experimental/forge-visual-model/song-sketch/fw253-264-phrase-map.json",
+    "key": "D natural minor",
+    "tempo_bpm": 108,
+    "meter": "4/4",
+    "ppq": 960,
+    "bars": 20,
+    "total_ticks": 76800,
+    "frames_per_bar_48k": 106667,
+    "frames_per_bar_44k1": 98000
+  },
+  "four_transitions": [
+    {
+      "id": "T1_intro_to_phrase_A",
+      "boundary_tick": 7680,
+      "boundary_bar": 3,
+      "focus": "P232 evolving stereo",
+      "onset_rule": "Pre-trigger Granulator by floor(sr / density_hz) frames for beat-locked entry",
+      "sustain_rule": "Sweep position 0.12 -> 0.86 across asymmetric L/R source crop (zero host panner)",
+      "release_rule": "80 ms host cosine fade into exact 0.0e0 rest"
+    },
+    {
+      "id": "T2_phrase_A_to_phrase_B",
+      "boundary_tick": 38400,
+      "boundary_bar": 11,
+      "focus": "P233 source position",
+      "onset_rule": "Hold position 0.15 (warm bowed Dm half) then sweep to 0.85 (bright plucked half)",
+      "sustain_rule": "spray <= 0.08 preserves timbral contrast between source regions",
+      "release_rule": "Cross-hand into denser Phrase B texture"
+    },
+    {
+      "id": "T3_phrase_B_to_turnaround_A7",
+      "boundary_tick": 69120,
+      "boundary_bar": 19,
+      "focus": "P234 density and grain duration ramp",
+      "onset_rule": "Ramp density 10 -> 42 Hz while tightening grain_ms 140 -> 35 ms",
+      "sustain_rule": "Apply density gain trim (1 / sqrt(density / 16)) to maintain < 0.90 peak headroom",
+      "release_rule": "Peak lift at end of bar 19 into bar 20 resolution"
+    },
+    {
+      "id": "T4_turnaround_A7_to_release_Dm",
+      "boundary_tick": 72960,
+      "boundary_bar": 20,
+      "focus": "P235 pitch harmony resolution",
+      "onset_rule": "Lift pitch (+7 st fifth / +12 st octave) resolving to 0 st Dm pedal",
+      "sustain_rule": "Slow grain_ms 110 ms, density 14 Hz for transparent cadence tail",
+      "release_rule": "80 ms host cosine fade to exact 0.0e0 before tick 76800"
+    }
+  ],
+  "safe_performance_ranges_p241": {
+    "grain_ms": { "safe": [25.0, 220.0], "hard": [10.0, 500.0], "unit": "ms" },
+    "density_hz": { "safe": [6.0, 44.0], "hard": [1.0, 60.0], "unit": "Hz" },
+    "position": { "safe": [0.05, 0.95], "hard": [0.0, 1.0], "unit": "normalized" },
+    "pitch_st": { "safe": [-12.0, 12.0], "hard": [-24.0, 24.0], "unit": "semitones" },
+    "spray": { "safe": [0.0, 0.35], "hard": [0.0, 1.0], "unit": "normalized" },
+    "wet_mix": { "safe": [0.0, 1.0], "hard": [0.0, 1.0], "unit": "normalized" },
+    "output_trim": { "safe": [0.25, 0.85], "unit": "linear gain" }
+  },
+  "visualization_feasibility_p240": {
+    "supported_on_cc42fb66": [
+      "Granulator::snapshot_active_grains(&mut out) — bounded, lock-free, 0 audio-thread allocations",
+      "Reports exact active count and per-grain normalized source position, Hann envelope amplitude, pitch ratio, and stereo pan"
+    ],
+    "explicit_gaps_if_needed_later": [
+      "No per-grain monotonic grain_id or source_generation tag inside ActiveGrainSnapshot (UI interpolates trails by slot or source swap generation tracked in host)",
+      "No built-in peak/RMS ring inside Granulator (host meters output block directly)"
+    ],
+    "recommended_current_pin_approach": "Poll Granulator::snapshot_active_grains into a fixed stack array (e.g. [ActiveGrainSnapshot; 32]) on a 30–60 Hz UI cadence; pair with host-side source_generation counter for instant visual swap cues."
+  },
+  "studio_integration_recommendations_p243": {
+    "immediate_on_cc42fb66": [
+      "Pre-compensate Granulator beat-locked cues by floor(sr / density_hz) frames when using GranulatorBehavior::default()",
+      "Use host 80 ms cosine release gate for exact 0.0e0 rest boundaries instead of waiting on 10 ms asymptotic wetMix tail",
+      "Use PluckedString exciter input (-16 dB send) for sympathetic open-string resonance without waiting on new DSP APIs",
+      "Keep live_forge combined backing recipes split per foundation layer to stay well under the 64 MiB CLI backing budget"
+    ],
+    "high_value_pin_bump_candidates": [
+      "Promote P59 Granulator hot-loop optimization (~1.84x faster, bit-exact under default behavior) when ready to bump cc42fb66",
+      "Expose GranulatorBehavior::immediate_first_grain option when host wants zero-latency cold onset without pre-roll compensation"
+    ]
+  },
+  "fallbacks": [
+    "mono_fold",
+    "narrow_range",
+    "lower_polyphony",
+    "rest_first_variant",
+    "pitched_pickup_transition",
+    "rest_first_transition"
+  ]
+}
