@@ -45,4 +45,5 @@ pub mod wavefolder;
 pub mod waveshaper;
 
 pub mod pack;
+pub mod presentation;
 pub use pack::register_all;
