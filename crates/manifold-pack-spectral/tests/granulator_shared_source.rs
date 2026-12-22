@@ -3,7 +3,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use manifold_pack_spectral::granulator::{
-    DEFAULTS, GranularSourceError, Granulator, GranulatorBehavior, SharedStereoSource,
+    DEFAULTS, GrainSnapshot, GranularSourceError, Granulator, GranulatorBehavior, MAX_GRAINS,
+    SharedStereoSource,
 };
 
 struct CountingAlloc;
@@ -596,4 +597,102 @@ fn region_crop_containment_short_sources_empty_reversed_stale_shrink_and_try_ins
     assert!(!g.set_parameter(3, f32::INFINITY));
     assert!(!g.set_parameter(9, f32::NEG_INFINITY));
     assert!(!g.load_stereo(vec![0.0, 0.0, f32::NAN, 0.0], rate));
+}
+
+#[test]
+fn bounded_active_grain_snapshot_uses_full_buffer_coordinates_with_zero_allocation() {
+    let rate = 48_000.0;
+    let source = make_test_source(rate, 1000);
+    let mut params = DEFAULTS;
+    params[0] = 100.0; // 100 ms grain = 4800 samples
+    params[1] = 100.0; // 100 grains/s = spawn every 480 samples
+    params[2] = 0.5;
+    params[3] = 0.0;
+    params[4] = 0.4;
+    params[5] = 1.0;
+    params[7] = 0.0; // Hann
+    params[9] = 0.40; // crop [400, 500) within 1000-frame buffer
+    params[10] = 0.50;
+
+    let mut g = Granulator::new_source_only(rate, params, source)
+        .unwrap()
+        .with_behavior(GranulatorBehavior {
+            reset_seed: Some(99),
+            immediate_first_grain: true,
+        });
+
+    let zero = [0.0f32; 256];
+    let mut out_l = [0.0f32; 256];
+    let mut out_r = [0.0f32; 256];
+
+    // Advance 2560 samples (~53 ms): should have ~6 overlapping active grains.
+    for _ in 0..10 {
+        g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+    }
+
+    let active = g.active_grain_count();
+    assert!(
+        (4..=MAX_GRAINS).contains(&active),
+        "expected multiple active grains, got {active}"
+    );
+
+    // 1. Empty slice: safe 0 return, 0 alloc/dealloc.
+    let (n_empty, a0, d0) = measure_no_alloc_or_dealloc(|| g.snapshot_active_grains(&mut []));
+    assert_eq!((n_empty, a0, d0), (0, 0, 0));
+
+    // 2. Short caller slice (len=3): bounded truncation at 3, 0 alloc/dealloc.
+    let mut short = [GrainSnapshot::default(); 3];
+    let (n_short, a1, d1) = measure_no_alloc_or_dealloc(|| g.snapshot_active_grains(&mut short));
+    assert_eq!((n_short, a1, d1), (3, 0, 0));
+
+    // 3. Full 64-entry caller buffer: exact count, full-buffer i/N coordinates in [0.40, 0.50),
+    //    valid normalized_age and envelope, 0 alloc/dealloc.
+    let mut full = [GrainSnapshot::default(); MAX_GRAINS];
+    let (n_full, a2, d2) = measure_no_alloc_or_dealloc(|| g.snapshot_active_grains(&mut full));
+    assert_eq!((n_full, a2, d2), (active, 0, 0));
+
+    for (idx, snap) in full[..n_full].iter().enumerate() {
+        assert!(
+            snap.normalized_position >= 0.40 && snap.normalized_position < 0.50,
+            "grain {idx} normalized_position={} must be in full-buffer [0.40, 0.50)",
+            snap.normalized_position
+        );
+        assert!(
+            (0.0..=1.0).contains(&snap.normalized_age),
+            "grain {idx} age out of range: {}",
+            snap.normalized_age
+        );
+        assert!(
+            (0.0..=1.0).contains(&snap.envelope),
+            "grain {idx} envelope out of range: {}",
+            snap.envelope
+        );
+    }
+
+    // Age advances after another block.
+    let first_age_before = full[0].normalized_age;
+    g.process_planar([&zero, &zero], [&mut out_l, &mut out_r]);
+    let n_after = g.snapshot_active_grains(&mut full);
+    assert!(n_after >= active);
+    assert!(
+        full[0].normalized_age > first_age_before,
+        "grain 0 age must advance: before={first_age_before} after={}",
+        full[0].normalized_age
+    );
+
+    // 4. Empty crop, disabled, and unloaded source-only all report 0 snapshots.
+    assert!(g.set_parameter(9, 0.5));
+    assert!(g.set_parameter(10, 0.5));
+    assert_eq!(g.active_grain_count(), 0);
+    assert_eq!(g.snapshot_active_grains(&mut full), 0);
+
+    assert!(g.set_parameter(9, 0.4));
+    assert!(g.set_parameter(10, 0.5));
+    assert!(g.set_parameter(8, 0.0)); // disabled
+    assert_eq!(g.active_grain_count(), 0);
+    assert_eq!(g.snapshot_active_grains(&mut full), 0);
+
+    let unloaded = Granulator::new_source_only_unloaded(rate, DEFAULTS);
+    assert_eq!(unloaded.active_grain_count(), 0);
+    assert_eq!(unloaded.snapshot_active_grains(&mut full), 0);
 }
