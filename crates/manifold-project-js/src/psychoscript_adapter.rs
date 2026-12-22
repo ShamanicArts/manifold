@@ -76,7 +76,9 @@ pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
     hasher.update(b"\0");
     hasher.update(env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY").as_bytes());
     hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_GIT_REV").as_bytes());
+    hasher.update(env!("MANIFOLD_BUILD_VCS_REV").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_SOURCE_SHA256").as_bytes());
     hasher.update(b"\0");
     hasher.update(std::mem::size_of::<usize>().to_le_bytes());
     hasher.update(if cfg!(target_endian = "little") {

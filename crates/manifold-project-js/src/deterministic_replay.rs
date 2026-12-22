@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::command_scope::{
     CommandAuditEntry, CommandScopeGuard, CommandScopePolicy, EventTimingAudit, ScopeGeneration,
-    ScopeViolation,
+    ScopeViolation, is_note_release_event,
 };
 use crate::{HostCommandKind, ProjectJsRuntime, ScriptError};
 
@@ -102,8 +102,20 @@ impl StampedControllerCall {
     }
 }
 
+/// A scheduled pending event explicitly cancelled before delivery because a
+/// graph or timeline generation advance superseded its issuing generation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CancelledReplayEvent {
+    pub command_id: u64,
+    pub delivery_frame: usize,
+    pub issuing_generation: ScopeGeneration,
+    pub superseded_by: ScopeGeneration,
+    pub event: TimedEvent,
+}
+
 /// Deterministic offline replay output: PCM, digest, accepted/rejected counts,
-/// structured audit trace (with event timing), and last accepted project snapshot.
+/// delivered & explicitly cancelled events, structured audit trace (with event
+/// timing), and last accepted project snapshot.
 #[derive(Clone, Debug)]
 pub struct OfflineReplayResult {
     pub stereo_interleaved: Vec<f32>,
@@ -111,6 +123,7 @@ pub struct OfflineReplayResult {
     pub accepted_commands: usize,
     pub rejected_commands: usize,
     pub delivered_events: Vec<(usize, TimedEvent)>,
+    pub cancelled_events: Vec<CancelledReplayEvent>,
     pub audit_trace: Vec<CommandAuditEntry>,
     pub final_project: Vec<u8>,
 }
@@ -189,8 +202,12 @@ fn pcm_f32le_sha256(samples: &[f32]) -> String {
 
 #[derive(Clone, Copy, Debug)]
 struct ScheduledReplayEvent {
+    command_id: u64,
     delivery_frame: usize,
+    delivery_window: usize,
     order: u64,
+    issuing_generation: ScopeGeneration,
+    event_timing: EventTimingAudit,
     event: TimedEvent,
 }
 
@@ -328,6 +345,7 @@ pub fn run_deterministic_offline_replay(
     let mut right_buf = vec![0.0f32; max_block_frames];
     let mut scheduled_events: Vec<ScheduledReplayEvent> = Vec::new();
     let mut delivered_events: Vec<(usize, TimedEvent)> = Vec::new();
+    let mut cancelled_events: Vec<CancelledReplayEvent> = Vec::new();
     let mut event_order_counter = 0u64;
     let mut sub_events: Vec<TimedEvent> = Vec::new();
 
@@ -360,18 +378,20 @@ pub fn run_deterministic_offline_replay(
                         ));
                     };
                     let cmd_id = command.id;
-                    let (event_timing, event_in_bounds) = match &command.kind {
+                    let (event_timing, event_delivery_window, event_in_bounds) = match &command.kind
+                    {
                         HostCommandKind::Event { event } => {
                             let delivery = sub_start.checked_add(event.offset);
                             let in_bounds = delivery.is_some_and(|d| d < manifest.total_frames);
+                            let delivery_win = delivery.map(|d| d / manifest.window_frames);
                             let timing = EventTimingAudit {
                                 call_frame: sub_start,
                                 event_offset: event.offset,
                                 delivery_frame: delivery.unwrap_or(usize::MAX),
                             };
-                            (Some(timing), in_bounds)
+                            (Some(timing), delivery_win, in_bounds)
                         }
-                        _ => (None, true),
+                        _ => (None, None, true),
                     };
 
                     let scope_ok = if !event_in_bounds {
@@ -383,7 +403,12 @@ pub fn run_deterministic_offline_replay(
                         );
                         Err(ScopeViolation::InvalidEvent)
                     } else {
-                        guard.validate_command_with_timing(&command, generation, event_timing)
+                        guard.validate_command_with_delivery_window(
+                            &command,
+                            generation,
+                            event_timing,
+                            event_delivery_window,
+                        )
                     };
 
                     let accepted = match scope_ok {
@@ -397,17 +422,26 @@ pub fn run_deterministic_offline_replay(
                                 }
                                 HostCommandKind::Event { event } => {
                                     let delivery_frame = sub_start + event.offset;
+                                    let delivery_window = delivery_frame / manifest.window_frames;
                                     let mut probe = *event;
                                     probe.offset = 0;
                                     if prepared.processor.validate_events(&[probe], 1).is_ok() {
                                         event_order_counter += 1;
                                         scheduled_events.push(ScheduledReplayEvent {
+                                            command_id: cmd_id,
                                             delivery_frame,
+                                            delivery_window,
                                             order: event_order_counter,
+                                            issuing_generation: generation,
+                                            event_timing: event_timing.expect("event timing"),
                                             event: *event,
                                         });
                                         true
                                     } else {
+                                        guard.release_delivery_reservation(
+                                            delivery_window,
+                                            is_note_release_event(event.kind),
+                                        );
                                         false
                                     }
                                 }
@@ -448,6 +482,35 @@ pub fn run_deterministic_offline_replay(
                             let _ = guard.validate_ack(cmd_id, ack_gen, applied);
                             if generation != ack_gen {
                                 guard.advance_generation(generation);
+                                // Explicitly cancel and audit every pending event
+                                // issued under a superseded generation so a
+                                // replaced graph reusing the same numeric node ID
+                                // never receives stale pre-replacement events.
+                                scheduled_events.sort_by_key(|ev| (ev.delivery_frame, ev.order));
+                                let mut kept = Vec::with_capacity(scheduled_events.len());
+                                for ev in scheduled_events.drain(..) {
+                                    if ev.issuing_generation != generation {
+                                        guard.release_delivery_reservation(
+                                            ev.delivery_window,
+                                            is_note_release_event(ev.event.kind),
+                                        );
+                                        guard.record_superseded_event(
+                                            ev.command_id,
+                                            ev.issuing_generation,
+                                            Some(ev.event_timing),
+                                        );
+                                        cancelled_events.push(CancelledReplayEvent {
+                                            command_id: ev.command_id,
+                                            delivery_frame: ev.delivery_frame,
+                                            issuing_generation: ev.issuing_generation,
+                                            superseded_by: generation,
+                                            event: ev.event,
+                                        });
+                                    } else {
+                                        kept.push(ev);
+                                    }
+                                }
+                                scheduled_events = kept;
                             }
                             if applied {
                                 accepted_commands += 1;
@@ -485,7 +548,24 @@ pub fn run_deterministic_offline_replay(
                 sub_events.clear();
                 let mut remaining = Vec::with_capacity(scheduled_events.len());
                 for ev in scheduled_events.drain(..) {
-                    if ev.delivery_frame < sub_end {
+                    if ev.issuing_generation != generation {
+                        guard.release_delivery_reservation(
+                            ev.delivery_window,
+                            is_note_release_event(ev.event.kind),
+                        );
+                        guard.record_superseded_event(
+                            ev.command_id,
+                            ev.issuing_generation,
+                            Some(ev.event_timing),
+                        );
+                        cancelled_events.push(CancelledReplayEvent {
+                            command_id: ev.command_id,
+                            delivery_frame: ev.delivery_frame,
+                            issuing_generation: ev.issuing_generation,
+                            superseded_by: generation,
+                            event: ev.event,
+                        });
+                    } else if ev.delivery_frame < sub_end {
                         let mut stamped = ev.event;
                         stamped.offset = ev.delivery_frame - sub_start;
                         sub_events.push(stamped);
@@ -526,6 +606,7 @@ pub fn run_deterministic_offline_replay(
         accepted_commands,
         rejected_commands,
         delivered_events,
+        cancelled_events,
         audit_trace: guard.audit_trace().to_vec(),
         final_project: last_accepted_project,
     })

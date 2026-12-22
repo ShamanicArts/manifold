@@ -1,12 +1,18 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use sha2::{Digest, Sha256};
+
 fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
-    println!("cargo:rerun-if-changed=../../Cargo.lock");
+    let lock_path = manifest_dir.join("../../Cargo.lock");
+    if lock_path.exists() {
+        println!("cargo:rerun-if-changed={}", lock_path.display());
+    }
 
     // 1. Exact compiler version string (`rustc --version`).
     let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
@@ -37,27 +43,184 @@ fn main() {
     println!("cargo:rustc-env=MANIFOLD_BUILD_FEATURES={features_csv}");
 
     // 4. Exact locked psychoscript package version + checksum (when present in workspace Cargo.lock).
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let lock_path = manifest_dir.join("../../Cargo.lock");
     let vm_identity =
         parse_psychoscript_lock(&lock_path).unwrap_or_else(|| "psychoscript-unpinned".into());
     println!("cargo:rustc-env=MANIFOLD_PSYCHOSCRIPT_IDENTITY={vm_identity}");
 
-    // 5. Git build revision (best-effort; falls back cleanly for packaged crate tarballs).
-    let git_rev = Command::new("git")
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .current_dir(&manifest_dir)
+    // 5. Deterministic source-tree SHA-256 over Cargo.toml, build.rs, and sorted src/**/* files.
+    //    Guarantees a reliable, content-addressed build identity even in source archives where
+    //    `.git` metadata is absent.
+    let source_sha256 = hash_crate_sources(&manifest_dir);
+    println!("cargo:rustc-env=MANIFOLD_BUILD_SOURCE_SHA256={source_sha256}");
+
+    // 6. VCS revision with explicit `cargo:rerun-if-changed` on `.git/HEAD`, active branch ref,
+    //    and `packed-refs` so incremental revision-only commits refresh the build fingerprint.
+    //    When Git metadata is absent (source archives / packaged tarballs), binds cleanly to
+    //    `archive:<source_sha256>`.
+    let vcs_rev = resolve_and_watch_git_rev(&manifest_dir)
+        .map(|sha| format!("git:{sha}"))
+        .unwrap_or_else(|| format!("archive:{source_sha256}"));
+    println!("cargo:rustc-env=MANIFOLD_BUILD_VCS_REV={vcs_rev}");
+}
+
+fn hash_crate_sources(manifest_dir: &Path) -> String {
+    let mut files = Vec::new();
+    for fixed in ["Cargo.toml", "build.rs"] {
+        let path = manifest_dir.join(fixed);
+        if path.is_file() {
+            files.push((fixed.to_owned(), path));
+        }
+    }
+    let src_dir = manifest_dir.join("src");
+    if src_dir.is_dir() {
+        println!("cargo:rerun-if-changed={}", src_dir.display());
+        collect_files_sorted(&src_dir, manifest_dir, &mut files);
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut hasher = Sha256::new();
+    for (rel, path) in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        if let Ok(bytes) = fs::read(path) {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+        hasher.update(b"\0");
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn collect_files_sorted(dir: &Path, root: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            println!("cargo:rerun-if-changed={}", path.display());
+            collect_files_sorted(&path, root, out);
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((rel, path));
+        }
+    }
+}
+
+fn resolve_and_watch_git_rev(manifest_dir: &Path) -> Option<String> {
+    let git_dir = find_git_dir(manifest_dir)?;
+    let head_path = git_dir.join("HEAD");
+    if !head_path.is_file() {
+        return None;
+    }
+    println!("cargo:rerun-if-changed={}", head_path.display());
+
+    let common_dir = resolve_git_common_dir(&git_dir);
+    let head_contents = fs::read_to_string(&head_path).ok()?;
+    let trimmed = head_contents.trim();
+
+    if let Some(ref_rel) = trimmed.strip_prefix("ref: ") {
+        let ref_rel = ref_rel.trim();
+        let direct_ref = git_dir.join(ref_rel);
+        let common_ref = common_dir.join(ref_rel);
+        println!("cargo:rerun-if-changed={}", direct_ref.display());
+        if common_ref != direct_ref {
+            println!("cargo:rerun-if-changed={}", common_ref.display());
+        }
+        let packed_refs = common_dir.join("packed-refs");
+        if packed_refs.is_file() {
+            println!("cargo:rerun-if-changed={}", packed_refs.display());
+        }
+        if let Ok(sha) =
+            fs::read_to_string(&direct_ref).or_else(|_| fs::read_to_string(&common_ref))
+        {
+            let sha = sha.trim();
+            if !sha.is_empty() {
+                return Some(sha.to_owned());
+            }
+        }
+        if let Some(sha) = lookup_packed_ref(&packed_refs, ref_rel) {
+            return Some(sha);
+        }
+    } else if !trimmed.is_empty() {
+        return Some(trimmed.to_owned());
+    }
+
+    Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(manifest_dir)
         .output()
         .ok()
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "tarball".into());
-    println!("cargo:rustc-env=MANIFOLD_BUILD_GIT_REV={git_rev}");
 }
 
-fn parse_psychoscript_lock(lock_path: &PathBuf) -> Option<String> {
+fn find_git_dir(start: &Path) -> Option<PathBuf> {
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            return Some(dot_git);
+        }
+        if dot_git.is_file() {
+            let text = fs::read_to_string(&dot_git).ok()?;
+            let raw = text.trim().strip_prefix("gitdir:")?.trim();
+            let candidate = PathBuf::from(raw);
+            return Some(if candidate.is_absolute() {
+                candidate
+            } else {
+                dir.join(candidate)
+            });
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn resolve_git_common_dir(git_dir: &Path) -> PathBuf {
+    let common_file = git_dir.join("commondir");
+    if let Ok(raw) = fs::read_to_string(&common_file) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            return if path.is_absolute() {
+                path
+            } else {
+                git_dir.join(path)
+            };
+        }
+    }
+    git_dir.to_path_buf()
+}
+
+fn lookup_packed_ref(packed_refs: &Path, ref_rel: &str) -> Option<String> {
+    let text = fs::read_to_string(packed_refs).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+            continue;
+        }
+        if let Some((sha, name)) = line.split_once(' ')
+            && name.trim() == ref_rel
+        {
+            return Some(sha.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn parse_psychoscript_lock(lock_path: &Path) -> Option<String> {
     let text = fs::read_to_string(lock_path).ok()?;
     let mut in_pkg = false;
     let mut version = None;
