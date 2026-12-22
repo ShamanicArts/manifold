@@ -85,6 +85,114 @@ pub enum ParamScale {
 }
 
 impl ParamScale {
+    /// Map a physical value in raw factory units to normalized `[0.0, 1.0]`.
+    ///
+    /// Returns `None` for non-finite inputs, reversed/degenerate domains (`!(max > min)`),
+    /// `Logarithmic` with `min <= 0.0`, or `SymmetricCentered` with non-finite/out-of-range
+    /// `center`. Out-of-range finite `value` clamps to `[min, max]` with exact endpoints.
+    pub fn value_to_norm(self, value: f64, min: f64, max: f64) -> Option<f64> {
+        if !value.is_finite() || !min.is_finite() || !max.is_finite() || max <= min {
+            return None;
+        }
+        let clamped = value.clamp(min, max);
+        match self {
+            Self::Linear => {
+                if clamped <= min {
+                    Some(0.0)
+                } else if clamped >= max {
+                    Some(1.0)
+                } else {
+                    Some(((clamped - min) / (max - min)).clamp(0.0, 1.0))
+                }
+            }
+            Self::Logarithmic => {
+                if min <= 0.0 {
+                    return None;
+                }
+                if clamped <= min {
+                    Some(0.0)
+                } else if clamped >= max {
+                    Some(1.0)
+                } else {
+                    Some(((clamped / min).ln() / (max / min).ln()).clamp(0.0, 1.0))
+                }
+            }
+            Self::SymmetricCentered { center } => {
+                let c = f64::from(center);
+                if !c.is_finite() || c < min || c > max {
+                    return None;
+                }
+                if clamped <= min {
+                    Some(0.0)
+                } else if clamped >= max {
+                    Some(1.0)
+                } else if c <= min || c >= max {
+                    Some(((clamped - min) / (max - min)).clamp(0.0, 1.0))
+                } else if clamped == c {
+                    Some(0.5)
+                } else if clamped < c {
+                    Some((0.5 * (clamped - min) / (c - min)).clamp(0.0, 0.5))
+                } else {
+                    Some((0.5 + 0.5 * (clamped - c) / (max - c)).clamp(0.5, 1.0))
+                }
+            }
+        }
+    }
+
+    /// Map normalized `[0.0, 1.0]` back to a physical value in raw factory units.
+    ///
+    /// Exact inverse of [`Self::value_to_norm`], returning `None` on non-finite inputs
+    /// or invalid domains and guaranteeing exact endpoints (`0.0 -> min`, `1.0 -> max`,
+    /// and `0.5 -> center` for interior `SymmetricCentered`).
+    pub fn norm_to_value(self, norm: f64, min: f64, max: f64) -> Option<f64> {
+        if !norm.is_finite() || !min.is_finite() || !max.is_finite() || max <= min {
+            return None;
+        }
+        let k = norm.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => {
+                if k == 0.0 {
+                    Some(min)
+                } else if k == 1.0 {
+                    Some(max)
+                } else {
+                    Some((min + k * (max - min)).clamp(min, max))
+                }
+            }
+            Self::Logarithmic => {
+                if min <= 0.0 {
+                    return None;
+                }
+                if k == 0.0 {
+                    Some(min)
+                } else if k == 1.0 {
+                    Some(max)
+                } else {
+                    Some((min * (max / min).powf(k)).clamp(min, max))
+                }
+            }
+            Self::SymmetricCentered { center } => {
+                let c = f64::from(center);
+                if !c.is_finite() || c < min || c > max {
+                    return None;
+                }
+                if k == 0.0 {
+                    Some(min)
+                } else if k == 1.0 {
+                    Some(max)
+                } else if c <= min || c >= max {
+                    Some((min + k * (max - min)).clamp(min, max))
+                } else if k == 0.5 {
+                    Some(c)
+                } else if k < 0.5 {
+                    Some((min + (k * 2.0) * (c - min)).clamp(min, c))
+                } else {
+                    Some((c + ((k - 0.5) * 2.0) * (max - c)).clamp(c, max))
+                }
+            }
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         match *self {
             Self::Linear => json!({ "kind": "linear" }),
@@ -121,6 +229,55 @@ impl ParamStepHint {
         }
     }
 
+    /// Advance `current` by `delta_steps` strictly in **raw factory parameter units**.
+    ///
+    /// - When `discrete == true`, steps by integer `1.0` and snaps to `[min, max]` integer bounds
+    ///   (choice/toggle/enum indices ignore continuous `coarse`/`fine` fractions).
+    /// - When `discrete == false`, uses `self.fine` (when `fine == true`) or `self.coarse`,
+    ///   falling back to `(max - min) / 1000.0` (fine) or `(max - min) / 100.0` (coarse) when
+    ///   unset, and returning `None` if an explicit hint is non-finite or `<= 0.0`.
+    pub fn apply_step(
+        self,
+        current: f64,
+        delta_steps: i32,
+        fine: bool,
+        min: f64,
+        max: f64,
+        discrete: bool,
+    ) -> Option<f64> {
+        if !current.is_finite() || !min.is_finite() || !max.is_finite() || min > max {
+            return None;
+        }
+        if discrete {
+            let lo = min.ceil();
+            let hi = max.floor();
+            let stepped = current.round() + f64::from(delta_steps);
+            return if lo <= hi {
+                Some(stepped.clamp(lo, hi))
+            } else {
+                Some(stepped.clamp(min, max))
+            };
+        }
+        if max == min {
+            return Some(min);
+        }
+        let explicit = if fine { self.fine } else { self.coarse };
+        let inc = match explicit {
+            Some(v) => {
+                let inc = f64::from(v);
+                if !inc.is_finite() || inc <= 0.0 {
+                    return None;
+                }
+                inc
+            }
+            None => {
+                let div = if fine { 1000.0 } else { 100.0 };
+                (max - min) / div
+            }
+        };
+        Some((current + f64::from(delta_steps) * inc).clamp(min, max))
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "units": STEP_UNITS_RAW_FACTORY,
@@ -128,6 +285,55 @@ impl ParamStepHint {
             "fine": self.fine.map(crate::custom_node::decimal_f64),
         })
     }
+}
+
+/// Fixed lower frequency bound (Hz) for `manifold/eq8`'s 64-bin log response grid.
+pub const EQ8_FIXED_MIN_HZ: f64 = 20.0;
+/// Fixed upper frequency bound (Hz) for `manifold/eq8`'s 64-bin log response grid.
+pub const EQ8_FIXED_MAX_HZ: f64 = 20_000.0;
+
+/// Compute the fixed log-spaced frequency (Hz) for bin `bin` in `0..bins` over `[min_hz, max_hz]`.
+///
+/// Coordinates depend strictly on `(bin, bins, min_hz, max_hz)` and are intentionally decoupled
+/// from host sample-rate Nyquist availability (check [`is_bin_below_nyquist`] separately).
+/// Returns `None` for out-of-range `bin`, `bins == 0`, non-finite bounds, `min_hz <= 0.0`,
+/// or reversed/degenerate `!(max_hz > min_hz)`.
+pub fn log_freq_bin_hz(bin: usize, bins: usize, min_hz: f64, max_hz: f64) -> Option<f64> {
+    if bins == 0
+        || bin >= bins
+        || !min_hz.is_finite()
+        || !max_hz.is_finite()
+        || min_hz <= 0.0
+        || max_hz <= min_hz
+    {
+        return None;
+    }
+    if bins == 1 || bin == 0 {
+        return Some(min_hz);
+    }
+    if bin == bins - 1 {
+        return Some(max_hz);
+    }
+    let t = bin as f64 / (bins - 1) as f64;
+    Some(min_hz * (max_hz / min_hz).powf(t))
+}
+
+/// Map a positive frequency `hz` onto normalized `[0.0, 1.0]` along a log frequency axis `[min_hz, max_hz]`.
+pub fn freq_hz_to_log_norm(hz: f64, min_hz: f64, max_hz: f64) -> Option<f64> {
+    if !hz.is_finite() || hz <= 0.0 {
+        return None;
+    }
+    ParamScale::Logarithmic.value_to_norm(hz, min_hz, max_hz)
+}
+
+/// Returns `true` iff `bin_hz` lies strictly below Nyquist (`sample_rate_hz * 0.5`) with finite
+/// positive inputs, matching `Eq8::response_db_at` availability.
+pub fn is_bin_below_nyquist(bin_hz: f64, sample_rate_hz: f64) -> bool {
+    bin_hz.is_finite()
+        && sample_rate_hz.is_finite()
+        && bin_hz > 0.0
+        && sample_rate_hz > 0.0
+        && bin_hz < sample_rate_hz * 0.5
 }
 
 /// Accessible label for one integer value of a discrete [`CustomParamSpec`].
@@ -1169,5 +1375,169 @@ mod tests {
                 kind: "hologram_v9".into(),
             }
         );
+    }
+
+    #[test]
+    fn scale_helpers_pin_endpoints_domains_and_roundtrips() {
+        // Linear endpoints, clamp, and round-trip
+        assert_eq!(ParamScale::Linear.value_to_norm(0.0, 0.0, 1.0), Some(0.0));
+        assert_eq!(ParamScale::Linear.value_to_norm(1.0, 0.0, 1.0), Some(1.0));
+        assert_eq!(ParamScale::Linear.value_to_norm(-5.0, 0.0, 1.0), Some(0.0));
+        assert_eq!(ParamScale::Linear.value_to_norm(5.0, 0.0, 1.0), Some(1.0));
+        assert_eq!(
+            ParamScale::Linear.norm_to_value(0.0, 10.0, 20.0),
+            Some(10.0)
+        );
+        assert_eq!(
+            ParamScale::Linear.norm_to_value(1.0, 10.0, 20.0),
+            Some(20.0)
+        );
+        assert_eq!(
+            ParamScale::Linear.norm_to_value(-0.5, 10.0, 20.0),
+            Some(10.0)
+        );
+        assert_eq!(
+            ParamScale::Linear.norm_to_value(1.5, 10.0, 20.0),
+            Some(20.0)
+        );
+
+        // Logarithmic requires min > 0, pins endpoints, and round-trips cleanly
+        assert_eq!(ParamScale::Logarithmic.value_to_norm(0.5, 0.0, 1.0), None);
+        assert_eq!(ParamScale::Logarithmic.value_to_norm(0.5, -1.0, 1.0), None);
+        assert_eq!(ParamScale::Logarithmic.norm_to_value(0.5, 0.0, 1.0), None);
+        assert_eq!(
+            ParamScale::Logarithmic.value_to_norm(20.0, 20.0, 20_000.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            ParamScale::Logarithmic.value_to_norm(20_000.0, 20.0, 20_000.0),
+            Some(1.0)
+        );
+        assert_eq!(
+            ParamScale::Logarithmic.norm_to_value(0.0, 20.0, 20_000.0),
+            Some(20.0)
+        );
+        assert_eq!(
+            ParamScale::Logarithmic.norm_to_value(1.0, 20.0, 20_000.0),
+            Some(20_000.0)
+        );
+        for hz in [20.0, 63.245553, 200.0, 1000.0, 6324.5553, 20_000.0] {
+            let t = ParamScale::Logarithmic
+                .value_to_norm(hz, 20.0, 20_000.0)
+                .unwrap();
+            let back = ParamScale::Logarithmic
+                .norm_to_value(t, 20.0, 20_000.0)
+                .unwrap();
+            assert!((back - hz).abs() < 1e-6);
+        }
+
+        // SymmetricCentered pins min->0.0, center->0.5, max->1.0, and asymmetric centers
+        let sym = ParamScale::SymmetricCentered { center: 0.0 };
+        assert_eq!(sym.value_to_norm(-24.0, -24.0, 24.0), Some(0.0));
+        assert_eq!(sym.value_to_norm(0.0, -24.0, 24.0), Some(0.5));
+        assert_eq!(sym.value_to_norm(24.0, -24.0, 24.0), Some(1.0));
+        assert_eq!(sym.norm_to_value(0.5, -24.0, 24.0), Some(0.0));
+        let asym = ParamScale::SymmetricCentered { center: 1.0 };
+        assert_eq!(asym.value_to_norm(1.0, 0.0, 4.0), Some(0.5));
+        assert_eq!(asym.norm_to_value(0.25, 0.0, 4.0), Some(0.5));
+        assert_eq!(asym.norm_to_value(0.75, 0.0, 4.0), Some(2.5));
+        assert_eq!(
+            ParamScale::SymmetricCentered { center: 50.0 }.value_to_norm(0.0, -24.0, 24.0),
+            None
+        );
+
+        // Non-finite, reversed, and degenerate domains return None
+        for scale in [
+            ParamScale::Linear,
+            ParamScale::Logarithmic,
+            ParamScale::SymmetricCentered { center: 5.0 },
+        ] {
+            assert_eq!(scale.value_to_norm(f64::NAN, 1.0, 10.0), None);
+            assert_eq!(scale.value_to_norm(5.0, f64::INFINITY, 10.0), None);
+            assert_eq!(scale.value_to_norm(5.0, 10.0, 1.0), None);
+            assert_eq!(scale.value_to_norm(5.0, 5.0, 5.0), None);
+            assert_eq!(scale.norm_to_value(f64::NAN, 1.0, 10.0), None);
+            assert_eq!(scale.norm_to_value(0.5, 10.0, 1.0), None);
+            assert_eq!(scale.norm_to_value(0.5, 5.0, 5.0), None);
+        }
+    }
+
+    #[test]
+    fn step_hint_and_fixed_eq8_frequency_grid_separate_nyquist() {
+        // Continuous raw factory units (coarse vs fine)
+        let step = ParamStepHint::new(0.05, 0.005);
+        let c = step.apply_step(0.5, 1, false, 0.0, 1.0, false).unwrap();
+        assert!((c - 0.55).abs() < 1e-6);
+        let f = step.apply_step(0.5, -2, true, 0.0, 1.0, false).unwrap();
+        assert!((f - 0.49).abs() < 1e-6);
+        assert_eq!(step.apply_step(0.98, 5, false, 0.0, 1.0, false), Some(1.0));
+        assert_eq!(
+            ParamStepHint {
+                coarse: Some(0.0),
+                fine: Some(f32::NAN)
+            }
+            .apply_step(0.5, 1, false, 0.0, 1.0, false),
+            None
+        );
+
+        // Discrete / choice integer stepping ignores fractional hints and clamps to [min, max]
+        assert_eq!(
+            ParamStepHint::NONE.apply_step(0.0, 1, false, 0.0, 4.0, true),
+            Some(1.0)
+        );
+        assert_eq!(
+            ParamStepHint::NONE.apply_step(3.0, 5, true, 0.0, 4.0, true),
+            Some(4.0)
+        );
+        assert_eq!(
+            ParamStepHint::NONE.apply_step(1.0, -5, false, 0.0, 4.0, true),
+            Some(0.0)
+        );
+        assert_eq!(
+            ParamStepHint::NONE.apply_step(0.0, 1, false, 4.0, 0.0, true),
+            None
+        );
+
+        // Fixed EQ8 64-bin grid endpoints & exact decade ticks (independent of sample rate!)
+        assert_eq!(
+            log_freq_bin_hz(0, 64, EQ8_FIXED_MIN_HZ, EQ8_FIXED_MAX_HZ),
+            Some(20.0)
+        );
+        assert_eq!(
+            log_freq_bin_hz(63, 64, EQ8_FIXED_MIN_HZ, EQ8_FIXED_MAX_HZ),
+            Some(20_000.0)
+        );
+        assert!(
+            (log_freq_bin_hz(21, 64, EQ8_FIXED_MIN_HZ, EQ8_FIXED_MAX_HZ).unwrap() - 200.0).abs()
+                < 1e-9
+        );
+        assert!(
+            (log_freq_bin_hz(42, 64, EQ8_FIXED_MIN_HZ, EQ8_FIXED_MAX_HZ).unwrap() - 2_000.0).abs()
+                < 1e-9
+        );
+        assert_eq!(
+            log_freq_bin_hz(64, 64, EQ8_FIXED_MIN_HZ, EQ8_FIXED_MAX_HZ),
+            None
+        );
+        assert_eq!(
+            log_freq_bin_hz(0, 0, EQ8_FIXED_MIN_HZ, EQ8_FIXED_MAX_HZ),
+            None
+        );
+        assert_eq!(log_freq_bin_hz(0, 64, 0.0, EQ8_FIXED_MAX_HZ), None);
+        assert_eq!(log_freq_bin_hz(0, 64, 20_000.0, 20.0), None);
+
+        assert_eq!(freq_hz_to_log_norm(20.0, 20.0, 20_000.0), Some(0.0));
+        assert_eq!(freq_hz_to_log_norm(20_000.0, 20.0, 20_000.0), Some(1.0));
+        assert!((freq_hz_to_log_norm(200.0, 20.0, 20_000.0).unwrap() - (1.0 / 3.0)).abs() < 1e-12);
+        assert_eq!(freq_hz_to_log_norm(0.0, 20.0, 20_000.0), None);
+        assert_eq!(freq_hz_to_log_norm(-10.0, 20.0, 20_000.0), None);
+
+        // Sample-rate Nyquist availability checked separately from fixed grid coordinates
+        let f63 = log_freq_bin_hz(63, 64, EQ8_FIXED_MIN_HZ, EQ8_FIXED_MAX_HZ).unwrap();
+        assert!(is_bin_below_nyquist(f63, 48_000.0));
+        assert!(is_bin_below_nyquist(f63, 44_100.0));
+        assert!(!is_bin_below_nyquist(f63, 40_000.0));
+        assert!(!is_bin_below_nyquist(f63, 24_000.0));
+        assert!(!is_bin_below_nyquist(f64::NAN, 48_000.0));
     }
 }
