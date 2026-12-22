@@ -1249,4 +1249,353 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn pdc_zero_delay_is_identity_and_route_growth_rejects_cleanly() {
+        use crate::graph::DelayAligner;
+
+        // 1. Direct stereo & 4-channel FOA DelayAligner transition 257 -> 0 must
+        // output identity immediately (never 258-sample-old ring data).
+        for channels in [2usize, 4usize] {
+            let mut aligner = DelayAligner::new(channels, 257, 64);
+            let mut prime = vec![0.0f32; channels * 64];
+            for ch in 0..channels {
+                prime[ch * 64] = (ch + 1) as f32 * 10.0;
+            }
+            // Prime 5 blocks (320 samples) so ring holds non-zero values at every slot.
+            for _ in 0..5 {
+                aligner.process_planar(&prime, 64, 64, 64);
+            }
+            // Transition 257 -> 0: next sample must equal current input bit-for-bit.
+            assert!(aligner.set_delay(0));
+            assert!(!aligner.set_delay(258)); // growth beyond capacity rejected!
+            let mut probe = vec![0.0f32; channels * 16];
+            for ch in 0..channels {
+                for i in 0..16 {
+                    probe[ch * 16 + i] = (ch + 1) as f32 + (i as f32) * 0.01;
+                }
+            }
+            aligner.process_planar(&probe, 16, 16, 16);
+            let out = aligner.output_packed(16);
+            for ch in 0..channels {
+                for i in 0..16 {
+                    let expected = probe[ch * 16 + i];
+                    let got = out[ch * 16 + i];
+                    assert!(
+                        (got - expected).abs() < 1e-6,
+                        "ch={ch} i={i} 257->0 identity failed: expected {expected}, got {got}"
+                    );
+                }
+            }
+        }
+
+        // 2. Patchable live route enabling a 257-sample latency node in parallel with
+        // an unaligned 0-latency branch must reject with RouteChangeUnavailable
+        // instead of silently misaligning, and leave latency/tail untouched.
+        struct LatentNode(usize);
+        impl CustomNode for LatentNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                let inp = ctx.input_audio(0);
+                if let (Some([il, ir]), Some([ol, or])) = (inp, ctx.output_audio(0)) {
+                    ol[..f].copy_from_slice(&il[..f]);
+                    or[..f].copy_from_slice(&ir[..f]);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                self.0
+            }
+        }
+        struct LatentFactory(CustomNodeSpec, usize);
+        impl CustomNodeFactory for LatentFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(LatentNode(self.1)))
+            }
+        }
+
+        let spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat257".into(),
+            display_name: "Lat257".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(LatentFactory((*spec).clone(), 257)).unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                // Initially both Sum2 inputs come from dry InputRaw (0 latency, no aligner).
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 64, true, None, &reg)
+            .unwrap();
+        assert_eq!(plan.latency_samples(), 0);
+        // Connecting latent node 2 into port 0 requires a 257-sample aligner on port 1
+        // that was never preallocated -> must fail cleanly and roll back!
+        assert_eq!(
+            plan.set_route(3, 0, Some(2)),
+            Err(GraphError::RouteChangeUnavailable)
+        );
+        assert_eq!(plan.latency_samples(), 0);
+    }
+
+    #[test]
+    fn refusing_source_does_not_leak_stale_pdc_aligner_history() {
+        struct RefusingPass {
+            refuse: bool,
+        }
+        impl CustomNode for RefusingPass {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                let inp = ctx.input_audio(0);
+                if let (Some([il, ir]), Some([ol, or])) = (inp, ctx.output_audio(0)) {
+                    ol[..f].copy_from_slice(&il[..f]);
+                    or[..f].copy_from_slice(&ir[..f]);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn transfer_state_from(&mut self, _: &mut dyn CustomNode, _: &[f32]) -> bool {
+                !self.refuse
+            }
+        }
+        struct RefusingFactory(CustomNodeSpec, bool);
+        impl CustomNodeFactory for RefusingFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn capabilities(&self) -> manifold_node::custom_node::NodeCapabilities {
+                manifold_node::custom_node::NodeCapabilities {
+                    transfers_live_state: true,
+                    ..manifold_node::custom_node::NodeCapabilities::NONE
+                }
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(RefusingPass { refuse: self.1 }))
+            }
+        }
+        struct Lat4;
+        impl CustomNode for Lat4 {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    ol[..f].fill(0.0);
+                    or[..f].fill(0.0);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                4
+            }
+        }
+        struct Lat4Factory(CustomNodeSpec);
+        impl CustomNodeFactory for Lat4Factory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(Lat4))
+            }
+        }
+
+        let src_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/refusing-src".into(),
+            display_name: "Refusing Src".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let lat_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat4".into(),
+            display_name: "Lat4".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg_old = NodeRegistry::new();
+        reg_old
+            .register(RefusingFactory((*src_spec).clone(), false))
+            .unwrap();
+        reg_old.register(Lat4Factory((*lat_spec).clone())).unwrap();
+
+        let mut reg_new = NodeRegistry::new();
+        reg_new
+            .register(RefusingFactory((*src_spec).clone(), true))
+            .unwrap();
+        reg_new.register(Lat4Factory((*lat_spec).clone())).unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: src_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: lat_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+
+        let mut old_plan = graph
+            .compile_with_registry(48_000.0, 16, false, None, &reg_old)
+            .unwrap();
+        let mut new_plan = graph
+            .compile_with_registry(48_000.0, 16, false, None, &reg_new)
+            .unwrap();
+
+        // Prime old_plan's aligner on port 0 of Sum2 with 1.0.
+        let ones = [1.0f32; 8];
+        let mut ol = [0.0f32; 8];
+        let mut or = [0.0f32; 8];
+        old_plan.process([&ones, &ones], [&mut ol, &mut or]);
+
+        // Transfer into new_plan where node 2 refuses transfer -> Sum2's port 0 aligner
+        // MUST stay zeroed rather than inheriting stale 1.0 samples from old_plan!
+        new_plan.transfer_live_state_from(&mut old_plan);
+        let zeros = [0.0f32; 4];
+        let mut nl = [0.0f32; 4];
+        let mut nr = [0.0f32; 4];
+        new_plan.process([&zeros, &zeros], [&mut nl, &mut nr]);
+        assert_eq!(nl, [0.0, 0.0, 0.0, 0.0]);
+    }
 }

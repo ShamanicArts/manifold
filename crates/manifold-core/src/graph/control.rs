@@ -408,15 +408,101 @@ impl ExecutionPlan {
                 bus.write = old_bus.write;
             }
         }
-        // Transfer matching PDC delay-aligner histories across live graph swaps
-        // so high-latency parallel branches do not drop out or click on edits.
+        // Pack and third-party nodes that declare `transfers_live_state` carry
+        // their bounded processing history through the generic CustomNode port.
+        // Track per-node continuity in preallocated `resource_match_scratch`
+        // (zero allocations, O(N log N) via `find_node`) so downstream PDC
+        // aligners only inherit ring history when their upstream feed and
+        // source kernel actually stayed continuous.
+        let mut continuity = std::mem::take(&mut self.resource_match_scratch);
+        continuity.resize(self.nodes.len(), false);
+        continuity.fill(false);
+
         for index in 0..self.nodes.len() {
             let Some(old_id) = previous_id(self.nodes[index].id) else {
                 continue;
             };
-            let Some(old_index) = previous.nodes.iter().position(|old| old.id == old_id) else {
+            let Some(old_index) = previous.find_node(old_id) else {
                 continue;
             };
+            let same_kind = std::mem::discriminant(&self.nodes[index].kernel)
+                == std::mem::discriminant(&previous.nodes[old_index].kernel);
+            if !same_kind {
+                continue;
+            }
+            let feeds_continuous =
+                self.nodes[index]
+                    .input_signals
+                    .iter()
+                    .enumerate()
+                    .all(|(port, signal)| {
+                        if !matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics) {
+                            return true;
+                        }
+                        match (
+                            self.nodes[index].sources[port],
+                            previous.nodes[old_index]
+                                .sources
+                                .get(port)
+                                .copied()
+                                .flatten(),
+                        ) {
+                            (None, None) => true,
+                            (Some((src, out_port)), Some((old_src, old_out_port))) => {
+                                src < index
+                                    && continuity[src]
+                                    && out_port == old_out_port
+                                    && previous_id(self.nodes[src].id)
+                                        == Some(previous.nodes[old_src].id)
+                            }
+                            _ => false,
+                        }
+                    });
+            let mut node_ok = feeds_continuous;
+            let accepts_midi = match &self.nodes[index].kernel {
+                Kernel::Custom { spec, caps, .. } if caps.transfers_live_state => {
+                    Some(spec.accepts_midi())
+                }
+                Kernel::Custom { spec, .. } => {
+                    if let Kernel::Custom { spec: old_spec, .. } = &previous.nodes[old_index].kernel
+                    {
+                        node_ok &= spec.type_id == old_spec.type_id;
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(needs_midi) = accepts_midi {
+                let midi_ok =
+                    !needs_midi || self.midi_history_matches(index, previous, &previous_id);
+                if midi_ok
+                    && let (
+                        Kernel::Custom {
+                            node: next,
+                            spec: next_spec,
+                            ..
+                        },
+                        Kernel::Custom {
+                            node: old,
+                            spec: old_spec,
+                            ..
+                        },
+                    ) = (
+                        &mut self.nodes[index].kernel,
+                        &mut previous.nodes[old_index].kernel,
+                    )
+                    && next_spec.type_id == old_spec.type_id
+                {
+                    let ok = next.transfer_state_from(old.as_mut(), &[]);
+                    transferred += usize::from(ok);
+                    node_ok &= ok;
+                } else {
+                    node_ok = false;
+                }
+            }
+            // Transfer matching PDC delay-aligner histories only for edges whose
+            // upstream source stayed continuous (never inherit stale audio from
+            // a refusing or replaced source node).
             let port_count = self.nodes[index]
                 .input_aligners
                 .len()
@@ -428,7 +514,9 @@ impl ExecutionPlan {
                 ) else {
                     continue;
                 };
-                if out_port != old_out_port
+                if src >= index
+                    || !continuity[src]
+                    || out_port != old_out_port
                     || previous_id(self.nodes[src].id) != Some(previous.nodes[old_src].id)
                 {
                     continue;
@@ -440,42 +528,9 @@ impl ExecutionPlan {
                     next_aligner.transfer_state_from(old_aligner);
                 }
             }
+            continuity[index] = node_ok;
         }
-        // Pack and third-party nodes that declare `transfers_live_state` carry
-        // their bounded processing history through the generic CustomNode port.
-        for index in 0..self.nodes.len() {
-            let accepts_midi = match &self.nodes[index].kernel {
-                Kernel::Custom { spec, caps, .. } if caps.transfers_live_state => {
-                    spec.accepts_midi()
-                }
-                _ => continue,
-            };
-            if accepts_midi && !self.midi_history_matches(index, previous, &previous_id) {
-                continue;
-            }
-            let Some(old_id) = previous_id(self.nodes[index].id) else {
-                continue;
-            };
-            let Some(old) = previous.nodes.iter_mut().find(|old| old.id == old_id) else {
-                continue;
-            };
-            if let (
-                Kernel::Custom {
-                    node: next,
-                    spec: next_spec,
-                    ..
-                },
-                Kernel::Custom {
-                    node: old,
-                    spec: old_spec,
-                    ..
-                },
-            ) = (&mut self.nodes[index].kernel, &mut old.kernel)
-                && next_spec.type_id == old_spec.type_id
-            {
-                transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
-            }
-        }
+        self.resource_match_scratch = continuity;
         // Every voice must own its old state before any transform emits a
         // candidate parameter's held-note off/on remap into the new graph.
         for index in 0..self.nodes.len() {
@@ -820,12 +875,39 @@ impl ExecutionPlan {
         } else {
             None
         };
+        let prev_edge_id = self.nodes[target_index].sources[port]
+            .map(|(src_idx, out_port)| (self.nodes[src_idx].id, out_port));
         let feedback = matches!(self.nodes[target_index].kernel, Kernel::CvFeedback);
         if !feedback && source_index.is_some_and(|(index, _)| index >= target_index) {
             self.reorder_for_route(target_index, port, source_index)?;
         } else {
             self.nodes[target_index].sources[port] = source_index;
         }
+        self.refresh_active_liveness();
+        if let Err(err) = self.recompute_latency_and_tail() {
+            // Roll back the edge when live PDC alignment cannot fit inside
+            // existing preallocated aligners (caller must recompile off-thread).
+            if let Some(ti) = self.find_node(target) {
+                let restored =
+                    prev_edge_id.and_then(|(sid, op)| self.find_node(sid).map(|i| (i, op)));
+                self.nodes[ti].sources[port] = restored;
+                self.refresh_active_liveness();
+                let _ = self.recompute_latency_and_tail();
+            }
+            return Err(err);
+        }
+        self.has_modulated_nodes = super::compile::refresh_voice_owners_and_sub_block(
+            &mut self.nodes,
+            !self.feedback_buses.is_empty(),
+        );
+        self.demand_active.fill(true);
+        self.node_sleeping.fill(false);
+        self.node_output_silent.fill(false);
+        self.node_silent_samples.fill(0);
+        Ok(())
+    }
+
+    fn refresh_active_liveness(&mut self) {
         for node in &mut self.nodes {
             node.active = false;
             node.refresh_modulated();
@@ -872,16 +954,6 @@ impl ExecutionPlan {
                 break;
             }
         }
-        self.has_modulated_nodes = super::compile::refresh_voice_owners_and_sub_block(
-            &mut self.nodes,
-            !self.feedback_buses.is_empty(),
-        );
-        self.demand_active.fill(true);
-        self.node_sleeping.fill(false);
-        self.node_output_silent.fill(false);
-        self.node_silent_samples.fill(0);
-        self.recompute_latency();
-        Ok(())
     }
 
     /// Verify the proposed edge before moving kernels, then remap stored indices.

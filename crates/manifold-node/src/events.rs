@@ -18,6 +18,7 @@ pub mod note_expression {
     pub const PRESSURE: u32 = 6;
 }
 
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EventKind {
     NoteOn {
@@ -97,10 +98,31 @@ pub struct TimedEvent {
 }
 
 impl EventKind {
+    /// Returns `false` if a typed event carries non-finite or out-of-range
+    /// values (for example `NoteOnId` velocity outside `0.0..=1.0`, or
+    /// non-finite `NoteExpression` / `Control` values).
+    #[inline]
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::NoteOnId { velocity, .. } => {
+                velocity.is_finite() && (0.0..=1.0).contains(&velocity)
+            }
+            Self::NoteExpression { value, .. } => value.is_finite(),
+            Self::Control { value, .. } => value.is_finite(),
+            _ => true,
+        }
+    }
+
     /// Downgrade extended occurrence-ID / float-velocity note events and
     /// `Panic` into their legacy 7-bit MIDI equivalents for core nodes that do
-    /// not track per-note occurrence IDs. `CustomNode::send_event` receives the
-    /// lossless original [`EventKind`] directly.
+    /// not track per-note occurrence IDs. `CustomNode::send_event` and
+    /// `MidiNoteRouter` transforms receive the lossless original [`EventKind`]
+    /// directly.
+    ///
+    /// Note: `Panic` downgrades to MIDI CC 120 (`All Sound Off`, channel 0)
+    /// rather than sustain-preserving CC 123 (`AllNotesOff`). Hosts requiring
+    /// guaranteed per-voice hard silence / Forge transition-fade panic must
+    /// route directly to `Panic`-aware nodes rather than legacy MIDI sinks.
     #[inline]
     pub fn into_legacy_midi(self) -> Self {
         match self {
@@ -122,7 +144,11 @@ impl EventKind {
                 }
             }
             Self::NoteOffId { channel, note, .. } => Self::NoteOff { channel, note },
-            Self::Panic => Self::AllNotesOff,
+            Self::Panic => Self::ControlChange {
+                channel: 0,
+                controller: 120,
+                value: 0,
+            },
             other => other,
         }
     }

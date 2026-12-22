@@ -306,9 +306,7 @@ impl VoiceSynth {
             EventKind::ControlChange { .. }
             | EventKind::ChannelPressure { .. }
             | EventKind::Control { .. }
-            | EventKind::NoteOnId { .. }
-            | EventKind::NoteOffId { .. }
-            | EventKind::Panic => {}
+            | _ => {}
         }
     }
 

@@ -397,12 +397,7 @@ impl SampleInstrument {
                     }
                 }
             }
-            EventKind::ChannelPressure { .. }
-            | EventKind::PolyPressure { .. }
-            | EventKind::NoteExpression { .. }
-            | EventKind::NoteOnId { .. }
-            | EventKind::NoteOffId { .. }
-            | EventKind::Panic => {}
+            EventKind::ChannelPressure { .. } | EventKind::PolyPressure { .. } | _ => {}
         }
     }
 

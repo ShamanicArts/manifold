@@ -50,6 +50,7 @@ fn main() {
                     value,
                 } => println!("expr,{channel},{note},{expression_id},{value}"),
                 EventKind::Control { index, value } => println!("control,{index},{value}"),
+                _ => {}
             }
         }
     };
