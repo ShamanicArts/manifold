@@ -672,12 +672,25 @@ fn describe_core_kind(type_id: &str, engine_version: &str, kind: &NodeKind) -> N
         })
         .collect();
     let capabilities = match kind {
+        NodeKind::MidiInput | NodeKind::MidiOutput | NodeKind::MidiVelocityMapper { .. } => {
+            NodeCapabilities {
+                supports_note_occurrence_id: true,
+                supports_panic: true,
+                supports_note_expression: true,
+                supports_poly_pressure: true,
+                ..NodeCapabilities::NONE
+            }
+        }
         NodeKind::MidiTranspose { .. }
         | NodeKind::MidiNoteFilter { .. }
-        | NodeKind::MidiScaleQuantizer { .. }
-        | NodeKind::MidiVelocityMapper { .. } => NodeCapabilities {
+        | NodeKind::MidiScaleQuantizer { .. } => NodeCapabilities {
             supports_note_occurrence_id: true,
             supports_panic: true,
+            ..NodeCapabilities::NONE
+        },
+        NodeKind::VoiceSynth | NodeKind::VoiceAllocator { .. } => NodeCapabilities {
+            supports_note_expression: true,
+            supports_poly_pressure: true,
             ..NodeCapabilities::NONE
         },
         _ => NodeCapabilities::NONE,
@@ -797,8 +810,9 @@ mod tests {
             Err(CatalogError::UnknownPort { .. })
         ));
 
-        // Capability negotiation: MidiNoteRouter-backed transforms declare native
-        // signed-occurrence and Panic support; legacy 7-bit sinks stay NONE.
+        // Capability negotiation: MidiNoteRouter-backed pitch transforms declare
+        // native signed-occurrence and Panic support, while per-note expression
+        // stays explicitly Unsupported (never implied by occurrence support).
         let transpose = catalog.get("midi-transpose").unwrap();
         assert_eq!(
             transpose.capabilities,
@@ -825,8 +839,39 @@ mod tests {
                 .negotiate_event(crate::events::EventKind::Panic),
             crate::custom_node::EventNegotiation::Native
         );
+        assert_eq!(
+            transpose
+                .capabilities
+                .negotiate_event(crate::events::EventKind::NoteExpression {
+                    channel: 0,
+                    note: 60,
+                    expression_id: crate::events::note_expression::BRIGHTNESS,
+                    value: 0.5,
+                }),
+            crate::custom_node::EventNegotiation::Unsupported
+        );
+        assert_eq!(
+            transpose
+                .capabilities
+                .negotiate_event(crate::events::EventKind::PolyPressure {
+                    channel: 0,
+                    note: 60,
+                    pressure: 90,
+                }),
+            crate::custom_node::EventNegotiation::Unsupported
+        );
+
+        // VoiceSynth supports per-note expression and poly pressure separately
+        // from signed occurrence ownership and Panic.
         let voice_synth = catalog.get("voice-synth").unwrap();
-        assert_eq!(voice_synth.capabilities, NodeCapabilities::NONE);
+        assert_eq!(
+            voice_synth.capabilities,
+            NodeCapabilities {
+                supports_note_expression: true,
+                supports_poly_pressure: true,
+                ..NodeCapabilities::NONE
+            }
+        );
         assert_eq!(
             voice_synth
                 .capabilities
@@ -844,9 +889,30 @@ mod tests {
                 .negotiate_event(crate::events::EventKind::Panic),
             crate::custom_node::EventNegotiation::LegacyDowngradeRequired
         );
+        assert_eq!(
+            voice_synth
+                .capabilities
+                .negotiate_event(crate::events::EventKind::NoteExpression {
+                    channel: 0,
+                    note: 60,
+                    expression_id: crate::events::note_expression::BRIGHTNESS,
+                    value: 0.5,
+                }),
+            crate::custom_node::EventNegotiation::Native
+        );
+        assert_eq!(
+            voice_synth
+                .capabilities
+                .negotiate_event(crate::events::EventKind::PolyPressure {
+                    channel: 0,
+                    note: 60,
+                    pressure: 90,
+                }),
+            crate::custom_node::EventNegotiation::Native
+        );
         let roundtrip_caps =
-            NodeCapabilities::from_json(&transpose.capabilities.to_json()).unwrap();
-        assert_eq!(roundtrip_caps, transpose.capabilities);
+            NodeCapabilities::from_json(&voice_synth.capabilities.to_json()).unwrap();
+        assert_eq!(roundtrip_caps, voice_synth.capabilities);
 
         let second = DescriptorCatalog::try_build(&registry).unwrap();
         assert_eq!(catalog.to_canonical_json(), second.to_canonical_json());
