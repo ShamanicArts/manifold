@@ -1,0 +1,104 @@
+{
+  "schema": "manifold.strings_pattern_grains_performance.v1",
+  "title": "Lantern & Loom (D Dorian, 4 Bars)",
+  "ppq": 960,
+  "bars": 4,
+  "beats_per_bar": 4,
+  "total_ticks": 15360,
+  "sample_rate": 48000,
+  "default_tempo_bpm": 120.0,
+  "contrasting_tempos_bpm": [92.0, 132.0],
+  "humanize": {
+    "seed": 1369948382,
+    "max_tick_jitter": 18,
+    "max_vel_jitter": 9
+  },
+  "strings_patches": {
+    "pluck_open": {
+      "decay": 1.65,
+      "brightness": 0.82,
+      "pick_position": 0.24,
+      "stiffness": 0.10,
+      "bow_pressure": 0.0,
+      "stereo_width": 0.42,
+      "level": 0.85
+    },
+    "pluck_muted": {
+      "decay": 0.28,
+      "brightness": 0.34,
+      "pick_position": 0.44,
+      "stiffness": 0.16,
+      "bow_pressure": 0.0,
+      "stereo_width": 0.30,
+      "level": 0.78
+    },
+    "bow_answer": {
+      "decay": 2.40,
+      "brightness": 0.62,
+      "pick_position": 0.22,
+      "stiffness": 0.08,
+      "bow_pressure": 0.0,
+      "stereo_width": 0.48,
+      "level": 0.82
+    }
+  },
+  "grains_cloud": {
+    "grain_size_ms": 72.0,
+    "density_hz": 28.0,
+    "position_start": 0.22,
+    "position_end": 0.68,
+    "pitch_semitones_section_a": 12.0,
+    "pitch_semitones_section_b": 0.0,
+    "spray": 0.24,
+    "wet_mix": 1.0,
+    "window_mode": 0,
+    "immediate_first_grain": false,
+    "crop_a_frames_48k": [12000, 45600],
+    "crop_b_frames_48k": [132000, 165600],
+    "rest_swap_tick": 10560,
+    "host_pan_sweep": [-0.65, 0.65]
+  },
+  "melody_events": [
+    { "tick": 0, "duration_ticks": 480, "midi_note": 62, "velocity": 104, "patch": "pluck_open" },
+    { "tick": 480, "duration_ticks": 480, "midi_note": 65, "velocity": 88, "patch": "pluck_open" },
+    { "tick": 960, "duration_ticks": 480, "midi_note": 69, "velocity": 96, "patch": "pluck_open" },
+    { "tick": 1440, "duration_ticks": 480, "midi_note": 67, "velocity": 68, "patch": "pluck_muted" },
+    { "tick": 1920, "duration_ticks": 480, "midi_note": 67, "velocity": 0, "patch": "release_rest" },
+    { "tick": 2400, "duration_ticks": 480, "midi_note": 64, "velocity": 92, "patch": "pluck_open" },
+    { "tick": 2880, "duration_ticks": 720, "midi_note": 62, "velocity": 110, "patch": "pluck_open" },
+    { "tick": 3840, "duration_ticks": 720, "midi_note": 69, "velocity": 102, "patch": "pluck_open" },
+    { "tick": 4560, "duration_ticks": 240, "midi_note": 69, "velocity": 0, "patch": "handoff_tail" },
+    { "tick": 7680, "duration_ticks": 240, "midi_note": 74, "velocity": 106, "patch": "pluck_open" },
+    { "tick": 7920, "duration_ticks": 240, "midi_note": 72, "velocity": 84, "patch": "pluck_muted" },
+    { "tick": 8160, "duration_ticks": 240, "midi_note": 69, "velocity": 94, "patch": "pluck_open" },
+    { "tick": 8400, "duration_ticks": 240, "midi_note": 67, "velocity": 76, "patch": "pluck_muted" },
+    { "tick": 8640, "duration_ticks": 480, "midi_note": 65, "velocity": 100, "patch": "pluck_open" },
+    { "tick": 9120, "duration_ticks": 480, "midi_note": 64, "velocity": 82, "patch": "pluck_muted" },
+    { "tick": 9600, "duration_ticks": 720, "midi_note": 62, "velocity": 112, "patch": "pluck_open" },
+    { "tick": 10560, "duration_ticks": 960, "midi_note": 62, "velocity": 0, "patch": "rest_swap" },
+    { "tick": 11520, "duration_ticks": 480, "midi_note": 69, "velocity": 98, "patch": "pluck_open" },
+    { "tick": 12000, "duration_ticks": 480, "midi_note": 72, "velocity": 90, "patch": "pluck_open" },
+    { "tick": 12480, "duration_ticks": 480, "midi_note": 74, "velocity": 114, "patch": "pluck_open" },
+    { "tick": 13440, "duration_ticks": 960, "midi_note": 62, "velocity": 108, "patch": "pluck_open" },
+    { "tick": 14400, "duration_ticks": 960, "midi_note": 62, "velocity": 0, "patch": "final_tail" }
+  ],
+  "pattern_rhythm": {
+    "steps": 16,
+    "pulses": 7,
+    "rotation": 3,
+    "step_ticks": 240,
+    "active_bars": [0, 2, 3],
+    "notes": [50, 57, 50, 55, 57, 50, 62],
+    "velocities": [96, 62, 84, 52, 90, 48, 78],
+    "patch": "pluck_muted"
+  },
+  "bow_phrase": [
+    { "tick": 4800, "midi_note": 57, "bow_pressure": 0.44, "level": 0.78 },
+    { "tick": 5760, "midi_note": 60, "bow_pressure": 0.52, "level": 0.88 },
+    { "tick": 6720, "midi_note": 62, "bow_pressure": 0.48, "level": 0.84 },
+    { "tick": 7200, "midi_note": 62, "bow_pressure": 0.0, "level": 0.84 },
+    { "tick": 11520, "midi_note": 50, "bow_pressure": 0.46, "level": 0.80 },
+    { "tick": 13440, "midi_note": 50, "bow_pressure": 0.34, "level": 0.68 },
+    { "tick": 13920, "midi_note": 50, "bow_pressure": 0.0, "level": 0.68 }
+  ]
+}
