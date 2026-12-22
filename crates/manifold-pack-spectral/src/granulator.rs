@@ -299,8 +299,8 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 #[derive(Clone, Copy)]
 struct Grain {
     active: bool,
-    read_pos: f32,
-    increment: f32,
+    read_pos: f64,
+    increment: f64,
     age: i32,
     length: i32,
 }
@@ -597,7 +597,7 @@ impl Granulator {
         if total_frames == 0 {
             return 0;
         }
-        let inv_total = 1.0 / total_frames as f32;
+        let inv_total = 1.0 / total_frames as f64;
         let mut written = 0usize;
         for grain in &self.grains {
             if !grain.active {
@@ -608,16 +608,17 @@ impl Granulator {
             }
             let frame_pos = if has_source {
                 let (start, end) = region.expect("checked above");
-                let region_len = (end - start) as f32;
+                let region_len = (end - start) as f64;
                 if region_len <= 1.0 {
-                    start as f32
+                    start as f64
                 } else {
-                    start as f32 + (grain.read_pos - start as f32).rem_euclid(region_len)
+                    start as f64 + (grain.read_pos - start as f64).rem_euclid(region_len)
                 }
             } else {
-                grain.read_pos.rem_euclid(total_frames as f32)
+                grain.read_pos.rem_euclid(total_frames as f64)
             };
-            let normalized_position = (frame_pos * inv_total).clamp(0.0, 1.0 - f32::EPSILON);
+            let normalized_position =
+                ((frame_pos * inv_total) as f32).clamp(0.0, 1.0 - f32::EPSILON);
             let normalized_age = (grain.age as f32 / grain.length.max(1) as f32).clamp(0.0, 1.0);
             let envelope = self.envelope(grain, env_mode).clamp(0.0, 1.0);
             out[written] = GrainSnapshot {
@@ -774,11 +775,11 @@ impl Granulator {
                 return;
             };
             let region_len = end - start;
-            let max_offset = region_len.saturating_sub(1) as f32;
+            let max_offset = region_len.saturating_sub(1) as f64;
             (
-                self.current[2] * max_offset,
+                f64::from(self.current[2]) * max_offset,
                 max_offset,
-                start as f32,
+                start as f64,
                 region_len,
             )
         } else {
@@ -786,17 +787,17 @@ impl Granulator {
             // history behind the write head so `position = 0.5` produces live grains
             // immediately instead of reading unwritten zeros for 2 seconds.
             let max_cap = self.captured_frames.min(self.stamps.len()) as i32;
-            let max_offset = (max_cap - length - 1).max(0) as f32;
+            let max_offset = (max_cap - length - 1).max(0) as f64;
             let lag = if max_offset > 0.0 {
-                (self.current[2] * max_offset).clamp(0.0, max_offset)
+                (f64::from(self.current[2]) * max_offset).clamp(0.0, max_offset)
             } else {
                 // Before a full grain has filled, anchor near the start of captured history.
-                (max_cap.saturating_sub(1) as f32 * self.current[2]).max(0.0)
+                (max_cap.saturating_sub(1) as f64 * f64::from(self.current[2])).max(0.0)
             };
             (lag, max_offset.max(1.0), 0.0, 0)
         };
-        let spray_range = self.current[4] * 0.2 * max_offset;
-        let spray = (self.next_float() * 2.0 - 1.0) * spray_range;
+        let spray_range = f64::from(self.current[4]) * 0.2 * max_offset;
+        let spray = (f64::from(self.next_float()) * 2.0 - 1.0) * spray_range;
         let start = region_start + (base + spray).clamp(0.0, max_offset);
         self.grains[index] = Grain {
             active: true,
@@ -804,25 +805,25 @@ impl Granulator {
                 if region_len <= 1 {
                     region_start
                 } else {
-                    region_start + (start - region_start).rem_euclid(region_len as f32)
+                    region_start + (start - region_start).rem_euclid(region_len as f64)
                 }
             } else {
                 // Offset at least `length` behind write head when possible so a forward
                 // grain at pitch=0 reads valid captured samples rather than overtaking write_index.
-                let min_lag = (length as f32).min(self.captured_frames.saturating_sub(1) as f32);
-                self.write_index as f32 - start.max(min_lag)
+                let min_lag = (length as f64).min(self.captured_frames.saturating_sub(1) as f64);
+                self.write_index as f64 - start.max(min_lag)
             },
-            increment: manifold_node::dsp_math::fast_exp2(self.current[3] * (1.0 / 12.0)),
+            increment: 2.0_f64.powf(f64::from(self.current[3]) / 12.0),
             age: 0,
             length,
         };
     }
 
     #[inline(always)]
-    fn read_ring_stereo(&self, pos: f32) -> (f32, f32) {
+    fn read_ring_stereo(&self, pos: f64) -> (f32, f32) {
         let size = self.stamps.len();
         let mask = self.ring_mask;
-        let size_f = size as f32;
+        let size_f = size as f64;
         let mut wrapped = pos;
         if wrapped < 0.0 {
             wrapped += size_f;
@@ -836,7 +837,7 @@ impl Granulator {
             }
         }
         let base = wrapped as usize;
-        let weights = cubic_weights(wrapped - base as f32);
+        let weights = cubic_weights((wrapped - base as f64) as f32);
         let mut out = (0.0, 0.0);
         for (offset, weight) in weights.into_iter().enumerate() {
             let index = (base + mask + offset) & mask;
@@ -850,7 +851,7 @@ impl Granulator {
     }
 
     #[inline(always)]
-    fn read_source_stereo(&self, pos: f32, start: usize, end: usize) -> (f32, f32) {
+    fn read_source_stereo(&self, pos: f64, start: usize, end: usize) -> (f32, f32) {
         let Some(source) = &self.source else {
             return (0.0, 0.0);
         };
@@ -862,9 +863,9 @@ impl Granulator {
         if region_len == 1 {
             return (samples[start * 2], samples[start * 2 + 1]);
         }
-        let rel = (pos - start as f32).rem_euclid(region_len as f32);
+        let rel = (pos - start as f64).rem_euclid(region_len as f64);
         let base = (rel as usize).min(region_len - 1);
-        let weights = cubic_weights((rel - base as f32).clamp(0.0, 1.0));
+        let weights = cubic_weights(((rel - base as f64) as f32).clamp(0.0, 1.0));
         let mut out = (0.0, 0.0);
         for (offset, weight) in weights.into_iter().enumerate() {
             let rel_idx = (base + region_len + offset - 1) % region_len;
@@ -1049,12 +1050,12 @@ impl Granulator {
                 sum_w += env;
                 let grain = &mut self.grains[index];
                 if let Some((start, end)) = active_region {
-                    let region_len = (end - start) as f32;
+                    let region_len = (end - start) as f64;
                     grain.read_pos = if region_len <= 1.0 {
-                        start as f32
+                        start as f64
                     } else {
-                        start as f32
-                            + (grain.read_pos + grain.increment - start as f32)
+                        start as f64
+                            + (grain.read_pos + grain.increment - start as f64)
                                 .rem_euclid(region_len)
                     };
                 } else {
@@ -1224,6 +1225,67 @@ mod tests {
         assert!(
             peak > 0.1,
             "live capture at default position=0.5 must sound within 0.25s, got peak={peak}"
+        );
+    }
+
+    #[test]
+    fn granulator_high_frame_index_at_minus_24_semitones_does_not_freeze() {
+        // Above 2^22 = 4,194,304 frames, f32 ULP is 0.5 > 0.25 (the -24 st increment).
+        // With f64 phase accumulation, playback past frame 4,500,000 advances cleanly.
+        let total_frames = 4_504_096usize;
+        let region_start = 4_500_000usize;
+        let mut interleaved = vec![0.0f32; total_frames * 2];
+        for frame in region_start..total_frames {
+            let phase = (frame - region_start) as f32 * 0.05;
+            let sample = phase.sin();
+            interleaved[frame * 2] = sample;
+            interleaved[frame * 2 + 1] = sample;
+        }
+        let shared =
+            SharedStereoSource::from_interleaved(&interleaved, 48_000.0, 48_000.0, total_frames)
+                .unwrap();
+
+        let r0 = region_start as f32 / total_frames as f32;
+        let mut node = Granulator::new_source_only(
+            48_000.0,
+            [
+                200.0, // grain_ms
+                5.0,   // density
+                0.0,   // position (start of cropped region)
+                -24.0, // pitch = -24 st -> increment = 0.25
+                0.0,   // spray
+                1.0,   // wet_mix
+                0.0,   // freeze
+                4.0,   // rectangular window so waveform directly tracks read_pos
+                1.0,   // enabled
+                r0,    // regionStart >= 4,500,000
+                1.0,   // regionEnd
+            ],
+            shared,
+        )
+        .unwrap()
+        .with_behavior(GranulatorBehavior {
+            reset_seed: Some(1),
+            immediate_first_grain: true,
+        });
+        node.reset();
+
+        let silence = [0.0f32; 128];
+        let mut left = [0.0f32; 128];
+        let mut right = [0.0f32; 128];
+        node.process_planar([&silence, &silence], [&mut left, &mut right]);
+
+        let active = node.grains.iter().find(|g| g.active).expect("active grain");
+        assert!(
+            active.read_pos >= region_start as f64 + 31.0,
+            "grain phase froze instead of advancing by 128 * 0.25 = 32 frames: read_pos={}",
+            active.read_pos
+        );
+        let min_s = left.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_s = left.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_s - min_s > 0.5,
+            "rendered audio froze at constant sample: min={min_s} max={max_s}"
         );
     }
 }

@@ -6,13 +6,32 @@ impl ExecutionPlan {
     /// `CustomNode::validate_parameter` pre-flight check passes before mutating
     /// node state.
     pub fn validate_parameter(&self, node: NodeId, parameter: u32, value: f32) -> bool {
+        self.validate_parameter_for_batch(node, parameter, value, false)
+    }
+
+    /// Pre-flight audio-thread validation for a parameter transaction.
+    ///
+    /// When `multi_edit` is `true`, custom nodes must also declare
+    /// [`NodeCapabilities::supports_atomic_parameter_commit`] so no earlier edit
+    /// in the batch can trigger irreversible DSP or MIDI side effects before a
+    /// later custom setter refuses.
+    pub fn validate_parameter_for_batch(
+        &self,
+        node: NodeId,
+        parameter: u32,
+        value: f32,
+        multi_edit: bool,
+    ) -> bool {
         if !value.is_finite() || self.parameter_target(node, parameter).is_none() {
             return false;
         }
         let Some(index) = self.find_node(node) else {
             return false;
         };
-        if let Kernel::Custom { node, .. } = &self.nodes[index].kernel {
+        if let Kernel::Custom { node, caps, .. } = &self.nodes[index].kernel {
+            if multi_edit && !caps.supports_atomic_parameter_commit {
+                return false;
+            }
             return node.validate_parameter(parameter, value);
         }
         true
@@ -866,22 +885,22 @@ impl ExecutionPlan {
                 input
             };
             let source = |port: usize, channel: usize| -> &[f32] {
-                if let Some(aligner) = current.input_aligners[port].as_ref() {
-                    return aligner.output(channel, frames);
-                }
-                current.sources[port]
-                    .map(|(source, output_port)| {
+                match current.sources[port] {
+                    None => {
+                        &self.silence[channel * self.max_frames..channel * self.max_frames + frames]
+                    }
+                    Some((source, output_port)) => {
+                        if let Some(aligner) = current.input_aligners[port].as_ref() {
+                            return aligner.output(channel, frames);
+                        }
                         let buffer = if output_port == 0 {
                             &scratch_pool[previous[source].scratch_slot]
                         } else {
                             &previous[source].additional_outputs[output_port - 1]
                         };
                         &buffer[channel * self.max_frames..channel * self.max_frames + frames]
-                    })
-                    .unwrap_or(
-                        &self.silence
-                            [channel * self.max_frames..channel * self.max_frames + frames],
-                    )
+                    }
+                }
             };
             // A `partials` input reads the set its producer published this
             // block together with the producer's revision, so a consumer only
@@ -1648,21 +1667,18 @@ impl ExecutionPlan {
                             input_right[port] = &EMPTY_PARTIALS;
                         } else if sig == SignalKind::Ambisonics {
                             let foa_len = frames * crate::FOA_CHANNELS;
-                            input_left[port] =
-                                if let Some(aligner) = current.input_aligners[port].as_ref() {
-                                    aligner.output_packed(frames)
-                                } else {
-                                    current.sources[port]
-                                        .map(|(src, out_port)| {
-                                            if out_port == 0 {
-                                                &previous[src].ambisonics_output[..foa_len]
-                                            } else {
-                                                &previous[src].additional_outputs[out_port - 1]
-                                                    [..foa_len]
-                                            }
-                                        })
-                                        .unwrap_or(&self.silence[..foa_len])
-                                };
+                            input_left[port] = match current.sources[port] {
+                                None => &self.silence[..foa_len],
+                                Some((src, out_port)) => {
+                                    if let Some(aligner) = current.input_aligners[port].as_ref() {
+                                        aligner.output_packed(frames)
+                                    } else if out_port == 0 {
+                                        &previous[src].ambisonics_output[..foa_len]
+                                    } else {
+                                        &previous[src].additional_outputs[out_port - 1][..foa_len]
+                                    }
+                                }
+                            };
                             input_right[port] = silence_slice;
                         } else {
                             input_left[port] = source(port, 0);

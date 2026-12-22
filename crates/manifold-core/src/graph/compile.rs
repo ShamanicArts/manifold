@@ -607,6 +607,8 @@ impl GraphDescription {
         let node_count = nodes.len();
         Ok(ExecutionPlan {
             resource_match_scratch: vec![false; node_count],
+            resource_history_evaluated: false,
+            live_continuity_scratch: vec![false; node_count],
             output_index,
             io: compiled_io,
             route_scratch: patchable.then(|| RouteScratch {

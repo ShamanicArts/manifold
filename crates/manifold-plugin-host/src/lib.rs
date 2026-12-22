@@ -164,14 +164,18 @@ pub struct RuntimeMetaSnapshot {
     pub midi_out_count: u32,
 }
 
-/// Lock-free seqlock-protected container for active runtime scalar metadata.
+/// Lock-free two-channel runtime metadata publisher for main-thread host queries
+/// (CLAP, VST3, AUv3).
 ///
-/// Writers (lifecycle activation / audio-thread swap) publish all fields under
-/// an even/odd sequence counter with zero locks and zero heap allocations.
-/// Readers on host main threads obtain a consistent [`RuntimeMetaSnapshot`]
-/// without ever dereferencing the raw `current` runtime pointer.
-pub struct PublishedRuntimeMeta {
+/// Uses two strictly single-writer seqlock slots (one serialized by
+/// `control_lock` for off-audio lifecycle calls, one wait-free for the single
+/// audio thread) ordered by a monotonic `stamp`. Concurrent writers from
+/// control and audio threads never touch the same seqlock sequence counter, so
+/// writers can never corrupt the counter and readers always obtain a tear-free
+/// [`RuntimeMetaSnapshot`] without dereferencing `current`.
+struct MetaSlot {
     seq: AtomicU64,
+    stamp: AtomicU64,
     valid: AtomicBool,
     latency_samples: AtomicU32,
     tail_samples: AtomicU32,
@@ -179,12 +183,13 @@ pub struct PublishedRuntimeMeta {
     midi_out_count: AtomicU32,
 }
 
-impl PublishedRuntimeMeta {
+impl MetaSlot {
     const INFINITE_TAIL: u32 = u32::MAX;
 
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             seq: AtomicU64::new(0),
+            stamp: AtomicU64::new(0),
             valid: AtomicBool::new(false),
             latency_samples: AtomicU32::new(0),
             tail_samples: AtomicU32::new(Self::INFINITE_TAIL),
@@ -193,65 +198,47 @@ impl PublishedRuntimeMeta {
         }
     }
 
-    /// Update only the published latency value, returning `true` if it changed.
-    pub fn set_latency_samples(&self, latency: usize) -> bool {
-        let clamped = latency.min(u32::MAX as usize) as u32;
+    /// Single-writer seqlock update. Caller MUST guarantee exclusive write
+    /// ownership of this slot.
+    fn write_exclusive(&self, stamp: u64, meta: Option<RuntimeMetaSnapshot>) {
         let seq = self.seq.load(Ordering::Relaxed);
         self.seq.store(seq.wrapping_add(1), Ordering::Release);
         fence(Ordering::Release);
-        let previous = self.latency_samples.swap(clamped, Ordering::Relaxed);
-        fence(Ordering::Release);
-        self.seq.store(seq.wrapping_add(2), Ordering::Release);
-        previous != clamped
-    }
-
-    /// Atomically publish a complete runtime metadata snapshot, returning
-    /// `true` if `latency_samples` changed from the previously published value.
-    pub fn publish(&self, meta: RuntimeMetaSnapshot) -> bool {
-        let seq = self.seq.load(Ordering::Relaxed);
-        self.seq.store(seq.wrapping_add(1), Ordering::Release);
-        fence(Ordering::Release);
-        let previous_latency = self
-            .latency_samples
-            .swap(meta.latency_samples, Ordering::Relaxed);
-        let tail = meta
-            .tail_samples
-            .map(|t| t.min(Self::INFINITE_TAIL - 1))
-            .unwrap_or(Self::INFINITE_TAIL);
-        self.tail_samples.store(tail, Ordering::Relaxed);
-        self.midi_in_count
-            .store(meta.midi_in_count, Ordering::Relaxed);
-        self.midi_out_count
-            .store(meta.midi_out_count, Ordering::Relaxed);
-        self.valid.store(true, Ordering::Relaxed);
-        fence(Ordering::Release);
-        self.seq.store(seq.wrapping_add(2), Ordering::Release);
-        previous_latency != meta.latency_samples
-    }
-
-    /// Mark runtime metadata inactive (called on host deactivation).
-    pub fn clear(&self) {
-        let seq = self.seq.load(Ordering::Relaxed);
-        self.seq.store(seq.wrapping_add(1), Ordering::Release);
-        fence(Ordering::Release);
-        self.valid.store(false, Ordering::Relaxed);
-        self.tail_samples
-            .store(Self::INFINITE_TAIL, Ordering::Relaxed);
-        self.midi_in_count.store(0, Ordering::Relaxed);
-        self.midi_out_count.store(0, Ordering::Relaxed);
+        self.stamp.store(stamp, Ordering::Relaxed);
+        match meta {
+            Some(m) => {
+                self.latency_samples
+                    .store(m.latency_samples, Ordering::Relaxed);
+                let tail = m
+                    .tail_samples
+                    .map(|t| t.min(Self::INFINITE_TAIL - 1))
+                    .unwrap_or(Self::INFINITE_TAIL);
+                self.tail_samples.store(tail, Ordering::Relaxed);
+                self.midi_in_count.store(m.midi_in_count, Ordering::Relaxed);
+                self.midi_out_count
+                    .store(m.midi_out_count, Ordering::Relaxed);
+                self.valid.store(true, Ordering::Relaxed);
+            }
+            None => {
+                self.valid.store(false, Ordering::Relaxed);
+                self.tail_samples
+                    .store(Self::INFINITE_TAIL, Ordering::Relaxed);
+                self.midi_in_count.store(0, Ordering::Relaxed);
+                self.midi_out_count.store(0, Ordering::Relaxed);
+            }
+        }
         fence(Ordering::Release);
         self.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
-    /// Read a tear-free snapshot of active runtime metadata, or `None` when
-    /// inactive.
-    pub fn snapshot(&self) -> Option<RuntimeMetaSnapshot> {
+    fn read_stamped(&self) -> (u64, Option<RuntimeMetaSnapshot>) {
         loop {
             let s1 = self.seq.load(Ordering::Acquire);
             if s1 & 1 != 0 {
                 std::hint::spin_loop();
                 continue;
             }
+            let stamp = self.stamp.load(Ordering::Relaxed);
             let valid = self.valid.load(Ordering::Relaxed);
             let latency_samples = self.latency_samples.load(Ordering::Relaxed);
             let tail_raw = self.tail_samples.load(Ordering::Relaxed);
@@ -260,23 +247,99 @@ impl PublishedRuntimeMeta {
             fence(Ordering::Acquire);
             let s2 = self.seq.load(Ordering::Acquire);
             if s1 == s2 {
-                if !valid {
-                    return None;
-                }
-                return Some(RuntimeMetaSnapshot {
+                let snap = valid.then_some(RuntimeMetaSnapshot {
                     latency_samples,
                     tail_samples: (tail_raw != Self::INFINITE_TAIL).then_some(tail_raw),
                     midi_in_count,
                     midi_out_count,
                 });
+                return (stamp, snap);
             }
             std::hint::spin_loop();
         }
     }
+}
+
+pub struct PublishedRuntimeMeta {
+    next_stamp: AtomicU64,
+    latest_latency: AtomicU32,
+    control_lock: Mutex<()>,
+    control_slot: MetaSlot,
+    audio_in_use: AtomicBool,
+    audio_slot: MetaSlot,
+}
+
+impl PublishedRuntimeMeta {
+    pub const fn new() -> Self {
+        Self {
+            next_stamp: AtomicU64::new(1),
+            latest_latency: AtomicU32::new(0),
+            control_lock: Mutex::new(()),
+            control_slot: MetaSlot::new(),
+            audio_in_use: AtomicBool::new(false),
+            audio_slot: MetaSlot::new(),
+        }
+    }
+
+    /// Update the wait-free latency scalar, returning `true` if it changed.
+    pub fn set_latency_samples(&self, latency: usize) -> bool {
+        let clamped = latency.min(u32::MAX as usize) as u32;
+        let previous = self.latest_latency.swap(clamped, Ordering::AcqRel);
+        previous != clamped
+    }
+
+    /// Off-audio (control/lifecycle) publication serialized by `control_lock`.
+    /// Returns `true` if `latency_samples` changed.
+    pub fn publish_control(&self, meta: RuntimeMetaSnapshot) -> bool {
+        let _guard = self.control_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let stamp = self.next_stamp.fetch_add(1, Ordering::AcqRel);
+        self.control_slot.write_exclusive(stamp, Some(meta));
+        let previous_latency = self
+            .latest_latency
+            .swap(meta.latency_samples, Ordering::AcqRel);
+        previous_latency != meta.latency_samples
+    }
+
+    /// Audio-thread wait-free publication (zero locks on the single audio owner).
+    /// If a misbehaving caller ever invokes this concurrently from a second
+    /// thread, falls back to the serialized control channel rather than
+    /// corrupting the audio seqlock.
+    pub fn publish_audio(&self, meta: RuntimeMetaSnapshot) -> bool {
+        if self.audio_in_use.swap(true, Ordering::Acquire) {
+            return self.publish_control(meta);
+        }
+        let stamp = self.next_stamp.fetch_add(1, Ordering::AcqRel);
+        self.audio_slot.write_exclusive(stamp, Some(meta));
+        self.audio_in_use.store(false, Ordering::Release);
+        let previous_latency = self
+            .latest_latency
+            .swap(meta.latency_samples, Ordering::AcqRel);
+        previous_latency != meta.latency_samples
+    }
+
+    /// Default serialized publication helper (safe from any off-audio thread).
+    pub fn publish(&self, meta: RuntimeMetaSnapshot) -> bool {
+        self.publish_control(meta)
+    }
+
+    /// Mark runtime metadata inactive (called on host deactivation).
+    pub fn clear(&self) {
+        let _guard = self.control_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let stamp = self.next_stamp.fetch_add(1, Ordering::AcqRel);
+        self.control_slot.write_exclusive(stamp, None);
+    }
+
+    /// Read a tear-free snapshot of the most recently published runtime metadata,
+    /// or `None` when inactive.
+    pub fn snapshot(&self) -> Option<RuntimeMetaSnapshot> {
+        let (c_stamp, c_snap) = self.control_slot.read_stamped();
+        let (a_stamp, a_snap) = self.audio_slot.read_stamped();
+        if a_stamp > c_stamp { a_snap } else { c_snap }
+    }
 
     /// Fast wait-free read of the most recently published latency in samples.
     pub fn latency_samples(&self) -> u32 {
-        self.latency_samples.load(Ordering::Acquire)
+        self.latest_latency.load(Ordering::Acquire)
     }
 }
 
@@ -524,8 +587,7 @@ impl<E> GraphHost<E> {
     }
 
     /// Publish a tear-free snapshot of read-only runtime metadata (latency,
-    /// tail, MIDI port counts) so main-thread host queries never dereference
-    /// the raw `current` pointer concurrently with the audio thread.
+    /// tail, MIDI port counts) from the audio thread (wait-free).
     pub fn record_published_runtime_meta(&self, runtime: &GraphRuntime<E>) {
         let meta = RuntimeMetaSnapshot {
             latency_samples: runtime
@@ -537,7 +599,24 @@ impl<E> GraphHost<E> {
             midi_in_count: runtime.midi_nodes.len().max(1) as u32,
             midi_out_count: runtime.midi_out_nodes.len() as u32,
         };
-        if self.runtime_meta.publish(meta) {
+        if self.runtime_meta.publish_audio(meta) {
+            self.latency_changed.store(true, Ordering::Release);
+        }
+    }
+
+    /// Publish runtime metadata from the control/lifecycle thread (serialized).
+    pub fn record_published_runtime_meta_control(&self, runtime: &GraphRuntime<E>) {
+        let meta = RuntimeMetaSnapshot {
+            latency_samples: runtime
+                .prepared
+                .processor
+                .latency_samples()
+                .min(u32::MAX as usize) as u32,
+            tail_samples: runtime.prepared.processor.tail_samples(),
+            midi_in_count: runtime.midi_nodes.len().max(1) as u32,
+            midi_out_count: runtime.midi_out_nodes.len() as u32,
+        };
+        if self.runtime_meta.publish_control(meta) {
             self.latency_changed.store(true, Ordering::Release);
         }
     }
@@ -892,5 +971,105 @@ pub fn same_bus_shape(
         (None, None) => true,
         (Some(a), Some(b)) => a.inputs == b.inputs && a.outputs == b.outputs,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn published_runtime_meta_interleaved_writers_never_tear_or_spin() {
+        let meta = Arc::new(PublishedRuntimeMeta::new());
+        let done = Arc::new(AtomicBool::new(false));
+        let valid_snaps = [
+            RuntimeMetaSnapshot {
+                latency_samples: 64,
+                tail_samples: Some(1024),
+                midi_in_count: 1,
+                midi_out_count: 2,
+            },
+            RuntimeMetaSnapshot {
+                latency_samples: 256,
+                tail_samples: None,
+                midi_in_count: 3,
+                midi_out_count: 4,
+            },
+            RuntimeMetaSnapshot {
+                latency_samples: 512,
+                tail_samples: Some(8192),
+                midi_in_count: 5,
+                midi_out_count: 0,
+            },
+        ];
+
+        std::thread::scope(|scope| {
+            // Control writer 1 hammering publish_control.
+            let m1 = Arc::clone(&meta);
+            let d1 = Arc::clone(&done);
+            let h1 = scope.spawn(move || {
+                for i in 0..4_000 {
+                    m1.publish_control(valid_snaps[i % 2]);
+                }
+                d1.store(true, Ordering::Release);
+            });
+
+            // Control writer 2 hammering publish_control + clear concurrently.
+            let m2 = Arc::clone(&meta);
+            let d2 = Arc::clone(&done);
+            let h2 = scope.spawn(move || {
+                let mut i = 0usize;
+                while !d2.load(Ordering::Acquire) {
+                    if i.is_multiple_of(3) {
+                        m2.clear();
+                    } else {
+                        m2.publish_control(valid_snaps[2]);
+                    }
+                    i += 1;
+                }
+            });
+
+            // Audio-thread writer publishing independently on the wait-free audio slot.
+            let m3 = Arc::clone(&meta);
+            let d3 = Arc::clone(&done);
+            let h3 = scope.spawn(move || {
+                let mut i = 0usize;
+                while !d3.load(Ordering::Acquire) {
+                    m3.publish_audio(valid_snaps[i % 3]);
+                    i += 1;
+                }
+            });
+
+            // Concurrent reader checking every snapshot is internally coherent.
+            let m4 = Arc::clone(&meta);
+            let d4 = Arc::clone(&done);
+            let h4 = scope.spawn(move || {
+                let mut reads = 0usize;
+                while !d4.load(Ordering::Acquire) || reads < 512 {
+                    if let Some(snap) = m4.snapshot() {
+                        assert!(
+                            valid_snaps.contains(&snap),
+                            "torn snapshot observed: {snap:?}"
+                        );
+                    }
+                    let scalar = m4.latency_samples();
+                    assert!(
+                        [0, 64, 256, 512].contains(&scalar),
+                        "invalid scalar latency: {scalar}"
+                    );
+                    reads += 1;
+                }
+            });
+
+            h1.join().unwrap();
+            h2.join().unwrap();
+            h3.join().unwrap();
+            h4.join().unwrap();
+        });
+
+        meta.clear();
+        assert_eq!(meta.snapshot(), None);
     }
 }

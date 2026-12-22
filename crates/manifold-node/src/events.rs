@@ -121,7 +121,7 @@ impl EventKind {
     ///
     /// Note: `Panic` downgrades to MIDI CC 120 (`All Sound Off`, channel 0)
     /// rather than sustain-preserving CC 123 (`AllNotesOff`). Hosts requiring
-    /// guaranteed per-voice hard silence / Forge transition-fade panic must
+    /// guaranteed per-voice hard silence / immediate transition panic must
     /// route directly to `Panic`-aware nodes rather than legacy MIDI sinks.
     #[inline]
     pub fn into_legacy_midi(self) -> Self {

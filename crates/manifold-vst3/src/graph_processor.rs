@@ -832,7 +832,7 @@ impl IComponentTrait for GraphProcessor {
         } else {
             return kResultFalse;
         }
-        self.record_published_runtime_meta(&runtime);
+        self.record_published_runtime_meta_control(&runtime);
         self.latency_changed.store(false, Ordering::Release);
         self.publish_snapshot(&runtime);
         self.current
@@ -2034,6 +2034,27 @@ unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) 
                 };
                 unsafe { out.addEvent(&mut vst_event) };
             }
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                velocity,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+                vst_event.__field0.noteOn = NoteOnEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    tuning: 0.0,
+                    velocity: if velocity.is_finite() {
+                        velocity.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
+                    length: 0,
+                    noteId: note_id,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
             EventKind::NoteOff { channel, note } => {
                 vst_event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
                 vst_event.__field0.noteOff = NoteOffEvent {
@@ -2042,6 +2063,41 @@ unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) 
                     velocity: 0.0,
                     noteId: -1,
                     tuning: 0.0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::NoteOffId {
+                channel,
+                note,
+                note_id,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+                vst_event.__field0.noteOff = NoteOffEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    velocity: 0.0,
+                    noteId: note_id,
+                    tuning: 0.0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::Panic => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 120, // All Sound Off
+                    channel: 0,
+                    value: 0,
+                    value2: 0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::AllNotesOff => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 123, // All Notes Off
+                    channel: 0,
+                    value: 0,
+                    value2: 0,
                 };
                 unsafe { out.addEvent(&mut vst_event) };
             }

@@ -2496,3 +2496,129 @@ fn vst3_bypass_parameter_passes_dry_audio_and_stateless_graph_has_zero_tail() {
     assert_eq!(out_r, in_r);
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
 }
+
+#[test]
+fn vst3_midi_output_emits_note_on_id_note_off_id_and_panic() {
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "midi-input").unwrap();
+    ws.add(5, "midi-output").unwrap();
+    ws.connect(1, "out", 3, "in").unwrap();
+    ws.connect(4, "out", 5, "midi").unwrap();
+    let bytes = ws.to_project_json().unwrap();
+
+    let component = GraphProcessor::new();
+    assert_eq!(component.restore_bytes(bytes), kResultOk);
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 64,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+
+    struct RecordingEvents(std::sync::Mutex<Vec<Event>>);
+    impl Class for RecordingEvents {
+        type Interfaces = (IEventList,);
+    }
+    impl IEventListTrait for RecordingEvents {
+        unsafe fn getEventCount(&self) -> i32 {
+            self.0.lock().unwrap().len() as i32
+        }
+        unsafe fn getEvent(&self, index: i32, event: *mut Event) -> tresult {
+            let guard = self.0.lock().unwrap();
+            let Some(val) = guard.get(index as usize) else {
+                return kInvalidArgument;
+            };
+            unsafe { *event = *val };
+            kResultOk
+        }
+        unsafe fn addEvent(&self, event: *mut Event) -> tresult {
+            if event.is_null() {
+                return kInvalidArgument;
+            }
+            self.0.lock().unwrap().push(unsafe { *event });
+            kResultOk
+        }
+    }
+
+    let recorded = ComWrapper::new(RecordingEvents(std::sync::Mutex::new(Vec::new())));
+    let out_ptr = recorded.to_com_ptr::<IEventList>().unwrap();
+
+    // Prime the compiled runtime directly with extended MIDI output events and run emit_midi_output_events.
+    let rt = unsafe { &mut *component.current.load(Ordering::Acquire) };
+    let mut out_l = [0.0f32; 64];
+    let mut out_r = [0.0f32; 64];
+    let silence = [0.0f32; 64];
+    let timed = [
+        manifold_core::events::TimedEvent {
+            offset: 2,
+            node: 4,
+            kind: EventKind::NoteOnId {
+                channel: 1,
+                note: 64,
+                note_id: 4242,
+                velocity: 0.75,
+            },
+        },
+        manifold_core::events::TimedEvent {
+            offset: 10,
+            node: 4,
+            kind: EventKind::NoteOffId {
+                channel: 1,
+                note: 64,
+                note_id: 4242,
+            },
+        },
+        manifold_core::events::TimedEvent {
+            offset: 16,
+            node: 4,
+            kind: EventKind::Panic,
+        },
+        manifold_core::events::TimedEvent {
+            offset: 20,
+            node: 4,
+            kind: EventKind::AllNotesOff,
+        },
+    ];
+    rt.prepared
+        .processor
+        .process(manifold_native::AudioBlock {
+            main: Some([&silence, &silence]),
+            sidechain: None,
+            output: [&mut out_l, &mut out_r],
+            events: &timed,
+        })
+        .unwrap();
+    unsafe { emit_vst3_midi_output_events(out_ptr.as_ptr(), rt) };
+
+    let events = recorded.0.lock().unwrap();
+    assert_eq!(events.len(), 4, "all 4 MIDI output events must be emitted");
+    unsafe {
+        assert_eq!(events[0].r#type, Event_::EventTypes_::kNoteOnEvent as u16);
+        assert_eq!(events[0].sampleOffset, 2);
+        assert_eq!(events[0].__field0.noteOn.channel, 1);
+        assert_eq!(events[0].__field0.noteOn.pitch, 64);
+        assert_eq!(events[0].__field0.noteOn.noteId, 4242);
+        assert!((events[0].__field0.noteOn.velocity - 0.75).abs() < 1e-6);
+
+        assert_eq!(events[1].r#type, Event_::EventTypes_::kNoteOffEvent as u16);
+        assert_eq!(events[1].sampleOffset, 10);
+        assert_eq!(events[1].__field0.noteOff.noteId, 4242);
+
+        assert_eq!(
+            events[2].r#type,
+            Event_::EventTypes_::kLegacyMIDICCOutEvent as u16
+        );
+        assert_eq!(events[2].sampleOffset, 16);
+        assert_eq!(events[2].__field0.midiCCOut.controlNumber, 120);
+
+        assert_eq!(
+            events[3].r#type,
+            Event_::EventTypes_::kLegacyMIDICCOutEvent as u16
+        );
+        assert_eq!(events[3].sampleOffset, 20);
+        assert_eq!(events[3].__field0.midiCCOut.controlNumber, 123);
+    }
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}

@@ -33,7 +33,6 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use crossbeam_queue::ArrayQueue;
 use manifold_core::graph::{ExecutionPlan, NodeId};
 
 /// Maximum edits carried inline in a transaction with zero heap allocation
@@ -259,6 +258,12 @@ impl<T> SpscRing<T> {
     }
 
     #[inline]
+    fn is_full(&self) -> bool {
+        let tail = self.tail.load(Ordering::Relaxed);
+        self.next_index(tail) == self.head.load(Ordering::Acquire)
+    }
+
+    #[inline]
     fn len(&self) -> usize {
         let head = self.head.load(Ordering::Acquire);
         let tail = self.tail.load(Ordering::Acquire);
@@ -442,7 +447,7 @@ type TestClaimHook = Box<dyn Fn(u64) + Send + Sync>;
 
 struct RingInner {
     queue: SpscRing<ParameterTransaction>,
-    retired: ArrayQueue<Box<[ParameterEdit]>>,
+    retired: SpscRing<Box<[ParameterEdit]>>,
     receipts: ReceiptRing,
     /// Sequences currently staged by the consumer (popped from `queue`, not yet
     /// pushed into `receipts`). Written `Release` BEFORE `queue.pop()` clears
@@ -478,7 +483,7 @@ impl RingInner {
             .into_boxed_slice();
         Self {
             queue: SpscRing::new(cap),
-            retired: ArrayQueue::new(cap),
+            retired: SpscRing::new(cap),
             receipts: ReceiptRing::new(receipt_cap),
             staged_seqs,
             #[cfg(test)]
@@ -584,7 +589,9 @@ impl TransactionProducer {
             return 0;
         }
         let mut count = 0;
-        while self.inner.retired.pop().is_some() {
+        // SAFETY: `&mut self` on the unique `TransactionProducer` guarantees
+        // exclusive consumer ownership of the reverse `retired` SPSC ring.
+        while unsafe { self.inner.retired.pop() }.is_some() {
             count += 1;
         }
         if count > 0 {
@@ -808,20 +815,25 @@ impl TransactionConsumer {
     }
 
     #[inline]
-    fn clear_staged_sequence(&self, sequence: u64) {
-        for slot in &self.inner.staged_seqs {
-            if slot.load(Ordering::Relaxed) == sequence {
-                slot.store(0, Ordering::Release);
-                return;
-            }
+    fn find_staged_sequence(&self, sequence: u64) -> Option<usize> {
+        if sequence == 0 {
+            return None;
         }
+        self.inner
+            .staged_seqs
+            .iter()
+            .position(|slot| slot.load(Ordering::Relaxed) == sequence)
     }
 
     /// Audio-thread only: emit the single authoritative terminal receipt for a
     /// previously staged transaction and release its reserved receipt slot.
-    /// Returns `true` when the receipt was pushed (guaranteed `true` for every
-    /// transaction staged by [`Self::drain_for_block`]).
+    /// Returns `true` when `sequence` was genuinely staged and its receipt was
+    /// pushed; returns `false` without mutating reservations, stats, or receipts
+    /// for unknown or duplicate commit sequences.
     pub fn record_commit_outcome(&mut self, sequence: u64, outcome: TransactionOutcome) -> bool {
+        let Some(staged_slot) = self.find_staged_sequence(sequence) else {
+            return false;
+        };
         self.pending_staged_receipts = self.pending_staged_receipts.saturating_sub(1);
         match outcome {
             TransactionOutcome::Applied => {
@@ -853,7 +865,7 @@ impl TransactionConsumer {
                 .push(TransactionReceipt { sequence, outcome })
         }
         .is_ok();
-        self.clear_staged_sequence(sequence);
+        self.clear_staged_slot(Some(staged_slot));
         debug_assert!(
             pushed,
             "receipt reservation violated for sequence {sequence}"
@@ -969,7 +981,10 @@ impl TransactionConsumer {
             drained += 1;
             let ret_payload = |payload: TransactionPayload| {
                 if let TransactionPayload::Heap(boxed) = payload {
-                    let _ = self.inner.retired.push(boxed);
+                    // SAFETY: `&mut self` on the unique `TransactionConsumer`
+                    // guarantees exclusive producer ownership of the reverse
+                    // wait-free `retired` SPSC ring.
+                    let _ = unsafe { self.inner.retired.push_with_state(boxed, STATE_EMPTY) };
                 }
             };
 
@@ -1262,6 +1277,7 @@ impl ParameterTransactionRing {
         rollback: &mut Vec<(NodeId, u32, f32)>,
     ) -> Result<(), TransactionOutcome> {
         rollback.clear();
+        let multi_edit = edits.len() > 1;
         for &edit in edits {
             if !edit.value.is_finite() {
                 return Err(TransactionOutcome::Invalid);
@@ -1269,7 +1285,8 @@ impl ParameterTransactionRing {
             let Some(prev) = plan.parameter_target(edit.node, edit.param_id) else {
                 return Err(TransactionOutcome::Invalid);
             };
-            if !plan.validate_parameter(edit.node, edit.param_id, edit.value) {
+            if !plan.validate_parameter_for_batch(edit.node, edit.param_id, edit.value, multi_edit)
+            {
                 return Err(TransactionOutcome::Rejected);
             }
             if rollback.len() == rollback.capacity() {
@@ -1917,5 +1934,292 @@ mod tests {
         let sf = ring.drain_for_block(1, 64, &mut out_flood);
         assert_eq!(sf.rejected_stale, 4);
         assert_eq!(sf.deferred_for_capacity, 4);
+    }
+
+    #[test]
+    fn unknown_and_duplicate_commit_outcomes_do_not_corrupt_reservations_or_receipts() {
+        let mut ring = ParameterTransactionRing::new(4);
+        // Unknown sequence before anything is staged must be ignored without touching counters/receipts.
+        assert!(!ring.record_commit_outcome(999, TransactionOutcome::Applied));
+        assert_eq!(ring.pop_receipt(), None);
+
+        ring.submit_with_sequence(1, 7, 0, &[edit(1, 0.5)]).unwrap();
+        let mut out = Vec::with_capacity(4);
+        let summary = ring.drain_for_block(1, 64, &mut out);
+        assert_eq!(summary.applied_transactions, 1);
+
+        // Wrong sequence while seq 7 is staged must fail without touching seq 7.
+        assert!(!ring.record_commit_outcome(8, TransactionOutcome::Applied));
+        assert_eq!(ring.pop_receipt(), None);
+
+        // First real commit succeeds once; duplicate commit fails cleanly.
+        assert!(ring.record_commit_outcome(7, TransactionOutcome::Applied));
+        assert!(!ring.record_commit_outcome(7, TransactionOutcome::Rejected));
+        assert_eq!(
+            ring.pop_receipt(),
+            Some(TransactionReceipt {
+                sequence: 7,
+                outcome: TransactionOutcome::Applied,
+            })
+        );
+        assert_eq!(ring.pop_receipt(), None);
+    }
+
+    #[test]
+    fn atomic_multi_edit_batch_rejects_before_irreversible_dsp_or_midi_side_effects() {
+        use manifold_core::custom_node::{
+            CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+            CustomPortSpec, CustomProcessCtx, NodeCapabilities, NodeRegistry,
+        };
+        use manifold_core::events::EventKind;
+        use manifold_core::graph::{Connection, GraphDescription, GraphError, NodeKind, NodeSpec};
+        use std::sync::Arc;
+
+        // Node A: fires an irreversible audio burst when param 0 is set to > 0.5 (like PluckedString trigger).
+        struct BurstTriggerNode {
+            trigger: f32,
+            burst_remaining: usize,
+        }
+        impl CustomNode for BurstTriggerNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    for i in 0..f {
+                        let s = if self.burst_remaining > 0 {
+                            self.burst_remaining -= 1;
+                            0.8
+                        } else {
+                            0.0
+                        };
+                        ol[i] = s;
+                        or[i] = s;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                if id != 0 || !value.is_finite() {
+                    return false;
+                }
+                self.trigger = value;
+                if value > 0.5 {
+                    self.burst_remaining = 64;
+                }
+                true
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                (id == 0).then_some(self.trigger)
+            }
+        }
+        struct BurstFactory(CustomNodeSpec);
+        impl CustomNodeFactory for BurstFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn capabilities(&self) -> NodeCapabilities {
+                NodeCapabilities {
+                    supports_atomic_parameter_commit: true,
+                    ..NodeCapabilities::NONE
+                }
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(BurstTriggerNode {
+                    trigger: 0.0,
+                    burst_remaining: 0,
+                }))
+            }
+        }
+
+        // Node B: does NOT declare supports_atomic_parameter_commit and refuses set_parameter for > 0.5
+        // while relying on default validate_parameter() == true.
+        struct RefusingSetterNode(f32);
+        impl CustomNode for RefusingSetterNode {
+            fn process(&mut self, _: &mut CustomProcessCtx<'_>) {}
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                if id == 0 && value <= 0.5 {
+                    self.0 = value;
+                    true
+                } else {
+                    false
+                }
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                (id == 0).then_some(self.0)
+            }
+        }
+        struct RefusingFactory(CustomNodeSpec);
+        impl CustomNodeFactory for RefusingFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(RefusingSetterNode(0.0)))
+            }
+        }
+
+        let burst_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/burst-trigger".into(),
+            display_name: "Burst Trigger".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(
+                0, "trigger", "Trigger", 0.0, 1.0, 0.0, "",
+            )],
+        });
+        let refusing_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/refusing-setter".into(),
+            display_name: "Refusing Setter".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(
+                0, "level", "Level", 0.0, 1.0, 0.0, "",
+            )],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(BurstFactory((*burst_spec).clone())).unwrap();
+        reg.register(RefusingFactory((*refusing_spec).clone()))
+            .unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Custom {
+                        spec: burst_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: refusing_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::MidiInput,
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::MidiTranspose { semitones: 0.0 },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::MidiOutput,
+                },
+                NodeSpec {
+                    id: 6,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 7,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 6,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 6,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 6,
+                    output_port: 0,
+                    to: 7,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 64, false, None, &reg)
+            .unwrap();
+
+        // Hold a note in MidiTranspose so any transpose parameter mutation would emit NoteOff+NoteOn.
+        let mut out_l = [0.0f32; 64];
+        let mut out_r = [0.0f32; 64];
+        let silence = [0.0f32; 64];
+        let note_on = [manifold_core::events::TimedEvent {
+            offset: 0,
+            node: 3,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100,
+            },
+        }];
+        plan.process_with_events([&silence, &silence], [&mut out_l, &mut out_r], &note_on)
+            .unwrap();
+        assert_eq!(plan.midi_output_events().len(), 1);
+
+        // Multi-edit batch tries to trigger BurstTriggerNode + change MidiTranspose + hit RefusingSetterNode.
+        // Must reject UP FRONT before calling set_parameter on any node -> zero burst audio AND zero MIDI emitted!
+        let mut rollback = Vec::with_capacity(8);
+        let batch = [
+            ParameterEdit {
+                node: 1,
+                param_id: 0,
+                value: 1.0,
+            },
+            ParameterEdit {
+                node: 4,
+                param_id: 0,
+                value: 7.0,
+            },
+            ParameterEdit {
+                node: 2,
+                param_id: 0,
+                value: 0.9,
+            },
+        ];
+        assert_eq!(
+            ParameterTransactionRing::apply_atomic_batch(&mut plan, &batch, &mut rollback),
+            Err(TransactionOutcome::Rejected)
+        );
+        plan.process_with_events([&silence, &silence], [&mut out_l, &mut out_r], &[])
+            .unwrap();
+        assert!(
+            out_l.iter().all(|&s| s == 0.0),
+            "rejected batch must not trigger audio side effects"
+        );
+        assert!(
+            plan.midi_output_events().is_empty(),
+            "rejected batch must not emit MIDI side effects"
+        );
+        assert_eq!(plan.parameter_target(1, 0), Some(0.0));
+        assert_eq!(plan.parameter_target(4, 0), Some(0.0));
     }
 }

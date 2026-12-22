@@ -572,10 +572,11 @@ impl ProjectJsRuntime {
     }
 
     /// Save the live controller between calls (`None` on engines that cannot).
-    /// Refused with [`ScriptError::Pending`] while a call awaits the audio host,
-    /// and fails closed with [`ScriptError::InvalidSession`] if the linked VM
-    /// build identity is unverified (external consumers must use
-    /// [`Self::save_session_state_with_host_identity`]).
+    /// Refused with [`ScriptError::Pending`] while a call awaits the audio host.
+    /// The snapshot is bound to this crate's compile-time build fingerprint
+    /// ([`session_build_fingerprint`]); hosts that also want to bind sessions to
+    /// an external application build identity should use
+    /// [`Self::save_session_state_with_host_identity`].
     pub fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
         self.engine.save_session_state()
     }
