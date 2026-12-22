@@ -3,7 +3,25 @@
 use std::sync::Arc;
 
 pub const PARAM_COUNT: usize = 11;
+/// Maximum simultaneous overlapping grains per [`Granulator`] kernel.
+pub const MAX_GRAINS: usize = 64;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [80.0, 20.0, 0.5, 0.0, 0.2, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0];
+
+/// Read-only snapshot of one active grain for native UI visualization.
+///
+/// `normalized_position` is defined over the **entire buffer supplied to the
+/// kernel** (`frame i -> i / N` for source frames `[0, N)`), not relative to
+/// the inner crop window. Hosts map that back to native source coordinates via
+/// their saved half-open region.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GrainSnapshot {
+    /// Read position in `[0.0, 1.0)` over the entire kernel buffer (`i / N`).
+    pub normalized_position: f32,
+    /// Normalized grain age in `[0.0, 1.0]` (`age / length`).
+    pub normalized_age: f32,
+    /// Instantaneous grain window amplitude in `[0.0, 1.0]`.
+    pub envelope: f32,
+}
 /// Default bounded frame ceiling for shared preloaded stereo sources
 /// (120 seconds at 48 kHz = ~44 MiB single shared `Arc<[f32]>`).
 pub const DEFAULT_MAX_SOURCE_FRAMES: usize = 48_000 * 120;
@@ -345,7 +363,7 @@ pub struct Granulator {
     write_index: usize,
     captured_frames: usize,
     silent_frames: usize,
-    grains: [Grain; 64],
+    grains: [Grain; MAX_GRAINS],
     spawn_counter: i32,
     random_seed: u64,
     hann_lut: [f32; HANN_LUT_SIZE + 1],
@@ -394,7 +412,7 @@ impl Granulator {
             write_index: 0,
             captured_frames: 0,
             silent_frames: size,
-            grains: [Grain::default(); 64],
+            grains: [Grain::default(); MAX_GRAINS],
             spawn_counter: 0,
             random_seed: DEFAULT_RANDOM_SEED,
             hann_lut: build_hann_lut(),
@@ -445,7 +463,7 @@ impl Granulator {
             write_index: 0,
             captured_frames: 0,
             silent_frames: 0,
-            grains: [Grain::default(); 64],
+            grains: [Grain::default(); MAX_GRAINS],
             spawn_counter: 0,
             random_seed: DEFAULT_RANDOM_SEED,
             hann_lut: build_hann_lut(),
@@ -537,6 +555,79 @@ impl Granulator {
         let targets = self.target;
         self.reset_to(targets);
         Ok(previous)
+    }
+
+    /// Number of grains currently active in this kernel (`0..=MAX_GRAINS`).
+    pub fn active_grain_count(&self) -> usize {
+        if self.target[8] < 0.5 {
+            return 0;
+        }
+        if self.source.is_some() && self.source_region_bounds().is_none() {
+            return 0;
+        }
+        self.grains.iter().filter(|g| g.active).count()
+    }
+
+    /// Copy active grain snapshots into a caller-owned slice with **zero
+    /// allocation**, returning the count written (`<= out.len().min(MAX_GRAINS)`).
+    ///
+    /// - Call **only from the render owner**; hosts handle decimation and UI
+    ///   exchange off the audio thread.
+    /// - Safe for empty slices (`out.is_empty()` returns `0`) and slices
+    ///   shorter than [`MAX_GRAINS`].
+    /// - `normalized_position` is `frame / N` over the **entire buffer supplied
+    ///   to the kernel** (`[0, N)`), never re-normalized to the changing inner
+    ///   crop window.
+    pub fn snapshot_active_grains(&self, out: &mut [GrainSnapshot]) -> usize {
+        if out.is_empty() || self.target[8] < 0.5 {
+            return 0;
+        }
+        let env_mode = self.target[7] as u32;
+        let (has_source, total_frames, region) = if let Some(src) = &self.source {
+            let Some(bounds) = self.source_region_bounds() else {
+                return 0;
+            };
+            (true, src.frames(), Some(bounds))
+        } else {
+            if self.stamps.is_empty() {
+                return 0;
+            }
+            (false, self.stamps.len(), None)
+        };
+        if total_frames == 0 {
+            return 0;
+        }
+        let inv_total = 1.0 / total_frames as f32;
+        let mut written = 0usize;
+        for grain in &self.grains {
+            if !grain.active {
+                continue;
+            }
+            if written >= out.len() {
+                break;
+            }
+            let frame_pos = if has_source {
+                let (start, end) = region.expect("checked above");
+                let region_len = (end - start) as f32;
+                if region_len <= 1.0 {
+                    start as f32
+                } else {
+                    start as f32 + (grain.read_pos - start as f32).rem_euclid(region_len)
+                }
+            } else {
+                grain.read_pos.rem_euclid(total_frames as f32)
+            };
+            let normalized_position = (frame_pos * inv_total).clamp(0.0, 1.0 - f32::EPSILON);
+            let normalized_age = (grain.age as f32 / grain.length.max(1) as f32).clamp(0.0, 1.0);
+            let envelope = self.envelope(grain, env_mode).clamp(0.0, 1.0);
+            out[written] = GrainSnapshot {
+                normalized_position,
+                normalized_age,
+                envelope,
+            };
+            written += 1;
+        }
+        written
     }
 
     /// Remove and return the installed [`SharedStereoSource`] for explicit
