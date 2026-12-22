@@ -27,4 +27,5 @@ pub mod vocoder;
 pub(crate) mod warm;
 
 pub mod pack;
+pub mod presentation;
 pub use pack::register_all;
