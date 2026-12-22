@@ -1,0 +1,317 @@
+{
+  "p44a_quarter_note_cases": [
+    {
+      "bpm": 84.0,
+      "local_boundaries": [
+        0,
+        31500,
+        63000,
+        94500,
+        126000
+      ],
+      "offset_boundaries": [
+        1000,
+        32500,
+        64000,
+        95500,
+        127000
+      ],
+      "offset_local_parity_bit_exact": true,
+      "offset_start_frames": 1000,
+      "sample_rate_hz": 44100.0,
+      "token_unit": "quarter_note_1_beat",
+      "tokens": [
+        {
+          "active": 1.0,
+          "duration_frames": 31500,
+          "local_end_frame_exclusive": 31500,
+          "local_start_frame": 0,
+          "midi_note": 60,
+          "offset_end_frame_exclusive": 32500,
+          "offset_start_frame": 1000,
+          "output_peak": 0.34999,
+          "pitch_semitones": 0.0,
+          "probe_frame_local": 4000,
+          "probe_l_4": [
+            0.11708,
+            0.10991,
+            0.102653,
+            0.095316
+          ],
+          "probe_r_4": [
+            0.143122,
+            0.135226,
+            0.127056,
+            0.118627
+          ],
+          "token": "60"
+        },
+        {
+          "active": 1.0,
+          "duration_frames": 31500,
+          "local_end_frame_exclusive": 63000,
+          "local_start_frame": 31500,
+          "midi_note": 64,
+          "offset_end_frame_exclusive": 64000,
+          "offset_start_frame": 32500,
+          "output_peak": 0.349968,
+          "pitch_semitones": 4.0,
+          "probe_frame_local": 35500,
+          "probe_l_4": [
+            0.045302,
+            0.045286,
+            0.045208,
+            0.045069
+          ],
+          "probe_r_4": [
+            -0.0109,
+            -0.009986,
+            -0.009012,
+            -0.007982
+          ],
+          "token": "64"
+        },
+        {
+          "active": 0.0,
+          "duration_frames": 31500,
+          "local_end_frame_exclusive": 94500,
+          "local_start_frame": 63000,
+          "midi_note": null,
+          "offset_end_frame_exclusive": 95500,
+          "offset_start_frame": 64000,
+          "output_peak": 0.0,
+          "pitch_semitones": 4.0,
+          "probe_frame_local": 67000,
+          "probe_l_4": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "probe_r_4": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "token": "-"
+        },
+        {
+          "active": 1.0,
+          "duration_frames": 31500,
+          "local_end_frame_exclusive": 126000,
+          "local_start_frame": 94500,
+          "midi_note": 67,
+          "offset_end_frame_exclusive": 127000,
+          "offset_start_frame": 95500,
+          "output_peak": 0.349962,
+          "pitch_semitones": 7.0,
+          "probe_frame_local": 98500,
+          "probe_l_4": [
+            0.247375,
+            0.244818,
+            0.24173,
+            0.238117
+          ],
+          "probe_r_4": [
+            0.1844,
+            0.191418,
+            0.197471,
+            0.202526
+          ],
+          "token": "67"
+        }
+      ]
+    },
+    {
+      "bpm": 84.0,
+      "local_boundaries": [
+        0,
+        34286,
+        68571,
+        102857,
+        137143
+      ],
+      "offset_boundaries": [
+        1000,
+        35286,
+        69571,
+        103857,
+        138143
+      ],
+      "offset_local_parity_bit_exact": true,
+      "offset_start_frames": 1000,
+      "sample_rate_hz": 48000.0,
+      "token_unit": "quarter_note_1_beat",
+      "tokens": [
+        {
+          "active": 1.0,
+          "duration_frames": 34286,
+          "local_end_frame_exclusive": 34286,
+          "local_start_frame": 0,
+          "midi_note": 60,
+          "offset_end_frame_exclusive": 35286,
+          "offset_start_frame": 1000,
+          "output_peak": 0.349986,
+          "pitch_semitones": 0.0,
+          "probe_frame_local": 4000,
+          "probe_l_4": [
+            0.128201,
+            0.119054,
+            0.109816,
+            0.100495
+          ],
+          "probe_r_4": [
+            0.159669,
+            0.148965,
+            0.13799,
+            0.126768
+          ],
+          "token": "60"
+        },
+        {
+          "active": 1.0,
+          "duration_frames": 34285,
+          "local_end_frame_exclusive": 68571,
+          "local_start_frame": 34286,
+          "midi_note": 64,
+          "offset_end_frame_exclusive": 69571,
+          "offset_start_frame": 35286,
+          "output_peak": 0.349972,
+          "pitch_semitones": 4.0,
+          "probe_frame_local": 38286,
+          "probe_l_4": [
+            0.127011,
+            0.126763,
+            0.12635,
+            0.125773
+          ],
+          "probe_r_4": [
+            -0.071822,
+            -0.075927,
+            -0.079785,
+            -0.083386
+          ],
+          "token": "64"
+        },
+        {
+          "active": 0.0,
+          "duration_frames": 34286,
+          "local_end_frame_exclusive": 102857,
+          "local_start_frame": 68571,
+          "midi_note": null,
+          "offset_end_frame_exclusive": 103857,
+          "offset_start_frame": 69571,
+          "output_peak": 0.0,
+          "pitch_semitones": 4.0,
+          "probe_frame_local": 72571,
+          "probe_l_4": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "probe_r_4": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "token": "-"
+        },
+        {
+          "active": 1.0,
+          "duration_frames": 34286,
+          "local_end_frame_exclusive": 137143,
+          "local_start_frame": 102857,
+          "midi_note": 67,
+          "offset_end_frame_exclusive": 138143,
+          "offset_start_frame": 103857,
+          "output_peak": 0.349942,
+          "pitch_semitones": 7.0,
+          "probe_frame_local": 106857,
+          "probe_l_4": [
+            0.243895,
+            0.233415,
+            0.222507,
+            0.211196
+          ],
+          "probe_r_4": [
+            -0.271396,
+            -0.263973,
+            -0.255451,
+            -0.245871
+          ],
+          "token": "67"
+        }
+      ]
+    }
+  ],
+  "p44b_presliced_vs_full_crop": [
+    {
+      "edge": "first_valid_crop",
+      "first_divergent_render_frame": 2409,
+      "full_source_crop_bounds": [
+        0,
+        11
+      ],
+      "full_source_crop_frames": 11,
+      "full_source_target_frames": 70,
+      "presliced_target_frames": 11,
+      "rate_pair": "44100_to_48000",
+      "source_crop": [
+        0,
+        10
+      ]
+    },
+    {
+      "edge": "last_valid_crop",
+      "first_divergent_render_frame": 2408,
+      "full_source_crop_bounds": [
+        59,
+        70
+      ],
+      "full_source_crop_frames": 11,
+      "full_source_target_frames": 70,
+      "presliced_target_frames": 11,
+      "rate_pair": "44100_to_48000",
+      "source_crop": [
+        54,
+        64
+      ]
+    },
+    {
+      "edge": "first_valid_crop",
+      "first_divergent_render_frame": null,
+      "full_source_crop_bounds": [
+        0,
+        5
+      ],
+      "full_source_crop_frames": 5,
+      "full_source_target_frames": 29,
+      "presliced_target_frames": 5,
+      "rate_pair": "96000_to_44100",
+      "source_crop": [
+        0,
+        10
+      ]
+    },
+    {
+      "edge": "last_valid_crop",
+      "first_divergent_render_frame": 2207,
+      "full_source_crop_bounds": [
+        24,
+        29
+      ],
+      "full_source_crop_frames": 5,
+      "full_source_target_frames": 29,
+      "presliced_target_frames": 5,
+      "rate_pair": "96000_to_44100",
+      "source_crop": [
+        54,
+        64
+      ]
+    }
+  ],
+  "schema": "manifold.granular_quarter_note_84bpm.v1"
+}
