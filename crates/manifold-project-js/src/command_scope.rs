@@ -333,6 +333,7 @@ impl ScopeViolation {
 pub enum AuditPhase {
     Command,
     Acknowledgement,
+    Superseded,
 }
 
 impl AuditPhase {
@@ -340,7 +341,27 @@ impl AuditPhase {
         match self {
             Self::Command => "command",
             Self::Acknowledgement => "acknowledgement",
+            Self::Superseded => "superseded",
         }
+    }
+}
+
+/// Optional sample-accurate event timing metadata recorded alongside event
+/// commands in [`CommandAuditEntry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventTimingAudit {
+    pub call_frame: usize,
+    pub event_offset: usize,
+    pub delivery_frame: usize,
+}
+
+impl EventTimingAudit {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "callFrame": self.call_frame,
+            "eventOffset": self.event_offset,
+            "deliveryFrame": self.delivery_frame,
+        })
     }
 }
 
@@ -354,20 +375,35 @@ pub struct CommandAuditEntry {
     pub generation: ScopeGeneration,
     pub accepted: bool,
     pub violation: Option<ScopeViolation>,
+    pub event_timing: Option<EventTimingAudit>,
 }
 
 impl CommandAuditEntry {
     pub fn to_json(&self) -> Value {
-        json!({
-            "seq": self.seq,
-            "phase": self.phase.as_str(),
-            "commandId": self.command_id,
-            "commandKind": self.command_kind,
-            "graphGeneration": self.generation.graph_generation,
-            "timelineGeneration": self.generation.timeline_generation,
-            "accepted": self.accepted,
-            "violation": self.violation.as_ref().map(ScopeViolation::to_json),
-        })
+        let mut map = serde_json::Map::new();
+        map.insert("seq".into(), Value::from(self.seq));
+        map.insert("phase".into(), Value::from(self.phase.as_str()));
+        map.insert("commandId".into(), Value::from(self.command_id));
+        map.insert("commandKind".into(), Value::from(self.command_kind));
+        map.insert(
+            "graphGeneration".into(),
+            Value::from(self.generation.graph_generation),
+        );
+        map.insert(
+            "timelineGeneration".into(),
+            Value::from(self.generation.timeline_generation),
+        );
+        map.insert("accepted".into(), Value::from(self.accepted));
+        map.insert(
+            "violation".into(),
+            self.violation
+                .as_ref()
+                .map_or(Value::Null, ScopeViolation::to_json),
+        );
+        if let Some(timing) = self.event_timing {
+            map.insert("eventTiming".into(), timing.to_json());
+        }
+        Value::Object(map)
     }
 }
 
@@ -429,11 +465,39 @@ impl CommandScopeGuard {
         self.release_events_in_window = 0;
     }
 
-    /// Advance the active graph or timeline generation. Any in-flight
-    /// acknowledgement arriving with an older generation will be rejected as
-    /// [`ScopeViolation::StaleGeneration`].
+    /// Advance the active graph or timeline generation.
+    ///
+    /// Any in-flight command issued under the prior generation stays marked
+    /// with its original `issued_gen` so BOTH old-generation ACKs AND
+    /// relabelled ACKs carrying `next` are rejected as
+    /// [`ScopeViolation::StaleGeneration`] until explicitly cleared via
+    /// [`Self::cancel_superseded_in_flight`].
     pub fn advance_generation(&mut self, next: ScopeGeneration) {
         self.active_generation = next;
+    }
+
+    /// Explicitly cancel and audit an in-flight command whose issuing
+    /// generation was superseded by [`Self::advance_generation`], allowing a
+    /// fresh command on the new active generation.
+    pub fn cancel_superseded_in_flight(&mut self) -> Option<u64> {
+        let (id, kind_label, issued_gen) = self.in_flight?;
+        if issued_gen == self.active_generation {
+            return None;
+        }
+        self.in_flight = None;
+        self.record_audit(
+            AuditPhase::Superseded,
+            id,
+            kind_label,
+            self.active_generation,
+            false,
+            Some(ScopeViolation::StaleGeneration {
+                expected: self.active_generation,
+                observed: issued_gen,
+            }),
+            None,
+        );
+        Some(id)
     }
 
     pub fn audit_trace(&self) -> &[CommandAuditEntry] {
@@ -456,6 +520,17 @@ impl CommandScopeGuard {
         command: &HostCommand,
         observed_generation: ScopeGeneration,
     ) -> Result<(), ScopeViolation> {
+        self.validate_command_with_timing(command, observed_generation, None)
+    }
+
+    /// Validate a controller-emitted [`HostCommand`] and record optional
+    /// sample-accurate event timing metadata in [`Self::audit_trace`].
+    pub fn validate_command_with_timing(
+        &mut self,
+        command: &HostCommand,
+        observed_generation: ScopeGeneration,
+        event_timing: Option<EventTimingAudit>,
+    ) -> Result<(), ScopeViolation> {
         let kind_label = command_kind_label(&command.kind);
         let result = self.check_command_inner(command, observed_generation);
         match result {
@@ -474,6 +549,7 @@ impl CommandScopeGuard {
                     observed_generation,
                     true,
                     None,
+                    event_timing,
                 );
                 Ok(())
             }
@@ -485,21 +561,24 @@ impl CommandScopeGuard {
                     observed_generation,
                     false,
                     Some(violation.clone()),
+                    event_timing,
                 );
                 Err(violation)
             }
         }
     }
 
-    /// Validate an incoming host acknowledgement against both the currently
-    /// in-flight command ID and the active [`ScopeGeneration`].
+    /// Validate an incoming host acknowledgement against the in-flight command
+    /// ID AND require `issued_generation == active_generation == ack_generation`
+    /// for both graph and timeline generations. Both old-generation ACKs and
+    /// relabelled ACKs for a superseded command are rejected explicitly.
     pub fn validate_ack(
         &mut self,
         command_id: u64,
         ack_generation: ScopeGeneration,
         host_accepted: bool,
     ) -> Result<bool, ScopeViolation> {
-        let Some((expected_id, kind_label, _issued_gen)) = self.in_flight else {
+        let Some((expected_id, kind_label, issued_gen)) = self.in_flight else {
             let violation = ScopeViolation::UnexpectedAcknowledgement {
                 expected_id: None,
                 observed_id: command_id,
@@ -511,6 +590,7 @@ impl CommandScopeGuard {
                 ack_generation,
                 false,
                 Some(violation.clone()),
+                None,
             );
             return Err(violation);
         };
@@ -526,13 +606,19 @@ impl CommandScopeGuard {
                 ack_generation,
                 false,
                 Some(violation.clone()),
+                None,
             );
             return Err(violation);
         }
-        if ack_generation != self.active_generation {
+        if ack_generation != self.active_generation || issued_gen != self.active_generation {
+            let observed = if ack_generation != self.active_generation {
+                ack_generation
+            } else {
+                issued_gen
+            };
             let violation = ScopeViolation::StaleGeneration {
                 expected: self.active_generation,
-                observed: ack_generation,
+                observed,
             };
             self.record_audit(
                 AuditPhase::Acknowledgement,
@@ -541,6 +627,7 @@ impl CommandScopeGuard {
                 ack_generation,
                 false,
                 Some(violation.clone()),
+                None,
             );
             return Err(violation);
         }
@@ -552,8 +639,29 @@ impl CommandScopeGuard {
             ack_generation,
             host_accepted,
             None,
+            None,
         );
         Ok(host_accepted)
+    }
+
+    /// Record an explicit host-side rejection (such as out-of-range event
+    /// delivery frame) into [`Self::audit_trace`] without mutating accepted state.
+    pub fn record_rejected_command(
+        &mut self,
+        command: &HostCommand,
+        observed_generation: ScopeGeneration,
+        violation: ScopeViolation,
+        event_timing: Option<EventTimingAudit>,
+    ) {
+        self.record_audit(
+            AuditPhase::Command,
+            command.id,
+            command_kind_label(&command.kind),
+            observed_generation,
+            false,
+            Some(violation),
+            event_timing,
+        );
     }
 
     /// Clear a stale in-flight slot after the host has explicitly cancelled or
@@ -699,6 +807,7 @@ impl CommandScopeGuard {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_audit(
         &mut self,
         phase: AuditPhase,
@@ -707,6 +816,7 @@ impl CommandScopeGuard {
         generation: ScopeGeneration,
         accepted: bool,
         violation: Option<ScopeViolation>,
+        event_timing: Option<EventTimingAudit>,
     ) {
         let seq = self.next_audit_seq;
         self.next_audit_seq = self.next_audit_seq.saturating_add(1);
@@ -724,6 +834,7 @@ impl CommandScopeGuard {
             generation,
             accepted,
             violation,
+            event_timing,
         });
     }
 }

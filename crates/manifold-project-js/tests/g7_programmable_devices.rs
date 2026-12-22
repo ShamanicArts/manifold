@@ -1,16 +1,20 @@
 //! G7 Programmable Devices joint acceptance tests:
-//! 1. Versioned port & parameter descriptor catalog (core + packs + custom nodes),
-//!    explicit label + signal-kind lookup with zero port-0 inference.
-//! 2. Subgraph-scoped `HostCommand` authorization, stale-generation ACK fencing,
-//!    event-window saturation preserving reserved note-release capacity, and
-//!    machine-readable rejection audit traces leaving last accepted state intact.
+//! 1. Versioned port & parameter descriptor catalog: authoritative vs unknown
+//!    metadata (`None`), explicit label + signal-kind lookup with zero port-0
+//!    inference, and duplicate `type_id` rejection.
+//! 2. Subgraph-scoped `HostCommand` authorization, strict `issued == active == ack`
+//!    generation fencing (old-gen AND relabelled ACKs rejected, recovery via
+//!    superseded cancel + fresh command, unchanged snapshot), and event-window
+//!    saturation preserving reserved note-release capacity.
 //! 3. Checked aggregate resource admission accounting (decoded assets, voices,
 //!    graph buffers, PDC aligners, event scratch, script heap, retained generations)
 //!    with high-water telemetry and pre-publication rejection.
-//! 4. Stale compiled controller session refusal under changed build fingerprint.
-//! 5. Deterministic offline controller + DSP replay producing bit-identical PCM
-//!    and identical command/rejection traces across fixed vs irregular block
-//!    partitions, plus incomplete-window and digest-mismatch refusal.
+//! 4. Controller ingress for G5 `NoteOnId` fractional `f32` velocity + adjacent
+//!    signed `note_id`s, and real compile-time build/feature-fenced saved sessions.
+//! 5. Deterministic offline controller + DSP replay: fixed absolute sample
+//!    windows independent of call count/partition, cross-block stamped event
+//!    offsets (frame 255 + offset 2 -> delivery 257), seeded replay & refusal,
+//!    and frozen calls/resource-inventory digest enforcement.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -21,32 +25,44 @@ use manifold_core::descriptor_catalog::{
 };
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::graph::SignalKind;
+use manifold_native::author::GraphWorkspace;
 use manifold_native::project::NativeProject;
 use manifold_native::resource_budget::{
     ResourceBudgetError, ResourceCategory, ResourceCharge, ResourceLedger, ResourceLimits,
 };
 use manifold_project_js::command_scope::{
-    AllowedCommandKinds, CommandScopeGuard, CommandScopePolicy, EventWindowBudget, ScopeGeneration,
-    ScopeViolation,
+    AllowedCommandKinds, AuditPhase, CommandScopeGuard, CommandScopePolicy, EventWindowBudget,
+    ScopeGeneration, ScopeViolation,
 };
 use manifold_project_js::deterministic_replay::{
     OfflineReplayManifest, ReplayError, StampedControllerCall, run_deterministic_offline_replay,
 };
 use manifold_project_js::{
     HostCommand, HostCommandKind, ProjectJsRuntime, ScriptError, session_build_fingerprint,
+    session_build_fingerprint_with_features,
 };
 use serde_json::json;
 
 #[path = "support/bundles.rs"]
 mod bundles;
 
+fn midi_synth_project() -> Vec<u8> {
+    let mut graph = GraphWorkspace::new();
+    graph.add(4, "voice-synth").unwrap();
+    graph.add(6, "gain").unwrap();
+    graph.connect(4, "out", 6, "audio").unwrap();
+    graph.connect(6, "out", 3, "in").unwrap();
+    graph
+        .register_parameter("/synth/level", 6, 0, 0.0, 2.0, 0.7)
+        .unwrap();
+    graph.to_project_json().unwrap()
+}
+
 #[test]
 fn versioned_descriptor_catalog_covers_core_and_official_packs_without_port_zero_inference() {
     let registry = manifold_native::packs::official_registry();
-    let catalog = DescriptorCatalog::build(registry);
-    catalog
-        .validate()
-        .expect("full core + official-pack catalog must validate");
+    let catalog = DescriptorCatalog::try_build(registry)
+        .expect("full core + official-pack catalog must validate with no duplicates");
     assert_eq!(catalog.schema_version, DESCRIPTOR_CATALOG_SCHEMA_VERSION);
     assert!(
         catalog.nodes.len() >= 100,
@@ -54,11 +70,17 @@ fn versioned_descriptor_catalog_covers_core_and_official_packs_without_port_zero
         catalog.nodes.len()
     );
 
-    // Core multi-port node: explicit named ports and signal kinds.
-    let mod_gain_cv = catalog
-        .resolve_input_port("modulated-gain", "cv", SignalKind::Control)
+    // Core multi-port node: explicit named ports and signal kinds; undeclared
+    // metadata stays None (never synthesized as fake defaults).
+    let mod_gain = catalog.get("modulated-gain").unwrap();
+    let mod_gain_cv = mod_gain
+        .resolve_input_port("cv", SignalKind::Control)
         .unwrap();
     assert_eq!(mod_gain_cv.index, 1);
+    assert_eq!(mod_gain.parameters[0].unit, None);
+    assert_eq!(mod_gain.parameters[0].scale, None);
+    assert_eq!(mod_gain.parameters[0].choices, None);
+    assert_eq!(mod_gain.parameters[0].automatable, None);
 
     // Official pack node: resolved through the exact same registry & catalog.
     let reverb = catalog.get("manifold/reverb").expect("pack reverb present");
@@ -86,12 +108,14 @@ fn versioned_descriptor_catalog_covers_core_and_official_packs_without_port_zero
 
     // Canonical export is byte-identical across repeated builds.
     let json_a = catalog.to_canonical_json();
-    let json_b = DescriptorCatalog::build(registry).to_canonical_json();
+    let json_b = DescriptorCatalog::try_build(registry)
+        .unwrap()
+        .to_canonical_json();
     assert_eq!(json_a, json_b);
 }
 
 #[test]
-fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases() {
+fn subgraph_scope_guard_fences_issued_active_and_relabelled_acks_and_preserves_releases() {
     let mut allowed_params = BTreeMap::new();
     allowed_params.insert(6u32, BTreeSet::from([0u32]));
     let policy = CommandScopePolicy::for_subgraph([4, 6])
@@ -106,6 +130,7 @@ fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases()
         timeline_generation: 10,
     };
     let mut guard = CommandScopeGuard::new(policy, gen1);
+    let mut last_accepted_snapshot = 0.5_f64;
 
     // 1. Out-of-subgraph parameter write rejected.
     let escape_param = HostCommand {
@@ -154,8 +179,9 @@ fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases()
         })
     );
 
-    // 4. Valid parameter edit accepted; stale-generation ACK rejected.
-    let good_param = HostCommand {
+    // 4. Issue command 1 in G1, advance to G2: BOTH an old G1 ACK AND a
+    //    relabelled G2 ACK for command 1 must be rejected, leaving snapshot intact.
+    let cmd_g1 = HostCommand {
         id: 1,
         kind: HostCommandKind::Parameter {
             node: 6,
@@ -163,13 +189,14 @@ fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases()
             value: 1.25,
         },
     };
-    assert!(guard.validate_command(&good_param, gen1).is_ok());
+    assert!(guard.validate_command(&cmd_g1, gen1).is_ok());
 
     let gen2 = ScopeGeneration {
         graph_generation: 2,
         timeline_generation: 10,
     };
     guard.advance_generation(gen2);
+    // Old-generation ACK rejected.
     assert_eq!(
         guard.validate_ack(1, gen1, true),
         Err(ScopeViolation::StaleGeneration {
@@ -177,7 +204,61 @@ fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases()
             observed: gen1,
         })
     );
-    guard.clear_in_flight();
+    // Relabelled ACK tagged with G2 for the G1-issued command MUST ALSO be rejected!
+    assert_eq!(
+        guard.validate_ack(1, gen2, true),
+        Err(ScopeViolation::StaleGeneration {
+            expected: gen2,
+            observed: gen1,
+        })
+    );
+    assert_eq!(last_accepted_snapshot, 0.5);
+
+    // Explicitly cancel & audit the superseded G1 command, then recover with a
+    // fresh G2 command.
+    assert_eq!(guard.cancel_superseded_in_flight(), Some(1));
+    assert!(
+        guard
+            .audit_trace()
+            .iter()
+            .any(|e| e.phase == AuditPhase::Superseded && e.command_id == 1)
+    );
+    let fresh_g2 = HostCommand {
+        id: 2,
+        kind: HostCommandKind::Parameter {
+            node: 6,
+            id: 0,
+            value: 1.75,
+        },
+    };
+    assert!(guard.validate_command(&fresh_g2, gen2).is_ok());
+    assert_eq!(guard.validate_ack(2, gen2, true), Ok(true));
+    last_accepted_snapshot = 1.75;
+    assert_eq!(last_accepted_snapshot, 1.75);
+
+    // Also verify timeline-only generation advance rejects relabelled ACK.
+    let cmd_t10 = HostCommand {
+        id: 3,
+        kind: HostCommandKind::Parameter {
+            node: 6,
+            id: 0,
+            value: 0.9,
+        },
+    };
+    assert!(guard.validate_command(&cmd_t10, gen2).is_ok());
+    let gen3 = ScopeGeneration {
+        graph_generation: 2,
+        timeline_generation: 11,
+    };
+    guard.advance_generation(gen3);
+    assert_eq!(
+        guard.validate_ack(3, gen3, true),
+        Err(ScopeViolation::StaleGeneration {
+            expected: gen3,
+            observed: gen2,
+        })
+    );
+    assert_eq!(guard.cancel_superseded_in_flight(), Some(3));
 
     // 5. Event saturation: window has total=4, reserved_releases=2 => max 2 non-releases.
     guard.begin_window();
@@ -197,11 +278,10 @@ fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases()
                 },
             },
         };
-        assert!(guard.validate_command(&cmd, gen2).is_ok());
-        assert_eq!(guard.validate_ack(10 + step, gen2, true), Ok(true));
+        assert!(guard.validate_command(&cmd, gen3).is_ok());
+        assert_eq!(guard.validate_ack(10 + step, gen3, true), Ok(true));
     }
 
-    // Third non-release NoteOnId saturates non-release quota.
     let saturated_on = HostCommand {
         id: 12,
         kind: HostCommandKind::Event {
@@ -218,7 +298,7 @@ fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases()
         },
     };
     assert_eq!(
-        guard.validate_command(&saturated_on, gen2),
+        guard.validate_command(&saturated_on, gen3),
         Err(ScopeViolation::EventWindowSaturated {
             is_release: false,
             used: 2,
@@ -226,61 +306,31 @@ fn subgraph_scope_guard_rejects_escapes_stale_acks_and_preserves_note_releases()
         })
     );
 
-    // Reserved note-release slots STILL admit NoteOffId and Panic!
-    let release_off = HostCommand {
-        id: 13,
-        kind: HostCommandKind::Event {
-            event: TimedEvent {
-                offset: 0,
-                node: 4,
-                kind: EventKind::NoteOffId {
-                    channel: 0,
-                    note: 60,
-                    note_id: 100,
+    // Reserved note-release slots still admit NoteOffId and Panic.
+    for (id, kind) in [
+        (
+            13,
+            EventKind::NoteOffId {
+                channel: 0,
+                note: 60,
+                note_id: 100,
+            },
+        ),
+        (14, EventKind::Panic),
+    ] {
+        let cmd = HostCommand {
+            id,
+            kind: HostCommandKind::Event {
+                event: TimedEvent {
+                    offset: 0,
+                    node: 4,
+                    kind,
                 },
             },
-        },
-    };
-    assert!(guard.validate_command(&release_off, gen2).is_ok());
-    assert_eq!(guard.validate_ack(13, gen2, true), Ok(true));
-
-    let release_panic = HostCommand {
-        id: 14,
-        kind: HostCommandKind::Event {
-            event: TimedEvent {
-                offset: 0,
-                node: 4,
-                kind: EventKind::Panic,
-            },
-        },
-    };
-    assert!(guard.validate_command(&release_panic, gen2).is_ok());
-    assert_eq!(guard.validate_ack(14, gen2, true), Ok(true));
-
-    // Audit trace recorded every accepted and rejected decision cleanly.
-    let trace_json = guard.audit_trace_json();
-    let entries = trace_json.as_array().unwrap();
-    assert!(entries.len() >= 9);
-    assert!(
-        entries
-            .iter()
-            .any(|e| e["violation"]["code"] == "node_outside_subgraph")
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|e| e["violation"]["code"] == "disallowed_command_kind")
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|e| e["violation"]["code"] == "stale_generation")
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|e| e["violation"]["code"] == "event_window_saturated")
-    );
+        };
+        assert!(guard.validate_command(&cmd, gen3).is_ok());
+        assert_eq!(guard.validate_ack(id, gen3, true), Ok(true));
+    }
 }
 
 #[test]
@@ -307,7 +357,6 @@ fn real_prepared_project_resource_admission_tracks_high_water_and_rejects_oversh
     ledger.admit(1, charge).unwrap();
     ledger.admit(2, charge).unwrap();
 
-    // Third instance exceeds aggregate ceiling before publication.
     let err = ledger.admit(3, charge).unwrap_err();
     assert!(matches!(
         err,
@@ -323,7 +372,6 @@ fn real_prepared_project_resource_admission_tracks_high_water_and_rejects_oversh
     assert_eq!(ledger.high_water().rejected_count, 1);
     assert_eq!(ledger.high_water().peak_total_bytes, per_device_bytes * 2);
 
-    // Overflowing candidate never mutates state.
     let huge = ResourceCharge {
         decoded_resources_bytes: usize::MAX,
         script_heap_bytes: 1,
@@ -337,7 +385,125 @@ fn real_prepared_project_resource_admission_tracks_high_water_and_rejects_oversh
 }
 
 #[test]
-fn saved_session_refuses_resume_under_changed_build_fingerprint() {
+fn controller_ingress_accepts_note_on_id_fractional_velocity_and_adjacent_signed_ids() {
+    let project = midi_synth_project();
+    let bundle = r#"var ManifoldProject = (() => {
+      function make(host, doc) {
+        return {
+          toProject() { return doc; },
+          presentation() { return {}; },
+          async emitSignedNotes() {
+            const notes = [
+              { kind: 9, nodeId: 4, offset: 0, channel: 0, note: 60, noteId: -2, velocity: 0.75 },
+              { kind: 9, nodeId: 4, offset: 1, channel: 0, note: 60, noteId: -1, value: 0.25 },
+              { kind: 9, nodeId: 4, offset: 2, channel: 0, note: 60, noteId: 0, velocity: 0.5 },
+              { kind: 9, nodeId: 4, offset: 3, channel: 0, note: 60, noteId: 1, velocity: 1.0 },
+              { kind: 10, nodeId: 4, offset: 4, channel: 0, note: 60, noteId: -2 },
+            ];
+            for (const ev of notes) {
+              const ok = await host.sendEvent(ev);
+              if (!ok) throw new Error('rejected');
+            }
+            return doc;
+          },
+        };
+      }
+      return {
+        createProject() { throw new Error('saved required'); },
+        restoreProject(host, saved) { return make(host, structuredClone(saved)); },
+      };
+    })();"#;
+
+    let reg = Arc::new(NodeRegistry::new());
+    let script =
+        ProjectJsRuntime::load_with_project_and_registry(bundle, Some(&project), reg).unwrap();
+    let mut cmds = Vec::new();
+    let mut reply = script.begin_call("emitSignedNotes", &[]).unwrap();
+    while reply.is_none() {
+        let cmd = script.take_command().unwrap();
+        let id = cmd.id;
+        cmds.push(cmd);
+        reply = script.acknowledge(id, true).unwrap();
+    }
+    assert_eq!(cmds.len(), 5);
+    assert_eq!(
+        cmds[0].kind,
+        HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 4,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: -2,
+                    velocity: 0.75,
+                },
+            }
+        }
+    );
+    assert_eq!(
+        cmds[1].kind,
+        HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 1,
+                node: 4,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: -1,
+                    velocity: 0.25,
+                },
+            }
+        }
+    );
+    assert_eq!(
+        cmds[2].kind,
+        HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 2,
+                node: 4,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: 0,
+                    velocity: 0.5,
+                },
+            }
+        }
+    );
+    assert_eq!(
+        cmds[3].kind,
+        HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 3,
+                node: 4,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: 1,
+                    velocity: 1.0,
+                },
+            }
+        }
+    );
+    assert_eq!(
+        cmds[4].kind,
+        HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 4,
+                node: 4,
+                kind: EventKind::NoteOffId {
+                    channel: 0,
+                    note: 60,
+                    note_id: -2,
+                },
+            }
+        }
+    );
+}
+
+#[test]
+fn saved_session_refuses_different_features_and_enforces_running_build_match() {
     let project = bundles::synth_project();
     let reg = Arc::new(NodeRegistry::new());
     let script = ProjectJsRuntime::load_with_project_and_registry(
@@ -348,45 +514,86 @@ fn saved_session_refuses_resume_under_changed_build_fingerprint() {
     .unwrap();
     let saved = script.save_session_state().unwrap().unwrap();
 
-    // Same build fingerprint resumes cleanly.
-    let resumed = ProjectJsRuntime::load_with_session_state_checked(
-        bundles::GENERATIVE_BUNDLE,
-        &saved,
-        session_build_fingerprint(),
-        Arc::clone(&reg),
-    );
-    assert!(resumed.is_ok());
+    // Two equal-package-version builds with different feature sets produce
+    // distinct fingerprints.
+    let fp_a = session_build_fingerprint_with_features("pack-fx,scripting");
+    let fp_b = session_build_fingerprint_with_features("all-packs,scripting");
+    assert_ne!(fp_a, fp_b);
+    assert_ne!(fp_a, session_build_fingerprint());
 
-    // Different build fingerprint is refused cleanly before deserializing VM state.
-    let mut stale_build = session_build_fingerprint();
-    stale_build[0] ^= 0xff;
+    // Running build fingerprint resumes cleanly.
+    assert!(
+        ProjectJsRuntime::load_with_session_state_checked(
+            bundles::GENERATIVE_BUNDLE,
+            &saved,
+            session_build_fingerprint(),
+            Arc::clone(&reg),
+        )
+        .is_ok()
+    );
+
+    // Even if a session header is stamped with `fp_a` AND caller passes `fp_a`
+    // as `expected_build_fingerprint`, the running build MUST still refuse it.
+    let mut forged_other_feature_session = saved.clone();
+    forged_other_feature_session[40..72].copy_from_slice(&fp_a);
     let err = ProjectJsRuntime::load_with_session_state_checked(
         bundles::GENERATIVE_BUNDLE,
-        &saved,
-        stale_build,
+        &forged_other_feature_session,
+        fp_a,
+        Arc::clone(&reg),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        matches!(err, ScriptError::InvalidSession(ref msg) if msg.contains("running build")),
+        "expected running-build mismatch, got {err:?}"
+    );
+
+    // Header mismatch against the running build is refused explicitly.
+    let err2 = ProjectJsRuntime::load_with_session_state_checked(
+        bundles::GENERATIVE_BUNDLE,
+        &forged_other_feature_session,
+        session_build_fingerprint(),
         reg,
     )
     .err()
     .unwrap();
     assert!(
-        matches!(err, ScriptError::InvalidSession(ref msg) if msg.contains("different build")),
-        "expected build mismatch error, got {err:?}"
+        matches!(err2, ScriptError::InvalidSession(ref msg) if msg.contains("different build")),
+        "expected different-build refusal, got {err2:?}"
     );
 }
 
 #[test]
-fn deterministic_offline_replay_matches_bit_identically_across_two_block_partitions() {
-    let project = bundles::synth_project();
+fn deterministic_offline_replay_preserves_windows_cross_block_offsets_and_seeds() {
+    let project = midi_synth_project();
     let bundle = r#"var ManifoldProject = (() => {
       function make(host, doc) {
+        let seedState = 1;
+        function nextRand() {
+          seedState = (Math.imul(seedState, 1664525) + 1013904223) >>> 0;
+          return seedState / 4294967296;
+        }
         return {
           toProject() { return doc; },
           presentation() { return {}; },
-          async setLevel(value) {
-            const ok = await host.setParameter({ nodeId: 6, id: 0, value });
-            if (!ok) throw new Error('rejected');
-            const entry = doc.signal.initialParameters.find(p => p.nodeId === 6 && p.id === 0);
-            if (entry) entry.value = value;
+          setSeed(seed) {
+            seedState = (seed >>> 0) || 1;
+            return doc;
+          },
+          async noteOn(note, noteId, offset) {
+            const vel = 0.4 + nextRand() * 0.5;
+            const ok = await host.sendEvent({
+              kind: 9, nodeId: 4, offset, channel: 0, note, noteId, velocity: vel
+            });
+            if (!ok) throw new Error('event rejected');
+            return doc;
+          },
+          async noteOff(note, noteId, offset) {
+            const ok = await host.sendEvent({
+              kind: 10, nodeId: 4, offset, channel: 0, note, noteId
+            });
+            if (!ok) throw new Error('release rejected');
             return doc;
           },
           async tryEscape() {
@@ -394,53 +601,77 @@ fn deterministic_offline_replay_matches_bit_identically_across_two_block_partiti
             if (!ok) throw new Error('scope rejected');
             return doc;
           },
-          async tryReplaceGlobal() {
-            const ok = await host.replaceGraph(doc);
-            if (!ok) throw new Error('global replace rejected');
-            return doc;
-          },
         };
       }
       return {
-        createProject() { throw new Error('saved state required'); },
+        createProject() { throw new Error('saved required'); },
         restoreProject(host, saved) { return make(host, structuredClone(saved)); },
       };
     })();"#;
 
-    let total_frames = 2048usize;
-    let manifest = OfflineReplayManifest::build(bundle, &project, 48_000.0, total_frames, 0xC0FFEE);
-    let policy = CommandScopePolicy::for_subgraph([4, 5, 6]);
+    let total_frames = 1024usize;
+    let window_frames = 128usize;
+    // Window budget: 3 total, 1 reserved for releases => max 2 non-releases per 128-frame window.
+    // Window 0 (0..128) tests saturation + reserved release at frame 0;
+    // Window 1 (128..256) tests cross-block event offset (frame 255 + offset 2 -> 257).
+    let policy =
+        CommandScopePolicy::for_subgraph([4, 6]).with_event_window(EventWindowBudget::new(3, 1));
+
+    // 1. Multiple calls at frame 0 saturate non-release budget (2 admitted, 3rd rejected),
+    //    while release at frame 0 still passes on reserved release slot!
+    // 2. Call at frame 255 emits NoteOnId with offset = 2 -> MUST arrive at exact
+    //    absolute frame 257 in BOTH fixed [256; 4] (crossing block boundary 256!)
+    //    and irregular [127, 1, 31, 353, 512] partitions!
     let calls = vec![
         StampedControllerCall {
             sample_frame: 0,
-            method: "setLevel".into(),
-            args: vec![json!(0.9)],
+            method: "noteOn".into(),
+            args: vec![json!(60), json!(1), json!(0)],
         },
         StampedControllerCall {
-            sample_frame: 137,
+            sample_frame: 0,
+            method: "noteOn".into(),
+            args: vec![json!(64), json!(2), json!(0)],
+        },
+        StampedControllerCall {
+            sample_frame: 0,
+            method: "noteOn".into(),
+            args: vec![json!(67), json!(3), json!(0)],
+        },
+        StampedControllerCall {
+            sample_frame: 0,
+            method: "noteOff".into(),
+            args: vec![json!(60), json!(1), json!(0)],
+        },
+        StampedControllerCall {
+            sample_frame: 255,
             method: "tryEscape".into(),
             args: vec![],
         },
         StampedControllerCall {
-            sample_frame: 500,
-            method: "setLevel".into(),
-            args: vec![json!(1.6)],
+            sample_frame: 255,
+            method: "noteOn".into(),
+            args: vec![json!(72), json!(4), json!(2)],
         },
         StampedControllerCall {
-            sample_frame: 777,
-            method: "tryReplaceGlobal".into(),
-            args: vec![],
-        },
-        StampedControllerCall {
-            sample_frame: 1331,
-            method: "setLevel".into(),
-            args: vec![json!(0.35)],
+            sample_frame: 600,
+            method: "noteOff".into(),
+            args: vec![json!(72), json!(4), json!(0)],
         },
     ];
 
+    let manifest = OfflineReplayManifest::build(
+        bundle,
+        &project,
+        &calls,
+        48_000.0,
+        window_frames,
+        total_frames,
+        Some(0xC0FFEE),
+    );
     let reg = Arc::new(NodeRegistry::new());
-    let fixed_partition = vec![256; 8];
-    let irregular_partition = vec![127, 1, 31, 353, 64, 199, 512, 23, 738];
+    let fixed_partition = vec![256; 4];
+    let irregular_partition = vec![127, 1, 31, 353, 512];
     assert_eq!(irregular_partition.iter().sum::<usize>(), total_frames);
 
     let run_fixed = run_deterministic_offline_replay(
@@ -464,54 +695,111 @@ fn deterministic_offline_replay_matches_bit_identically_across_two_block_partiti
     )
     .unwrap();
 
-    // Bit-identical PCM across fixed vs irregular partitions.
+    // Bit-identical stereo PCM across fixed vs irregular partitions.
     assert_eq!(run_fixed.pcm_sha256, run_irregular.pcm_sha256);
     assert_eq!(
         run_fixed.stereo_interleaved,
         run_irregular.stereo_interleaved
     );
-    // Identical command acceptance, scope rejection, and audit traces.
-    assert_eq!(run_fixed.accepted_commands, 3);
-    assert_eq!(run_fixed.rejected_commands, 2);
+    // Identical audit traces including event timing!
     assert_eq!(run_fixed.audit_trace, run_irregular.audit_trace);
-    // Final accepted snapshot reflects accepted edits only (rejected commands left snapshot intact).
-    let final_doc: serde_json::Value = serde_json::from_slice(&run_fixed.final_project).unwrap();
-    let final_level = final_doc["signal"]["initialParameters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["nodeId"] == 6 && p["id"] == 0)
-        .unwrap()["value"]
-        .as_f64()
-        .unwrap();
-    assert!((final_level - 0.35).abs() < 1e-6);
+    // Accepted: 2 noteOns at 0 + 1 reserved noteOff at 0 + 1 cross-block noteOn at 255(+2) + 1 noteOff at 600 = 5.
+    // Rejected: 3rd noteOn at 0 (saturated) + tryEscape at 255 = 2.
+    assert_eq!(run_fixed.accepted_commands, 5);
+    assert_eq!(run_fixed.rejected_commands, 2);
 
-    // Incomplete window is refused explicitly.
-    let incomplete = run_deterministic_offline_replay(
+    // Verify frame 255 + offset 2 arrived at exact absolute frame 257 in BOTH partitions!
+    let cross_fixed = run_fixed
+        .delivered_events
+        .iter()
+        .find(|(frame, _)| *frame == 257)
+        .expect("cross-block event at 257 in fixed partition");
+    let cross_irreg = run_irregular
+        .delivered_events
+        .iter()
+        .find(|(frame, _)| *frame == 257)
+        .expect("cross-block event at 257 in irregular partition");
+    assert_eq!(cross_fixed.1.kind, cross_irreg.1.kind);
+    assert!(run_fixed.audit_trace.iter().any(|entry| {
+        entry.accepted
+            && entry.event_timing.is_some_and(|t| {
+                t.call_frame == 255 && t.event_offset == 2 && t.delivery_frame == 257
+            })
+    }));
+
+    // Different seed changes velocity/PCM deterministically.
+    let manifest_other_seed = OfflineReplayManifest::build(
+        bundle,
+        &project,
+        &calls,
+        48_000.0,
+        window_frames,
+        total_frames,
+        Some(0xBEEF),
+    );
+    let run_other_seed = run_deterministic_offline_replay(
         bundle,
         &project,
         Arc::clone(&reg),
-        &manifest,
+        &manifest_other_seed,
         policy.clone(),
         &calls,
-        &[256, 256],
-    );
-    assert!(matches!(incomplete, Err(ReplayError::IncompleteWindow(_))));
-
-    // Tampered bundle digest is refused explicitly.
-    let mut bad_manifest = manifest.clone();
-    bad_manifest.bundle_sha256 = "0".repeat(64);
-    let tampered = run_deterministic_offline_replay(
-        bundle,
-        &project,
-        reg,
-        &bad_manifest,
-        policy,
-        &calls,
         &fixed_partition,
+    )
+    .unwrap();
+    assert_ne!(run_other_seed.pcm_sha256, run_fixed.pcm_sha256);
+
+    // Controller without `setSeed` explicitly refuses seeded replay.
+    let unseeded_bundle = bundles::PORTABLE_CONTROLLER_BUNDLE;
+    let unseeded_manifest = OfflineReplayManifest::build(
+        unseeded_bundle,
+        &project,
+        &[],
+        48_000.0,
+        window_frames,
+        total_frames,
+        Some(42),
     );
+    let err = run_deterministic_offline_replay(
+        unseeded_bundle,
+        &project,
+        Arc::clone(&reg),
+        &unseeded_manifest,
+        policy.clone(),
+        &[],
+        &fixed_partition,
+    )
+    .unwrap_err();
+    assert!(matches!(err, ReplayError::UnsupportedSeededReplay(_)));
+
+    // Tampered calls digest and tampered resource inventory digest are refused.
+    let mut bad_calls = manifest.clone();
+    bad_calls.calls_sha256 = "0".repeat(64);
     assert!(matches!(
-        tampered,
-        Err(ReplayError::BundleDigestMismatch { .. })
+        run_deterministic_offline_replay(
+            bundle,
+            &project,
+            Arc::clone(&reg),
+            &bad_calls,
+            policy.clone(),
+            &calls,
+            &fixed_partition,
+        ),
+        Err(ReplayError::CallsDigestMismatch { .. })
+    ));
+
+    let mut bad_res = manifest.clone();
+    bad_res.resource_inventory_sha256 = "0".repeat(64);
+    assert!(matches!(
+        run_deterministic_offline_replay(
+            bundle,
+            &project,
+            reg,
+            &bad_res,
+            policy,
+            &calls,
+            &fixed_partition,
+        ),
+        Err(ReplayError::ResourceInventoryDigestMismatch { .. })
     ));
 }

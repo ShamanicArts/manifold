@@ -437,6 +437,9 @@ impl Drop for ReceiptRing {
 unsafe impl Send for ReceiptRing {}
 unsafe impl Sync for ReceiptRing {}
 
+#[cfg(test)]
+type TestClaimHook = Box<dyn Fn(u64) + Send + Sync>;
+
 struct RingInner {
     queue: SpscRing<ParameterTransaction>,
     retired: ArrayQueue<Box<[ParameterEdit]>>,
@@ -447,6 +450,8 @@ struct RingInner {
     /// the terminal receipt — closing every aliasing window between dequeue and
     /// receipt readback.
     staged_seqs: Box<[AtomicU64]>,
+    #[cfg(test)]
+    test_after_claim_hook: std::sync::Mutex<Option<TestClaimHook>>,
     max_entries: usize,
     max_drain_per_block: usize,
     block_epoch: AtomicU64,
@@ -476,6 +481,8 @@ impl RingInner {
             retired: ArrayQueue::new(cap),
             receipts: ReceiptRing::new(receipt_cap),
             staged_seqs,
+            #[cfg(test)]
+            test_after_claim_hook: std::sync::Mutex::new(None),
             max_entries: max_entries.max(1),
             max_drain_per_block: max_drain_per_block.max(1),
             block_epoch: AtomicU64::new(0),
@@ -685,13 +692,16 @@ impl TransactionProducer {
         }
         // Forward-order lock-free scan (`queue` -> `staged_seqs` -> `receipts`):
         // matches the consumer's handoff order (`queue` -> `staged` -> `receipt`),
-        // where each stage is published `Release` before clearing the prior stage.
-        // Because `pop_receipt` requires `&mut self` on this producer, an unread
-        // receipt cannot be popped concurrently with this check.
+        // where `STATE_CLAIMED` keeps the sequence visible in `queue` until
+        // `staged_seqs` is published `Release`, and `receipts` is published
+        // `Release` before `staged_seqs` is cleared. Because `pop_receipt`
+        // requires `&mut self` on this producer, an unread receipt cannot be
+        // popped concurrently with this check.
         let in_queue = self.inner.queue.slot_states.iter().any(|slot| {
             let raw = slot.load(Ordering::Acquire);
             let st = decode_slot_state(raw);
-            (st == STATE_QUEUED || st == STATE_CANCELLED) && decode_slot_sequence(raw) == sequence
+            (st == STATE_QUEUED || st == STATE_CANCELLED || st == STATE_CLAIMED)
+                && decode_slot_sequence(raw) == sequence
         });
         let in_staged = self
             .inner
@@ -936,6 +946,13 @@ impl TransactionConsumer {
                 Ok(_) => false,
                 Err(actual) => decode_slot_state(actual) == STATE_CANCELLED,
             };
+
+            #[cfg(test)]
+            if let Ok(guard) = self.inner.test_after_claim_hook.lock()
+                && let Some(hook) = guard.as_ref()
+            {
+                hook(head_seq);
+            }
 
             // Publish `head_seq` into `staged_seqs` BEFORE `queue.pop()` clears
             // `slot_states[head_idx]`, so the producer's forward scan
@@ -1796,6 +1813,80 @@ mod tests {
                 outcome: TransactionOutcome::Stale,
             })
         );
+    }
+
+    #[test]
+    fn explicit_sequence_rejected_deterministically_between_claim_and_staged_mark() {
+        use std::sync::{Arc, Barrier};
+
+        let (mut producer, mut consumer) = ParameterTransactionRing::new(4).split();
+        let entered_claim_window = Arc::new(Barrier::new(2));
+        let release_claim_window = Arc::new(Barrier::new(2));
+        {
+            let entered = Arc::clone(&entered_claim_window);
+            let release = Arc::clone(&release_claim_window);
+            *consumer.inner.test_after_claim_hook.lock().unwrap() = Some(Box::new(move |seq| {
+                if seq == 1 {
+                    entered.wait();
+                    release.wait();
+                }
+            }));
+        }
+
+        // Submit explicit ID 1 (with 3 spare queue slots available).
+        producer
+            .submit_with_sequence(1, 1, 0, &[edit(1, 0.5)])
+            .unwrap();
+
+        std::thread::scope(|scope| {
+            let audio_handle = scope.spawn(move || {
+                let mut out = Vec::with_capacity(8);
+                let drained = consumer.drain_for_block(1, 64, &mut out);
+                assert_eq!(drained.applied_transactions, 1);
+                (consumer, out)
+            });
+
+            // Wait until consumer has CAS'd slot to STATE_CLAIMED, BEFORE mark_staged_sequence.
+            entered_claim_window.wait();
+            assert_eq!(
+                producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
+                Err(SubmitError::InvalidSequence),
+                "duplicate explicit ID must be rejected during CLAIMED-before-staged window"
+            );
+            release_claim_window.wait();
+
+            let (mut consumer, _out) = audio_handle.join().unwrap();
+
+            // Still rejected while staged (before commit receipt).
+            assert_eq!(
+                producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
+                Err(SubmitError::InvalidSequence),
+                "duplicate explicit ID must be rejected while staged"
+            );
+
+            // Commit receipt emitted, still unread -> still rejected.
+            assert!(consumer.record_commit_outcome(1, TransactionOutcome::Applied));
+            assert_eq!(
+                producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
+                Err(SubmitError::InvalidSequence),
+                "duplicate explicit ID must be rejected while receipt is unread"
+            );
+
+            // Released only after producer pops the terminal receipt.
+            assert_eq!(
+                producer.pop_receipt(),
+                Some(TransactionReceipt {
+                    sequence: 1,
+                    outcome: TransactionOutcome::Applied,
+                })
+            );
+            assert!(
+                producer
+                    .submit_with_sequence(1, 1, 0, &[edit(1, 0.25)])
+                    .is_ok(),
+                "reuse boundary clears only after pop_receipt"
+            );
+        });
     }
 
     #[test]
