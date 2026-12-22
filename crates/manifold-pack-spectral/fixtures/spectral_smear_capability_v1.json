@@ -12,7 +12,7 @@
         "loop_ms_max": 250.0,
         "loop_ms_min": 8.0,
         "measured_48k_45ms_impulse_onset_sample": 768,
-        "measured_48k_8ms_burst_onset_gt_1e6_sample": 385
+        "measured_48k_8ms_burst_onset_above_abs_threshold_sample": 385
       },
       "stft": {
         "active_threshold_morph_gt": 0.005,
@@ -20,7 +20,7 @@
         "fft_size": 512,
         "hop_size": 128,
         "impulse_first_nonzero_sample": 513,
-        "impulse_gt_1e6_sample": 519,
+        "impulse_onset_above_abs_threshold_sample": 519,
         "ola_ring_offset_samples": 512,
         "sample_rate_independent_pipeline_samples": true
       }
@@ -32,6 +32,7 @@
       "mix == 0.0 (wet == 0.0, exact dry copy while STFT hops continue)"
     ],
     "neutral_bypass_latency_samples": 0,
+    "onset_abs_threshold": 1e-6,
     "phase_aligned_parallel_dry_wet_supported": false,
     "recommended_host_role": "creative_wet_texture_or_send_insert",
     "reported_latency_samples": 0
