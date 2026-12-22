@@ -28,6 +28,18 @@ pub use crate::psychoscript_adapter::{
 };
 
 /// Inspectable compile-time identity inputs bound into [`session_build_fingerprint`].
+///
+/// Scope note: `vm_identity_verified` is `true` only when `build.rs` observes a
+/// non-cache `../../Cargo.lock` pinning `psychoscript` (i.e., building inside
+/// the Manifold workspace). When consumed externally from Cargo's git/registry
+/// cache or without `../../Cargo.lock`, `vm_identity_verified` is `false` and
+/// default persistent session save/resume fails closed. Because Cargo does not
+/// expose a consuming workspace's `Cargo.lock` path to a path dependency's
+/// build script, external path consumers pointing into a Manifold checkout MUST
+/// likewise establish their own verified host build identity (covering their
+/// own resolved `Cargo.lock` + host revision) and use
+/// [`ProjectJsRuntime::save_session_state_with_host_identity`] and
+/// [`ProjectJsRuntime::load_with_session_state_with_host_identity`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionBuildIdentity {
     pub crate_version: &'static str,
@@ -36,8 +48,18 @@ pub struct SessionBuildIdentity {
     pub profile: &'static str,
     pub features: &'static str,
     pub psychoscript_identity: &'static str,
+    pub vm_identity_verified: bool,
     pub vcs_rev: &'static str,
     pub source_sha256: &'static str,
+}
+
+/// Return whether the linked `psychoscript` VM identity was verified from an
+/// authoritative workspace `Cargo.lock` at compile time.
+pub const fn session_build_identity_verified() -> bool {
+    matches!(
+        env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY_VERIFIED").as_bytes(),
+        b"1"
+    )
 }
 
 /// Return the compile-time build identity inputs hashed into [`session_build_fingerprint`].
@@ -49,9 +71,30 @@ pub const fn session_build_identity() -> SessionBuildIdentity {
         profile: env!("MANIFOLD_BUILD_PROFILE"),
         features: env!("MANIFOLD_BUILD_FEATURES"),
         psychoscript_identity: env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY"),
+        vm_identity_verified: session_build_identity_verified(),
         vcs_rev: env!("MANIFOLD_BUILD_VCS_REV"),
         source_sha256: env!("MANIFOLD_BUILD_SOURCE_SHA256"),
     }
+}
+
+/// Derive a persistent-session build fingerprint binding BOTH the running
+/// `manifold-project-js` crate build fingerprint AND a caller-supplied,
+/// non-zero verified external host build identity (for downstream DAW hosts
+/// consuming `manifold-project-js` outside the Manifold workspace).
+pub fn session_build_fingerprint_with_host_identity(
+    host_build_identity: [u8; 32],
+) -> Result<[u8; 32], ScriptError> {
+    if host_build_identity == [0u8; 32] {
+        return Err(ScriptError::InvalidSession(
+            "host_build_identity must be non-zero".into(),
+        ));
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSSES2-HOST\0");
+    hasher.update(session_build_fingerprint());
+    hasher.update(host_build_identity);
+    Ok(hasher.finalize().into())
 }
 
 #[cfg(not(feature = "scripting"))]
@@ -423,10 +466,56 @@ impl ProjectJsRuntime {
         }
     }
 
+    /// Continue a live controller from [`Self::save_session_state_with_host_identity`]
+    /// bytes using an explicit, non-zero verified host build identity (required
+    /// when `manifold-project-js` is linked as an external path/git/registry
+    /// dependency where the workspace `Cargo.lock` VM identity cannot be
+    /// verified directly by this crate's build script).
+    pub fn load_with_session_state_with_host_identity(
+        bundle: &str,
+        session_state: &[u8],
+        host_build_identity: [u8; 32],
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
+        #[cfg(feature = "scripting")]
+        {
+            Ok(Self {
+                engine: Box::new(
+                    psychoscript_adapter::PsychoscriptEngine::restore_session_with_host_identity(
+                        bundle,
+                        session_state,
+                        host_build_identity,
+                        registry,
+                    )?,
+                ),
+            })
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            let _ = (bundle, session_state, host_build_identity, registry);
+            Err(ScriptError::Rejected(
+                "scripting feature is disabled in this build".into(),
+            ))
+        }
+    }
+
     /// Save the live controller between calls (`None` on engines that cannot).
-    /// Refused with [`ScriptError::Pending`] while a call awaits the audio host.
+    /// Refused with [`ScriptError::Pending`] while a call awaits the audio host,
+    /// and fails closed with [`ScriptError::InvalidSession`] if the linked VM
+    /// build identity is unverified (external consumers must use
+    /// [`Self::save_session_state_with_host_identity`]).
     pub fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
         self.engine.save_session_state()
+    }
+
+    /// Save the live controller bound to both this crate's build fingerprint
+    /// and a caller-supplied, non-zero verified host build identity.
+    pub fn save_session_state_with_host_identity(
+        &self,
+        host_build_identity: [u8; 32],
+    ) -> Result<Option<Vec<u8>>, ScriptError> {
+        let fp = session_build_fingerprint_with_host_identity(host_build_identity)?;
+        self.engine.save_session_state_with_fingerprint(fp)
     }
 
     pub fn initial_project(&self) -> &[u8] {

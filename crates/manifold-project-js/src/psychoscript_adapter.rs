@@ -414,8 +414,40 @@ impl PsychoscriptEngine {
         expected_build_fingerprint: [u8; 32],
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
+        Self::restore_session_against(
+            bundle,
+            state,
+            expected_build_fingerprint,
+            session_build_fingerprint(),
+            crate::session_build_identity_verified(),
+            registry,
+        )
+    }
+
+    pub(crate) fn restore_session_with_host_identity(
+        bundle: &str,
+        state: &[u8],
+        host_build_identity: [u8; 32],
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
+        let bound_fp = crate::session_build_fingerprint_with_host_identity(host_build_identity)?;
+        Self::restore_session_against(bundle, state, bound_fp, bound_fp, true, registry)
+    }
+
+    pub(crate) fn restore_session_against(
+        bundle: &str,
+        state: &[u8],
+        expected_build_fingerprint: [u8; 32],
+        running_build: [u8; 32],
+        identity_verified: bool,
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
         let refused = |why: &str| ScriptError::InvalidSession(why.into());
-        let running_build = session_build_fingerprint();
+        if !identity_verified {
+            return Err(refused(
+                "persistent session resume refused: linked psychoscript VM identity is unverified for this external build; supply an explicit verified host build identity via load_with_session_state_with_host_identity",
+            ));
+        }
         if expected_build_fingerprint != running_build {
             return Err(refused(
                 "expected build fingerprint does not match the running build",
@@ -590,9 +622,22 @@ impl ScriptEngine for PsychoscriptEngine {
     }
 
     /// Save the live controller between calls. Refused while a call is still
-    /// waiting on the audio host: the saved controller would hold a promise
-    /// nothing can ever acknowledge.
+    /// waiting on the audio host or when the linked VM build identity is
+    /// unverified (external consumers must use
+    /// `ProjectJsRuntime::save_session_state_with_host_identity`).
     fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
+        if !crate::session_build_identity_verified() {
+            return Err(ScriptError::InvalidSession(
+                "persistent session save refused: linked psychoscript VM identity is unverified for this external build; supply an explicit verified host build identity via save_session_state_with_host_identity".into(),
+            ));
+        }
+        self.save_session_state_with_fingerprint(session_build_fingerprint())
+    }
+
+    fn save_session_state_with_fingerprint(
+        &self,
+        build_fp: [u8; 32],
+    ) -> Result<Option<Vec<u8>>, ScriptError> {
         if self.poisoned.get() {
             return Err(ScriptError::Poisoned);
         }
@@ -606,7 +651,6 @@ impl ScriptEngine for PsychoscriptEngine {
             .save()
             .map_err(|error| ScriptError::InvalidSession(error.to_string()))?;
         let body = psychoscript::to_bytes(&snapshot);
-        let build_fp = session_build_fingerprint();
         let mut state = Vec::with_capacity(SESSION_MAGIC.len() + 32 + 32 + body.len());
         state.extend_from_slice(SESSION_MAGIC);
         state.extend_from_slice(&self.digest);
