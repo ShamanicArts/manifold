@@ -1,0 +1,79 @@
+{
+  "normalized_vs_absolute_gating": [
+    {
+      "amplitude": 0.5,
+      "case": "neg6_dbfs",
+      "floor_neg72_max_band_norm": 0.91638,
+      "floor_neg72_peak_hz": 1007.8125,
+      "floor_neg96_max_band_norm": 0.937285,
+      "floor_neg96_peak_hz": 1007.8125
+    },
+    {
+      "amplitude": 0.001,
+      "case": "neg60_dbfs",
+      "floor_neg72_max_band_norm": 0.166666,
+      "floor_neg72_peak_hz": 1007.8125,
+      "floor_neg96_max_band_norm": 0.375,
+      "floor_neg96_peak_hz": 1007.8125
+    },
+    {
+      "amplitude": 0.000032,
+      "case": "neg90_dbfs",
+      "floor_neg72_max_band_norm": 0.0,
+      "floor_neg72_peak_hz": 1007.8125,
+      "floor_neg96_max_band_norm": 0.0625,
+      "floor_neg96_peak_hz": 1007.8125
+    },
+    {
+      "amplitude": 3e-6,
+      "case": "neg110_dbfs",
+      "floor_neg72_max_band_norm": 0.0,
+      "floor_neg72_peak_hz": 0.0,
+      "floor_neg96_max_band_norm": 0.0,
+      "floor_neg96_peak_hz": 0.0
+    },
+    {
+      "amplitude": 0.0,
+      "case": "silence",
+      "floor_neg72_max_band_norm": 0.0,
+      "floor_neg72_peak_hz": 0.0,
+      "floor_neg96_max_band_norm": 0.0,
+      "floor_neg96_peak_hz": 0.0
+    }
+  ],
+  "peak_hz_hardcoded_gate_dbfs": -100.0,
+  "peak_hz_hardcoded_power_gate": 1e-10,
+  "sample_rate_hz": 48000.0,
+  "schema": "manifold.analyzer_display_semantics.v1",
+  "smoothing_history_vs_reset": {
+    "active_max_band_norm": 0.353608,
+    "active_peak_hz": 1007.8125,
+    "after_reset_max_band_norm": 0.0,
+    "after_reset_peak_hz": 0.0,
+    "floor_db": -72.0,
+    "silent_bypass_decay": [
+      {
+        "max_band_norm": 0.425499,
+        "peak_hz": 1007.456482,
+        "silent_hops": 1
+      },
+      {
+        "max_band_norm": 0.361674,
+        "peak_hz": 0.0,
+        "silent_hops": 2
+      },
+      {
+        "max_band_norm": 0.307423,
+        "peak_hz": 0.0,
+        "silent_hops": 3
+      },
+      {
+        "max_band_norm": 0.26131,
+        "peak_hz": 0.0,
+        "silent_hops": 4
+      }
+    ],
+    "smoothing": 0.85
+  },
+  "test_tone_hz": 1007.8125
+}
