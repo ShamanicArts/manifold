@@ -7047,6 +7047,7 @@ export const PORT_CATALOG = {
     "capabilities": {
       "acceptsPcmAsset": true,
       "partialTargetSlots": 2,
+      "supportsPanic": true,
       "transfersState": true
     },
     "code": 64,
