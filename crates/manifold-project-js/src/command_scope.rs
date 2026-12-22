@@ -144,6 +144,13 @@ pub struct CommandScopePolicy {
     pub event_nodes: Option<BTreeSet<u32>>,
     /// Per-window event cap with reserved note-release capacity.
     pub event_window: EventWindowBudget,
+    /// Hard cap on distinct future delivery windows tracked simultaneously in
+    /// memory (bounds long-horizon scheduling state).
+    pub max_tracked_delivery_windows: usize,
+    /// Optional maximum lookahead distance in windows (`delivery_window -
+    /// current_window <= max_horizon`). `None` leaves horizon unbounded while
+    /// still enforcing `max_tracked_delivery_windows`.
+    pub max_delivery_horizon_windows: Option<usize>,
     /// Maximum number of audit trace entries retained in memory.
     pub max_audit_entries: usize,
 }
@@ -158,6 +165,8 @@ impl CommandScopePolicy {
             granted_output_ports: None,
             event_nodes: None,
             event_window: EventWindowBudget::new(64, 16),
+            max_tracked_delivery_windows: 256,
+            max_delivery_horizon_windows: None,
             max_audit_entries: 1024,
         }
     }
@@ -194,6 +203,16 @@ impl CommandScopePolicy {
         self.event_window = budget;
         self
     }
+
+    pub fn with_max_tracked_delivery_windows(mut self, limit: usize) -> Self {
+        self.max_tracked_delivery_windows = limit;
+        self
+    }
+
+    pub fn with_max_delivery_horizon_windows(mut self, horizon: Option<usize>) -> Self {
+        self.max_delivery_horizon_windows = horizon;
+        self
+    }
 }
 
 /// Specific reason a controller command or acknowledgement was rejected.
@@ -225,6 +244,15 @@ pub enum ScopeViolation {
         used: usize,
         limit: usize,
     },
+    DeliveryWindowTableSaturated {
+        tracked_windows: usize,
+        limit: usize,
+    },
+    DeliveryHorizonExceeded {
+        delivery_window: usize,
+        current_window: usize,
+        max_horizon: usize,
+    },
     StaleGeneration {
         expected: ScopeGeneration,
         observed: ScopeGeneration,
@@ -254,6 +282,8 @@ impl ScopeViolation {
             Self::EmptyParameterBatch => "empty_parameter_batch",
             Self::InvalidEvent => "invalid_event",
             Self::EventWindowSaturated { .. } => "event_window_saturated",
+            Self::DeliveryWindowTableSaturated { .. } => "delivery_window_table_saturated",
+            Self::DeliveryHorizonExceeded { .. } => "delivery_horizon_exceeded",
             Self::StaleGeneration { .. } => "stale_generation",
             Self::NonMonotonicCommandId { .. } => "non_monotonic_command_id",
             Self::CommandAlreadyInFlight { .. } => "command_already_in_flight",
@@ -292,6 +322,24 @@ impl ScopeViolation {
                 "isRelease": is_release,
                 "used": used,
                 "limit": limit,
+            }),
+            Self::DeliveryWindowTableSaturated {
+                tracked_windows,
+                limit,
+            } => json!({
+                "code": self.code(),
+                "trackedWindows": tracked_windows,
+                "limit": limit,
+            }),
+            Self::DeliveryHorizonExceeded {
+                delivery_window,
+                current_window,
+                max_horizon,
+            } => json!({
+                "code": self.code(),
+                "deliveryWindow": delivery_window,
+                "currentWindow": current_window,
+                "maxHorizon": max_horizon,
             }),
             Self::StaleGeneration { expected, observed } => json!({
                 "code": self.code(),
@@ -430,6 +478,39 @@ struct DeliveryReservation {
     is_release: bool,
 }
 
+/// Inspectable bounded scheduling, reclaim, and saturation telemetry for
+/// long-horizon event delivery windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeliveryWindowTelemetry {
+    pub current_window: usize,
+    pub tracked_windows: usize,
+    pub max_tracked_windows: usize,
+    pub peak_tracked_windows: usize,
+    pub active_reservations: usize,
+    pub reclaimed_windows_total: u64,
+    pub horizon_rejections_total: u64,
+    pub window_table_saturation_rejections_total: u64,
+    pub event_saturation_rejections_total: u64,
+    pub release_saturation_rejections_total: u64,
+}
+
+impl DeliveryWindowTelemetry {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "currentWindow": self.current_window,
+            "trackedWindows": self.tracked_windows,
+            "maxTrackedWindows": self.max_tracked_windows,
+            "peakTrackedWindows": self.peak_tracked_windows,
+            "activeReservations": self.active_reservations,
+            "reclaimedWindowsTotal": self.reclaimed_windows_total,
+            "horizonRejectionsTotal": self.horizon_rejections_total,
+            "windowTableSaturationRejectionsTotal": self.window_table_saturation_rejections_total,
+            "eventSaturationRejectionsTotal": self.event_saturation_rejections_total,
+            "releaseSaturationRejectionsTotal": self.release_saturation_rejections_total,
+        })
+    }
+}
+
 /// Stateful off-audio validator enforcing [`CommandScopePolicy`], active
 /// graph/timeline generation fencing, monotonic command IDs, event-window
 /// budgets with reserved note-release capacity (both emission and command-owned
@@ -442,8 +523,15 @@ pub struct CommandScopeGuard {
     in_flight: Option<(u64, &'static str, ScopeGeneration)>,
     non_release_events_in_window: usize,
     release_events_in_window: usize,
+    current_delivery_window: usize,
     delivery_windows: BTreeMap<usize, WindowEventCounts>,
     active_delivery_reservations: BTreeMap<u64, DeliveryReservation>,
+    peak_tracked_windows: usize,
+    reclaimed_windows_total: u64,
+    horizon_rejections_total: u64,
+    window_table_saturation_rejections_total: u64,
+    event_saturation_rejections_total: u64,
+    release_saturation_rejections_total: u64,
     next_audit_seq: u64,
     dropped_audit_entries: u64,
     audit_trace: Vec<CommandAuditEntry>,
@@ -458,8 +546,15 @@ impl CommandScopeGuard {
             in_flight: None,
             non_release_events_in_window: 0,
             release_events_in_window: 0,
+            current_delivery_window: 0,
             delivery_windows: BTreeMap::new(),
             active_delivery_reservations: BTreeMap::new(),
+            peak_tracked_windows: 0,
+            reclaimed_windows_total: 0,
+            horizon_rejections_total: 0,
+            window_table_saturation_rejections_total: 0,
+            event_saturation_rejections_total: 0,
+            release_saturation_rejections_total: 0,
             next_audit_seq: 1,
             dropped_audit_entries: 0,
             audit_trace: Vec::new(),
@@ -531,17 +626,38 @@ impl CommandScopeGuard {
         self.active_delivery_reservations.len()
     }
 
+    /// Snapshot bounded delivery-window occupancy, reclaim, and saturation telemetry.
+    pub fn delivery_window_telemetry(&self) -> DeliveryWindowTelemetry {
+        DeliveryWindowTelemetry {
+            current_window: self.current_delivery_window,
+            tracked_windows: self.delivery_windows.len(),
+            max_tracked_windows: self.policy.max_tracked_delivery_windows,
+            peak_tracked_windows: self.peak_tracked_windows,
+            active_reservations: self.active_delivery_reservations.len(),
+            reclaimed_windows_total: self.reclaimed_windows_total,
+            horizon_rejections_total: self.horizon_rejections_total,
+            window_table_saturation_rejections_total: self.window_table_saturation_rejections_total,
+            event_saturation_rejections_total: self.event_saturation_rejections_total,
+            release_saturation_rejections_total: self.release_saturation_rejections_total,
+        }
+    }
+
     /// Prune expired delivery windows strictly older than `current_window`.
     ///
     /// Preserves all future reservations (`window > current_window`) AND never
     /// frees already-delivered or active capacity in `current_window`.
     pub fn prune_delivery_windows_before(&mut self, current_window: usize) -> usize {
+        self.current_delivery_window = self.current_delivery_window.max(current_window);
         let before = self.delivery_windows.len();
         self.delivery_windows
             .retain(|&win, _| win >= current_window);
         self.active_delivery_reservations
             .retain(|_, res| res.window >= current_window);
-        before - self.delivery_windows.len()
+        let reclaimed = before - self.delivery_windows.len();
+        self.reclaimed_windows_total = self
+            .reclaimed_windows_total
+            .saturating_add(reclaimed as u64);
+        reclaimed
     }
 
     pub fn audit_trace(&self) -> &[CommandAuditEntry] {
@@ -626,6 +742,8 @@ impl CommandScopeGuard {
                                 is_release,
                             },
                         );
+                        self.peak_tracked_windows =
+                            self.peak_tracked_windows.max(self.delivery_windows.len());
                     }
                 }
                 self.record_audit(
@@ -640,6 +758,27 @@ impl CommandScopeGuard {
                 Ok(())
             }
             Err(violation) => {
+                match violation {
+                    ScopeViolation::DeliveryHorizonExceeded { .. } => {
+                        self.horizon_rejections_total =
+                            self.horizon_rejections_total.saturating_add(1);
+                    }
+                    ScopeViolation::DeliveryWindowTableSaturated { .. } => {
+                        self.window_table_saturation_rejections_total = self
+                            .window_table_saturation_rejections_total
+                            .saturating_add(1);
+                    }
+                    ScopeViolation::EventWindowSaturated { is_release, .. } => {
+                        if is_release {
+                            self.release_saturation_rejections_total =
+                                self.release_saturation_rejections_total.saturating_add(1);
+                        } else {
+                            self.event_saturation_rejections_total =
+                                self.event_saturation_rejections_total.saturating_add(1);
+                        }
+                    }
+                    _ => {}
+                }
                 self.record_audit(
                     AuditPhase::Command,
                     command.id,
@@ -900,6 +1039,23 @@ impl CommandScopeGuard {
                 };
                 self.check_window_budget(emission_counts, is_release)?;
                 if let Some(win) = delivery_window {
+                    if let Some(max_horizon) = self.policy.max_delivery_horizon_windows
+                        && win.saturating_sub(self.current_delivery_window) > max_horizon
+                    {
+                        return Err(ScopeViolation::DeliveryHorizonExceeded {
+                            delivery_window: win,
+                            current_window: self.current_delivery_window,
+                            max_horizon,
+                        });
+                    }
+                    if !self.delivery_windows.contains_key(&win)
+                        && self.delivery_windows.len() >= self.policy.max_tracked_delivery_windows
+                    {
+                        return Err(ScopeViolation::DeliveryWindowTableSaturated {
+                            tracked_windows: self.delivery_windows.len(),
+                            limit: self.policy.max_tracked_delivery_windows,
+                        });
+                    }
                     let delivery_counts =
                         self.delivery_windows.get(&win).copied().unwrap_or_default();
                     self.check_window_budget(delivery_counts, is_release)?;
