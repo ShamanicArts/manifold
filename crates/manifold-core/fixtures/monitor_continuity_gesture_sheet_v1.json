@@ -1,0 +1,93 @@
+{
+  "schema": "manifold.monitor_continuity_gesture_sheet.v1",
+  "title": "Monitor Continuity & Live Gesture Sheet (cc42fb66 Pin-Compatible)",
+  "pin_compat": "cc42fb66",
+  "ppq": 960,
+  "tempo_bpm": 120.0,
+  "half_speed_bpm": 60.0,
+  "sample_rate": 48000,
+  "pin_parameter_map": {
+    "plucked_string": [
+      { "id": 0, "name": "freqHz", "range": [20.0, 8000.0], "owner": "host_pitch_plus_bend" },
+      { "id": 1, "name": "decay", "range": [0.05, 20.0], "owner": "studio_7key" },
+      { "id": 2, "name": "brightness", "range": [0.0, 1.0], "owner": "studio_7key" },
+      { "id": 3, "name": "pickPosition", "range": [0.05, 0.95], "owner": "studio_7key" },
+      { "id": 4, "name": "stiffness", "range": [0.0, 0.95], "owner": "studio_7key" },
+      { "id": 5, "name": "bowPressure", "range": [0.0, 1.0], "owner": "studio_7key_and_release" },
+      { "id": 6, "name": "stereoWidth", "range": [0.0, 1.0], "owner": "studio_7key" },
+      { "id": 7, "name": "level", "range": [0.0, 2.0], "owner": "studio_7key" },
+      { "id": 8, "name": "trigger", "range": [0.0, 1.0], "owner": "optional_edge_trigger" }
+    ],
+    "granulator": [
+      { "id": 0, "name": "grainSizeMs", "range": [1.0, 500.0], "owner": "studio_5ctrl" },
+      { "id": 1, "name": "densityHz", "range": [1.0, 100.0], "owner": "studio_5ctrl" },
+      { "id": 2, "name": "position", "range": [0.0, 1.0], "owner": "studio_5ctrl" },
+      { "id": 3, "name": "pitchSemitones", "range": [-24.0, 24.0], "owner": "studio_5ctrl" },
+      { "id": 4, "name": "spray", "range": [0.0, 1.0], "owner": "studio_5ctrl" },
+      { "id": 5, "name": "wetMix", "range": [0.0, 1.0], "owner": "host_gate_mix" }
+    ]
+  },
+  "gestures": [
+    {
+      "id": "g1_pluck_arp",
+      "kind": "pluck",
+      "start_tick": 0,
+      "end_tick": 1920,
+      "events": [
+        { "tick": 0, "midi": 64, "vel": 76 },
+        { "tick": 480, "midi": 67, "vel": 92 },
+        { "tick": 960, "midi": 71, "vel": 108 },
+        { "tick": 1440, "midi": 76, "vel": 98 }
+      ]
+    },
+    {
+      "id": "g2_bow_response",
+      "kind": "bow",
+      "start_tick": 1920,
+      "end_tick": 3840,
+      "events": [
+        { "tick": 1920, "midi": 59, "bow_pressure": 0.44, "level": 0.80 },
+        { "tick": 2880, "midi": 52, "bow_pressure": 0.50, "level": 0.84 },
+        { "tick": 3360, "midi": 52, "bow_pressure": 0.0, "level": 0.84 }
+      ]
+    },
+    {
+      "id": "g3_explicit_silent_rest",
+      "kind": "rest",
+      "start_tick": 3840,
+      "end_tick": 4800,
+      "host_release_ms": 80,
+      "expected_post_release_peak": 0.0
+    },
+    {
+      "id": "g4_pressure_pickup_and_pedal_hold",
+      "kind": "bow_pedal",
+      "start_tick": 4800,
+      "end_tick": 7680,
+      "pickup_steps": [0.0, 0.16, 0.32, 0.46],
+      "pedal_down_tick": 5760,
+      "nominal_note_off_tick": 6240,
+      "pedal_up_tick": 7200,
+      "bend_semitones_bounds": [-2.0, 2.0]
+    }
+  ],
+  "fallbacks": {
+    "no_pedal": {
+      "sustain_pedal": false,
+      "release_at_tick": 6240,
+      "decay_on_release": 0.22
+    },
+    "one_handed_reduction": {
+      "midi_bounds": [64, 76],
+      "events": [
+        { "tick": 0, "midi": 64, "vel": 84 },
+        { "tick": 480, "midi": 67, "vel": 92 },
+        { "tick": 960, "midi": 71, "vel": 100 },
+        { "tick": 1440, "midi": 76, "vel": 106 },
+        { "tick": 1920, "midi": 71, "vel": 82 },
+        { "tick": 2400, "midi": 64, "vel": 94 },
+        { "tick": 2880, "midi": 64, "vel": 0 }
+      ]
+    }
+  }
+}
