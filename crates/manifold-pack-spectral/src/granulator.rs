@@ -1,7 +1,254 @@
 //! GranulatorNode capture-ring and preloaded stereo source paths.
 
+use std::sync::Arc;
+
 pub const PARAM_COUNT: usize = 11;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [80.0, 20.0, 0.5, 0.0, 0.2, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0];
+/// Default bounded frame ceiling for shared preloaded stereo sources
+/// (120 seconds at 48 kHz = ~44 MiB single shared `Arc<[f32]>`).
+pub const DEFAULT_MAX_SOURCE_FRAMES: usize = 48_000 * 120;
+
+/// Explicit validation failure when preparing or installing a [`SharedStereoSource`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum GranularSourceError {
+    TooShort { frames: usize },
+    OddInterleavedLength { samples: usize },
+    ChannelLengthMismatch { left: usize, right: usize },
+    InvalidSampleRate { rate: f32 },
+    NonFiniteSample { frame: usize, channel: usize },
+    ExceedsMaxFrames { frames: usize, max_frames: usize },
+    TargetRateMismatch { source_rate: f32, target_rate: f32 },
+}
+
+/// Immutable, rate-matched interleaved stereo PCM shared across any number of
+/// source-only [`Granulator`] voices via `Arc<[f32]>` with zero per-voice copies.
+///
+/// Construct and resample off the audio thread; pass clones into voices and
+/// retire replaced handles off the audio thread via
+/// [`Granulator::install_shared_source`] / [`Granulator::take_shared_source`]
+/// so the final `Arc` drop never executes on an audio callback.
+#[derive(Clone, Debug)]
+pub struct SharedStereoSource {
+    samples: Arc<[f32]>,
+    sample_rate: f32,
+    frames: usize,
+}
+
+impl SharedStereoSource {
+    /// Validate and (if needed) resample interleaved stereo PCM (`[L0, R0, ...]`)
+    /// off-thread into a bounded immutable shared source at `target_rate`.
+    pub fn from_interleaved(
+        interleaved: &[f32],
+        source_rate: f32,
+        target_rate: f32,
+        max_frames: usize,
+    ) -> Result<Self, GranularSourceError> {
+        if !source_rate.is_finite() || source_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: source_rate });
+        }
+        if !target_rate.is_finite() || target_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: target_rate });
+        }
+        if !interleaved.len().is_multiple_of(2) {
+            return Err(GranularSourceError::OddInterleavedLength {
+                samples: interleaved.len(),
+            });
+        }
+        let input_frames = interleaved.len() / 2;
+        if input_frames < 2 {
+            return Err(GranularSourceError::TooShort {
+                frames: input_frames,
+            });
+        }
+        if input_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: input_frames,
+                max_frames,
+            });
+        }
+        validate_finite_interleaved(interleaved)?;
+
+        if (source_rate - target_rate).abs() < 0.01 {
+            return Ok(Self {
+                samples: Arc::from(interleaved),
+                sample_rate: target_rate,
+                frames: input_frames,
+            });
+        }
+
+        let output_frames =
+            ((input_frames as f64 * target_rate as f64 / source_rate as f64).round() as usize)
+                .max(2);
+        if output_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: output_frames,
+                max_frames,
+            });
+        }
+        let mut converted = vec![0.0f32; output_frames * 2];
+        for frame in 0..output_frames {
+            let position = frame as f64 * source_rate as f64 / target_rate as f64;
+            let first = (position as usize).min(input_frames - 1);
+            let second = (first + 1).min(input_frames - 1);
+            let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
+            for ch in 0..2 {
+                let a = interleaved[first * 2 + ch];
+                converted[frame * 2 + ch] = a + (interleaved[second * 2 + ch] - a) * fraction;
+            }
+        }
+        Ok(Self {
+            samples: Arc::from(converted),
+            sample_rate: target_rate,
+            frames: output_frames,
+        })
+    }
+
+    /// Validate and (if needed) resample planar stereo PCM off-thread into a
+    /// bounded immutable shared source at `target_rate`.
+    pub fn from_planar(
+        left: &[f32],
+        right: &[f32],
+        source_rate: f32,
+        target_rate: f32,
+        max_frames: usize,
+    ) -> Result<Self, GranularSourceError> {
+        if left.len() != right.len() {
+            return Err(GranularSourceError::ChannelLengthMismatch {
+                left: left.len(),
+                right: right.len(),
+            });
+        }
+        let input_frames = left.len();
+        if input_frames < 2 {
+            return Err(GranularSourceError::TooShort {
+                frames: input_frames,
+            });
+        }
+        if input_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: input_frames,
+                max_frames,
+            });
+        }
+        if !source_rate.is_finite() || source_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: source_rate });
+        }
+        if !target_rate.is_finite() || target_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: target_rate });
+        }
+        for frame in 0..input_frames {
+            if !left[frame].is_finite() {
+                return Err(GranularSourceError::NonFiniteSample { frame, channel: 0 });
+            }
+            if !right[frame].is_finite() {
+                return Err(GranularSourceError::NonFiniteSample { frame, channel: 1 });
+            }
+        }
+        if (source_rate - target_rate).abs() < 0.01 {
+            let mut interleaved = vec![0.0f32; input_frames * 2];
+            for frame in 0..input_frames {
+                interleaved[frame * 2] = left[frame];
+                interleaved[frame * 2 + 1] = right[frame];
+            }
+            return Ok(Self {
+                samples: Arc::from(interleaved),
+                sample_rate: target_rate,
+                frames: input_frames,
+            });
+        }
+        let output_frames =
+            ((input_frames as f64 * target_rate as f64 / source_rate as f64).round() as usize)
+                .max(2);
+        if output_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: output_frames,
+                max_frames,
+            });
+        }
+        let mut converted = vec![0.0f32; output_frames * 2];
+        for frame in 0..output_frames {
+            let position = frame as f64 * source_rate as f64 / target_rate as f64;
+            let first = (position as usize).min(input_frames - 1);
+            let second = (first + 1).min(input_frames - 1);
+            let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
+            let al = left[first];
+            let ar = right[first];
+            converted[frame * 2] = al + (left[second] - al) * fraction;
+            converted[frame * 2 + 1] = ar + (right[second] - ar) * fraction;
+        }
+        Ok(Self {
+            samples: Arc::from(converted),
+            sample_rate: target_rate,
+            frames: output_frames,
+        })
+    }
+
+    /// Zero-copy wrap of an existing interleaved stereo `Arc<[f32]>` already
+    /// resampled to `sample_rate`.
+    pub fn from_arc_at_rate(
+        interleaved: Arc<[f32]>,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<Self, GranularSourceError> {
+        if !sample_rate.is_finite() || sample_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: sample_rate });
+        }
+        if !interleaved.len().is_multiple_of(2) {
+            return Err(GranularSourceError::OddInterleavedLength {
+                samples: interleaved.len(),
+            });
+        }
+        let frames = interleaved.len() / 2;
+        if frames < 2 {
+            return Err(GranularSourceError::TooShort { frames });
+        }
+        if frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames { frames, max_frames });
+        }
+        validate_finite_interleaved(&interleaved)?;
+        Ok(Self {
+            samples: interleaved,
+            sample_rate,
+            frames,
+        })
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.samples.len() * std::mem::size_of::<f32>()
+    }
+
+    pub fn strong_count(&self) -> usize {
+        Arc::strong_count(&self.samples)
+    }
+
+    pub fn as_interleaved(&self) -> &[f32] {
+        &self.samples
+    }
+
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.samples, &other.samples)
+    }
+}
+
+fn validate_finite_interleaved(samples: &[f32]) -> Result<(), GranularSourceError> {
+    for (idx, &sample) in samples.iter().enumerate() {
+        if !sample.is_finite() {
+            return Err(GranularSourceError::NonFiniteSample {
+                frame: idx / 2,
+                channel: idx % 2,
+            });
+        }
+    }
+    Ok(())
+}
 const LIMITS: [(f32, f32); PARAM_COUNT] = [
     (1.0, 500.0),
     (1.0, 100.0),
@@ -68,9 +315,10 @@ pub struct Granulator {
     target: [f32; PARAM_COUNT],
     current: [f32; 6],
     smooth: f32,
+    source_only: bool,
     ring: [Vec<f32>; 2],
     ring_mask: usize,
-    source: Option<Vec<f32>>,
+    source: Option<SharedStereoSource>,
     stamps: Vec<u64>,
     generation: u64,
     write_index: usize,
@@ -114,6 +362,7 @@ impl Granulator {
             target,
             current: target[..6].try_into().unwrap(),
             smooth: (1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32,
+            source_only: false,
             ring: [vec![0.0; size], vec![0.0; size]],
             ring_mask: size - 1,
             source: None,
@@ -127,6 +376,99 @@ impl Granulator {
             random_seed: 12345,
             hann_lut: build_hann_lut(),
         }
+    }
+
+    /// Construct a preloaded-source-only granulator voice with **zero**
+    /// capture-ring or stamp-table allocation and zero per-voice PCM copy.
+    ///
+    /// Multiple polyphonic voices can share the same [`SharedStereoSource`]
+    /// via `Arc` cloning while keeping per-voice heap allocation at 0 bytes.
+    pub fn new_source_only(
+        sample_rate: f32,
+        params: [f32; PARAM_COUNT],
+        source: SharedStereoSource,
+    ) -> Result<Self, GranularSourceError> {
+        let mut gran = Self::new_source_only_unloaded(sample_rate, params);
+        let _ = gran.install_shared_source(source)?;
+        Ok(gran)
+    }
+
+    /// Construct a preloaded-source-only granulator with **zero** capture ring
+    /// and no source loaded yet (outputs dry passthrough / silence when wet=1
+    /// until [`Self::install_shared_source`] supplies PCM).
+    pub fn new_source_only_unloaded(sample_rate: f32, params: [f32; PARAM_COUNT]) -> Self {
+        let rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
+        let mut target = DEFAULTS;
+        for (id, value) in params.into_iter().enumerate() {
+            set_value(&mut target, id as u32, value);
+        }
+        Self {
+            sample_rate: rate,
+            target,
+            current: target[..6].try_into().unwrap(),
+            smooth: (1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32,
+            source_only: true,
+            ring: [Vec::new(), Vec::new()],
+            ring_mask: 0,
+            source: None,
+            stamps: Vec::new(),
+            generation: 1,
+            write_index: 0,
+            captured_frames: 0,
+            silent_frames: 0,
+            grains: [Grain::default(); 64],
+            spawn_counter: 0,
+            random_seed: 12345,
+            hann_lut: build_hann_lut(),
+        }
+    }
+
+    /// Heap bytes allocated for live capture ring + generation stamps (`0` in
+    /// source-only mode).
+    pub fn capture_ring_bytes(&self) -> usize {
+        (self.ring[0].capacity() + self.ring[1].capacity()) * std::mem::size_of::<f32>()
+            + self.stamps.capacity() * std::mem::size_of::<u64>()
+    }
+
+    /// Returns `true` when constructed in source-only mode (no live capture ring).
+    pub fn is_source_only(&self) -> bool {
+        self.source_only
+    }
+
+    /// Currently installed shared preloaded PCM source, if any.
+    pub fn shared_source(&self) -> Option<&SharedStereoSource> {
+        self.source.as_ref()
+    }
+
+    /// Install a rate-matched [`SharedStereoSource`] and return any displaced
+    /// previous source handle so the caller can drop it off the audio thread
+    /// (preventing a final `Arc` deallocation on an audio callback).
+    pub fn install_shared_source(
+        &mut self,
+        source: SharedStereoSource,
+    ) -> Result<Option<SharedStereoSource>, GranularSourceError> {
+        if (source.sample_rate - self.sample_rate).abs() >= 0.01 {
+            return Err(GranularSourceError::TargetRateMismatch {
+                source_rate: source.sample_rate,
+                target_rate: self.sample_rate,
+            });
+        }
+        let previous = self.source.replace(source);
+        let targets = self.target;
+        self.reset_to(targets);
+        Ok(previous)
+    }
+
+    /// Remove and return the installed [`SharedStereoSource`] for explicit
+    /// off-thread retirement, clearing active grains without dropping the `Arc`
+    /// inside this method.
+    pub fn take_shared_source(&mut self) -> Option<SharedStereoSource> {
+        self.clear_grains();
+        self.source.take()
     }
 
     pub fn reset(&mut self) {
@@ -175,6 +517,8 @@ impl Granulator {
     /// seconds of audio on the real-time thread. New authored targets stay put.
     pub fn transfer_owned_history(&mut self, previous: &mut Self) -> bool {
         if self.sample_rate != previous.sample_rate
+            || self.source_only
+            || previous.source_only
             || self.ring[0].len() != previous.ring[0].len()
             || self.source.is_some()
             || previous.source.is_some()
@@ -196,42 +540,19 @@ impl Granulator {
 
     /// Install decoded interleaved stereo outside the process callback.
     pub fn load_stereo(&mut self, stereo: Vec<f32>, source_rate: f32) -> bool {
-        if stereo.len() < 4
-            || !stereo.len().is_multiple_of(2)
-            || !source_rate.is_finite()
-            || source_rate <= 1.0
-        {
+        let Ok(shared) = SharedStereoSource::from_interleaved(
+            &stereo,
+            source_rate,
+            self.sample_rate,
+            DEFAULT_MAX_SOURCE_FRAMES,
+        ) else {
             return false;
-        }
-        let source = if (source_rate - self.sample_rate).abs() < 0.01 {
-            stereo
-        } else {
-            let input_frames = stereo.len() / 2;
-            let output_frames = ((input_frames as f64 * self.sample_rate as f64
-                / source_rate as f64)
-                .round() as usize)
-                .max(2);
-            let mut converted = vec![0.0; output_frames * 2];
-            for frame in 0..output_frames {
-                let position = frame as f64 * source_rate as f64 / self.sample_rate as f64;
-                let first = (position as usize).min(input_frames - 1);
-                let second = (first + 1).min(input_frames - 1);
-                let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
-                for ch in 0..2 {
-                    let a = stereo[first * 2 + ch];
-                    converted[frame * 2 + ch] = a + (stereo[second * 2 + ch] - a) * fraction;
-                }
-            }
-            converted
         };
-        self.source = Some(source);
-        let targets = self.target;
-        self.reset_to(targets);
-        true
+        self.install_shared_source(shared).is_ok()
     }
 
     fn source_length(&self) -> usize {
-        self.source.as_ref().map_or(0, |source| source.len() / 2)
+        self.source.as_ref().map_or(0, SharedStereoSource::frames)
     }
 
     fn next_float(&mut self) -> f32 {
@@ -329,15 +650,16 @@ impl Granulator {
         let Some(source) = &self.source else {
             return (0.0, 0.0);
         };
-        let size = source.len() / 2;
+        let samples = source.as_interleaved();
+        let size = source.frames();
         let wrapped = pos.rem_euclid(size as f32);
         let base = (wrapped as usize).min(size - 1);
         let weights = cubic_weights((wrapped - base as f32).clamp(0.0, 1.0));
         let mut out = (0.0, 0.0);
         for (offset, weight) in weights.into_iter().enumerate() {
             let index = (base + size + offset - 1) % size;
-            out.0 += source[index * 2] * weight;
-            out.1 += source[index * 2 + 1] * weight;
+            out.0 += samples[index * 2] * weight;
+            out.1 += samples[index * 2 + 1] * weight;
         }
         out
     }
@@ -385,6 +707,24 @@ impl Granulator {
         let has_source = self.source.is_some();
         let ring_len = self.stamps.len();
         let ring_mask = self.ring_mask;
+
+        // Source-only voice with no source installed yet: never touch empty
+        // capture rings/stamps, output dry passthrough (silence when wetMix=1).
+        if self.source_only && !has_source {
+            let smooth_needed = (0..6).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
+            for i in 0..frames {
+                if smooth_needed {
+                    for id in 0..6 {
+                        self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+                    }
+                }
+                let dry = 1.0 - self.current[5];
+                out_l[i] = in_l[i] * dry;
+                out_r[i] = in_r[i] * dry;
+            }
+            self.clear_grains();
+            return;
+        }
 
         // Fast dry bypass when wetMix has settled at 0: still keep live capture ring warm so
         // ramping wetMix or engaging Freeze later sounds seamless, but skip all 64 grains!
@@ -567,7 +907,7 @@ mod tests {
         let mut node = Granulator::new(48_000.0, 128, DEFAULTS);
         assert!(node.load_stereo(vec![0.0, 0.0, 1.0, -1.0, 0.0, 0.0], 24_000.0));
         assert_eq!(node.source_length(), 6);
-        let source = node.source.as_ref().unwrap();
+        let source = node.source.as_ref().unwrap().as_interleaved();
         assert!((source[2] - 0.5).abs() < 1.0e-6);
         assert!((source[3] + 0.5).abs() < 1.0e-6);
     }
