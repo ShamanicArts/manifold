@@ -1517,19 +1517,56 @@ fn long_horizon_delivery_window_table_bounds_reclaims_and_reports_saturation_tel
     //    keeping future windows 5 and 7 intact and admitting windows 9 and 14.
     let reclaimed = guard.prune_delivery_windows_before(4);
     assert_eq!(reclaimed, 2);
+
+    // 7. After advancing to current_window=4, an otherwise valid fresh command
+    //    targeting an expired window (win=3 < 4) MUST be rejected as
+    //    ExpiredDeliveryWindow WITHOUT consuming emission, delivery, or table
+    //    capacity, while current-window releases (win=4) and future reservations
+    //    (win=5, 7, 9) remain intact.
     guard.begin_window();
-    for win in [9usize, 14] {
-        guard
-            .validate_command_with_delivery_window(
-                &make_note_on(cmd_id),
-                scope_gen,
-                None,
-                Some(win),
-            )
-            .unwrap();
-        assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
-        cmd_id += 1;
-    }
+    let expired_err = guard
+        .validate_command_with_delivery_window(&make_note_on(cmd_id), scope_gen, None, Some(3))
+        .unwrap_err();
+    assert_eq!(
+        expired_err,
+        ScopeViolation::ExpiredDeliveryWindow {
+            delivery_window: 3,
+            current_window: 4,
+        }
+    );
+    assert_eq!(guard.in_flight_command_id(), None);
+    assert_eq!(guard.tracked_delivery_window_count(), 2);
+
+    // Current-window release (win=4) and a fresh future window (win=9) still fit.
+    guard
+        .validate_command_with_delivery_window(&make_note_off(cmd_id, 2), scope_gen, None, Some(4))
+        .unwrap();
+    assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+    cmd_id += 1;
+    guard
+        .validate_command_with_delivery_window(&make_note_on(cmd_id), scope_gen, None, Some(9))
+        .unwrap();
+    assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+    cmd_id += 1;
+    // Future reservation on win=5 remained intact (non-release limit 2, 1 already used).
+    guard
+        .validate_command_with_delivery_window(&make_note_on(cmd_id), scope_gen, None, Some(5))
+        .unwrap();
+    assert_eq!(guard.validate_ack(cmd_id, scope_gen, true), Ok(true));
+    cmd_id += 1;
+    assert!(matches!(
+        guard.validate_command_with_delivery_window(
+            &make_note_on(cmd_id),
+            scope_gen,
+            None,
+            Some(5)
+        ),
+        Err(ScopeViolation::EventWindowSaturated {
+            is_release: false,
+            used: 2,
+            limit: 2,
+        })
+    ));
 
     let telemetry = guard.delivery_window_telemetry();
     assert_eq!(telemetry.current_window, 4);
@@ -1537,9 +1574,11 @@ fn long_horizon_delivery_window_table_bounds_reclaims_and_reports_saturation_tel
     assert_eq!(telemetry.max_tracked_windows, 4);
     assert_eq!(telemetry.peak_tracked_windows, 4);
     assert_eq!(telemetry.reclaimed_windows_total, 2);
+    assert_eq!(telemetry.expired_window_rejections_total, 1);
     assert_eq!(telemetry.horizon_rejections_total, 1);
     assert_eq!(telemetry.window_table_saturation_rejections_total, 1);
-    assert_eq!(telemetry.event_saturation_rejections_total, 1);
+    assert_eq!(telemetry.event_saturation_rejections_total, 2);
     assert_eq!(telemetry.release_saturation_rejections_total, 1);
     assert_eq!(telemetry.to_json()["reclaimedWindowsTotal"], 2);
+    assert_eq!(telemetry.to_json()["expiredWindowRejectionsTotal"], 1);
 }

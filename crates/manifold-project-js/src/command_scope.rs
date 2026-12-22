@@ -253,6 +253,10 @@ pub enum ScopeViolation {
         current_window: usize,
         max_horizon: usize,
     },
+    ExpiredDeliveryWindow {
+        delivery_window: usize,
+        current_window: usize,
+    },
     StaleGeneration {
         expected: ScopeGeneration,
         observed: ScopeGeneration,
@@ -284,6 +288,7 @@ impl ScopeViolation {
             Self::EventWindowSaturated { .. } => "event_window_saturated",
             Self::DeliveryWindowTableSaturated { .. } => "delivery_window_table_saturated",
             Self::DeliveryHorizonExceeded { .. } => "delivery_horizon_exceeded",
+            Self::ExpiredDeliveryWindow { .. } => "expired_delivery_window",
             Self::StaleGeneration { .. } => "stale_generation",
             Self::NonMonotonicCommandId { .. } => "non_monotonic_command_id",
             Self::CommandAlreadyInFlight { .. } => "command_already_in_flight",
@@ -340,6 +345,14 @@ impl ScopeViolation {
                 "deliveryWindow": delivery_window,
                 "currentWindow": current_window,
                 "maxHorizon": max_horizon,
+            }),
+            Self::ExpiredDeliveryWindow {
+                delivery_window,
+                current_window,
+            } => json!({
+                "code": self.code(),
+                "deliveryWindow": delivery_window,
+                "currentWindow": current_window,
             }),
             Self::StaleGeneration { expected, observed } => json!({
                 "code": self.code(),
@@ -488,6 +501,7 @@ pub struct DeliveryWindowTelemetry {
     pub peak_tracked_windows: usize,
     pub active_reservations: usize,
     pub reclaimed_windows_total: u64,
+    pub expired_window_rejections_total: u64,
     pub horizon_rejections_total: u64,
     pub window_table_saturation_rejections_total: u64,
     pub event_saturation_rejections_total: u64,
@@ -503,6 +517,7 @@ impl DeliveryWindowTelemetry {
             "peakTrackedWindows": self.peak_tracked_windows,
             "activeReservations": self.active_reservations,
             "reclaimedWindowsTotal": self.reclaimed_windows_total,
+            "expiredWindowRejectionsTotal": self.expired_window_rejections_total,
             "horizonRejectionsTotal": self.horizon_rejections_total,
             "windowTableSaturationRejectionsTotal": self.window_table_saturation_rejections_total,
             "eventSaturationRejectionsTotal": self.event_saturation_rejections_total,
@@ -528,6 +543,7 @@ pub struct CommandScopeGuard {
     active_delivery_reservations: BTreeMap<u64, DeliveryReservation>,
     peak_tracked_windows: usize,
     reclaimed_windows_total: u64,
+    expired_window_rejections_total: u64,
     horizon_rejections_total: u64,
     window_table_saturation_rejections_total: u64,
     event_saturation_rejections_total: u64,
@@ -551,6 +567,7 @@ impl CommandScopeGuard {
             active_delivery_reservations: BTreeMap::new(),
             peak_tracked_windows: 0,
             reclaimed_windows_total: 0,
+            expired_window_rejections_total: 0,
             horizon_rejections_total: 0,
             window_table_saturation_rejections_total: 0,
             event_saturation_rejections_total: 0,
@@ -635,6 +652,7 @@ impl CommandScopeGuard {
             peak_tracked_windows: self.peak_tracked_windows,
             active_reservations: self.active_delivery_reservations.len(),
             reclaimed_windows_total: self.reclaimed_windows_total,
+            expired_window_rejections_total: self.expired_window_rejections_total,
             horizon_rejections_total: self.horizon_rejections_total,
             window_table_saturation_rejections_total: self.window_table_saturation_rejections_total,
             event_saturation_rejections_total: self.event_saturation_rejections_total,
@@ -759,6 +777,10 @@ impl CommandScopeGuard {
             }
             Err(violation) => {
                 match violation {
+                    ScopeViolation::ExpiredDeliveryWindow { .. } => {
+                        self.expired_window_rejections_total =
+                            self.expired_window_rejections_total.saturating_add(1);
+                    }
                     ScopeViolation::DeliveryHorizonExceeded { .. } => {
                         self.horizon_rejections_total =
                             self.horizon_rejections_total.saturating_add(1);
@@ -1039,8 +1061,14 @@ impl CommandScopeGuard {
                 };
                 self.check_window_budget(emission_counts, is_release)?;
                 if let Some(win) = delivery_window {
+                    if win < self.current_delivery_window {
+                        return Err(ScopeViolation::ExpiredDeliveryWindow {
+                            delivery_window: win,
+                            current_window: self.current_delivery_window,
+                        });
+                    }
                     if let Some(max_horizon) = self.policy.max_delivery_horizon_windows
-                        && win.saturating_sub(self.current_delivery_window) > max_horizon
+                        && win - self.current_delivery_window > max_horizon
                     {
                         return Err(ScopeViolation::DeliveryHorizonExceeded {
                             delivery_window: win,
