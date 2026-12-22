@@ -2571,6 +2571,7 @@ name = "manifold-pack-synth"
 version = "0.2.38"
 dependencies = [
  "manifold-node",
+ "serde_json",
 ]
 
 [[package]]
