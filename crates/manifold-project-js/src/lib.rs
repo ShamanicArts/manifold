@@ -29,15 +29,16 @@ pub use crate::psychoscript_adapter::{
 
 /// Inspectable compile-time identity inputs bound into [`session_build_fingerprint`].
 ///
-/// Scope note: `vm_identity_verified` is `true` only when `build.rs` observes a
-/// non-cache `../../Cargo.lock` pinning `psychoscript` (i.e., building inside
-/// the Manifold workspace). When consumed externally from Cargo's git/registry
-/// cache or without `../../Cargo.lock`, `vm_identity_verified` is `false` and
-/// default persistent session save/resume fails closed. Because Cargo does not
-/// expose a consuming workspace's `Cargo.lock` path to a path dependency's
-/// build script, external path consumers pointing into a Manifold checkout MUST
-/// likewise establish their own verified host build identity (covering their
-/// own resolved `Cargo.lock` + host revision) and use
+/// Scope note: `vm_identity_verified` is `true` only when `manifold-project-js`
+/// is built directly as a primary package (`CARGO_PRIMARY_PACKAGE` set) outside
+/// any Cargo cache (including custom `CARGO_HOME`) with a single unambiguous
+/// `psychoscript` package in `../../Cargo.lock`. Whenever `manifold-project-js`
+/// is consumed as a dependency — including a path dependency pointing at an
+/// intact sibling Manifold checkout, a git/registry checkout, or a custom
+/// `CARGO_HOME` — `vm_identity_verified` is `false` and default persistent
+/// session save/resume fails closed. External hosts must derive a verified
+/// non-zero 32-byte host identity from their own resolved build/lockfile (for
+/// example with [`host_build_identity_from_cargo_lock`]) and call
 /// [`ProjectJsRuntime::save_session_state_with_host_identity`] and
 /// [`ProjectJsRuntime::load_with_session_state_with_host_identity`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,11 +56,28 @@ pub struct SessionBuildIdentity {
 
 /// Return whether the linked `psychoscript` VM identity was verified from an
 /// authoritative workspace `Cargo.lock` at compile time.
+///
+/// Requires BOTH that `manifold-project-js` is built directly as a primary
+/// package (`CARGO_PRIMARY_PACKAGE` set by Cargo for `rustc`) AND that
+/// `build.rs` observed a non-cache, unambiguous `../../Cargo.lock` entry.
 pub const fn session_build_identity_verified() -> bool {
-    matches!(
-        env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY_VERIFIED").as_bytes(),
-        b"1"
-    )
+    option_env!("CARGO_PRIMARY_PACKAGE").is_some()
+        && matches!(
+            env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY_VERIFIED").as_bytes(),
+            b"1"
+        )
+}
+
+/// Return the effective compile-time `psychoscript` VM identity bound into
+/// [`session_build_fingerprint`]. Returns `"unverified-external-consumer"`
+/// whenever [`session_build_identity_verified`] is `false` so external path or
+/// cache consumers never inherit an adjacent checkout's `Cargo.lock`.
+pub const fn session_psychoscript_identity() -> &'static str {
+    if session_build_identity_verified() {
+        env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY")
+    } else {
+        "unverified-external-consumer"
+    }
 }
 
 /// Return the compile-time build identity inputs hashed into [`session_build_fingerprint`].
@@ -70,7 +88,7 @@ pub const fn session_build_identity() -> SessionBuildIdentity {
         target: env!("MANIFOLD_BUILD_TARGET"),
         profile: env!("MANIFOLD_BUILD_PROFILE"),
         features: env!("MANIFOLD_BUILD_FEATURES"),
-        psychoscript_identity: env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY"),
+        psychoscript_identity: session_psychoscript_identity(),
         vm_identity_verified: session_build_identity_verified(),
         vcs_rev: env!("MANIFOLD_BUILD_VCS_REV"),
         source_sha256: env!("MANIFOLD_BUILD_SOURCE_SHA256"),
@@ -97,6 +115,97 @@ pub fn session_build_fingerprint_with_host_identity(
     Ok(hasher.finalize().into())
 }
 
+/// Derive a verified 32-byte host build identity from an external consumer's
+/// own `host_label` (e.g. host crate version + VCS commit) and its active
+/// `Cargo.lock` contents.
+///
+/// Fails closed if `host_label` is empty or if `cargo_lock` does not contain a
+/// single unambiguous `[[package]]` entry for `psychoscript` (0 entries or >1
+/// distinct entries).
+pub fn host_build_identity_from_cargo_lock(
+    host_label: &str,
+    cargo_lock: &str,
+) -> Result<[u8; 32], ScriptError> {
+    if host_label.trim().is_empty() {
+        return Err(ScriptError::InvalidSession(
+            "host_label must be non-empty".into(),
+        ));
+    }
+    let mut matches = Vec::new();
+    let mut in_pkg = false;
+    let mut version: Option<String> = None;
+    let mut checksum: Option<String> = None;
+    let mut source: Option<String> = None;
+
+    let flush = |in_pkg: &mut bool,
+                 version: &mut Option<String>,
+                 checksum: &mut Option<String>,
+                 source: &mut Option<String>,
+                 out: &mut Vec<String>| {
+        if *in_pkg {
+            if let Some(ver) = version.take() {
+                let extra = checksum
+                    .take()
+                    .or_else(|| source.take())
+                    .unwrap_or_else(|| "local".into());
+                out.push(format!("psychoscript@{ver}#{extra}"));
+            }
+            *in_pkg = false;
+            *checksum = None;
+            *source = None;
+        }
+    };
+
+    for line in cargo_lock.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            flush(
+                &mut in_pkg,
+                &mut version,
+                &mut checksum,
+                &mut source,
+                &mut matches,
+            );
+            continue;
+        }
+        if trimmed == r#"name = "psychoscript""# {
+            in_pkg = true;
+            continue;
+        }
+        if !in_pkg {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("version = ") {
+            version = Some(rest.trim_matches('"').to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("checksum = ") {
+            checksum = Some(rest.trim_matches('"').to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("source = ") {
+            source = Some(rest.trim_matches('"').to_owned());
+        }
+    }
+    flush(
+        &mut in_pkg,
+        &mut version,
+        &mut checksum,
+        &mut source,
+        &mut matches,
+    );
+
+    if matches.len() != 1 {
+        return Err(ScriptError::InvalidSession(format!(
+            "consumer Cargo.lock must contain exactly one psychoscript entry (found {})",
+            matches.len()
+        )));
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSHOSTLOCK1\0");
+    hasher.update(host_label.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(matches[0].as_bytes());
+    Ok(hasher.finalize().into())
+}
+
 #[cfg(not(feature = "scripting"))]
 pub fn session_build_fingerprint() -> [u8; 32] {
     session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
@@ -119,7 +228,7 @@ pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
     hasher.update(b"\0");
     hasher.update(features_csv.as_bytes());
     hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY").as_bytes());
+    hasher.update(session_psychoscript_identity().as_bytes());
     hasher.update(b"\0");
     hasher.update(env!("MANIFOLD_BUILD_VCS_REV").as_bytes());
     hasher.update(b"\0");

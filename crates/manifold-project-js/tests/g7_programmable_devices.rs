@@ -38,7 +38,8 @@ use manifold_project_js::deterministic_replay::{
     OfflineReplayManifest, ReplayError, StampedControllerCall, run_deterministic_offline_replay,
 };
 use manifold_project_js::{
-    HostCommand, HostCommandKind, ProjectJsRuntime, ScriptError, session_build_fingerprint,
+    HostCommand, HostCommandKind, ProjectJsRuntime, ScriptError,
+    host_build_identity_from_cargo_lock, session_build_fingerprint,
     session_build_fingerprint_with_features, session_build_identity,
 };
 use serde_json::json;
@@ -1334,5 +1335,44 @@ fn host_build_identity_binds_external_session_resume_and_rejects_zero_or_mismatc
             reg,
         ),
         Err(ScriptError::InvalidSession(ref msg)) if msg.contains("non-zero")
+    ));
+}
+
+#[test]
+fn host_build_identity_from_cargo_lock_distinguishes_vm_resolutions_and_rejects_ambiguous() {
+    let lock_090 = r#"
+[[package]]
+name = "psychoscript"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0390eaad789d26a173d9673157970daf350fd1145d3ab36ac06ed1b86d6d2a9"
+"#;
+    let lock_091 = r#"
+[[package]]
+name = "psychoscript"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1111111111111111111111111111111111111111111111111111111111111111"
+"#;
+    let lock_ambiguous = format!("{lock_090}\n{lock_091}");
+
+    let id_090 = host_build_identity_from_cargo_lock("consumer@1.0", lock_090).unwrap();
+    let id_091 = host_build_identity_from_cargo_lock("consumer@1.0", lock_091).unwrap();
+    let id_other_host = host_build_identity_from_cargo_lock("consumer@1.1", lock_090).unwrap();
+    assert_ne!(id_090, [0u8; 32]);
+    assert_ne!(id_090, id_091);
+    assert_ne!(id_090, id_other_host);
+
+    assert!(matches!(
+        host_build_identity_from_cargo_lock("", lock_090),
+        Err(ScriptError::InvalidSession(_))
+    ));
+    assert!(matches!(
+        host_build_identity_from_cargo_lock("consumer@1.0", "[[package]]\nname = \"other\"\nversion = \"1.0.0\"\n"),
+        Err(ScriptError::InvalidSession(ref msg)) if msg.contains("found 0")
+    ));
+    assert!(matches!(
+        host_build_identity_from_cargo_lock("consumer@1.0", &lock_ambiguous),
+        Err(ScriptError::InvalidSession(ref msg)) if msg.contains("found 2")
     ));
 }
