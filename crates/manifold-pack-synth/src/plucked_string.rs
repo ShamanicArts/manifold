@@ -4,11 +4,29 @@
 //! 4-point cubic Hermite fractional delay, analytical T60 loop gain, one-pole
 //! brightness damping, pick-position comb excitation, first-order allpass
 //! stiffness dispersion, and optional stick-slip continuous bow excitation.
+//!
+//! ## Supported Frequency & Sample-Rate Domain
+//! - Parameter `0 freqHz` accepts `[20.0, 8000.0] Hz`.
+//! - The fixed waveguide ring holds `DELAY_SIZE = 8192` samples (maximum loop
+//!   delay `MAX_DELAY_SAMPLES = 8184` samples to leave cubic-Hermite guard
+//!   samples), covering the full `[20.0, 8000.0] Hz` parameter range accurately
+//!   at `44.1 kHz`, `48 kHz`, `88.2 kHz`, and `96 kHz` (requiring `4800`
+//!   samples for `20 Hz` at `96 kHz`).
+//! - At higher rates (e.g. `192 kHz`), fundamentals below
+//!   `sample_rate / MAX_DELAY_SAMPLES` (`~23.46 Hz` at `192 kHz`) clamp to the
+//!   maximum delay line length. Call [`PluckedString::supported_freq_range_hz`]
+//!   to query the exact un-clamped fundamental frequency domain for any host
+//!   sample rate.
+//! - The pick-position exciter comb uses a fixed `PICK_BUF_SIZE = 512` sample
+//!   buffer, clamping comb offset to `[1, 510]` samples on very low notes
+//!   (affecting initial attack brightness only, never fundamental pitch).
 
-const DELAY_SIZE: usize = 4096;
+pub const DELAY_SIZE: usize = 8192;
 const DELAY_MASK: usize = DELAY_SIZE - 1;
+pub const MAX_DELAY_SAMPLES: usize = DELAY_SIZE - 8;
 const PICK_BUF_SIZE: usize = 512;
 const PICK_BUF_MASK: usize = PICK_BUF_SIZE - 1;
+const INITIAL_RNG_SEED: u64 = 0x517c_c1b7_2722_0a95;
 
 pub const DEFAULTS: [f32; 9] = [220.0, 2.5, 0.72, 0.22, 0.12, 0.0, 0.35, 0.85, 0.0];
 
@@ -68,13 +86,24 @@ impl PluckedString {
             burst_remaining: 0,
             burst_total: 1,
             burst_vel: 1.0,
-            rng: 0x517c_c1b7_2722_0a95,
+            rng: INITIAL_RNG_SEED,
             quiet_samples: DELAY_SIZE,
         };
         for (id, &val) in params.iter().enumerate() {
             s.set_parameter(id as u32, val);
         }
         s
+    }
+
+    /// Exact un-clamped fundamental frequency range `(min_hz, max_hz)` supported
+    /// by this waveguide at `sample_rate`, accounting for the declared
+    /// `[20.0, 8000.0] Hz` parameter bounds, the `MAX_DELAY_SAMPLES` delay-line
+    /// ceiling, and the `0.42 * sample_rate` upper stability ceiling.
+    pub fn supported_freq_range_hz(sample_rate: f32) -> (f32, f32) {
+        let sr = (sample_rate as f64).max(8_000.0);
+        let min_hz = (sr / MAX_DELAY_SAMPLES as f64).clamp(20.0, 8000.0) as f32;
+        let max_hz = (sr * 0.42).clamp(min_hz as f64, 8000.0) as f32;
+        (min_hz, max_hz)
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -127,6 +156,9 @@ impl PluckedString {
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
         self.burst_remaining = 0;
+        self.burst_total = 1;
+        self.burst_vel = 1.0;
+        self.rng = INITIAL_RNG_SEED;
         self.prev_gate_in = 0.0;
         self.prev_trigger_param = 0.0;
         self.quiet_samples = DELAY_SIZE;
@@ -148,6 +180,10 @@ impl PluckedString {
         self.burst_remaining = previous.burst_remaining;
         self.burst_total = previous.burst_total;
         self.burst_vel = previous.burst_vel;
+        self.rng = previous.rng;
+        self.prev_trigger_param = previous.prev_trigger_param;
+        self.prev_gate_in = previous.prev_gate_in;
+        self.quiet_samples = previous.quiet_samples;
         true
     }
 
@@ -202,6 +238,9 @@ impl PluckedString {
     ) {
         let [out_l, out_r] = output;
         let frames = out_l.len().min(out_r.len());
+        let gate_len = gate.map_or(frames, <[f32]>::len);
+        let exc_len = exciter.map_or(frames, |[el, er]| el.len().min(er.len()));
+        let frames = frames.min(gate_len).min(exc_len);
 
         // Fast idle skip when no pluck, bow, exciter, or rising gate is present and
         // the waveguide has decayed silent for a full ring length.
@@ -455,5 +494,191 @@ mod tests {
             tail_rms > 0.04 && mag_220 > mag_off * 8.0 && l.iter().all(|v| v.is_finite()),
             "expected sustained 220 Hz bowed string oscillation, got tail_rms={tail_rms}, mag_220={mag_220}, mag_off={mag_off}"
         );
+    }
+
+    #[test]
+    fn reset_restores_rng_and_matches_fresh_instance_bit_identically() {
+        let sr = 48_000.0;
+        let params = [330.0, 1.8, 0.78, 0.27, 0.15, 0.0, 0.4, 0.9, 0.0];
+
+        // Dirty a string with plucks, bowing, held trigger, and held gate, then reset.
+        let mut dirty = PluckedString::new(sr, params);
+        assert!(dirty.set_parameter(5, 0.6)); // bow
+        assert!(dirty.set_parameter(8, 1.0)); // trigger high
+        let gate_high = vec![1.0f32; 512];
+        let mut tmp_l = vec![0.0f32; 512];
+        let mut tmp_r = vec![0.0f32; 512];
+        dirty.process_planar(None, Some(&gate_high), [&mut tmp_l, &mut tmp_r]);
+        assert!(dirty.set_parameter(5, 0.0));
+        dirty.reset();
+
+        // 1. Direct pluck retrigger matches fresh instance bit-identically.
+        let mut fresh = PluckedString::new(sr, params);
+        dirty.pluck(0.85);
+        fresh.pluck(0.85);
+        let mut dl = vec![0.0f32; 2048];
+        let mut dr = vec![0.0f32; 2048];
+        let mut fl = vec![0.0f32; 2048];
+        let mut fr = vec![0.0f32; 2048];
+        dirty.process_planar(None, None, [&mut dl, &mut dr]);
+        fresh.process_planar(None, None, [&mut fl, &mut fr]);
+        assert_eq!(dl, fl);
+        assert_eq!(dr, fr);
+        assert!(dl.iter().any(|&v| v.abs() > 0.05));
+
+        // 2. Parameter-8 trigger and rising gate after reset also match fresh bit-identically.
+        dirty.reset();
+        let mut fresh2 = PluckedString::new(sr, params);
+        let gate_high_long = vec![1.0f32; 2048];
+        assert!(dirty.set_parameter(8, 1.0));
+        assert!(fresh2.set_parameter(8, 1.0));
+        dirty.process_planar(None, Some(&gate_high_long), [&mut dl, &mut dr]);
+        fresh2.process_planar(None, Some(&gate_high_long), [&mut fl, &mut fr]);
+        assert_eq!(dl, fl);
+        assert_eq!(dr, fr);
+    }
+
+    #[test]
+    fn transfer_state_preserves_mid_excitation_ringing_tail_rng_edges_and_quiet_state() {
+        let sr = 48_000.0;
+        let params = [196.0, 2.2, 0.75, 0.25, 0.1, 0.0, 0.35, 0.85, 0.0];
+
+        // Case A: transfer mid-excitation (while burst_remaining > 0) with gate held high.
+        let mut a = PluckedString::new(sr, params);
+        let gate_high = vec![1.0f32; 64];
+        let gate_low = vec![0.0f32; 64];
+        let mut al = vec![0.0f32; 64];
+        let mut ar = vec![0.0f32; 64];
+        a.process_planar(None, Some(&gate_high), [&mut al, &mut ar]);
+        assert!(
+            a.burst_remaining > 0,
+            "expected active mid-burst excitation after 64 samples at 196 Hz"
+        );
+
+        let mut b = PluckedString::new(sr, params);
+        assert!(b.transfer_state_from(&a));
+
+        // Continue with gate STILL held high (must NOT falsely retrigger!) and then
+        // let the burst finish and ring into the tail (must NOT falsely idle-skip!).
+        let mut al2 = vec![0.0f32; 1024];
+        let mut ar2 = vec![0.0f32; 1024];
+        let mut bl2 = vec![0.0f32; 1024];
+        let mut br2 = vec![0.0f32; 1024];
+        let held_gate = vec![1.0f32; 1024];
+        a.process_planar(None, Some(&held_gate), [&mut al2, &mut ar2]);
+        b.process_planar(None, Some(&held_gate), [&mut bl2, &mut br2]);
+        assert_eq!(al2, bl2);
+        assert_eq!(ar2, br2);
+
+        // Case B: transfer during ringing tail AFTER burst_remaining == 0 with no gate/exciter!
+        // Previously, fresh `quiet_samples = DELAY_SIZE` caused the transferred instance to
+        // immediately silence the ringing tail.
+        assert_eq!(a.burst_remaining, 0);
+        let mut c = PluckedString::new(sr, params);
+        assert!(c.transfer_state_from(&a));
+        let mut tail_a_l = vec![0.0f32; 1024];
+        let mut tail_a_r = vec![0.0f32; 1024];
+        let mut tail_c_l = vec![0.0f32; 1024];
+        let mut tail_c_r = vec![0.0f32; 1024];
+        a.process_planar(None, None, [&mut tail_a_l, &mut tail_a_r]);
+        c.process_planar(None, None, [&mut tail_c_l, &mut tail_c_r]);
+        assert_eq!(tail_a_l, tail_c_l);
+        assert_eq!(tail_a_r, tail_c_r);
+        assert!(
+            tail_c_l.iter().any(|&v| v.abs() > 0.01),
+            "transferred ringing tail must not be silenced by default quiet_samples"
+        );
+
+        // Case C: drop gate & retrigger via gate AND trigger param -> RNG and edge state match.
+        let mut d = PluckedString::new(sr, params);
+        assert!(d.set_parameter(8, 1.0));
+        d.process_planar(None, Some(&gate_low), [&mut al, &mut ar]);
+        let mut e = PluckedString::new(sr, params);
+        assert!(e.transfer_state_from(&d));
+        // Repeating trigger=1.0 after transfer must NOT double-pluck.
+        assert!(d.set_parameter(8, 1.0));
+        assert!(e.set_parameter(8, 1.0));
+        d.process_planar(None, Some(&gate_low), [&mut al, &mut ar]);
+        let mut el = vec![0.0f32; 64];
+        let mut er = vec![0.0f32; 64];
+        e.process_planar(None, Some(&gate_low), [&mut el, &mut er]);
+        assert_eq!(al, el);
+        assert_eq!(ar, er);
+
+        // Now drop trigger to 0.0 and re-raise to 1.0 -> bit-identical retrigger (same RNG).
+        assert!(d.set_parameter(8, 0.0));
+        assert!(e.set_parameter(8, 0.0));
+        assert!(d.set_parameter(8, 1.0));
+        assert!(e.set_parameter(8, 1.0));
+        d.process_planar(None, None, [&mut al2, &mut ar2]);
+        e.process_planar(None, None, [&mut bl2, &mut br2]);
+        assert_eq!(al2, bl2);
+        assert_eq!(ar2, br2);
+    }
+
+    #[test]
+    fn low_note_tuning_envelope_accurate_at_48khz_and_96khz_within_documented_domain() {
+        assert_eq!(
+            PluckedString::supported_freq_range_hz(48_000.0),
+            (20.0, 8000.0)
+        );
+        assert_eq!(
+            PluckedString::supported_freq_range_hz(96_000.0),
+            (20.0, 8000.0)
+        );
+        let (min_192, max_192) = PluckedString::supported_freq_range_hz(192_000.0);
+        assert!((min_192 - (192_000.0 / MAX_DELAY_SAMPLES as f32)).abs() < 0.05);
+        assert_eq!(max_192, 8000.0);
+
+        // Verify actual plucked fundamental accuracy at 20.0 Hz, 27.5 Hz (A0), and 41.2 Hz (E1)
+        // at BOTH 48 kHz and 96 kHz (previously 20.0 Hz at 96 kHz clamped sharp to ~23.48 Hz).
+        for sr in [48_000.0f32, 96_000.0f32] {
+            for target_hz in [20.0f64, 27.5, 41.2034] {
+                let mut s = PluckedString::new(sr, DEFAULTS);
+                assert!(s.set_parameter(0, target_hz as f32));
+                assert!(s.set_parameter(1, 4.0));
+                assert!(s.set_parameter(2, 0.85));
+                assert!(s.set_parameter(4, 0.0)); // pure harmonic tuning
+                s.pluck(1.0);
+
+                // Render 2.0 seconds for fine low-frequency DFT resolution (0.5 Hz).
+                let total = (sr as usize) * 2;
+                let mut l = vec![0.0f32; total];
+                let mut r = vec![0.0f32; total];
+                s.process_planar(None, None, [&mut l, &mut r]);
+                assert!(l.iter().all(|v| v.is_finite()));
+
+                // Locate the exact fundamental peak in `[target_hz * 0.85, target_hz * 1.25]`
+                // and verify it locks tightly onto `target_hz` (< 15 cents error) rather than
+                // clamping sharp to the legacy 4096-sample floor (~23.48 Hz at 96 kHz).
+                let skip = (sr as usize) / 8;
+                let steady = &l[skip..];
+                let f_lo = target_hz * 0.85;
+                let f_hi = target_hz * 1.25;
+                let steps = 160usize;
+                let mut peak_hz = f_lo;
+                let mut peak_mag = 0.0f64;
+                for k in 0..=steps {
+                    let f = f_lo + (f_hi - f_lo) * (k as f64 / steps as f64);
+                    let mag = dft_mag(steady, f, sr as f64);
+                    if mag > peak_mag {
+                        peak_mag = mag;
+                        peak_hz = f;
+                    }
+                }
+                let cents_err = (1200.0 * (peak_hz / target_hz).log2()).abs();
+                assert!(
+                    peak_mag > 10.0 && cents_err < 15.0,
+                    "sr={sr} target={target_hz}Hz: expected fundamental peak within 15 cents (got peak_hz={peak_hz:.3}Hz, cents_err={cents_err:.2}, peak_mag={peak_mag:.2})"
+                );
+                if target_hz < 22.0 {
+                    let mag_old_clamp = dft_mag(steady, 23.48, sr as f64);
+                    assert!(
+                        peak_mag > mag_old_clamp * 6.0,
+                        "sr={sr} target={target_hz}Hz must not clamp sharp to 23.48 Hz (peak={peak_mag:.2}, clamp={mag_old_clamp:.2})"
+                    );
+                }
+            }
+        }
     }
 }
