@@ -310,12 +310,33 @@ fn build_hann_lut() -> [f32; HANN_LUT_SIZE + 1] {
     lut
 }
 
+/// Opt-in behavioral switches for deterministic instrument voice playback.
+///
+/// [`Default`] preserves legacy FX behavior (`reset_seed: None` continues the
+/// RNG stream across reset; `immediate_first_grain: false` waits one density
+/// interval before spawning the first grain).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GranulatorBehavior {
+    /// When `Some(seed)`, [`Granulator::reset`] and [`Granulator::reset_to`]
+    /// restore this deterministic 48-bit PRNG seed instead of continuing the
+    /// prior random stream.
+    pub reset_seed: Option<u64>,
+    /// When `true`, the first grain after construction or reset spawns on
+    /// sample 0 instead of waiting one `sample_rate / density` interval.
+    pub immediate_first_grain: bool,
+}
+
+const DEFAULT_RANDOM_SEED: u64 = 12345;
+const LCG_SEED_MASK: u64 = 0xffff_ffff_ffff;
+
 pub struct Granulator {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; 6],
     smooth: f32,
     source_only: bool,
+    behavior: GranulatorBehavior,
+    pending_immediate_grain: bool,
     ring: [Vec<f32>; 2],
     ring_mask: usize,
     source: Option<SharedStereoSource>,
@@ -363,6 +384,8 @@ impl Granulator {
             current: target[..6].try_into().unwrap(),
             smooth: (1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32,
             source_only: false,
+            behavior: GranulatorBehavior::default(),
+            pending_immediate_grain: false,
             ring: [vec![0.0; size], vec![0.0; size]],
             ring_mask: size - 1,
             source: None,
@@ -373,7 +396,7 @@ impl Granulator {
             silent_frames: size,
             grains: [Grain::default(); 64],
             spawn_counter: 0,
-            random_seed: 12345,
+            random_seed: DEFAULT_RANDOM_SEED,
             hann_lut: build_hann_lut(),
         }
     }
@@ -412,6 +435,8 @@ impl Granulator {
             current: target[..6].try_into().unwrap(),
             smooth: (1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32,
             source_only: true,
+            behavior: GranulatorBehavior::default(),
+            pending_immediate_grain: false,
             ring: [Vec::new(), Vec::new()],
             ring_mask: 0,
             source: None,
@@ -422,9 +447,42 @@ impl Granulator {
             silent_frames: 0,
             grains: [Grain::default(); 64],
             spawn_counter: 0,
-            random_seed: 12345,
+            random_seed: DEFAULT_RANDOM_SEED,
             hann_lut: build_hann_lut(),
         }
+    }
+
+    /// Builder configuring opt-in deterministic reset seed and immediate first
+    /// grain behavior. Applies `reset_seed` and arms `immediate_first_grain`
+    /// immediately on a fresh instance.
+    pub fn with_behavior(mut self, behavior: GranulatorBehavior) -> Self {
+        self.behavior = behavior;
+        if let Some(seed) = behavior.reset_seed {
+            self.random_seed = seed & LCG_SEED_MASK;
+        }
+        if behavior.immediate_first_grain && self.grains.iter().all(|g| !g.active) {
+            self.pending_immediate_grain = true;
+        }
+        self
+    }
+
+    /// Update opt-in behavior switches for subsequent resets (does not disturb
+    /// already-sounding grains).
+    pub fn set_behavior(&mut self, behavior: GranulatorBehavior) {
+        self.behavior = behavior;
+    }
+
+    pub fn behavior(&self) -> GranulatorBehavior {
+        self.behavior
+    }
+
+    /// Reset granulator state deterministically with an explicit PRNG seed
+    /// (ideal for polyphonic voice note-on / offline replay). Honors
+    /// `behavior.immediate_first_grain`.
+    pub fn reset_with_seed(&mut self, seed: u64) {
+        let targets = self.target;
+        self.reset_to(targets);
+        self.random_seed = seed & LCG_SEED_MASK;
     }
 
     /// Heap bytes allocated for live capture ring + generation stamps (`0` in
@@ -490,12 +548,17 @@ impl Granulator {
         self.captured_frames = 0;
         self.silent_frames = self.stamps.len();
         self.clear_grains();
-        // The seed deliberately continues through reset, as the C++ random stream does.
+        if let Some(seed) = self.behavior.reset_seed {
+            self.random_seed = seed & LCG_SEED_MASK;
+        }
+        // When `behavior.reset_seed` is `None`, the seed deliberately continues
+        // through reset, preserving legacy FX behavior.
     }
 
     fn clear_grains(&mut self) {
         self.grains.fill(Grain::default());
         self.spawn_counter = 0;
+        self.pending_immediate_grain = self.behavior.immediate_first_grain;
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -711,11 +774,11 @@ impl Granulator {
         // Source-only voice with no source installed yet: never touch empty
         // capture rings/stamps, output dry passthrough (silence when wetMix=1).
         if self.source_only && !has_source {
-            let smooth_needed = (0..6).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
             for i in 0..frames {
-                if smooth_needed {
-                    for id in 0..6 {
-                        self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+                for id in 0..6 {
+                    let diff = self.target[id] - self.current[id];
+                    if diff != 0.0 {
+                        self.current[id] += diff * self.smooth;
                     }
                 }
                 let dry = 1.0 - self.current[5];
@@ -728,7 +791,14 @@ impl Granulator {
 
         // Fast dry bypass when wetMix has settled at 0: still keep live capture ring warm so
         // ramping wetMix or engaging Freeze later sounds seamless, but skip all 64 grains!
-        if self.target[5] <= 1e-5 && self.current[5] <= 1e-5 {
+        // In preloaded source mode, only bypass once wetMix has reached exact 0.0 so mid-ramp
+        // transitions stay strictly invariant across arbitrary block partitions.
+        let fast_dry_bypass = if has_source {
+            self.target[5] == 0.0 && self.current[5] == 0.0
+        } else {
+            self.target[5] <= 1e-5 && self.current[5] <= 1e-5
+        };
+        if fast_dry_bypass {
             if !frozen && !has_source {
                 let mut peak = 0.0f32;
                 for i in 0..frames {
@@ -774,11 +844,11 @@ impl Granulator {
         }
 
         let env_mode = self.target[7] as u32;
-        let smooth_needed = (0..6).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
         for i in 0..frames {
-            if smooth_needed {
-                for id in 0..6 {
-                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+            for id in 0..6 {
+                let diff = self.target[id] - self.current[id];
+                if diff != 0.0 {
+                    self.current[id] += diff * self.smooth;
                 }
             }
             if !frozen && !has_source {
@@ -791,11 +861,17 @@ impl Granulator {
                     self.captured_frames += 1;
                 }
             }
-            let interval = (self.sample_rate / self.current[1].max(1.0)) as i32;
-            self.spawn_counter += 1;
-            if self.spawn_counter >= interval.max(1) {
+            if self.pending_immediate_grain {
+                self.pending_immediate_grain = false;
                 self.spawn_counter = 0;
                 self.spawn_grain();
+            } else {
+                let interval = (self.sample_rate / self.current[1].max(1.0)) as i32;
+                self.spawn_counter += 1;
+                if self.spawn_counter >= interval.max(1) {
+                    self.spawn_counter = 0;
+                    self.spawn_grain();
+                }
             }
             let mut wet_l = 0.0f32;
             let mut wet_r = 0.0f32;

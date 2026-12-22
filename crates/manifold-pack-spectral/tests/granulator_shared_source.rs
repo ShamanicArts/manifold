@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use manifold_pack_spectral::granulator::{
-    DEFAULTS, GranularSourceError, Granulator, SharedStereoSource,
+    DEFAULTS, GranularSourceError, Granulator, GranulatorBehavior, SharedStereoSource,
 };
 
 struct CountingAlloc;
@@ -227,4 +227,175 @@ fn sixteen_source_only_voices_share_pcm_with_zero_rings_and_zero_callback_alloc_
     assert!(out_r.iter().all(|&s| s == 0.0));
     drop(taken);
     assert_eq!(source_b.strong_count(), 16);
+}
+
+fn make_test_source(rate: f32, frames: usize) -> SharedStereoSource {
+    let mut left = Vec::with_capacity(frames);
+    let mut right = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let t = i as f32 / rate;
+        // Rich non-periodic stereo signal so spray jitter produces clearly distinct PCM.
+        let l = (std::f32::consts::TAU * (180.0 + 40.0 * t) * t).sin() * 0.45
+            + (std::f32::consts::TAU * 537.0 * t).cos() * 0.25;
+        let r = (std::f32::consts::TAU * (260.0 + 55.0 * t) * t).cos() * 0.45
+            + (std::f32::consts::TAU * 719.0 * t).sin() * 0.25;
+        left.push(l);
+        right.push(r);
+    }
+    SharedStereoSource::from_planar(&left, &right, rate, rate, frames).unwrap()
+}
+
+#[test]
+fn opt_in_seeded_reset_immediate_first_grain_and_irregular_partition_invariance() {
+    let rate = 48_000.0;
+    let source = make_test_source(rate, 24_000);
+    let mut params = DEFAULTS;
+    params[0] = 60.0; // grainSize 60 ms
+    params[1] = 20.0; // density 20 grains/s => 2400 samples (50 ms) interval
+    params[2] = 0.35; // position
+    params[3] = 5.0; // +5 st
+    params[4] = 0.75; // heavy spray so PRNG seed visibly steers grain positions
+    params[5] = 1.0; // wetMix = 1.0
+    params[7] = 0.0; // Hann
+
+    // 1. Legacy FX defaults remain completely unchanged:
+    //    no immediate grain (first 2000 samples silent at 20 grains/s) and RNG continues across reset.
+    let mut legacy = Granulator::new_source_only(rate, params, source.clone()).unwrap();
+    assert_eq!(legacy.behavior(), GranulatorBehavior::default());
+    let zero = vec![0.0f32; 4096];
+    let mut leg_l1 = vec![0.0f32; 4096];
+    let mut leg_r1 = vec![0.0f32; 4096];
+    legacy.process_planar([&zero, &zero], [&mut leg_l1, &mut leg_r1]);
+    assert!(
+        leg_l1[..2000].iter().all(|&s| s == 0.0),
+        "legacy default must still wait one density interval (2400 samples)"
+    );
+    assert!(
+        leg_l1[2400..].iter().any(|&s| s.abs() > 1e-3),
+        "legacy default sounds after first density interval"
+    );
+    legacy.reset();
+    let mut leg_l2 = vec![0.0f32; 4096];
+    let mut leg_r2 = vec![0.0f32; 4096];
+    legacy.process_planar([&zero, &zero], [&mut leg_l2, &mut leg_r2]);
+    assert_ne!(
+        leg_l1, leg_l2,
+        "legacy default RNG stream must continue across reset"
+    );
+
+    // 2. Opt-in deterministic seeded reset + immediate first grain:
+    //    - First grain sounds immediately (sample 1 for Hann, sample 0 for Rect) at 20 grains/s
+    //    - Repeated reset() replays bit-for-bit identical PCM
+    //    - reset_with_seed() switches trajectory deterministically
+    let det_behavior = GranulatorBehavior {
+        reset_seed: Some(0x0000_BEEF_CAFE),
+        immediate_first_grain: true,
+    };
+    let mut voice = Granulator::new_source_only(rate, params, source.clone())
+        .unwrap()
+        .with_behavior(det_behavior);
+    let mut det_l1 = vec![0.0f32; 4096];
+    let mut det_r1 = vec![0.0f32; 4096];
+    voice.process_planar([&zero, &zero], [&mut det_l1, &mut det_r1]);
+    assert!(
+        det_l1[..16].iter().any(|&s| s.abs() > 1e-4)
+            || det_r1[..16].iter().any(|&s| s.abs() > 1e-4),
+        "immediate_first_grain must sound immediately (<16 samples), not wait 50 ms"
+    );
+
+    voice.reset();
+    let mut det_l2 = vec![0.0f32; 4096];
+    let mut det_r2 = vec![0.0f32; 4096];
+    voice.process_planar([&zero, &zero], [&mut det_l2, &mut det_r2]);
+    assert_eq!(det_l1, det_l2);
+    assert_eq!(det_r1, det_r2);
+
+    // Explicit per-voice / per-note seed override.
+    voice.reset_with_seed(0x0012_3456_789A);
+    let mut seed_a_l = vec![0.0f32; 4096];
+    let mut seed_a_r = vec![0.0f32; 4096];
+    voice.process_planar([&zero, &zero], [&mut seed_a_l, &mut seed_a_r]);
+
+    voice.reset_with_seed(0x0099_8877_6655);
+    let mut seed_b_l = vec![0.0f32; 4096];
+    let mut seed_b_r = vec![0.0f32; 4096];
+    voice.process_planar([&zero, &zero], [&mut seed_b_l, &mut seed_b_r]);
+    assert_ne!(seed_a_l, seed_b_l, "distinct seeds must diverge");
+
+    voice.reset_with_seed(0x0012_3456_789A);
+    let mut seed_a_replay_l = vec![0.0f32; 4096];
+    let mut seed_a_replay_r = vec![0.0f32; 4096];
+    voice.process_planar([&zero, &zero], [&mut seed_a_replay_l, &mut seed_a_replay_r]);
+    assert_eq!(seed_a_l, seed_a_replay_l);
+    assert_eq!(seed_a_r, seed_a_replay_r);
+
+    // 3. Bit-exact irregular block partition invariance (including live smoothed
+    //    parameter changes mid-render and zero callback allocs/deallocs).
+    let total = 4096usize;
+    let edits: &[(usize, u32, f32)] = &[
+        (333, 2, 0.72),  // position jump
+        (333, 1, 45.0),  // density jump
+        (1111, 3, -7.0), // pitch jump
+        (2222, 5, 0.25), // wetMix ramp down
+        (3000, 5, 0.0),  // wetMix ramp toward zero
+    ];
+    let render_with_chunks = |chunks: &[usize]| -> (Vec<f32>, Vec<f32>, usize, usize) {
+        let mut g = Granulator::new_source_only(rate, params, source.clone())
+            .unwrap()
+            .with_behavior(det_behavior);
+        let mut out_l = vec![0.0f32; total];
+        let mut out_r = vec![0.0f32; total];
+        let ((), allocs, deallocs) = measure_no_alloc_or_dealloc(|| {
+            let mut pos = 0usize;
+            let mut ci = 0usize;
+            let mut ei = 0usize;
+            while pos < total {
+                while ei < edits.len() && edits[ei].0 == pos {
+                    assert!(g.set_parameter(edits[ei].1, edits[ei].2));
+                    ei += 1;
+                }
+                let mut n = chunks[ci % chunks.len()].min(total - pos);
+                if ei < edits.len() && edits[ei].0 < pos + n {
+                    n = edits[ei].0 - pos;
+                } else {
+                    ci += 1;
+                }
+                g.process_planar(
+                    [&zero[..n], &zero[..n]],
+                    [&mut out_l[pos..pos + n], &mut out_r[pos..pos + n]],
+                );
+                pos += n;
+            }
+        });
+        (out_l, out_r, allocs, deallocs)
+    };
+
+    let (ref_l, ref_r, a0, d0) = render_with_chunks(&[4096]);
+    let (blk64_l, blk64_r, a1, d1) = render_with_chunks(&[64]);
+    let primes = [1, 2, 3, 5, 7, 11, 13, 19, 31, 61, 127, 251, 509];
+    let (prime_l, prime_r, a2, d2) = render_with_chunks(&primes);
+
+    assert_eq!((a0, d0, a1, d1, a2, d2), (0, 0, 0, 0, 0, 0));
+    for i in 0..total {
+        assert_eq!(
+            ref_l[i].to_bits(),
+            blk64_l[i].to_bits(),
+            "64-frame L mismatch at sample {i}"
+        );
+        assert_eq!(
+            ref_r[i].to_bits(),
+            blk64_r[i].to_bits(),
+            "64-frame R mismatch at sample {i}"
+        );
+        assert_eq!(
+            ref_l[i].to_bits(),
+            prime_l[i].to_bits(),
+            "prime-partition L mismatch at sample {i}"
+        );
+        assert_eq!(
+            ref_r[i].to_bits(),
+            prime_r[i].to_bits(),
+            "prime-partition R mismatch at sample {i}"
+        );
+    }
 }
