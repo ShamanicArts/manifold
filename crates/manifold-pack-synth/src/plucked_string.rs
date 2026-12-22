@@ -325,7 +325,6 @@ impl PluckedString {
             ((raw_period * self.pick_position).round() as usize).clamp(1, PICK_BUF_SIZE - 2);
         let stereo_tap = (loop_delay * (0.18 + 0.3 * self.stereo_width)).clamp(2.0, loop_delay);
 
-        let mut block_peak = 0.0f32;
         for i in 0..frames {
             if let Some(g_buf) = gate {
                 let g = g_buf.get(i).copied().unwrap_or(0.0);
@@ -371,14 +370,17 @@ impl PluckedString {
 
             // One-pole lowpass damping
             self.lp_state += lp_a * (delayed - self.lp_state);
+            if self.lp_state.abs() < 1e-24 {
+                self.lp_state = 0.0;
+            }
             let damped = self.lp_state;
 
             // First-order allpass stiffness dispersion
             let dispersed = if ap_c > 1e-4 {
                 let y = ap_c * damped + self.ap_x1 - ap_c * self.ap_y1;
                 self.ap_x1 = damped;
-                self.ap_y1 = y;
-                y
+                self.ap_y1 = if y.abs() < 1e-24 { 0.0 } else { y };
+                self.ap_y1
             } else {
                 damped
             };
@@ -386,6 +388,9 @@ impl PluckedString {
             // Soft-bounded loop write (slow DC tracker `dc_y1` keeps bow AC-centered without loop loss)
             let fb = (dispersed * loop_gain + excite).tanh();
             self.dc_y1 += 0.0008 * (fb - self.dc_y1);
+            if self.dc_y1.abs() < 1e-24 {
+                self.dc_y1 = 0.0;
+            }
             self.delay[self.write_pos] = fb as f32;
 
             // Stereo dual-pickup tap + output DC removal
@@ -402,34 +407,25 @@ impl PluckedString {
             let r = (out_ac_r * self.level) as f32;
             out_l[i] = l;
             out_r[i] = r;
-            block_peak = block_peak.max(l.abs()).max(r.abs());
 
             self.write_pos = (self.write_pos + 1) & DELAY_MASK;
-        }
-        if self.lp_state.abs() < 1e-24 {
-            self.lp_state = 0.0;
-        }
-        if self.ap_x1.abs() < 1e-24 {
-            self.ap_x1 = 0.0;
-        }
-        if self.ap_y1.abs() < 1e-24 {
-            self.ap_y1 = 0.0;
-        }
-        if self.dc_y1.abs() < 1e-24 {
-            self.dc_y1 = 0.0;
-        }
-        if self.burst_remaining == 0 && self.bow_pressure <= 0.001 && block_peak <= 1e-7 {
-            self.quiet_samples = self.quiet_samples.saturating_add(frames);
-            if self.quiet_samples >= DELAY_SIZE {
-                self.delay.fill(0.0);
-                self.lp_state = 0.0;
-                self.ap_x1 = 0.0;
-                self.ap_y1 = 0.0;
-                self.dc_x1 = 0.0;
-                self.dc_y1 = 0.0;
+
+            // Track internal pre-level waveguide activity per sample so output mute (`level == 0`)
+            // preserves ringing tails and idle entry is bit-identical across arbitrary block sizes.
+            let waveguide_peak = fb.abs().max(out_ac_l.abs()).max(out_ac_r.abs());
+            if self.burst_remaining == 0 && self.bow_pressure <= 0.001 && waveguide_peak <= 1e-7 {
+                self.quiet_samples = self.quiet_samples.saturating_add(1);
+                if self.quiet_samples == DELAY_SIZE {
+                    self.delay.fill(0.0);
+                    self.lp_state = 0.0;
+                    self.ap_x1 = 0.0;
+                    self.ap_y1 = 0.0;
+                    self.dc_x1 = 0.0;
+                    self.dc_y1 = 0.0;
+                }
+            } else {
+                self.quiet_samples = 0;
             }
-        } else {
-            self.quiet_samples = 0;
         }
     }
 }
@@ -733,5 +729,140 @@ mod tests {
         idle.process_planar(Some([&[], &[]]), Some(&[]), [&mut il, &mut ir]);
         assert!(il.iter().all(|&v| v == 0.0));
         assert!(ir.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn long_tail_irregular_partitions_level_zero_restore_and_post_idle_retrigger_are_bit_identical()
+    {
+        let sr = 48_000.0;
+        let params = [220.0, 0.85, 0.72, 0.25, 0.18, 0.0, 0.45, 0.85, 0.0];
+        let irregular = [1usize, 2, 3, 5, 7, 11, 13, 19, 31, 61, 127, 251, 509];
+
+        let run_phase = |inst: &mut PluckedString,
+                         total: usize,
+                         gate: Option<&[f32]>,
+                         partitioned: bool,
+                         cursor: &mut usize|
+         -> (Vec<f32>, Vec<f32>) {
+            let mut l = vec![0.0f32; total];
+            let mut r = vec![0.0f32; total];
+            if !partitioned {
+                inst.process_planar(None, gate, [&mut l, &mut r]);
+            } else {
+                let mut pos = 0usize;
+                while pos < total {
+                    let step = irregular[*cursor % irregular.len()].min(total - pos);
+                    *cursor += 1;
+                    let g_slice = gate.map(|g| &g[pos..pos + step]);
+                    inst.process_planar(
+                        None,
+                        g_slice,
+                        [&mut l[pos..pos + step], &mut r[pos..pos + step]],
+                    );
+                    pos += step;
+                }
+            }
+            (l, r)
+        };
+
+        let mut single = PluckedString::new(sr, params);
+        let mut parted = PluckedString::new(sr, params);
+        let mut cur = 0usize;
+
+        // Phase 1: Initial pluck and active ring.
+        single.pluck(1.0);
+        parted.pluck(1.0);
+        let (sl1, sr1) = run_phase(&mut single, 8_192, None, false, &mut cur);
+        let (pl1, pr1) = run_phase(&mut parted, 8_192, None, true, &mut cur);
+        assert_eq!(
+            sl1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pl1.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            sr1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pr1.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+
+        // Phase 2: Mute output (`level = 0.0`) for > 2 * DELAY_SIZE samples.
+        // Output must be exact silence while the internal waveguide keeps ringing.
+        assert!(single.set_parameter(7, 0.0));
+        assert!(parted.set_parameter(7, 0.0));
+        let mute_len = DELAY_SIZE * 2 + 137;
+        let (sl2, sr2) = run_phase(&mut single, mute_len, None, false, &mut cur);
+        let (pl2, pr2) = run_phase(&mut parted, mute_len, None, true, &mut cur);
+        assert!(sl2.iter().chain(&sr2).all(|&v| v == 0.0));
+        assert!(pl2.iter().chain(&pr2).all(|&v| v == 0.0));
+        assert!(
+            single.quiet_samples < DELAY_SIZE && parted.quiet_samples < DELAY_SIZE,
+            "level=0 must not prematurely wipe a ringing waveguide"
+        );
+
+        // Phase 3: Restore output (`level = 0.85`); ringing tail must reappear identically.
+        assert!(single.set_parameter(7, 0.85));
+        assert!(parted.set_parameter(7, 0.85));
+        let (sl3, sr3) = run_phase(&mut single, 8_192, None, false, &mut cur);
+        let (pl3, pr3) = run_phase(&mut parted, 8_192, None, true, &mut cur);
+        let restored_peak = sl3
+            .iter()
+            .chain(&sr3)
+            .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+        assert!(
+            restored_peak > 1e-3,
+            "restored level must emit continuing waveguide tail (got peak={restored_peak})"
+        );
+        assert_eq!(
+            sl3.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pl3.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            sr3.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pr3.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+
+        // Phase 4: Decay all the way past idle threshold across irregular partitions.
+        assert!(single.set_parameter(1, 0.12)); // short decay to reach true waveguide silence cleanly
+        assert!(parted.set_parameter(1, 0.12));
+        let decay_len = 48_000 * 2;
+        let (sl4, sr4) = run_phase(&mut single, decay_len, None, false, &mut cur);
+        let (pl4, pr4) = run_phase(&mut parted, decay_len, None, true, &mut cur);
+        assert_eq!(
+            sl4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pl4.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            sr4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pr4.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert!(
+            single.quiet_samples >= DELAY_SIZE && parted.quiet_samples >= DELAY_SIZE,
+            "both instances must enter idle cleanly (single={}, parted={})",
+            single.quiet_samples,
+            parted.quiet_samples
+        );
+        assert!(sl4[decay_len - 512..].iter().all(|&v| v == 0.0));
+
+        // Phase 5: Post-idle gate retrigger must wake cleanly and match bit-identically.
+        assert!(single.set_parameter(1, 1.2));
+        assert!(parted.set_parameter(1, 1.2));
+        let mut retrigger_gate = vec![0.0f32; 4_096];
+        retrigger_gate[37..96].fill(0.92);
+        let (sl5, sr5) = run_phase(&mut single, 4_096, Some(&retrigger_gate), false, &mut cur);
+        let (pl5, pr5) = run_phase(&mut parted, 4_096, Some(&retrigger_gate), true, &mut cur);
+        let retrigger_peak = sl5
+            .iter()
+            .chain(&sr5)
+            .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+        assert!(
+            retrigger_peak > 0.05 && sl5[..37].iter().all(|&v| v == 0.0),
+            "post-idle gate retrigger must wake at sample 37 (peak={retrigger_peak})"
+        );
+        assert_eq!(
+            sl5.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pl5.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            sr5.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pr5.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
     }
 }
