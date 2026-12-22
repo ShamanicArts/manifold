@@ -369,17 +369,25 @@ impl CustomNodeSpec {
     }
 }
 
-/// Outcome of negotiating whether a node natively supports a typed [`EventKind`]
-/// or requires legacy 7-bit MIDI / CC120 downgrading via [`EventKind::into_legacy_midi`].
+/// Outcome of negotiating whether a node (or downstream MIDI route) natively
+/// supports a typed [`EventKind`], requires explicit legacy 7-bit / CC120
+/// downgrading, or does not support the event kind at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventNegotiation {
-    /// Node declares native support for this event kind (no semantic loss).
+    /// Target declares native support for this event kind (no semantic loss).
     Native,
-    /// Node does not declare native support; callers must either downgrade via
-    /// [`EventKind::into_legacy_midi`] (when 7-bit pitch collapse / CC120 is
-    /// acceptable) or refuse/fail closed when exact signed-occurrence isolation
-    /// or hard-silence [`EventKind::Panic`] is required.
+    /// Target does not declare native support for this extended tag; callers
+    /// must either downgrade via [`EventKind::into_legacy_midi`] (when 7-bit
+    /// pitch collapse / CC120 is acceptable) or fail closed when exact
+    /// signed-occurrence isolation or hard-silence [`EventKind::Panic`] is
+    /// required.
     LegacyDowngradeRequired,
+    /// Target does not declare support for this event kind and no safe legacy
+    /// downgrade exists (for example per-note [`EventKind::NoteExpression`] or
+    /// [`EventKind::PolyPressure`] must NEVER be silently broadcast as
+    /// channel-wide pressure or modulation). Callers must refuse or omit
+    /// delivery rather than silently broadcast.
+    Unsupported,
 }
 
 /// Host-facing behaviour a node type opts into, declared by its factory
@@ -418,6 +426,14 @@ pub struct NodeCapabilities {
     /// Natively handles [`EventKind::Panic`] as immediate hard silence (distinct
     /// from sustain-preserving [`EventKind::AllNotesOff`]; default `false`).
     pub supports_panic: bool,
+    /// Natively handles per-note [`EventKind::NoteExpression`] without
+    /// silently broadcasting to channel-wide modulation (separate from
+    /// `supports_note_occurrence_id`; default `false`).
+    pub supports_note_expression: bool,
+    /// Natively handles per-key [`EventKind::PolyPressure`] without silently
+    /// broadcasting to channel-wide [`EventKind::ChannelPressure`] (separate
+    /// from `supports_note_occurrence_id`; default `false`).
+    pub supports_poly_pressure: bool,
 }
 
 impl NodeCapabilities {
@@ -432,14 +448,33 @@ impl NodeCapabilities {
         supports_sample_sharing: false,
         supports_note_occurrence_id: false,
         supports_panic: false,
+        supports_note_expression: false,
+        supports_poly_pressure: false,
     };
 
     pub fn is_none(&self) -> bool {
         *self == Self::NONE
     }
 
-    /// Negotiate whether a node declaring `self` natively supports `kind` or
-    /// requires explicit legacy downgrading / refusal by the host.
+    /// Combine two capability sets along a MIDI routing path by intersecting
+    /// all event-fidelity flags (`&&`) so no downstream legacy or
+    /// expression-blind sink can be hidden behind an upstream native router.
+    pub const fn intersect_event_capabilities(self, other: Self) -> Self {
+        Self {
+            supports_note_occurrence_id: self.supports_note_occurrence_id
+                && other.supports_note_occurrence_id,
+            supports_panic: self.supports_panic && other.supports_panic,
+            supports_note_expression: self.supports_note_expression
+                && other.supports_note_expression,
+            supports_poly_pressure: self.supports_poly_pressure && other.supports_poly_pressure,
+            ..Self::NONE
+        }
+    }
+
+    /// Negotiate whether a node (or effective MIDI path) declaring `self`
+    /// natively supports `kind`, requires explicit legacy downgrading, or does
+    /// not support `kind` at all (preventing silent per-note expression
+    /// broadcast).
     pub const fn negotiate_event(&self, kind: EventKind) -> EventNegotiation {
         match kind {
             EventKind::NoteOnId { .. } | EventKind::NoteOffId { .. } => {
@@ -454,6 +489,20 @@ impl NodeCapabilities {
                     EventNegotiation::Native
                 } else {
                     EventNegotiation::LegacyDowngradeRequired
+                }
+            }
+            EventKind::NoteExpression { .. } => {
+                if self.supports_note_expression {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::Unsupported
+                }
+            }
+            EventKind::PolyPressure { .. } => {
+                if self.supports_poly_pressure {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::Unsupported
                 }
             }
             _ => EventNegotiation::Native,
@@ -472,6 +521,8 @@ impl NodeCapabilities {
             ("supportsSampleSharing", self.supports_sample_sharing),
             ("supportsNoteOccurrenceId", self.supports_note_occurrence_id),
             ("supportsPanic", self.supports_panic),
+            ("supportsNoteExpression", self.supports_note_expression),
+            ("supportsPolyPressure", self.supports_poly_pressure),
         ] {
             if enabled {
                 map.insert(key.into(), Value::Bool(true));
@@ -517,6 +568,8 @@ impl NodeCapabilities {
             supports_sample_sharing: flag("supportsSampleSharing")?,
             supports_note_occurrence_id: flag("supportsNoteOccurrenceId")?,
             supports_panic: flag("supportsPanic")?,
+            supports_note_expression: flag("supportsNoteExpression")?,
+            supports_poly_pressure: flag("supportsPolyPressure")?,
         })
     }
 }

@@ -1065,6 +1065,88 @@ impl ExecutionPlan {
         }
     }
 
+    /// Effective event capabilities for a node and every active downstream
+    /// MIDI node reachable from it in this compiled plan.
+    ///
+    /// Intersects `supports_note_occurrence_id`, `supports_panic`,
+    /// `supports_note_expression`, and `supports_poly_pressure` across the
+    /// entry node AND every reachable active MIDI consumer so a native router
+    /// chain (`Router1 -> Router2 -> LegacySink` or heterogeneous fan-out)
+    /// can NEVER falsely claim native support when any downstream sink lacks
+    /// that capability.
+    pub fn effective_midi_capabilities(&self, entry: NodeId) -> Option<NodeCapabilities> {
+        let start = self.find_node(entry)?;
+        let mut visited = vec![false; self.nodes.len()];
+        let mut stack = vec![start];
+        visited[start] = true;
+        let mut effective = Self::kernel_event_capabilities(&self.nodes[start].kernel);
+
+        while let Some(source) = stack.pop() {
+            for (idx, child) in self.nodes.iter().enumerate().skip(source + 1) {
+                if visited[idx] || !child.active {
+                    continue;
+                }
+                let receives_midi =
+                    child
+                        .input_signals
+                        .iter()
+                        .zip(&child.sources)
+                        .any(|(sig, src)| {
+                            *sig == SignalKind::Midi
+                                && matches!(src, Some((src_idx, _)) if *src_idx == source)
+                        });
+                if receives_midi {
+                    visited[idx] = true;
+                    effective = effective.intersect_event_capabilities(
+                        Self::kernel_event_capabilities(&child.kernel),
+                    );
+                    stack.push(idx);
+                }
+            }
+        }
+        Some(effective)
+    }
+
+    /// Negotiate whether delivering `kind` to `entry` preserves full fidelity
+    /// across `entry` and EVERY active downstream MIDI consumer reachable from
+    /// `entry`. Returns `None` if `entry` is not in the compiled plan.
+    pub fn negotiate_event_route(
+        &self,
+        entry: NodeId,
+        kind: EventKind,
+    ) -> Option<crate::custom_node::EventNegotiation> {
+        self.effective_midi_capabilities(entry)
+            .map(|caps| caps.negotiate_event(kind))
+    }
+
+    fn kernel_event_capabilities(kernel: &Kernel) -> NodeCapabilities {
+        match kernel {
+            Kernel::Custom { caps, .. } => *caps,
+            Kernel::MidiInput | Kernel::MidiOutput | Kernel::MidiVelocityMapper(_) => {
+                NodeCapabilities {
+                    supports_note_occurrence_id: true,
+                    supports_panic: true,
+                    supports_note_expression: true,
+                    supports_poly_pressure: true,
+                    ..NodeCapabilities::NONE
+                }
+            }
+            Kernel::MidiTranspose(_)
+            | Kernel::MidiNoteFilter(_)
+            | Kernel::MidiScaleQuantizer(_) => NodeCapabilities {
+                supports_note_occurrence_id: true,
+                supports_panic: true,
+                ..NodeCapabilities::NONE
+            },
+            Kernel::VoiceSynth(_) | Kernel::VoiceAllocator(_) => NodeCapabilities {
+                supports_note_expression: true,
+                supports_poly_pressure: true,
+                ..NodeCapabilities::NONE
+            },
+            _ => NodeCapabilities::NONE,
+        }
+    }
+
     /// Snapshot one analyzer band after a completed block. No audio-thread allocation.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {
         let entry = &self.nodes[self.find_node(node)?];
