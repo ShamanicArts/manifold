@@ -17,5 +17,6 @@ pub(crate) mod warm;
 pub mod wavetable_osc;
 
 pub mod pack;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod presentation;
 pub use pack::register_all;

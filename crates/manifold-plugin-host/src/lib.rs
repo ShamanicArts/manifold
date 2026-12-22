@@ -13,7 +13,7 @@ pub mod script;
 
 use std::collections::BTreeMap;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crossbeam_queue::ArrayQueue;
@@ -154,6 +154,138 @@ pub enum GuiMidiEvent {
     Panic,
 }
 
+/// Tear-free snapshot of read-only active runtime metadata published by the
+/// audio/lifecycle owner for main-thread host queries (CLAP, VST3, AUv3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeMetaSnapshot {
+    pub latency_samples: u32,
+    pub tail_samples: Option<u32>,
+    pub midi_in_count: u32,
+    pub midi_out_count: u32,
+}
+
+/// Lock-free seqlock-protected container for active runtime scalar metadata.
+///
+/// Writers (lifecycle activation / audio-thread swap) publish all fields under
+/// an even/odd sequence counter with zero locks and zero heap allocations.
+/// Readers on host main threads obtain a consistent [`RuntimeMetaSnapshot`]
+/// without ever dereferencing the raw `current` runtime pointer.
+pub struct PublishedRuntimeMeta {
+    seq: AtomicU64,
+    valid: AtomicBool,
+    latency_samples: AtomicU32,
+    tail_samples: AtomicU32,
+    midi_in_count: AtomicU32,
+    midi_out_count: AtomicU32,
+}
+
+impl PublishedRuntimeMeta {
+    const INFINITE_TAIL: u32 = u32::MAX;
+
+    pub const fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            valid: AtomicBool::new(false),
+            latency_samples: AtomicU32::new(0),
+            tail_samples: AtomicU32::new(Self::INFINITE_TAIL),
+            midi_in_count: AtomicU32::new(0),
+            midi_out_count: AtomicU32::new(0),
+        }
+    }
+
+    /// Update only the published latency value, returning `true` if it changed.
+    pub fn set_latency_samples(&self, latency: usize) -> bool {
+        let clamped = latency.min(u32::MAX as usize) as u32;
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(1), Ordering::Release);
+        fence(Ordering::Release);
+        let previous = self.latency_samples.swap(clamped, Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
+        previous != clamped
+    }
+
+    /// Atomically publish a complete runtime metadata snapshot, returning
+    /// `true` if `latency_samples` changed from the previously published value.
+    pub fn publish(&self, meta: RuntimeMetaSnapshot) -> bool {
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(1), Ordering::Release);
+        fence(Ordering::Release);
+        let previous_latency = self
+            .latency_samples
+            .swap(meta.latency_samples, Ordering::Relaxed);
+        let tail = meta
+            .tail_samples
+            .map(|t| t.min(Self::INFINITE_TAIL - 1))
+            .unwrap_or(Self::INFINITE_TAIL);
+        self.tail_samples.store(tail, Ordering::Relaxed);
+        self.midi_in_count
+            .store(meta.midi_in_count, Ordering::Relaxed);
+        self.midi_out_count
+            .store(meta.midi_out_count, Ordering::Relaxed);
+        self.valid.store(true, Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
+        previous_latency != meta.latency_samples
+    }
+
+    /// Mark runtime metadata inactive (called on host deactivation).
+    pub fn clear(&self) {
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(1), Ordering::Release);
+        fence(Ordering::Release);
+        self.valid.store(false, Ordering::Relaxed);
+        self.tail_samples
+            .store(Self::INFINITE_TAIL, Ordering::Relaxed);
+        self.midi_in_count.store(0, Ordering::Relaxed);
+        self.midi_out_count.store(0, Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// Read a tear-free snapshot of active runtime metadata, or `None` when
+    /// inactive.
+    pub fn snapshot(&self) -> Option<RuntimeMetaSnapshot> {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let valid = self.valid.load(Ordering::Relaxed);
+            let latency_samples = self.latency_samples.load(Ordering::Relaxed);
+            let tail_raw = self.tail_samples.load(Ordering::Relaxed);
+            let midi_in_count = self.midi_in_count.load(Ordering::Relaxed);
+            let midi_out_count = self.midi_out_count.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            let s2 = self.seq.load(Ordering::Acquire);
+            if s1 == s2 {
+                if !valid {
+                    return None;
+                }
+                return Some(RuntimeMetaSnapshot {
+                    latency_samples,
+                    tail_samples: (tail_raw != Self::INFINITE_TAIL).then_some(tail_raw),
+                    midi_in_count,
+                    midi_out_count,
+                });
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    /// Fast wait-free read of the most recently published latency in samples.
+    pub fn latency_samples(&self) -> u32 {
+        self.latency_samples.load(Ordering::Acquire)
+    }
+}
+
+impl Default for PublishedRuntimeMeta {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct GraphHost<E> {
     pub product: ProductMeta,
     pub current: AtomicPtr<GraphRuntime<E>>,
@@ -171,11 +303,7 @@ pub struct GraphHost<E> {
     pub bar_clock: HostBarClock,
     pub output_spectrum: SpectrumMailbox,
     pub output_rms: AtomicU32,
-    pub published_latency: AtomicU32,
-    pub published_tail_samples: AtomicU32,
-    /// Packed `(midi_in_count << 32) | midi_out_count`; `u64::MAX` when inactive.
-    pub published_midi_counts_packed: AtomicU64,
-    pub published_meta_valid: AtomicBool,
+    pub runtime_meta: PublishedRuntimeMeta,
     pub latency_changed: AtomicBool,
     pub control: Mutex<()>,
     pub script: Mutex<Option<InstalledScript>>,
@@ -247,10 +375,7 @@ impl<E> GraphHost<E> {
             bar_clock: HostBarClock::new(),
             output_spectrum: SpectrumMailbox::new(),
             output_rms: AtomicU32::new(0),
-            published_latency: AtomicU32::new(0),
-            published_tail_samples: AtomicU32::new(u32::MAX),
-            published_midi_counts_packed: AtomicU64::new(u64::MAX),
-            published_meta_valid: AtomicBool::new(false),
+            runtime_meta: PublishedRuntimeMeta::new(),
             latency_changed: AtomicBool::new(false),
             control: Mutex::new(()),
             script: Mutex::new(None),
@@ -390,9 +515,7 @@ impl<E> GraphHost<E> {
     /// Record the active runtime's latency in samples; flags `latency_changed`
     /// when a live swap alters it so hosts can notify PDC on the main thread.
     pub fn record_published_latency(&self, latency: usize) -> bool {
-        let clamped = latency.min(u32::MAX as usize) as u32;
-        let previous = self.published_latency.swap(clamped, Ordering::AcqRel);
-        if previous != clamped {
+        if self.runtime_meta.set_latency_samples(latency) {
             self.latency_changed.store(true, Ordering::Release);
             true
         } else {
@@ -400,36 +523,40 @@ impl<E> GraphHost<E> {
         }
     }
 
-    /// Publish read-only runtime metadata (latency, tail, MIDI port counts)
-    /// into atomics so main-thread and host-query callbacks never dereference
+    /// Publish a tear-free snapshot of read-only runtime metadata (latency,
+    /// tail, MIDI port counts) so main-thread host queries never dereference
     /// the raw `current` pointer concurrently with the audio thread.
     pub fn record_published_runtime_meta(&self, runtime: &GraphRuntime<E>) {
-        self.record_published_latency(runtime.prepared.processor.latency_samples());
-        let tail = runtime
-            .prepared
-            .processor
-            .tail_samples()
-            .unwrap_or(u32::MAX);
-        self.published_tail_samples.store(tail, Ordering::Release);
-        let in_count = runtime.midi_nodes.len().max(1) as u32;
-        let out_count = runtime.midi_out_nodes.len() as u32;
-        let packed = (u64::from(in_count) << 32) | u64::from(out_count);
-        self.published_midi_counts_packed
-            .store(packed, Ordering::Release);
-        self.published_meta_valid.store(true, Ordering::Release);
+        let meta = RuntimeMetaSnapshot {
+            latency_samples: runtime
+                .prepared
+                .processor
+                .latency_samples()
+                .min(u32::MAX as usize) as u32,
+            tail_samples: runtime.prepared.processor.tail_samples(),
+            midi_in_count: runtime.midi_nodes.len().max(1) as u32,
+            midi_out_count: runtime.midi_out_nodes.len() as u32,
+        };
+        if self.runtime_meta.publish(meta) {
+            self.latency_changed.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn published_latency_samples(&self) -> u32 {
+        self.runtime_meta.latency_samples()
+    }
+
+    pub fn published_runtime_meta(&self) -> Option<RuntimeMetaSnapshot> {
+        self.runtime_meta.snapshot()
     }
 
     pub fn published_tail_samples(&self) -> Option<u32> {
-        if !self.published_meta_valid.load(Ordering::Acquire) {
-            return None;
-        }
-        let raw = self.published_tail_samples.load(Ordering::Acquire);
-        (raw != u32::MAX).then_some(raw)
+        self.runtime_meta.snapshot()?.tail_samples
     }
 
     pub fn published_midi_counts(&self) -> Option<(u32, u32)> {
-        let packed = self.published_midi_counts_packed.load(Ordering::Acquire);
-        (packed != u64::MAX).then_some(((packed >> 32) as u32, packed as u32))
+        let snap = self.runtime_meta.snapshot()?;
+        Some((snap.midi_in_count, snap.midi_out_count))
     }
 
     /// Parse a project with this host's custom node registry.

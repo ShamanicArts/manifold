@@ -47,48 +47,6 @@ const COMPILE_CACHE_ENTRIES: usize = 8;
 /// Header of a saved live session: magic, bundle SHA-256, and build fingerprint.
 const SESSION_MAGIC: &[u8; 8] = b"MFJSSES2";
 
-/// Deterministic build fingerprint binding saved PsychoScript sessions to the
-/// exact crate version, enabled feature set, rustc compiler version, target
-/// triple, build profile, git build revision, locked `psychoscript` VM
-/// identity, and session wire magic (`MFJSSES2`) so a stale compiled session
-/// can never be resumed under a different build.
-pub fn session_build_fingerprint() -> [u8; 32] {
-    session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
-}
-
-/// Compute the deterministic build fingerprint for this build while
-/// substituting a caller-specified sorted feature list (useful for testing
-/// cross-feature incompatibility between equal-version builds).
-pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"MFJSSES2\0");
-    hasher.update(env!("CARGO_PKG_NAME").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_RUSTC_VERSION").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_TARGET").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_PROFILE").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(features_csv.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(crate::session_psychoscript_identity().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_VCS_REV").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_SOURCE_SHA256").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(std::mem::size_of::<usize>().to_le_bytes());
-    hasher.update(if cfg!(target_endian = "little") {
-        b"le"
-    } else {
-        b"be"
-    });
-    hasher.finalize().into()
-}
-
 fn map_diagnostic(diag: &Diagnostic) -> ScriptError {
     match diag.kind {
         DiagnosticKind::TimeoutExceeded
@@ -418,8 +376,7 @@ impl PsychoscriptEngine {
             bundle,
             state,
             expected_build_fingerprint,
-            session_build_fingerprint(),
-            crate::session_build_identity_verified(),
+            crate::session_build_fingerprint(),
             registry,
         )
     }
@@ -431,7 +388,7 @@ impl PsychoscriptEngine {
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
         let bound_fp = crate::session_build_fingerprint_with_host_identity(host_build_identity)?;
-        Self::restore_session_against(bundle, state, bound_fp, bound_fp, true, registry)
+        Self::restore_session_against(bundle, state, bound_fp, bound_fp, registry)
     }
 
     pub(crate) fn restore_session_against(
@@ -439,15 +396,9 @@ impl PsychoscriptEngine {
         state: &[u8],
         expected_build_fingerprint: [u8; 32],
         running_build: [u8; 32],
-        identity_verified: bool,
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
         let refused = |why: &str| ScriptError::InvalidSession(why.into());
-        if !identity_verified {
-            return Err(refused(
-                "persistent session resume refused: linked psychoscript VM identity is unverified for this external build; supply an explicit verified host build identity via load_with_session_state_with_host_identity",
-            ));
-        }
         if expected_build_fingerprint != running_build {
             return Err(refused(
                 "expected build fingerprint does not match the running build",
@@ -622,16 +573,9 @@ impl ScriptEngine for PsychoscriptEngine {
     }
 
     /// Save the live controller between calls. Refused while a call is still
-    /// waiting on the audio host or when the linked VM build identity is
-    /// unverified (external consumers must use
-    /// `ProjectJsRuntime::save_session_state_with_host_identity`).
+    /// waiting on the audio host.
     fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
-        if !crate::session_build_identity_verified() {
-            return Err(ScriptError::InvalidSession(
-                "persistent session save refused: linked psychoscript VM identity is unverified for this external build; supply an explicit verified host build identity via save_session_state_with_host_identity".into(),
-            ));
-        }
-        self.save_session_state_with_fingerprint(session_build_fingerprint())
+        self.save_session_state_with_fingerprint(crate::session_build_fingerprint())
     }
 
     fn save_session_state_with_fingerprint(

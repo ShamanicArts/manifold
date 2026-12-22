@@ -926,7 +926,7 @@ impl ManifoldAuv3 {
     }
 
     pub fn latency_seconds(&self) -> f64 {
-        let samples = self.core.published_latency.load(Ordering::Acquire) as f64;
+        let samples = self.core.published_latency_samples() as f64;
         let rate = f64::from_bits(self.sample_rate_bits.load(Ordering::Acquire)).max(1.0);
         samples / rate
     }

@@ -23,23 +23,20 @@ use serde_json::{Value, json};
 
 use crate::engine::ScriptEngine;
 #[cfg(feature = "scripting")]
-pub use crate::psychoscript_adapter::{
-    CompiledBundle, session_build_fingerprint, session_build_fingerprint_with_features,
-};
+pub use crate::psychoscript_adapter::CompiledBundle;
 
-/// Inspectable compile-time identity inputs bound into [`session_build_fingerprint`].
+/// Inspectable compile-time crate identity inputs bound into
+/// [`session_build_fingerprint`].
 ///
-/// Scope note: `vm_identity_verified` is `true` only when `manifold-project-js`
-/// is built directly as a primary package (`CARGO_PRIMARY_PACKAGE` set) outside
-/// any Cargo cache (including custom `CARGO_HOME`) with a single unambiguous
-/// `psychoscript` package in `../../Cargo.lock`. Whenever `manifold-project-js`
-/// is consumed as a dependency — including a path dependency pointing at an
-/// intact sibling Manifold checkout, a git/registry checkout, or a custom
-/// `CARGO_HOME` — `vm_identity_verified` is `false` and default persistent
-/// session save/resume fails closed. External hosts must derive a verified
-/// non-zero 32-byte host identity from their own resolved build/lockfile (for
-/// example with [`host_build_identity_from_cargo_lock`]) and call
-/// [`ProjectJsRuntime::save_session_state_with_host_identity`] and
+/// Computed strictly from crate-local build inputs (`crate_version`,
+/// `rustc_version`, `target`, `profile`, enabled `features`, and content
+/// `source_sha256`), so behavior is identical across workspace builds,
+/// crates.io releases, git/path dependencies, and custom `CARGO_HOME` layouts.
+///
+/// Downstream hosts that additionally want to bind their own outer application
+/// version or `Cargo.lock` VM resolution into persisted sessions can derive a
+/// 32-byte host identity (for example with [`host_build_identity_from_cargo_lock`])
+/// and call [`ProjectJsRuntime::save_session_state_with_host_identity`] /
 /// [`ProjectJsRuntime::load_with_session_state_with_host_identity`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionBuildIdentity {
@@ -48,36 +45,7 @@ pub struct SessionBuildIdentity {
     pub target: &'static str,
     pub profile: &'static str,
     pub features: &'static str,
-    pub psychoscript_identity: &'static str,
-    pub vm_identity_verified: bool,
-    pub vcs_rev: &'static str,
     pub source_sha256: &'static str,
-}
-
-/// Return whether the linked `psychoscript` VM identity was verified from an
-/// authoritative workspace `Cargo.lock` at compile time.
-///
-/// Requires BOTH that `manifold-project-js` is built directly as a primary
-/// package (`CARGO_PRIMARY_PACKAGE` set by Cargo for `rustc`) AND that
-/// `build.rs` observed a non-cache, unambiguous `../../Cargo.lock` entry.
-pub const fn session_build_identity_verified() -> bool {
-    option_env!("CARGO_PRIMARY_PACKAGE").is_some()
-        && matches!(
-            env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY_VERIFIED").as_bytes(),
-            b"1"
-        )
-}
-
-/// Return the effective compile-time `psychoscript` VM identity bound into
-/// [`session_build_fingerprint`]. Returns `"unverified-external-consumer"`
-/// whenever [`session_build_identity_verified`] is `false` so external path or
-/// cache consumers never inherit an adjacent checkout's `Cargo.lock`.
-pub const fn session_psychoscript_identity() -> &'static str {
-    if session_build_identity_verified() {
-        env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY")
-    } else {
-        "unverified-external-consumer"
-    }
 }
 
 /// Return the compile-time build identity inputs hashed into [`session_build_fingerprint`].
@@ -88,11 +56,43 @@ pub const fn session_build_identity() -> SessionBuildIdentity {
         target: env!("MANIFOLD_BUILD_TARGET"),
         profile: env!("MANIFOLD_BUILD_PROFILE"),
         features: env!("MANIFOLD_BUILD_FEATURES"),
-        psychoscript_identity: session_psychoscript_identity(),
-        vm_identity_verified: session_build_identity_verified(),
-        vcs_rev: env!("MANIFOLD_BUILD_VCS_REV"),
         source_sha256: env!("MANIFOLD_BUILD_SOURCE_SHA256"),
     }
+}
+
+/// Deterministic build fingerprint for the running `manifold-project-js` build.
+pub fn session_build_fingerprint() -> [u8; 32] {
+    session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
+}
+
+/// Compute the deterministic build fingerprint while substituting a
+/// caller-specified sorted feature list (useful for testing cross-feature
+/// incompatibility between equal-version builds).
+pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSSES2\0");
+    hasher.update(env!("CARGO_PKG_NAME").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_RUSTC_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_TARGET").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_PROFILE").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(features_csv.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_SOURCE_SHA256").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(std::mem::size_of::<usize>().to_le_bytes());
+    hasher.update(if cfg!(target_endian = "little") {
+        b"le"
+    } else {
+        b"be"
+    });
+    hasher.finalize().into()
 }
 
 /// Derive a persistent-session build fingerprint binding BOTH the running
@@ -204,43 +204,6 @@ pub fn host_build_identity_from_cargo_lock(
     hasher.update(b"\0");
     hasher.update(matches[0].as_bytes());
     Ok(hasher.finalize().into())
-}
-
-#[cfg(not(feature = "scripting"))]
-pub fn session_build_fingerprint() -> [u8; 32] {
-    session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
-}
-
-#[cfg(not(feature = "scripting"))]
-pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"MFJSSES2\0");
-    hasher.update(env!("CARGO_PKG_NAME").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_RUSTC_VERSION").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_TARGET").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_PROFILE").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(features_csv.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(session_psychoscript_identity().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_VCS_REV").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_SOURCE_SHA256").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(std::mem::size_of::<usize>().to_le_bytes());
-    hasher.update(if cfg!(target_endian = "little") {
-        b"le"
-    } else {
-        b"be"
-    });
-    hasher.finalize().into()
 }
 
 #[cfg(not(feature = "scripting"))]

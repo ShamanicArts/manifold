@@ -441,6 +441,10 @@ impl CustomNodeFactory for MultibandDynamicsFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn presentation_spec(&self) -> Option<&'static manifold_node::DevicePresentationSpec> {
+        Some(&crate::presentation::MULTIBAND_DYNAMICS_PRESENTATION)
+    }
     fn prepare(
         &self,
         _config: &CustomNodeConfig,

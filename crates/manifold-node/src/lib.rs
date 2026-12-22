@@ -9,6 +9,8 @@ pub mod dsp_math;
 pub mod events;
 pub mod node_abi;
 pub mod oversample;
+pub mod param_scale;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod presentation;
 pub mod protocol;
 pub mod simd;
@@ -152,12 +154,13 @@ pub use custom_node::{
 };
 pub use events::{EventError, EventKind, TimedEvent};
 pub use oversample::{Decimator2x, Decimator4x, Oversampler2x, Oversampler4x, Oversampler8x};
+pub use param_scale::ParamScale;
+#[cfg(not(target_arch = "wasm32"))]
 pub use presentation::{
     BufferCoordSpace, ChoiceLabel, DevicePresentationSpec, EQ8_FIXED_MAX_HZ, EQ8_FIXED_MIN_HZ,
-    PRESENTATION_SCHEMA_VERSION_V1, ParamModeRole, ParamPresentationSpec, ParamRole, ParamScale,
-    ParamStepHint, ParsedPresentationEnvelope, ParsedVisualHint, ParsedWidgetHint,
-    PresentationFallbackReason, PresentationGroupSpec, PresentationTier,
-    PresentationValidationError, ResolvedParamRole, ResolvedPresentation, STEP_UNITS_RAW_FACTORY,
-    VisualHintSpec, WidgetHint, freq_hz_to_log_norm, is_bin_below_nyquist, log_freq_bin_hz,
-    parse_presentation_json,
+    PRESENTATION_SCHEMA_VERSION_V1, ParamModeRole, ParamPresentationSpec, ParamRole, ParamStepHint,
+    ParsedPresentationEnvelope, ParsedVisualHint, ParsedWidgetHint, PresentationFallbackReason,
+    PresentationGroupSpec, PresentationTier, PresentationValidationError, ResolvedParamRole,
+    ResolvedPresentation, STEP_UNITS_RAW_FACTORY, VisualHintSpec, WidgetHint, freq_hz_to_log_norm,
+    is_bin_below_nyquist, log_freq_bin_hz, parse_presentation_json,
 };

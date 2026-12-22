@@ -27,5 +27,6 @@ pub mod vocoder;
 pub(crate) mod warm;
 
 pub mod pack;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod presentation;
 pub use pack::register_all;

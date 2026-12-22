@@ -79,14 +79,6 @@ pub fn compute_euclidean_downbeat(
     }
 }
 
-/// Clockwise screen-space angle in radians (Y-down, `-PI/2` = 12 o'clock) for
-/// zero-based `step` on an `steps`-step Euclidean ring (`phase = (step % n) / n` in `[0, 1)`).
-pub fn euclidean_step_angle_rad(step: usize, steps: usize) -> f32 {
-    let n = steps.clamp(1, MAX_STEPS);
-    let phase = (step % n) as f32 / n as f32;
-    -std::f32::consts::FRAC_PI_2 + phase * std::f32::consts::TAU
-}
-
 pub struct EuclideanSeq {
     sample_rate: f32,
     play: bool,
