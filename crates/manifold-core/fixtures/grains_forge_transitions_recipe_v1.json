@@ -63,14 +63,14 @@
   },
   "visualization_feasibility_p240": {
     "supported_on_cc42fb66": [
-      "Granulator::snapshot_active_grains(&mut out) — bounded, lock-free, 0 audio-thread allocations",
-      "Reports exact active count and per-grain normalized source position, Hann envelope amplitude, pitch ratio, and stereo pan"
+      "Granulator::snapshot_active_grains(&mut [GrainSnapshot]) — bounded, lock-free, 0 audio-thread allocations",
+      "Reports exact active count and per-grain normalized_position ([0.0, 1.0) over whole source buffer), normalized_age ([0.0, 1.0]), and instantaneous window envelope ([0.0, 1.0])"
     ],
     "explicit_gaps_if_needed_later": [
-      "No per-grain monotonic grain_id or source_generation tag inside ActiveGrainSnapshot (UI interpolates trails by slot or source swap generation tracked in host)",
+      "GrainSnapshot does not carry per-grain pan, pitch_ratio, monotonic grain_id, or source_generation tag (UI derives pitch/pan from current parameters and tracks source_generation in host)",
       "No built-in peak/RMS ring inside Granulator (host meters output block directly)"
     ],
-    "recommended_current_pin_approach": "Poll Granulator::snapshot_active_grains into a fixed stack array (e.g. [ActiveGrainSnapshot; 32]) on a 30–60 Hz UI cadence; pair with host-side source_generation counter for instant visual swap cues."
+    "recommended_current_pin_approach": "Poll Granulator::snapshot_active_grains into a fixed stack array ([GrainSnapshot::default(); 32]) on a 30–60 Hz UI cadence; pair with host-side source_generation counter for instant visual swap cues."
   },
   "studio_integration_recommendations_p243": {
     "immediate_on_cc42fb66": [
