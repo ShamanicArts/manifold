@@ -1,0 +1,23 @@
+[package]
+name = "manifold-blood"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-MIT opt-in adapter bridging Blood-compiled DSP packs (staticlib or cdylib) into Manifold CustomNode / manifold-node-v1."
+repository = "https://github.com/ShamanicArts/manifold"
+readme = "README.md"
+keywords = ["audio", "dsp", "blood", "wasm", "manifold"]
+categories = ["multimedia::audio"]
+
+[features]
+default = ["lowerer"]
+lowerer = ["dep:syn"]
+
+[dependencies]
+manifold-node = { version = "0.2.42", path = "../manifold-node" }
+serde_json = "1"
+syn = { version = "2", features = ["full"], optional = true }
+
+[dev-dependencies]
+manifold-core = { version = "0.2.42", path = "../manifold-core", default-features = false }
+manifold-pack-fx = { version = "0.2.42", path = "../manifold-pack-fx", default-features = false }

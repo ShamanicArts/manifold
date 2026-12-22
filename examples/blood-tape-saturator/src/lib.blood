@@ -1,0 +1,492 @@
+/// `shamanic/tape-saturator` implemented in Blood for Manifold's `manifold-node-v1` ABI.
+///
+/// Compiles from a single source file to:
+/// - `wasm32-unknown-unknown` (`--emit cdylib`) for `manifold.wasm`
+/// - Native shared library (`--emit cdylib`) for `manifold-blood`'s `BloodDynamicPack`
+/// - Native static library (`--emit staticlib --rt-prefix ...`) for native plug-ins
+namespace blood_tape_saturator;
+
+const TYPE_ID: str = "shamanic/tape-saturator"
+const MANIFEST: str = "{\"nodes\":[{\"displayName\":\"Tape Saturator\",\"inputs\":[{\"name\":\"in\",\"signal\":\"audio\"}],\"outputs\":[{\"name\":\"out\",\"signal\":\"audio\"}],\"parameters\":[{\"default\":2.0,\"discrete\":false,\"id\":0,\"label\":\"Drive\",\"max\":12.0,\"min\":0.5,\"name\":\"drive\",\"unit\":\"x\"},{\"default\":0.0,\"discrete\":false,\"id\":1,\"label\":\"Bias\",\"max\":0.5,\"min\":-0.5,\"name\":\"bias\",\"unit\":\"\"},{\"default\":0.35,\"discrete\":false,\"id\":2,\"label\":\"Warmth\",\"max\":1.0,\"min\":0.0,\"name\":\"warmth\",\"unit\":\"\"},{\"default\":1.0,\"discrete\":false,\"id\":3,\"label\":\"Mix\",\"max\":1.0,\"min\":0.0,\"name\":\"mix\",\"unit\":\"\"}],\"schemaVersion\":1,\"supportsAtomicParameterCommit\":true,\"typeId\":\"shamanic/tape-saturator\",\"version\":\"0.1.0\"}],\"schemaVersion\":1}"
+
+// Flat f32 header layout inside each instance's heap slab:
+//  0: sample_rate    1: max_frames (as f32)    2: drive_target  3: bias_target
+//  4: warmth_target  5: mix_target             6: drive_cur     7: mix_cur
+//  8: smoothing      9: dc_pole               10: warmth_coeff 11: peak
+// 12: saturation    13: ch0_dc_in             14: ch0_dc_out   15: ch0_warmth
+// 16: ch1_dc_in     17: ch1_dc_out            18: ch1_warmth   19: (reserved)
+// Followed by 4 planar buffers of length `max_frames`: in_l, in_r, out_l, out_r.
+const HDR_FLOATS: u64 = 20u64
+
+const SMOOTHING_SECONDS: f32 = 0.005f32
+const DC_BLOCK_HZ: f32 = 10.0f32
+const WARMTH_OPEN_HZ: f32 = 18000.0f32
+const WARMTH_CLOSED_HZ: f32 = 300.0f32
+const TAU_F32: f32 = 6.283185307179586f32
+
+fn is_finite_f32(x: f32) -> bool {
+    (x - x) == 0.0f32
+}
+
+fn abs_f32(x: f32) -> f32 {
+    if x < 0.0f32 { 0.0f32 - x } else { x }
+}
+
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn compute_warmth_coeff(sample_rate: f32, warmth: f32) -> f32 {
+    let cutoff: f32 = WARMTH_OPEN_HZ * std.f32.pow(WARMTH_CLOSED_HZ / WARMTH_OPEN_HZ, warmth)
+    let limited: f32 = if cutoff > 0.45f32 * sample_rate { 0.45f32 * sample_rate } else { cutoff }
+    1.0f32 - std.f32.exp((0.0f32 - TAU_F32) * limited / sample_rate)
+}
+
+@inline
+fn load_f32(base: u64, idx: u64) -> f32 needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base)
+    p.read_at(idx)
+}
+
+@inline
+fn store_f32(base: u64, idx: u64, v: f32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base)
+    p.write_at(idx, v)
+}
+
+/// Core DSP kernel: statically incapable of heap allocation (no `RtMem` capability)
+/// and verified at test runtime with `@budget(max_heap_allocs: 0, max_buffer_copies: 0)`.
+@overflow(wrap)
+fn process_slab(base: u64, frames: u64) needs { std.Unsafe } {
+    let max_frames: u64 = load_f32(base, 1u64).to_u64()
+    let n: u64 = if frames < max_frames { frames } else { max_frames }
+    let drive_target: f32 = load_f32(base, 2u64)
+    let bias: f32 = load_f32(base, 3u64)
+    let mix_target: f32 = load_f32(base, 5u64)
+    let start_drive: f32 = load_f32(base, 6u64)
+    let start_mix: f32 = load_f32(base, 7u64)
+    let smoothing: f32 = load_f32(base, 8u64)
+    let dc_pole: f32 = load_f32(base, 9u64)
+    let warmth_coeff: f32 = load_f32(base, 10u64)
+    let bias_offset: f32 = std.f32.tanh(bias)
+
+    let peak: f32 = 0.0f32
+    let driven_peak: f32 = 0.0f32
+
+    let ch: u64 = 0u64
+    while ch < 2u64 {
+        let state_off: u64 = 13u64 + ch * 3u64
+        let dc_in: f32 = load_f32(base, state_off)
+        let dc_out: f32 = load_f32(base, state_off + 1u64)
+        let warmth: f32 = load_f32(base, state_off + 2u64)
+        let in_off: u64 = HDR_FLOATS + ch * max_frames
+        let out_off: u64 = HDR_FLOATS + (2u64 + ch) * max_frames
+        let drive: f32 = start_drive
+        let mix: f32 = start_mix
+
+        let i: u64 = 0u64
+        while i < n {
+            drive = drive + (drive_target - drive) * smoothing
+            mix = mix + (mix_target - mix) * smoothing
+            let inp: f32 = load_f32(base, in_off + i)
+            let driven: f32 = drive * inp + bias
+            driven_peak = max_f32(driven_peak, abs_f32(driven))
+            let shaped: f32 = (std.f32.tanh(driven) - bias_offset) / std.f32.tanh(drive)
+            let blocked: f32 = shaped - dc_in + dc_pole * dc_out
+            dc_in = shaped
+            dc_out = blocked
+            warmth = warmth + (blocked - warmth) * warmth_coeff
+            let sample: f32 = inp + (warmth - inp) * mix
+            store_f32(base, out_off + i, sample)
+            peak = max_f32(peak, abs_f32(sample))
+            i += 1u64
+        }
+
+        store_f32(base, state_off, dc_in)
+        store_f32(base, state_off + 1u64, dc_out)
+        store_f32(base, state_off + 2u64, warmth)
+        if ch == 1u64 {
+            store_f32(base, 6u64, drive)
+            store_f32(base, 7u64, mix)
+        }
+        ch += 1u64
+    }
+
+    store_f32(base, 11u64, peak)
+    let sat: f32 = if driven_peak > 0.000001f32 {
+        clamp_f32(1.0f32 - std.f32.tanh(driven_peak) / driven_peak, 0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    store_f32(base, 12u64, sat)
+}
+
+extern service RtMem {
+    fn alloc(len: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "manifold_blood_alloc"
+    fn free(ptr: std.ffi.MutPtr<u8>, len: std.ffi.CSize) = "manifold_blood_free"
+    fn scratch(len: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "manifold_blood_scratch"
+}
+
+fn bytes_match_str(ptr: std.ffi.Ptr<u8>, len: u64, expected: str) -> bool needs { std.Unsafe } {
+    if len != expected.len() { return false }
+    let i: u64 = 0u64
+    while i < len {
+        if ptr.read_at(i) != expected.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Minimal zero-alloc JSON numeric field lookup (e.g. `"drive": 4.5`) for node config.
+fn parse_json_f32(ptr: std.ffi.Ptr<u8>, len: u64, key: str, fallback: f32) -> f32 needs { std.Unsafe } {
+    if ptr.is_null() || len == 0u64 { return fallback }
+    let klen: u64 = key.len()
+    let i: u64 = 0u64
+    while i + klen + 2u64 < len {
+        if ptr.read_at(i) == 34u8 {
+            let matched: bool = true
+            let j: u64 = 0u64
+            while j < klen {
+                if ptr.read_at(i + 1u64 + j) != key.byte(j) {
+                    matched = false
+                    break
+                }
+                j += 1u64
+            }
+            if matched && ptr.read_at(i + 1u64 + klen) == 34u8 {
+                let p: u64 = i + 2u64 + klen
+                while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
+                    p += 1u64
+                }
+                if p < len && ptr.read_at(p) == 58u8 {
+                    p += 1u64
+                    while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
+                        p += 1u64
+                    }
+                    let neg: bool = false
+                    if p < len && ptr.read_at(p) == 45u8 {
+                        neg = true
+                        p += 1u64
+                    } else if p < len && ptr.read_at(p) == 43u8 {
+                        p += 1u64
+                    }
+                    let val: f64 = 0.0
+                    let digits: u64 = 0u64
+                    while p < len {
+                        let b: u8 = ptr.read_at(p)
+                        if b >= 48u8 && b <= 57u8 {
+                            val = val * 10.0 + (b - 48u8).to_f64()
+                            digits += 1u64
+                            p += 1u64
+                        } else {
+                            break
+                        }
+                    }
+                    if p < len && ptr.read_at(p) == 46u8 {
+                        p += 1u64
+                        let scale: f64 = 0.1
+                        while p < len {
+                            let b: u8 = ptr.read_at(p)
+                            if b >= 48u8 && b <= 57u8 {
+                                val = val + (b - 48u8).to_f64() * scale
+                                scale = scale * 0.1
+                                digits += 1u64
+                                p += 1u64
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                    if digits > 0u64 {
+                        let signed: f64 = if neg { 0.0 - val } else { val }
+                        let out: f32 = signed.to_f32()
+                        if is_finite_f32(out) { return out }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    fallback
+}
+
+@export("manifold_node_abi_version")
+pub fn manifold_node_abi_version() -> u32 { 1u32 }
+
+@export("manifold_node_buffer")
+pub fn manifold_node_buffer(len: std.ffi.CSize) -> std.ffi.MutPtr<u8> {
+    provide { RtMem } { RtMem.scratch(len) }
+}
+
+@export("manifold_node_manifest_len")
+pub fn manifold_node_manifest_len() -> std.ffi.CSize {
+    std.ffi.CSize.from_u64(MANIFEST.len())
+}
+
+@export("manifold_node_manifest_copy")
+pub fn manifold_node_manifest_copy(ptr: std.ffi.MutPtr<u8>, cap: std.ffi.CSize) -> std.ffi.CSize {
+    if ptr.is_null() { return std.ffi.CSize.from_u64(0u64) }
+    let mlen: u64 = MANIFEST.len()
+    let c: u64 = cap.to_u64()
+    let n: u64 = if c < mlen { c } else { mlen }
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n {
+            ptr.write_at(i, MANIFEST.byte(i))
+            i += 1u64
+        }
+    }
+    std.ffi.CSize.from_u64(n)
+}
+
+@export("manifold_node_create")
+pub fn manifold_node_create(
+    type_ptr: std.ffi.Ptr<u8>,
+    type_len: std.ffi.CSize,
+    cfg_ptr: std.ffi.Ptr<u8>,
+    cfg_len: std.ffi.CSize,
+    sample_rate: f32,
+    max_frames: std.ffi.CSize
+) -> std.ffi.MutPtr<u8> {
+    let mf: u64 = max_frames.to_u64()
+    if type_ptr.is_null() || !is_finite_f32(sample_rate) || sample_rate <= 0.0f32 || mf == 0u64 {
+        return std.ffi.MutPtr.null<u8>()
+    }
+    let ok_type: bool = provide { std.Unsafe } {
+        bytes_match_str(type_ptr, type_len.to_u64(), TYPE_ID)
+    }
+    if !ok_type {
+        return std.ffi.MutPtr.null<u8>()
+    }
+    let total_floats: u64 = HDR_FLOATS + mf * 4u64
+    let raw_ptr: std.ffi.MutPtr<u8> = provide { RtMem } {
+        RtMem.alloc(std.ffi.CSize.from_u64(total_floats * 4u64), std.ffi.CSize.from_u64(16u64))
+    }
+    if raw_ptr.is_null() { return std.ffi.MutPtr.null<u8>() }
+    let base: u64 = raw_ptr.raw()
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < total_floats {
+            store_f32(base, i, 0.0f32)
+            i += 1u64
+        }
+        let clen: u64 = cfg_len.to_u64()
+        let drive: f32 = clamp_f32(parse_json_f32(cfg_ptr, clen, "drive", 2.0f32), 0.5f32, 12.0f32)
+        let bias: f32 = clamp_f32(parse_json_f32(cfg_ptr, clen, "bias", 0.0f32), -0.5f32, 0.5f32)
+        let warmth: f32 = clamp_f32(parse_json_f32(cfg_ptr, clen, "warmth", 0.35f32), 0.0f32, 1.0f32)
+        let mix: f32 = clamp_f32(parse_json_f32(cfg_ptr, clen, "mix", 1.0f32), 0.0f32, 1.0f32)
+        store_f32(base, 0u64, sample_rate)
+        store_f32(base, 1u64, mf.to_f32())
+        store_f32(base, 2u64, drive)
+        store_f32(base, 3u64, bias)
+        store_f32(base, 4u64, warmth)
+        store_f32(base, 5u64, mix)
+        store_f32(base, 6u64, drive)
+        store_f32(base, 7u64, mix)
+        store_f32(base, 8u64, 1.0f32 - std.f32.exp(-1.0f32 / (SMOOTHING_SECONDS * sample_rate)))
+        store_f32(base, 9u64, std.f32.exp((0.0f32 - TAU_F32) * DC_BLOCK_HZ / sample_rate))
+        store_f32(base, 10u64, compute_warmth_coeff(sample_rate, warmth))
+    }
+    raw_ptr
+}
+
+@export("manifold_node_destroy")
+pub fn manifold_node_destroy(handle: std.ffi.MutPtr<u8>) {
+    if handle.is_null() { return }
+    let base: u64 = handle.raw()
+    let total_bytes: u64 = provide { std.Unsafe } {
+        let mf: u64 = load_f32(base, 1u64).to_u64()
+        (HDR_FLOATS + mf * 4u64) * 4u64
+    }
+    provide { RtMem } {
+        RtMem.free(handle, std.ffi.CSize.from_u64(total_bytes))
+    }
+}
+
+@export("manifold_node_input_ptr")
+pub fn manifold_node_input_ptr(
+    handle: std.ffi.MutPtr<u8>,
+    port: std.ffi.CSize,
+    channel: std.ffi.CSize
+) -> std.ffi.MutPtr<f32> {
+    let ch: u64 = channel.to_u64()
+    if handle.is_null() || port.to_u64() != 0u64 || ch >= 2u64 {
+        return std.ffi.MutPtr.null<f32>()
+    }
+    provide { std.Unsafe } {
+        let base: u64 = handle.raw()
+        let mf: u64 = load_f32(base, 1u64).to_u64()
+        std.ffi.MutPtr.from_raw<f32>(base + (HDR_FLOATS + ch * mf) * 4u64)
+    }
+}
+
+@export("manifold_node_output_ptr")
+pub fn manifold_node_output_ptr(
+    handle: std.ffi.MutPtr<u8>,
+    port: std.ffi.CSize,
+    channel: std.ffi.CSize
+) -> std.ffi.Ptr<f32> {
+    let ch: u64 = channel.to_u64()
+    if handle.is_null() || port.to_u64() != 0u64 || ch >= 2u64 {
+        return std.ffi.Ptr.null<f32>()
+    }
+    provide { std.Unsafe } {
+        let base: u64 = handle.raw()
+        let mf: u64 = load_f32(base, 1u64).to_u64()
+        std.ffi.Ptr.from_raw<f32>(base + (HDR_FLOATS + (2u64 + ch) * mf) * 4u64)
+    }
+}
+
+@export("manifold_node_process")
+pub fn manifold_node_process(handle: std.ffi.MutPtr<u8>, frames: std.ffi.CSize) -> u32 {
+    if handle.is_null() { return 0u32 }
+    provide { std.Unsafe } {
+        process_slab(handle.raw(), frames.to_u64())
+    }
+    1u32
+}
+
+@export("manifold_node_set_parameter")
+pub fn manifold_node_set_parameter(handle: std.ffi.MutPtr<u8>, id: u32, value: f32) -> u32 {
+    if handle.is_null() || !is_finite_f32(value) || id >= 4u32 { return 0u32 }
+    let lo: f32 = if id == 0u32 { 0.5f32 } else if id == 1u32 { -0.5f32 } else { 0.0f32 }
+    let hi: f32 = if id == 0u32 { 12.0f32 } else if id == 1u32 { 0.5f32 } else { 1.0f32 }
+    if value < lo || value > hi { return 0u32 }
+    provide { std.Unsafe } {
+        let base: u64 = handle.raw()
+        store_f32(base, 2u64 + id.to_u64(), value)
+        if id == 2u32 {
+            let sr: f32 = load_f32(base, 0u64)
+            store_f32(base, 10u64, compute_warmth_coeff(sr, value))
+        }
+    }
+    1u32
+}
+
+@export("manifold_node_parameter_target")
+pub fn manifold_node_parameter_target(handle: std.ffi.MutPtr<u8>, id: u32) -> f32 {
+    if handle.is_null() || id >= 4u32 { return 0.0f32 / 0.0f32 }
+    provide { std.Unsafe } {
+        load_f32(handle.raw(), 2u64 + id.to_u64())
+    }
+}
+
+@export("manifold_node_send_event")
+pub fn manifold_node_send_event(
+    _h: std.ffi.MutPtr<u8>,
+    _k: u32,
+    _a: u32,
+    _b: u32,
+    _c: u32,
+    _v: f32
+) -> u32 { 0u32 }
+
+@export("manifold_node_reset")
+pub fn manifold_node_reset(handle: std.ffi.MutPtr<u8>) {
+    if handle.is_null() { return }
+    provide { std.Unsafe } {
+        let base: u64 = handle.raw()
+        store_f32(base, 6u64, load_f32(base, 2u64))
+        store_f32(base, 7u64, load_f32(base, 5u64))
+        store_f32(base, 11u64, 0.0f32)
+        store_f32(base, 12u64, 0.0f32)
+        let i: u64 = 13u64
+        while i < 19u64 {
+            store_f32(base, i, 0.0f32)
+            i += 1u64
+        }
+    }
+}
+
+@export("manifold_node_meter")
+pub fn manifold_node_meter(handle: std.ffi.MutPtr<u8>, band: std.ffi.CSize) -> f32 {
+    let b: u64 = band.to_u64()
+    if handle.is_null() || b >= 2u64 { return 0.0f32 / 0.0f32 }
+    provide { std.Unsafe } {
+        load_f32(handle.raw(), 11u64 + b)
+    }
+}
+
+@export("manifold_node_latency")
+pub fn manifold_node_latency(_handle: std.ffi.MutPtr<u8>) -> u32 { 0u32 }
+
+@export("manifold_node_tail")
+pub fn manifold_node_tail(_handle: std.ffi.MutPtr<u8>) -> u32 { 0u32 }
+
+/// Keep-alive anchor so cdylib/staticlib export closure retains every `manifold_node_*` export.
+@export("manifold_node_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4d4e_5631 {
+        let _ = manifold_node_abi_version()
+        let p = manifold_node_buffer(std.ffi.CSize.from_u64(16u64))
+        let n = manifold_node_manifest_len()
+        let _ = manifold_node_manifest_copy(p, n)
+        let h = manifold_node_create(
+            std.ffi.Ptr.as_const<u8>(p),
+            std.ffi.CSize.from_u64(1u64),
+            std.ffi.Ptr.null<u8>(),
+            std.ffi.CSize.from_u64(0u64),
+            48000.0f32,
+            std.ffi.CSize.from_u64(128u64)
+        )
+        let _ = manifold_node_input_ptr(h, std.ffi.CSize.from_u64(0u64), std.ffi.CSize.from_u64(0u64))
+        let _ = manifold_node_output_ptr(h, std.ffi.CSize.from_u64(0u64), std.ffi.CSize.from_u64(0u64))
+        let _ = manifold_node_process(h, std.ffi.CSize.from_u64(128u64))
+        let _ = manifold_node_set_parameter(h, 0u32, 2.0f32)
+        let _ = manifold_node_parameter_target(h, 0u32)
+        let _ = manifold_node_send_event(h, 0u32, 0u32, 0u32, 0u32, 0.0f32)
+        manifold_node_reset(h)
+        let _ = manifold_node_meter(h, std.ffi.CSize.from_u64(0u64))
+        let _ = manifold_node_latency(h)
+        let _ = manifold_node_tail(h)
+        manifold_node_destroy(h)
+    }
+    1u32
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn zero_alloc_process_wrapper(base: u64, frames: u64) needs { std.Unsafe } {
+    process_slab(base, frames)
+}
+
+test "blood tape saturator enforces @budget(max_heap_allocs: 0, max_buffer_copies: 0)" {
+    let total_floats: u64 = HDR_FLOATS + 128u64 * 4u64
+    let arena = std.arena.SlabArena.new()
+    let base: u64 = arena.alloc_bytes(total_floats * 4u64, 16u64)
+    assert base != 0u64
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < total_floats {
+            store_f32(base, i, 0.0f32)
+            i += 1u64
+        }
+        store_f32(base, 0u64, 48000.0f32)
+        store_f32(base, 1u64, 128.0f32)
+        store_f32(base, 2u64, 4.5f32)
+        store_f32(base, 3u64, 0.12f32)
+        store_f32(base, 4u64, 0.55f32)
+        store_f32(base, 5u64, 0.85f32)
+        store_f32(base, 6u64, 4.5f32)
+        store_f32(base, 7u64, 0.85f32)
+        store_f32(base, 8u64, 1.0f32 - std.f32.exp(-1.0f32 / (SMOOTHING_SECONDS * 48000.0f32)))
+        store_f32(base, 9u64, std.f32.exp((0.0f32 - TAU_F32) * DC_BLOCK_HZ / 48000.0f32))
+        store_f32(base, 10u64, compute_warmth_coeff(48000.0f32, 0.55f32))
+        let k: u64 = 0u64
+        while k < 128u64 {
+            let s: f32 = std.f32.sin(k.to_f32() * 0.1f32) * 0.5f32
+            store_f32(base, HDR_FLOATS + k, s)
+            store_f32(base, HDR_FLOATS + 128u64 + k, s)
+            k += 1u64
+        }
+        zero_alloc_process_wrapper(base, 128u64)
+        let peak: f32 = load_f32(base, 11u64)
+        let sat: f32 = load_f32(base, 12u64)
+        assert peak > 0.1f32
+        assert sat > 0.1f32
+    }
+    std.arena.SlabArena.free(move arena)
+}

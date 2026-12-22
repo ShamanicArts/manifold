@@ -1,0 +1,951 @@
+//! Deterministic Rust-vs-Blood equivalence oracle.
+//!
+//! Runs a candidate Blood DSP node side by side against a reference Rust
+//! [`CustomNodeFactory`] across six deterministic audio, parameter, edge-case,
+//! reset, and ABBA performance checks, producing a structured [`OracleReport`]
+//! that decides whether promoting the Blood backend is provably safe.
+
+use std::time::Instant;
+
+use manifold_node::SignalKind;
+use manifold_node::custom_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomProcessCtx,
+    MAX_CUSTOM_PORTS,
+};
+use serde_json::{Value, json};
+
+/// Pass/fail thresholds used by [`evaluate_equivalence`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OracleThresholds {
+    /// Maximum tolerated sample-by-sample absolute difference (`1e-4` = `-80 dBFS`).
+    pub max_abs_diff: f32,
+    /// Maximum tolerated RMS difference (`1e-5` = `-100 dBFS`).
+    pub max_rms_diff: f64,
+    /// Maximum tolerated meter reading difference when both nodes expose a meter band.
+    pub max_meter_diff: f32,
+    /// Minimum acceptable `rust_time / blood_time` ratio for speed-gated promotion.
+    /// Set to `0.0` when promoting on audio parity + RT proof alone.
+    pub min_speedup: f64,
+    /// Number of 128-frame stereo blocks per ABBA benchmark trial (0 skips timing).
+    pub abba_blocks: usize,
+}
+
+impl Default for OracleThresholds {
+    fn default() -> Self {
+        Self {
+            max_abs_diff: 1e-4,
+            max_rms_diff: 1e-5,
+            max_meter_diff: 1e-4,
+            min_speedup: 0.95,
+            abba_blocks: 4_000,
+        }
+    }
+}
+
+impl OracleThresholds {
+    /// Strict audio parity (`-100 dBFS` peak) without rejecting slower native codegen.
+    pub fn parity_only() -> Self {
+        Self {
+            max_abs_diff: 1e-5,
+            max_rms_diff: 1e-6,
+            max_meter_diff: 1e-4,
+            min_speedup: 0.0,
+            abba_blocks: 4_000,
+        }
+    }
+}
+
+/// Result of one deterministic equivalence scenario.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenarioResult {
+    pub name: &'static str,
+    pub passed: bool,
+    pub samples_compared: usize,
+    pub max_abs_diff: f32,
+    pub rms_diff: f64,
+    pub failure_reason: Option<String>,
+}
+
+impl ScenarioResult {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "passed": self.passed,
+            "samplesCompared": self.samples_compared,
+            "maxAbsDiff": self.max_abs_diff,
+            "rmsDiff": self.rms_diff,
+            "failureReason": self.failure_reason,
+        })
+    }
+}
+
+/// Measured ABBA throughput comparison for one target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AbbaTiming {
+    pub blocks: usize,
+    pub frames_per_block: usize,
+    pub rust_median_ms: f64,
+    pub blood_median_ms: f64,
+    pub rust_ns_per_frame: f64,
+    pub blood_ns_per_frame: f64,
+    /// `rust_median_ms / blood_median_ms` (`> 1.0` means Blood is faster).
+    pub speedup: f64,
+}
+
+impl AbbaTiming {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "blocks": self.blocks,
+            "framesPerBlock": self.frames_per_block,
+            "rustMedianMs": self.rust_median_ms,
+            "bloodMedianMs": self.blood_median_ms,
+            "rustNsPerFrame": self.rust_ns_per_frame,
+            "bloodNsPerFrame": self.blood_ns_per_frame,
+            "speedup": self.speedup,
+        })
+    }
+}
+
+/// Complete deterministic equivalence scorecard for one `(reference, candidate)` node pair.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OracleReport {
+    pub type_id: String,
+    pub sample_rate: f32,
+    pub spec_matched: bool,
+    pub spec_mismatch: Option<String>,
+    pub scenarios: Vec<ScenarioResult>,
+    pub worst_max_abs_diff: f32,
+    pub worst_rms_diff: f64,
+    pub timing: Option<AbbaTiming>,
+    pub parity_passed: bool,
+    pub speed_passed: bool,
+    pub passed: bool,
+    pub summary_reason: String,
+}
+
+impl OracleReport {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "typeId": self.type_id,
+            "sampleRate": self.sample_rate,
+            "specMatched": self.spec_matched,
+            "specMismatch": self.spec_mismatch,
+            "parityPassed": self.parity_passed,
+            "speedPassed": self.speed_passed,
+            "passed": self.passed,
+            "worstMaxAbsDiff": self.worst_max_abs_diff,
+            "worstRmsDiff": self.worst_rms_diff,
+            "timing": self.timing.as_ref().map(AbbaTiming::to_json),
+            "summaryReason": self.summary_reason,
+            "scenarios": self.scenarios.iter().map(ScenarioResult::to_json).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Run the full deterministic equivalence oracle comparing `reference` (Rust)
+/// against `candidate` (Blood) at `sample_rate`.
+pub fn evaluate_equivalence(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> OracleReport {
+    let ref_spec = reference.spec();
+    let cand_spec = candidate.spec();
+    let type_id = ref_spec.type_id.clone();
+
+    if let Err(mismatch) = check_spec_compatibility(ref_spec, cand_spec) {
+        return OracleReport {
+            type_id,
+            sample_rate,
+            spec_matched: false,
+            spec_mismatch: Some(mismatch.clone()),
+            scenarios: Vec::new(),
+            worst_max_abs_diff: f32::INFINITY,
+            worst_rms_diff: f64::INFINITY,
+            timing: None,
+            parity_passed: false,
+            speed_passed: false,
+            passed: false,
+            summary_reason: format!("spec mismatch: {mismatch}"),
+        };
+    }
+
+    let scenarios = vec![
+        run_config_init_scenario(reference, candidate, sample_rate),
+        run_impulse_scenario(reference, candidate, sample_rate, thresholds),
+        run_multitone_scenario(reference, candidate, sample_rate, thresholds),
+        run_parameter_ramp_scenario(reference, candidate, sample_rate, thresholds),
+        run_odd_block_sizes_scenario(reference, candidate, sample_rate, thresholds),
+        run_invalid_param_and_fuzz_scenario(reference, candidate, sample_rate, thresholds),
+        run_reset_determinism_scenario(reference, candidate, sample_rate, thresholds),
+    ];
+
+    let mut worst_max = 0.0_f32;
+    let mut worst_rms = 0.0_f64;
+    let mut first_failure = None;
+    for sc in &scenarios {
+        worst_max = worst_max.max(sc.max_abs_diff);
+        worst_rms = worst_rms.max(sc.rms_diff);
+        if !sc.passed && first_failure.is_none() {
+            first_failure = Some(format!(
+                "scenario `{}` failed: {}",
+                sc.name,
+                sc.failure_reason.as_deref().unwrap_or("mismatch")
+            ));
+        }
+    }
+
+    let parity_passed = first_failure.is_none();
+    let timing = if parity_passed && thresholds.abba_blocks > 0 {
+        measure_abba(reference, candidate, sample_rate, thresholds.abba_blocks)
+    } else {
+        None
+    };
+
+    let speed_passed = match timing {
+        Some(t) if thresholds.min_speedup > 0.0 => t.speedup >= thresholds.min_speedup,
+        _ => true,
+    };
+
+    let passed = parity_passed && speed_passed;
+    let summary_reason = if let Some(fail) = first_failure {
+        fail
+    } else if !speed_passed {
+        let t = timing.expect("timing present when speed_passed is false");
+        format!(
+            "audio parity passed (max_diff={worst_max:.2e}), but native speedup {:.2}x < {:.2}x threshold ({:.1} ns/fr vs Rust {:.1} ns/fr)",
+            t.speedup, thresholds.min_speedup, t.blood_ns_per_frame, t.rust_ns_per_frame
+        )
+    } else if let Some(t) = timing {
+        format!(
+            "all {} deterministic scenarios passed (max_diff={worst_max:.2e}, speedup={:.2}x)",
+            scenarios.len(),
+            t.speedup
+        )
+    } else {
+        format!(
+            "all {} deterministic scenarios passed (max_diff={worst_max:.2e})",
+            scenarios.len()
+        )
+    };
+
+    OracleReport {
+        type_id,
+        sample_rate,
+        spec_matched: true,
+        spec_mismatch: None,
+        scenarios,
+        worst_max_abs_diff: worst_max,
+        worst_rms_diff: worst_rms,
+        timing,
+        parity_passed,
+        speed_passed,
+        passed,
+        summary_reason,
+    }
+}
+
+fn check_spec_compatibility(a: &CustomNodeSpec, b: &CustomNodeSpec) -> Result<(), String> {
+    if a.type_id != b.type_id {
+        return Err(format!("type_id `{}` != `{}`", a.type_id, b.type_id));
+    }
+    if a.inputs != b.inputs {
+        return Err(format!("inputs differ: {:?} != {:?}", a.inputs, b.inputs));
+    }
+    if a.outputs != b.outputs {
+        return Err(format!(
+            "outputs differ: {:?} != {:?}",
+            a.outputs, b.outputs
+        ));
+    }
+    if a.parameters.len() != b.parameters.len() {
+        return Err(format!(
+            "parameter count {} != {}",
+            a.parameters.len(),
+            b.parameters.len()
+        ));
+    }
+    for (pa, pb) in a.parameters.iter().zip(b.parameters.iter()) {
+        if pa.id != pb.id
+            || pa.name != pb.name
+            || pa.discrete != pb.discrete
+            || (pa.min - pb.min).abs() > 1e-6
+            || (pa.max - pb.max).abs() > 1e-6
+            || (pa.default - pb.default).abs() > 1e-6
+        {
+            return Err(format!(
+                "parameter `{}` (id {}) differs: {:?} vs {:?}",
+                pa.name, pa.id, pa, pb
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn non_default_config(spec: &CustomNodeSpec) -> CustomNodeConfig {
+    let mut cfg = CustomNodeConfig::new();
+    for (idx, p) in spec.parameters.iter().enumerate() {
+        let frac = 0.25 + 0.5 * ((idx % 3) as f32 / 2.0);
+        let mut v = p.min + (p.max - p.min) * frac;
+        if p.discrete {
+            v = v.round().clamp(p.min, p.max);
+        }
+        cfg = cfg.with(p.name.clone(), f64::from(v));
+    }
+    cfg
+}
+
+fn run_config_init_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+) -> ScenarioResult {
+    let spec = reference.spec();
+    let cfg = non_default_config(spec);
+    let (Ok(ref_node), Ok(cand_node)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed(
+            "config_init",
+            "prepare() failed with valid non-default config",
+        );
+    };
+
+    for p in &spec.parameters {
+        let ra = ref_node.parameter_target(p.id);
+        let rb = cand_node.parameter_target(p.id);
+        match (ra, rb) {
+            (Some(va), Some(vb)) if (va - vb).abs() <= 1e-4 => {}
+            _ => {
+                return failed(
+                    "config_init",
+                    format!(
+                        "parameter `{}` (id {}) target mismatch after config init: rust={ra:?}, blood={rb:?}",
+                        p.name, p.id
+                    ),
+                );
+            }
+        }
+    }
+
+    if ref_node.latency_samples() != cand_node.latency_samples() {
+        return failed(
+            "config_init",
+            format!(
+                "latency mismatch: rust={}, blood={}",
+                ref_node.latency_samples(),
+                cand_node.latency_samples()
+            ),
+        );
+    }
+
+    ScenarioResult {
+        name: "config_init",
+        passed: true,
+        samples_compared: 0,
+        max_abs_diff: 0.0,
+        rms_diff: 0.0,
+        failure_reason: None,
+    }
+}
+
+fn run_impulse_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let cfg = non_default_config(reference.spec());
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("impulse_response", "prepare() failed");
+    };
+
+    let mut acc = DiffAccum::default();
+    for blk in 0..16 {
+        let mut in_l = [0.0_f32; 128];
+        let mut in_r = [0.0_f32; 128];
+        if blk == 0 {
+            in_l[0] = 1.0;
+            in_r[0] = -0.75;
+        }
+        if let Err(msg) = step_and_compare(
+            reference.spec(),
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &in_l,
+            &in_r,
+            &mut acc,
+        ) {
+            return failed("impulse_response", msg);
+        }
+    }
+    acc.finish("impulse_response", thresholds)
+}
+
+fn run_multitone_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let cfg = non_default_config(reference.spec());
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("multitone_steady", "prepare() failed");
+    };
+
+    let mut acc = DiffAccum::default();
+    let mut in_l = [0.0_f32; 128];
+    let mut in_r = [0.0_f32; 128];
+    for blk in 0..128 {
+        for i in 0..128 {
+            let t = (blk * 128 + i) as f32 / sample_rate;
+            in_l[i] = 0.65 * (std::f32::consts::TAU * 220.0 * t).sin()
+                + 0.35 * (std::f32::consts::TAU * 554.37 * t).sin();
+            in_r[i] = 0.55 * (std::f32::consts::TAU * 330.0 * t).sin()
+                + 0.40 * (std::f32::consts::TAU * 440.0 * t).cos();
+        }
+        if let Err(msg) = step_and_compare(
+            reference.spec(),
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &in_l,
+            &in_r,
+            &mut acc,
+        ) {
+            return failed("multitone_steady", msg);
+        }
+    }
+
+    // Check meter parity on exposed bands 0..4.
+    for band in 0..4 {
+        match (rn.meter(band), cn.meter(band)) {
+            (Some(a), Some(b)) if (a - b).abs() > thresholds.max_meter_diff => {
+                return failed(
+                    "multitone_steady",
+                    format!("meter band {band} mismatch: rust={a}, blood={b}"),
+                );
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return failed(
+                    "multitone_steady",
+                    format!("meter band {band} presence mismatch"),
+                );
+            }
+            _ => {}
+        }
+    }
+    acc.finish("multitone_steady", thresholds)
+}
+
+fn run_parameter_ramp_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let spec = reference.spec();
+    let cfg = CustomNodeConfig::new();
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("parameter_ramp_and_step", "prepare() failed");
+    };
+
+    let mut acc = DiffAccum::default();
+    let mut rng = XorShift32(0x1357_9BDF);
+    let mut in_l = [0.0_f32; 128];
+    let mut in_r = [0.0_f32; 128];
+
+    let steps = [0.0_f32, 0.33, 0.67, 1.0, 0.5];
+    for (step_idx, &frac) in steps.iter().enumerate() {
+        for p in &spec.parameters {
+            let mut v = p.min + (p.max - p.min) * frac;
+            if p.discrete {
+                v = v.round().clamp(p.min, p.max);
+            }
+            let r_ok = rn.set_parameter(p.id, v);
+            let c_ok = cn.set_parameter(p.id, v);
+            if r_ok != c_ok {
+                return failed(
+                    "parameter_ramp_and_step",
+                    format!(
+                        "set_parameter({}, {v}) agreement failed at step {step_idx}: rust={r_ok}, blood={c_ok}",
+                        p.id
+                    ),
+                );
+            }
+        }
+        for _ in 0..4 {
+            for i in 0..128 {
+                in_l[i] = rng.next_bipolar() * 0.7;
+                in_r[i] = rng.next_bipolar() * 0.7;
+            }
+            if let Err(msg) = step_and_compare(
+                spec,
+                &mut *rn,
+                &mut *cn,
+                sample_rate,
+                &in_l,
+                &in_r,
+                &mut acc,
+            ) {
+                return failed("parameter_ramp_and_step", msg);
+            }
+        }
+    }
+    acc.finish("parameter_ramp_and_step", thresholds)
+}
+
+fn run_odd_block_sizes_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let cfg = non_default_config(reference.spec());
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("odd_block_sizes", "prepare() failed");
+    };
+
+    let mut acc = DiffAccum::default();
+    let mut rng = XorShift32(0xDEAD_BEEF);
+    for &frames in &[1usize, 7, 13, 31, 64, 127, 128, 255] {
+        let mut in_l = vec![0.0_f32; frames];
+        let mut in_r = vec![0.0_f32; frames];
+        for i in 0..frames {
+            in_l[i] = rng.next_bipolar() * 0.8;
+            in_r[i] = rng.next_bipolar() * 0.8;
+        }
+        if let Err(msg) = step_and_compare(
+            reference.spec(),
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &in_l,
+            &in_r,
+            &mut acc,
+        ) {
+            return failed("odd_block_sizes", msg);
+        }
+    }
+    acc.finish("odd_block_sizes", thresholds)
+}
+
+fn run_invalid_param_and_fuzz_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let spec = reference.spec();
+    let cfg = non_default_config(spec);
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("invalid_param_rejection", "prepare() failed");
+    };
+
+    for p in &spec.parameters {
+        let before = rn.parameter_target(p.id);
+        for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let r_ok = rn.set_parameter(p.id, non_finite);
+            let c_ok = cn.set_parameter(p.id, non_finite);
+            if r_ok || c_ok {
+                return failed(
+                    "invalid_param_rejection",
+                    format!(
+                        "non-finite parameter `{}` (id {}) value {non_finite:?} accepted: rust={r_ok}, blood={c_ok}",
+                        p.name, p.id
+                    ),
+                );
+            }
+            if cn.parameter_target(p.id) != before {
+                return failed(
+                    "invalid_param_rejection",
+                    format!(
+                        "rejected write mutated parameter_target for `{}`: expected {before:?}, got {:?}",
+                        p.name,
+                        cn.parameter_target(p.id)
+                    ),
+                );
+            }
+        }
+        for oob in [p.min - 1.0, p.max + 1.0] {
+            let r_ok = rn.set_parameter(p.id, oob);
+            let c_ok = cn.set_parameter(p.id, oob);
+            if r_ok != c_ok {
+                return failed(
+                    "invalid_param_rejection",
+                    format!(
+                        "out-of-range `{}` (id {}) value {oob} agreement failed: rust={r_ok}, blood={c_ok}",
+                        p.name, p.id
+                    ),
+                );
+            }
+            let rt = rn.parameter_target(p.id);
+            let ct = cn.parameter_target(p.id);
+            match (rt, ct) {
+                (Some(a), Some(b)) if (a - b).abs() <= 1e-4 => {}
+                (None, None) => {}
+                _ => {
+                    return failed(
+                        "invalid_param_rejection",
+                        format!(
+                            "out-of-range `{}` target mismatch: rust={rt:?}, blood={ct:?}",
+                            p.name
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(prev) = before {
+            let _ = rn.set_parameter(p.id, prev);
+            let _ = cn.set_parameter(p.id, prev);
+        }
+    }
+    if cn.set_parameter(999, 0.5) {
+        return failed(
+            "invalid_param_rejection",
+            "unknown parameter id 999 accepted",
+        );
+    }
+
+    // Denormal / tiny / hot input block must remain finite and match.
+    let mut in_l = [0.0_f32; 64];
+    let mut in_r = [0.0_f32; 64];
+    for i in 0..64 {
+        in_l[i] = match i % 4 {
+            0 => 1e-30,
+            1 => -1e-30,
+            2 => 1.5,
+            _ => -1.5,
+        };
+        in_r[i] = -in_l[i];
+    }
+    let mut acc = DiffAccum::default();
+    if let Err(msg) = step_and_compare(
+        spec,
+        &mut *rn,
+        &mut *cn,
+        sample_rate,
+        &in_l,
+        &in_r,
+        &mut acc,
+    ) {
+        return failed("invalid_param_rejection", msg);
+    }
+    acc.finish("invalid_param_rejection", thresholds)
+}
+
+fn run_reset_determinism_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let spec = reference.spec();
+    let cfg = non_default_config(spec);
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("reset_determinism", "prepare() failed");
+    };
+
+    // Prime internal filter/delay state with deterministic noise.
+    let mut rng = XorShift32(0x5EED_CAFE);
+    let mut prime_l = [0.0_f32; 128];
+    let mut prime_r = [0.0_f32; 128];
+    let mut dummy = DiffAccum::default();
+    for _ in 0..8 {
+        for i in 0..128 {
+            prime_l[i] = rng.next_bipolar() * 0.9;
+            prime_r[i] = rng.next_bipolar() * 0.9;
+        }
+        if let Err(msg) = step_and_compare(
+            spec,
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &prime_l,
+            &prime_r,
+            &mut dummy,
+        ) {
+            return failed("reset_determinism", msg);
+        }
+    }
+
+    rn.reset();
+    cn.reset();
+
+    // Verify meters match immediately after reset.
+    for band in 0..4 {
+        match (rn.meter(band), cn.meter(band)) {
+            (Some(a), Some(b)) if (a - b).abs() > thresholds.max_meter_diff => {
+                return failed(
+                    "reset_determinism",
+                    format!("post-reset meter band {band} mismatch: rust={a}, blood={b}"),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // Re-drive with fresh deterministic signal and verify post-reset parity.
+    let mut acc = DiffAccum::default();
+    let mut probe_l = [0.0_f32; 128];
+    let mut probe_r = [0.0_f32; 128];
+    for blk in 0..8 {
+        for i in 0..128 {
+            let t = (blk * 128 + i) as f32 / sample_rate;
+            probe_l[i] = 0.5 * (std::f32::consts::TAU * 440.0 * t).sin();
+            probe_r[i] = 0.5 * (std::f32::consts::TAU * 660.0 * t).cos();
+        }
+        if let Err(msg) = step_and_compare(
+            spec,
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &probe_l,
+            &probe_r,
+            &mut acc,
+        ) {
+            return failed("reset_determinism", msg);
+        }
+    }
+    acc.finish("reset_determinism", thresholds)
+}
+
+fn measure_abba(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    blocks: usize,
+) -> Option<AbbaTiming> {
+    let spec = reference.spec();
+    let cfg = non_default_config(spec);
+    let mut rn = reference.prepare(&cfg, sample_rate, 128).ok()?;
+    let mut cn = candidate.prepare(&cfg, sample_rate, 128).ok()?;
+
+    let mut in_l = [0.0_f32; 128];
+    let mut in_r = [0.0_f32; 128];
+    for i in 0..128 {
+        let t = i as f32 / sample_rate;
+        in_l[i] = 0.65 * (std::f32::consts::TAU * 220.0 * t).sin();
+        in_r[i] = 0.55 * (std::f32::consts::TAU * 330.0 * t).cos();
+    }
+
+    let run_node = |node: &mut dyn CustomNode| -> f64 {
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+        let mut sink = 0.0_f32;
+        let t0 = Instant::now();
+        for _ in 0..blocks {
+            process_one(
+                spec,
+                node,
+                sample_rate,
+                &in_l,
+                &in_r,
+                &mut out_l,
+                &mut out_r,
+            );
+            sink += out_l[0];
+        }
+        std::hint::black_box(sink);
+        t0.elapsed().as_secs_f64() * 1000.0
+    };
+
+    // Warmup
+    let _ = run_node(&mut *rn);
+    let _ = run_node(&mut *cn);
+
+    let mut r_ms = Vec::with_capacity(6);
+    let mut c_ms = Vec::with_capacity(6);
+    for _ in 0..3 {
+        r_ms.push(run_node(&mut *rn));
+        c_ms.push(run_node(&mut *cn));
+        c_ms.push(run_node(&mut *cn));
+        r_ms.push(run_node(&mut *rn));
+    }
+    r_ms.sort_by(|a, b| a.total_cmp(b));
+    c_ms.sort_by(|a, b| a.total_cmp(b));
+    let rust_median_ms = r_ms[r_ms.len() / 2];
+    let blood_median_ms = c_ms[c_ms.len() / 2];
+    let total_frames = (blocks * 128) as f64;
+    Some(AbbaTiming {
+        blocks,
+        frames_per_block: 128,
+        rust_median_ms,
+        blood_median_ms,
+        rust_ns_per_frame: (rust_median_ms * 1e6) / total_frames,
+        blood_ns_per_frame: (blood_median_ms * 1e6) / total_frames,
+        speedup: rust_median_ms / blood_median_ms.max(1e-9),
+    })
+}
+
+fn process_one(
+    spec: &CustomNodeSpec,
+    node: &mut dyn CustomNode,
+    sample_rate: f32,
+    in_l: &[f32],
+    in_r: &[f32],
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
+    let frames = in_l.len();
+    let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+    let mut input_left: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+    let mut input_right: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+    for (idx, port) in spec.inputs.iter().enumerate().take(MAX_CUSTOM_PORTS) {
+        input_signals[idx] = port.signal;
+        if port.signal == SignalKind::Audio {
+            input_left[idx] = in_l;
+            input_right[idx] = in_r;
+        }
+    }
+    let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+    for (idx, port) in spec.outputs.iter().enumerate().take(MAX_CUSTOM_PORTS) {
+        output_signals[idx] = port.signal;
+    }
+    let mut extra_outputs: Vec<Vec<f32>> = Vec::new();
+    let mut ctx = CustomProcessCtx::new(
+        frames,
+        sample_rate,
+        frames,
+        spec.inputs.len().min(MAX_CUSTOM_PORTS),
+        input_signals,
+        input_left,
+        input_right,
+        spec.outputs.len().min(MAX_CUSTOM_PORTS),
+        output_signals,
+        out_l,
+        out_r,
+        &mut extra_outputs,
+    );
+    node.process(&mut ctx);
+}
+
+fn step_and_compare(
+    spec: &CustomNodeSpec,
+    rn: &mut dyn CustomNode,
+    cn: &mut dyn CustomNode,
+    sample_rate: f32,
+    in_l: &[f32],
+    in_r: &[f32],
+    acc: &mut DiffAccum,
+) -> Result<(), String> {
+    let frames = in_l.len();
+    let mut rl = vec![0.0_f32; frames];
+    let mut rr = vec![0.0_f32; frames];
+    let mut cl = vec![0.0_f32; frames];
+    let mut cr = vec![0.0_f32; frames];
+    process_one(spec, rn, sample_rate, in_l, in_r, &mut rl, &mut rr);
+    process_one(spec, cn, sample_rate, in_l, in_r, &mut cl, &mut cr);
+    for i in 0..frames {
+        if !cl[i].is_finite() || !cr[i].is_finite() {
+            return Err(format!(
+                "non-finite Blood output at frame {i}: ({}, {})",
+                cl[i], cr[i]
+            ));
+        }
+        if !rl[i].is_finite() || !rr[i].is_finite() {
+            return Err(format!(
+                "non-finite Rust output at frame {i}: ({}, {})",
+                rl[i], rr[i]
+            ));
+        }
+        acc.push(rl[i], cl[i]);
+        acc.push(rr[i], cr[i]);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct DiffAccum {
+    samples: usize,
+    max_abs: f32,
+    sum_sq: f64,
+}
+
+impl DiffAccum {
+    fn push(&mut self, a: f32, b: f32) {
+        let d = (a - b).abs();
+        self.max_abs = self.max_abs.max(d);
+        self.sum_sq += f64::from(d) * f64::from(d);
+        self.samples += 1;
+    }
+
+    fn finish(self, name: &'static str, thresholds: OracleThresholds) -> ScenarioResult {
+        let rms = if self.samples > 0 {
+            (self.sum_sq / self.samples as f64).sqrt()
+        } else {
+            0.0
+        };
+        let failure_reason = if self.max_abs > thresholds.max_abs_diff {
+            Some(format!(
+                "max_abs_diff {:.3e} > {:.3e}",
+                self.max_abs, thresholds.max_abs_diff
+            ))
+        } else if rms > thresholds.max_rms_diff {
+            Some(format!(
+                "rms_diff {:.3e} > {:.3e}",
+                rms, thresholds.max_rms_diff
+            ))
+        } else {
+            None
+        };
+        ScenarioResult {
+            name,
+            passed: failure_reason.is_none(),
+            samples_compared: self.samples,
+            max_abs_diff: self.max_abs,
+            rms_diff: rms,
+            failure_reason,
+        }
+    }
+}
+
+fn failed(name: &'static str, reason: impl Into<String>) -> ScenarioResult {
+    ScenarioResult {
+        name,
+        passed: false,
+        samples_compared: 0,
+        max_abs_diff: f32::INFINITY,
+        rms_diff: f64::INFINITY,
+        failure_reason: Some(reason.into()),
+    }
+}
+
+struct XorShift32(u32);
+
+impl XorShift32 {
+    fn next_u32(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x
+    }
+
+    fn next_bipolar(&mut self) -> f32 {
+        let norm = (self.next_u32() as f32) / (u32::MAX as f32);
+        norm * 2.0 - 1.0
+    }
+}
