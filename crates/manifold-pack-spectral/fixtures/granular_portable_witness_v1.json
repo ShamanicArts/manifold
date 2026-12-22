@@ -1,0 +1,134 @@
+{
+  "p40a_portable_loaded_witness": {
+    "block_size": 256,
+    "common_api_pin": "cc42fb663b94811eea403b369a63cc8c53659d03",
+    "default_onset_first_nonzero_frame": 2400,
+    "params": [
+      60.0,
+      20.0,
+      0.25,
+      0.0,
+      0.35,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      1.0
+    ],
+    "sample_rate_hz": 48000.0,
+    "source_frames": 4096,
+    "witness_l": [
+      0.004021,
+      0.000668,
+      -0.002718,
+      -0.006125,
+      -0.009539,
+      -0.012948,
+      -0.016339,
+      -0.019696,
+      -0.023008,
+      -0.026262,
+      -0.029445,
+      -0.032545
+    ],
+    "witness_r": [
+      0.020665,
+      0.018491,
+      0.016201,
+      0.013799,
+      0.011288,
+      0.008674,
+      0.005959,
+      0.003151,
+      0.000254,
+      -0.002725,
+      -0.005779,
+      -0.0089
+    ],
+    "witness_start_frame": 2800
+  },
+  "p40b_stepped_84bpm_sequence": {
+    "bpm": 84.0,
+    "control_trace": [
+      {
+        "active_param_8": 1.0,
+        "duration_frames": 8571,
+        "end_frame_exclusive": 8571,
+        "midi_note": 60,
+        "pitch_semitones": 0.0,
+        "start_frame": 0,
+        "step": "note_60"
+      },
+      {
+        "active_param_8": 1.0,
+        "duration_frames": 8572,
+        "end_frame_exclusive": 17143,
+        "midi_note": 64,
+        "pitch_semitones": 4.0,
+        "start_frame": 8571,
+        "step": "note_64"
+      },
+      {
+        "active_param_8": 0.0,
+        "duration_frames": 8571,
+        "end_frame_exclusive": 25714,
+        "midi_note": null,
+        "pitch_semitones": 4.0,
+        "start_frame": 17143,
+        "step": "rest"
+      },
+      {
+        "active_param_8": 1.0,
+        "duration_frames": 8572,
+        "end_frame_exclusive": 34286,
+        "midi_note": 67,
+        "pitch_semitones": 7.0,
+        "start_frame": 25714,
+        "step": "note_67"
+      }
+    ],
+    "host_envelope_separated": true,
+    "sample_rate_hz": 48000.0,
+    "step_boundaries_frames": [
+      0,
+      8571,
+      17143,
+      25714,
+      34286
+    ],
+    "step_output_peaks": [
+      0.392204,
+      0.392018,
+      0.0,
+      0.392843
+    ],
+    "subdivision": "1/16"
+  },
+  "p40c_mismatched_nonzero_offset_crop": {
+    "full_buffer_in_region_bleed_peak": 537.378784,
+    "full_buffer_rounded_bounds": [
+      109,
+      179
+    ],
+    "pre_cropped_buffer_max_abs": 0.9,
+    "pre_cropped_first_frame_index": 0,
+    "pre_cropped_first_lr": [
+      0.9,
+      0.05
+    ],
+    "pre_cropped_last_frame_index": 69,
+    "pre_cropped_last_lr": [
+      0.05,
+      -0.9
+    ],
+    "pre_cropped_render_peak": 0.9,
+    "pre_cropped_target_frames": 70,
+    "source_crop_end_exclusive": 164,
+    "source_crop_start": 100,
+    "source_rate_hz": 44100.0,
+    "source_total_frames": 256,
+    "target_rate_hz": 48000.0
+  },
+  "schema": "manifold.granular_portable_witness.v1"
+}
