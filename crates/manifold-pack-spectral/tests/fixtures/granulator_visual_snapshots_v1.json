@@ -1,0 +1,75 @@
+{
+  "cases": {
+    "after_source_replacement_n2000": {
+      "buffer_frames": 2000,
+      "crop_frames": [
+        500,
+        1500
+      ],
+      "snapshots": [
+        {
+          "envelope": 0.280831,
+          "normalized_age": 0.177778,
+          "normalized_position": 0.732959
+        }
+      ]
+    },
+    "final_sample_bound_n1000": {
+      "buffer_frames": 1000,
+      "crop_frames": [
+        999,
+        1000
+      ],
+      "snapshots": [
+        {
+          "envelope": 0.000013,
+          "normalized_age": 0.000347,
+          "normalized_position": 0.999
+        }
+      ]
+    },
+    "native_48k_crop_025_075": {
+      "buffer_frames": 4000,
+      "crop_frames": [
+        1000,
+        3000
+      ],
+      "snapshots": [
+        {
+          "envelope": 0.280831,
+          "normalized_age": 0.177778,
+          "normalized_position": 0.605073
+        }
+      ],
+      "source_rate_hz": 48000.0,
+      "target_rate_hz": 48000.0
+    },
+    "resampled_44100_to_48000_crop_025_075": {
+      "buffer_frames": 4800,
+      "crop_frames": [
+        1200,
+        3600
+      ],
+      "snapshots": [
+        {
+          "envelope": 0.280831,
+          "normalized_age": 0.177778,
+          "normalized_position": 0.583758
+        }
+      ],
+      "source_rate_hz": 44100.0,
+      "target_rate_hz": 48000.0
+    },
+    "unloaded_no_voice": {
+      "active_grain_count": 0,
+      "capture_ring_bytes": 0,
+      "snapshots": []
+    }
+  },
+  "coord_space": "full_supplied_buffer",
+  "device_type_id": "manifold/granulator",
+  "fixture_kind": "manifold_granulator_visual_snapshots_v1",
+  "license": "MIT",
+  "max_snapshots": 64,
+  "position_formula": "i / N"
+}
