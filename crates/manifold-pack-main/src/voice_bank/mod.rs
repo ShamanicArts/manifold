@@ -564,14 +564,7 @@ impl MainVoiceBank {
                     self.arp_sources.note_on(note, velocity);
                 }
                 EventKind::AllNotesOff | EventKind::Panic => self.panic(),
-                EventKind::PitchBend { .. }
-                | EventKind::ControlChange { .. }
-                | EventKind::ChannelPressure { .. }
-                | EventKind::PolyPressure { .. }
-                | EventKind::NoteExpression { .. }
-                | EventKind::Control { .. }
-                | EventKind::NoteOnId { .. }
-                | EventKind::NoteOffId { .. } => {}
+                _ => {}
             }
             return;
         }
@@ -586,14 +579,7 @@ impl MainVoiceBank {
             }
             EventKind::NoteOff { note, .. } => self.release(note),
             EventKind::AllNotesOff | EventKind::Panic => self.panic(),
-            EventKind::PitchBend { .. }
-            | EventKind::ControlChange { .. }
-            | EventKind::ChannelPressure { .. }
-            | EventKind::PolyPressure { .. }
-            | EventKind::NoteExpression { .. }
-            | EventKind::Control { .. }
-            | EventKind::NoteOnId { .. }
-            | EventKind::NoteOffId { .. } => {}
+            _ => {}
         }
     }
 

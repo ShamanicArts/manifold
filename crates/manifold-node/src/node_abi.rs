@@ -773,7 +773,7 @@ pub fn decode_event(kind: u32, a: u32, b: u32, c: u32, value: f32) -> Option<Eve
             note: u8::try_from(b).ok()?,
         }),
         2 => Some(EventKind::AllNotesOff),
-        9 if value.is_finite() => Some(EventKind::NoteOnId {
+        9 if value.is_finite() && (0.0..=1.0).contains(&value) => Some(EventKind::NoteOnId {
             channel: u8::try_from(a).ok()?,
             note: u8::try_from(b).ok()?,
             note_id: c as i32,

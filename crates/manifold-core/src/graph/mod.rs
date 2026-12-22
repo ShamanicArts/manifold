@@ -1007,10 +1007,20 @@ impl DelayAligner {
         self.write = 0;
     }
 
+    /// Maximum delay representable by this preallocated ring without reallocation.
+    #[inline]
+    pub(super) fn max_delay(&self) -> usize {
+        self.cap.saturating_sub(1)
+    }
+
     /// Update delay within pre-allocated ring capacity (zero allocations, audio-thread safe).
-    pub(super) fn set_delay(&mut self, delay: usize) {
-        let max_delay = self.cap.saturating_sub(1);
-        self.delay = delay.min(max_delay);
+    /// Returns `false` without mutating delay if `delay` exceeds preallocated capacity.
+    pub(super) fn set_delay(&mut self, delay: usize) -> bool {
+        if delay > self.max_delay() {
+            return false;
+        }
+        self.delay = delay;
+        true
     }
 
     /// Carry delay-ring history across a live `ExecutionPlan` swap without
@@ -1057,17 +1067,31 @@ impl DelayAligner {
             let out_slice = &mut self.out[ch * output_stride..ch * output_stride + frames];
             let ring = &mut self.buf[ch * cap..(ch + 1) * cap];
             let mut write = start_write;
-            for i in 0..frames {
-                let read = if write >= delay {
-                    write - delay
-                } else {
-                    write + cap - delay
-                };
-                out_slice[i] = ring[read];
-                ring[write] = in_slice[i];
-                write += 1;
-                if write == cap {
-                    write = 0;
+            if delay == 0 {
+                // Zero-delay identity: output equals current input immediately while
+                // keeping ring history current for any future delay increase.
+                for i in 0..frames {
+                    let s = in_slice[i];
+                    out_slice[i] = s;
+                    ring[write] = s;
+                    write += 1;
+                    if write == cap {
+                        write = 0;
+                    }
+                }
+            } else {
+                for i in 0..frames {
+                    let read = if write >= delay {
+                        write - delay
+                    } else {
+                        write + cap - delay
+                    };
+                    out_slice[i] = ring[read];
+                    ring[write] = in_slice[i];
+                    write += 1;
+                    if write == cap {
+                        write = 0;
+                    }
                 }
             }
             end_write = write;
@@ -1336,8 +1360,48 @@ impl ExecutionPlan {
         }
     }
 
-    pub(super) fn recompute_latency(&mut self) {
-        self.node_latencies.fill(0);
+    /// Recompute critical-path latencies, validate that every required
+    /// parallel-branch PDC delay fits within existing preallocated aligners
+    /// (failing with `RouteChangeUnavailable` rather than silently capping
+    /// growth or leaving a branch unaligned), and refresh `tail_samples`.
+    pub(super) fn recompute_latency_and_tail(&mut self) -> Result<(), GraphError> {
+        // Phase 1: compute candidate arrival/node latencies and validate aligner capacity
+        // without mutating existing aligners so failed route changes leave state untouched.
+        let mut temp_latencies = [0usize; 0];
+        let _ = &mut temp_latencies;
+        for index in 0..self.nodes.len() {
+            if !self.nodes[index].active {
+                self.node_latencies[index] = 0;
+                continue;
+            }
+            let mut arrival = 0usize;
+            for (port, signal) in self.nodes[index].input_signals.iter().enumerate() {
+                if matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics)
+                    && let Some((src, _)) = self.nodes[index].sources[port]
+                {
+                    arrival = arrival.max(self.node_latencies[src]);
+                }
+            }
+            for port in 0..self.nodes[index].input_aligners.len() {
+                if matches!(
+                    self.nodes[index].input_signals[port],
+                    SignalKind::Audio | SignalKind::Ambisonics
+                ) && let Some((src, _)) = self.nodes[index].sources[port]
+                {
+                    let delta = arrival.saturating_sub(self.node_latencies[src]);
+                    if delta > 0 {
+                        match self.nodes[index].input_aligners[port].as_ref() {
+                            Some(aligner) if delta <= aligner.max_delay() => {}
+                            _ => return Err(GraphError::RouteChangeUnavailable),
+                        }
+                    }
+                }
+            }
+            self.node_latencies[index] = arrival
+                .checked_add(self.nodes[index].kernel.latency_samples())
+                .ok_or(GraphError::ResourceSizeOverflow)?;
+        }
+        // Phase 2: commit validated aligner delays.
         for index in 0..self.nodes.len() {
             if !self.nodes[index].active {
                 continue;
@@ -1358,10 +1422,10 @@ impl ExecutionPlan {
                 ) && let Some(aligner) = node.input_aligners[port].as_mut()
                 {
                     let src_lat = node.sources[port].map_or(0, |(src, _)| self.node_latencies[src]);
-                    aligner.set_delay(arrival.saturating_sub(src_lat));
+                    let ok = aligner.set_delay(arrival.saturating_sub(src_lat));
+                    debug_assert!(ok);
                 }
             }
-            self.node_latencies[index] = arrival + node.kernel.latency_samples();
         }
         self.latency_samples = if let Some(io) = &self.io {
             io.outputs
@@ -1375,6 +1439,55 @@ impl ExecutionPlan {
         } else {
             0
         };
+        self.tail_samples = self.compute_active_tail_samples();
+        Ok(())
+    }
+
+    fn compute_active_tail_samples(&self) -> Option<u32> {
+        let sr = self.sample_rate.max(1.0) as f64;
+        let mut max_tail: u64 = self.latency_samples as u64;
+        let feeds_audio = |src_idx: usize| -> bool {
+            self.nodes.iter().any(|consumer| {
+                consumer.active
+                    && consumer.sources.iter().enumerate().any(|(port, source)| {
+                        source.is_some_and(|(s, _)| s == src_idx)
+                            && matches!(
+                                consumer.input_signals.get(port),
+                                Some(SignalKind::Audio | SignalKind::Ambisonics)
+                            )
+                    })
+            })
+        };
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if !node.active {
+                continue;
+            }
+            let node_tail: Option<u64> = match &node.kernel {
+                Kernel::Oscillator(_) | Kernel::NoiseGenerator(_) => {
+                    if feeds_audio(idx) {
+                        None
+                    } else {
+                        Some(0)
+                    }
+                }
+                Kernel::VoiceSynth(_)
+                | Kernel::FeedbackZone(_)
+                | Kernel::FeedbackSend(_)
+                | Kernel::FeedbackReturn(_)
+                | Kernel::CvFeedback => None,
+                Kernel::Delay(d) => {
+                    Some(((f64::from(d.max_delay_ms()) * 0.001 * sr) * 4.0).ceil() as u64)
+                }
+                Kernel::AdsrEnvelope(_) | Kernel::AdEnvelope(_) => Some((sr * 2.0).ceil() as u64),
+                Kernel::Custom { .. } => node.kernel.custom_tail_samples().map(u64::from),
+                _ => Some(0),
+            };
+            let t = node_tail?;
+            if t > max_tail {
+                max_tail = t;
+            }
+        }
+        Some(max_tail.min(i32::MAX as u64 - 1) as u32)
     }
 }
 

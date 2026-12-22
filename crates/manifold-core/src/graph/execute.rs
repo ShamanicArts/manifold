@@ -1,6 +1,23 @@
 use super::*;
 
 impl ExecutionPlan {
+    /// Pre-flight audio-thread validation before committing an atomic parameter
+    /// batch. Verifies the target exists, the value is finite, and any
+    /// `CustomNode::validate_parameter` pre-flight check passes before mutating
+    /// node state.
+    pub fn validate_parameter(&self, node: NodeId, parameter: u32, value: f32) -> bool {
+        if !value.is_finite() || self.parameter_target(node, parameter).is_none() {
+            return false;
+        }
+        let Some(index) = self.find_node(node) else {
+            return false;
+        };
+        if let Kernel::Custom { node, .. } = &self.nodes[index].kernel {
+            return node.validate_parameter(parameter, value);
+        }
+        true
+    }
+
     pub fn set_parameter(&mut self, node: NodeId, parameter: u32, value: f32) -> bool {
         let Some(index) = self.find_node(node) else {
             return false;

@@ -32,6 +32,10 @@ impl ShortDelay {
         }
     }
 
+    pub fn max_delay_ms(&self) -> f32 {
+        self.max_delay_ms
+    }
+
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {
             return false;

@@ -428,7 +428,9 @@ impl GraphDescription {
                     }
                 }
             }
-            node_latencies[index] = arrival + nodes[index].kernel.latency_samples();
+            node_latencies[index] = arrival
+                .checked_add(nodes[index].kernel.latency_samples())
+                .ok_or(GraphError::ResourceSizeOverflow)?;
         }
 
         let mut id_to_index: Vec<(NodeId, usize)> = nodes

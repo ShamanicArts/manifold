@@ -1804,7 +1804,7 @@ unsafe fn emit_midi_output_events(out: *const clap_output_events, runtime: &Runt
                 };
                 unsafe { try_push(out, &ev.header) };
             }
-            EventKind::Control { .. } => {}
+            _ => {}
         }
     }
 }

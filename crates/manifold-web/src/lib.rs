@@ -542,6 +542,7 @@ fn midi_trace_field(entry: manifold_core::graph::MidiTraceEntry, field: u32) -> 
             expression_id,
             ..
         } => (8, channel as u32, note as u32, expression_id),
+        _ => (u32::MAX, 0, 0, 0),
     };
     match field {
         0 => entry.sequence,

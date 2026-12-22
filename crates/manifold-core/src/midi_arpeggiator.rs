@@ -223,7 +223,7 @@ impl MidiArpeggiator {
                 out[0] = event;
                 1
             }
-            EventKind::NoteOnId { .. } | EventKind::NoteOffId { .. } | EventKind::Panic => 0,
+            _ => 0,
         }
     }
 

@@ -309,11 +309,7 @@ impl VoiceAllocator {
                     }
                 }
             }
-            EventKind::ControlChange { .. }
-            | EventKind::Control { .. }
-            | EventKind::NoteOnId { .. }
-            | EventKind::NoteOffId { .. }
-            | EventKind::Panic => {}
+            EventKind::ControlChange { .. } | EventKind::Control { .. } | _ => {}
         }
     }
 

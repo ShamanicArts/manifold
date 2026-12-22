@@ -173,8 +173,8 @@ pub struct GraphHost<E> {
     pub output_rms: AtomicU32,
     pub published_latency: AtomicU32,
     pub published_tail_samples: AtomicU32,
-    pub published_midi_in_count: AtomicU32,
-    pub published_midi_out_count: AtomicU32,
+    /// Packed `(midi_in_count << 32) | midi_out_count`; `u64::MAX` when inactive.
+    pub published_midi_counts_packed: AtomicU64,
     pub published_meta_valid: AtomicBool,
     pub latency_changed: AtomicBool,
     pub control: Mutex<()>,
@@ -249,8 +249,7 @@ impl<E> GraphHost<E> {
             output_rms: AtomicU32::new(0),
             published_latency: AtomicU32::new(0),
             published_tail_samples: AtomicU32::new(u32::MAX),
-            published_midi_in_count: AtomicU32::new(0),
-            published_midi_out_count: AtomicU32::new(0),
+            published_midi_counts_packed: AtomicU64::new(u64::MAX),
             published_meta_valid: AtomicBool::new(false),
             latency_changed: AtomicBool::new(false),
             control: Mutex::new(()),
@@ -412,10 +411,11 @@ impl<E> GraphHost<E> {
             .tail_samples()
             .unwrap_or(u32::MAX);
         self.published_tail_samples.store(tail, Ordering::Release);
-        self.published_midi_in_count
-            .store(runtime.midi_nodes.len().max(1) as u32, Ordering::Release);
-        self.published_midi_out_count
-            .store(runtime.midi_out_nodes.len() as u32, Ordering::Release);
+        let in_count = runtime.midi_nodes.len().max(1) as u32;
+        let out_count = runtime.midi_out_nodes.len() as u32;
+        let packed = (u64::from(in_count) << 32) | u64::from(out_count);
+        self.published_midi_counts_packed
+            .store(packed, Ordering::Release);
         self.published_meta_valid.store(true, Ordering::Release);
     }
 
@@ -428,12 +428,8 @@ impl<E> GraphHost<E> {
     }
 
     pub fn published_midi_counts(&self) -> Option<(u32, u32)> {
-        self.published_meta_valid.load(Ordering::Acquire).then(|| {
-            (
-                self.published_midi_in_count.load(Ordering::Acquire),
-                self.published_midi_out_count.load(Ordering::Acquire),
-            )
-        })
+        let packed = self.published_midi_counts_packed.load(Ordering::Acquire);
+        (packed != u64::MAX).then_some(((packed >> 32) as u32, packed as u32))
     }
 
     /// Parse a project with this host's custom node registry.

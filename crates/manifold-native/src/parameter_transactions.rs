@@ -1,25 +1,37 @@
 //! Multi-slot lock-free parameter transaction ring for DAW-grade hosts.
 //!
 //! Designed to satisfy all 12 RizzDAW × Manifold G2 transaction vectors
-//! (`rizz-transaction-proposal/v1`):
-//! - Configurable queue capacity (including `1` for capacity-one mailbox mode
-//!   and `256` default for DAW bursts) plus explicit `max_entries` batch cap.
-//! - Zero-allocation inline batches (up to [`INLINE_BATCH_MAX`] edits) and
-//!   control-retired heap batches for larger preset/scene morphs so the audio
-//!   thread never allocates or frees heap memory.
-//! - Two-phase atomic batch validation + preallocated rollback on late kernel
-//!   refusal (`partial_commits == 0`).
-//! - Strict sample-offset validation (`offset < block_frames`; out-of-range
-//!   offsets reject as [`TransactionOutcome::Invalid`] without silent clamping).
-//! - Deterministic same-sample ordering (`(sequence, edit_index)`) and clean
-//!   separation between committed base values and active read-lane overrides.
-//! - Strict `plan_generation` and monotonic `sequence` stale rejection.
-//! - Lock-free cancel-by-sequence resolved atomically once.
-//! - Explicit retirement backpressure: boundary (`offset == 0`) transactions
-//!   defer while retirement is full; timed (`offset > 0`) transactions expire
-//!   explicitly rather than slipping to a later block.
+//! (`rizz-transaction-proposal/v1`) and adversarial downstream probes:
+//! - Safe Rust SPSC ownership: `ParameterTransactionRing`, `TransactionProducer`,
+//!   and `TransactionConsumer` are all `Send`, `!Sync`, and `!Clone`, requiring
+//!   `&mut self` on each role so concurrent multi-producer or multi-consumer
+//!   access is rejected at compile time.
+//! - Wait-free SPSC queue with `peek()` (zero locks, zero audio-thread heap
+//!   operations), configurable queue capacity (including capacity `1`), and
+//!   explicit `max_entries` batch cap (`4096` default for scene recalls).
+//! - Single-CAS atomic decision between `cancel(seq)` and audio-thread staging
+//!   or rejection: unknown, duplicate, staged, and already-terminal sequences
+//!   always return `false`, and concurrent `cancel` vs `drain_for_block` has
+//!   exactly one winner.
+//! - Guaranteed receipt reservation: `drain_for_block` reserves one receipt
+//!   slot for every staged-but-uncommitted transaction so subsequent rejections
+//!   or full receipt queues can never drop a terminal outcome.
+//! - Block-bound timed validity: timed (`sample_offset > 0`) edits carry their
+//!   intended block epoch and expire explicitly (`TransactionOutcome::Rejected`)
+//!   if deferred past their block by retirement backpressure, drain caps, full
+//!   receipts, or full heap retirement. Untimed (`sample_offset == 0`) edits
+//!   remain eligible on the next block.
+//! - Clear separation between audio-thread staging (`drain_for_block`) and
+//!   authoritative terminal commit (`record_commit_outcome` /
+//!   `apply_atomic_batch_with_receipt`), strict `offset < block_frames`,
+//!   non-finite value rejection, exact all-or-nothing scratch capacity checks,
+//!   and hard O(1) `max_drain_per_block` pop bound.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::{Cell, UnsafeCell};
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crossbeam_queue::ArrayQueue;
 use manifold_core::graph::{ExecutionPlan, NodeId};
@@ -33,8 +45,33 @@ pub const INLINE_BATCH_MAX: usize = 16;
 /// Default queue depth for a DAW-scale parameter transaction ring.
 pub const DEFAULT_TRANSACTION_CAPACITY: usize = 256;
 
-/// Default maximum edits per transaction batch.
-pub const DEFAULT_MAX_ENTRIES: usize = 256;
+/// Default maximum edits per transaction batch (fits DAW scene/preset recalls
+/// while keeping batches explicitly bounded; override via `with_limits`).
+pub const DEFAULT_MAX_ENTRIES: usize = 4096;
+
+/// Default maximum transactions popped per audio block (hard O(1) RT upper
+/// bound even under continuous stale submission storms).
+pub const DEFAULT_MAX_DRAIN_PER_BLOCK: usize = 64;
+
+/// Maximum representable transaction sequence number (`2^62 - 1`, reserving
+/// the low 2 bits for the atomic slot state machine).
+const MAX_SEQUENCE: u64 = (1u64 << 62) - 1;
+
+const STATE_EMPTY: u64 = 0;
+const STATE_QUEUED: u64 = 1;
+const STATE_CANCELLED: u64 = 2;
+const STATE_CLAIMED: u64 = 3;
+const STATE_MASK: u64 = 0b11;
+
+#[inline]
+const fn encode_slot_state(sequence: u64, state: u64) -> u64 {
+    (sequence << 2) | (state & STATE_MASK)
+}
+
+#[inline]
+const fn decode_slot_state(encoded: u64) -> u64 {
+    encoded & STATE_MASK
+}
 
 /// Single node parameter assignment inside a transaction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +81,9 @@ pub struct ParameterEdit {
     pub value: f32,
 }
 
-/// Origin tag used when sorting scheduled edits alongside external automation.
+/// Source class for deterministic same-sample tie-breaking.
+/// Timeline automation runs before live UI/host transactions at identical
+/// sample offsets so live gestures remain deterministic against lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum EditOrigin {
@@ -52,7 +91,31 @@ pub enum EditOrigin {
     LiveTransaction = 1,
 }
 
-/// Outcome recorded for every submitted transaction sequence.
+/// A single edit scheduled for sample-accurate application within the current
+/// audio block, tagged with deterministic ordering keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScheduledParameterEdit {
+    pub sample_offset: u32,
+    pub origin: EditOrigin,
+    pub sequence: u64,
+    pub edit_index: u32,
+    pub edit: ParameterEdit,
+}
+
+impl ScheduledParameterEdit {
+    /// Total ordering key: `(sample_offset, origin, sequence, edit_index)`.
+    #[inline]
+    pub fn sort_key(&self) -> (u32, EditOrigin, u64, u32) {
+        (
+            self.sample_offset,
+            self.origin,
+            self.sequence,
+            self.edit_index,
+        )
+    }
+}
+
+/// Explicit outcome recorded for every submitted transaction sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransactionOutcome {
     Applied,
@@ -64,44 +127,14 @@ pub enum TransactionOutcome {
     Capacity,
 }
 
-impl TransactionOutcome {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Applied => "applied",
-            Self::Busy => "busy",
-            Self::Invalid => "invalid",
-            Self::Rejected => "rejected",
-            Self::Stale => "stale",
-            Self::Cancelled => "cancelled",
-            Self::Capacity => "capacity",
-        }
-    }
-}
-
-/// Flattened, sample-timed parameter update staged inside a caller-owned
-/// preallocated scratch buffer on the audio thread.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ScheduledParameterEdit {
-    pub sample_offset: u32,
-    pub origin: EditOrigin,
+/// Control-observable receipt for a single transaction sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransactionReceipt {
     pub sequence: u64,
-    pub edit_index: u32,
-    pub edit: ParameterEdit,
+    pub outcome: TransactionOutcome,
 }
 
-impl ScheduledParameterEdit {
-    #[inline]
-    pub const fn sort_key(&self) -> (u32, u8, u64, u32) {
-        (
-            self.sample_offset,
-            self.origin as u8,
-            self.sequence,
-            self.edit_index,
-        )
-    }
-}
-
-/// Control-side submission error. Never blocks or retries internally.
+/// Error returned on the control thread when submitting a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmitError {
     EmptyBatch,
@@ -109,7 +142,7 @@ pub enum SubmitError {
     ExceedsMaxEntries,
 }
 
-/// Diagnostic counters snapshot for tests, telemetry, and overflow detection.
+/// Diagnostic counters readable from the control/UI thread without locking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransactionStats {
     pub accepted_transactions: u64,
@@ -121,28 +154,20 @@ pub struct TransactionStats {
     pub retired_reclaimed: u64,
 }
 
-/// Summary returned from a single audio-thread drain/apply call.
+/// Summary returned by [`TransactionConsumer::drain_for_block`] and
+/// [`ParameterTransactionRing::drain_for_block`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrainSummary {
     pub applied_transactions: usize,
     pub applied_edits: usize,
     pub rejected_stale: usize,
     pub rejected_invalid: usize,
-    pub rejected_refused: usize,
+    pub rejected_expired: usize,
     pub cancelled: usize,
     pub deferred_for_capacity: usize,
 }
 
-/// Per-transaction result delivered back to the control thread via a bounded
-/// preallocated receipt queue (zero audio-thread allocations).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TransactionReceipt {
-    pub sequence: u64,
-    pub outcome: TransactionOutcome,
-}
-
-// Intentionally unboxed: inline storage avoids heap allocation and audio-thread
-// retirement overhead for the common <= 16 edit parameter transaction path.
+// Inline storage avoids heap allocation on the common <=16-edit real-time path.
 #[allow(clippy::large_enum_variant)]
 enum TransactionPayload {
     Inline {
@@ -153,11 +178,17 @@ enum TransactionPayload {
 }
 
 impl TransactionPayload {
+    #[inline]
     fn as_slice(&self) -> &[ParameterEdit] {
         match self {
-            Self::Inline { len, edits } => &edits[..*len as usize],
+            Self::Inline { len, edits } => &edits[..usize::from(*len)],
             Self::Heap(boxed) => boxed,
         }
+    }
+
+    #[inline]
+    fn is_heap(&self) -> bool {
+        matches!(self, Self::Heap(_))
     }
 }
 
@@ -165,20 +196,142 @@ struct ParameterTransaction {
     plan_generation: u64,
     sequence: u64,
     sample_offset: u32,
+    submitted_block: u64,
     payload: TransactionPayload,
 }
 
-/// Bounded lock-free SPSC parameter transaction ring.
-pub struct ParameterTransactionRing {
-    queue: ArrayQueue<ParameterTransaction>,
+/// Private wait-free bounded SPSC ring buffer with paired per-slot atomic
+/// cancellation/claim state. Exclusivity of producer and consumer operations is
+/// enforced in safe Rust by the non-`Sync`, non-`Clone` [`TransactionProducer`]
+/// and [`TransactionConsumer`] endpoints.
+struct SpscRing<T> {
+    slots: Box<[UnsafeCell<MaybeUninit<T>>]>,
+    slot_states: Box<[AtomicU64]>,
+    capacity: usize,
+    /// Producer-owned write index (monotonically wrapping modulo `slots.len()`).
+    tail: AtomicUsize,
+    /// Consumer-owned read index (monotonically wrapping modulo `slots.len()`).
+    head: AtomicUsize,
+}
+
+// SAFETY: `SpscRing<T>` is private and only accessed through the single
+// non-`Sync`, non-`Clone` `TransactionProducer` (`&mut self`) and single
+// non-`Sync`, non-`Clone` `TransactionConsumer` (`&mut self`). Ownership of
+// `T: Send` transfers across `head`/`tail` with `Acquire`/`Release` ordering.
+unsafe impl<T: Send> Send for SpscRing<T> {}
+unsafe impl<T: Send> Sync for SpscRing<T> {}
+
+impl<T> SpscRing<T> {
+    fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        let len = cap + 1; // One sentinel slot distinguishes full vs empty.
+        let mut slots = Vec::with_capacity(len);
+        let mut slot_states = Vec::with_capacity(len);
+        for _ in 0..len {
+            slots.push(UnsafeCell::new(MaybeUninit::uninit()));
+            slot_states.push(AtomicU64::new(STATE_EMPTY));
+        }
+        Self {
+            slots: slots.into_boxed_slice(),
+            slot_states: slot_states.into_boxed_slice(),
+            capacity: cap,
+            tail: AtomicUsize::new(0),
+            head: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline]
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    #[inline]
+    fn next_index(&self, idx: usize) -> usize {
+        let next = idx + 1;
+        if next == self.slots.len() { 0 } else { next }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        let head = self.head.load(Ordering::Acquire);
+        let tail = self.tail.load(Ordering::Acquire);
+        if tail >= head {
+            tail - head
+        } else {
+            self.slots.len() - head + tail
+        }
+    }
+
+    /// Producer-only wait-free enqueue publishing the initial slot state before
+    /// advancing `tail`.
+    ///
+    /// # Safety
+    /// Caller must hold exclusive producer ownership (`TransactionProducer` `&mut self`).
+    unsafe fn push_with_state(&self, value: T, initial_state: u64) -> Result<(), T> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let next_tail = self.next_index(tail);
+        if next_tail == self.head.load(Ordering::Acquire) {
+            return Err(value);
+        }
+        // SAFETY: `tail` slot is exclusively owned by producer until `tail` advances.
+        unsafe {
+            (*self.slots[tail].get()).write(value);
+        }
+        self.slot_states[tail].store(initial_state, Ordering::Release);
+        self.tail.store(next_tail, Ordering::Release);
+        Ok(())
+    }
+
+    /// Consumer-only non-destructive peek returning `(slot_index, &T)`.
+    ///
+    /// # Safety
+    /// Caller must hold exclusive consumer ownership (`TransactionConsumer` `&mut self`).
+    unsafe fn peek(&self) -> Option<(usize, &T)> {
+        let head = self.head.load(Ordering::Relaxed);
+        if head == self.tail.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: `head` slot was published with `Release` by producer and is
+        // exclusively owned by consumer until `pop` advances `head`.
+        Some((head, unsafe { (*self.slots[head].get()).assume_init_ref() }))
+    }
+
+    /// Consumer-only wait-free dequeue after `slot_states[head]` has been
+    /// cleared to `STATE_EMPTY`.
+    ///
+    /// # Safety
+    /// Caller must hold exclusive consumer ownership (`TransactionConsumer` `&mut self`).
+    unsafe fn pop(&self) -> Option<T> {
+        let head = self.head.load(Ordering::Relaxed);
+        if head == self.tail.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: `head` slot is initialized and exclusively owned by consumer.
+        let value = unsafe { (*self.slots[head].get()).assume_init_read() };
+        self.slot_states[head].store(STATE_EMPTY, Ordering::Release);
+        self.head.store(self.next_index(head), Ordering::Release);
+        Some(value)
+    }
+}
+
+impl<T> Drop for SpscRing<T> {
+    fn drop(&mut self) {
+        // SAFETY: `&mut self` guarantees exclusive access during drop.
+        while unsafe { self.pop() }.is_some() {}
+    }
+}
+
+struct RingInner {
+    queue: SpscRing<ParameterTransaction>,
     retired: ArrayQueue<Box<[ParameterEdit]>>,
     receipts: ArrayQueue<TransactionReceipt>,
     max_entries: usize,
+    max_drain_per_block: usize,
+    block_epoch: AtomicU64,
     next_sequence: AtomicU64,
     last_applied_generation: AtomicU64,
     last_applied_sequence: AtomicU64,
-    cancelled_sequence: AtomicU64,
-    retirement_stalled: std::sync::atomic::AtomicBool,
+    retirement_stalled: AtomicBool,
     accepted_transactions: AtomicU64,
     rejected_stale: AtomicU64,
     rejected_invalid: AtomicU64,
@@ -188,29 +341,20 @@ pub struct ParameterTransactionRing {
     retired_reclaimed: AtomicU64,
 }
 
-impl Default for ParameterTransactionRing {
-    fn default() -> Self {
-        Self::new(DEFAULT_TRANSACTION_CAPACITY)
-    }
-}
-
-impl ParameterTransactionRing {
-    pub fn new(capacity: usize) -> Self {
-        Self::with_limits(capacity, DEFAULT_MAX_ENTRIES)
-    }
-
-    pub fn with_limits(capacity: usize, max_entries: usize) -> Self {
+impl RingInner {
+    fn new(capacity: usize, max_entries: usize, max_drain_per_block: usize) -> Self {
         let cap = capacity.max(1);
         Self {
-            queue: ArrayQueue::new(cap),
+            queue: SpscRing::new(cap),
             retired: ArrayQueue::new(cap),
             receipts: ArrayQueue::new((cap * 4).max(16)),
             max_entries: max_entries.max(1),
+            max_drain_per_block: max_drain_per_block.max(1),
+            block_epoch: AtomicU64::new(0),
             next_sequence: AtomicU64::new(1),
             last_applied_generation: AtomicU64::new(0),
             last_applied_sequence: AtomicU64::new(0),
-            cancelled_sequence: AtomicU64::new(0),
-            retirement_stalled: std::sync::atomic::AtomicBool::new(false),
+            retirement_stalled: AtomicBool::new(false),
             accepted_transactions: AtomicU64::new(0),
             rejected_stale: AtomicU64::new(0),
             rejected_invalid: AtomicU64::new(0),
@@ -220,59 +364,136 @@ impl ParameterTransactionRing {
             retired_reclaimed: AtomicU64::new(0),
         }
     }
+}
 
+/// Exclusive control-thread producer endpoint of a parameter transaction ring.
+///
+/// `Send`, `!Sync`, and `!Clone`: move this endpoint to the single control/UI
+/// owner. All mutating operations take `&mut self`, making concurrent
+/// multi-producer SPSC misuse impossible in safe Rust.
+///
+/// ```compile_fail
+/// use manifold_native::parameter_transactions::TransactionProducer;
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<TransactionProducer>();
+/// ```
+///
+/// ```compile_fail
+/// use manifold_native::parameter_transactions::TransactionProducer;
+/// fn assert_clone<T: Clone>() {}
+/// assert_clone::<TransactionProducer>();
+/// ```
+pub struct TransactionProducer {
+    inner: Arc<RingInner>,
+    // Opt out of `Sync` while keeping `Send`.
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+// SAFETY: `TransactionProducer` uniquely owns the producer side of `RingInner`
+// and may be moved between threads, but is `!Sync` and `!Clone`.
+unsafe impl Send for TransactionProducer {}
+
+/// Exclusive audio-thread consumer endpoint of a parameter transaction ring.
+///
+/// `Send`, `!Sync`, and `!Clone`: move this endpoint to the single audio
+/// callback owner. All mutating operations take `&mut self`, making concurrent
+/// multi-consumer SPSC misuse impossible in safe Rust.
+///
+/// ```compile_fail
+/// use manifold_native::parameter_transactions::TransactionConsumer;
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<TransactionConsumer>();
+/// ```
+///
+/// ```compile_fail
+/// use manifold_native::parameter_transactions::TransactionConsumer;
+/// fn assert_clone<T: Clone>() {}
+/// assert_clone::<TransactionConsumer>();
+/// ```
+pub struct TransactionConsumer {
+    inner: Arc<RingInner>,
+    /// Number of staged transactions that have not yet emitted their terminal
+    /// commit receipt via [`Self::record_commit_outcome`].
+    pending_staged_receipts: usize,
+    // Opt out of `Sync` while keeping `Send`.
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+// SAFETY: `TransactionConsumer` uniquely owns the consumer side of `RingInner`
+// and may be moved between threads, but is `!Sync` and `!Clone`.
+unsafe impl Send for TransactionConsumer {}
+
+impl TransactionProducer {
     pub fn capacity(&self) -> usize {
-        self.queue.capacity()
+        self.inner.queue.capacity()
     }
 
     pub fn max_entries(&self) -> usize {
-        self.max_entries
+        self.inner.max_entries
     }
 
     /// Control-side only: simulate or apply backpressure when the retirement
     /// path cannot reclaim finished batches yet.
-    pub fn set_retirement_stalled(&self, stalled: bool) {
-        self.retirement_stalled.store(stalled, Ordering::Release);
+    pub fn set_retirement_stalled(&mut self, stalled: bool) {
+        self.inner
+            .retirement_stalled
+            .store(stalled, Ordering::Release);
         if !stalled {
             self.reclaim_retired();
         }
     }
 
     /// Control-side only: reclaim heap payloads returned by the audio thread.
-    pub fn reclaim_retired(&self) -> usize {
-        if self.retirement_stalled.load(Ordering::Acquire) {
+    pub fn reclaim_retired(&mut self) -> usize {
+        if self.inner.retirement_stalled.load(Ordering::Acquire) {
             return 0;
         }
         let mut count = 0;
-        while self.retired.pop().is_some() {
+        while self.inner.retired.pop().is_some() {
             count += 1;
         }
         if count > 0 {
-            self.retired_reclaimed
+            self.inner
+                .retired_reclaimed
                 .fetch_add(count as u64, Ordering::Relaxed);
         }
         count
     }
 
-    /// Control-side only: cancel a pending transaction sequence before the audio
-    /// thread consumes it. Resolved atomically once (never both cancelled and
-    /// applied).
-    pub fn cancel(&self, sequence: u64) -> bool {
-        if sequence == 0 {
+    /// Control-side only: atomically cancel a queued transaction before the
+    /// audio thread claims it.
+    ///
+    /// Performs a single `compare_exchange` (`QUEUED -> CANCELLED`) on the
+    /// slot state shared with [`TransactionConsumer::drain_for_block`]. Returns
+    /// `true` iff this call atomically won the race against the consumer;
+    /// returns `false` for unknown, duplicate, already-staged, or
+    /// already-terminal (including `Invalid`/`Stale`/`Rejected`) sequences.
+    pub fn cancel(&mut self, sequence: u64) -> bool {
+        if sequence == 0 || sequence > MAX_SEQUENCE {
             return false;
         }
-        self.cancelled_sequence.store(sequence, Ordering::Release);
-        true
+        let queued = encode_slot_state(sequence, STATE_QUEUED);
+        let cancelled = encode_slot_state(sequence, STATE_CANCELLED);
+        for slot in &self.inner.queue.slot_states {
+            if slot.load(Ordering::Acquire) == queued
+                && slot
+                    .compare_exchange(queued, cancelled, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                return true;
+            }
+        }
+        false
     }
 
-    /// Pop the next recorded transaction receipt on the control thread.
-    pub fn pop_receipt(&self) -> Option<TransactionReceipt> {
-        self.receipts.pop()
+    /// Pop the next recorded terminal transaction receipt on the control thread.
+    pub fn pop_receipt(&mut self) -> Option<TransactionReceipt> {
+        self.inner.receipts.pop()
     }
 
     /// Submit a single parameter edit (always inline — zero heap allocation).
     pub fn submit_single(
-        &self,
+        &mut self,
         plan_generation: u64,
         sample_offset: u32,
         edit: ParameterEdit,
@@ -282,19 +503,24 @@ impl ParameterTransactionRing {
 
     /// Submit an atomic batch with an auto-incrementing sequence number.
     pub fn submit_batch(
-        &self,
+        &mut self,
         plan_generation: u64,
         sample_offset: u32,
         edits: &[ParameterEdit],
     ) -> Result<u64, SubmitError> {
-        let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
+        let sequence = self.inner.next_sequence.fetch_add(1, Ordering::Relaxed);
         self.submit_with_sequence(plan_generation, sequence, sample_offset, edits)?;
         Ok(sequence)
     }
 
     /// Submit an atomic batch with a caller-assigned sequence number.
+    ///
+    /// Synchronous control-side rejections (`EmptyBatch`, `ExceedsMaxEntries`,
+    /// `QueueFull`) are reported via `Err(SubmitError)` and NEVER pushed into
+    /// the audio-thread terminal `receipts` queue, so a busy flood cannot evict
+    /// or block receipts for accepted transactions.
     pub fn submit_with_sequence(
-        &self,
+        &mut self,
         plan_generation: u64,
         sequence: u64,
         sample_offset: u32,
@@ -304,14 +530,14 @@ impl ParameterTransactionRing {
         if edits.is_empty() {
             return Err(SubmitError::EmptyBatch);
         }
-        if edits.len() > self.max_entries {
-            self.rejected_invalid.fetch_add(1, Ordering::Relaxed);
-            let _ = self.receipts.push(TransactionReceipt {
-                sequence,
-                outcome: TransactionOutcome::Capacity,
-            });
+        if edits.len() > self.inner.max_entries {
+            self.inner.rejected_invalid.fetch_add(1, Ordering::Relaxed);
             return Err(SubmitError::ExceedsMaxEntries);
         }
+        debug_assert!(
+            sequence <= MAX_SEQUENCE,
+            "transaction sequence exceeds 62-bit slot-state encoding"
+        );
         let payload = if edits.len() <= INLINE_BATCH_MAX {
             let mut inline = [ParameterEdit {
                 node: 0,
@@ -326,121 +552,246 @@ impl ParameterTransactionRing {
         } else {
             TransactionPayload::Heap(edits.into())
         };
+        let submitted_block = self.inner.block_epoch.load(Ordering::Acquire);
         let tx = ParameterTransaction {
             plan_generation,
             sequence,
             sample_offset,
+            submitted_block,
             payload,
         };
-        if let Err(_tx) = self.queue.push(tx) {
-            self.overflow_drops.fetch_add(1, Ordering::Relaxed);
-            let _ = self.receipts.push(TransactionReceipt {
-                sequence,
-                outcome: TransactionOutcome::Busy,
-            });
+        let initial_state = encode_slot_state(sequence, STATE_QUEUED);
+        // SAFETY: `&mut self` on the unique `TransactionProducer` guarantees
+        // exclusive producer access.
+        if unsafe { self.inner.queue.push_with_state(tx, initial_state) }.is_err() {
+            self.inner.overflow_drops.fetch_add(1, Ordering::Relaxed);
             return Err(SubmitError::QueueFull);
         }
         Ok(())
     }
 
     /// Control-side diagnostics snapshot.
-    pub fn stats(&self) -> TransactionStats {
+    pub fn stats(&mut self) -> TransactionStats {
         self.reclaim_retired();
         TransactionStats {
-            accepted_transactions: self.accepted_transactions.load(Ordering::Acquire),
-            rejected_stale: self.rejected_stale.load(Ordering::Acquire),
-            rejected_invalid: self.rejected_invalid.load(Ordering::Acquire),
-            rejected_refused: self.rejected_refused.load(Ordering::Acquire),
-            cancelled: self.cancelled_count.load(Ordering::Acquire),
-            overflow_drops: self.overflow_drops.load(Ordering::Acquire),
-            retired_reclaimed: self.retired_reclaimed.load(Ordering::Acquire),
+            accepted_transactions: self.inner.accepted_transactions.load(Ordering::Acquire),
+            rejected_stale: self.inner.rejected_stale.load(Ordering::Acquire),
+            rejected_invalid: self.inner.rejected_invalid.load(Ordering::Acquire),
+            rejected_refused: self.inner.rejected_refused.load(Ordering::Acquire),
+            cancelled: self.inner.cancelled_count.load(Ordering::Acquire),
+            overflow_drops: self.inner.overflow_drops.load(Ordering::Acquire),
+            retired_reclaimed: self.inner.retired_reclaimed.load(Ordering::Acquire),
         }
+    }
+}
+
+impl TransactionConsumer {
+    pub fn capacity(&self) -> usize {
+        self.inner.queue.capacity()
+    }
+
+    pub fn max_entries(&self) -> usize {
+        self.inner.max_entries
+    }
+
+    /// Number of staged transactions currently holding reserved receipt slots.
+    pub fn pending_staged_receipts(&self) -> usize {
+        self.pending_staged_receipts
+    }
+
+    #[inline]
+    fn available_receipt_slots(&self) -> usize {
+        let free = self
+            .inner
+            .receipts
+            .capacity()
+            .saturating_sub(self.inner.receipts.len());
+        free.saturating_sub(self.pending_staged_receipts)
+    }
+
+    /// Audio-thread only: emit the single authoritative terminal receipt for a
+    /// previously staged transaction and release its reserved receipt slot.
+    /// Returns `true` when the receipt was pushed (guaranteed `true` for every
+    /// transaction staged by [`Self::drain_for_block`]).
+    pub fn record_commit_outcome(&mut self, sequence: u64, outcome: TransactionOutcome) -> bool {
+        self.pending_staged_receipts = self.pending_staged_receipts.saturating_sub(1);
+        match outcome {
+            TransactionOutcome::Applied => {
+                self.inner
+                    .accepted_transactions
+                    .fetch_add(1, Ordering::Release);
+            }
+            TransactionOutcome::Invalid | TransactionOutcome::Capacity => {
+                self.inner.rejected_invalid.fetch_add(1, Ordering::Release);
+            }
+            TransactionOutcome::Rejected => {
+                self.inner.rejected_refused.fetch_add(1, Ordering::Release);
+            }
+            TransactionOutcome::Stale => {
+                self.inner.rejected_stale.fetch_add(1, Ordering::Release);
+            }
+            TransactionOutcome::Cancelled => {
+                self.inner.cancelled_count.fetch_add(1, Ordering::Release);
+            }
+            TransactionOutcome::Busy => {
+                self.inner.overflow_drops.fetch_add(1, Ordering::Release);
+            }
+        }
+        let pushed = self
+            .inner
+            .receipts
+            .push(TransactionReceipt { sequence, outcome })
+            .is_ok();
+        debug_assert!(
+            pushed,
+            "receipt reservation violated for sequence {sequence}"
+        );
+        pushed
     }
 
     /// Audio-thread only (strictly allocation-free and lock-free):
     ///
     /// Drains pending transactions into `out` for a block of `block_frames`,
     /// enforcing:
-    /// - retirement backpressure (boundary `offset == 0` defers when retirement
-    ///   is stalled/full; never frees heap memory on the audio thread)
+    /// - reserved receipt capacity for every staged-but-uncommitted transaction
+    /// - single-CAS atomic resolution between `cancel(seq)` and staging/rejection
+    /// - block-bound validity for timed (`sample_offset > 0`) edits: any timed
+    ///   edit deferred past its intended block (whether by retirement stall,
+    ///   drain cap, full receipts, or full heap retirement) expires explicitly
+    ///   as `TransactionOutcome::Rejected` rather than applying on a later block
     /// - stale `plan_generation` and duplicate `sequence` rejection
-    /// - atomic cancel resolution
     /// - strict `sample_offset < block_frames` validation (no silent clamping)
+    /// - non-finite value pre-rejection (`Invalid`, never staged or committed)
+    /// - exact all-or-nothing scratch capacity checks (`Capacity`)
+    /// - hard O(1) `max_drain_per_block` pop bound
     pub fn drain_for_block(
-        &self,
+        &mut self,
         current_plan_generation: u64,
         block_frames: usize,
         out: &mut Vec<ScheduledParameterEdit>,
     ) -> DrainSummary {
         let mut summary = DrainSummary::default();
+        let current_block = self.inner.block_epoch.load(Ordering::Acquire);
 
         // Update generation watermark when a new plan is installed.
-        let prev_gen = self.last_applied_generation.load(Ordering::Acquire);
+        let prev_gen = self.inner.last_applied_generation.load(Ordering::Acquire);
         if current_plan_generation != prev_gen {
-            self.last_applied_generation
+            self.inner
+                .last_applied_generation
                 .store(current_plan_generation, Ordering::Release);
-            self.last_applied_sequence.store(0, Ordering::Release);
+            self.inner.last_applied_sequence.store(0, Ordering::Release);
         }
 
+        let mut drained = 0usize;
         loop {
-            if self.retired.is_full() || self.retirement_stalled.load(Ordering::Acquire) {
-                summary.deferred_for_capacity += self.queue.len();
+            if drained >= self.inner.max_drain_per_block {
+                summary.deferred_for_capacity += self.inner.queue.len();
                 break;
             }
-            if out.capacity().saturating_sub(out.len()) < INLINE_BATCH_MAX {
-                summary.deferred_for_capacity += self.queue.len();
+            // Never pop a transaction unless a receipt slot is available after
+            // accounting for all already-staged uncommitted transactions.
+            if self.available_receipt_slots() == 0 {
+                summary.deferred_for_capacity += self.inner.queue.len();
                 break;
             }
-            let Some(tx) = self.queue.pop() else {
+            // SAFETY: `&mut self` on the unique `TransactionConsumer` guarantees
+            // exclusive consumer access.
+            let Some((head_idx, head)) = (unsafe { self.inner.queue.peek() }) else {
                 break;
             };
+            let head_is_heap = head.payload.is_heap();
+            let head_offset = head.sample_offset;
+            let head_seq = head.sequence;
+            let head_slot_state = self.inner.queue.slot_states[head_idx].load(Ordering::Acquire);
+            let head_cancelled = decode_slot_state(head_slot_state) == STATE_CANCELLED;
+
+            // Never free a heap payload on the audio thread when `retired` is full.
+            if head_is_heap && self.inner.retired.is_full() {
+                summary.deferred_for_capacity += self.inner.queue.len();
+                break;
+            }
+
+            // Explicit retirement backpressure while stalled (unless already cancelled):
+            // untimed boundary (`offset == 0`) transactions defer cleanly to the next block;
+            // timed (`offset > 0`) transactions fall through and expire explicitly.
+            let stalled = self.inner.retirement_stalled.load(Ordering::Acquire)
+                || self.inner.retired.is_full();
+            if stalled && !head_cancelled && head_offset == 0 {
+                summary.deferred_for_capacity += self.inner.queue.len();
+                break;
+            }
+
+            // Single atomic decision between concurrent `cancel(head_seq)` and
+            // audio-thread consumption (`QUEUED -> CLAIMED`).
+            let queued = encode_slot_state(head_seq, STATE_QUEUED);
+            let claimed = encode_slot_state(head_seq, STATE_CLAIMED);
+            let was_cancelled = match self.inner.queue.slot_states[head_idx].compare_exchange(
+                queued,
+                claimed,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => false,
+                Err(actual) => decode_slot_state(actual) == STATE_CANCELLED,
+            };
+
+            // SAFETY: `&mut self` on the unique `TransactionConsumer` guarantees
+            // exclusive consumer access. `pop` clears `slot_states[head_idx]`
+            // to `STATE_EMPTY` before advancing `head`.
+            let Some(tx) = (unsafe { self.inner.queue.pop() }) else {
+                break;
+            };
+            drained += 1;
             let ret_payload = |payload: TransactionPayload| {
                 if let TransactionPayload::Heap(boxed) = payload {
-                    let _ = self.retired.push(boxed);
+                    let _ = self.inner.retired.push(boxed);
                 }
             };
 
-            // Atomic cancel check before any state mutation.
-            if self.cancelled_sequence.load(Ordering::Acquire) == tx.sequence
-                && self
-                    .cancelled_sequence
-                    .compare_exchange(tx.sequence, 0, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
+            // 1. Atomic cancellation resolution.
+            if was_cancelled {
                 ret_payload(tx.payload);
                 summary.cancelled += 1;
-                self.cancelled_count.fetch_add(1, Ordering::Release);
-                let _ = self.receipts.push(TransactionReceipt {
+                self.inner.cancelled_count.fetch_add(1, Ordering::Release);
+                let _ = self.inner.receipts.push(TransactionReceipt {
                     sequence: tx.sequence,
                     outcome: TransactionOutcome::Cancelled,
                 });
                 continue;
             }
 
-            // Stale generation or duplicate/non-monotonic sequence check.
-            let last_seq = self.last_applied_sequence.load(Ordering::Acquire);
+            // 2. Stale generation or duplicate/non-monotonic sequence check.
+            let last_seq = self.inner.last_applied_sequence.load(Ordering::Acquire);
             if tx.plan_generation != current_plan_generation || tx.sequence <= last_seq {
                 ret_payload(tx.payload);
                 summary.rejected_stale += 1;
-                self.rejected_stale.fetch_add(1, Ordering::Release);
-                let _ = self.receipts.push(TransactionReceipt {
+                self.inner.rejected_stale.fetch_add(1, Ordering::Release);
+                let _ = self.inner.receipts.push(TransactionReceipt {
                     sequence: tx.sequence,
                     outcome: TransactionOutcome::Stale,
                 });
                 continue;
             }
 
-            // Strict sample offset check (no silent clamping).
-            let valid_offset = if block_frames == 0 {
-                tx.sample_offset == 0
-            } else {
-                (tx.sample_offset as usize) < block_frames
-            };
-            if !valid_offset {
+            // 3. Timed edits (`offset > 0`) are bound to their intended block
+            //    and expire explicitly if stalled or deferred past it.
+            if tx.sample_offset > 0 && (stalled || tx.submitted_block < current_block) {
+                ret_payload(tx.payload);
+                summary.rejected_expired += 1;
+                self.inner.rejected_refused.fetch_add(1, Ordering::Release);
+                let _ = self.inner.receipts.push(TransactionReceipt {
+                    sequence: tx.sequence,
+                    outcome: TransactionOutcome::Rejected,
+                });
+                continue;
+            }
+
+            // 4. Strict sample offset check (`offset < block_frames`; no silent clamping).
+            if (tx.sample_offset as usize) >= block_frames {
                 ret_payload(tx.payload);
                 summary.rejected_invalid += 1;
-                self.rejected_invalid.fetch_add(1, Ordering::Release);
-                let _ = self.receipts.push(TransactionReceipt {
+                self.inner.rejected_invalid.fetch_add(1, Ordering::Release);
+                let _ = self.inner.receipts.push(TransactionReceipt {
                     sequence: tx.sequence,
                     outcome: TransactionOutcome::Invalid,
                 });
@@ -448,17 +799,32 @@ impl ParameterTransactionRing {
             }
 
             let edits_slice = tx.payload.as_slice();
+
+            // 5. Pre-reject non-finite edit values before staging.
+            if edits_slice.iter().any(|e| !e.value.is_finite()) {
+                ret_payload(tx.payload);
+                summary.rejected_invalid += 1;
+                self.inner.rejected_invalid.fetch_add(1, Ordering::Release);
+                let _ = self.inner.receipts.push(TransactionReceipt {
+                    sequence: tx.sequence,
+                    outcome: TransactionOutcome::Invalid,
+                });
+                continue;
+            }
+
+            // 6. Exact all-or-nothing scratch capacity check.
             if out.capacity().saturating_sub(out.len()) < edits_slice.len() {
                 ret_payload(tx.payload);
                 summary.rejected_invalid += 1;
-                self.rejected_invalid.fetch_add(1, Ordering::Release);
-                let _ = self.receipts.push(TransactionReceipt {
+                self.inner.rejected_invalid.fetch_add(1, Ordering::Release);
+                let _ = self.inner.receipts.push(TransactionReceipt {
                     sequence: tx.sequence,
                     outcome: TransactionOutcome::Capacity,
                 });
                 continue;
             }
 
+            // 7. Stage transaction and reserve its terminal receipt slot.
             for (idx, &edit) in edits_slice.iter().enumerate() {
                 out.push(ScheduledParameterEdit {
                     sample_offset: tx.sample_offset,
@@ -470,17 +836,171 @@ impl ParameterTransactionRing {
                 summary.applied_edits += 1;
             }
             ret_payload(tx.payload);
-            self.last_applied_sequence
+            self.pending_staged_receipts += 1;
+            self.inner
+                .last_applied_sequence
                 .store(tx.sequence, Ordering::Release);
             summary.applied_transactions += 1;
-            self.accepted_transactions.fetch_add(1, Ordering::Release);
-            let _ = self.receipts.push(TransactionReceipt {
-                sequence: tx.sequence,
-                outcome: TransactionOutcome::Applied,
-            });
         }
 
+        // Advance block epoch so any timed edits remaining deferred in the queue
+        // are recognized as expired on subsequent blocks.
+        self.inner.block_epoch.fetch_add(1, Ordering::Release);
         summary
+    }
+
+    /// Audio-thread helper: apply an atomic batch and emit its single terminal
+    /// receipt (`Applied` on commit, or the failure `TransactionOutcome`),
+    /// releasing its reserved receipt slot.
+    pub fn apply_atomic_batch_with_receipt(
+        &mut self,
+        plan: &mut ExecutionPlan,
+        sequence: u64,
+        edits: &[ParameterEdit],
+        rollback: &mut Vec<(NodeId, u32, f32)>,
+    ) -> TransactionOutcome {
+        let outcome = match ParameterTransactionRing::apply_atomic_batch(plan, edits, rollback) {
+            Ok(()) => TransactionOutcome::Applied,
+            Err(err) => err,
+        };
+        let _ = self.record_commit_outcome(sequence, outcome);
+        outcome
+    }
+}
+
+/// Bounded lock-free SPSC parameter transaction ring owning both endpoints.
+///
+/// `Send`, `!Sync`, and `!Clone`: for cross-thread control/audio ownership,
+/// call [`Self::split`] to obtain the dedicated [`TransactionProducer`] and
+/// [`TransactionConsumer`] endpoints. Single-owner callers (tests, offline
+/// drivers) may call the `&mut self` delegating methods directly.
+///
+/// ```compile_fail
+/// use manifold_native::parameter_transactions::ParameterTransactionRing;
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<ParameterTransactionRing>();
+/// ```
+///
+/// ```compile_fail
+/// use manifold_native::parameter_transactions::ParameterTransactionRing;
+/// fn assert_clone<T: Clone>() {}
+/// assert_clone::<ParameterTransactionRing>();
+/// ```
+pub struct ParameterTransactionRing {
+    producer: TransactionProducer,
+    consumer: TransactionConsumer,
+}
+
+impl Default for ParameterTransactionRing {
+    fn default() -> Self {
+        Self::new(DEFAULT_TRANSACTION_CAPACITY)
+    }
+}
+
+impl ParameterTransactionRing {
+    pub fn new(capacity: usize) -> Self {
+        Self::with_limits(capacity, DEFAULT_MAX_ENTRIES)
+    }
+
+    pub fn with_limits(capacity: usize, max_entries: usize) -> Self {
+        Self::with_limits_and_drain(capacity, max_entries, DEFAULT_MAX_DRAIN_PER_BLOCK)
+    }
+
+    pub fn with_limits_and_drain(
+        capacity: usize,
+        max_entries: usize,
+        max_drain_per_block: usize,
+    ) -> Self {
+        let inner = Arc::new(RingInner::new(capacity, max_entries, max_drain_per_block));
+        let producer = TransactionProducer {
+            inner: Arc::clone(&inner),
+            _not_sync: PhantomData,
+        };
+        let consumer = TransactionConsumer {
+            inner,
+            pending_staged_receipts: 0,
+            _not_sync: PhantomData,
+        };
+        Self { producer, consumer }
+    }
+
+    /// Split into exclusive, non-`Sync`, non-`Clone` control-thread producer
+    /// and audio-thread consumer endpoints.
+    pub fn split(self) -> (TransactionProducer, TransactionConsumer) {
+        (self.producer, self.consumer)
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.producer.capacity()
+    }
+
+    pub fn max_entries(&self) -> usize {
+        self.producer.max_entries()
+    }
+
+    pub fn set_retirement_stalled(&mut self, stalled: bool) {
+        self.producer.set_retirement_stalled(stalled);
+    }
+
+    pub fn reclaim_retired(&mut self) -> usize {
+        self.producer.reclaim_retired()
+    }
+
+    pub fn cancel(&mut self, sequence: u64) -> bool {
+        self.producer.cancel(sequence)
+    }
+
+    pub fn pop_receipt(&mut self) -> Option<TransactionReceipt> {
+        self.producer.pop_receipt()
+    }
+
+    pub fn record_commit_outcome(&mut self, sequence: u64, outcome: TransactionOutcome) -> bool {
+        self.consumer.record_commit_outcome(sequence, outcome)
+    }
+
+    pub fn submit_single(
+        &mut self,
+        plan_generation: u64,
+        sample_offset: u32,
+        edit: ParameterEdit,
+    ) -> Result<u64, SubmitError> {
+        self.producer
+            .submit_single(plan_generation, sample_offset, edit)
+    }
+
+    pub fn submit_batch(
+        &mut self,
+        plan_generation: u64,
+        sample_offset: u32,
+        edits: &[ParameterEdit],
+    ) -> Result<u64, SubmitError> {
+        self.producer
+            .submit_batch(plan_generation, sample_offset, edits)
+    }
+
+    pub fn submit_with_sequence(
+        &mut self,
+        plan_generation: u64,
+        sequence: u64,
+        sample_offset: u32,
+        edits: &[ParameterEdit],
+    ) -> Result<(), SubmitError> {
+        self.producer
+            .submit_with_sequence(plan_generation, sequence, sample_offset, edits)
+    }
+
+    pub fn stats(&mut self) -> TransactionStats {
+        self.producer.stats()
+    }
+
+    pub fn drain_for_block(
+        &mut self,
+        current_plan_generation: u64,
+        block_frames: usize,
+        out: &mut Vec<ScheduledParameterEdit>,
+    ) -> DrainSummary {
+        self.consumer
+            .drain_for_block(current_plan_generation, block_frames, out)
     }
 
     /// Audio-thread helper: apply an atomic slice of edits belonging to one
@@ -493,7 +1013,6 @@ impl ParameterTransactionRing {
         rollback: &mut Vec<(NodeId, u32, f32)>,
     ) -> Result<(), TransactionOutcome> {
         rollback.clear();
-        // Phase 1: verify every target descriptor exists and record prior values.
         for &edit in edits {
             if !edit.value.is_finite() {
                 return Err(TransactionOutcome::Invalid);
@@ -501,12 +1020,14 @@ impl ParameterTransactionRing {
             let Some(prev) = plan.parameter_target(edit.node, edit.param_id) else {
                 return Err(TransactionOutcome::Invalid);
             };
+            if !plan.validate_parameter(edit.node, edit.param_id, edit.value) {
+                return Err(TransactionOutcome::Rejected);
+            }
             if rollback.len() == rollback.capacity() {
                 return Err(TransactionOutcome::Capacity);
             }
             rollback.push((edit.node, edit.param_id, prev));
         }
-        // Phase 2: apply edits; if any node refuses late, roll back completely.
         for (applied_count, &edit) in edits.iter().enumerate() {
             if !plan.set_parameter(edit.node, edit.param_id, edit.value) {
                 for &(node, param_id, prev) in rollback[..applied_count].iter().rev() {
@@ -520,6 +1041,19 @@ impl ParameterTransactionRing {
         Ok(())
     }
 
+    /// Audio-thread helper: apply an atomic batch and emit its single terminal
+    /// receipt (`Applied` on commit, or the failure `TransactionOutcome`).
+    pub fn apply_atomic_batch_with_receipt(
+        &mut self,
+        plan: &mut ExecutionPlan,
+        sequence: u64,
+        edits: &[ParameterEdit],
+        rollback: &mut Vec<(NodeId, u32, f32)>,
+    ) -> TransactionOutcome {
+        self.consumer
+            .apply_atomic_batch_with_receipt(plan, sequence, edits, rollback)
+    }
+
     /// Audio-thread helper: sort a preallocated scratch buffer containing
     /// merged timeline automation and live transactions without allocation.
     pub fn sort_scheduled(edits: &mut [ScheduledParameterEdit]) {
@@ -531,57 +1065,46 @@ impl ParameterTransactionRing {
 mod tests {
     use super::*;
 
+    fn edit(node: NodeId, value: f32) -> ParameterEdit {
+        ParameterEdit {
+            node,
+            param_id: 0,
+            value,
+        }
+    }
+
+    #[test]
+    fn endpoints_are_send_and_split_transfers_cleanly() {
+        fn assert_send<T: Send>() {}
+        assert_send::<ParameterTransactionRing>();
+        assert_send::<TransactionProducer>();
+        assert_send::<TransactionConsumer>();
+
+        let (mut prod, mut cons) = ParameterTransactionRing::new(4).split();
+        let seq = prod.submit_single(1, 0, edit(1, 0.5)).unwrap();
+        let mut scratch = Vec::with_capacity(8);
+        let summary = cons.drain_for_block(1, 64, &mut scratch);
+        assert_eq!(summary.applied_transactions, 1);
+        assert!(cons.record_commit_outcome(seq, TransactionOutcome::Applied));
+        assert_eq!(
+            prod.pop_receipt(),
+            Some(TransactionReceipt {
+                sequence: seq,
+                outcome: TransactionOutcome::Applied,
+            })
+        );
+    }
+
     #[test]
     fn rejects_stale_generation_duplicate_sequence_and_past_end_offset() {
-        let ring = ParameterTransactionRing::new(8);
-        // Wrong generation (1 != 2)
-        ring.submit_with_sequence(
-            1,
-            1,
-            0,
-            &[ParameterEdit {
-                node: 10,
-                param_id: 0,
-                value: 99.0,
-            }],
-        )
-        .unwrap();
-        // Valid generation (2), sequence 1 at offset 63
-        ring.submit_with_sequence(
-            2,
-            1,
-            63,
-            &[ParameterEdit {
-                node: 1,
-                param_id: 0,
-                value: 0.5,
-            }],
-        )
-        .unwrap();
-        // Duplicate sequence 1
-        ring.submit_with_sequence(
-            2,
-            1,
-            0,
-            &[ParameterEdit {
-                node: 1,
-                param_id: 0,
-                value: 1.0,
-            }],
-        )
-        .unwrap();
-        // Out-of-range offset 64 for 64-frame block
-        ring.submit_with_sequence(
-            2,
-            2,
-            64,
-            &[ParameterEdit {
-                node: 1,
-                param_id: 0,
-                value: 0.75,
-            }],
-        )
-        .unwrap();
+        let mut ring = ParameterTransactionRing::new(8);
+        ring.submit_with_sequence(1, 1, 0, &[edit(10, 99.0)])
+            .unwrap();
+        ring.submit_with_sequence(2, 1, 63, &[edit(1, 0.5)])
+            .unwrap();
+        ring.submit_with_sequence(2, 1, 0, &[edit(1, 1.0)]).unwrap();
+        ring.submit_with_sequence(2, 2, 64, &[edit(1, 0.75)])
+            .unwrap();
 
         let mut scratch = Vec::with_capacity(64);
         let summary = ring.drain_for_block(2, 64, &mut scratch);
@@ -594,43 +1117,381 @@ mod tests {
 
     #[test]
     fn cancel_backpressure_and_overflow_behave_deterministically() {
-        let ring = ParameterTransactionRing::with_limits(1, 2);
-        ring.submit_with_sequence(
-            41,
-            1,
-            0,
-            &[ParameterEdit {
-                node: 1,
-                param_id: 0,
-                value: 0.5,
-            }],
-        )
-        .unwrap();
-        // Capacity-1 second submit returns QueueFull (Busy)
+        let mut ring = ParameterTransactionRing::with_limits(1, 2);
+        ring.submit_with_sequence(41, 1, 0, &[edit(1, 0.5)])
+            .unwrap();
         assert_eq!(
-            ring.submit_with_sequence(
-                41,
-                2,
-                0,
-                &[ParameterEdit {
-                    node: 1,
-                    param_id: 0,
-                    value: 1.0,
-                }],
-            ),
+            ring.submit_with_sequence(41, 2, 0, &[edit(1, 1.0)]),
             Err(SubmitError::QueueFull)
         );
-        // Stall retirement: drain defers without consuming
         ring.set_retirement_stalled(true);
         let mut scratch = Vec::with_capacity(32);
         let s1 = ring.drain_for_block(41, 64, &mut scratch);
         assert_eq!(s1.applied_transactions, 0);
         assert_eq!(s1.deferred_for_capacity, 1);
-        // Cancel before resuming
-        ring.cancel(1);
+        assert!(ring.cancel(1));
+        assert!(!ring.cancel(1), "duplicate cancel must return false");
         ring.set_retirement_stalled(false);
         let s2 = ring.drain_for_block(41, 64, &mut scratch);
         assert_eq!(s2.cancelled, 1);
         assert_eq!(s2.applied_transactions, 0);
+    }
+
+    #[test]
+    fn reserves_receipts_for_staged_work_with_paused_reader() {
+        // new(2) -> receipts capacity = max(2 * 4, 16) = 16.
+        let (mut prod, mut cons) = ParameterTransactionRing::new(2).split();
+        let mut scratch = Vec::with_capacity(16);
+
+        // Fill 15 of 16 receipt slots with prior terminal outcomes while reader is paused.
+        for i in 1..=15u64 {
+            prod.submit_with_sequence(1, i, 0, &[edit(1, 0.5)]).unwrap();
+            scratch.clear();
+            let s = cons.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s.applied_transactions, 1);
+            assert!(cons.record_commit_outcome(i, TransactionOutcome::Applied));
+        }
+
+        // Submit two valid single edits against 1 remaining receipt slot.
+        prod.submit_with_sequence(1, 16, 0, &[edit(1, 0.25)])
+            .unwrap();
+        prod.submit_with_sequence(1, 17, 0, &[edit(1, 0.75)])
+            .unwrap();
+        scratch.clear();
+        let s = cons.drain_for_block(1, 64, &mut scratch);
+        assert_eq!(
+            s.applied_transactions, 1,
+            "only one edit may stage against one free receipt slot"
+        );
+        assert_eq!(s.deferred_for_capacity, 1);
+        assert_eq!(cons.pending_staged_receipts(), 1);
+        assert!(cons.record_commit_outcome(16, TransactionOutcome::Applied));
+        assert_eq!(cons.pending_staged_receipts(), 0);
+
+        // Drain all 16 receipts and confirm zero drops.
+        let mut got = Vec::new();
+        while let Some(r) = prod.pop_receipt() {
+            got.push(r);
+        }
+        assert_eq!(got.len(), 16);
+        assert_eq!(got.last().unwrap().sequence, 16);
+
+        // Now seq 17 can stage and commit cleanly.
+        scratch.clear();
+        let s2 = cons.drain_for_block(1, 64, &mut scratch);
+        assert_eq!(s2.applied_transactions, 1);
+        assert!(cons.record_commit_outcome(17, TransactionOutcome::Applied));
+        assert_eq!(
+            prod.pop_receipt(),
+            Some(TransactionReceipt {
+                sequence: 17,
+                outcome: TransactionOutcome::Applied,
+            })
+        );
+    }
+
+    #[test]
+    fn immediate_rejection_cannot_steal_staged_receipt_slot() {
+        let (mut prod, mut cons) = ParameterTransactionRing::new(2).split();
+        let mut scratch = Vec::with_capacity(16);
+
+        // Leave 1 of 16 receipt slots free.
+        for i in 1..=15u64 {
+            prod.submit_with_sequence(1, i, 0, &[edit(1, 0.5)]).unwrap();
+            scratch.clear();
+            let _ = cons.drain_for_block(1, 64, &mut scratch);
+            assert!(cons.record_commit_outcome(i, TransactionOutcome::Applied));
+        }
+
+        // Valid edit followed by immediate NaN rejection against 1 free slot.
+        prod.submit_with_sequence(1, 16, 0, &[edit(1, 0.5)])
+            .unwrap();
+        prod.submit_with_sequence(1, 17, 0, &[edit(1, f32::NAN)])
+            .unwrap();
+        scratch.clear();
+        let s = cons.drain_for_block(1, 64, &mut scratch);
+        assert_eq!(s.applied_transactions, 1);
+        assert_eq!(
+            s.rejected_invalid, 0,
+            "rejection must not steal staged slot"
+        );
+        assert_eq!(s.deferred_for_capacity, 1);
+        assert!(cons.record_commit_outcome(16, TransactionOutcome::Applied));
+
+        let mut got = Vec::new();
+        while let Some(r) = prod.pop_receipt() {
+            got.push(r);
+        }
+        assert_eq!(got.len(), 16);
+        assert_eq!(got[15].sequence, 16);
+        assert_eq!(got[15].outcome, TransactionOutcome::Applied);
+
+        // Next block processes the deferred NaN rejection cleanly.
+        scratch.clear();
+        let s2 = cons.drain_for_block(1, 64, &mut scratch);
+        assert_eq!(s2.rejected_invalid, 1);
+        assert_eq!(
+            prod.pop_receipt(),
+            Some(TransactionReceipt {
+                sequence: 17,
+                outcome: TransactionOutcome::Invalid,
+            })
+        );
+    }
+
+    #[test]
+    fn timed_edits_expire_across_all_deferral_causes() {
+        // 1. Behind untimed edit during retirement stall.
+        {
+            let mut ring = ParameterTransactionRing::new(8);
+            ring.set_retirement_stalled(true);
+            ring.submit_with_sequence(1, 1, 0, &[edit(1, 0.5)]).unwrap();
+            ring.submit_with_sequence(1, 2, 63, &[edit(1, 0.75)])
+                .unwrap();
+            let mut scratch = Vec::with_capacity(16);
+            let s0 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s0.applied_transactions, 0);
+            assert_eq!(s0.deferred_for_capacity, 2);
+
+            ring.set_retirement_stalled(false);
+            let s1 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s1.applied_transactions, 1);
+            assert_eq!(s1.rejected_expired, 1);
+            assert_eq!(scratch.len(), 1);
+            assert_eq!(scratch[0].sequence, 1);
+            assert!(ring.record_commit_outcome(1, TransactionOutcome::Applied));
+            let r1 = ring.pop_receipt().unwrap();
+            let r2 = ring.pop_receipt().unwrap();
+            assert_eq!(
+                r1,
+                TransactionReceipt {
+                    sequence: 2,
+                    outcome: TransactionOutcome::Rejected,
+                }
+            );
+            assert_eq!(
+                r2,
+                TransactionReceipt {
+                    sequence: 1,
+                    outcome: TransactionOutcome::Applied,
+                }
+            );
+        }
+
+        // 2. Behind max_drain_per_block cap.
+        {
+            let mut ring = ParameterTransactionRing::with_limits_and_drain(8, 64, 1);
+            ring.submit_with_sequence(1, 1, 0, &[edit(1, 0.5)]).unwrap();
+            ring.submit_with_sequence(1, 2, 10, &[edit(1, 0.75)])
+                .unwrap();
+            let mut scratch = Vec::with_capacity(16);
+            let s0 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s0.applied_transactions, 1);
+            assert!(ring.record_commit_outcome(1, TransactionOutcome::Applied));
+            scratch.clear();
+            let s1 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s1.applied_transactions, 0);
+            assert_eq!(s1.rejected_expired, 1);
+            let _ = ring.pop_receipt();
+            assert_eq!(
+                ring.pop_receipt(),
+                Some(TransactionReceipt {
+                    sequence: 2,
+                    outcome: TransactionOutcome::Rejected,
+                })
+            );
+        }
+
+        // 3. Behind full receipts.
+        {
+            let mut ring = ParameterTransactionRing::new(2);
+            let mut scratch = Vec::with_capacity(16);
+            for i in 1..=16u64 {
+                ring.submit_with_sequence(1, i, 0, &[edit(1, 0.5)]).unwrap();
+                scratch.clear();
+                let _ = ring.drain_for_block(1, 64, &mut scratch);
+                assert!(ring.record_commit_outcome(i, TransactionOutcome::Applied));
+            }
+            ring.submit_with_sequence(1, 17, 12, &[edit(1, 0.25)])
+                .unwrap();
+            scratch.clear();
+            let s0 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s0.deferred_for_capacity, 1);
+            while ring.pop_receipt().is_some() {}
+            let s1 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s1.applied_transactions, 0);
+            assert_eq!(s1.rejected_expired, 1);
+            assert_eq!(
+                ring.pop_receipt(),
+                Some(TransactionReceipt {
+                    sequence: 17,
+                    outcome: TransactionOutcome::Rejected,
+                })
+            );
+        }
+
+        // 4. Behind full heap retirement queue.
+        {
+            let mut ring = ParameterTransactionRing::with_limits(2, 64);
+            let batch17: Vec<ParameterEdit> = (0..17).map(|i| edit(i, 0.5)).collect();
+            let mut scratch = Vec::with_capacity(64);
+            // Fill retired queue (capacity 2) while stalled so producer doesn't reclaim.
+            ring.submit_with_sequence(1, 1, 0, &batch17).unwrap();
+            ring.submit_with_sequence(1, 2, 0, &batch17).unwrap();
+            let _ = ring.drain_for_block(1, 64, &mut scratch);
+            assert!(ring.record_commit_outcome(1, TransactionOutcome::Applied));
+            assert!(ring.record_commit_outcome(2, TransactionOutcome::Applied));
+            // Pause reclamation and enqueue a timed heap batch.
+            ring.set_retirement_stalled(true);
+            ring.submit_with_sequence(1, 3, 20, &batch17).unwrap();
+            scratch.clear();
+            let s0 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s0.applied_transactions, 0);
+            assert_eq!(s0.deferred_for_capacity, 1);
+            // Unstall & reclaim retired boxes; on the next block seq 3 must expire.
+            ring.set_retirement_stalled(false);
+            let s1 = ring.drain_for_block(1, 64, &mut scratch);
+            assert_eq!(s1.applied_transactions, 0);
+            assert_eq!(s1.rejected_expired, 1);
+            while let Some(r) = ring.pop_receipt() {
+                if r.sequence == 3 {
+                    assert_eq!(r.outcome, TransactionOutcome::Rejected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_rejects_terminal_invalid_and_unknown_and_has_single_winner() {
+        let mut ring = ParameterTransactionRing::new(8);
+        assert!(!ring.cancel(0));
+        assert!(!ring.cancel(999));
+
+        // Lone Invalid edit immediately transitions to terminal; cancel must return false.
+        ring.submit_with_sequence(1, 1, 64, &[edit(1, 0.5)])
+            .unwrap();
+        let mut scratch = Vec::with_capacity(16);
+        let s = ring.drain_for_block(1, 64, &mut scratch);
+        assert_eq!(s.rejected_invalid, 1);
+        assert_eq!(
+            ring.pop_receipt(),
+            Some(TransactionReceipt {
+                sequence: 1,
+                outcome: TransactionOutcome::Invalid,
+            })
+        );
+        assert!(
+            !ring.cancel(1),
+            "cancel after lone Invalid receipt must return false"
+        );
+
+        // Concurrent cancel vs drain interleaving: every sequence has exactly
+        // one winner (cancel=true <-> Cancelled, cancel=false <-> Applied).
+        let (mut prod, mut cons) = ParameterTransactionRing::new(64).split();
+        let total = 2000u64;
+        let cancel_wins = Arc::new(AtomicU64::new(0));
+        let stage_wins = Arc::new(AtomicU64::new(0));
+        let cancel_wins_c = Arc::clone(&cancel_wins);
+        let stage_wins_c = Arc::clone(&stage_wins);
+
+        std::thread::scope(|scope| {
+            let producer_thread = scope.spawn(move || {
+                let mut cancelled_seqs = Vec::new();
+                let mut not_cancelled_seqs = Vec::new();
+                let mut receipts = Vec::new();
+                for seq in 1..=total {
+                    loop {
+                        while let Some(r) = prod.pop_receipt() {
+                            receipts.push(r);
+                        }
+                        match prod.submit_with_sequence(1, seq, 0, &[edit(1, 0.5)]) {
+                            Ok(()) => break,
+                            Err(SubmitError::QueueFull) => std::thread::yield_now(),
+                            Err(e) => panic!("unexpected submit error: {e:?}"),
+                        }
+                    }
+                    if prod.cancel(seq) {
+                        cancel_wins.fetch_add(1, Ordering::Relaxed);
+                        cancelled_seqs.push(seq);
+                    } else {
+                        not_cancelled_seqs.push(seq);
+                    }
+                }
+                while receipts.len() < total as usize {
+                    while let Some(r) = prod.pop_receipt() {
+                        receipts.push(r);
+                    }
+                    std::thread::yield_now();
+                }
+                (cancelled_seqs, not_cancelled_seqs, receipts)
+            });
+
+            let consumer_thread = scope.spawn(move || {
+                let mut scratch = Vec::with_capacity(128);
+                let mut processed = 0u64;
+                while processed < total {
+                    scratch.clear();
+                    let s = cons.drain_for_block(1, 64, &mut scratch);
+                    for item in &scratch {
+                        assert!(
+                            cons.record_commit_outcome(item.sequence, TransactionOutcome::Applied)
+                        );
+                        stage_wins_c.fetch_add(1, Ordering::Relaxed);
+                    }
+                    processed += (s.applied_transactions + s.cancelled) as u64;
+                    if s.applied_transactions == 0 && s.cancelled == 0 {
+                        std::thread::yield_now();
+                    }
+                }
+            });
+
+            consumer_thread.join().unwrap();
+            let (cancelled_seqs, not_cancelled_seqs, receipts) = producer_thread.join().unwrap();
+            assert_eq!(receipts.len(), total as usize);
+            assert_eq!(
+                cancel_wins_c.load(Ordering::Relaxed) + stage_wins.load(Ordering::Relaxed),
+                total
+            );
+            let map: std::collections::HashMap<u64, TransactionOutcome> = receipts
+                .into_iter()
+                .map(|r| (r.sequence, r.outcome))
+                .collect();
+            assert_eq!(map.len(), total as usize);
+            for seq in cancelled_seqs {
+                assert_eq!(map.get(&seq), Some(&TransactionOutcome::Cancelled));
+            }
+            for seq in not_cancelled_seqs {
+                assert_eq!(map.get(&seq), Some(&TransactionOutcome::Applied));
+            }
+        });
+    }
+
+    #[test]
+    fn heap_batch_is_all_or_nothing_single_edit_fits_last_slot_and_drain_is_bounded() {
+        let mut ring = ParameterTransactionRing::with_limits_and_drain(8, 64, 4);
+        let batch17: Vec<ParameterEdit> = (0..17).map(|i| edit(i, 0.5)).collect();
+        ring.submit_with_sequence(1, 1, 63, &batch17).unwrap();
+        let mut out16 = Vec::with_capacity(16);
+        let s = ring.drain_for_block(1, 64, &mut out16);
+        assert_eq!(s.applied_transactions, 0);
+        assert_eq!(s.rejected_invalid, 1);
+        assert!(out16.is_empty());
+
+        let mut out1 = Vec::with_capacity(1);
+        ring.submit_with_sequence(1, 2, 0, &[edit(1, 0.25)])
+            .unwrap();
+        let s1 = ring.drain_for_block(1, 64, &mut out1);
+        assert_eq!(s1.applied_transactions, 1);
+        assert_eq!(out1.len(), 1);
+        assert!(ring.record_commit_outcome(2, TransactionOutcome::Applied));
+
+        for seq in 3..=10 {
+            ring.submit_with_sequence(99, seq, 0, &[edit(1, 0.1)])
+                .unwrap();
+        }
+        let mut out_flood = Vec::with_capacity(64);
+        let sf = ring.drain_for_block(1, 64, &mut out_flood);
+        assert_eq!(sf.rejected_stale, 4);
+        assert_eq!(sf.deferred_for_capacity, 4);
     }
 }

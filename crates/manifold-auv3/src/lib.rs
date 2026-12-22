@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_char;
 use std::ptr::{self, null, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crossbeam_queue::ArrayQueue;
 use manifold_core::TransportState;
@@ -166,6 +166,7 @@ pub struct ManifoldAuv3 {
     displays: BTreeMap<usize, HostParameterDisplay>,
     presets: Vec<PresetEntry>,
     param_queue: ArrayQueue<PendingParam>,
+    pending_reset: AtomicBool,
     sample_rate_bits: AtomicU64,
     has_audio_input: bool,
     has_midi_output: bool,
@@ -394,7 +395,7 @@ fn encode_midi_out(event: &TimedEvent, port_index: u8) -> Option<ManifoldAuv3Mid
         } => (0xA0 | (channel & 0x0F), note & 0x7F, pressure & 0x7F),
         EventKind::AllNotesOff => (0xB0, 123, 0),
         EventKind::Panic => (0xB0, 120, 0),
-        EventKind::NoteExpression { .. } | EventKind::Control { .. } => return None,
+        _ => return None,
     };
     Some(ManifoldAuv3MidiEvent {
         sample_offset,
@@ -468,6 +469,7 @@ impl ManifoldAuv3 {
             displays,
             presets,
             param_queue: ArrayQueue::new(PARAM_QUEUE_CAP),
+            pending_reset: AtomicBool::new(false),
             sample_rate_bits: AtomicU64::new(48_000.0f64.to_bits()),
             has_audio_input,
             has_midi_output,
@@ -546,6 +548,7 @@ impl ManifoldAuv3 {
 
     fn deallocate_locked(&self) {
         self.core.active.store(false, Ordering::Release);
+        self.pending_reset.store(false, Ordering::Release);
         for slot in [&self.core.current, &self.core.pending] {
             let old = slot.swap(null_mut(), Ordering::AcqRel);
             if !old.is_null() {
@@ -561,15 +564,12 @@ impl ManifoldAuv3 {
         }
     }
 
+    /// Signal the audio render thread to reset processing state before the next
+    /// rendered block. Never dereferences `self.core.current` off the render
+    /// thread so `!Sync` `CustomNode` instances maintain strict exclusive
+    /// audio-thread ownership even if a host invokes `reset` concurrently.
     pub fn reset(&self) {
-        let ptr = self.core.current.load(Ordering::Acquire);
-        if ptr.is_null() {
-            return;
-        }
-        let runtime = unsafe { &mut *ptr };
-        runtime.prepared.processor.reset_processing();
-        runtime.events.clear();
-        runtime.automation.clear();
+        self.pending_reset.store(true, Ordering::Release);
     }
 
     /// Real-time audio callback: zero locks, zero heap allocations.
@@ -597,6 +597,11 @@ impl ManifoldAuv3 {
             return None;
         }
         let runtime = unsafe { &mut *ptr };
+        if self.pending_reset.swap(false, Ordering::AcqRel) {
+            runtime.prepared.processor.reset_processing();
+            runtime.events.clear();
+            runtime.automation.clear();
+        }
         if frames == 0 {
             return Some(0);
         }

@@ -1407,6 +1407,7 @@ impl IAudioProcessorTrait for GraphProcessor {
             self.live_routes.apply(&mut runtime.prepared.processor)
             && accepted
         {
+            self.record_published_runtime_meta(runtime);
             self.published_generation
                 .store(generation, Ordering::Release);
         }
