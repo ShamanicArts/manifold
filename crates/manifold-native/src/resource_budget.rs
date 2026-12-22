@@ -1,0 +1,698 @@
+//! Checked aggregate resource admission accounting and high-water telemetry.
+//!
+//! Off-audio control and preparation paths charge every bounded runtime
+//! resource together using strictly checked arithmetic (`checked_add` /
+//! `checked_mul`):
+//! - decoded assets (PCM samples, wavetables, IRs, partial tables)
+//! - voice counts and voice state storage
+//! - graph signal buffers
+//! - Plugin Delay Compensation (PDC) aligner rings
+//! - event / automation scratch queues
+//! - script VM reachable heap
+//! - retained retired generations awaiting reclamation
+//!
+//! Exceeding any per-instance or aggregate limit — or triggering arithmetic
+//! overflow — rejects the candidate **before publication** without mutating
+//! active ledger state. Hosts supply explicit [`ResourceLimits`] rather than
+//! relying on hardcoded production guesses.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+/// Category of a bounded runtime resource checked by [`ResourceLedger`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceCategory {
+    TotalBytes,
+    DecodedResourcesBytes,
+    Voices,
+    VoiceStateBytes,
+    GraphBufferBytes,
+    PdcAlignerBytes,
+    EventAndScratchBytes,
+    ScriptHeapBytes,
+    RetainedGenerations,
+    RetainedGenerationsBytes,
+}
+
+impl ResourceCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TotalBytes => "total_bytes",
+            Self::DecodedResourcesBytes => "decoded_resources_bytes",
+            Self::Voices => "voices",
+            Self::VoiceStateBytes => "voice_state_bytes",
+            Self::GraphBufferBytes => "graph_buffer_bytes",
+            Self::PdcAlignerBytes => "pdc_aligner_bytes",
+            Self::EventAndScratchBytes => "event_and_scratch_bytes",
+            Self::ScriptHeapBytes => "script_heap_bytes",
+            Self::RetainedGenerations => "retained_generations",
+            Self::RetainedGenerationsBytes => "retained_generations_bytes",
+        }
+    }
+}
+
+/// Complete checked resource footprint for one device/graph instance (or an
+/// aggregate sum across instances).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceCharge {
+    pub decoded_resources_bytes: usize,
+    pub voices: usize,
+    pub voice_state_bytes: usize,
+    pub graph_buffer_bytes: usize,
+    pub pdc_aligner_bytes: usize,
+    pub event_and_scratch_bytes: usize,
+    pub script_heap_bytes: usize,
+    pub retained_generations: usize,
+    pub retained_generations_bytes: usize,
+}
+
+impl ResourceCharge {
+    /// Checked sum of every byte-denominated category in this charge.
+    pub fn checked_total_bytes(&self) -> Result<usize, ResourceBudgetError> {
+        self.decoded_resources_bytes
+            .checked_add(self.voice_state_bytes)
+            .and_then(|v| v.checked_add(self.graph_buffer_bytes))
+            .and_then(|v| v.checked_add(self.pdc_aligner_bytes))
+            .and_then(|v| v.checked_add(self.event_and_scratch_bytes))
+            .and_then(|v| v.checked_add(self.script_heap_bytes))
+            .and_then(|v| v.checked_add(self.retained_generations_bytes))
+            .ok_or(ResourceBudgetError::ArithmeticOverflow)
+    }
+
+    /// Checked component-wise sum of two charges.
+    pub fn checked_add(self, rhs: Self) -> Result<Self, ResourceBudgetError> {
+        let sum = Self {
+            decoded_resources_bytes: self
+                .decoded_resources_bytes
+                .checked_add(rhs.decoded_resources_bytes)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            voices: self
+                .voices
+                .checked_add(rhs.voices)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            voice_state_bytes: self
+                .voice_state_bytes
+                .checked_add(rhs.voice_state_bytes)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            graph_buffer_bytes: self
+                .graph_buffer_bytes
+                .checked_add(rhs.graph_buffer_bytes)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            pdc_aligner_bytes: self
+                .pdc_aligner_bytes
+                .checked_add(rhs.pdc_aligner_bytes)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            event_and_scratch_bytes: self
+                .event_and_scratch_bytes
+                .checked_add(rhs.event_and_scratch_bytes)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            script_heap_bytes: self
+                .script_heap_bytes
+                .checked_add(rhs.script_heap_bytes)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            retained_generations: self
+                .retained_generations
+                .checked_add(rhs.retained_generations)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+            retained_generations_bytes: self
+                .retained_generations_bytes
+                .checked_add(rhs.retained_generations_bytes)
+                .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+        };
+        let _ = sum.checked_total_bytes()?;
+        Ok(sum)
+    }
+
+    /// Component-wise maximum used to maintain high-water telemetry.
+    fn merge_max(&mut self, other: Self) {
+        self.decoded_resources_bytes = self
+            .decoded_resources_bytes
+            .max(other.decoded_resources_bytes);
+        self.voices = self.voices.max(other.voices);
+        self.voice_state_bytes = self.voice_state_bytes.max(other.voice_state_bytes);
+        self.graph_buffer_bytes = self.graph_buffer_bytes.max(other.graph_buffer_bytes);
+        self.pdc_aligner_bytes = self.pdc_aligner_bytes.max(other.pdc_aligner_bytes);
+        self.event_and_scratch_bytes = self
+            .event_and_scratch_bytes
+            .max(other.event_and_scratch_bytes);
+        self.script_heap_bytes = self.script_heap_bytes.max(other.script_heap_bytes);
+        self.retained_generations = self.retained_generations.max(other.retained_generations);
+        self.retained_generations_bytes = self
+            .retained_generations_bytes
+            .max(other.retained_generations_bytes);
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "totalBytes": self.checked_total_bytes().ok(),
+            "decodedResourcesBytes": self.decoded_resources_bytes,
+            "voices": self.voices,
+            "voiceStateBytes": self.voice_state_bytes,
+            "graphBufferBytes": self.graph_buffer_bytes,
+            "pdcAlignerBytes": self.pdc_aligner_bytes,
+            "eventAndScratchBytes": self.event_and_scratch_bytes,
+            "scriptHeapBytes": self.script_heap_bytes,
+            "retainedGenerations": self.retained_generations,
+            "retainedGenerationsBytes": self.retained_generations_bytes,
+        })
+    }
+}
+
+/// Host-configured admission ceilings (per-instance or aggregate).
+/// `None` leaves a specific sub-category bounded only by `max_total_bytes`
+/// (and checked `usize` arithmetic).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResourceLimits {
+    pub max_total_bytes: usize,
+    pub max_decoded_resources_bytes: Option<usize>,
+    pub max_voices: Option<usize>,
+    pub max_voice_state_bytes: Option<usize>,
+    pub max_graph_buffer_bytes: Option<usize>,
+    pub max_pdc_aligner_bytes: Option<usize>,
+    pub max_event_and_scratch_bytes: Option<usize>,
+    pub max_script_heap_bytes: Option<usize>,
+    pub max_retained_generations: Option<usize>,
+    pub max_retained_generations_bytes: Option<usize>,
+}
+
+impl ResourceLimits {
+    /// Explicit total-byte budget with optional per-category refinements.
+    pub const fn with_total_bytes(max_total_bytes: usize) -> Self {
+        Self {
+            max_total_bytes,
+            max_decoded_resources_bytes: None,
+            max_voices: None,
+            max_voice_state_bytes: None,
+            max_graph_buffer_bytes: None,
+            max_pdc_aligner_bytes: None,
+            max_event_and_scratch_bytes: None,
+            max_script_heap_bytes: None,
+            max_retained_generations: None,
+            max_retained_generations_bytes: None,
+        }
+    }
+
+    /// Unbounded except for checked `usize` overflow (for diagnostics/tests).
+    pub const fn unlimited() -> Self {
+        Self::with_total_bytes(usize::MAX)
+    }
+
+    pub const fn max_decoded_resources_bytes(mut self, limit: usize) -> Self {
+        self.max_decoded_resources_bytes = Some(limit);
+        self
+    }
+
+    pub const fn max_voices(mut self, limit: usize) -> Self {
+        self.max_voices = Some(limit);
+        self
+    }
+
+    pub const fn max_voice_state_bytes(mut self, limit: usize) -> Self {
+        self.max_voice_state_bytes = Some(limit);
+        self
+    }
+
+    pub const fn max_graph_buffer_bytes(mut self, limit: usize) -> Self {
+        self.max_graph_buffer_bytes = Some(limit);
+        self
+    }
+
+    pub const fn max_pdc_aligner_bytes(mut self, limit: usize) -> Self {
+        self.max_pdc_aligner_bytes = Some(limit);
+        self
+    }
+
+    pub const fn max_event_and_scratch_bytes(mut self, limit: usize) -> Self {
+        self.max_event_and_scratch_bytes = Some(limit);
+        self
+    }
+
+    pub const fn max_script_heap_bytes(mut self, limit: usize) -> Self {
+        self.max_script_heap_bytes = Some(limit);
+        self
+    }
+
+    pub const fn max_retained_generations(mut self, limit: usize) -> Self {
+        self.max_retained_generations = Some(limit);
+        self
+    }
+
+    pub const fn max_retained_generations_bytes(mut self, limit: usize) -> Self {
+        self.max_retained_generations_bytes = Some(limit);
+        self
+    }
+
+    fn check(&self, charge: &ResourceCharge) -> Result<(), (ResourceCategory, usize, usize)> {
+        let total = charge.checked_total_bytes().map_err(|_| {
+            (
+                ResourceCategory::TotalBytes,
+                usize::MAX,
+                self.max_total_bytes,
+            )
+        })?;
+        if total > self.max_total_bytes {
+            return Err((ResourceCategory::TotalBytes, total, self.max_total_bytes));
+        }
+        let checks = [
+            (
+                ResourceCategory::DecodedResourcesBytes,
+                charge.decoded_resources_bytes,
+                self.max_decoded_resources_bytes,
+            ),
+            (ResourceCategory::Voices, charge.voices, self.max_voices),
+            (
+                ResourceCategory::VoiceStateBytes,
+                charge.voice_state_bytes,
+                self.max_voice_state_bytes,
+            ),
+            (
+                ResourceCategory::GraphBufferBytes,
+                charge.graph_buffer_bytes,
+                self.max_graph_buffer_bytes,
+            ),
+            (
+                ResourceCategory::PdcAlignerBytes,
+                charge.pdc_aligner_bytes,
+                self.max_pdc_aligner_bytes,
+            ),
+            (
+                ResourceCategory::EventAndScratchBytes,
+                charge.event_and_scratch_bytes,
+                self.max_event_and_scratch_bytes,
+            ),
+            (
+                ResourceCategory::ScriptHeapBytes,
+                charge.script_heap_bytes,
+                self.max_script_heap_bytes,
+            ),
+            (
+                ResourceCategory::RetainedGenerations,
+                charge.retained_generations,
+                self.max_retained_generations,
+            ),
+            (
+                ResourceCategory::RetainedGenerationsBytes,
+                charge.retained_generations_bytes,
+                self.max_retained_generations_bytes,
+            ),
+        ];
+        for (category, requested, limit) in checks {
+            if let Some(limit) = limit
+                && requested > limit
+            {
+                return Err((category, requested, limit));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Errors returned when resource admission fails before publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceBudgetError {
+    ArithmeticOverflow,
+    DuplicateInstance(u64),
+    UnknownInstance(u64),
+    ReplacementAlreadyStaged(u64),
+    NoStagedReplacement(u64),
+    PerInstanceLimitExceeded {
+        instance_id: u64,
+        category: ResourceCategory,
+        requested: usize,
+        limit: usize,
+    },
+    AggregateLimitExceeded {
+        instance_id: u64,
+        category: ResourceCategory,
+        requested: usize,
+        limit: usize,
+    },
+}
+
+/// High-water marks observed across the lifetime of a [`ResourceLedger`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceHighWater {
+    pub peak_total_bytes: usize,
+    pub peak_per_category: ResourceCharge,
+    pub peak_active_instances: usize,
+    pub admitted_count: u64,
+    pub rejected_count: u64,
+}
+
+impl ResourceHighWater {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "peakTotalBytes": self.peak_total_bytes,
+            "peakPerCategory": self.peak_per_category.to_json(),
+            "peakActiveInstances": self.peak_active_instances,
+            "admittedCount": self.admitted_count,
+            "rejectedCount": self.rejected_count,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct InstanceEntry {
+    active: ResourceCharge,
+    staged_candidate: Option<ResourceCharge>,
+    retired_generation: Option<ResourceCharge>,
+}
+
+impl InstanceEntry {
+    fn checked_combined(&self) -> Result<ResourceCharge, ResourceBudgetError> {
+        let mut total = self.active;
+        if let Some(candidate) = self.staged_candidate {
+            total = total.checked_add(candidate)?;
+        }
+        if let Some(retired) = self.retired_generation {
+            let retired_bytes = retired.checked_total_bytes()?;
+            let retained = ResourceCharge {
+                retained_generations: 1usize
+                    .checked_add(retired.retained_generations)
+                    .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
+                retained_generations_bytes: retired_bytes,
+                ..ResourceCharge::default()
+            };
+            total = total.checked_add(retained)?;
+        }
+        Ok(total)
+    }
+}
+
+/// Authoritative off-audio admission ledger enforcing per-instance and
+/// aggregate checked resource limits across live devices and replacements.
+#[derive(Clone, Debug)]
+pub struct ResourceLedger {
+    per_instance: ResourceLimits,
+    aggregate: ResourceLimits,
+    instances: BTreeMap<u64, InstanceEntry>,
+    high_water: ResourceHighWater,
+}
+
+impl ResourceLedger {
+    pub fn new(per_instance: ResourceLimits, aggregate: ResourceLimits) -> Self {
+        Self {
+            per_instance,
+            aggregate,
+            instances: BTreeMap::new(),
+            high_water: ResourceHighWater::default(),
+        }
+    }
+
+    pub fn per_instance_limits(&self) -> ResourceLimits {
+        self.per_instance
+    }
+
+    pub fn aggregate_limits(&self) -> ResourceLimits {
+        self.aggregate
+    }
+
+    pub fn high_water(&self) -> &ResourceHighWater {
+        &self.high_water
+    }
+
+    pub fn active_instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    /// Current checked aggregate charge across all admitted instances (including
+    /// any staged candidates and un-reclaimed retired generations).
+    pub fn current_aggregate(&self) -> Result<ResourceCharge, ResourceBudgetError> {
+        let mut sum = ResourceCharge::default();
+        for entry in self.instances.values() {
+            sum = sum.checked_add(entry.checked_combined()?)?;
+        }
+        Ok(sum)
+    }
+
+    /// Admit a brand-new instance before publishing it to audio. On any error,
+    /// the ledger state is untouched (except `rejected_count`).
+    pub fn admit(
+        &mut self,
+        instance_id: u64,
+        charge: ResourceCharge,
+    ) -> Result<ResourceCharge, ResourceBudgetError> {
+        if self.instances.contains_key(&instance_id) {
+            self.high_water.rejected_count += 1;
+            return Err(ResourceBudgetError::DuplicateInstance(instance_id));
+        }
+        if let Err(err) = self.validate_candidate(instance_id, charge, None) {
+            self.high_water.rejected_count += 1;
+            return Err(err);
+        }
+        self.instances.insert(
+            instance_id,
+            InstanceEntry {
+                active: charge,
+                staged_candidate: None,
+                retired_generation: None,
+            },
+        );
+        self.record_admission()
+    }
+
+    /// Stage a replacement graph/controller candidate for an existing instance.
+    /// Charges the active instance AND the staged candidate AND accounts for
+    /// the retiring generation before allowing the swap to proceed.
+    pub fn stage_replacement(
+        &mut self,
+        instance_id: u64,
+        candidate: ResourceCharge,
+    ) -> Result<ResourceCharge, ResourceBudgetError> {
+        let Some(&existing) = self.instances.get(&instance_id) else {
+            self.high_water.rejected_count += 1;
+            return Err(ResourceBudgetError::UnknownInstance(instance_id));
+        };
+        if existing.staged_candidate.is_some() {
+            self.high_water.rejected_count += 1;
+            return Err(ResourceBudgetError::ReplacementAlreadyStaged(instance_id));
+        }
+        let retired_bytes = match existing.active.checked_total_bytes() {
+            Ok(b) => b,
+            Err(err) => {
+                self.high_water.rejected_count += 1;
+                return Err(err);
+            }
+        };
+        let peak_instance = match candidate.checked_add(ResourceCharge {
+            retained_generations: 1,
+            retained_generations_bytes: retired_bytes,
+            ..ResourceCharge::default()
+        }) {
+            Ok(c) => c,
+            Err(err) => {
+                self.high_water.rejected_count += 1;
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.validate_candidate(instance_id, peak_instance, Some(instance_id)) {
+            self.high_water.rejected_count += 1;
+            return Err(err);
+        }
+        let entry = self
+            .instances
+            .get_mut(&instance_id)
+            .expect("instance exists");
+        entry.staged_candidate = Some(candidate);
+        self.record_admission()
+    }
+
+    /// Move a staged candidate to active and record the previous plan as
+    /// retired (still charged until [`Self::reclaim_retired`] is called once
+    /// dropped off the audio thread).
+    pub fn commit_swap(&mut self, instance_id: u64) -> Result<ResourceCharge, ResourceBudgetError> {
+        let entry = self
+            .instances
+            .get_mut(&instance_id)
+            .ok_or(ResourceBudgetError::UnknownInstance(instance_id))?;
+        let candidate = entry
+            .staged_candidate
+            .take()
+            .ok_or(ResourceBudgetError::NoStagedReplacement(instance_id))?;
+        let previous = std::mem::replace(&mut entry.active, candidate);
+        entry.retired_generation = Some(previous);
+        self.refresh_high_water()
+    }
+
+    /// Drop the retired generation charge after the host has reclaimed it off
+    /// the audio thread.
+    pub fn reclaim_retired(
+        &mut self,
+        instance_id: u64,
+    ) -> Result<ResourceCharge, ResourceBudgetError> {
+        let entry = self
+            .instances
+            .get_mut(&instance_id)
+            .ok_or(ResourceBudgetError::UnknownInstance(instance_id))?;
+        entry.retired_generation = None;
+        self.current_aggregate()
+    }
+
+    /// Cancel a staged replacement that was never published.
+    pub fn abort_replacement(
+        &mut self,
+        instance_id: u64,
+    ) -> Result<ResourceCharge, ResourceBudgetError> {
+        let entry = self
+            .instances
+            .get_mut(&instance_id)
+            .ok_or(ResourceBudgetError::UnknownInstance(instance_id))?;
+        entry.staged_candidate = None;
+        self.current_aggregate()
+    }
+
+    /// Release all charges for a closed/revoked instance after reclamation.
+    pub fn release(&mut self, instance_id: u64) -> Result<ResourceCharge, ResourceBudgetError> {
+        if self.instances.remove(&instance_id).is_none() {
+            return Err(ResourceBudgetError::UnknownInstance(instance_id));
+        }
+        self.current_aggregate()
+    }
+
+    fn validate_candidate(
+        &self,
+        instance_id: u64,
+        candidate_total: ResourceCharge,
+        replacing_instance: Option<u64>,
+    ) -> Result<(), ResourceBudgetError> {
+        let _ = candidate_total.checked_total_bytes()?;
+        if let Err((category, requested, limit)) = self.per_instance.check(&candidate_total) {
+            return Err(ResourceBudgetError::PerInstanceLimitExceeded {
+                instance_id,
+                category,
+                requested,
+                limit,
+            });
+        }
+        let mut aggregate = candidate_total;
+        for (&id, entry) in &self.instances {
+            if replacing_instance == Some(id) {
+                continue;
+            }
+            aggregate = aggregate.checked_add(entry.checked_combined()?)?;
+        }
+        if let Err((category, requested, limit)) = self.aggregate.check(&aggregate) {
+            return Err(ResourceBudgetError::AggregateLimitExceeded {
+                instance_id,
+                category,
+                requested,
+                limit,
+            });
+        }
+        Ok(())
+    }
+
+    fn record_admission(&mut self) -> Result<ResourceCharge, ResourceBudgetError> {
+        self.high_water.admitted_count += 1;
+        self.refresh_high_water()
+    }
+
+    fn refresh_high_water(&mut self) -> Result<ResourceCharge, ResourceBudgetError> {
+        let aggregate = self.current_aggregate()?;
+        let total_bytes = aggregate.checked_total_bytes()?;
+        self.high_water.peak_total_bytes = self.high_water.peak_total_bytes.max(total_bytes);
+        self.high_water.peak_per_category.merge_max(aggregate);
+        self.high_water.peak_active_instances = self
+            .high_water
+            .peak_active_instances
+            .max(self.instances.len());
+        Ok(aggregate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_arithmetic_rejects_overflow_without_mutating_ledger() {
+        let mut ledger =
+            ResourceLedger::new(ResourceLimits::unlimited(), ResourceLimits::unlimited());
+        let overflow = ResourceCharge {
+            decoded_resources_bytes: usize::MAX,
+            pdc_aligner_bytes: 16,
+            ..ResourceCharge::default()
+        };
+        assert_eq!(
+            ledger.admit(1, overflow),
+            Err(ResourceBudgetError::ArithmeticOverflow)
+        );
+        assert_eq!(ledger.active_instance_count(), 0);
+        assert_eq!(ledger.high_water().rejected_count, 1);
+        assert_eq!(ledger.high_water().admitted_count, 0);
+    }
+
+    #[test]
+    fn enforces_per_instance_aggregate_and_retained_generation_bounds() {
+        let per_instance = ResourceLimits::with_total_bytes(4 * 1024 * 1024)
+            .max_voices(32)
+            .max_pdc_aligner_bytes(1024 * 1024)
+            .max_retained_generations(1);
+        let aggregate = ResourceLimits::with_total_bytes(6 * 1024 * 1024)
+            .max_voices(48)
+            .max_retained_generations(2);
+        let mut ledger = ResourceLedger::new(per_instance, aggregate);
+
+        let dev1 = ResourceCharge {
+            decoded_resources_bytes: 512 * 1024,
+            voices: 16,
+            voice_state_bytes: 64 * 1024,
+            graph_buffer_bytes: 128 * 1024,
+            pdc_aligner_bytes: 256 * 1024,
+            event_and_scratch_bytes: 32 * 1024,
+            script_heap_bytes: 512 * 1024,
+            ..ResourceCharge::default()
+        };
+        let agg1 = ledger.admit(1, dev1).unwrap();
+        assert_eq!(agg1.checked_total_bytes().unwrap(), 1_504 * 1024);
+
+        // Second device fits in per-instance AND aggregate.
+        let dev2 = ResourceCharge {
+            voices: 24,
+            graph_buffer_bytes: 512 * 1024,
+            script_heap_bytes: 1024 * 1024,
+            ..ResourceCharge::default()
+        };
+        let agg2 = ledger.admit(2, dev2).unwrap();
+        assert_eq!(agg2.voices, 40);
+
+        // Third device breaches aggregate voices (40 + 16 = 56 > 48) and is rejected cleanly.
+        let dev3 = ResourceCharge {
+            voices: 16,
+            graph_buffer_bytes: 64 * 1024,
+            ..ResourceCharge::default()
+        };
+        assert_eq!(
+            ledger.admit(3, dev3),
+            Err(ResourceBudgetError::AggregateLimitExceeded {
+                instance_id: 3,
+                category: ResourceCategory::Voices,
+                requested: 56,
+                limit: 48,
+            })
+        );
+        assert_eq!(ledger.active_instance_count(), 2);
+
+        // Replacement of instance 1 accounts for candidate + retiring generation together.
+        let bigger_dev1 = ResourceCharge {
+            decoded_resources_bytes: 1024 * 1024,
+            voices: 16,
+            graph_buffer_bytes: 256 * 1024,
+            script_heap_bytes: 512 * 1024,
+            ..ResourceCharge::default()
+        };
+        let staged = ledger.stage_replacement(1, bigger_dev1).unwrap();
+        assert!(staged.checked_total_bytes().unwrap() > agg2.checked_total_bytes().unwrap());
+        let after_swap = ledger.commit_swap(1).unwrap();
+        assert_eq!(after_swap.retained_generations, 1);
+        assert_eq!(after_swap.retained_generations_bytes, 1_504 * 1024);
+
+        // Reclaiming retired generation drops retained bytes back to 0.
+        let after_reclaim = ledger.reclaim_retired(1).unwrap();
+        assert_eq!(after_reclaim.retained_generations, 0);
+        assert_eq!(after_reclaim.retained_generations_bytes, 0);
+        assert!(ledger.high_water().peak_total_bytes >= after_swap.checked_total_bytes().unwrap());
+        assert_eq!(ledger.high_water().rejected_count, 1);
+    }
+}

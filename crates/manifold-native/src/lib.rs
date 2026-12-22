@@ -6,6 +6,10 @@ pub use manifold_core::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, NodeCapabilities, NodeRegistry,
 };
+pub use manifold_core::descriptor_catalog::{
+    self, CatalogError, DESCRIPTOR_CATALOG_SCHEMA_VERSION, DescriptorCatalog, NodeDescriptor,
+    ParameterChoice, ParameterDescriptor, ParameterScale, PortDescriptor, PortDirection,
+};
 use manifold_core::events::{EventError, TimedEvent};
 use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
@@ -45,6 +49,7 @@ pub mod pack_port;
 pub mod packs;
 pub mod parameter_transactions;
 pub mod parameters;
+pub mod resource_budget;
 pub mod visual_analysis;
 
 pub use pack_port::PackPort;
@@ -180,6 +185,32 @@ impl NativeProcessor {
     /// Critical-path processing latency in samples for Plugin Delay Compensation (PDC).
     pub fn latency_samples(&self) -> usize {
         self.plan.latency_samples()
+    }
+
+    /// Total bytes allocated across parallel-branch PDC delay aligners.
+    pub fn pdc_buffer_bytes(&self) -> usize {
+        self.plan.pdc_buffer_bytes()
+    }
+
+    /// Total bytes allocated across compiled graph signal buffers (excluding PDC).
+    pub fn graph_buffer_bytes(&self) -> usize {
+        self.plan.graph_buffer_bytes()
+    }
+
+    /// Total bytes allocated across event/automation scratch buffers on this processor.
+    pub fn event_scratch_bytes(&self) -> usize {
+        self.plan
+            .event_scratch_bytes()
+            .saturating_add(
+                self.event_scratch
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<TimedEvent>()),
+            )
+            .saturating_add(
+                self.silence
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<f32>()),
+            )
     }
 
     /// Tail length in samples after audio input goes silent (`None` = infinite).

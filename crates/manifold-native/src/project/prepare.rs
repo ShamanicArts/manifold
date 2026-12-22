@@ -218,10 +218,19 @@ impl NativeProject {
         // The document's initial values are the audible state at sample zero.
         // Settle smoothing after applying them, before any asset or event can run.
         processor.reset_processing();
+        let mut decoded_asset_bytes = 0usize;
         for asset in self.assets {
             if !processor.has_prepared_node(asset.node.into()) {
                 continue;
             }
+            let asset_bytes = asset
+                .stereo
+                .len()
+                .checked_mul(std::mem::size_of::<f32>())
+                .ok_or(ProjectError::Invalid("asset byte size overflow"))?;
+            decoded_asset_bytes = decoded_asset_bytes
+                .checked_add(asset_bytes)
+                .ok_or(ProjectError::Invalid("aggregate asset byte size overflow"))?;
             if !processor.load_sample_stereo(asset.node.into(), asset.stereo, asset.rate) {
                 return Err(ProjectError::Invalid("unavailable sample slot"));
             }
@@ -315,6 +324,37 @@ impl NativeProject {
             sample_rate,
             loop_specs,
             capture_capacity,
+            decoded_asset_bytes,
         })
+    }
+}
+
+impl PreparedNativeProject {
+    /// Checked byte footprint of decoded PCM assets installed into this
+    /// prepared project.
+    pub fn decoded_asset_bytes(&self) -> usize {
+        self.decoded_asset_bytes
+    }
+
+    /// Build a [`crate::resource_budget::ResourceCharge`] from this prepared
+    /// project's real compiled buffer/PDC/asset allocations plus caller-known
+    /// voice and script heap footprints.
+    pub fn resource_charge(
+        &self,
+        voices: usize,
+        voice_state_bytes: usize,
+        script_heap_bytes: usize,
+    ) -> crate::resource_budget::ResourceCharge {
+        crate::resource_budget::ResourceCharge {
+            decoded_resources_bytes: self.decoded_asset_bytes,
+            voices,
+            voice_state_bytes,
+            graph_buffer_bytes: self.processor.graph_buffer_bytes(),
+            pdc_aligner_bytes: self.processor.pdc_buffer_bytes(),
+            event_and_scratch_bytes: self.processor.event_scratch_bytes(),
+            script_heap_bytes,
+            retained_generations: 0,
+            retained_generations_bytes: 0,
+        }
     }
 }

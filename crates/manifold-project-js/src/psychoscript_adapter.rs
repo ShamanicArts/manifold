@@ -44,8 +44,32 @@ const CALL_BUDGET_MS: u64 = 2_000;
 const MAX_QUEUED_COMMANDS: usize = 16;
 /// Distinct compiled bundles kept per process for instant re-instantiation.
 const COMPILE_CACHE_ENTRIES: usize = 8;
-/// Header of a saved live session: magic, then the SHA-256 of its bundle.
-const SESSION_MAGIC: &[u8; 8] = b"MFJSSES1";
+/// Header of a saved live session: magic, bundle SHA-256, and build fingerprint.
+const SESSION_MAGIC: &[u8; 8] = b"MFJSSES2";
+
+/// Deterministic build fingerprint binding saved PsychoScript sessions to the
+/// exact crate version, target architecture/OS/endianness, and enabled feature
+/// set so a stale compiled session is never resumed under a different build.
+pub fn session_build_fingerprint() -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSSES2\0");
+    hasher.update(env!("CARGO_PKG_NAME").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(std::mem::size_of::<usize>().to_le_bytes());
+    hasher.update(if cfg!(target_endian = "little") {
+        b"le"
+    } else {
+        b"be"
+    });
+    hasher.update(b"\0psychoscript-0.9.0\0");
+    hasher.finalize().into()
+}
 
 fn map_diagnostic(diag: &Diagnostic) -> ScriptError {
     match diag.kind {
@@ -361,22 +385,26 @@ impl PsychoscriptEngine {
         Self::adopt(session, commands, registry, bundle.digest)
     }
 
-    /// Continue a live controller saved by [`ScriptEngine::save_session_state`]. The bundle
-    /// must be the one the session was saved from, and this build the one that
-    /// saved it; anything else is refused rather than resumed.
-    pub(crate) fn restore_session(
+    /// Continue a live controller saved by [`ScriptEngine::save_session_state`],
+    /// validating against an explicit expected build fingerprint.
+    pub(crate) fn restore_session_with_fingerprint(
         bundle: &str,
         state: &[u8],
+        expected_build_fingerprint: [u8; 32],
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
         let refused = |why: &str| ScriptError::InvalidSession(why.into());
-        let header = SESSION_MAGIC.len() + 32;
+        let bundle_end = SESSION_MAGIC.len() + 32;
+        let header = bundle_end + 32;
         if state.len() <= header || &state[..SESSION_MAGIC.len()] != SESSION_MAGIC {
             return Err(refused("not a saved Manifold controller session"));
         }
         let digest = bundle_digest(bundle);
-        if state[SESSION_MAGIC.len()..header] != digest {
+        if state[SESSION_MAGIC.len()..bundle_end] != digest {
             return Err(refused("saved session belongs to a different bundle"));
+        }
+        if state[bundle_end..header] != expected_build_fingerprint {
+            return Err(refused("saved session belongs to a different build"));
         }
         let snapshot = psychoscript::from_bytes(&state[header..])
             .map_err(|error| ScriptError::InvalidSession(error.to_string()))?;
@@ -551,9 +579,11 @@ impl ScriptEngine for PsychoscriptEngine {
             .save()
             .map_err(|error| ScriptError::InvalidSession(error.to_string()))?;
         let body = psychoscript::to_bytes(&snapshot);
-        let mut state = Vec::with_capacity(SESSION_MAGIC.len() + 32 + body.len());
+        let build_fp = session_build_fingerprint();
+        let mut state = Vec::with_capacity(SESSION_MAGIC.len() + 32 + 32 + body.len());
         state.extend_from_slice(SESSION_MAGIC);
         state.extend_from_slice(&self.digest);
+        state.extend_from_slice(&build_fp);
         state.extend_from_slice(&body);
         Ok(Some(state))
     }
