@@ -39,7 +39,7 @@ use manifold_project_js::deterministic_replay::{
 };
 use manifold_project_js::{
     HostCommand, HostCommandKind, ProjectJsRuntime, ScriptError, session_build_fingerprint,
-    session_build_fingerprint_with_features,
+    session_build_fingerprint_with_features, session_build_identity,
 };
 use serde_json::json;
 
@@ -1131,4 +1131,208 @@ fn deterministic_replay_cancels_pending_events_across_graph_replacement_even_wit
             velocity: 0.8,
         }
     );
+}
+
+#[test]
+fn scope_guard_delivery_reservations_own_cancel_expiry_and_drainable_audit() {
+    let mut policy =
+        CommandScopePolicy::for_subgraph([4]).with_event_window(EventWindowBudget::new(2, 1));
+    policy.max_audit_entries = 4;
+
+    let gen1 = ScopeGeneration {
+        graph_generation: 1,
+        timeline_generation: 1,
+    };
+    let gen2 = ScopeGeneration {
+        graph_generation: 2,
+        timeline_generation: 1,
+    };
+    let mut guard = CommandScopeGuard::new(policy, gen1);
+
+    let note_cmd = |id: u64, note: u8| HostCommand {
+        id,
+        kind: HostCommandKind::Event {
+            event: TimedEvent {
+                offset: 0,
+                node: 4,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note,
+                    note_id: id as i32,
+                    velocity: 0.8,
+                },
+            },
+        },
+    };
+
+    // 1. Admit cmd 1 targeting delivery window 5 (max non-release = 1), advance
+    //    to gen2 while cmd 1 is still in-flight -> stale ACK rejected ->
+    //    cancel_superseded_in_flight releases cmd 1's reserved slot ONCE.
+    assert!(
+        guard
+            .validate_command_with_delivery_window(&note_cmd(1, 60), gen1, None, Some(5))
+            .is_ok()
+    );
+    assert_eq!(guard.tracked_delivery_window_count(), 1);
+    assert_eq!(guard.active_delivery_reservation_count(), 1);
+    guard.advance_generation(gen2);
+    assert!(matches!(
+        guard.validate_ack(1, gen2, true),
+        Err(ScopeViolation::StaleGeneration { .. })
+    ));
+    assert_eq!(guard.cancel_superseded_in_flight(), Some(1));
+    assert_eq!(guard.tracked_delivery_window_count(), 0);
+    assert_eq!(guard.active_delivery_reservation_count(), 0);
+
+    // 2. Fresh generation can use the returned delivery slot ONCE (cmd 2),
+    //    and a duplicate cancellation of cmd 1 CANNOT credit another live event!
+    guard.begin_window();
+    assert!(
+        guard
+            .validate_command_with_delivery_window(&note_cmd(2, 62), gen2, None, Some(5))
+            .is_ok()
+    );
+    assert_eq!(guard.validate_ack(2, gen2, true), Ok(true));
+    assert!(!guard.release_delivery_reservation_for_command(1));
+    assert!(matches!(
+        guard.validate_command_with_delivery_window(&note_cmd(3, 64), gen2, None, Some(5)),
+        Err(ScopeViolation::EventWindowSaturated {
+            is_release: false,
+            used: 1,
+            limit: 1,
+        })
+    ));
+
+    // 3. Deliver cmd 2 in window 5 -> mark_event_delivered locks capacity for
+    //    window 5; repeated cancel of cmd 2 cannot free window 5. Also reserve
+    //    future window 6 (cmd 4) and an old window 4 (cmd 5).
+    assert!(guard.mark_event_delivered(2));
+    assert!(!guard.release_delivery_reservation_for_command(2));
+    guard.begin_window();
+    assert!(
+        guard
+            .validate_command_with_delivery_window(&note_cmd(4, 65), gen2, None, Some(6))
+            .is_ok()
+    );
+    assert_eq!(guard.validate_ack(4, gen2, true), Ok(true));
+    guard.begin_window();
+    assert!(
+        guard
+            .validate_command_with_delivery_window(&note_cmd(5, 67), gen2, None, Some(4))
+            .is_ok()
+    );
+    assert_eq!(guard.validate_ack(5, gen2, true), Ok(true));
+    assert_eq!(guard.tracked_delivery_window_count(), 3); // windows 4, 5, 6
+
+    // Prune before current window 5: window 4 is pruned, window 5 (already delivered)
+    // stays saturated, and future reservation in window 6 remains intact!
+    assert_eq!(guard.prune_delivery_windows_before(5), 1);
+    assert_eq!(guard.tracked_delivery_window_count(), 2); // windows 5, 6
+    guard.begin_window();
+    assert!(matches!(
+        guard.validate_command_with_delivery_window(&note_cmd(6, 69), gen2, None, Some(5)),
+        Err(ScopeViolation::EventWindowSaturated {
+            is_release: false,
+            used: 1,
+            limit: 1,
+        })
+    ));
+    assert!(matches!(
+        guard.validate_command_with_delivery_window(&note_cmd(7, 71), gen2, None, Some(6)),
+        Err(ScopeViolation::EventWindowSaturated {
+            is_release: false,
+            used: 1,
+            limit: 1,
+        })
+    ));
+
+    // Prune before window 6 frees expired window 5 while keeping window 6.
+    assert_eq!(guard.prune_delivery_windows_before(6), 1);
+    assert_eq!(guard.tracked_delivery_window_count(), 1);
+
+    // 4. Bounded & drainable audit path: capped at max_audit_entries=4 with
+    //    exact dropped counter and monotonic sequence continuity after drain.
+    assert_eq!(guard.audit_trace().len(), 4);
+    assert!(guard.dropped_audit_entries() > 0);
+    let drained = guard.drain_audit_trace();
+    assert_eq!(drained.len(), 4);
+    assert!(guard.audit_trace().is_empty());
+    let last_seq = drained.last().unwrap().seq;
+    guard.begin_window();
+    assert!(
+        guard
+            .validate_command_with_delivery_window(&note_cmd(8, 72), gen2, None, Some(7))
+            .is_ok()
+    );
+    assert_eq!(guard.audit_trace().len(), 1);
+    assert_eq!(guard.audit_trace()[0].seq, last_seq + 1);
+}
+
+#[test]
+fn host_build_identity_binds_external_session_resume_and_rejects_zero_or_mismatch() {
+    assert!(
+        session_build_identity().vm_identity_verified,
+        "workspace test build must verify psychoscript VM identity from Cargo.lock"
+    );
+    let project = bundles::synth_project();
+    let reg = Arc::new(NodeRegistry::new());
+    let script = ProjectJsRuntime::load_with_project_and_registry(
+        bundles::GENERATIVE_BUNDLE,
+        Some(&project),
+        Arc::clone(&reg),
+    )
+    .unwrap();
+
+    // All-zero host identity is rejected explicitly on save and load.
+    assert!(matches!(
+        script.save_session_state_with_host_identity([0u8; 32]),
+        Err(ScriptError::InvalidSession(ref msg)) if msg.contains("non-zero")
+    ));
+
+    let host_a = [0xA5u8; 32];
+    let host_b = [0x5Au8; 32];
+    let saved_a = script
+        .save_session_state_with_host_identity(host_a)
+        .unwrap()
+        .unwrap();
+
+    // Matching host identity resumes cleanly.
+    assert!(
+        ProjectJsRuntime::load_with_session_state_with_host_identity(
+            bundles::GENERATIVE_BUNDLE,
+            &saved_a,
+            host_a,
+            Arc::clone(&reg),
+        )
+        .is_ok()
+    );
+    // Mismatched host identity refuses explicitly.
+    assert!(matches!(
+        ProjectJsRuntime::load_with_session_state_with_host_identity(
+            bundles::GENERATIVE_BUNDLE,
+            &saved_a,
+            host_b,
+            Arc::clone(&reg),
+        ),
+        Err(ScriptError::InvalidSession(ref msg)) if msg.contains("different build")
+    ));
+    // Workspace-only default load also refuses host-bound session bytes.
+    assert!(matches!(
+        ProjectJsRuntime::load_with_session_state(
+            bundles::GENERATIVE_BUNDLE,
+            &saved_a,
+            Arc::clone(&reg),
+        ),
+        Err(ScriptError::InvalidSession(ref msg)) if msg.contains("different build")
+    ));
+    // All-zero host identity refuses on load.
+    assert!(matches!(
+        ProjectJsRuntime::load_with_session_state_with_host_identity(
+            bundles::GENERATIVE_BUNDLE,
+            &saved_a,
+            [0u8; 32],
+            reg,
+        ),
+        Err(ScriptError::InvalidSession(ref msg)) if msg.contains("non-zero")
+    ));
 }

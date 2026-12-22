@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::command_scope::{
     CommandAuditEntry, CommandScopeGuard, CommandScopePolicy, EventTimingAudit, ScopeGeneration,
-    ScopeViolation, is_note_release_event,
+    ScopeViolation,
 };
 use crate::{HostCommandKind, ProjectJsRuntime, ScriptError};
 
@@ -204,7 +204,6 @@ fn pcm_f32le_sha256(samples: &[f32]) -> String {
 struct ScheduledReplayEvent {
     command_id: u64,
     delivery_frame: usize,
-    delivery_window: usize,
     order: u64,
     issuing_generation: ScopeGeneration,
     event_timing: EventTimingAudit,
@@ -362,6 +361,7 @@ pub fn run_deterministic_offline_replay(
                 let win_idx = sub_start / manifest.window_frames;
                 if current_window_index != Some(win_idx) {
                     guard.begin_window();
+                    guard.prune_delivery_windows_before(win_idx);
                     current_window_index = Some(win_idx);
                 }
                 let call = &calls[call_idx];
@@ -422,7 +422,6 @@ pub fn run_deterministic_offline_replay(
                                 }
                                 HostCommandKind::Event { event } => {
                                     let delivery_frame = sub_start + event.offset;
-                                    let delivery_window = delivery_frame / manifest.window_frames;
                                     let mut probe = *event;
                                     probe.offset = 0;
                                     if prepared.processor.validate_events(&[probe], 1).is_ok() {
@@ -430,7 +429,6 @@ pub fn run_deterministic_offline_replay(
                                         scheduled_events.push(ScheduledReplayEvent {
                                             command_id: cmd_id,
                                             delivery_frame,
-                                            delivery_window,
                                             order: event_order_counter,
                                             issuing_generation: generation,
                                             event_timing: event_timing.expect("event timing"),
@@ -438,10 +436,6 @@ pub fn run_deterministic_offline_replay(
                                         });
                                         true
                                     } else {
-                                        guard.release_delivery_reservation(
-                                            delivery_window,
-                                            is_note_release_event(event.kind),
-                                        );
                                         false
                                     }
                                 }
@@ -490,9 +484,8 @@ pub fn run_deterministic_offline_replay(
                                 let mut kept = Vec::with_capacity(scheduled_events.len());
                                 for ev in scheduled_events.drain(..) {
                                     if ev.issuing_generation != generation {
-                                        guard.release_delivery_reservation(
-                                            ev.delivery_window,
-                                            is_note_release_event(ev.event.kind),
+                                        let _ = guard.release_delivery_reservation_for_command(
+                                            ev.command_id,
                                         );
                                         guard.record_superseded_event(
                                             ev.command_id,
@@ -549,10 +542,7 @@ pub fn run_deterministic_offline_replay(
                 let mut remaining = Vec::with_capacity(scheduled_events.len());
                 for ev in scheduled_events.drain(..) {
                     if ev.issuing_generation != generation {
-                        guard.release_delivery_reservation(
-                            ev.delivery_window,
-                            is_note_release_event(ev.event.kind),
-                        );
+                        let _ = guard.release_delivery_reservation_for_command(ev.command_id);
                         guard.record_superseded_event(
                             ev.command_id,
                             ev.issuing_generation,
@@ -566,6 +556,7 @@ pub fn run_deterministic_offline_replay(
                             event: ev.event,
                         });
                     } else if ev.delivery_frame < sub_end {
+                        let _ = guard.mark_event_delivered(ev.command_id);
                         let mut stamped = ev.event;
                         stamped.offset = ev.delivery_frame - sub_start;
                         sub_events.push(stamped);

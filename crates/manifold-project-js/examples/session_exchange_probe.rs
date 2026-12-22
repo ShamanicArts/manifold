@@ -59,6 +59,11 @@ fn hex_fingerprint(bytes: [u8; 32]) -> String {
     out
 }
 
+fn derive_host_id(tag: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(tag.as_bytes()).into()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let Some(cmd) = args.get(1).map(String::as_str) else {
@@ -72,15 +77,32 @@ fn main() -> ExitCode {
     match cmd {
         "fingerprint" => {
             println!(
-                "fingerprint={fp} features={} vcs={} source={} vm={}",
-                id.features, id.vcs_rev, id.source_sha256, id.psychoscript_identity
+                "fingerprint={fp} features={} vcs={} source={} vm={} vm_verified={}",
+                id.features,
+                id.vcs_rev,
+                id.source_sha256,
+                id.psychoscript_identity,
+                id.vm_identity_verified
             );
             ExitCode::SUCCESS
         }
-        "save" => {
-            let Some(path) = args.get(2) else {
-                eprintln!("missing output path");
-                return ExitCode::from(2);
+        "save" | "save-host" => {
+            let (host_id, path) = if cmd == "save-host" {
+                let Some(tag) = args.get(2) else {
+                    eprintln!("missing host identity tag");
+                    return ExitCode::from(2);
+                };
+                let Some(path) = args.get(3) else {
+                    eprintln!("missing output path");
+                    return ExitCode::from(2);
+                };
+                (Some(derive_host_id(tag)), path)
+            } else {
+                let Some(path) = args.get(2) else {
+                    eprintln!("missing output path");
+                    return ExitCode::from(2);
+                };
+                (None, path)
             };
             let project = probe_project();
             let reg = Arc::new(NodeRegistry::new());
@@ -100,18 +122,42 @@ fn main() -> ExitCode {
                 let host_cmd = runtime.take_command().unwrap();
                 reply = runtime.acknowledge(host_cmd.id, true).unwrap();
             }
-            let bytes = runtime
-                .save_session_state()
-                .unwrap()
-                .expect("scripting session bytes");
+            let saved = match host_id {
+                Some(hid) => runtime.save_session_state_with_host_identity(hid),
+                None => runtime.save_session_state(),
+            };
+            let bytes = match saved {
+                Ok(Some(b)) => b,
+                Ok(None) => {
+                    eprintln!("REFUSED path={path} error=session_saving_unsupported");
+                    return ExitCode::from(3);
+                }
+                Err(err) => {
+                    eprintln!("REFUSED path={path} fingerprint={fp} error={err:?}");
+                    return ExitCode::from(3);
+                }
+            };
             fs::write(path, &bytes).unwrap();
             println!("SAVED path={path} bytes={} fingerprint={fp}", bytes.len());
             ExitCode::SUCCESS
         }
-        "load" => {
-            let Some(path) = args.get(2) else {
-                eprintln!("missing input path");
-                return ExitCode::from(2);
+        "load" | "load-host" => {
+            let (host_id, path) = if cmd == "load-host" {
+                let Some(tag) = args.get(2) else {
+                    eprintln!("missing host identity tag");
+                    return ExitCode::from(2);
+                };
+                let Some(path) = args.get(3) else {
+                    eprintln!("missing input path");
+                    return ExitCode::from(2);
+                };
+                (Some(derive_host_id(tag)), path)
+            } else {
+                let Some(path) = args.get(2) else {
+                    eprintln!("missing input path");
+                    return ExitCode::from(2);
+                };
+                (None, path)
             };
             let bytes = match fs::read(path) {
                 Ok(b) => b,
@@ -121,7 +167,16 @@ fn main() -> ExitCode {
                 }
             };
             let reg = Arc::new(NodeRegistry::new());
-            match ProjectJsRuntime::load_with_session_state(PROBE_BUNDLE, &bytes, reg) {
+            let loaded = match host_id {
+                Some(hid) => ProjectJsRuntime::load_with_session_state_with_host_identity(
+                    PROBE_BUNDLE,
+                    &bytes,
+                    hid,
+                    reg,
+                ),
+                None => ProjectJsRuntime::load_with_session_state(PROBE_BUNDLE, &bytes, reg),
+            };
+            match loaded {
                 Ok(runtime) => {
                     let pres = runtime.presentation().unwrap();
                     println!("LOADED path={path} fingerprint={fp} presentation={pres}");

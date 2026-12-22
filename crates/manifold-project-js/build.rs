@@ -42,10 +42,26 @@ fn main() {
     let features_csv = features.join(",");
     println!("cargo:rustc-env=MANIFOLD_BUILD_FEATURES={features_csv}");
 
-    // 4. Exact locked psychoscript package version + checksum (when present in workspace Cargo.lock).
-    let vm_identity =
-        parse_psychoscript_lock(&lock_path).unwrap_or_else(|| "psychoscript-unpinned".into());
+    // 4. Exact locked psychoscript package version + checksum when compiled as part of the
+    //    Manifold workspace. When `manifold-project-js` is consumed externally (Cargo git/registry
+    //    checkout or path dependency outside a workspace containing a verified Cargo.lock),
+    //    `../../Cargo.lock` may be absent or unrelated to the consumer's resolved graph; mark the
+    //    VM identity explicitly unverified so persistent session resume fails closed unless the
+    //    host supplies an explicit verified host build identity.
+    let in_cargo_cache = is_external_cargo_cache(&manifest_dir);
+    let (vm_identity, vm_verified) = if !in_cargo_cache {
+        match parse_psychoscript_lock(&lock_path) {
+            Some(id) => (id, true),
+            None => ("unverified-external-consumer".into(), false),
+        }
+    } else {
+        ("unverified-external-consumer".into(), false)
+    };
     println!("cargo:rustc-env=MANIFOLD_PSYCHOSCRIPT_IDENTITY={vm_identity}");
+    println!(
+        "cargo:rustc-env=MANIFOLD_PSYCHOSCRIPT_IDENTITY_VERIFIED={}",
+        if vm_verified { "1" } else { "0" }
+    );
 
     // 5. Deterministic source-tree SHA-256 over Cargo.toml, build.rs, and sorted src/**/* files.
     //    Guarantees a reliable, content-addressed build identity even in source archives where
@@ -218,6 +234,11 @@ fn lookup_packed_ref(packed_refs: &Path, ref_rel: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn is_external_cargo_cache(manifest_dir: &Path) -> bool {
+    let norm = manifest_dir.to_string_lossy().replace('\\', "/");
+    norm.contains("/.cargo/git/") || norm.contains("/.cargo/registry/")
 }
 
 fn parse_psychoscript_lock(lock_path: &Path) -> Option<String> {

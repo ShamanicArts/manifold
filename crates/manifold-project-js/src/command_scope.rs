@@ -424,10 +424,16 @@ struct WindowEventCounts {
     release: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeliveryReservation {
+    window: usize,
+    is_release: bool,
+}
+
 /// Stateful off-audio validator enforcing [`CommandScopePolicy`], active
 /// graph/timeline generation fencing, monotonic command IDs, event-window
-/// budgets with reserved note-release capacity (both emission and delivery
-/// windows), and structured audit logging.
+/// budgets with reserved note-release capacity (both emission and command-owned
+/// delivery windows), and bounded/drainable structured audit logging.
 #[derive(Clone, Debug)]
 pub struct CommandScopeGuard {
     policy: CommandScopePolicy,
@@ -437,7 +443,9 @@ pub struct CommandScopeGuard {
     non_release_events_in_window: usize,
     release_events_in_window: usize,
     delivery_windows: BTreeMap<usize, WindowEventCounts>,
+    active_delivery_reservations: BTreeMap<u64, DeliveryReservation>,
     next_audit_seq: u64,
+    dropped_audit_entries: u64,
     audit_trace: Vec<CommandAuditEntry>,
 }
 
@@ -451,7 +459,9 @@ impl CommandScopeGuard {
             non_release_events_in_window: 0,
             release_events_in_window: 0,
             delivery_windows: BTreeMap::new(),
+            active_delivery_reservations: BTreeMap::new(),
             next_audit_seq: 1,
+            dropped_audit_entries: 0,
             audit_trace: Vec::new(),
         }
     }
@@ -486,14 +496,16 @@ impl CommandScopeGuard {
     }
 
     /// Explicitly cancel and audit an in-flight command whose issuing
-    /// generation was superseded by [`Self::advance_generation`], allowing a
-    /// fresh command on the new active generation.
+    /// generation was superseded by [`Self::advance_generation`], releasing
+    /// any command-owned delivery-window reservation at most once and allowing
+    /// a fresh command on the new active generation.
     pub fn cancel_superseded_in_flight(&mut self) -> Option<u64> {
         let (id, kind_label, issued_gen) = self.in_flight?;
         if issued_gen == self.active_generation {
             return None;
         }
         self.in_flight = None;
+        let _ = self.release_delivery_reservation_for_command(id);
         self.record_audit(
             AuditPhase::Superseded,
             id,
@@ -509,8 +521,43 @@ impl CommandScopeGuard {
         Some(id)
     }
 
+    /// Number of delivery windows currently tracked in memory.
+    pub fn tracked_delivery_window_count(&self) -> usize {
+        self.delivery_windows.len()
+    }
+
+    /// Number of active pending command-owned delivery reservations.
+    pub fn active_delivery_reservation_count(&self) -> usize {
+        self.active_delivery_reservations.len()
+    }
+
+    /// Prune expired delivery windows strictly older than `current_window`.
+    ///
+    /// Preserves all future reservations (`window > current_window`) AND never
+    /// frees already-delivered or active capacity in `current_window`.
+    pub fn prune_delivery_windows_before(&mut self, current_window: usize) -> usize {
+        let before = self.delivery_windows.len();
+        self.delivery_windows
+            .retain(|&win, _| win >= current_window);
+        self.active_delivery_reservations
+            .retain(|_, res| res.window >= current_window);
+        before - self.delivery_windows.len()
+    }
+
     pub fn audit_trace(&self) -> &[CommandAuditEntry] {
         &self.audit_trace
+    }
+
+    /// Drain retained audit entries for continuous host streaming while keeping
+    /// monotonic sequence numbers intact.
+    pub fn drain_audit_trace(&mut self) -> Vec<CommandAuditEntry> {
+        std::mem::take(&mut self.audit_trace)
+    }
+
+    /// Total number of audit entries evicted or dropped because
+    /// `policy.max_audit_entries` was reached without draining.
+    pub fn dropped_audit_entries(&self) -> u64 {
+        self.dropped_audit_entries
     }
 
     pub fn audit_trace_json(&self) -> Value {
@@ -572,6 +619,13 @@ impl CommandScopeGuard {
                         } else {
                             counts.non_release += 1;
                         }
+                        self.active_delivery_reservations.insert(
+                            command.id,
+                            DeliveryReservation {
+                                window: win,
+                                is_release,
+                            },
+                        );
                     }
                 }
                 self.record_audit(
@@ -600,17 +654,35 @@ impl CommandScopeGuard {
         }
     }
 
-    /// Release a previously reserved delivery-window event slot when an event
-    /// is rejected by the audio validator or explicitly cancelled across a
-    /// graph/timeline generation boundary before delivery.
-    pub fn release_delivery_reservation(&mut self, delivery_window: usize, is_release: bool) {
-        if let Some(counts) = self.delivery_windows.get_mut(&delivery_window) {
-            if is_release {
+    /// Release the command-owned delivery-window reservation for `command_id`
+    /// at most once (when rejected by the host or explicitly cancelled before
+    /// delivery). Repeated calls or calls for already-delivered commands are
+    /// no-ops returning `false` and can never credit another live event.
+    pub fn release_delivery_reservation_for_command(&mut self, command_id: u64) -> bool {
+        let Some(res) = self.active_delivery_reservations.remove(&command_id) else {
+            return false;
+        };
+        if let Some(counts) = self.delivery_windows.get_mut(&res.window) {
+            if res.is_release {
                 counts.release = counts.release.saturating_sub(1);
             } else {
                 counts.non_release = counts.non_release.saturating_sub(1);
             }
+            if counts.non_release == 0 && counts.release == 0 {
+                self.delivery_windows.remove(&res.window);
+            }
         }
+        true
+    }
+
+    /// Mark a pending event command as delivered so its reserved delivery
+    /// capacity remains consumed for its window until expired via
+    /// [`Self::prune_delivery_windows_before`], and subsequent cancellation
+    /// calls for `command_id` cannot credit its slot.
+    pub fn mark_event_delivered(&mut self, command_id: u64) -> bool {
+        self.active_delivery_reservations
+            .remove(&command_id)
+            .is_some()
     }
 
     /// Record explicit cancellation of a previously scheduled pending event
@@ -699,6 +771,9 @@ impl CommandScopeGuard {
             return Err(violation);
         }
         self.in_flight = None;
+        if !host_accepted {
+            let _ = self.release_delivery_reservation_for_command(command_id);
+        }
         self.record_audit(
             AuditPhase::Acknowledgement,
             command_id,
@@ -904,10 +979,12 @@ impl CommandScopeGuard {
         let seq = self.next_audit_seq;
         self.next_audit_seq = self.next_audit_seq.saturating_add(1);
         if self.policy.max_audit_entries == 0 {
+            self.dropped_audit_entries = self.dropped_audit_entries.saturating_add(1);
             return;
         }
         if self.audit_trace.len() >= self.policy.max_audit_entries {
             self.audit_trace.remove(0);
+            self.dropped_audit_entries = self.dropped_audit_entries.saturating_add(1);
         }
         self.audit_trace.push(CommandAuditEntry {
             seq,
