@@ -936,73 +936,156 @@ mod kernel;
 
 use kernel::Kernel;
 
-/// Pre-allocated zero-alloc stereo delay ring used to align faster parallel
-/// audio branches with a slower (latency-introducing) sibling branch (PDC).
+/// Default aggregate memory admission cap for PDC delay-aligner rings (64 MiB).
+pub const DEFAULT_MAX_PDC_BYTES: usize = 64 * 1024 * 1024;
+
+/// Resource admission bounds enforced during [`GraphDescription`] compilation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompileLimits {
+    /// Maximum aggregate bytes allowed for PDC delay-aligner ring and output
+    /// buffers across a compiled [`ExecutionPlan`]. `None` disables the cap.
+    pub max_pdc_bytes: Option<usize>,
+}
+
+impl Default for CompileLimits {
+    fn default() -> Self {
+        Self {
+            max_pdc_bytes: Some(DEFAULT_MAX_PDC_BYTES),
+        }
+    }
+}
+
+/// Pre-allocated zero-alloc planar delay ring used to align faster parallel
+/// `Audio` (2-channel) or `Ambisonics` (4-channel FOA) branches with a slower
+/// (latency-introducing) sibling branch (PDC).
 pub(super) struct DelayAligner {
-    buf_l: Vec<f32>,
-    buf_r: Vec<f32>,
-    out_l: Vec<f32>,
-    out_r: Vec<f32>,
+    channels: usize,
+    cap: usize,
+    max_frames: usize,
+    buf: Vec<f32>,
+    out: Vec<f32>,
     write: usize,
     delay: usize,
 }
 
 impl DelayAligner {
-    pub(super) fn new(delay: usize, max_frames: usize) -> Self {
+    /// Compute the exact byte footprint required for a `DelayAligner` before
+    /// allocating, returning `None` on arithmetic overflow.
+    pub(super) fn required_bytes(
+        channels: usize,
+        delay: usize,
+        max_frames: usize,
+    ) -> Option<usize> {
+        let cap = delay.checked_add(1)?.max(2);
+        let ring_floats = channels.checked_mul(cap)?;
+        let out_floats = channels.checked_mul(max_frames)?;
+        ring_floats
+            .checked_add(out_floats)?
+            .checked_mul(std::mem::size_of::<f32>())
+    }
+
+    pub(super) fn new(channels: usize, delay: usize, max_frames: usize) -> Self {
         let cap = delay.saturating_add(1).max(2);
         Self {
-            buf_l: vec![0.0; cap],
-            buf_r: vec![0.0; cap],
-            out_l: vec![0.0; max_frames],
-            out_r: vec![0.0; max_frames],
+            channels,
+            cap,
+            max_frames,
+            buf: vec![0.0; channels * cap],
+            out: vec![0.0; channels * max_frames],
             write: 0,
             delay,
         }
     }
 
+    pub(super) fn buffer_bytes(&self) -> usize {
+        (self.buf.len() + self.out.len()) * std::mem::size_of::<f32>()
+    }
+
     pub(super) fn reset(&mut self) {
-        self.buf_l.fill(0.0);
-        self.buf_r.fill(0.0);
-        self.out_l.fill(0.0);
-        self.out_r.fill(0.0);
+        self.buf.fill(0.0);
+        self.out.fill(0.0);
         self.write = 0;
     }
 
     /// Update delay within pre-allocated ring capacity (zero allocations, audio-thread safe).
     pub(super) fn set_delay(&mut self, delay: usize) {
-        let max_delay = self.buf_l.len().saturating_sub(1);
+        let max_delay = self.cap.saturating_sub(1);
         self.delay = delay.min(max_delay);
     }
 
-    pub(super) fn process(&mut self, in_l: &[f32], in_r: &[f32], frames: usize) {
-        let cap = self.buf_l.len();
-        let delay = self.delay;
-        let mut write = self.write;
-        for i in 0..frames {
-            let read = if write >= delay {
-                write - delay
-            } else {
-                write + cap - delay
-            };
-            self.out_l[i] = self.buf_l[read];
-            self.out_r[i] = self.buf_r[read];
-            self.buf_l[write] = in_l[i];
-            self.buf_r[write] = in_r[i];
-            write += 1;
-            if write == cap {
-                write = 0;
+    /// Carry delay-ring history across a live `ExecutionPlan` swap without
+    /// allocation. When channel count and delay match, swaps the ring buffers
+    /// in O(1); when delay changed, copies the most recent overlapping samples
+    /// chronologically so continuity is preserved.
+    pub(super) fn transfer_state_from(&mut self, old: &mut Self) -> bool {
+        if self.channels != old.channels {
+            return false;
+        }
+        if self.delay == old.delay && self.buf.len() == old.buf.len() && self.cap == old.cap {
+            std::mem::swap(&mut self.buf, &mut old.buf);
+            self.write = old.write;
+            return true;
+        }
+        self.buf.fill(0.0);
+        let keep = old.delay.min(self.delay);
+        for ch in 0..self.channels {
+            let old_base = ch * old.cap;
+            let new_base = ch * self.cap;
+            for age in 1..=keep {
+                let old_idx = (old.write + old.cap - age) % old.cap;
+                let new_idx = self.delay - age;
+                self.buf[new_base + new_idx] = old.buf[old_base + old_idx];
             }
         }
-        self.write = write;
+        self.write = self.delay % self.cap;
+        true
+    }
+
+    pub(super) fn process_planar(
+        &mut self,
+        input: &[f32],
+        input_stride: usize,
+        output_stride: usize,
+        frames: usize,
+    ) {
+        let cap = self.cap;
+        let delay = self.delay;
+        let start_write = self.write;
+        let mut end_write = start_write;
+        for ch in 0..self.channels {
+            let in_slice = &input[ch * input_stride..ch * input_stride + frames];
+            let out_slice = &mut self.out[ch * output_stride..ch * output_stride + frames];
+            let ring = &mut self.buf[ch * cap..(ch + 1) * cap];
+            let mut write = start_write;
+            for i in 0..frames {
+                let read = if write >= delay {
+                    write - delay
+                } else {
+                    write + cap - delay
+                };
+                out_slice[i] = ring[read];
+                ring[write] = in_slice[i];
+                write += 1;
+                if write == cap {
+                    write = 0;
+                }
+            }
+            end_write = write;
+        }
+        self.write = end_write;
     }
 
     #[inline]
     pub(super) fn output(&self, channel: usize, frames: usize) -> &[f32] {
-        if channel == 0 {
-            &self.out_l[..frames]
-        } else {
-            &self.out_r[..frames]
-        }
+        let base = channel * self.max_frames;
+        &self.out[base..base + frames]
+    }
+
+    /// Packed planar output `[ch0(0..frames), ch1(0..frames), ...]` produced when
+    /// `process_planar` was called with `output_stride == frames` (Ambisonics).
+    #[inline]
+    pub(super) fn output_packed(&self, frames: usize) -> &[f32] {
+        &self.out[..self.channels * frames]
     }
 }
 
@@ -1181,6 +1264,16 @@ impl ExecutionPlan {
         self.latency_samples
     }
 
+    /// Total bytes allocated across all parallel-branch PDC delay aligners in
+    /// this plan.
+    pub fn pdc_buffer_bytes(&self) -> usize {
+        self.nodes
+            .iter()
+            .flat_map(|node| node.input_aligners.iter().flatten())
+            .map(DelayAligner::buffer_bytes)
+            .sum()
+    }
+
     /// Tail length in samples after audio input goes silent, or `None` for
     /// infinite tails (generators, synths, loopers, samplers, or feedback loops).
     pub fn tail_samples(&self) -> Option<u32> {
@@ -1251,7 +1344,7 @@ impl ExecutionPlan {
             }
             let mut arrival = 0usize;
             for (port, signal) in self.nodes[index].input_signals.iter().enumerate() {
-                if *signal == SignalKind::Audio
+                if matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics)
                     && let Some((src, _)) = self.nodes[index].sources[port]
                 {
                     arrival = arrival.max(self.node_latencies[src]);
@@ -1259,8 +1352,10 @@ impl ExecutionPlan {
             }
             let node = &mut self.nodes[index];
             for port in 0..node.input_aligners.len() {
-                if node.input_signals[port] == SignalKind::Audio
-                    && let Some(aligner) = node.input_aligners[port].as_mut()
+                if matches!(
+                    node.input_signals[port],
+                    SignalKind::Audio | SignalKind::Ambisonics
+                ) && let Some(aligner) = node.input_aligners[port].as_mut()
                 {
                     let src_lat = node.sources[port].map_or(0, |(src, _)| self.node_latencies[src]);
                     aligner.set_delay(arrival.saturating_sub(src_lat));

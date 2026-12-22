@@ -408,6 +408,39 @@ impl ExecutionPlan {
                 bus.write = old_bus.write;
             }
         }
+        // Transfer matching PDC delay-aligner histories across live graph swaps
+        // so high-latency parallel branches do not drop out or click on edits.
+        for index in 0..self.nodes.len() {
+            let Some(old_id) = previous_id(self.nodes[index].id) else {
+                continue;
+            };
+            let Some(old_index) = previous.nodes.iter().position(|old| old.id == old_id) else {
+                continue;
+            };
+            let port_count = self.nodes[index]
+                .input_aligners
+                .len()
+                .min(previous.nodes[old_index].input_aligners.len());
+            for port in 0..port_count {
+                let (Some((src, out_port)), Some((old_src, old_out_port))) = (
+                    self.nodes[index].sources[port],
+                    previous.nodes[old_index].sources[port],
+                ) else {
+                    continue;
+                };
+                if out_port != old_out_port
+                    || previous_id(self.nodes[src].id) != Some(previous.nodes[old_src].id)
+                {
+                    continue;
+                }
+                if let (Some(next_aligner), Some(old_aligner)) = (
+                    self.nodes[index].input_aligners[port].as_mut(),
+                    previous.nodes[old_index].input_aligners[port].as_mut(),
+                ) {
+                    next_aligner.transfer_state_from(old_aligner);
+                }
+            }
+        }
         // Pack and third-party nodes that declare `transfers_live_state` carry
         // their bounded processing history through the generic CustomNode port.
         for index in 0..self.nodes.len() {

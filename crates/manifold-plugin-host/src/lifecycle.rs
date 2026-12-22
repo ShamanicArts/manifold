@@ -74,7 +74,7 @@ impl<E> GraphHost<E> {
             }
         }
         let next_ref = unsafe { &*next };
-        self.record_published_latency(next_ref.prepared.processor.latency_samples());
+        self.record_published_runtime_meta(next_ref);
         self.publish_snapshot(next_ref);
         on_snapshot(next_ref);
         self.published_generation
@@ -92,6 +92,7 @@ impl<E> GraphHost<E> {
         self.recover_rejected_live_edits();
         self.active.store(false, Ordering::Release);
         self.processing.store(false, Ordering::Release);
+        self.published_meta_valid.store(false, Ordering::Release);
         self.live_routes.cancel_pending();
         let pending_parameter = self.live_parameters.cancel_pending_generation();
         self.live_events.cancel_pending();

@@ -774,13 +774,23 @@ impl<'a> CustomProcessCtx<'a> {
 /// Real-time audio processor trait for user-defined Rust DSP nodes.
 ///
 /// Prepared once off the audio thread via [`CustomNodeFactory::prepare`], then
-/// executed lock-free on the audio callback. `Sync` is required because
-/// `ExecutionPlan` exposes read-only control snapshots
-/// (`meter`, `parameter_target`) across host threads.
-pub trait CustomNode: Send + Sync + 'static {
+/// executed lock-free on the audio callback. Only `Send` is required because a
+/// live node instance is exclusively owned by one `ExecutionPlan` and moved
+/// across threads by ownership on swap/retirement (never shared concurrently),
+/// allowing hosts to wrap `!Sync` processors such as CLAP/VST3/AU plugins
+/// without audio-thread locks or `unsafe impl Sync`.
+pub trait CustomNode: Send + 'static {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>);
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool;
+
+    /// Optional audio-thread pre-flight check invoked before applying an atomic
+    /// multi-parameter batch. Nodes that may refuse a valid-range parameter due
+    /// to internal state should return `false` here before mutating state so
+    /// the host can reject the entire batch with zero partial commits.
+    fn validate_parameter(&self, _id: u32, _value: f32) -> bool {
+        true
+    }
 
     fn parameter_target(&self, id: u32) -> Option<f32>;
 

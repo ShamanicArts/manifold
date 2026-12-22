@@ -358,7 +358,22 @@ fn encode_midi_out(event: &TimedEvent, port_index: u8) -> Option<ManifoldAuv3Mid
             note,
             velocity,
         } => (0x90 | (channel & 0x0F), note & 0x7F, velocity & 0x7F),
-        EventKind::NoteOff { channel, note } => (0x80 | (channel & 0x0F), note & 0x7F, 0),
+        EventKind::NoteOff { channel, note } | EventKind::NoteOffId { channel, note, .. } => {
+            (0x80 | (channel & 0x0F), note & 0x7F, 0)
+        }
+        EventKind::NoteOnId {
+            channel,
+            note,
+            velocity,
+            ..
+        } => {
+            let v = if !velocity.is_finite() || velocity <= 0.0 {
+                0
+            } else {
+                ((velocity.clamp(0.0, 1.0) * 127.0).round() as u8).max(1)
+            };
+            (0x90 | (channel & 0x0F), note & 0x7F, v & 0x7F)
+        }
         EventKind::ControlChange {
             channel,
             controller,
@@ -378,6 +393,7 @@ fn encode_midi_out(event: &TimedEvent, port_index: u8) -> Option<ManifoldAuv3Mid
             pressure,
         } => (0xA0 | (channel & 0x0F), note & 0x7F, pressure & 0x7F),
         EventKind::AllNotesOff => (0xB0, 123, 0),
+        EventKind::Panic => (0xB0, 120, 0),
         EventKind::NoteExpression { .. } | EventKind::Control { .. } => return None,
     };
     Some(ManifoldAuv3MidiEvent {

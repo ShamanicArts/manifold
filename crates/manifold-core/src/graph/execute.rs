@@ -785,21 +785,34 @@ impl ExecutionPlan {
             let scratch_pool = &self.scratch_pool;
             let (previous, current_and_later) = self.nodes.split_at_mut(index);
             let current = &mut current_and_later[0];
-            // Run any parallel-branch PDC delay aligners before reading audio sources.
+            // Run any parallel-branch PDC delay aligners before reading audio/Ambisonics sources.
             for port in 0..current.input_aligners.len() {
                 if let (Some(aligner), Some((src, output_port))) =
                     (current.input_aligners[port].as_mut(), current.sources[port])
                 {
-                    let buffer = if output_port == 0 {
-                        &scratch_pool[previous[src].scratch_slot]
-                    } else {
-                        &previous[src].additional_outputs[output_port - 1]
-                    };
-                    aligner.process(
-                        &buffer[..frames],
-                        &buffer[self.max_frames..self.max_frames + frames],
-                        frames,
-                    );
+                    match current.input_signals[port] {
+                        SignalKind::Ambisonics => {
+                            let buffer = if output_port == 0 {
+                                &previous[src].ambisonics_output
+                            } else {
+                                &previous[src].additional_outputs[output_port - 1]
+                            };
+                            aligner.process_planar(buffer, frames, frames, frames);
+                        }
+                        _ => {
+                            let buffer = if output_port == 0 {
+                                &scratch_pool[previous[src].scratch_slot]
+                            } else {
+                                &previous[src].additional_outputs[output_port - 1]
+                            };
+                            aligner.process_planar(
+                                buffer,
+                                self.max_frames,
+                                self.max_frames,
+                                frames,
+                            );
+                        }
+                    }
                 }
             }
             // Control-rate parameter modulation (sub-blocked to <= CONTROL_SUB_BLOCK frames):
@@ -1618,15 +1631,21 @@ impl ExecutionPlan {
                             input_right[port] = &EMPTY_PARTIALS;
                         } else if sig == SignalKind::Ambisonics {
                             let foa_len = frames * crate::FOA_CHANNELS;
-                            input_left[port] = current.sources[port]
-                                .map(|(src, out_port)| {
-                                    if out_port == 0 {
-                                        &previous[src].ambisonics_output[..foa_len]
-                                    } else {
-                                        &previous[src].additional_outputs[out_port - 1][..foa_len]
-                                    }
-                                })
-                                .unwrap_or(&self.silence[..foa_len]);
+                            input_left[port] =
+                                if let Some(aligner) = current.input_aligners[port].as_ref() {
+                                    aligner.output_packed(frames)
+                                } else {
+                                    current.sources[port]
+                                        .map(|(src, out_port)| {
+                                            if out_port == 0 {
+                                                &previous[src].ambisonics_output[..foa_len]
+                                            } else {
+                                                &previous[src].additional_outputs[out_port - 1]
+                                                    [..foa_len]
+                                            }
+                                        })
+                                        .unwrap_or(&self.silence[..foa_len])
+                                };
                             input_right[port] = silence_slice;
                         } else {
                             input_left[port] = source(port, 0);

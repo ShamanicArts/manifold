@@ -294,7 +294,7 @@ impl SampleInstrument {
     }
 
     pub fn event(&mut self, event: EventKind) {
-        match event {
+        match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,
                 note,
@@ -399,7 +399,10 @@ impl SampleInstrument {
             }
             EventKind::ChannelPressure { .. }
             | EventKind::PolyPressure { .. }
-            | EventKind::NoteExpression { .. } => {}
+            | EventKind::NoteExpression { .. }
+            | EventKind::NoteOnId { .. }
+            | EventKind::NoteOffId { .. }
+            | EventKind::Panic => {}
         }
     }
 

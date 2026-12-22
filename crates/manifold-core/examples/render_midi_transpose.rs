@@ -14,8 +14,19 @@ fn main() {
                     velocity,
                 } => println!("on,{channel},{note},{velocity}"),
                 EventKind::NoteOff { channel, note } => println!("off,{channel},{note}"),
+                EventKind::NoteOnId {
+                    channel,
+                    note,
+                    note_id,
+                    velocity,
+                } => println!("on-id,{channel},{note},{note_id},{velocity}"),
+                EventKind::NoteOffId {
+                    channel,
+                    note,
+                    note_id,
+                } => println!("off-id,{channel},{note},{note_id}"),
                 EventKind::PitchBend { channel, value } => println!("bend,{channel},{value}"),
-                EventKind::AllNotesOff => {}
+                EventKind::AllNotesOff | EventKind::Panic => {}
                 EventKind::ControlChange {
                     channel,
                     controller,
