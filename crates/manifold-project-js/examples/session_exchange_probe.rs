@@ -77,12 +77,8 @@ fn main() -> ExitCode {
     match cmd {
         "fingerprint" => {
             println!(
-                "fingerprint={fp} features={} vcs={} source={} vm={} vm_verified={}",
-                id.features,
-                id.vcs_rev,
-                id.source_sha256,
-                id.psychoscript_identity,
-                id.vm_identity_verified
+                "fingerprint={fp} version={} features={} source={}",
+                id.crate_version, id.features, id.source_sha256
             );
             ExitCode::SUCCESS
         }

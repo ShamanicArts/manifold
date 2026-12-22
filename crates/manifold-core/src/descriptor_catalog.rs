@@ -66,23 +66,9 @@ impl PortDescriptor {
     }
 }
 
-/// Response scaling curve for a numeric parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ParameterScale {
-    Linear,
-    Logarithmic,
-    Stepped,
-}
-
-impl ParameterScale {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Linear => "linear",
-            Self::Logarithmic => "logarithmic",
-            Self::Stepped => "stepped",
-        }
-    }
-}
+/// Canonical response scaling curve for a numeric parameter (unified with
+/// [`manifold_node::ParamScale`]).
+pub use manifold_node::ParamScale as ParameterScale;
 
 /// Stable discrete choice entry for stepped/enum parameters.
 #[derive(Clone, Debug, PartialEq)]

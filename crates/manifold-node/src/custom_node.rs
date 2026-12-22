@@ -1005,6 +1005,13 @@ pub trait CustomNodeFactory: Send + Sync + 'static {
     fn capabilities(&self) -> NodeCapabilities {
         NodeCapabilities::NONE
     }
+
+    /// Optional static GUI-free presentation metadata (`DevicePresentationSpec` v1)
+    /// for native hosts and inspectors. Default: `None`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn presentation_spec(&self) -> Option<&'static crate::presentation::DevicePresentationSpec> {
+        None
+    }
 }
 
 /// Registry of external custom Rust DSP nodes keyed by namespaced `type_id`.
@@ -1087,6 +1094,15 @@ impl NodeRegistry {
 
     pub fn specs(&self) -> Vec<CustomNodeSpec> {
         self.factories.values().map(|f| f.spec().clone()).collect()
+    }
+
+    /// Look up a registered factory's optional static presentation spec by `type_id`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn presentation_spec(
+        &self,
+        type_id: &str,
+    ) -> Option<&'static crate::presentation::DevicePresentationSpec> {
+        self.factories.get(type_id)?.presentation_spec()
     }
 
     /// Iterate over all registered custom node factories in deterministic

@@ -1,11 +1,9 @@
 //! P7a: Dual-orientation Euclidean pattern mask vectors (`compute_euclidean` legacy
 //! vs `compute_euclidean_downbeat` Pattern v1), wrap rotations, zero/all pulses,
-//! short-cycle buffer reuse, and clockwise-from-12 ring geometry.
-
-use std::f32::consts::{FRAC_PI_2, PI};
+//! and short-cycle buffer reuse.
 
 use manifold_pack_compose::euclidean_seq::{
-    MAX_STEPS, compute_euclidean, compute_euclidean_downbeat, euclidean_step_angle_rad,
+    MAX_STEPS, compute_euclidean, compute_euclidean_downbeat,
 };
 
 fn hit_indices(mask: &[bool; MAX_STEPS], steps: usize) -> Vec<usize> {
@@ -194,13 +192,4 @@ fn wrap_rotations_edge_clamps_and_short_cycle_buffer_reuse() {
 
     compute_euclidean_downbeat(64, 32, 0, &mut a);
     assert_eq!(a.iter().filter(|&&v| v).count(), MAX_STEPS);
-}
-
-#[test]
-fn ring_step_angles_are_clockwise_from_twelve_oclock() {
-    assert!((euclidean_step_angle_rad(0, 4) - (-FRAC_PI_2)).abs() < 1e-6);
-    assert!((euclidean_step_angle_rad(1, 4) - 0.0).abs() < 1e-6);
-    assert!((euclidean_step_angle_rad(2, 4) - FRAC_PI_2).abs() < 1e-6);
-    assert!((euclidean_step_angle_rad(3, 4) - PI).abs() < 1e-6);
-    assert!((euclidean_step_angle_rad(4, 4) - (-FRAC_PI_2)).abs() < 1e-6);
 }

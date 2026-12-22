@@ -92,9 +92,7 @@ impl<E> GraphHost<E> {
         self.recover_rejected_live_edits();
         self.active.store(false, Ordering::Release);
         self.processing.store(false, Ordering::Release);
-        self.published_meta_valid.store(false, Ordering::Release);
-        self.published_midi_counts_packed
-            .store(u64::MAX, Ordering::Release);
+        self.runtime_meta.clear();
         self.live_routes.cancel_pending();
         let pending_parameter = self.live_parameters.cancel_pending_generation();
         self.live_events.cancel_pending();

@@ -1272,8 +1272,8 @@ fn scope_guard_delivery_reservations_own_cancel_expiry_and_drainable_audit() {
 #[test]
 fn host_build_identity_binds_external_session_resume_and_rejects_zero_or_mismatch() {
     assert!(
-        session_build_identity().vm_identity_verified,
-        "workspace test build must verify psychoscript VM identity from Cargo.lock"
+        !session_build_identity().source_sha256.is_empty(),
+        "crate-local source_sha256 must always be populated"
     );
     let project = bundles::synth_project();
     let reg = Arc::new(NodeRegistry::new());

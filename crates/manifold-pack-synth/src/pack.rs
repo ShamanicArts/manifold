@@ -201,6 +201,10 @@ impl CustomNodeFactory for PluckedStringFactory {
     fn capabilities(&self) -> NodeCapabilities {
         LIVE_STATE_CAPABILITIES
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn presentation_spec(&self) -> Option<&'static manifold_node::DevicePresentationSpec> {
+        Some(&crate::presentation::PLUCKED_STRING_PRESENTATION)
+    }
     fn prepare(
         &self,
         config: &CustomNodeConfig,

@@ -1333,7 +1333,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        self.published_latency.load(Ordering::Acquire)
+        self.published_latency_samples()
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         if setup.is_null() || self.active.load(Ordering::Acquire) {

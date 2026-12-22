@@ -992,9 +992,7 @@ static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load {
 };
 
 unsafe extern "C" fn latency_get(plugin: *const clap_plugin) -> u32 {
-    unsafe { get(plugin) }.map_or(0, |instance| {
-        instance.published_latency.load(Ordering::Acquire)
-    })
+    unsafe { get(plugin) }.map_or(0, |instance| instance.published_latency_samples())
 }
 
 static LATENCY: clap_plugin_latency = clap_plugin_latency {
