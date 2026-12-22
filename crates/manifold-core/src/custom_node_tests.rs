@@ -640,4 +640,1686 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn non_sync_custom_node_runs_without_locks_or_unsafe() {
+        use std::cell::Cell;
+
+        struct NonSyncGain {
+            gain: Cell<f32>,
+        }
+        impl CustomNode for NonSyncGain {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let g = self.gain.get();
+                let frames = ctx.frames();
+                let (in_l, in_r) = ctx
+                    .input_audio(0)
+                    .map(|[l, r]| (l.to_vec(), r.to_vec()))
+                    .unwrap_or_else(|| (vec![0.0; frames], vec![0.0; frames]));
+                if let Some([out_l, out_r]) = ctx.output_audio(0) {
+                    for i in 0..frames {
+                        out_l[i] = in_l[i] * g;
+                        out_r[i] = in_r[i] * g;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                if id == 0 {
+                    self.gain.set(value);
+                    true
+                } else {
+                    false
+                }
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                (id == 0).then(|| self.gain.get())
+            }
+        }
+        struct NonSyncFactory {
+            spec: CustomNodeSpec,
+        }
+        impl CustomNodeFactory for NonSyncFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _config: &CustomNodeConfig,
+                _sr: f32,
+                _max_frames: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(NonSyncGain {
+                    gain: Cell::new(0.5),
+                }))
+            }
+        }
+
+        let spec = Arc::new(CustomNodeSpec {
+            type_id: "test/non-sync-gain".into(),
+            display_name: "NonSync Gain".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 2.0, 0.5, "")],
+        });
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(NonSyncFactory {
+                spec: (*spec).clone(),
+            })
+            .unwrap();
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 32, false, None, &registry)
+            .unwrap();
+        let inp = [0.8f32; 32];
+        let mut out_l = [0.0f32; 32];
+        let mut out_r = [0.0f32; 32];
+        plan.process([&inp, &inp], [&mut out_l, &mut out_r]);
+        assert!((out_l[0] - 0.4).abs() < 1e-6);
+        assert!((out_r[31] - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ambisonics_parallel_branch_pdc_aligns_all_four_foa_planes() {
+        const LATENCY: usize = 5;
+
+        struct FoaSource;
+        impl CustomNode for FoaSource {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let mut src = [0.0f32; 64];
+                if let Some([in_l, _]) = ctx.input_audio(0) {
+                    src[..frames].copy_from_slice(&in_l[..frames]);
+                }
+                if let Some([w, y, z, x]) = ctx.output_ambisonics(0) {
+                    for i in 0..frames {
+                        w[i] = src[i] * 1.0;
+                        y[i] = src[i] * 2.0;
+                        z[i] = src[i] * 3.0;
+                        x[i] = src[i] * 4.0;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+        }
+        struct FoaSourceFactory(CustomNodeSpec);
+        impl CustomNodeFactory for FoaSourceFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaSource))
+            }
+        }
+
+        struct FoaDelay {
+            ring: [[f32; LATENCY + 1]; 4],
+            write: usize,
+        }
+        impl CustomNode for FoaDelay {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let mut tmp = [[0.0f32; 64]; 4];
+                if let Some(planes) = ctx.input_ambisonics(0) {
+                    for ch in 0..4 {
+                        tmp[ch][..frames].copy_from_slice(&planes[ch][..frames]);
+                    }
+                }
+                let cap = LATENCY + 1;
+                if let Some(out) = ctx.output_ambisonics(0) {
+                    for i in 0..frames {
+                        let read = (self.write + cap - LATENCY) % cap;
+                        for ch in 0..4 {
+                            out[ch][i] = self.ring[ch][read];
+                            self.ring[ch][self.write] = tmp[ch][i];
+                        }
+                        self.write = (self.write + 1) % cap;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                LATENCY
+            }
+        }
+        struct FoaDelayFactory(CustomNodeSpec);
+        impl CustomNodeFactory for FoaDelayFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaDelay {
+                    ring: [[0.0; LATENCY + 1]; 4],
+                    write: 0,
+                }))
+            }
+        }
+
+        // Compares two parallel FOA branches: L = sum of all 4 planes from both branches,
+        // R = max abs error across all 4 planes (must be 0.0 when PDC aligns FOA!).
+        struct FoaComparator;
+        impl CustomNode for FoaComparator {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let mut a = [[0.0f32; 64]; 4];
+                let mut b = [[0.0f32; 64]; 4];
+                if let Some(planes) = ctx.input_ambisonics(0) {
+                    for ch in 0..4 {
+                        a[ch][..frames].copy_from_slice(&planes[ch][..frames]);
+                    }
+                }
+                if let Some(planes) = ctx.input_ambisonics(1) {
+                    for ch in 0..4 {
+                        b[ch][..frames].copy_from_slice(&planes[ch][..frames]);
+                    }
+                }
+                if let Some([out_l, out_r]) = ctx.output_audio(0) {
+                    for i in 0..frames {
+                        let mut sum = 0.0f32;
+                        let mut err = 0.0f32;
+                        for ch in 0..4 {
+                            sum += a[ch][i] + b[ch][i];
+                            err = err.max((a[ch][i] - b[ch][i]).abs());
+                        }
+                        out_l[i] = sum;
+                        out_r[i] = err;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+        }
+        struct FoaComparatorFactory(CustomNodeSpec);
+        impl CustomNodeFactory for FoaComparatorFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaComparator))
+            }
+        }
+
+        let src_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-src".into(),
+            display_name: "FOA Src".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::ambisonics("foa")],
+            parameters: vec![],
+        });
+        let delay_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-delay".into(),
+            display_name: "FOA Delay".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::ambisonics("in")],
+            outputs: vec![CustomPortSpec::ambisonics("out")],
+            parameters: vec![],
+        });
+        let cmp_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-cmp".into(),
+            display_name: "FOA Cmp".into(),
+            version: "1.0.0".into(),
+            inputs: vec![
+                CustomPortSpec::ambisonics("a"),
+                CustomPortSpec::ambisonics("b"),
+            ],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(FoaSourceFactory((*src_spec).clone()))
+            .unwrap();
+        registry
+            .register(FoaDelayFactory((*delay_spec).clone()))
+            .unwrap();
+        registry
+            .register(FoaComparatorFactory((*cmp_spec).clone()))
+            .unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: src_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: delay_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Custom {
+                        spec: cmp_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                // Slow FOA branch (latency = 5)
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                // Direct 0-latency FOA sibling branch (must get 4-channel PDC aligner!)
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 32, false, None, &registry)
+            .unwrap();
+        assert_eq!(plan.latency_samples(), LATENCY);
+        assert!(plan.pdc_buffer_bytes() > 0);
+
+        let mut inp = [0.0f32; 32];
+        inp[0] = 1.0;
+        inp[3] = -0.5;
+        let mut out_l = [0.0f32; 32];
+        let mut out_r = [0.0f32; 32];
+        plan.process([&inp, &inp], [&mut out_l, &mut out_r]);
+
+        // Both branches must arrive identically on every plane (err == 0 everywhere).
+        for (i, &err) in out_r.iter().enumerate() {
+            assert!(err < 1e-6, "FOA PDC mismatch at sample {i}: err={err}");
+        }
+        // Impulse sums 2 * (1 + 2 + 3 + 4) = 20.0 at sample LATENCY, and -10.0 at LATENCY + 3.
+        assert!((out_l[LATENCY] - 20.0).abs() < 1e-5);
+        assert!((out_l[LATENCY + 3] - (-10.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pdc_delay_aligner_preserves_history_across_live_swap_and_enforces_budget() {
+        use crate::graph::CompileLimits;
+
+        struct AudioLatency {
+            latency: usize,
+            ring_l: Vec<f32>,
+            ring_r: Vec<f32>,
+            write: usize,
+        }
+        impl CustomNode for AudioLatency {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let mut in_l = [0.0f32; 64];
+                let mut in_r = [0.0f32; 64];
+                if let Some([l, r]) = ctx.input_audio(0) {
+                    in_l[..frames].copy_from_slice(&l[..frames]);
+                    in_r[..frames].copy_from_slice(&r[..frames]);
+                }
+                let cap = self.ring_l.len();
+                if let Some([out_l, out_r]) = ctx.output_audio(0) {
+                    for i in 0..frames {
+                        let read = (self.write + cap - self.latency) % cap;
+                        out_l[i] = self.ring_l[read];
+                        out_r[i] = self.ring_r[read];
+                        self.ring_l[self.write] = in_l[i];
+                        self.ring_r[self.write] = in_r[i];
+                        self.write = (self.write + 1) % cap;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                self.latency
+            }
+            fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+                Some(self)
+            }
+            fn transfer_state_from(
+                &mut self,
+                previous: &mut dyn CustomNode,
+                _meta: &[f32],
+            ) -> bool {
+                let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>())
+                else {
+                    return false;
+                };
+                if prev.latency != self.latency {
+                    return false;
+                }
+                std::mem::swap(&mut self.ring_l, &mut prev.ring_l);
+                std::mem::swap(&mut self.ring_r, &mut prev.ring_r);
+                self.write = prev.write;
+                true
+            }
+        }
+        struct AudioLatencyFactory {
+            spec: CustomNodeSpec,
+            latency: usize,
+        }
+        impl CustomNodeFactory for AudioLatencyFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn capabilities(&self) -> manifold_node::custom_node::NodeCapabilities {
+                manifold_node::custom_node::NodeCapabilities {
+                    transfers_live_state: true,
+                    ..manifold_node::custom_node::NodeCapabilities::NONE
+                }
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                let cap = self.latency + 1;
+                Ok(Box::new(AudioLatency {
+                    latency: self.latency,
+                    ring_l: vec![0.0; cap],
+                    ring_r: vec![0.0; cap],
+                    write: 0,
+                }))
+            }
+        }
+
+        let spec = Arc::new(CustomNodeSpec {
+            type_id: "test/audio-latency".into(),
+            display_name: "Audio Latency".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(AudioLatencyFactory {
+                spec: (*spec).clone(),
+                latency: 4,
+            })
+            .unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: spec.clone(),
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Mixer {
+                        inputs: 2,
+                        gains: vec![1.0, 1.0],
+                        pans: vec![0.0, 0.0],
+                        master: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                // Parallel dry branch receives a 4-sample PDC aligner.
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+
+        // Tiny budget must reject compile cleanly with PdcBudgetExceeded.
+        let err = graph
+            .compile_with_limits(
+                48_000.0,
+                16,
+                false,
+                None,
+                &registry,
+                CompileLimits {
+                    max_pdc_bytes: Some(16),
+                },
+            )
+            .err();
+        assert!(matches!(err, Some(GraphError::PdcBudgetExceeded { .. })));
+
+        // Continuous reference vs live hot-swap mid-stream must match bit-for-bit.
+        let mut reference = graph
+            .compile_with_registry(48_000.0, 16, false, None, &registry)
+            .unwrap();
+        let mut plan_a = graph
+            .compile_with_registry(48_000.0, 16, false, None, &registry)
+            .unwrap();
+        let mut plan_b = graph
+            .compile_with_registry(48_000.0, 16, false, None, &registry)
+            .unwrap();
+
+        let block1: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let block2: [f32; 8] = [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0];
+
+        let mut ref_l = [0.0f32; 8];
+        let mut ref_r = [0.0f32; 8];
+        let mut a_l = [0.0f32; 8];
+        let mut a_r = [0.0f32; 8];
+        reference.process([&block1, &block1], [&mut ref_l, &mut ref_r]);
+        plan_a.process([&block1, &block1], [&mut a_l, &mut a_r]);
+        assert_eq!(ref_l, a_l);
+
+        // Live swap to plan_b — both the custom node ring AND the dry PDC aligner must carry over.
+        plan_b.transfer_live_state_from(&mut plan_a);
+
+        let mut ref2_l = [0.0f32; 8];
+        let mut ref2_r = [0.0f32; 8];
+        let mut b2_l = [0.0f32; 8];
+        let mut b2_r = [0.0f32; 8];
+        reference.process([&block2, &block2], [&mut ref2_l, &mut ref2_r]);
+        plan_b.process([&block2, &block2], [&mut b2_l, &mut b2_r]);
+
+        for i in 0..8 {
+            assert!(
+                (ref2_l[i] - b2_l[i]).abs() < 1e-6,
+                "PDC aligner continuity broken at swap sample {i}: expected {}, got {}",
+                ref2_l[i],
+                b2_l[i]
+            );
+        }
+    }
+
+    #[test]
+    fn pdc_zero_delay_is_identity_and_route_growth_rejects_cleanly() {
+        use crate::graph::DelayAligner;
+
+        // 1. Direct stereo & 4-channel FOA DelayAligner transition 257 -> 0 must
+        // output identity immediately (never 258-sample-old ring data).
+        for channels in [2usize, 4usize] {
+            let mut aligner = DelayAligner::new(channels, 257, 64);
+            let mut prime = vec![0.0f32; channels * 64];
+            for ch in 0..channels {
+                prime[ch * 64] = (ch + 1) as f32 * 10.0;
+            }
+            // Prime 5 blocks (320 samples) so ring holds non-zero values at every slot.
+            for _ in 0..5 {
+                aligner.process_planar(&prime, 64, 64, 64);
+            }
+            // Transition 257 -> 0: next sample must equal current input bit-for-bit.
+            assert!(aligner.set_delay(0));
+            assert!(!aligner.set_delay(258)); // growth beyond capacity rejected!
+            let mut probe = vec![0.0f32; channels * 16];
+            for ch in 0..channels {
+                for i in 0..16 {
+                    probe[ch * 16 + i] = (ch + 1) as f32 + (i as f32) * 0.01;
+                }
+            }
+            aligner.process_planar(&probe, 16, 16, 16);
+            let out = aligner.output_packed(16);
+            for ch in 0..channels {
+                for i in 0..16 {
+                    let expected = probe[ch * 16 + i];
+                    let got = out[ch * 16 + i];
+                    assert!(
+                        (got - expected).abs() < 1e-6,
+                        "ch={ch} i={i} 257->0 identity failed: expected {expected}, got {got}"
+                    );
+                }
+            }
+        }
+
+        // 2. Patchable live route enabling a 257-sample latency node in parallel with
+        // an unaligned 0-latency branch must reject with RouteChangeUnavailable
+        // instead of silently misaligning, and leave latency/tail untouched.
+        struct LatentNode(usize);
+        impl CustomNode for LatentNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                let inp = ctx.input_audio(0);
+                if let (Some([il, ir]), Some([ol, or])) = (inp, ctx.output_audio(0)) {
+                    ol[..f].copy_from_slice(&il[..f]);
+                    or[..f].copy_from_slice(&ir[..f]);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                self.0
+            }
+        }
+        struct LatentFactory(CustomNodeSpec, usize);
+        impl CustomNodeFactory for LatentFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(LatentNode(self.1)))
+            }
+        }
+
+        let spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat257".into(),
+            display_name: "Lat257".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(LatentFactory((*spec).clone(), 257)).unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                // Initially both Sum2 inputs come from dry InputRaw (0 latency, no aligner).
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 64, true, None, &reg)
+            .unwrap();
+        assert_eq!(plan.latency_samples(), 0);
+        // Connecting latent node 2 into port 0 requires a 257-sample aligner on port 1
+        // that was never preallocated -> must fail cleanly and roll back!
+        assert_eq!(
+            plan.set_route(3, 0, Some(2)),
+            Err(GraphError::RouteChangeUnavailable)
+        );
+        assert_eq!(plan.latency_samples(), 0);
+    }
+
+    #[test]
+    fn refusing_source_does_not_leak_stale_pdc_aligner_history() {
+        struct RefusingPass {
+            refuse: bool,
+        }
+        impl CustomNode for RefusingPass {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                let inp = ctx.input_audio(0);
+                if let (Some([il, ir]), Some([ol, or])) = (inp, ctx.output_audio(0)) {
+                    ol[..f].copy_from_slice(&il[..f]);
+                    or[..f].copy_from_slice(&ir[..f]);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn transfer_state_from(&mut self, _: &mut dyn CustomNode, _: &[f32]) -> bool {
+                !self.refuse
+            }
+        }
+        struct RefusingFactory(CustomNodeSpec, bool);
+        impl CustomNodeFactory for RefusingFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn capabilities(&self) -> manifold_node::custom_node::NodeCapabilities {
+                manifold_node::custom_node::NodeCapabilities {
+                    transfers_live_state: true,
+                    ..manifold_node::custom_node::NodeCapabilities::NONE
+                }
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(RefusingPass { refuse: self.1 }))
+            }
+        }
+        struct Lat4;
+        impl CustomNode for Lat4 {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    ol[..f].fill(0.0);
+                    or[..f].fill(0.0);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                4
+            }
+        }
+        struct Lat4Factory(CustomNodeSpec);
+        impl CustomNodeFactory for Lat4Factory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(Lat4))
+            }
+        }
+
+        let src_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/refusing-src".into(),
+            display_name: "Refusing Src".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let lat_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat4".into(),
+            display_name: "Lat4".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg_old = NodeRegistry::new();
+        reg_old
+            .register(RefusingFactory((*src_spec).clone(), false))
+            .unwrap();
+        reg_old.register(Lat4Factory((*lat_spec).clone())).unwrap();
+
+        let mut reg_new = NodeRegistry::new();
+        reg_new
+            .register(RefusingFactory((*src_spec).clone(), true))
+            .unwrap();
+        reg_new.register(Lat4Factory((*lat_spec).clone())).unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: src_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: lat_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+
+        let mut old_plan = graph
+            .compile_with_registry(48_000.0, 16, false, None, &reg_old)
+            .unwrap();
+        let mut new_plan = graph
+            .compile_with_registry(48_000.0, 16, false, None, &reg_new)
+            .unwrap();
+
+        // Prime old_plan's aligner on port 0 of Sum2 with 1.0.
+        let ones = [1.0f32; 8];
+        let mut ol = [0.0f32; 8];
+        let mut or = [0.0f32; 8];
+        old_plan.process([&ones, &ones], [&mut ol, &mut or]);
+
+        // Transfer into new_plan where node 2 refuses transfer -> Sum2's port 0 aligner
+        // MUST stay zeroed rather than inheriting stale 1.0 samples from old_plan!
+        new_plan.transfer_live_state_from(&mut old_plan);
+        let zeros = [0.0f32; 4];
+        let mut nl = [0.0f32; 4];
+        let mut nr = [0.0f32; 4];
+        new_plan.process([&zeros, &zeros], [&mut nl, &mut nr]);
+        assert_eq!(nl, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn disconnected_pdc_inputs_output_silence_and_reconnect_resets_stale_ring() {
+        struct Lat4Stereo;
+        impl CustomNode for Lat4Stereo {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    ol[..f].fill(0.0);
+                    or[..f].fill(0.0);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                4
+            }
+        }
+        struct Lat4StereoFactory(CustomNodeSpec);
+        impl CustomNodeFactory for Lat4StereoFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(Lat4Stereo))
+            }
+        }
+
+        // FOA generator (fills all 4 planes with constant val) + FOA latency node + FOA mixer -> stereo out.
+        struct FoaConst(f32);
+        impl CustomNode for FoaConst {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([w, y, z, x]) = ctx.output_ambisonics(0) {
+                    w[..f].fill(self.0);
+                    y[..f].fill(self.0 * 0.5);
+                    z[..f].fill(self.0 * 0.25);
+                    x[..f].fill(self.0 * 0.125);
+                }
+            }
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                if id == 0 && value.is_finite() {
+                    self.0 = value;
+                    true
+                } else {
+                    false
+                }
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                (id == 0).then_some(self.0)
+            }
+        }
+        struct FoaConstFactory(CustomNodeSpec, f32);
+        impl CustomNodeFactory for FoaConstFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaConst(self.1)))
+            }
+        }
+
+        struct FoaLat4;
+        impl CustomNode for FoaLat4 {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([w, y, z, x]) = ctx.output_ambisonics(0) {
+                    w[..f].fill(0.0);
+                    y[..f].fill(0.0);
+                    z[..f].fill(0.0);
+                    x[..f].fill(0.0);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                4
+            }
+        }
+        struct FoaLat4Factory(CustomNodeSpec);
+        impl CustomNodeFactory for FoaLat4Factory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaLat4))
+            }
+        }
+
+        struct FoaSumToStereo;
+        impl CustomNode for FoaSumToStereo {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                let a = ctx.input_ambisonics(0);
+                let b = ctx.input_ambisonics(1);
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    for i in 0..f {
+                        let aw = a.map_or(0.0, |[w, y, z, x]| w[i] + y[i] + z[i] + x[i]);
+                        let bw = b.map_or(0.0, |[w, y, z, x]| w[i] + y[i] + z[i] + x[i]);
+                        ol[i] = aw + bw;
+                        or[i] = aw + bw;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+        }
+        struct FoaSumFactory(CustomNodeSpec);
+        impl CustomNodeFactory for FoaSumFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaSumToStereo))
+            }
+        }
+
+        // 1. Stereo PDC branch: prime with 1.0, disconnect -> immediate silence, reconnect to 0.0 -> zero stale ring!
+        let lat_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat4-st".into(),
+            display_name: "Lat4 Stereo".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(Lat4StereoFactory((*lat_spec).clone()))
+            .unwrap();
+        let stereo_graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: lat_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = stereo_graph
+            .compile_with_registry(48_000.0, 8, true, None, &reg)
+            .unwrap();
+        let ones = [1.0f32; 8];
+        let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        assert!(l[4..].iter().all(|&s| (s - 1.0).abs() < 1e-6));
+
+        // Disconnect port 0 of Sum2 -> must immediately return silence (no stale aligner replay!).
+        plan.set_route_from(4, 0, None).unwrap();
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        assert_eq!(l, [0.0; 8]);
+
+        // Reconnect port 0 of Sum2 to silent Gain(0.0) node 2 -> aligner ring must have been reset!
+        plan.set_route_from(4, 0, Some((2, 0))).unwrap();
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        assert_eq!(l, [0.0; 8]);
+
+        // 2. FOA Ambisonics PDC branch: same disconnect + reconnect invariant.
+        let foa_one_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-one".into(),
+            display_name: "FOA One".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::ambisonics("out")],
+            parameters: vec![],
+        });
+        let foa_zero_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-zero".into(),
+            display_name: "FOA Zero".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::ambisonics("out")],
+            parameters: vec![],
+        });
+        let foa_lat_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-lat4".into(),
+            display_name: "FOA Lat4".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::ambisonics("in")],
+            outputs: vec![CustomPortSpec::ambisonics("out")],
+            parameters: vec![],
+        });
+        let foa_sum_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-sum".into(),
+            display_name: "FOA Sum".into(),
+            version: "1.0.0".into(),
+            inputs: vec![
+                CustomPortSpec::ambisonics("a"),
+                CustomPortSpec::ambisonics("b"),
+            ],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut foa_reg = NodeRegistry::new();
+        foa_reg
+            .register(FoaConstFactory((*foa_one_spec).clone(), 1.0))
+            .unwrap();
+        foa_reg
+            .register(FoaConstFactory((*foa_zero_spec).clone(), 0.0))
+            .unwrap();
+        foa_reg
+            .register(FoaLat4Factory((*foa_lat_spec).clone()))
+            .unwrap();
+        foa_reg
+            .register(FoaSumFactory((*foa_sum_spec).clone()))
+            .unwrap();
+        let foa_graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Custom {
+                        spec: foa_one_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: foa_zero_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: foa_lat_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Custom {
+                        spec: foa_sum_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut foa_plan = foa_graph
+            .compile_with_registry(48_000.0, 8, true, None, &foa_reg)
+            .unwrap();
+        let zeros = [0.0f32; 8];
+        foa_plan.process([&zeros, &zeros], [&mut l, &mut r]);
+        assert!(l[4..].iter().all(|&s| (s - 1.875).abs() < 1e-6));
+
+        foa_plan.set_route_from(4, 0, None).unwrap();
+        foa_plan.process([&zeros, &zeros], [&mut l, &mut r]);
+        assert_eq!(l, [0.0; 8]);
+
+        foa_plan.set_route_from(4, 0, Some((2, 0))).unwrap();
+        foa_plan.process([&zeros, &zeros], [&mut l, &mut r]);
+        assert_eq!(l, [0.0; 8]);
+    }
+
+    #[test]
+    fn pdc_history_does_not_survive_incompatible_pcm_asset_replacement() {
+        // Custom node with accepts_pcm_asset: true and transfers_live_state: false (like Granulator).
+        struct PcmSourceNode(f32);
+        impl CustomNode for PcmSourceNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    ol[..f].fill(self.0);
+                    or[..f].fill(self.0);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn receive_resource(
+                &mut self,
+                slot: u32,
+                kind: u32,
+                _meta: &[f32],
+                data: &[f32],
+            ) -> bool {
+                if slot == 0 && kind == manifold_node::resource::STEREO_PCM && !data.is_empty() {
+                    self.0 = data[0];
+                    true
+                } else {
+                    false
+                }
+            }
+            fn transfer_state_from(
+                &mut self,
+                _previous: &mut dyn CustomNode,
+                _meta: &[f32],
+            ) -> bool {
+                true
+            }
+        }
+        struct PcmSourceFactory(CustomNodeSpec);
+        impl CustomNodeFactory for PcmSourceFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn capabilities(&self) -> manifold_node::custom_node::NodeCapabilities {
+                manifold_node::custom_node::NodeCapabilities {
+                    accepts_pcm_asset: true,
+                    transfers_state: true,
+                    ..manifold_node::custom_node::NodeCapabilities::NONE
+                }
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(PcmSourceNode(0.0)))
+            }
+        }
+        struct Lat4;
+        impl CustomNode for Lat4 {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    ol[..f].fill(0.0);
+                    or[..f].fill(0.0);
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                4
+            }
+        }
+        struct Lat4Factory(CustomNodeSpec);
+        impl CustomNodeFactory for Lat4Factory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(Lat4))
+            }
+        }
+
+        let src_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/pcm-src".into(),
+            display_name: "PCM Src".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let lat_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/pcm-lat4".into(),
+            display_name: "PCM Lat4".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(PcmSourceFactory((*src_spec).clone())).unwrap();
+        reg.register(Lat4Factory((*lat_spec).clone())).unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: src_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: lat_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+
+        let mut old_plan = graph
+            .compile_with_registry(48_000.0, 8, false, None, &reg)
+            .unwrap();
+        assert!(old_plan.load_sample_stereo(2, vec![1.0; 16], 48_000.0));
+        let zeros = [0.0f32; 8];
+        let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
+        old_plan.process([&zeros, &zeros], [&mut l, &mut r]);
+        assert!(l[4..].iter().all(|&s| (s - 1.0).abs() < 1e-6));
+
+        // Same ID, same type, REPLACED incompatible PCM asset (0.0) -> not listed in resource_history.
+        let mut replaced_plan = graph
+            .compile_with_registry(48_000.0, 8, false, None, &reg)
+            .unwrap();
+        assert!(replaced_plan.load_sample_stereo(2, vec![0.0; 16], 48_000.0));
+        assert_eq!(
+            replaced_plan.transfer_owned_resource_history_by_resolver(&mut old_plan, &[], Some,),
+            0
+        );
+        replaced_plan.transfer_live_state_from(&mut old_plan);
+        let (mut nl, mut nr) = ([0.0f32; 4], [0.0f32; 4]);
+        replaced_plan.process([&zeros[..4], &zeros[..4]], [&mut nl, &mut nr]);
+        assert_eq!(
+            nl,
+            [0.0, 0.0, 0.0, 0.0],
+            "downstream PDC aligner must not inherit stale audio from replaced PCM asset"
+        );
+    }
+
+    #[test]
+    fn disconnecting_nonzero_latency_compensated_branch_does_not_panic() {
+        // Sibling branches with latency 4 and latency 8 -> port 0 aligner capacity is 8 - 4 = 4.
+        // Disconnecting port 0 must set its aligner delay to 0 rather than trying to set 8 (which would exceed capacity 4 and panic).
+        struct FixedLatPass {
+            latency: usize,
+            gain: f32,
+        }
+        impl CustomNode for FixedLatPass {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let (Some([il, ir]), Some([ol, or])) = (ctx.input_audio(0), ctx.output_audio(0))
+                {
+                    for i in 0..f {
+                        ol[i] = il[i] * self.gain;
+                        or[i] = ir[i] * self.gain;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                self.latency
+            }
+        }
+        struct FixedLatFactory(CustomNodeSpec, usize, f32);
+        impl CustomNodeFactory for FixedLatFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FixedLatPass {
+                    latency: self.1,
+                    gain: self.2,
+                }))
+            }
+        }
+
+        let lat4_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat4-nonzero".into(),
+            display_name: "Lat4 Nonzero".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let lat8_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat8-nonzero".into(),
+            display_name: "Lat8 Nonzero".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(FixedLatFactory((*lat4_spec).clone(), 4, 1.0))
+            .unwrap();
+        reg.register(FixedLatFactory((*lat8_spec).clone(), 8, 0.5))
+            .unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: lat4_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: lat8_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 8, true, None, &reg)
+            .unwrap();
+        assert_eq!(plan.latency_samples(), 8);
+
+        let ones = [1.0f32; 8];
+        let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        // After 4-sample aligner fills on port 0, output is 1.0 (port 0) + 0.5 (port 1) = 1.5.
+        assert!(l[4..].iter().all(|&s| (s - 1.5).abs() < 1e-6));
+
+        // Disconnect the latency-4 compensated branch: must NOT panic and must leave latency-8 sibling outputting 0.5!
+        plan.set_route_from(4, 0, None).unwrap();
+        assert_eq!(plan.latency_samples(), 8);
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        assert!(l.iter().all(|&s| (s - 0.5).abs() < 1e-6));
+
+        // Reconnect the latency-4 branch: aligns cleanly again with zero stale tail!
+        plan.set_route_from(4, 0, Some((2, 0))).unwrap();
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        assert!(l[..4].iter().all(|&s| (s - 0.5).abs() < 1e-6));
+        assert!(l[4..].iter().all(|&s| (s - 1.5).abs() < 1e-6));
+    }
 }

@@ -1,6 +1,8 @@
 //! Native control-thread execution of bundled `manifold/graph` projects.
 //! JavaScript state advances only after the audio host acknowledges a command.
 
+pub mod command_scope;
+pub mod deterministic_replay;
 pub mod engine;
 pub mod native_host;
 pub mod package;
@@ -22,6 +24,187 @@ use serde_json::{Value, json};
 use crate::engine::ScriptEngine;
 #[cfg(feature = "scripting")]
 pub use crate::psychoscript_adapter::CompiledBundle;
+
+/// Inspectable compile-time crate identity inputs bound into
+/// [`session_build_fingerprint`].
+///
+/// Computed strictly from crate-local build inputs (`crate_version`,
+/// `rustc_version`, `target`, `profile`, enabled `features`, and content
+/// `source_sha256`), so behavior is identical across workspace builds,
+/// crates.io releases, git/path dependencies, and custom `CARGO_HOME` layouts.
+///
+/// Downstream hosts that additionally want to bind their own outer application
+/// version or `Cargo.lock` VM resolution into persisted sessions can derive a
+/// 32-byte host identity (for example with [`host_build_identity_from_cargo_lock`])
+/// and call [`ProjectJsRuntime::save_session_state_with_host_identity`] /
+/// [`ProjectJsRuntime::load_with_session_state_with_host_identity`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionBuildIdentity {
+    pub crate_version: &'static str,
+    pub rustc_version: &'static str,
+    pub target: &'static str,
+    pub profile: &'static str,
+    pub features: &'static str,
+    pub source_sha256: &'static str,
+}
+
+/// Return the compile-time build identity inputs hashed into [`session_build_fingerprint`].
+pub const fn session_build_identity() -> SessionBuildIdentity {
+    SessionBuildIdentity {
+        crate_version: env!("CARGO_PKG_VERSION"),
+        rustc_version: env!("MANIFOLD_BUILD_RUSTC_VERSION"),
+        target: env!("MANIFOLD_BUILD_TARGET"),
+        profile: env!("MANIFOLD_BUILD_PROFILE"),
+        features: env!("MANIFOLD_BUILD_FEATURES"),
+        source_sha256: env!("MANIFOLD_BUILD_SOURCE_SHA256"),
+    }
+}
+
+/// Deterministic build fingerprint for the running `manifold-project-js` build.
+pub fn session_build_fingerprint() -> [u8; 32] {
+    session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
+}
+
+/// Compute the deterministic build fingerprint while substituting a
+/// caller-specified sorted feature list (useful for testing cross-feature
+/// incompatibility between equal-version builds).
+pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSSES2\0");
+    hasher.update(env!("CARGO_PKG_NAME").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_RUSTC_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_TARGET").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_PROFILE").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(features_csv.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_SOURCE_SHA256").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(std::mem::size_of::<usize>().to_le_bytes());
+    hasher.update(if cfg!(target_endian = "little") {
+        b"le"
+    } else {
+        b"be"
+    });
+    hasher.finalize().into()
+}
+
+/// Derive a persistent-session build fingerprint binding BOTH the running
+/// `manifold-project-js` crate build fingerprint AND a caller-supplied,
+/// non-zero verified external host build identity (for downstream DAW hosts
+/// consuming `manifold-project-js` outside the Manifold workspace).
+pub fn session_build_fingerprint_with_host_identity(
+    host_build_identity: [u8; 32],
+) -> Result<[u8; 32], ScriptError> {
+    if host_build_identity == [0u8; 32] {
+        return Err(ScriptError::InvalidSession(
+            "host_build_identity must be non-zero".into(),
+        ));
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSSES2-HOST\0");
+    hasher.update(session_build_fingerprint());
+    hasher.update(host_build_identity);
+    Ok(hasher.finalize().into())
+}
+
+/// Derive a verified 32-byte host build identity from an external consumer's
+/// own `host_label` (e.g. host crate version + VCS commit) and its active
+/// `Cargo.lock` contents.
+///
+/// Fails closed if `host_label` is empty or if `cargo_lock` does not contain a
+/// single unambiguous `[[package]]` entry for `psychoscript` (0 entries or >1
+/// distinct entries).
+pub fn host_build_identity_from_cargo_lock(
+    host_label: &str,
+    cargo_lock: &str,
+) -> Result<[u8; 32], ScriptError> {
+    if host_label.trim().is_empty() {
+        return Err(ScriptError::InvalidSession(
+            "host_label must be non-empty".into(),
+        ));
+    }
+    let mut matches = Vec::new();
+    let mut in_pkg = false;
+    let mut version: Option<String> = None;
+    let mut checksum: Option<String> = None;
+    let mut source: Option<String> = None;
+
+    let flush = |in_pkg: &mut bool,
+                 version: &mut Option<String>,
+                 checksum: &mut Option<String>,
+                 source: &mut Option<String>,
+                 out: &mut Vec<String>| {
+        if *in_pkg {
+            if let Some(ver) = version.take() {
+                let extra = checksum
+                    .take()
+                    .or_else(|| source.take())
+                    .unwrap_or_else(|| "local".into());
+                out.push(format!("psychoscript@{ver}#{extra}"));
+            }
+            *in_pkg = false;
+            *checksum = None;
+            *source = None;
+        }
+    };
+
+    for line in cargo_lock.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            flush(
+                &mut in_pkg,
+                &mut version,
+                &mut checksum,
+                &mut source,
+                &mut matches,
+            );
+            continue;
+        }
+        if trimmed == r#"name = "psychoscript""# {
+            in_pkg = true;
+            continue;
+        }
+        if !in_pkg {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("version = ") {
+            version = Some(rest.trim_matches('"').to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("checksum = ") {
+            checksum = Some(rest.trim_matches('"').to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("source = ") {
+            source = Some(rest.trim_matches('"').to_owned());
+        }
+    }
+    flush(
+        &mut in_pkg,
+        &mut version,
+        &mut checksum,
+        &mut source,
+        &mut matches,
+    );
+
+    if matches.len() != 1 {
+        return Err(ScriptError::InvalidSession(format!(
+            "consumer Cargo.lock must contain exactly one psychoscript entry (found {})",
+            matches.len()
+        )));
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"MFJSHOSTLOCK1\0");
+    hasher.update(host_label.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(matches[0].as_bytes());
+    Ok(hasher.finalize().into())
+}
 
 #[cfg(not(feature = "scripting"))]
 #[derive(Clone, Debug)]
@@ -120,32 +303,81 @@ pub(crate) fn parse_command(source: &str, registry: &Arc<NodeRegistry>) -> Optio
             };
             let node = integer("nodeId", 0, u32::MAX as u64).filter(|v| *v > 0)?;
             let offset = integer("offset", 0, 4096)? as usize;
-            let channel = integer("channel", 0, 15)? as u8;
-            let note = integer("note", 0, 127)? as u8;
-            let velocity = integer("velocity", 0, 127)? as u8;
             let kind = match value["eventKind"].as_u64()? {
                 0 => EventKind::NoteOn {
-                    channel,
-                    note,
-                    velocity,
+                    channel: integer("channel", 0, 15)? as u8,
+                    note: integer("note", 0, 127)? as u8,
+                    velocity: integer("velocity", 0, 127)? as u8,
                 },
-                1 => EventKind::NoteOff { channel, note },
+                1 => EventKind::NoteOff {
+                    channel: integer("channel", 0, 15)? as u8,
+                    note: integer("note", 0, 127)? as u8,
+                },
                 2 => EventKind::AllNotesOff,
-                3 => EventKind::PitchBend {
-                    channel,
-                    value: note as u16 | ((velocity as u16) << 7),
-                },
+                3 => {
+                    let channel = integer("channel", 0, 15)? as u8;
+                    let note = integer("note", 0, 127)? as u8;
+                    let velocity = integer("velocity", 0, 127)? as u8;
+                    EventKind::PitchBend {
+                        channel,
+                        value: note as u16 | ((velocity as u16) << 7),
+                    }
+                }
                 4 => EventKind::ControlChange {
-                    channel,
-                    controller: note,
-                    value: velocity,
+                    channel: integer("channel", 0, 15)? as u8,
+                    controller: integer("controller", integer("note", 0, 127)?, 127)? as u8,
+                    value: integer("velocity", integer("value", 0, 127)?, 127)? as u8,
                 },
                 5 => EventKind::Control {
-                    index: note,
+                    index: integer("index", integer("note", 0, 127)?, 127)? as u8,
                     value: value["value"].as_f64().filter(|v| v.is_finite())? as f32,
                 },
+                6 => EventKind::ChannelPressure {
+                    channel: integer("channel", 0, 15)? as u8,
+                    pressure: integer("pressure", integer("velocity", 0, 127)?, 127)? as u8,
+                },
+                7 => EventKind::PolyPressure {
+                    channel: integer("channel", 0, 15)? as u8,
+                    note: integer("note", 0, 127)? as u8,
+                    pressure: integer("pressure", integer("velocity", 0, 127)?, 127)? as u8,
+                },
+                8 => EventKind::NoteExpression {
+                    channel: integer("channel", 255, 255)? as u8,
+                    note: integer("note", 255, 255)? as u8,
+                    expression_id: integer("expressionId", 0, u32::MAX as u64)? as u32,
+                    value: value["value"].as_f64().filter(|v| v.is_finite())?,
+                },
+                9 => {
+                    let note_id = value["noteId"]
+                        .as_i64()
+                        .and_then(|v| i32::try_from(v).ok())?;
+                    let vel = value["value"]
+                        .as_f64()
+                        .or_else(|| value["velocity"].as_f64())
+                        .filter(|v| v.is_finite())? as f32;
+                    EventKind::NoteOnId {
+                        channel: integer("channel", 0, 15)? as u8,
+                        note: integer("note", 0, 127)? as u8,
+                        note_id,
+                        velocity: vel,
+                    }
+                }
+                10 => {
+                    let note_id = value["noteId"]
+                        .as_i64()
+                        .and_then(|v| i32::try_from(v).ok())?;
+                    EventKind::NoteOffId {
+                        channel: integer("channel", 0, 15)? as u8,
+                        note: integer("note", 0, 127)? as u8,
+                        note_id,
+                    }
+                }
+                11 => EventKind::Panic,
                 _ => return None,
             };
+            if !kind.is_valid() {
+                return None;
+            }
             HostCommandKind::Event {
                 event: TimedEvent { node, offset, kind },
             }
@@ -260,26 +492,78 @@ impl ProjectJsRuntime {
     }
 
     /// Continue a live controller from [`Self::save_session_state`] bytes. The
-    /// bundle must be the one it was saved from; its JS closures, counters and
-    /// PRNG state carry on exactly where the saved instance stopped.
+    /// bundle must be the one it was saved from, and the build fingerprint must
+    /// match this build; its JS closures, counters and PRNG state carry on
+    /// exactly where the saved instance stopped.
     pub fn load_with_session_state(
         bundle: &str,
         session_state: &[u8],
         registry: Arc<NodeRegistry>,
     ) -> Result<Self, ScriptError> {
+        Self::load_with_session_state_checked(
+            bundle,
+            session_state,
+            session_build_fingerprint(),
+            registry,
+        )
+    }
+
+    /// Continue a live controller from [`Self::save_session_state`] bytes,
+    /// validating against an explicit expected build fingerprint.
+    pub fn load_with_session_state_checked(
+        bundle: &str,
+        session_state: &[u8],
+        expected_build_fingerprint: [u8; 32],
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
         #[cfg(feature = "scripting")]
         {
             Ok(Self {
-                engine: Box::new(psychoscript_adapter::PsychoscriptEngine::restore_session(
-                    bundle,
-                    session_state,
-                    registry,
-                )?),
+                engine: Box::new(
+                    psychoscript_adapter::PsychoscriptEngine::restore_session_with_fingerprint(
+                        bundle,
+                        session_state,
+                        expected_build_fingerprint,
+                        registry,
+                    )?,
+                ),
             })
         }
         #[cfg(not(feature = "scripting"))]
         {
-            let _ = (bundle, session_state, registry);
+            let _ = (bundle, session_state, expected_build_fingerprint, registry);
+            Err(ScriptError::Rejected(
+                "scripting feature is disabled in this build".into(),
+            ))
+        }
+    }
+
+    /// Continue a live controller from [`Self::save_session_state_with_host_identity`]
+    /// bytes bound to both this crate's compile-time build fingerprint and an
+    /// explicit, non-zero caller-supplied host build identity. For sessions saved
+    /// with [`Self::save_session_state`], use [`Self::load_with_session_state`].
+    pub fn load_with_session_state_with_host_identity(
+        bundle: &str,
+        session_state: &[u8],
+        host_build_identity: [u8; 32],
+        registry: Arc<NodeRegistry>,
+    ) -> Result<Self, ScriptError> {
+        #[cfg(feature = "scripting")]
+        {
+            Ok(Self {
+                engine: Box::new(
+                    psychoscript_adapter::PsychoscriptEngine::restore_session_with_host_identity(
+                        bundle,
+                        session_state,
+                        host_build_identity,
+                        registry,
+                    )?,
+                ),
+            })
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            let _ = (bundle, session_state, host_build_identity, registry);
             Err(ScriptError::Rejected(
                 "scripting feature is disabled in this build".into(),
             ))
@@ -288,8 +572,22 @@ impl ProjectJsRuntime {
 
     /// Save the live controller between calls (`None` on engines that cannot).
     /// Refused with [`ScriptError::Pending`] while a call awaits the audio host.
+    /// The snapshot is bound to this crate's compile-time build fingerprint
+    /// ([`session_build_fingerprint`]); hosts that also want to bind sessions to
+    /// an external application build identity should use
+    /// [`Self::save_session_state_with_host_identity`].
     pub fn save_session_state(&self) -> Result<Option<Vec<u8>>, ScriptError> {
         self.engine.save_session_state()
+    }
+
+    /// Save the live controller bound to both this crate's build fingerprint
+    /// and a caller-supplied, non-zero verified host build identity.
+    pub fn save_session_state_with_host_identity(
+        &self,
+        host_build_identity: [u8; 32],
+    ) -> Result<Option<Vec<u8>>, ScriptError> {
+        let fp = session_build_fingerprint_with_host_identity(host_build_identity)?;
+        self.engine.save_session_state_with_fingerprint(fp)
     }
 
     pub fn initial_project(&self) -> &[u8] {

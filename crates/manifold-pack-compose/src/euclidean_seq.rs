@@ -21,9 +21,14 @@ pub const PARAM_SWING: u32 = 9; // 0..0.75
 pub const PARAM_DIVISION: u32 = 10; // 0..5 (1/4 .. 1/32)
 pub const PARAM_TEMPO: u32 = 11; // 40..240 BPM
 
-const MAX_STEPS: usize = 32;
+pub const MAX_STEPS: usize = 32;
 
-/// Classic Bjorklund / Bresenham maximally-even Euclidean pattern `E(k, n)`.
+/// Classic Bjorklund / Bresenham maximally-even Euclidean pattern `E(k, n)`
+/// (legacy sequencer orientation: hit whenever `floor((i + 1) * k / n) > floor(i * k / n)`).
+///
+/// Preserved verbatim for existing `manifold/euclidean-seq` instances. For new
+/// downbeat-anchored Pattern v1 consumers where step `0` is a hit whenever `pulses > 0`
+/// and `rotation == 0`, use [`compute_euclidean_downbeat`].
 pub fn compute_euclidean(
     steps: usize,
     pulses: usize,
@@ -40,6 +45,35 @@ pub fn compute_euclidean(
     for i in 0..n {
         // Exact maximally-even distribution: hit whenever floor((i+1)*k/n) > floor(i*k/n)
         let hit = ((i + 1) * k) / n > (i * k) / n;
+        let dst = (i + rot) % n;
+        out[dst] = hit;
+    }
+}
+
+/// Downbeat-anchored maximally-even Euclidean pattern `E(k, n)` for Pattern v1.
+///
+/// Orientation & indexing contract:
+/// - Zero-based step indices `0..n` (`n = steps.clamp(1, MAX_STEPS)`).
+/// - Whenever `pulses > 0` and `rotation % n == 0`, step `0` (downbeat / 12 o'clock)
+///   is always a hit: `hit(i) = (i == 0) || ((i * k) / n > ((i - 1) * k) / n)`.
+/// - Positive `rotation` advances hits toward later step indices (`dst = (i + rotation) % n`),
+///   matching clockwise progression around a 12-o'clock-anchored ring (`phase in [0, 1)`).
+/// - Tail slots `out[n..MAX_STEPS]` are always cleared to `false` for safe short-cycle reuse.
+pub fn compute_euclidean_downbeat(
+    steps: usize,
+    pulses: usize,
+    rotation: usize,
+    out: &mut [bool; MAX_STEPS],
+) {
+    out.fill(false);
+    let n = steps.clamp(1, MAX_STEPS);
+    let k = pulses.min(n);
+    if k == 0 {
+        return;
+    }
+    let rot = rotation % n;
+    for i in 0..n {
+        let hit = i == 0 || (i * k) / n > ((i - 1) * k) / n;
         let dst = (i + rot) % n;
         out[dst] = hit;
     }

@@ -20,6 +20,22 @@ pub const PARAM_MID_GAIN_DB: u32 = 8;
 pub const PARAM_HIGH_GAIN_DB: u32 = 9;
 pub const PARAM_MIX: u32 = 10;
 
+/// Pure read-only query returning the effective LR4 crossover cutoff (Hz) applied by
+/// [`MultibandDynamics`] at `sample_rate_hz` (clamped internally to `[25.0, 0.45 * sr]`
+/// with `sr = sample_rate_hz.max(8_000.0)`), without mutating or writing back the
+/// authoritative descriptor target parameter. Returns `None` on non-finite or `<= 0` inputs.
+pub fn effective_crossover_hz(requested_hz: f32, sample_rate_hz: f32) -> Option<f32> {
+    if !requested_hz.is_finite()
+        || !sample_rate_hz.is_finite()
+        || requested_hz <= 0.0
+        || sample_rate_hz <= 0.0
+    {
+        return None;
+    }
+    let sr = sample_rate_hz.max(8_000.0);
+    Some(requested_hz.clamp(25.0, sr * 0.45))
+}
+
 #[derive(Clone, Copy)]
 struct Biquad2 {
     b0: f32,

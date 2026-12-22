@@ -218,13 +218,54 @@ impl NativeProject {
         // The document's initial values are the audible state at sample zero.
         // Settle smoothing after applying them, before any asset or event can run.
         processor.reset_processing();
+        let mut decoded_asset_bytes = 0usize;
         for asset in self.assets {
             if !processor.has_prepared_node(asset.node.into()) {
                 continue;
             }
-            if !processor.load_sample_stereo(asset.node.into(), asset.stereo, asset.rate) {
+            let raw_floats = asset.stereo.len();
+            let source_rate = asset.rate;
+            if !processor.load_sample_stereo(asset.node.into(), asset.stereo, source_rate) {
                 return Err(ProjectError::Invalid("unavailable sample slot"));
             }
+            // Query the actual stored float count after loading (captures
+            // upsampling/resampling performed by nodes such as Granulator).
+            // Fall back to the conservative upper bound between raw and
+            // target-rate resampled storage if a custom node omits export_resource.
+            let stored_floats = processor
+                .plan
+                .export_node_resource(
+                    asset.node.into(),
+                    0,
+                    manifold_node::resource::STEREO_PCM,
+                    0,
+                    &mut [],
+                    &mut [],
+                )
+                .map(|(_, data_len)| data_len)
+                .unwrap_or_else(|| {
+                    if source_rate.is_finite()
+                        && source_rate > 1.0
+                        && sample_rate.is_finite()
+                        && sample_rate > 1.0
+                        && (source_rate - sample_rate).abs() >= 0.01
+                    {
+                        let raw_frames = raw_floats / 2;
+                        let resampled_frames = ((raw_frames as f64 * f64::from(sample_rate)
+                            / f64::from(source_rate))
+                        .round() as usize)
+                            .max(2);
+                        raw_floats.max(resampled_frames.saturating_mul(2))
+                    } else {
+                        raw_floats
+                    }
+                });
+            let asset_bytes = stored_floats
+                .checked_mul(std::mem::size_of::<f32>())
+                .ok_or(ProjectError::Invalid("asset byte size overflow"))?;
+            decoded_asset_bytes = decoded_asset_bytes
+                .checked_add(asset_bytes)
+                .ok_or(ProjectError::Invalid("aggregate asset byte size overflow"))?;
         }
         for (node, id, value) in loop_controls {
             if !processor.set_parameter(node.into(), id, value) {
@@ -315,6 +356,37 @@ impl NativeProject {
             sample_rate,
             loop_specs,
             capture_capacity,
+            decoded_asset_bytes,
         })
+    }
+}
+
+impl PreparedNativeProject {
+    /// Checked byte footprint of decoded PCM assets installed into this
+    /// prepared project.
+    pub fn decoded_asset_bytes(&self) -> usize {
+        self.decoded_asset_bytes
+    }
+
+    /// Build a [`crate::resource_budget::ResourceCharge`] from this prepared
+    /// project's real compiled buffer/PDC/asset allocations plus caller-known
+    /// voice and script heap footprints.
+    pub fn resource_charge(
+        &self,
+        voices: usize,
+        voice_state_bytes: usize,
+        script_heap_bytes: usize,
+    ) -> crate::resource_budget::ResourceCharge {
+        crate::resource_budget::ResourceCharge {
+            decoded_resources_bytes: self.decoded_asset_bytes,
+            voices,
+            voice_state_bytes,
+            graph_buffer_bytes: self.processor.graph_buffer_bytes(),
+            pdc_aligner_bytes: self.processor.pdc_buffer_bytes(),
+            event_and_scratch_bytes: self.processor.event_scratch_bytes(),
+            script_heap_bytes,
+            retained_generations: 0,
+            retained_generations_bytes: 0,
+        }
     }
 }

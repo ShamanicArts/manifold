@@ -369,6 +369,27 @@ impl CustomNodeSpec {
     }
 }
 
+/// Outcome of negotiating whether a node (or downstream MIDI route) natively
+/// supports a typed [`EventKind`], requires explicit legacy 7-bit / CC120
+/// downgrading, or does not support the event kind at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventNegotiation {
+    /// Target declares native support for this event kind (no semantic loss).
+    Native,
+    /// Target does not declare native support for this extended tag; callers
+    /// must either downgrade via [`EventKind::into_legacy_midi`] (when 7-bit
+    /// pitch collapse / CC120 is acceptable) or fail closed when exact
+    /// signed-occurrence isolation or hard-silence [`EventKind::Panic`] is
+    /// required.
+    LegacyDowngradeRequired,
+    /// Target does not declare support for this event kind and no safe legacy
+    /// downgrade exists (for example per-note [`EventKind::NoteExpression`] or
+    /// [`EventKind::PolyPressure`] must NEVER be silently broadcast as
+    /// channel-wide pressure or modulation). Callers must refuse or omit
+    /// delivery rather than silently broadcast.
+    Unsupported,
+}
+
 /// Host-facing behaviour a node type opts into, declared by its factory
 /// ([`CustomNodeFactory::capabilities`]) rather than inferred from its type id.
 ///
@@ -398,6 +419,27 @@ pub struct NodeCapabilities {
     pub transfers_live_state: bool,
     /// Can share another node's asset through a project `sampleBindings` entry.
     pub supports_sample_sharing: bool,
+    /// Natively preserves signed 32-bit `note_id` and `f32` normalized velocity
+    /// on [`EventKind::NoteOnId`] / [`EventKind::NoteOffId`] for overlapping
+    /// same-pitch note isolation (default `false`: legacy 7-bit MIDI semantics).
+    pub supports_note_occurrence_id: bool,
+    /// Natively handles [`EventKind::Panic`] as immediate hard silence (distinct
+    /// from sustain-preserving [`EventKind::AllNotesOff`]; default `false`).
+    pub supports_panic: bool,
+    /// Natively handles per-note [`EventKind::NoteExpression`] without
+    /// silently broadcasting to channel-wide modulation (separate from
+    /// `supports_note_occurrence_id`; default `false`).
+    pub supports_note_expression: bool,
+    /// Natively handles per-key [`EventKind::PolyPressure`] without silently
+    /// broadcasting to channel-wide [`EventKind::ChannelPressure`] (separate
+    /// from `supports_note_occurrence_id`; default `false`).
+    pub supports_poly_pressure: bool,
+    /// Guarantees that if [`CustomNode::validate_parameter`] returns `true` for
+    /// `(id, value)`, then [`CustomNode::set_parameter`] will also succeed
+    /// (`true`) during the same audio block. Required for multi-edit atomic
+    /// parameter batches so no earlier edit can fire irreversible side effects
+    /// (excitations, emitted MIDI) before a later edit refuses (default `false`).
+    pub supports_atomic_parameter_commit: bool,
 }
 
 impl NodeCapabilities {
@@ -410,10 +452,68 @@ impl NodeCapabilities {
         transfers_state: false,
         transfers_live_state: false,
         supports_sample_sharing: false,
+        supports_note_occurrence_id: false,
+        supports_panic: false,
+        supports_note_expression: false,
+        supports_poly_pressure: false,
+        supports_atomic_parameter_commit: false,
     };
 
     pub fn is_none(&self) -> bool {
         *self == Self::NONE
+    }
+
+    /// Combine two capability sets along a MIDI routing path by intersecting
+    /// all event-fidelity flags (`&&`) so no downstream legacy or
+    /// expression-blind sink can be hidden behind an upstream native router.
+    pub const fn intersect_event_capabilities(self, other: Self) -> Self {
+        Self {
+            supports_note_occurrence_id: self.supports_note_occurrence_id
+                && other.supports_note_occurrence_id,
+            supports_panic: self.supports_panic && other.supports_panic,
+            supports_note_expression: self.supports_note_expression
+                && other.supports_note_expression,
+            supports_poly_pressure: self.supports_poly_pressure && other.supports_poly_pressure,
+            ..Self::NONE
+        }
+    }
+
+    /// Negotiate whether a node (or effective MIDI path) declaring `self`
+    /// natively supports `kind`, requires explicit legacy downgrading, or does
+    /// not support `kind` at all (preventing silent per-note expression
+    /// broadcast).
+    pub const fn negotiate_event(&self, kind: EventKind) -> EventNegotiation {
+        match kind {
+            EventKind::NoteOnId { .. } | EventKind::NoteOffId { .. } => {
+                if self.supports_note_occurrence_id {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::LegacyDowngradeRequired
+                }
+            }
+            EventKind::Panic => {
+                if self.supports_panic {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::LegacyDowngradeRequired
+                }
+            }
+            EventKind::NoteExpression { .. } => {
+                if self.supports_note_expression {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::Unsupported
+                }
+            }
+            EventKind::PolyPressure { .. } => {
+                if self.supports_poly_pressure {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::Unsupported
+                }
+            }
+            _ => EventNegotiation::Native,
+        }
     }
 
     /// JSON object holding only the enabled capabilities (manifest `"capabilities"`).
@@ -426,6 +526,14 @@ impl NodeCapabilities {
             ("transfersState", self.transfers_state),
             ("transfersLiveState", self.transfers_live_state),
             ("supportsSampleSharing", self.supports_sample_sharing),
+            ("supportsNoteOccurrenceId", self.supports_note_occurrence_id),
+            ("supportsPanic", self.supports_panic),
+            ("supportsNoteExpression", self.supports_note_expression),
+            ("supportsPolyPressure", self.supports_poly_pressure),
+            (
+                "supportsAtomicParameterCommit",
+                self.supports_atomic_parameter_commit,
+            ),
         ] {
             if enabled {
                 map.insert(key.into(), Value::Bool(true));
@@ -469,6 +577,11 @@ impl NodeCapabilities {
             transfers_state: flag("transfersState")?,
             transfers_live_state: flag("transfersLiveState")?,
             supports_sample_sharing: flag("supportsSampleSharing")?,
+            supports_note_occurrence_id: flag("supportsNoteOccurrenceId")?,
+            supports_panic: flag("supportsPanic")?,
+            supports_note_expression: flag("supportsNoteExpression")?,
+            supports_poly_pressure: flag("supportsPolyPressure")?,
+            supports_atomic_parameter_commit: flag("supportsAtomicParameterCommit")?,
         })
     }
 }
@@ -774,13 +887,23 @@ impl<'a> CustomProcessCtx<'a> {
 /// Real-time audio processor trait for user-defined Rust DSP nodes.
 ///
 /// Prepared once off the audio thread via [`CustomNodeFactory::prepare`], then
-/// executed lock-free on the audio callback. `Sync` is required because
-/// `ExecutionPlan` exposes read-only control snapshots
-/// (`meter`, `parameter_target`) across host threads.
-pub trait CustomNode: Send + Sync + 'static {
+/// executed lock-free on the audio callback. Only `Send` is required because a
+/// live node instance is exclusively owned by one `ExecutionPlan` and moved
+/// across threads by ownership on swap/retirement (never shared concurrently),
+/// allowing hosts to wrap `!Sync` processors such as CLAP/VST3/AU plugins
+/// without audio-thread locks or `unsafe impl Sync`.
+pub trait CustomNode: Send + 'static {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>);
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool;
+
+    /// Optional audio-thread pre-flight check invoked before applying an atomic
+    /// multi-parameter batch. Nodes that may refuse a valid-range parameter due
+    /// to internal state should return `false` here before mutating state so
+    /// the host can reject the entire batch with zero partial commits.
+    fn validate_parameter(&self, _id: u32, _value: f32) -> bool {
+        true
+    }
 
     fn parameter_target(&self, id: u32) -> Option<f32>;
 
@@ -894,6 +1017,13 @@ pub trait CustomNodeFactory: Send + Sync + 'static {
     fn capabilities(&self) -> NodeCapabilities {
         NodeCapabilities::NONE
     }
+
+    /// Optional static GUI-free presentation metadata (`DevicePresentationSpec` v1)
+    /// for native hosts and inspectors. Default: `None`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn presentation_spec(&self) -> Option<&'static crate::presentation::DevicePresentationSpec> {
+        None
+    }
 }
 
 /// Registry of external custom Rust DSP nodes keyed by namespaced `type_id`.
@@ -976,6 +1106,21 @@ impl NodeRegistry {
 
     pub fn specs(&self) -> Vec<CustomNodeSpec> {
         self.factories.values().map(|f| f.spec().clone()).collect()
+    }
+
+    /// Look up a registered factory's optional static presentation spec by `type_id`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn presentation_spec(
+        &self,
+        type_id: &str,
+    ) -> Option<&'static crate::presentation::DevicePresentationSpec> {
+        self.factories.get(type_id)?.presentation_spec()
+    }
+
+    /// Iterate over all registered custom node factories in deterministic
+    /// `type_id` order (backed by `BTreeMap`).
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Arc<dyn CustomNodeFactory>)> {
+        self.factories.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     /// Export a portable JSON manifest of every registered custom node spec

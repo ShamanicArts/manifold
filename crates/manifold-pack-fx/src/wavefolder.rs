@@ -101,6 +101,112 @@ fn fold_raw(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
     }
 }
 
+/// Evaluate the pure memoryless **static transfer** wavefolding curve (`fold_raw`)
+/// for input sample `x`.
+///
+/// # Scope & Non-Equivalence
+/// This is an analytical **static transfer** query for visualization only. It
+/// intentionally ignores drive history, parameter smoothing, ADAA / antiderivative
+/// integration, oversampling, the 5 Hz DC blocker, and post-fold TPT tone damping,
+/// and makes no claim of sample-accurate equivalence to [`Wavefolder::process_planar`].
+///
+/// # Domain & Guards
+/// - `topology`: `0 = Buchla`, `1 = Serge`, `2 = Chebyshev`, `3 = Asymmetric`;
+///   values `>= NUM_TOPOLOGIES` clamp to `NUM_TOPOLOGIES - 1` (`3`), matching
+///   [`Wavefolder::process_planar`] and [`set_value`].
+/// - `x`: any finite input sample (standard transfer plot domain is `[-1.0, 1.0]`).
+/// - `folds`: clamped to `[1.0, 8.0]`.
+/// - `symmetry`: clamped to `[-1.0, 1.0]`.
+/// - Any non-finite input (`x`, `folds`, `symmetry`) or non-finite result returns `0.0`.
+#[inline]
+pub fn eval_static_transfer(topology: usize, x: f32, folds: f32, symmetry: f32) -> f32 {
+    if !x.is_finite() || !folds.is_finite() || !symmetry.is_finite() {
+        return 0.0;
+    }
+    let topo = topology.min(NUM_TOPOLOGIES - 1);
+    let f = folds.clamp(1.0, 8.0);
+    let s = symmetry.clamp(-1.0, 1.0);
+    let y = fold_raw(topo, x, f, s);
+    if y.is_finite() { y } else { 0.0 }
+}
+
+/// Evaluate the zero-centered pure memoryless **static transfer** wavefolding curve
+/// `eval_static_transfer(topology, x, folds, symmetry) - eval_static_transfer(topology, 0.0, folds, symmetry)`.
+///
+/// Matches the zero-rest DC-offset subtraction (`zero_offset = fold_raw(topology, 0.0, ...)`)
+/// applied before the stateful DC blocker and damping stages in [`Wavefolder::process_planar`],
+/// guaranteeing `x = 0.0 -> 0.0` for all topologies and symmetries. Ignores ADAA, smoothing,
+/// oversampling, DC blocker history, and damping. Any non-finite input or result returns `0.0`.
+#[inline]
+pub fn eval_static_transfer_zero_centered(
+    topology: usize,
+    x: f32,
+    folds: f32,
+    symmetry: f32,
+) -> f32 {
+    if !x.is_finite() || !folds.is_finite() || !symmetry.is_finite() {
+        return 0.0;
+    }
+    let topo = topology.min(NUM_TOPOLOGIES - 1);
+    let f = folds.clamp(1.0, 8.0);
+    let s = symmetry.clamp(-1.0, 1.0);
+    let y = fold_raw(topo, x, f, s) - fold_raw(topo, 0.0, f, s);
+    if y.is_finite() { y } else { 0.0 }
+}
+
+/// Sample the mixed **static transfer** curve into a caller-owned slice `out` with
+/// **zero allocation** and zero processor state mutation.
+///
+/// For `N = out.len()`:
+/// - `N == 0`: no-op.
+/// - `N == 1`: evaluates center `x = 0.0` (`out[0] = 0.0` for finite parameters).
+/// - `N >= 2`: evaluates uniformly spaced `x_i = -1.0 + 2.0 * i / (N - 1)` across `[-1.0, 1.0]`,
+///   writing `x_i * (1.0 - mix) + eval_static_transfer_zero_centered(topo, x_i, folds, symmetry) * mix`.
+///
+/// Parameters clamp to factory bounds (`topology` to `0..=3`, `folds` to `1..=8`,
+/// `symmetry` to `-1..=1`, `mix` to `0..=1`). If `folds`, `symmetry`, or `mix` is non-finite,
+/// fills `out` with `0.0`. Strictly a static transfer curve — ignores drive history, smoothing,
+/// ADAA, oversampling, DC blocker, and post-fold tone damping.
+pub fn sample_static_transfer_curve(
+    topology: usize,
+    folds: f32,
+    symmetry: f32,
+    mix: f32,
+    out: &mut [f32],
+) {
+    let n = out.len();
+    if n == 0 {
+        return;
+    }
+    if !folds.is_finite() || !symmetry.is_finite() || !mix.is_finite() {
+        out.fill(0.0);
+        return;
+    }
+    let topo = topology.min(NUM_TOPOLOGIES - 1);
+    let f = folds.clamp(1.0, 8.0);
+    let s = symmetry.clamp(-1.0, 1.0);
+    let m = mix.clamp(0.0, 1.0);
+    let dry = 1.0 - m;
+    let zero_offset = fold_raw(topo, 0.0, f, s);
+    if !zero_offset.is_finite() {
+        out.fill(0.0);
+        return;
+    }
+    if n == 1 {
+        let wet = fold_raw(topo, 0.0, f, s) - zero_offset;
+        let y = wet * m;
+        out[0] = if y.is_finite() { y } else { 0.0 };
+        return;
+    }
+    let inv_last = 1.0 / (n - 1) as f32;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let x = -1.0 + 2.0 * (i as f32) * inv_last;
+        let wet = fold_raw(topo, x, f, s) - zero_offset;
+        let y = x * dry + wet * m;
+        *slot = if y.is_finite() { y } else { 0.0 };
+    }
+}
+
 /// Most folder evaluations one output sample may cost.
 const MAX_POINTS: usize = 8;
 
@@ -519,6 +625,83 @@ mod tests {
                 peak < 1e-6,
                 "topology {topo} emitted silence thump with nonzero symmetry: peak={peak}"
             );
+        }
+    }
+
+    #[test]
+    fn static_transfer_helpers_match_private_fold_raw_and_enforce_bounds_and_guards() {
+        // Exact parity with private `fold_raw`, exact zero-centering, and topology clamping
+        for topo in 0..NUM_TOPOLOGIES {
+            for &sym in &[-0.65_f32, 0.0, 0.5] {
+                for &folds in &[1.0_f32, 2.5, 6.0] {
+                    let z0 = fold_raw(topo, 0.0, folds, sym);
+                    assert_eq!(
+                        eval_static_transfer_zero_centered(topo, 0.0, folds, sym),
+                        0.0
+                    );
+                    for step in -4..=4 {
+                        let x = step as f32 * 0.25;
+                        let raw = fold_raw(topo, x, folds, sym);
+                        assert_eq!(eval_static_transfer(topo, x, folds, sym), raw);
+                        assert_eq!(
+                            eval_static_transfer_zero_centered(topo, x, folds, sym),
+                            raw - z0
+                        );
+                    }
+                }
+            }
+        }
+
+        // Clamping: topology >= 4 -> 3, folds -> [1,8], symmetry -> [-1,1], mix -> [0,1]
+        assert_eq!(
+            eval_static_transfer(99, 0.5, 20.0, -5.0),
+            eval_static_transfer(NUM_TOPOLOGIES - 1, 0.5, 8.0, -1.0)
+        );
+        assert_eq!(
+            eval_static_transfer(0, 0.5, -2.0, 5.0),
+            eval_static_transfer(0, 0.5, 1.0, 1.0)
+        );
+
+        // Mix endpoints (0.0 -> linear x, 1.0 -> zero-centered) + N=0 no-op + N=1 center
+        let mut empty: [f32; 0] = [];
+        sample_static_transfer_curve(0, 2.5, 0.5, 1.0, &mut empty);
+
+        let mut single = [99.0_f32; 1];
+        sample_static_transfer_curve(3, 4.0, 0.5, 1.0, &mut single);
+        assert_eq!(single[0], 0.0);
+
+        let mut dry = [0.0_f32; 65];
+        let mut wet = [0.0_f32; 65];
+        let mut clamped_mix = [0.0_f32; 65];
+        sample_static_transfer_curve(1, 3.0, 0.4, 0.0, &mut dry);
+        sample_static_transfer_curve(1, 3.0, 0.4, 1.0, &mut wet);
+        sample_static_transfer_curve(1, 3.0, 0.4, 5.0, &mut clamped_mix);
+        assert_eq!(wet, clamped_mix);
+        for i in 0..65 {
+            let x = -1.0 + 2.0 * (i as f32) / 64.0;
+            assert!((dry[i] - x).abs() < 1e-6);
+            assert_eq!(wet[i], eval_static_transfer_zero_centered(1, x, 3.0, 0.4));
+        }
+        assert_eq!(wet[32], 0.0);
+
+        // Non-finite input guards return 0.0
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(eval_static_transfer(0, bad, 2.5, 0.0), 0.0);
+            assert_eq!(eval_static_transfer(0, 0.5, bad, 0.0), 0.0);
+            assert_eq!(eval_static_transfer(0, 0.5, 2.5, bad), 0.0);
+            assert_eq!(eval_static_transfer_zero_centered(0, bad, 2.5, 0.0), 0.0);
+            assert_eq!(eval_static_transfer_zero_centered(0, 0.5, bad, 0.0), 0.0);
+            assert_eq!(eval_static_transfer_zero_centered(0, 0.5, 2.5, bad), 0.0);
+
+            let mut buf = [1.0_f32; 9];
+            sample_static_transfer_curve(0, bad, 0.0, 1.0, &mut buf);
+            assert!(buf.iter().all(|&v| v == 0.0));
+            buf.fill(1.0);
+            sample_static_transfer_curve(0, 2.5, bad, 1.0, &mut buf);
+            assert!(buf.iter().all(|&v| v == 0.0));
+            buf.fill(1.0);
+            sample_static_transfer_curve(0, 2.5, 0.0, bad, &mut buf);
+            assert!(buf.iter().all(|&v| v == 0.0));
         }
     }
 }

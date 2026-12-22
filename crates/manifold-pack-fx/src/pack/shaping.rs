@@ -315,39 +315,43 @@ impl CustomNode for WavefolderNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        if self.inner.is_bypassed() {
-            let n = output[0]
-                .len()
-                .min(output[1].len())
-                .min(input[0].len())
-                .min(input[1].len());
-            output[0][..n].copy_from_slice(&input[0][..n]);
-            output[1][..n].copy_from_slice(&input[1][..n]);
-            self.inner.snap_idle();
-            return;
-        }
-        if self.inner.is_state_silent() {
-            let n = output[0]
-                .len()
-                .min(output[1].len())
-                .min(input[0].len())
-                .min(input[1].len());
-            let mut peak = 0.0f32;
-            for (&l, &r) in input[0][..n].iter().zip(&input[1][..n]) {
-                let a = l.abs().max(r.abs());
-                if a > peak {
-                    peak = a;
-                }
-            }
-            if peak <= 1e-7 {
-                output[0][..n].fill(0.0);
-                output[1][..n].fill(0.0);
+        if matches!(self.oversample, OversampleStage::Off) {
+            if self.inner.is_bypassed() {
+                let n = output[0]
+                    .len()
+                    .min(output[1].len())
+                    .min(input[0].len())
+                    .min(input[1].len());
+                output[0][..n].copy_from_slice(&input[0][..n]);
+                output[1][..n].copy_from_slice(&input[1][..n]);
                 self.inner.snap_idle();
                 return;
             }
+            if self.inner.is_state_silent() {
+                let n = output[0]
+                    .len()
+                    .min(output[1].len())
+                    .min(input[0].len())
+                    .min(input[1].len());
+                let mut peak = 0.0f32;
+                for (&l, &r) in input[0][..n].iter().zip(&input[1][..n]) {
+                    let a = l.abs().max(r.abs());
+                    if a > peak {
+                        peak = a;
+                    }
+                }
+                if peak <= 1e-7 {
+                    output[0][..n].fill(0.0);
+                    output[1][..n].fill(0.0);
+                    self.inner.snap_idle();
+                    return;
+                }
+            }
+            self.inner.process_planar(input, output);
+            return;
         }
         match &mut self.oversample {
-            OversampleStage::Off => self.inner.process_planar(input, output),
+            OversampleStage::Off => unreachable!(),
             OversampleStage::X2(os) => {
                 os.process_block(input, output, |l, r| self.inner.process_frame(l, r));
             }
@@ -392,7 +396,14 @@ impl CustomNodeFactory for WavefolderFactory {
         &self.0
     }
     fn capabilities(&self) -> NodeCapabilities {
-        LIVE_STATE_CAPABILITIES
+        NodeCapabilities {
+            supports_atomic_parameter_commit: true,
+            ..LIVE_STATE_CAPABILITIES
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn presentation_spec(&self) -> Option<&'static manifold_node::DevicePresentationSpec> {
+        Some(&crate::presentation::WAVEFOLDER_PRESENTATION)
     }
     fn prepare(
         &self,

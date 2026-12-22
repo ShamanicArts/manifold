@@ -585,12 +585,11 @@ impl Class for GraphProcessor {
 impl GraphProcessor {
     fn event_bus_count(&self, direction: BusDirection) -> i32 {
         let is_input = direction == BusDirections_::kInput as BusDirection;
-        let current = self.current.load(Ordering::Acquire);
-        if !current.is_null() {
+        if let Some((in_count, out_count)) = self.published_midi_counts() {
             return if is_input {
-                unsafe { (*current).midi_nodes.len().max(1) as i32 }
+                in_count as i32
             } else {
-                unsafe { (*current).midi_out_nodes.len() as i32 }
+                out_count as i32
             };
         }
         let node_type = if is_input {
@@ -833,7 +832,7 @@ impl IComponentTrait for GraphProcessor {
         } else {
             return kResultFalse;
         }
-        self.record_published_latency(runtime.prepared.processor.latency_samples());
+        self.record_published_runtime_meta_control(&runtime);
         self.latency_changed.store(false, Ordering::Release);
         self.publish_snapshot(&runtime);
         self.current
@@ -1334,7 +1333,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        self.published_latency.load(Ordering::Acquire)
+        self.published_latency_samples()
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         if setup.is_null() || self.active.load(Ordering::Acquire) {
@@ -1408,6 +1407,7 @@ impl IAudioProcessorTrait for GraphProcessor {
             self.live_routes.apply(&mut runtime.prepared.processor)
             && accepted
         {
+            self.record_published_runtime_meta(runtime);
             self.published_generation
                 .store(generation, Ordering::Release);
         }
@@ -1655,12 +1655,10 @@ impl IAudioProcessorTrait for GraphProcessor {
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {
-        if crate::product::EXPORTED {
-            let current = self.current.load(Ordering::Acquire);
-            if !current.is_null() {
-                return unsafe { (*current).prepared.processor.tail_samples() }
-                    .unwrap_or(kInfiniteTail);
-            }
+        if crate::product::EXPORTED
+            && let Some(samples) = self.published_tail_samples()
+        {
+            return samples;
         }
         kInfiniteTail
     }
@@ -2036,6 +2034,27 @@ unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) 
                 };
                 unsafe { out.addEvent(&mut vst_event) };
             }
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                velocity,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+                vst_event.__field0.noteOn = NoteOnEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    tuning: 0.0,
+                    velocity: if velocity.is_finite() {
+                        velocity.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
+                    length: 0,
+                    noteId: note_id,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
             EventKind::NoteOff { channel, note } => {
                 vst_event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
                 vst_event.__field0.noteOff = NoteOffEvent {
@@ -2044,6 +2063,41 @@ unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) 
                     velocity: 0.0,
                     noteId: -1,
                     tuning: 0.0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::NoteOffId {
+                channel,
+                note,
+                note_id,
+            } => {
+                vst_event.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+                vst_event.__field0.noteOff = NoteOffEvent {
+                    channel: i16::from(channel & 0x0F),
+                    pitch: i16::from(note & 0x7F),
+                    velocity: 0.0,
+                    noteId: note_id,
+                    tuning: 0.0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::Panic => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 120, // All Sound Off
+                    channel: 0,
+                    value: 0,
+                    value2: 0,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::AllNotesOff => {
+                vst_event.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as u16;
+                vst_event.__field0.midiCCOut = LegacyMIDICCOutEvent {
+                    controlNumber: 123, // All Notes Off
+                    channel: 0,
+                    value: 0,
+                    value2: 0,
                 };
                 unsafe { out.addEvent(&mut vst_event) };
             }

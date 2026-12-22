@@ -6125,6 +6125,7 @@ export const PORT_CATALOG = {
     "args": {},
     "capabilities": {
       "acceptsPcmAsset": true,
+      "supportsAtomicParameterCommit": true,
       "transfersState": true
     },
     "code": 51,
@@ -7047,6 +7048,7 @@ export const PORT_CATALOG = {
     "capabilities": {
       "acceptsPcmAsset": true,
       "partialTargetSlots": 2,
+      "supportsPanic": true,
       "transfersState": true
     },
     "code": 64,
@@ -10338,6 +10340,9 @@ export const PORT_CATALOG = {
   },
   "multiband-dynamics": {
     "args": {},
+    "capabilities": {
+      "supportsAtomicParameterCommit": true
+    },
     "code": 149,
     "configuration": {},
     "inputs": [
@@ -12062,6 +12067,7 @@ export const PORT_CATALOG = {
   "plucked-string": {
     "args": {},
     "capabilities": {
+      "supportsAtomicParameterCommit": true,
       "transfersLiveState": true
     },
     "code": 132,
@@ -13314,6 +13320,9 @@ export const PORT_CATALOG = {
   },
   "shimmer": {
     "args": {},
+    "capabilities": {
+      "supportsAtomicParameterCommit": true
+    },
     "code": 50,
     "configuration": {},
     "inputs": [
@@ -15777,6 +15786,7 @@ export const PORT_CATALOG = {
       "a": 2.0
     },
     "capabilities": {
+      "supportsAtomicParameterCommit": true,
       "transfersLiveState": true
     },
     "code": 127,

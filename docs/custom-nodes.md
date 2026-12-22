@@ -108,6 +108,23 @@ In addition to audio/control/MIDI I/O, parameters, and meters, `CustomNode` and
 - **Zero-copy resource sharing (`share_resource_with`):** bind another node to an already prepared resource (e.g. sample regions sharing one PCM allocation, `supports_sample_sharing`) on the control thread.
 - **Processing roots (`CustomNodeFactory::always_active`):** return `true` for capture/recording nodes that must remain active even when their audio output is disconnected downstream.
 
+### Signed Note Occurrences (`NoteOnId`/`NoteOffId`), `Panic`, and Capability Negotiation
+
+Manifold separates **occurrence-addressed polyphonic events** and **hard-silence panic** from legacy 7-bit MIDI:
+
+- **`EventKind::NoteOnId { channel, note, note_id: i32, velocity: f32 }` / `NoteOffId { channel, note, note_id: i32 }`**: preserves signed 32-bit occurrence identity (including negative and adjacent IDs such as `-2, -1, 0, 1` or `16777216, 16777217`) and normalized `f32` velocity (`0.0..=1.0`) for overlapping same-pitch polyphonic note isolation.
+- **`EventKind::AllNotesOff`** vs **`EventKind::Panic`**: `AllNotesOff` follows sustain-preserving MIDI CC 123 semantics, whereas `Panic` requests immediate hard silence (clearing gates, sustain pedal, expression, and running voices).
+- **Explicit capability negotiation (`NodeCapabilities`):** factories opt in via `supports_note_occurrence_id: true` and/or `supports_panic: true` (both default to `false` in `NodeCapabilities::NONE` so legacy nodes never falsely advertise support). Hosts inspect `caps.negotiate_event(event_kind)`:
+  - `EventNegotiation::Native`: node handles the event losslessly (core `MidiNoteRouter`-backed transforms — `midi-transpose`, `midi-note-filter`, `midi-scale-quantizer`, `midi-velocity` — declare both flags; `manifold/main-voice-bank` declares `supports_panic: true`; legacy 7-bit sinks like `voice-synth`, `voice-allocator`, and `midi-arpeggiator` keep both `false`).
+  - `EventNegotiation::LegacyDowngradeRequired`: node does not declare native support. Hosts requiring exact overlapping-note isolation or guaranteed hard-silence `Panic` should refuse or route through a native polyphonic wrapper rather than silently downgrading; hosts that accept legacy 7-bit behavior may explicitly call `EventKind::into_legacy_midi()` (which quantizes `NoteOnId` velocity to 1..=127, drops `note_id`, and maps `Panic` to MIDI CC 120 `All Sound Off` on channel 0).
+- **Migration checklist for legacy `CustomNode`s:**
+  1. Match `EventKind::Panic` *before* any `event.into_legacy_midi()` fallback (since `into_legacy_midi()` translates `Panic` to CC 120), clear sustain/gates/voices immediately, and set `supports_panic: true` in `capabilities()`.
+  2. Key active voice slots by `(channel, note_id)` (preserving signed `i32` without casting to `u32` or collapsing on `(channel, note)`), match `NoteOffId` by exact `note_id`, preserve `f32` velocity without 7-bit quantization, and set `supports_note_occurrence_id: true` in `capabilities()`.
+
+### Thread-Safety (`Send` without `Sync`) Migration Note
+
+`CustomNode` requires `Send + 'static` without `Sync` so native hosts can wrap `!Sync` processors (such as CLAP, VST3, AU, or C/C++ DSP handles) without audio-thread locks or `unsafe impl Sync`. Because an `ExecutionPlan` owns its prepared `CustomNode` instances exclusively and transfers them across threads by ownership on atomic swap and off-thread retirement, `ExecutionPlan` is `Send` (and intentionally `!Sync`). Downstream consumers or test harnesses that previously placed an `ExecutionPlan` behind `Arc<ExecutionPlan>` or asserted `ExecutionPlan: Sync` should hold ownership directly on the audio thread (moving replacements over an SPSC handoff queue) or wrap it in `Mutex<ExecutionPlan>` strictly on off-audio control/test threads.
+
 *(If another crate links your pack crate as an `rlib`, gate `export_node_module!` behind `#[cfg(feature = "module")]` with `default = ["module"]` and use `default-features = false` on the `rlib` dependency so `cdylib` Wasm builds never collide on `manifold_node_*` symbols.)*
 
 ## 2. Build a standalone dynamic `.wasm` module (Stable Rust)

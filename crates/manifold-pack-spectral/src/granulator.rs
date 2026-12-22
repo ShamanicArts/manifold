@@ -1,7 +1,272 @@
 //! GranulatorNode capture-ring and preloaded stereo source paths.
 
+use std::sync::Arc;
+
 pub const PARAM_COUNT: usize = 11;
+/// Maximum simultaneous overlapping grains per [`Granulator`] kernel.
+pub const MAX_GRAINS: usize = 64;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [80.0, 20.0, 0.5, 0.0, 0.2, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0];
+
+/// Read-only snapshot of one active grain for native UI visualization.
+///
+/// `normalized_position` is defined over the **entire buffer supplied to the
+/// kernel** (`frame i -> i / N` for source frames `[0, N)`), not relative to
+/// the inner crop window. Hosts map that back to native source coordinates via
+/// their saved half-open region.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GrainSnapshot {
+    /// Read position in `[0.0, 1.0)` over the entire kernel buffer (`i / N`).
+    pub normalized_position: f32,
+    /// Normalized grain age in `[0.0, 1.0]` (`age / length`).
+    pub normalized_age: f32,
+    /// Instantaneous grain window amplitude in `[0.0, 1.0]`.
+    pub envelope: f32,
+}
+/// Default bounded frame ceiling for shared preloaded stereo sources
+/// (120 seconds at 48 kHz = ~44 MiB single shared `Arc<[f32]>`).
+pub const DEFAULT_MAX_SOURCE_FRAMES: usize = 48_000 * 120;
+
+/// Explicit validation failure when preparing or installing a [`SharedStereoSource`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum GranularSourceError {
+    TooShort { frames: usize },
+    OddInterleavedLength { samples: usize },
+    ChannelLengthMismatch { left: usize, right: usize },
+    InvalidSampleRate { rate: f32 },
+    NonFiniteSample { frame: usize, channel: usize },
+    ExceedsMaxFrames { frames: usize, max_frames: usize },
+    TargetRateMismatch { source_rate: f32, target_rate: f32 },
+}
+
+/// Immutable, rate-matched interleaved stereo PCM shared across any number of
+/// source-only [`Granulator`] voices via `Arc<[f32]>` with zero per-voice copies.
+///
+/// Construct and resample off the audio thread; pass clones into voices and
+/// retire replaced handles off the audio thread via
+/// [`Granulator::install_shared_source`] / [`Granulator::take_shared_source`]
+/// so the final `Arc` drop never executes on an audio callback.
+#[derive(Clone, Debug)]
+pub struct SharedStereoSource {
+    samples: Arc<[f32]>,
+    sample_rate: f32,
+    frames: usize,
+}
+
+impl SharedStereoSource {
+    /// Validate and (if needed) resample interleaved stereo PCM (`[L0, R0, ...]`)
+    /// off-thread into a bounded immutable shared source at `target_rate`.
+    pub fn from_interleaved(
+        interleaved: &[f32],
+        source_rate: f32,
+        target_rate: f32,
+        max_frames: usize,
+    ) -> Result<Self, GranularSourceError> {
+        if !source_rate.is_finite() || source_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: source_rate });
+        }
+        if !target_rate.is_finite() || target_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: target_rate });
+        }
+        if !interleaved.len().is_multiple_of(2) {
+            return Err(GranularSourceError::OddInterleavedLength {
+                samples: interleaved.len(),
+            });
+        }
+        let input_frames = interleaved.len() / 2;
+        if input_frames < 2 {
+            return Err(GranularSourceError::TooShort {
+                frames: input_frames,
+            });
+        }
+        if input_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: input_frames,
+                max_frames,
+            });
+        }
+        validate_finite_interleaved(interleaved)?;
+
+        if (source_rate - target_rate).abs() < 0.01 {
+            return Ok(Self {
+                samples: Arc::from(interleaved),
+                sample_rate: target_rate,
+                frames: input_frames,
+            });
+        }
+
+        let output_frames =
+            ((input_frames as f64 * target_rate as f64 / source_rate as f64).round() as usize)
+                .max(2);
+        if output_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: output_frames,
+                max_frames,
+            });
+        }
+        let mut converted = vec![0.0f32; output_frames * 2];
+        for frame in 0..output_frames {
+            let position = frame as f64 * source_rate as f64 / target_rate as f64;
+            let first = (position as usize).min(input_frames - 1);
+            let second = (first + 1).min(input_frames - 1);
+            let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
+            for ch in 0..2 {
+                let a = interleaved[first * 2 + ch];
+                converted[frame * 2 + ch] = a + (interleaved[second * 2 + ch] - a) * fraction;
+            }
+        }
+        Ok(Self {
+            samples: Arc::from(converted),
+            sample_rate: target_rate,
+            frames: output_frames,
+        })
+    }
+
+    /// Validate and (if needed) resample planar stereo PCM off-thread into a
+    /// bounded immutable shared source at `target_rate`.
+    pub fn from_planar(
+        left: &[f32],
+        right: &[f32],
+        source_rate: f32,
+        target_rate: f32,
+        max_frames: usize,
+    ) -> Result<Self, GranularSourceError> {
+        if left.len() != right.len() {
+            return Err(GranularSourceError::ChannelLengthMismatch {
+                left: left.len(),
+                right: right.len(),
+            });
+        }
+        let input_frames = left.len();
+        if input_frames < 2 {
+            return Err(GranularSourceError::TooShort {
+                frames: input_frames,
+            });
+        }
+        if input_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: input_frames,
+                max_frames,
+            });
+        }
+        if !source_rate.is_finite() || source_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: source_rate });
+        }
+        if !target_rate.is_finite() || target_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: target_rate });
+        }
+        for frame in 0..input_frames {
+            if !left[frame].is_finite() {
+                return Err(GranularSourceError::NonFiniteSample { frame, channel: 0 });
+            }
+            if !right[frame].is_finite() {
+                return Err(GranularSourceError::NonFiniteSample { frame, channel: 1 });
+            }
+        }
+        if (source_rate - target_rate).abs() < 0.01 {
+            let mut interleaved = vec![0.0f32; input_frames * 2];
+            for frame in 0..input_frames {
+                interleaved[frame * 2] = left[frame];
+                interleaved[frame * 2 + 1] = right[frame];
+            }
+            return Ok(Self {
+                samples: Arc::from(interleaved),
+                sample_rate: target_rate,
+                frames: input_frames,
+            });
+        }
+        let output_frames =
+            ((input_frames as f64 * target_rate as f64 / source_rate as f64).round() as usize)
+                .max(2);
+        if output_frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames {
+                frames: output_frames,
+                max_frames,
+            });
+        }
+        let mut converted = vec![0.0f32; output_frames * 2];
+        for frame in 0..output_frames {
+            let position = frame as f64 * source_rate as f64 / target_rate as f64;
+            let first = (position as usize).min(input_frames - 1);
+            let second = (first + 1).min(input_frames - 1);
+            let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
+            let al = left[first];
+            let ar = right[first];
+            converted[frame * 2] = al + (left[second] - al) * fraction;
+            converted[frame * 2 + 1] = ar + (right[second] - ar) * fraction;
+        }
+        Ok(Self {
+            samples: Arc::from(converted),
+            sample_rate: target_rate,
+            frames: output_frames,
+        })
+    }
+
+    /// Zero-copy wrap of an existing interleaved stereo `Arc<[f32]>` already
+    /// resampled to `sample_rate`.
+    pub fn from_arc_at_rate(
+        interleaved: Arc<[f32]>,
+        sample_rate: f32,
+        max_frames: usize,
+    ) -> Result<Self, GranularSourceError> {
+        if !sample_rate.is_finite() || sample_rate <= 1.0 {
+            return Err(GranularSourceError::InvalidSampleRate { rate: sample_rate });
+        }
+        if !interleaved.len().is_multiple_of(2) {
+            return Err(GranularSourceError::OddInterleavedLength {
+                samples: interleaved.len(),
+            });
+        }
+        let frames = interleaved.len() / 2;
+        if frames < 2 {
+            return Err(GranularSourceError::TooShort { frames });
+        }
+        if frames > max_frames {
+            return Err(GranularSourceError::ExceedsMaxFrames { frames, max_frames });
+        }
+        validate_finite_interleaved(&interleaved)?;
+        Ok(Self {
+            samples: interleaved,
+            sample_rate,
+            frames,
+        })
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.samples.len() * std::mem::size_of::<f32>()
+    }
+
+    pub fn strong_count(&self) -> usize {
+        Arc::strong_count(&self.samples)
+    }
+
+    pub fn as_interleaved(&self) -> &[f32] {
+        &self.samples
+    }
+
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.samples, &other.samples)
+    }
+}
+
+fn validate_finite_interleaved(samples: &[f32]) -> Result<(), GranularSourceError> {
+    for (idx, &sample) in samples.iter().enumerate() {
+        if !sample.is_finite() {
+            return Err(GranularSourceError::NonFiniteSample {
+                frame: idx / 2,
+                channel: idx % 2,
+            });
+        }
+    }
+    Ok(())
+}
 const LIMITS: [(f32, f32); PARAM_COUNT] = [
     (1.0, 500.0),
     (1.0, 100.0),
@@ -34,8 +299,8 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 #[derive(Clone, Copy)]
 struct Grain {
     active: bool,
-    read_pos: f32,
-    increment: f32,
+    read_pos: f64,
+    increment: f64,
     age: i32,
     length: i32,
 }
@@ -63,20 +328,42 @@ fn build_hann_lut() -> [f32; HANN_LUT_SIZE + 1] {
     lut
 }
 
+/// Opt-in behavioral switches for deterministic instrument voice playback.
+///
+/// [`Default`] preserves legacy FX behavior (`reset_seed: None` continues the
+/// RNG stream across reset; `immediate_first_grain: false` waits one density
+/// interval before spawning the first grain).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GranulatorBehavior {
+    /// When `Some(seed)`, [`Granulator::reset`] and [`Granulator::reset_to`]
+    /// restore this deterministic 48-bit PRNG seed instead of continuing the
+    /// prior random stream.
+    pub reset_seed: Option<u64>,
+    /// When `true`, the first grain after construction or reset spawns on
+    /// sample 0 instead of waiting one `sample_rate / density` interval.
+    pub immediate_first_grain: bool,
+}
+
+const DEFAULT_RANDOM_SEED: u64 = 12345;
+const LCG_SEED_MASK: u64 = 0xffff_ffff_ffff;
+
 pub struct Granulator {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; 6],
     smooth: f32,
+    source_only: bool,
+    behavior: GranulatorBehavior,
+    pending_immediate_grain: bool,
     ring: [Vec<f32>; 2],
     ring_mask: usize,
-    source: Option<Vec<f32>>,
+    source: Option<SharedStereoSource>,
     stamps: Vec<u64>,
     generation: u64,
     write_index: usize,
     captured_frames: usize,
     silent_frames: usize,
-    grains: [Grain; 64],
+    grains: [Grain; MAX_GRAINS],
     spawn_counter: i32,
     random_seed: u64,
     hann_lut: [f32; HANN_LUT_SIZE + 1],
@@ -114,6 +401,9 @@ impl Granulator {
             target,
             current: target[..6].try_into().unwrap(),
             smooth: (1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32,
+            source_only: false,
+            behavior: GranulatorBehavior::default(),
+            pending_immediate_grain: false,
             ring: [vec![0.0; size], vec![0.0; size]],
             ring_mask: size - 1,
             source: None,
@@ -122,11 +412,231 @@ impl Granulator {
             write_index: 0,
             captured_frames: 0,
             silent_frames: size,
-            grains: [Grain::default(); 64],
+            grains: [Grain::default(); MAX_GRAINS],
             spawn_counter: 0,
-            random_seed: 12345,
+            random_seed: DEFAULT_RANDOM_SEED,
             hann_lut: build_hann_lut(),
         }
+    }
+
+    /// Construct a preloaded-source-only granulator voice with **zero**
+    /// capture-ring or stamp-table allocation and zero per-voice PCM copy.
+    ///
+    /// Multiple polyphonic voices can share the same [`SharedStereoSource`]
+    /// via `Arc` cloning while keeping per-voice heap allocation at 0 bytes.
+    pub fn new_source_only(
+        sample_rate: f32,
+        params: [f32; PARAM_COUNT],
+        source: SharedStereoSource,
+    ) -> Result<Self, GranularSourceError> {
+        let mut gran = Self::new_source_only_unloaded(sample_rate, params);
+        let _ = gran.install_shared_source(source)?;
+        Ok(gran)
+    }
+
+    /// Construct a preloaded-source-only granulator with **zero** capture ring
+    /// and no source loaded yet (outputs dry passthrough / silence when wet=1
+    /// until [`Self::install_shared_source`] supplies PCM).
+    pub fn new_source_only_unloaded(sample_rate: f32, params: [f32; PARAM_COUNT]) -> Self {
+        let rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
+        let mut target = DEFAULTS;
+        for (id, value) in params.into_iter().enumerate() {
+            set_value(&mut target, id as u32, value);
+        }
+        Self {
+            sample_rate: rate,
+            target,
+            current: target[..6].try_into().unwrap(),
+            smooth: (1.0 - (-1.0 / (0.01 * rate as f64)).exp()) as f32,
+            source_only: true,
+            behavior: GranulatorBehavior::default(),
+            pending_immediate_grain: false,
+            ring: [Vec::new(), Vec::new()],
+            ring_mask: 0,
+            source: None,
+            stamps: Vec::new(),
+            generation: 1,
+            write_index: 0,
+            captured_frames: 0,
+            silent_frames: 0,
+            grains: [Grain::default(); MAX_GRAINS],
+            spawn_counter: 0,
+            random_seed: DEFAULT_RANDOM_SEED,
+            hann_lut: build_hann_lut(),
+        }
+    }
+
+    /// Builder configuring opt-in deterministic reset seed and immediate first
+    /// grain behavior. Applies `reset_seed` and arms `immediate_first_grain`
+    /// immediately on a fresh instance.
+    pub fn with_behavior(mut self, behavior: GranulatorBehavior) -> Self {
+        self.behavior = behavior;
+        if let Some(seed) = behavior.reset_seed {
+            self.random_seed = seed & LCG_SEED_MASK;
+        }
+        if behavior.immediate_first_grain && self.grains.iter().all(|g| !g.active) {
+            self.pending_immediate_grain = true;
+        }
+        self
+    }
+
+    /// Update opt-in behavior switches for subsequent resets (does not disturb
+    /// already-sounding grains).
+    pub fn set_behavior(&mut self, behavior: GranulatorBehavior) {
+        self.behavior = behavior;
+    }
+
+    pub fn behavior(&self) -> GranulatorBehavior {
+        self.behavior
+    }
+
+    /// Reset granulator state deterministically with an explicit PRNG seed
+    /// (ideal for polyphonic voice note-on / offline replay). Honors
+    /// `behavior.immediate_first_grain`.
+    pub fn reset_with_seed(&mut self, seed: u64) {
+        let targets = self.target;
+        self.reset_to(targets);
+        self.random_seed = seed & LCG_SEED_MASK;
+    }
+
+    /// Heap bytes allocated for live capture ring + generation stamps (`0` in
+    /// source-only mode).
+    pub fn capture_ring_bytes(&self) -> usize {
+        (self.ring[0].capacity() + self.ring[1].capacity()) * std::mem::size_of::<f32>()
+            + self.stamps.capacity() * std::mem::size_of::<u64>()
+    }
+
+    /// Returns `true` when constructed in source-only mode (no live capture ring).
+    pub fn is_source_only(&self) -> bool {
+        self.source_only
+    }
+
+    /// Currently installed shared preloaded PCM source, if any.
+    pub fn shared_source(&self) -> Option<&SharedStereoSource> {
+        self.source.as_ref()
+    }
+
+    /// Install a rate-matched [`SharedStereoSource`] on a **worker / off-audio
+    /// thread** and return any displaced previous source handle for off-thread
+    /// retirement.
+    ///
+    /// Note: if validation fails (`TargetRateMismatch`), the incoming `source`
+    /// is dropped inside this call; use [`Self::try_install_shared_source`] if
+    /// you also need rejected ownership returned without dropping.
+    pub fn install_shared_source(
+        &mut self,
+        source: SharedStereoSource,
+    ) -> Result<Option<SharedStereoSource>, GranularSourceError> {
+        self.try_install_shared_source(source)
+            .map_err(|(err, _)| err)
+    }
+
+    /// Install a rate-matched [`SharedStereoSource`] without ever dropping the
+    /// incoming or displaced `Arc` inside this method: returns `Ok(previous)`
+    /// on success or `Err((error, rejected_source))` on rate mismatch.
+    pub fn try_install_shared_source(
+        &mut self,
+        source: SharedStereoSource,
+    ) -> Result<Option<SharedStereoSource>, (GranularSourceError, SharedStereoSource)> {
+        if (source.sample_rate - self.sample_rate).abs() >= 0.01 {
+            return Err((
+                GranularSourceError::TargetRateMismatch {
+                    source_rate: source.sample_rate,
+                    target_rate: self.sample_rate,
+                },
+                source,
+            ));
+        }
+        let previous = self.source.replace(source);
+        let targets = self.target;
+        self.reset_to(targets);
+        Ok(previous)
+    }
+
+    /// Number of grains currently active in this kernel (`0..=MAX_GRAINS`).
+    pub fn active_grain_count(&self) -> usize {
+        if self.target[8] < 0.5 {
+            return 0;
+        }
+        if self.source.is_some() && self.source_region_bounds().is_none() {
+            return 0;
+        }
+        self.grains.iter().filter(|g| g.active).count()
+    }
+
+    /// Copy active grain snapshots into a caller-owned slice with **zero
+    /// allocation**, returning the count written (`<= out.len().min(MAX_GRAINS)`).
+    ///
+    /// - Call **only from the render owner**; hosts handle decimation and UI
+    ///   exchange off the audio thread.
+    /// - Safe for empty slices (`out.is_empty()` returns `0`) and slices
+    ///   shorter than [`MAX_GRAINS`].
+    /// - `normalized_position` is `frame / N` over the **entire buffer supplied
+    ///   to the kernel** (`[0, N)`), never re-normalized to the changing inner
+    ///   crop window.
+    pub fn snapshot_active_grains(&self, out: &mut [GrainSnapshot]) -> usize {
+        if out.is_empty() || self.target[8] < 0.5 {
+            return 0;
+        }
+        let env_mode = self.target[7] as u32;
+        let (has_source, total_frames, region) = if let Some(src) = &self.source {
+            let Some(bounds) = self.source_region_bounds() else {
+                return 0;
+            };
+            (true, src.frames(), Some(bounds))
+        } else {
+            if self.stamps.is_empty() {
+                return 0;
+            }
+            (false, self.stamps.len(), None)
+        };
+        if total_frames == 0 {
+            return 0;
+        }
+        let inv_total = 1.0 / total_frames as f64;
+        let mut written = 0usize;
+        for grain in &self.grains {
+            if !grain.active {
+                continue;
+            }
+            if written >= out.len() {
+                break;
+            }
+            let frame_pos = if has_source {
+                let (start, end) = region.expect("checked above");
+                let region_len = (end - start) as f64;
+                if region_len <= 1.0 {
+                    start as f64
+                } else {
+                    start as f64 + (grain.read_pos - start as f64).rem_euclid(region_len)
+                }
+            } else {
+                grain.read_pos.rem_euclid(total_frames as f64)
+            };
+            let normalized_position =
+                ((frame_pos * inv_total) as f32).clamp(0.0, 1.0 - f32::EPSILON);
+            let normalized_age = (grain.age as f32 / grain.length.max(1) as f32).clamp(0.0, 1.0);
+            let envelope = self.envelope(grain, env_mode).clamp(0.0, 1.0);
+            out[written] = GrainSnapshot {
+                normalized_position,
+                normalized_age,
+                envelope,
+            };
+            written += 1;
+        }
+        written
+    }
+
+    /// Remove and return the installed [`SharedStereoSource`] for explicit
+    /// off-thread retirement, clearing active grains without dropping the `Arc`
+    /// inside this method.
+    pub fn take_shared_source(&mut self) -> Option<SharedStereoSource> {
+        self.clear_grains();
+        self.source.take()
     }
 
     pub fn reset(&mut self) {
@@ -148,12 +658,17 @@ impl Granulator {
         self.captured_frames = 0;
         self.silent_frames = self.stamps.len();
         self.clear_grains();
-        // The seed deliberately continues through reset, as the C++ random stream does.
+        if let Some(seed) = self.behavior.reset_seed {
+            self.random_seed = seed & LCG_SEED_MASK;
+        }
+        // When `behavior.reset_seed` is `None`, the seed deliberately continues
+        // through reset, preserving legacy FX behavior.
     }
 
     fn clear_grains(&mut self) {
         self.grains.fill(Grain::default());
         self.spawn_counter = 0;
+        self.pending_immediate_grain = self.behavior.immediate_first_grain;
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -175,6 +690,8 @@ impl Granulator {
     /// seconds of audio on the real-time thread. New authored targets stay put.
     pub fn transfer_owned_history(&mut self, previous: &mut Self) -> bool {
         if self.sample_rate != previous.sample_rate
+            || self.source_only
+            || previous.source_only
             || self.ring[0].len() != previous.ring[0].len()
             || self.source.is_some()
             || previous.source.is_some()
@@ -196,42 +713,47 @@ impl Granulator {
 
     /// Install decoded interleaved stereo outside the process callback.
     pub fn load_stereo(&mut self, stereo: Vec<f32>, source_rate: f32) -> bool {
-        if stereo.len() < 4
-            || !stereo.len().is_multiple_of(2)
-            || !source_rate.is_finite()
-            || source_rate <= 1.0
-        {
+        let Ok(shared) = SharedStereoSource::from_interleaved(
+            &stereo,
+            source_rate,
+            self.sample_rate,
+            DEFAULT_MAX_SOURCE_FRAMES,
+        ) else {
             return false;
-        }
-        let source = if (source_rate - self.sample_rate).abs() < 0.01 {
-            stereo
-        } else {
-            let input_frames = stereo.len() / 2;
-            let output_frames = ((input_frames as f64 * self.sample_rate as f64
-                / source_rate as f64)
-                .round() as usize)
-                .max(2);
-            let mut converted = vec![0.0; output_frames * 2];
-            for frame in 0..output_frames {
-                let position = frame as f64 * source_rate as f64 / self.sample_rate as f64;
-                let first = (position as usize).min(input_frames - 1);
-                let second = (first + 1).min(input_frames - 1);
-                let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
-                for ch in 0..2 {
-                    let a = stereo[first * 2 + ch];
-                    converted[frame * 2 + ch] = a + (stereo[second * 2 + ch] - a) * fraction;
-                }
-            }
-            converted
         };
-        self.source = Some(source);
-        let targets = self.target;
-        self.reset_to(targets);
-        true
+        self.install_shared_source(shared).is_ok()
     }
 
     fn source_length(&self) -> usize {
-        self.source.as_ref().map_or(0, |source| source.len() / 2)
+        self.source.as_ref().map_or(0, SharedStereoSource::frames)
+    }
+
+    /// Active half-open frame crop `[start, end)` within the preloaded source.
+    ///
+    /// Returns `None` when no source is installed or when `regionStart >= regionEnd`
+    /// (empty or reversed range) or the mapped crop rounds to 0 frames — silencing
+    /// output cleanly rather than exposing adjacent samples outside the crop.
+    ///
+    /// Stale-grain containment: if the crop shrinks while grains are already
+    /// sounding, both [`Self::read_source_stereo`] and the per-sample read-head
+    /// advance wrap strictly inside the live `[start, end)` (or silence when
+    /// `None`), so an already-active grain never reads outside the current crop.
+    pub fn source_region_bounds(&self) -> Option<(usize, usize)> {
+        let source_len = self.source_length();
+        if source_len == 0 {
+            return None;
+        }
+        let r0 = self.target[9];
+        let r1 = self.target[10];
+        if !r0.is_finite() || !r1.is_finite() || r0 >= r1 {
+            return None;
+        }
+        let start = ((r0 * source_len as f32).round() as usize).min(source_len);
+        let end = ((r1 * source_len as f32).round() as usize).min(source_len);
+        if end <= start {
+            return None;
+        }
+        Some((start, end))
     }
 
     fn next_float(&mut self) -> f32 {
@@ -247,57 +769,61 @@ impl Granulator {
         };
         let length = (self.current[0] * 0.001 * self.sample_rate) as i32;
         let length = length.max(4);
-        let source_len = self.source_length();
-        let (base, max_offset, region_start) = if source_len > 1 {
-            let first = self.target[9].min(self.target[10]);
-            let last = self.target[9].max(self.target[10]);
-            let region_start = (first * (source_len - 1) as f32) as i32;
-            let region_end = (last * source_len as f32).round() as i32;
-            let region_end = region_end.clamp(region_start + 1, source_len as i32);
-            let max_offset = (region_end - region_start - 1).max(1) as f32;
+        let has_source = self.source.is_some();
+        let (base, max_offset, region_start, region_len) = if has_source {
+            let Some((start, end)) = self.source_region_bounds() else {
+                return;
+            };
+            let region_len = end - start;
+            let max_offset = region_len.saturating_sub(1) as f64;
             (
-                self.current[2] * max_offset,
+                f64::from(self.current[2]) * max_offset,
                 max_offset,
-                region_start as f32,
+                start as f64,
+                region_len,
             )
         } else {
             // In live Capture mode, scale `position` across the actually-captured
             // history behind the write head so `position = 0.5` produces live grains
             // immediately instead of reading unwritten zeros for 2 seconds.
             let max_cap = self.captured_frames.min(self.stamps.len()) as i32;
-            let max_offset = (max_cap - length - 1).max(0) as f32;
+            let max_offset = (max_cap - length - 1).max(0) as f64;
             let lag = if max_offset > 0.0 {
-                (self.current[2] * max_offset).clamp(0.0, max_offset)
+                (f64::from(self.current[2]) * max_offset).clamp(0.0, max_offset)
             } else {
                 // Before a full grain has filled, anchor near the start of captured history.
-                (max_cap.saturating_sub(1) as f32 * self.current[2]).max(0.0)
+                (max_cap.saturating_sub(1) as f64 * f64::from(self.current[2])).max(0.0)
             };
-            (lag, max_offset.max(1.0), 0.0)
+            (lag, max_offset.max(1.0), 0.0, 0)
         };
-        let spray_range = self.current[4] * 0.2 * max_offset;
-        let spray = (self.next_float() * 2.0 - 1.0) * spray_range;
+        let spray_range = f64::from(self.current[4]) * 0.2 * max_offset;
+        let spray = (f64::from(self.next_float()) * 2.0 - 1.0) * spray_range;
         let start = region_start + (base + spray).clamp(0.0, max_offset);
         self.grains[index] = Grain {
             active: true,
-            read_pos: if source_len > 1 {
-                start
+            read_pos: if has_source {
+                if region_len <= 1 {
+                    region_start
+                } else {
+                    region_start + (start - region_start).rem_euclid(region_len as f64)
+                }
             } else {
                 // Offset at least `length` behind write head when possible so a forward
                 // grain at pitch=0 reads valid captured samples rather than overtaking write_index.
-                let min_lag = (length as f32).min(self.captured_frames.saturating_sub(1) as f32);
-                self.write_index as f32 - start.max(min_lag)
+                let min_lag = (length as f64).min(self.captured_frames.saturating_sub(1) as f64);
+                self.write_index as f64 - start.max(min_lag)
             },
-            increment: manifold_node::dsp_math::fast_exp2(self.current[3] * (1.0 / 12.0)),
+            increment: 2.0_f64.powf(f64::from(self.current[3]) / 12.0),
             age: 0,
             length,
         };
     }
 
     #[inline(always)]
-    fn read_ring_stereo(&self, pos: f32) -> (f32, f32) {
+    fn read_ring_stereo(&self, pos: f64) -> (f32, f32) {
         let size = self.stamps.len();
         let mask = self.ring_mask;
-        let size_f = size as f32;
+        let size_f = size as f64;
         let mut wrapped = pos;
         if wrapped < 0.0 {
             wrapped += size_f;
@@ -311,7 +837,7 @@ impl Granulator {
             }
         }
         let base = wrapped as usize;
-        let weights = cubic_weights(wrapped - base as f32);
+        let weights = cubic_weights((wrapped - base as f64) as f32);
         let mut out = (0.0, 0.0);
         for (offset, weight) in weights.into_iter().enumerate() {
             let index = (base + mask + offset) & mask;
@@ -325,19 +851,27 @@ impl Granulator {
     }
 
     #[inline(always)]
-    fn read_source_stereo(&self, pos: f32) -> (f32, f32) {
+    fn read_source_stereo(&self, pos: f64, start: usize, end: usize) -> (f32, f32) {
         let Some(source) = &self.source else {
             return (0.0, 0.0);
         };
-        let size = source.len() / 2;
-        let wrapped = pos.rem_euclid(size as f32);
-        let base = (wrapped as usize).min(size - 1);
-        let weights = cubic_weights((wrapped - base as f32).clamp(0.0, 1.0));
+        let region_len = end.saturating_sub(start);
+        if region_len == 0 {
+            return (0.0, 0.0);
+        }
+        let samples = source.as_interleaved();
+        if region_len == 1 {
+            return (samples[start * 2], samples[start * 2 + 1]);
+        }
+        let rel = (pos - start as f64).rem_euclid(region_len as f64);
+        let base = (rel as usize).min(region_len - 1);
+        let weights = cubic_weights(((rel - base as f64) as f32).clamp(0.0, 1.0));
         let mut out = (0.0, 0.0);
         for (offset, weight) in weights.into_iter().enumerate() {
-            let index = (base + size + offset - 1) % size;
-            out.0 += source[index * 2] * weight;
-            out.1 += source[index * 2 + 1] * weight;
+            let rel_idx = (base + region_len + offset - 1) % region_len;
+            let index = start + rel_idx;
+            out.0 += samples[index * 2] * weight;
+            out.1 += samples[index * 2 + 1] * weight;
         }
         out
     }
@@ -386,9 +920,34 @@ impl Granulator {
         let ring_len = self.stamps.len();
         let ring_mask = self.ring_mask;
 
+        // Source-only voice with no source installed yet: never touch empty
+        // capture rings/stamps, output dry passthrough (silence when wetMix=1).
+        if self.source_only && !has_source {
+            for i in 0..frames {
+                for id in 0..6 {
+                    let diff = self.target[id] - self.current[id];
+                    if diff != 0.0 {
+                        self.current[id] += diff * self.smooth;
+                    }
+                }
+                let dry = 1.0 - self.current[5];
+                out_l[i] = in_l[i] * dry;
+                out_r[i] = in_r[i] * dry;
+            }
+            self.clear_grains();
+            return;
+        }
+
         // Fast dry bypass when wetMix has settled at 0: still keep live capture ring warm so
         // ramping wetMix or engaging Freeze later sounds seamless, but skip all 64 grains!
-        if self.target[5] <= 1e-5 && self.current[5] <= 1e-5 {
+        // In preloaded source mode, only bypass once wetMix has reached exact 0.0 so mid-ramp
+        // transitions stay strictly invariant across arbitrary block partitions.
+        let fast_dry_bypass = if has_source {
+            self.target[5] == 0.0 && self.current[5] == 0.0
+        } else {
+            self.target[5] <= 1e-5 && self.current[5] <= 1e-5
+        };
+        if fast_dry_bypass {
             if !frozen && !has_source {
                 let mut peak = 0.0f32;
                 for i in 0..frames {
@@ -434,11 +993,16 @@ impl Granulator {
         }
 
         let env_mode = self.target[7] as u32;
-        let smooth_needed = (0..6).any(|id| (self.target[id] - self.current[id]).abs() > 1e-5);
+        let active_region = if has_source {
+            self.source_region_bounds()
+        } else {
+            None
+        };
         for i in 0..frames {
-            if smooth_needed {
-                for id in 0..6 {
-                    self.current[id] += (self.target[id] - self.current[id]) * self.smooth;
+            for id in 0..6 {
+                let diff = self.target[id] - self.current[id];
+                if diff != 0.0 {
+                    self.current[id] += diff * self.smooth;
                 }
             }
             if !frozen && !has_source {
@@ -451,11 +1015,17 @@ impl Granulator {
                     self.captured_frames += 1;
                 }
             }
-            let interval = (self.sample_rate / self.current[1].max(1.0)) as i32;
-            self.spawn_counter += 1;
-            if self.spawn_counter >= interval.max(1) {
+            if self.pending_immediate_grain {
+                self.pending_immediate_grain = false;
                 self.spawn_counter = 0;
                 self.spawn_grain();
+            } else {
+                let interval = (self.sample_rate / self.current[1].max(1.0)) as i32;
+                self.spawn_counter += 1;
+                if self.spawn_counter >= interval.max(1) {
+                    self.spawn_counter = 0;
+                    self.spawn_grain();
+                }
             }
             let mut wet_l = 0.0f32;
             let mut wet_r = 0.0f32;
@@ -467,7 +1037,11 @@ impl Granulator {
                 }
                 let env = self.envelope(&grain, env_mode);
                 let (gl, gr) = if has_source {
-                    self.read_source_stereo(grain.read_pos)
+                    if let Some((start, end)) = active_region {
+                        self.read_source_stereo(grain.read_pos, start, end)
+                    } else {
+                        (0.0, 0.0)
+                    }
                 } else {
                     self.read_ring_stereo(grain.read_pos)
                 };
@@ -475,7 +1049,18 @@ impl Granulator {
                 wet_r += gr * env;
                 sum_w += env;
                 let grain = &mut self.grains[index];
-                grain.read_pos += grain.increment;
+                if let Some((start, end)) = active_region {
+                    let region_len = (end - start) as f64;
+                    grain.read_pos = if region_len <= 1.0 {
+                        start as f64
+                    } else {
+                        start as f64
+                            + (grain.read_pos + grain.increment - start as f64)
+                                .rem_euclid(region_len)
+                    };
+                } else {
+                    grain.read_pos += grain.increment;
+                }
                 grain.age += 1;
                 if grain.age >= grain.length {
                     grain.active = false;
@@ -567,7 +1152,7 @@ mod tests {
         let mut node = Granulator::new(48_000.0, 128, DEFAULTS);
         assert!(node.load_stereo(vec![0.0, 0.0, 1.0, -1.0, 0.0, 0.0], 24_000.0));
         assert_eq!(node.source_length(), 6);
-        let source = node.source.as_ref().unwrap();
+        let source = node.source.as_ref().unwrap().as_interleaved();
         assert!((source[2] - 0.5).abs() < 1.0e-6);
         assert!((source[3] + 0.5).abs() < 1.0e-6);
     }
@@ -640,6 +1225,67 @@ mod tests {
         assert!(
             peak > 0.1,
             "live capture at default position=0.5 must sound within 0.25s, got peak={peak}"
+        );
+    }
+
+    #[test]
+    fn granulator_high_frame_index_at_minus_24_semitones_does_not_freeze() {
+        // Above 2^22 = 4,194,304 frames, f32 ULP is 0.5 > 0.25 (the -24 st increment).
+        // With f64 phase accumulation, playback past frame 4,500,000 advances cleanly.
+        let total_frames = 4_504_096usize;
+        let region_start = 4_500_000usize;
+        let mut interleaved = vec![0.0f32; total_frames * 2];
+        for frame in region_start..total_frames {
+            let phase = (frame - region_start) as f32 * 0.05;
+            let sample = phase.sin();
+            interleaved[frame * 2] = sample;
+            interleaved[frame * 2 + 1] = sample;
+        }
+        let shared =
+            SharedStereoSource::from_interleaved(&interleaved, 48_000.0, 48_000.0, total_frames)
+                .unwrap();
+
+        let r0 = region_start as f32 / total_frames as f32;
+        let mut node = Granulator::new_source_only(
+            48_000.0,
+            [
+                200.0, // grain_ms
+                5.0,   // density
+                0.0,   // position (start of cropped region)
+                -24.0, // pitch = -24 st -> increment = 0.25
+                0.0,   // spray
+                1.0,   // wet_mix
+                0.0,   // freeze
+                4.0,   // rectangular window so waveform directly tracks read_pos
+                1.0,   // enabled
+                r0,    // regionStart >= 4,500,000
+                1.0,   // regionEnd
+            ],
+            shared,
+        )
+        .unwrap()
+        .with_behavior(GranulatorBehavior {
+            reset_seed: Some(1),
+            immediate_first_grain: true,
+        });
+        node.reset();
+
+        let silence = [0.0f32; 128];
+        let mut left = [0.0f32; 128];
+        let mut right = [0.0f32; 128];
+        node.process_planar([&silence, &silence], [&mut left, &mut right]);
+
+        let active = node.grains.iter().find(|g| g.active).expect("active grain");
+        assert!(
+            active.read_pos >= region_start as f64 + 31.0,
+            "grain phase froze instead of advancing by 128 * 0.25 = 32 frames: read_pos={}",
+            active.read_pos
+        );
+        let min_s = left.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_s = left.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_s - min_s > 0.5,
+            "rendered audio froze at constant sample: min={min_s} max={max_s}"
         );
     }
 }

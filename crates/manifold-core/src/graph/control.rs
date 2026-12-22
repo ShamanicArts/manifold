@@ -410,39 +410,142 @@ impl ExecutionPlan {
         }
         // Pack and third-party nodes that declare `transfers_live_state` carry
         // their bounded processing history through the generic CustomNode port.
+        // Track per-node continuity in preallocated `live_continuity_scratch`
+        // (zero allocations, O(N log N) via `find_node`, without clobbering
+        // `resource_match_scratch` from the resource-continuity pass) so
+        // downstream PDC aligners only inherit ring history when their upstream
+        // feed, resource assets, and source kernel actually stayed continuous.
+        let mut continuity = std::mem::take(&mut self.live_continuity_scratch);
+        continuity.resize(self.nodes.len(), false);
+        continuity.fill(false);
+
         for index in 0..self.nodes.len() {
-            let accepts_midi = match &self.nodes[index].kernel {
-                Kernel::Custom { spec, caps, .. } if caps.transfers_live_state => {
-                    spec.accepts_midi()
-                }
-                _ => continue,
-            };
-            if accepts_midi && !self.midi_history_matches(index, previous, &previous_id) {
-                continue;
-            }
             let Some(old_id) = previous_id(self.nodes[index].id) else {
                 continue;
             };
-            let Some(old) = previous.nodes.iter_mut().find(|old| old.id == old_id) else {
+            let Some(old_index) = previous.find_node(old_id) else {
                 continue;
             };
-            if let (
-                Kernel::Custom {
-                    node: next,
-                    spec: next_spec,
-                    ..
-                },
-                Kernel::Custom {
-                    node: old,
-                    spec: old_spec,
-                    ..
-                },
-            ) = (&mut self.nodes[index].kernel, &mut old.kernel)
-                && next_spec.type_id == old_spec.type_id
-            {
-                transferred += usize::from(next.transfer_state_from(old.as_mut(), &[]));
+            let same_kind = std::mem::discriminant(&self.nodes[index].kernel)
+                == std::mem::discriminant(&previous.nodes[old_index].kernel);
+            if !same_kind {
+                continue;
             }
+            let feeds_continuous =
+                self.nodes[index]
+                    .input_signals
+                    .iter()
+                    .enumerate()
+                    .all(|(port, signal)| {
+                        if !matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics) {
+                            return true;
+                        }
+                        match (
+                            self.nodes[index].sources[port],
+                            previous.nodes[old_index]
+                                .sources
+                                .get(port)
+                                .copied()
+                                .flatten(),
+                        ) {
+                            (None, None) => true,
+                            (Some((src, out_port)), Some((old_src, old_out_port))) => {
+                                src < index
+                                    && continuity[src]
+                                    && out_port == old_out_port
+                                    && previous_id(self.nodes[src].id)
+                                        == Some(previous.nodes[old_src].id)
+                            }
+                            _ => false,
+                        }
+                    });
+            let mut node_ok = feeds_continuous;
+            let accepts_midi = match &self.nodes[index].kernel {
+                Kernel::Custom { spec, caps, .. } if caps.transfers_live_state => {
+                    if caps.accepts_pcm_asset
+                        && !(self.resource_history_evaluated && self.resource_match_scratch[index])
+                    {
+                        node_ok = false;
+                    }
+                    Some(spec.accepts_midi())
+                }
+                Kernel::Custom { spec, caps, .. } => {
+                    if let Kernel::Custom { spec: old_spec, .. } = &previous.nodes[old_index].kernel
+                    {
+                        node_ok &= spec.type_id == old_spec.type_id;
+                    }
+                    if caps.accepts_pcm_asset {
+                        node_ok &=
+                            self.resource_history_evaluated && self.resource_match_scratch[index];
+                    } else if self.resource_history_evaluated
+                        && caps.transfers_state
+                        && !self.resource_match_scratch[index]
+                    {
+                        node_ok = false;
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(needs_midi) = accepts_midi {
+                let midi_ok =
+                    !needs_midi || self.midi_history_matches(index, previous, &previous_id);
+                if midi_ok
+                    && let (
+                        Kernel::Custom {
+                            node: next,
+                            spec: next_spec,
+                            ..
+                        },
+                        Kernel::Custom {
+                            node: old,
+                            spec: old_spec,
+                            ..
+                        },
+                    ) = (
+                        &mut self.nodes[index].kernel,
+                        &mut previous.nodes[old_index].kernel,
+                    )
+                    && next_spec.type_id == old_spec.type_id
+                {
+                    let ok = next.transfer_state_from(old.as_mut(), &[]);
+                    transferred += usize::from(ok);
+                    node_ok &= ok;
+                } else {
+                    node_ok = false;
+                }
+            }
+            // Transfer matching PDC delay-aligner histories only for edges whose
+            // upstream source stayed continuous (never inherit stale audio from
+            // a refusing or replaced source node).
+            let port_count = self.nodes[index]
+                .input_aligners
+                .len()
+                .min(previous.nodes[old_index].input_aligners.len());
+            for port in 0..port_count {
+                let (Some((src, out_port)), Some((old_src, old_out_port))) = (
+                    self.nodes[index].sources[port],
+                    previous.nodes[old_index].sources[port],
+                ) else {
+                    continue;
+                };
+                if src >= index
+                    || !continuity[src]
+                    || out_port != old_out_port
+                    || previous_id(self.nodes[src].id) != Some(previous.nodes[old_src].id)
+                {
+                    continue;
+                }
+                if let (Some(next_aligner), Some(old_aligner)) = (
+                    self.nodes[index].input_aligners[port].as_mut(),
+                    previous.nodes[old_index].input_aligners[port].as_mut(),
+                ) {
+                    next_aligner.transfer_state_from(old_aligner);
+                }
+            }
+            continuity[index] = node_ok;
         }
+        self.live_continuity_scratch = continuity;
         // Every voice must own its old state before any transform emits a
         // candidate parameter's held-note off/on remap into the new graph.
         for index in 0..self.nodes.len() {
@@ -517,7 +620,9 @@ impl ExecutionPlan {
         resources: &[(NodeId, NodeId)],
         previous_id: impl Fn(NodeId) -> Option<NodeId>,
     ) -> usize {
+        self.resource_history_evaluated = true;
         if self.sample_rate != previous.sample_rate {
+            self.resource_match_scratch.fill(false);
             return 0;
         }
         // Plans store nodes in topological order, including after route edits.
@@ -787,12 +892,45 @@ impl ExecutionPlan {
         } else {
             None
         };
+        let prev_edge_id = self.nodes[target_index].sources[port]
+            .map(|(src_idx, out_port)| (self.nodes[src_idx].id, out_port));
         let feedback = matches!(self.nodes[target_index].kernel, Kernel::CvFeedback);
         if !feedback && source_index.is_some_and(|(index, _)| index >= target_index) {
             self.reorder_for_route(target_index, port, source_index)?;
         } else {
             self.nodes[target_index].sources[port] = source_index;
         }
+        self.refresh_active_liveness();
+        if let Err(err) = self.recompute_latency_and_tail() {
+            // Roll back the edge when live PDC alignment cannot fit inside
+            // existing preallocated aligners (caller must recompile off-thread).
+            if let Some(ti) = self.find_node(target) {
+                let restored =
+                    prev_edge_id.and_then(|(sid, op)| self.find_node(sid).map(|i| (i, op)));
+                self.nodes[ti].sources[port] = restored;
+                self.refresh_active_liveness();
+                let _ = self.recompute_latency_and_tail();
+            }
+            return Err(err);
+        }
+        if prev_edge_id != source
+            && let Some(ti) = self.find_node(target)
+            && let Some(aligner) = self.nodes[ti].input_aligners[port].as_mut()
+        {
+            aligner.reset();
+        }
+        self.has_modulated_nodes = super::compile::refresh_voice_owners_and_sub_block(
+            &mut self.nodes,
+            !self.feedback_buses.is_empty(),
+        );
+        self.demand_active.fill(true);
+        self.node_sleeping.fill(false);
+        self.node_output_silent.fill(false);
+        self.node_silent_samples.fill(0);
+        Ok(())
+    }
+
+    fn refresh_active_liveness(&mut self) {
         for node in &mut self.nodes {
             node.active = false;
             node.refresh_modulated();
@@ -839,16 +977,6 @@ impl ExecutionPlan {
                 break;
             }
         }
-        self.has_modulated_nodes = super::compile::refresh_voice_owners_and_sub_block(
-            &mut self.nodes,
-            !self.feedback_buses.is_empty(),
-        );
-        self.demand_active.fill(true);
-        self.node_sleeping.fill(false);
-        self.node_output_silent.fill(false);
-        self.node_silent_samples.fill(0);
-        self.recompute_latency();
-        Ok(())
     }
 
     /// Verify the proposed edge before moving kernels, then remap stored indices.
@@ -957,6 +1085,88 @@ impl ExecutionPlan {
         match &entry.kernel {
             Kernel::Custom { caps, .. } => Some(*caps),
             _ => None,
+        }
+    }
+
+    /// Effective event capabilities for a node and every active downstream
+    /// MIDI node reachable from it in this compiled plan.
+    ///
+    /// Intersects `supports_note_occurrence_id`, `supports_panic`,
+    /// `supports_note_expression`, and `supports_poly_pressure` across the
+    /// entry node AND every reachable active MIDI consumer so a native router
+    /// chain (`Router1 -> Router2 -> LegacySink` or heterogeneous fan-out)
+    /// can NEVER falsely claim native support when any downstream sink lacks
+    /// that capability.
+    pub fn effective_midi_capabilities(&self, entry: NodeId) -> Option<NodeCapabilities> {
+        let start = self.find_node(entry)?;
+        let mut visited = vec![false; self.nodes.len()];
+        let mut stack = vec![start];
+        visited[start] = true;
+        let mut effective = Self::kernel_event_capabilities(&self.nodes[start].kernel);
+
+        while let Some(source) = stack.pop() {
+            for (idx, child) in self.nodes.iter().enumerate().skip(source + 1) {
+                if visited[idx] || !child.active {
+                    continue;
+                }
+                let receives_midi =
+                    child
+                        .input_signals
+                        .iter()
+                        .zip(&child.sources)
+                        .any(|(sig, src)| {
+                            *sig == SignalKind::Midi
+                                && matches!(src, Some((src_idx, _)) if *src_idx == source)
+                        });
+                if receives_midi {
+                    visited[idx] = true;
+                    effective = effective.intersect_event_capabilities(
+                        Self::kernel_event_capabilities(&child.kernel),
+                    );
+                    stack.push(idx);
+                }
+            }
+        }
+        Some(effective)
+    }
+
+    /// Negotiate whether delivering `kind` to `entry` preserves full fidelity
+    /// across `entry` and EVERY active downstream MIDI consumer reachable from
+    /// `entry`. Returns `None` if `entry` is not in the compiled plan.
+    pub fn negotiate_event_route(
+        &self,
+        entry: NodeId,
+        kind: EventKind,
+    ) -> Option<crate::custom_node::EventNegotiation> {
+        self.effective_midi_capabilities(entry)
+            .map(|caps| caps.negotiate_event(kind))
+    }
+
+    fn kernel_event_capabilities(kernel: &Kernel) -> NodeCapabilities {
+        match kernel {
+            Kernel::Custom { caps, .. } => *caps,
+            Kernel::MidiInput | Kernel::MidiOutput | Kernel::MidiVelocityMapper(_) => {
+                NodeCapabilities {
+                    supports_note_occurrence_id: true,
+                    supports_panic: true,
+                    supports_note_expression: true,
+                    supports_poly_pressure: true,
+                    ..NodeCapabilities::NONE
+                }
+            }
+            Kernel::MidiTranspose(_)
+            | Kernel::MidiNoteFilter(_)
+            | Kernel::MidiScaleQuantizer(_) => NodeCapabilities {
+                supports_note_occurrence_id: true,
+                supports_panic: true,
+                ..NodeCapabilities::NONE
+            },
+            Kernel::VoiceSynth(_) | Kernel::VoiceAllocator(_) => NodeCapabilities {
+                supports_note_expression: true,
+                supports_poly_pressure: true,
+                ..NodeCapabilities::NONE
+            },
+            _ => NodeCapabilities::NONE,
         }
     }
 

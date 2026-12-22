@@ -1,5 +1,6 @@
 //! Platform-independent audio kernels. The prepared filter allocates nothing in process.
 
+pub mod descriptor_catalog;
 pub mod node_catalog;
 pub mod parameter_catalog;
 pub use manifold_node::{

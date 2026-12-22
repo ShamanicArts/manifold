@@ -6,6 +6,10 @@ pub use manifold_core::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, NodeCapabilities, NodeRegistry,
 };
+pub use manifold_core::descriptor_catalog::{
+    self, CatalogError, DESCRIPTOR_CATALOG_SCHEMA_VERSION, DescriptorCatalog, NodeDescriptor,
+    ParameterChoice, ParameterDescriptor, ParameterScale, PortDescriptor, PortDirection,
+};
 use manifold_core::events::{EventError, TimedEvent};
 use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
@@ -43,7 +47,9 @@ pub mod live_routes;
 pub mod loop_state_mailbox;
 pub mod pack_port;
 pub mod packs;
+pub mod parameter_transactions;
 pub mod parameters;
+pub mod resource_budget;
 pub mod visual_analysis;
 
 pub use pack_port::PackPort;
@@ -179,6 +185,32 @@ impl NativeProcessor {
     /// Critical-path processing latency in samples for Plugin Delay Compensation (PDC).
     pub fn latency_samples(&self) -> usize {
         self.plan.latency_samples()
+    }
+
+    /// Total bytes allocated across parallel-branch PDC delay aligners.
+    pub fn pdc_buffer_bytes(&self) -> usize {
+        self.plan.pdc_buffer_bytes()
+    }
+
+    /// Total bytes allocated across compiled graph signal buffers (excluding PDC).
+    pub fn graph_buffer_bytes(&self) -> usize {
+        self.plan.graph_buffer_bytes()
+    }
+
+    /// Total bytes allocated across event/automation scratch buffers on this processor.
+    pub fn event_scratch_bytes(&self) -> usize {
+        self.plan
+            .event_scratch_bytes()
+            .saturating_add(
+                self.event_scratch
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<TimedEvent>()),
+            )
+            .saturating_add(
+                self.silence
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<f32>()),
+            )
     }
 
     /// Tail length in samples after audio input goes silent (`None` = infinite).
@@ -499,8 +531,13 @@ impl NativeProcessor {
     }
 
     /// A public target batch is checked in full before changing any kernel.
-    /// Call between blocks; descriptors were allocated during preparation.
+    /// Shares the same atomic batch preflight (`validate_parameter_for_batch`)
+    /// as [`parameter_transactions::ParameterTransactionRing::apply_atomic_batch`]
+    /// so unguaranteed custom nodes cannot trigger partial side effects before a
+    /// later edit rejects. Call between blocks; descriptors were allocated during
+    /// preparation.
     pub fn set_parameter_batch(&mut self, edits: &[(u32, u32, f64)]) -> bool {
+        let multi_edit = edits.len() > 1;
         if edits.is_empty()
             || edits.iter().any(|&(node, id, value)| {
                 !value.is_finite()
@@ -510,6 +547,12 @@ impl NativeProcessor {
                             && entry.to_normalized(value as f32).is_some()
                             && (!entry.discrete || value.fract() == 0.)
                     })
+                    || !self.plan.validate_parameter_for_batch(
+                        node.into(),
+                        id,
+                        value as f32,
+                        multi_edit,
+                    )
             })
         {
             return false;
