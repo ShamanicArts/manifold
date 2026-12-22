@@ -1848,14 +1848,15 @@ mod tests {
 
             // Wait until consumer has CAS'd slot to STATE_CLAIMED, BEFORE mark_staged_sequence.
             entered_claim_window.wait();
-            assert_eq!(
-                producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
-                Err(SubmitError::InvalidSequence),
-                "duplicate explicit ID must be rejected during CLAIMED-before-staged window"
-            );
+            let duplicate_during_claim = producer.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]);
             release_claim_window.wait();
 
             let (mut consumer, _out) = audio_handle.join().unwrap();
+            assert_eq!(
+                duplicate_during_claim,
+                Err(SubmitError::InvalidSequence),
+                "duplicate explicit ID must be rejected during CLAIMED-before-staged window"
+            );
 
             // Still rejected while staged (before commit receipt).
             assert_eq!(

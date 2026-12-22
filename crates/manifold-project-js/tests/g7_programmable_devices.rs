@@ -803,3 +803,332 @@ fn deterministic_offline_replay_preserves_windows_cross_block_offsets_and_seeds(
         Err(ReplayError::ResourceInventoryDigestMismatch { .. })
     ));
 }
+
+#[test]
+fn deterministic_replay_reserves_delivery_window_capacity_across_call_windows_and_partitions() {
+    let project = midi_synth_project();
+    let bundle = r#"var ManifoldProject = (() => {
+      function make(host, doc) {
+        return {
+          toProject() { return doc; },
+          presentation() { return {}; },
+          async noteOn(note, noteId, offset) {
+            const ok = await host.sendEvent({
+              kind: 9, nodeId: 4, offset, channel: 0, note, noteId, velocity: 0.75
+            });
+            if (!ok) throw new Error('delivery saturated');
+            return doc;
+          },
+          async noteOff(note, noteId, offset) {
+            const ok = await host.sendEvent({
+              kind: 10, nodeId: 4, offset, channel: 0, note, noteId
+            });
+            if (!ok) throw new Error('release rejected');
+            return doc;
+          },
+        };
+      }
+      return {
+        createProject() { throw new Error('saved required'); },
+        restoreProject(host, saved) { return make(host, structuredClone(saved)); },
+      };
+    })();"#;
+
+    // window_frames = 128, budget = (3 total, 1 reserved release) => max 2 onsets per delivery window.
+    // Call window 0 (frame 127): 2 onsets at 127 + offset 2 -> delivery frame 129 (delivery window 1).
+    // Call window 1 (frame 128): 2 onsets at 128 + offset 1 -> delivery frame 129 (delivery window 1).
+    // Call window 1 (frame 129): 1 release at 129 + offset 0 -> delivery frame 129 (delivery window 1).
+    // Delivery window 1 must admit at most 2 onsets (from frame 127+2) + 1 reserved release (129+0),
+    // explicitly refusing the two excess onsets from frame 128+1 before ACK!
+    let total_frames = 512usize;
+    let window_frames = 128usize;
+    let policy =
+        CommandScopePolicy::for_subgraph([4, 6]).with_event_window(EventWindowBudget::new(3, 1));
+    let calls = vec![
+        StampedControllerCall {
+            sample_frame: 127,
+            method: "noteOn".into(),
+            args: vec![json!(60), json!(11), json!(2)],
+        },
+        StampedControllerCall {
+            sample_frame: 127,
+            method: "noteOn".into(),
+            args: vec![json!(64), json!(12), json!(2)],
+        },
+        StampedControllerCall {
+            sample_frame: 128,
+            method: "noteOn".into(),
+            args: vec![json!(67), json!(13), json!(1)],
+        },
+        StampedControllerCall {
+            sample_frame: 128,
+            method: "noteOn".into(),
+            args: vec![json!(71), json!(14), json!(1)],
+        },
+        StampedControllerCall {
+            sample_frame: 129,
+            method: "noteOff".into(),
+            args: vec![json!(60), json!(11), json!(0)],
+        },
+    ];
+    let manifest = OfflineReplayManifest::build(
+        bundle,
+        &project,
+        &calls,
+        48_000.0,
+        window_frames,
+        total_frames,
+        None,
+    );
+    let reg = Arc::new(NodeRegistry::new());
+    let fixed = vec![256, 256];
+    let irregular = vec![127, 1, 1, 127, 256];
+    assert_eq!(irregular.iter().sum::<usize>(), total_frames);
+
+    let r_fixed = run_deterministic_offline_replay(
+        bundle,
+        &project,
+        Arc::clone(&reg),
+        &manifest,
+        policy.clone(),
+        &calls,
+        &fixed,
+    )
+    .unwrap();
+    let r_irreg = run_deterministic_offline_replay(
+        bundle, &project, reg, &manifest, policy, &calls, &irregular,
+    )
+    .unwrap();
+
+    // Identical PCM, audit trace, and absolute delivered events across partitions.
+    assert_eq!(r_fixed.pcm_sha256, r_irreg.pcm_sha256);
+    assert_eq!(r_fixed.stereo_interleaved, r_irreg.stereo_interleaved);
+    assert_eq!(r_fixed.audit_trace, r_irreg.audit_trace);
+    assert_eq!(r_fixed.delivered_events.len(), 3);
+    assert_eq!(r_irreg.delivered_events.len(), 3);
+    assert_eq!(r_fixed.accepted_commands, 3);
+    assert_eq!(r_fixed.rejected_commands, 2);
+
+    // Exact 3 events at frame 129 in stable tie order: noteId 11, noteId 12, then release noteId 11.
+    let delivered_kinds: Vec<(usize, EventKind)> = r_fixed
+        .delivered_events
+        .iter()
+        .map(|(f, ev)| (*f, ev.kind))
+        .collect();
+    let delivered_kinds_irreg: Vec<(usize, EventKind)> = r_irreg
+        .delivered_events
+        .iter()
+        .map(|(f, ev)| (*f, ev.kind))
+        .collect();
+    assert_eq!(delivered_kinds, delivered_kinds_irreg);
+    assert_eq!(
+        delivered_kinds,
+        vec![
+            (
+                129,
+                EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: 11,
+                    velocity: 0.75,
+                }
+            ),
+            (
+                129,
+                EventKind::NoteOnId {
+                    channel: 0,
+                    note: 64,
+                    note_id: 12,
+                    velocity: 0.75,
+                }
+            ),
+            (
+                129,
+                EventKind::NoteOffId {
+                    channel: 0,
+                    note: 60,
+                    note_id: 11,
+                }
+            ),
+        ]
+    );
+
+    // Both excess onsets at frame 128+1 were explicitly refused with EventWindowSaturated.
+    let refused_128: Vec<_> = r_fixed
+        .audit_trace
+        .iter()
+        .filter(|e| {
+            !e.accepted
+                && matches!(
+                    e.violation,
+                    Some(ScopeViolation::EventWindowSaturated {
+                        is_release: false,
+                        used: 2,
+                        limit: 2,
+                    })
+                )
+                && e.event_timing
+                    .is_some_and(|t| t.call_frame == 128 && t.delivery_frame == 129)
+        })
+        .collect();
+    assert_eq!(refused_128.len(), 2);
+}
+
+#[test]
+fn deterministic_replay_cancels_pending_events_across_graph_replacement_even_with_reused_node_id() {
+    let project_g1 = midi_synth_project();
+    // Build a second valid graph that REUSES the exact same numeric node IDs (4 and 6)
+    // with a distinct gain default so the replacement genuinely swaps plans.
+    let mut graph_g2 = GraphWorkspace::new();
+    graph_g2.add(4, "voice-synth").unwrap();
+    graph_g2.add(6, "gain").unwrap();
+    graph_g2.connect(4, "out", 6, "audio").unwrap();
+    graph_g2.connect(6, "out", 3, "in").unwrap();
+    graph_g2
+        .register_parameter("/synth/level", 6, 0, 0.0, 2.0, 1.25)
+        .unwrap();
+    let project_g2 = graph_g2.to_project_json().unwrap();
+    let project_g2_json: serde_json::Value = serde_json::from_slice(&project_g2).unwrap();
+
+    let bundle = r#"var ManifoldProject = (() => {
+      function make(host, doc) {
+        return {
+          toProject() { return doc; },
+          presentation() { return {}; },
+          async noteOn(note, noteId, offset) {
+            const ok = await host.sendEvent({
+              kind: 9, nodeId: 4, offset, channel: 0, note, noteId, velocity: 0.8
+            });
+            if (!ok) throw new Error('event rejected');
+            return doc;
+          },
+          async replaceWith(nextDoc) {
+            const ok = await host.replaceGraph(nextDoc);
+            if (!ok) throw new Error('replace rejected');
+            doc = nextDoc;
+            return doc;
+          },
+        };
+      }
+      return {
+        createProject() { throw new Error('saved required'); },
+        restoreProject(host, saved) { return make(host, structuredClone(saved)); },
+      };
+    })();"#;
+
+    let total_frames = 512usize;
+    let window_frames = 128usize;
+    let policy = CommandScopePolicy::for_subgraph([4, 6])
+        .with_allowed_kinds(AllowedCommandKinds {
+            replace_graph: true,
+            ..AllowedCommandKinds::subgraph_device()
+        })
+        .with_event_window(EventWindowBudget::new(4, 1));
+
+    // Frame 127 (G1): schedule NoteOnId(note=60, noteId=101) for reused node 4 at 127+2 -> 129.
+    // Frame 128 (G1 -> G2): ReplaceGraph reuses numeric node ID 4 -> MUST cancel the pending
+    //                       G1 event for frame 129 and audit AuditPhase::Superseded!
+    // Frame 128 (G2): schedule fresh G2 NoteOnId(note=72, noteId=202) for node 4 at 128+2 -> 130
+    //                 -> MUST deliver cleanly under G2!
+    let calls = vec![
+        StampedControllerCall {
+            sample_frame: 127,
+            method: "noteOn".into(),
+            args: vec![json!(60), json!(101), json!(2)],
+        },
+        StampedControllerCall {
+            sample_frame: 128,
+            method: "replaceWith".into(),
+            args: vec![project_g2_json],
+        },
+        StampedControllerCall {
+            sample_frame: 128,
+            method: "noteOn".into(),
+            args: vec![json!(72), json!(202), json!(2)],
+        },
+    ];
+    let manifest = OfflineReplayManifest::build(
+        bundle,
+        &project_g1,
+        &calls,
+        48_000.0,
+        window_frames,
+        total_frames,
+        None,
+    );
+    let reg = Arc::new(NodeRegistry::new());
+    let fixed = vec![256, 256];
+    let irregular = vec![127, 1, 1, 127, 256];
+
+    let r_fixed = run_deterministic_offline_replay(
+        bundle,
+        &project_g1,
+        Arc::clone(&reg),
+        &manifest,
+        policy.clone(),
+        &calls,
+        &fixed,
+    )
+    .unwrap();
+    let r_irreg = run_deterministic_offline_replay(
+        bundle,
+        &project_g1,
+        reg,
+        &manifest,
+        policy,
+        &calls,
+        &irregular,
+    )
+    .unwrap();
+
+    assert_eq!(r_fixed.pcm_sha256, r_irreg.pcm_sha256);
+    assert_eq!(r_fixed.audit_trace, r_irreg.audit_trace);
+    assert_eq!(r_fixed.cancelled_events, r_irreg.cancelled_events);
+
+    // Stale G1 event for reused node 4 was cancelled and NEVER delivered.
+    assert_eq!(r_fixed.cancelled_events.len(), 1);
+    let cancelled = r_fixed.cancelled_events[0];
+    assert_eq!(cancelled.delivery_frame, 129);
+    assert_eq!(cancelled.issuing_generation.graph_generation, 1);
+    assert_eq!(cancelled.superseded_by.graph_generation, 2);
+    assert_eq!(
+        cancelled.event.kind,
+        EventKind::NoteOnId {
+            channel: 0,
+            note: 60,
+            note_id: 101,
+            velocity: 0.8,
+        }
+    );
+    assert!(r_fixed.audit_trace.iter().any(|entry| {
+        entry.phase == AuditPhase::Superseded
+            && !entry.accepted
+            && entry.command_id == cancelled.command_id
+            && matches!(
+                entry.violation,
+                Some(ScopeViolation::StaleGeneration {
+                    expected: ScopeGeneration {
+                        graph_generation: 2,
+                        timeline_generation: 1,
+                    },
+                    observed: ScopeGeneration {
+                        graph_generation: 1,
+                        timeline_generation: 1,
+                    },
+                })
+            )
+    }));
+
+    // Only the post-replacement G2 event (frame 130, note 72, noteId 202) was delivered!
+    assert_eq!(r_fixed.delivered_events.len(), 1);
+    assert_eq!(r_fixed.delivered_events[0].0, 130);
+    assert_eq!(
+        r_fixed.delivered_events[0].1.kind,
+        EventKind::NoteOnId {
+            channel: 0,
+            note: 72,
+            note_id: 202,
+            velocity: 0.8,
+        }
+    );
+}

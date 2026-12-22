@@ -27,6 +27,33 @@ pub use crate::psychoscript_adapter::{
     CompiledBundle, session_build_fingerprint, session_build_fingerprint_with_features,
 };
 
+/// Inspectable compile-time identity inputs bound into [`session_build_fingerprint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionBuildIdentity {
+    pub crate_version: &'static str,
+    pub rustc_version: &'static str,
+    pub target: &'static str,
+    pub profile: &'static str,
+    pub features: &'static str,
+    pub psychoscript_identity: &'static str,
+    pub vcs_rev: &'static str,
+    pub source_sha256: &'static str,
+}
+
+/// Return the compile-time build identity inputs hashed into [`session_build_fingerprint`].
+pub const fn session_build_identity() -> SessionBuildIdentity {
+    SessionBuildIdentity {
+        crate_version: env!("CARGO_PKG_VERSION"),
+        rustc_version: env!("MANIFOLD_BUILD_RUSTC_VERSION"),
+        target: env!("MANIFOLD_BUILD_TARGET"),
+        profile: env!("MANIFOLD_BUILD_PROFILE"),
+        features: env!("MANIFOLD_BUILD_FEATURES"),
+        psychoscript_identity: env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY"),
+        vcs_rev: env!("MANIFOLD_BUILD_VCS_REV"),
+        source_sha256: env!("MANIFOLD_BUILD_SOURCE_SHA256"),
+    }
+}
+
 #[cfg(not(feature = "scripting"))]
 pub fn session_build_fingerprint() -> [u8; 32] {
     session_build_fingerprint_with_features(env!("MANIFOLD_BUILD_FEATURES"))
@@ -51,7 +78,9 @@ pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
     hasher.update(b"\0");
     hasher.update(env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY").as_bytes());
     hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_BUILD_GIT_REV").as_bytes());
+    hasher.update(env!("MANIFOLD_BUILD_VCS_REV").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(env!("MANIFOLD_BUILD_SOURCE_SHA256").as_bytes());
     hasher.update(b"\0");
     hasher.update(std::mem::size_of::<usize>().to_le_bytes());
     hasher.update(if cfg!(target_endian = "little") {

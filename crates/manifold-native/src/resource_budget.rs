@@ -356,31 +356,78 @@ impl ResourceHighWater {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RetirementReservation {
+    retained_generations: usize,
+    retained_generations_bytes: usize,
+}
+
+impl RetirementReservation {
+    fn from_active(active: ResourceCharge) -> Result<Self, ResourceBudgetError> {
+        let retained_generations = 1usize
+            .checked_add(active.retained_generations)
+            .ok_or(ResourceBudgetError::ArithmeticOverflow)?;
+        let retained_generations_bytes = active.checked_total_bytes()?;
+        Ok(Self {
+            retained_generations,
+            retained_generations_bytes,
+        })
+    }
+
+    fn as_charge(self) -> ResourceCharge {
+        ResourceCharge {
+            retained_generations: self.retained_generations,
+            retained_generations_bytes: self.retained_generations_bytes,
+            ..ResourceCharge::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct InstanceEntry {
     active: ResourceCharge,
     staged_candidate: Option<ResourceCharge>,
+    /// Future retirement capacity reserved at [`ResourceLedger::stage_replacement`],
+    /// released on [`ResourceLedger::abort_replacement`], and transferred to
+    /// `retired_generation` on [`ResourceLedger::commit_swap`].
+    reserved_retirement: Option<RetirementReservation>,
     retired_generation: Option<ResourceCharge>,
 }
 
 impl InstanceEntry {
-    fn checked_combined(&self) -> Result<ResourceCharge, ResourceBudgetError> {
+    /// Current live per-category charge (active + staged candidate + actually
+    /// retired generation), without double-counting `active` bytes as retired
+    /// prior to swap.
+    fn checked_live_combined(&self) -> Result<ResourceCharge, ResourceBudgetError> {
         let mut total = self.active;
         if let Some(candidate) = self.staged_candidate {
             total = total.checked_add(candidate)?;
         }
         if let Some(retired) = self.retired_generation {
-            let retired_bytes = retired.checked_total_bytes()?;
-            let retained = ResourceCharge {
-                retained_generations: 1usize
-                    .checked_add(retired.retained_generations)
-                    .ok_or(ResourceBudgetError::ArithmeticOverflow)?,
-                retained_generations_bytes: retired_bytes,
-                ..ResourceCharge::default()
-            };
-            total = total.checked_add(retained)?;
+            let retired_charge = RetirementReservation::from_active(retired)?.as_charge();
+            total = total.checked_add(retired_charge)?;
         }
         Ok(total)
+    }
+
+    /// Worst-case post-swap pre-reclaim charge once any staged replacement
+    /// commits and transfers its [`RetirementReservation`] to an active retired
+    /// generation.
+    fn checked_post_swap_combined(&self) -> Result<ResourceCharge, ResourceBudgetError> {
+        if let Some(candidate) = self.staged_candidate {
+            let reservation = match self.reserved_retirement {
+                Some(res) => res,
+                None => RetirementReservation::from_active(self.active)?,
+            };
+            let mut total = candidate.checked_add(reservation.as_charge())?;
+            if let Some(retired) = self.retired_generation {
+                let retired_charge = RetirementReservation::from_active(retired)?.as_charge();
+                total = total.checked_add(retired_charge)?;
+            }
+            Ok(total)
+        } else {
+            self.checked_live_combined()
+        }
     }
 }
 
@@ -425,7 +472,19 @@ impl ResourceLedger {
     pub fn current_aggregate(&self) -> Result<ResourceCharge, ResourceBudgetError> {
         let mut sum = ResourceCharge::default();
         for entry in self.instances.values() {
-            sum = sum.checked_add(entry.checked_combined()?)?;
+            sum = sum.checked_add(entry.checked_live_combined()?)?;
+        }
+        Ok(sum)
+    }
+
+    /// Checked aggregate post-swap charge assuming every currently staged
+    /// replacement commits before any retired generation is reclaimed.
+    pub fn current_reserved_post_swap_aggregate(
+        &self,
+    ) -> Result<ResourceCharge, ResourceBudgetError> {
+        let mut sum = ResourceCharge::default();
+        for entry in self.instances.values() {
+            sum = sum.checked_add(entry.checked_post_swap_combined()?)?;
         }
         Ok(sum)
     }
@@ -441,18 +500,17 @@ impl ResourceLedger {
             self.high_water.rejected_count += 1;
             return Err(ResourceBudgetError::DuplicateInstance(instance_id));
         }
-        if let Err(err) = self.validate_candidate(instance_id, charge, None) {
+        let candidate_entry = InstanceEntry {
+            active: charge,
+            staged_candidate: None,
+            reserved_retirement: None,
+            retired_generation: None,
+        };
+        if let Err(err) = self.validate_entry(instance_id, candidate_entry, None) {
             self.high_water.rejected_count += 1;
             return Err(err);
         }
-        self.instances.insert(
-            instance_id,
-            InstanceEntry {
-                active: charge,
-                staged_candidate: None,
-                retired_generation: None,
-            },
-        );
+        self.instances.insert(instance_id, candidate_entry);
         self.record_admission()
     }
 
@@ -463,9 +521,12 @@ impl ResourceLedger {
     /// returns [`ResourceBudgetError::RetirementBackpressure`] without mutating
     /// ledger state.
     ///
-    /// Validates **both** the pre-swap staged peak (`active + candidate`, per
-    /// category and total bytes) and the post-swap pre-reclaim peak
-    /// (`candidate + retired(active)`, including `retained_generations += 1`)
+    /// Reserves aggregate retirement capacity (count and bytes) up front so
+    /// concurrent staged replacements across independent instances cannot
+    /// overcommit `max_retained_generations` or `max_retained_generations_bytes`
+    /// upon commit in either order. Validates **both** the pre-swap staged peak
+    /// (`active + candidate`) and the post-swap pre-reclaim peak (including all
+    /// other instances' existing retirements and reserved future retirements)
     /// against both per-instance and aggregate ceilings before mutating state.
     pub fn stage_replacement(
         &mut self,
@@ -484,72 +545,51 @@ impl ResourceLedger {
             self.high_water.rejected_count += 1;
             return Err(ResourceBudgetError::ReplacementAlreadyStaged(instance_id));
         }
-        // 1. Pre-swap staged peak: active + staged candidate (preserves all category sums).
-        let staged_instance = match existing.active.checked_add(candidate) {
-            Ok(c) => c,
+        let reservation = match RetirementReservation::from_active(existing.active) {
+            Ok(r) => r,
             Err(err) => {
                 self.high_water.rejected_count += 1;
                 return Err(err);
             }
         };
-        if let Err(err) = self.validate_candidate(instance_id, staged_instance, Some(instance_id)) {
+        let next_entry = InstanceEntry {
+            active: existing.active,
+            staged_candidate: Some(candidate),
+            reserved_retirement: Some(reservation),
+            retired_generation: existing.retired_generation,
+        };
+        if let Err(err) = self.validate_entry(instance_id, next_entry, Some(instance_id)) {
             self.high_water.rejected_count += 1;
             return Err(err);
         }
-        // 2. Post-swap pre-reclaim peak: candidate active + previous active retained.
-        let retired_bytes = match existing.active.checked_total_bytes() {
-            Ok(b) => b,
-            Err(err) => {
-                self.high_water.rejected_count += 1;
-                return Err(err);
-            }
-        };
-        let retired_gens = match 1usize.checked_add(existing.active.retained_generations) {
-            Some(g) => g,
-            None => {
-                self.high_water.rejected_count += 1;
-                return Err(ResourceBudgetError::ArithmeticOverflow);
-            }
-        };
-        let post_swap_instance = match candidate.checked_add(ResourceCharge {
-            retained_generations: retired_gens,
-            retained_generations_bytes: retired_bytes,
-            ..ResourceCharge::default()
-        }) {
-            Ok(c) => c,
-            Err(err) => {
-                self.high_water.rejected_count += 1;
-                return Err(err);
-            }
-        };
-        if let Err(err) =
-            self.validate_candidate(instance_id, post_swap_instance, Some(instance_id))
-        {
-            self.high_water.rejected_count += 1;
-            return Err(err);
-        }
-        let entry = self
-            .instances
-            .get_mut(&instance_id)
-            .expect("instance exists");
-        entry.staged_candidate = Some(candidate);
+        self.instances.insert(instance_id, next_entry);
         self.record_admission()
     }
 
-    /// Move a staged candidate to active and record the previous plan as
-    /// retired (still charged until [`Self::reclaim_retired`] is called once
-    /// dropped off the audio thread).
+    /// Move a staged candidate to active and transfer its reserved retirement
+    /// slot into `retired_generation` (still charged until
+    /// [`Self::reclaim_retired`] is called once dropped off the audio thread).
+    ///
+    /// Re-validates per-instance and aggregate limits (including other
+    /// instances' active and reserved retirements) before mutating ledger state.
     pub fn commit_swap(&mut self, instance_id: u64) -> Result<ResourceCharge, ResourceBudgetError> {
-        let entry = self
-            .instances
-            .get_mut(&instance_id)
-            .ok_or(ResourceBudgetError::UnknownInstance(instance_id))?;
-        let candidate = entry
-            .staged_candidate
-            .take()
-            .ok_or(ResourceBudgetError::NoStagedReplacement(instance_id))?;
-        let previous = std::mem::replace(&mut entry.active, candidate);
-        entry.retired_generation = Some(previous);
+        let Some(&existing) = self.instances.get(&instance_id) else {
+            return Err(ResourceBudgetError::UnknownInstance(instance_id));
+        };
+        let Some(candidate) = existing.staged_candidate else {
+            return Err(ResourceBudgetError::NoStagedReplacement(instance_id));
+        };
+        let committed_entry = InstanceEntry {
+            active: candidate,
+            staged_candidate: None,
+            reserved_retirement: None,
+            retired_generation: Some(existing.active),
+        };
+        if let Err(err) = self.validate_entry(instance_id, committed_entry, Some(instance_id)) {
+            self.high_water.rejected_count += 1;
+            return Err(err);
+        }
+        self.instances.insert(instance_id, committed_entry);
         self.refresh_high_water()
     }
 
@@ -567,7 +607,8 @@ impl ResourceLedger {
         self.current_aggregate()
     }
 
-    /// Cancel a staged replacement that was never published.
+    /// Cancel a staged replacement that was never published and release its
+    /// aggregate retirement reservation.
     pub fn abort_replacement(
         &mut self,
         instance_id: u64,
@@ -577,6 +618,7 @@ impl ResourceLedger {
             .get_mut(&instance_id)
             .ok_or(ResourceBudgetError::UnknownInstance(instance_id))?;
         entry.staged_candidate = None;
+        entry.reserved_retirement = None;
         self.current_aggregate()
     }
 
@@ -589,7 +631,10 @@ impl ResourceLedger {
         let Some(entry) = self.instances.get(&instance_id) else {
             return Err(ResourceBudgetError::UnknownInstance(instance_id));
         };
-        if entry.retired_generation.is_some() || entry.staged_candidate.is_some() {
+        if entry.retired_generation.is_some()
+            || entry.staged_candidate.is_some()
+            || entry.reserved_retirement.is_some()
+        {
             self.high_water.rejected_count += 1;
             return Err(ResourceBudgetError::RetirementBackpressure(instance_id));
         }
@@ -597,35 +642,49 @@ impl ResourceLedger {
         self.current_aggregate()
     }
 
-    fn validate_candidate(
+    fn validate_entry(
         &self,
         instance_id: u64,
-        candidate_total: ResourceCharge,
+        candidate_entry: InstanceEntry,
         replacing_instance: Option<u64>,
     ) -> Result<(), ResourceBudgetError> {
-        let _ = candidate_total.checked_total_bytes()?;
-        if let Err((category, requested, limit)) = self.per_instance.check(&candidate_total) {
-            return Err(ResourceBudgetError::PerInstanceLimitExceeded {
-                instance_id,
-                category,
-                requested,
-                limit,
-            });
+        let live_instance = candidate_entry.checked_live_combined()?;
+        let post_swap_instance = candidate_entry.checked_post_swap_combined()?;
+        let _ = live_instance.checked_total_bytes()?;
+        let _ = post_swap_instance.checked_total_bytes()?;
+
+        for instance_view in [live_instance, post_swap_instance] {
+            if let Err((category, requested, limit)) = self.per_instance.check(&instance_view) {
+                return Err(ResourceBudgetError::PerInstanceLimitExceeded {
+                    instance_id,
+                    category,
+                    requested,
+                    limit,
+                });
+            }
         }
-        let mut aggregate = candidate_total;
+
+        let mut aggregate_live = live_instance;
+        let mut aggregate_post_swap = post_swap_instance;
         for (&id, entry) in &self.instances {
             if replacing_instance == Some(id) {
                 continue;
             }
-            aggregate = aggregate.checked_add(entry.checked_combined()?)?;
+            aggregate_live = aggregate_live.checked_add(entry.checked_live_combined()?)?;
+            aggregate_post_swap =
+                aggregate_post_swap.checked_add(entry.checked_post_swap_combined()?)?;
         }
-        if let Err((category, requested, limit)) = self.aggregate.check(&aggregate) {
-            return Err(ResourceBudgetError::AggregateLimitExceeded {
-                instance_id,
-                category,
-                requested,
-                limit,
-            });
+
+        for aggregate_view in [aggregate_live, aggregate_post_swap] {
+            let _ = aggregate_view.checked_total_bytes()?;
+            if let Err((category, requested, limit)) = self.aggregate.check(&aggregate_view) {
+                return Err(ResourceBudgetError::AggregateLimitExceeded {
+                    instance_id,
+                    category,
+                    requested,
+                    limit,
+                });
+            }
         }
         Ok(())
     }
@@ -829,5 +888,145 @@ mod tests {
         let after_close = ledger.release(1).unwrap();
         assert_eq!(after_close.checked_total_bytes().unwrap(), 0);
         assert_eq!(ledger.active_instance_count(), 0);
+    }
+
+    #[test]
+    fn aggregate_retirement_reservation_across_devices_enforces_count_bytes_abort_reclaim_and_commit_order()
+     {
+        let dev_charge = |bytes: usize| ResourceCharge {
+            graph_buffer_bytes: bytes,
+            voices: 4,
+            ..ResourceCharge::default()
+        };
+
+        // 1. Aggregate max_retained_generations = Some(1) with ample bytes:
+        //    staging A' reserves the lone aggregate retirement slot so staging B'
+        //    fails before publication while A and A' remain intact.
+        let per_inst = ResourceLimits::with_total_bytes(1024 * 1024).max_retained_generations(1);
+        let agg_one = ResourceLimits::with_total_bytes(1024 * 1024).max_retained_generations(1);
+        let mut ledger = ResourceLedger::new(per_inst, agg_one);
+        ledger.admit(1, dev_charge(100)).unwrap();
+        ledger.admit(2, dev_charge(120)).unwrap();
+
+        ledger.stage_replacement(1, dev_charge(110)).unwrap();
+        assert_eq!(
+            ledger
+                .current_reserved_post_swap_aggregate()
+                .unwrap()
+                .retained_generations,
+            1
+        );
+        assert_eq!(
+            ledger.stage_replacement(2, dev_charge(130)),
+            Err(ResourceBudgetError::AggregateLimitExceeded {
+                instance_id: 2,
+                category: ResourceCategory::RetainedGenerations,
+                requested: 2,
+                limit: 1,
+            })
+        );
+        // First staged instance remains intact and second is untouched.
+        assert_eq!(
+            ledger
+                .current_aggregate()
+                .unwrap()
+                .checked_total_bytes()
+                .unwrap(),
+            100 + 110 + 120
+        );
+
+        // Abort A' releases reservation -> retry staging B' succeeds, and now
+        // staging A' is blocked instead!
+        ledger.abort_replacement(1).unwrap();
+        assert_eq!(
+            ledger
+                .current_reserved_post_swap_aggregate()
+                .unwrap()
+                .retained_generations,
+            0
+        );
+        ledger.stage_replacement(2, dev_charge(130)).unwrap();
+        assert_eq!(
+            ledger.stage_replacement(1, dev_charge(110)),
+            Err(ResourceBudgetError::AggregateLimitExceeded {
+                instance_id: 1,
+                category: ResourceCategory::RetainedGenerations,
+                requested: 2,
+                limit: 1,
+            })
+        );
+
+        // Commit B' transfers reservation to actual retired generation (still 1).
+        let after_b = ledger.commit_swap(2).unwrap();
+        assert_eq!(after_b.retained_generations, 1);
+        assert_eq!(after_b.retained_generations_bytes, 120);
+        // Staging A' still fails while B's retired generation is unreclaimed.
+        assert_eq!(
+            ledger.stage_replacement(1, dev_charge(110)),
+            Err(ResourceBudgetError::AggregateLimitExceeded {
+                instance_id: 1,
+                category: ResourceCategory::RetainedGenerations,
+                requested: 2,
+                limit: 1,
+            })
+        );
+
+        // Reclaim B -> retry staging & committing A' succeeds cleanly.
+        ledger.reclaim_retired(2).unwrap();
+        ledger.stage_replacement(1, dev_charge(110)).unwrap();
+        let after_a = ledger.commit_swap(1).unwrap();
+        assert_eq!(after_a.retained_generations, 1);
+        assert_eq!(after_a.retained_generations_bytes, 100);
+        ledger.reclaim_retired(1).unwrap();
+
+        // 2. Both commit orders (A then B, and B then A) succeed when aggregate
+        //    permits 2 retained generations.
+        for commit_order in [[1u64, 2u64], [2u64, 1u64]] {
+            let agg_two = ResourceLimits::with_total_bytes(1024 * 1024).max_retained_generations(2);
+            let mut l2 = ResourceLedger::new(per_inst, agg_two);
+            l2.admit(1, dev_charge(100)).unwrap();
+            l2.admit(2, dev_charge(200)).unwrap();
+            l2.stage_replacement(1, dev_charge(150)).unwrap();
+            l2.stage_replacement(2, dev_charge(250)).unwrap();
+            assert_eq!(
+                l2.current_reserved_post_swap_aggregate()
+                    .unwrap()
+                    .retained_generations,
+                2
+            );
+            assert_eq!(
+                l2.current_reserved_post_swap_aggregate()
+                    .unwrap()
+                    .retained_generations_bytes,
+                300
+            );
+            let first = l2.commit_swap(commit_order[0]).unwrap();
+            assert_eq!(first.retained_generations, 1);
+            let second = l2.commit_swap(commit_order[1]).unwrap();
+            assert_eq!(second.retained_generations, 2);
+            assert_eq!(second.retained_generations_bytes, 300);
+        }
+
+        // 3. Aggregate max_retained_generations_bytes also reserves at stage time.
+        let mut agg_bytes =
+            ResourceLimits::with_total_bytes(1024 * 1024).max_retained_generations(2);
+        agg_bytes.max_retained_generations_bytes = Some(150);
+        let mut l3 = ResourceLedger::new(per_inst, agg_bytes);
+        l3.admit(1, dev_charge(100)).unwrap();
+        l3.admit(2, dev_charge(100)).unwrap();
+        l3.stage_replacement(1, dev_charge(50)).unwrap();
+        assert_eq!(
+            l3.stage_replacement(2, dev_charge(50)),
+            Err(ResourceBudgetError::AggregateLimitExceeded {
+                instance_id: 2,
+                category: ResourceCategory::RetainedGenerationsBytes,
+                requested: 200,
+                limit: 150,
+            })
+        );
+        l3.abort_replacement(1).unwrap();
+        l3.stage_replacement(2, dev_charge(50)).unwrap();
+        let committed = l3.commit_swap(2).unwrap();
+        assert_eq!(committed.retained_generations_bytes, 100);
     }
 }

@@ -418,9 +418,16 @@ pub const fn command_kind_label(kind: &HostCommandKind) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WindowEventCounts {
+    non_release: usize,
+    release: usize,
+}
+
 /// Stateful off-audio validator enforcing [`CommandScopePolicy`], active
 /// graph/timeline generation fencing, monotonic command IDs, event-window
-/// budgets with reserved note-release capacity, and structured audit logging.
+/// budgets with reserved note-release capacity (both emission and delivery
+/// windows), and structured audit logging.
 #[derive(Clone, Debug)]
 pub struct CommandScopeGuard {
     policy: CommandScopePolicy,
@@ -429,6 +436,7 @@ pub struct CommandScopeGuard {
     in_flight: Option<(u64, &'static str, ScopeGeneration)>,
     non_release_events_in_window: usize,
     release_events_in_window: usize,
+    delivery_windows: BTreeMap<usize, WindowEventCounts>,
     next_audit_seq: u64,
     audit_trace: Vec<CommandAuditEntry>,
 }
@@ -442,6 +450,7 @@ impl CommandScopeGuard {
             in_flight: None,
             non_release_events_in_window: 0,
             release_events_in_window: 0,
+            delivery_windows: BTreeMap::new(),
             next_audit_seq: 1,
             audit_trace: Vec::new(),
         }
@@ -531,16 +540,39 @@ impl CommandScopeGuard {
         observed_generation: ScopeGeneration,
         event_timing: Option<EventTimingAudit>,
     ) -> Result<(), ScopeViolation> {
+        self.validate_command_with_delivery_window(command, observed_generation, event_timing, None)
+    }
+
+    /// Validate a controller-emitted [`HostCommand`], atomically checking and
+    /// reserving BOTH the current emission window AND (when `delivery_window`
+    /// is `Some(win)`) the target delivery window capacity before ACK.
+    pub fn validate_command_with_delivery_window(
+        &mut self,
+        command: &HostCommand,
+        observed_generation: ScopeGeneration,
+        event_timing: Option<EventTimingAudit>,
+        delivery_window: Option<usize>,
+    ) -> Result<(), ScopeViolation> {
         let kind_label = command_kind_label(&command.kind);
-        let result = self.check_command_inner(command, observed_generation);
+        let result = self.check_command_inner(command, observed_generation, delivery_window);
         match result {
             Ok(event_slot) => {
                 self.last_command_id = command.id;
                 self.in_flight = Some((command.id, kind_label, observed_generation));
-                match event_slot {
-                    Some(true) => self.release_events_in_window += 1,
-                    Some(false) => self.non_release_events_in_window += 1,
-                    None => {}
+                if let Some(is_release) = event_slot {
+                    if is_release {
+                        self.release_events_in_window += 1;
+                    } else {
+                        self.non_release_events_in_window += 1;
+                    }
+                    if let Some(win) = delivery_window {
+                        let counts = self.delivery_windows.entry(win).or_default();
+                        if is_release {
+                            counts.release += 1;
+                        } else {
+                            counts.non_release += 1;
+                        }
+                    }
                 }
                 self.record_audit(
                     AuditPhase::Command,
@@ -566,6 +598,41 @@ impl CommandScopeGuard {
                 Err(violation)
             }
         }
+    }
+
+    /// Release a previously reserved delivery-window event slot when an event
+    /// is rejected by the audio validator or explicitly cancelled across a
+    /// graph/timeline generation boundary before delivery.
+    pub fn release_delivery_reservation(&mut self, delivery_window: usize, is_release: bool) {
+        if let Some(counts) = self.delivery_windows.get_mut(&delivery_window) {
+            if is_release {
+                counts.release = counts.release.saturating_sub(1);
+            } else {
+                counts.non_release = counts.non_release.saturating_sub(1);
+            }
+        }
+    }
+
+    /// Record explicit cancellation of a previously scheduled pending event
+    /// whose issuing generation was superseded before delivery.
+    pub fn record_superseded_event(
+        &mut self,
+        command_id: u64,
+        issuing_generation: ScopeGeneration,
+        event_timing: Option<EventTimingAudit>,
+    ) {
+        self.record_audit(
+            AuditPhase::Superseded,
+            command_id,
+            "event",
+            self.active_generation,
+            false,
+            Some(ScopeViolation::StaleGeneration {
+                expected: self.active_generation,
+                observed: issuing_generation,
+            }),
+            event_timing,
+        );
     }
 
     /// Validate an incoming host acknowledgement against the in-flight command
@@ -670,10 +737,34 @@ impl CommandScopeGuard {
         self.in_flight = None;
     }
 
+    fn check_window_budget(
+        &self,
+        counts: WindowEventCounts,
+        is_release: bool,
+    ) -> Result<(), ScopeViolation> {
+        let total_used = counts.non_release + counts.release;
+        if total_used >= self.policy.event_window.max_total_events {
+            return Err(ScopeViolation::EventWindowSaturated {
+                is_release,
+                used: total_used,
+                limit: self.policy.event_window.max_total_events,
+            });
+        }
+        if !is_release && counts.non_release >= self.policy.event_window.non_release_limit() {
+            return Err(ScopeViolation::EventWindowSaturated {
+                is_release: false,
+                used: counts.non_release,
+                limit: self.policy.event_window.non_release_limit(),
+            });
+        }
+        Ok(())
+    }
+
     fn check_command_inner(
         &self,
         command: &HostCommand,
         observed_generation: ScopeGeneration,
+        delivery_window: Option<usize>,
     ) -> Result<Option<bool>, ScopeViolation> {
         if observed_generation != self.active_generation {
             return Err(ScopeViolation::StaleGeneration {
@@ -728,23 +819,15 @@ impl CommandScopeGuard {
                     return Err(ScopeViolation::NodeOutsideSubgraph { node });
                 }
                 let is_release = is_note_release_event(event.kind);
-                let total_used = self.non_release_events_in_window + self.release_events_in_window;
-                if total_used >= self.policy.event_window.max_total_events {
-                    return Err(ScopeViolation::EventWindowSaturated {
-                        is_release,
-                        used: total_used,
-                        limit: self.policy.event_window.max_total_events,
-                    });
-                }
-                if !is_release
-                    && self.non_release_events_in_window
-                        >= self.policy.event_window.non_release_limit()
-                {
-                    return Err(ScopeViolation::EventWindowSaturated {
-                        is_release: false,
-                        used: self.non_release_events_in_window,
-                        limit: self.policy.event_window.non_release_limit(),
-                    });
+                let emission_counts = WindowEventCounts {
+                    non_release: self.non_release_events_in_window,
+                    release: self.release_events_in_window,
+                };
+                self.check_window_budget(emission_counts, is_release)?;
+                if let Some(win) = delivery_window {
+                    let delivery_counts =
+                        self.delivery_windows.get(&win).copied().unwrap_or_default();
+                    self.check_window_budget(delivery_counts, is_release)?;
                 }
                 Ok(Some(is_release))
             }
