@@ -1,0 +1,69 @@
+{
+  "schema": "manifold.playable_grains_texture_study.v1",
+  "title": "Three Grains Studies (Playable Texture Study, cc42fb66 Pin-Compatible)",
+  "source_sheet": "grains_source_handoff_sheet_v1.json",
+  "pin_compat": "cc42fb66",
+  "sample_rate": 48000,
+  "host_release_ms": 80,
+  "gestures": [
+    {
+      "id": "g1_percussive_scatter",
+      "source_ref": "s1_percussive_transient",
+      "grain_size_ms": 42.0,
+      "density_hz": 32.0,
+      "position_start": 0.05,
+      "position_end": 0.15,
+      "pitch_semitones": 0.0,
+      "spray": 0.18,
+      "mix_gain": 0.65,
+      "entry_frame": 0,
+      "hold_start_frame": 2400,
+      "release_start_frame": 24000,
+      "rest_start_frame": 27840,
+      "end_frame": 36000
+    },
+    {
+      "id": "g2_sustained_shimmer_pad",
+      "source_ref": "s2_pitched_sustained",
+      "grain_size_ms": 96.0,
+      "density_hz": 24.0,
+      "position_start": 0.28,
+      "position_end": 0.48,
+      "pitch_semitones": 12.0,
+      "spray": 0.14,
+      "mix_gain": 0.48,
+      "entry_frame": 0,
+      "hold_start_frame": 3000,
+      "release_start_frame": 36000,
+      "rest_start_frame": 39840,
+      "end_frame": 48000
+    },
+    {
+      "id": "g3_asymmetric_stereo_drift",
+      "source_ref": "s3_asymmetric_stereo",
+      "grain_size_ms": 72.0,
+      "density_hz": 28.0,
+      "position_start": 0.12,
+      "position_end": 0.86,
+      "pitch_semitones": 0.0,
+      "spray": 0.08,
+      "mix_gain": 0.52,
+      "entry_frame": 0,
+      "hold_start_frame": 2400,
+      "release_start_frame": 48000,
+      "rest_start_frame": 51840,
+      "end_frame": 60000
+    }
+  ],
+  "fallbacks": {
+    "two_finger_reduction": ["g1_percussive_scatter", "g2_sustained_shimmer_pad"],
+    "sparse_single_source_variant": {
+      "shared_source_ref": "s2_pitched_sustained",
+      "gesture_controls": [
+        { "id": "g1_sparse", "grain_size_ms": 48.0, "density_hz": 16.0, "pitch_semitones": 0.0, "spray": 0.14 },
+        { "id": "g2_sparse", "grain_size_ms": 96.0, "density_hz": 24.0, "pitch_semitones": 12.0, "spray": 0.12 },
+        { "id": "g3_sparse", "grain_size_ms": 84.0, "density_hz": 12.0, "pitch_semitones": -12.0, "spray": 0.10 }
+      ]
+    }
+  }
+}
