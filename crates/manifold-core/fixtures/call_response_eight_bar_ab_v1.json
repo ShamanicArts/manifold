@@ -1,0 +1,65 @@
+{
+  "schema": "manifold.call_response_eight_bar_ab.v1",
+  "title": "D-Dorian Eight-Bar A/B Arrangement (Reusing P64-67 Section A + Section B Lift)",
+  "base_section_a_fixture": "crates/manifold-core/fixtures/call_response_four_bar_v1.json",
+  "meter": "4/4",
+  "bpm": 96,
+  "ppq": 960,
+  "bars": 8,
+  "section_a_ticks": [0, 15360],
+  "section_b_ticks": [15360, 30720],
+  "a_to_b_transition_tick": 15360,
+  "seven_control_a_to_b_edits": {
+    "strings_call_plucked_7key": [
+      { "key": "decay",        "from": 1.10, "to": 1.35 },
+      { "key": "brightness",   "from": 0.74, "to": 0.84 },
+      { "key": "pickPosition", "from": 0.24, "to": 0.19 },
+      { "key": "stiffness",    "from": 0.12, "to": 0.16 },
+      { "key": "bowPressure",  "from": 0.00, "to": 0.00 },
+      { "key": "stereoWidth",  "from": 0.32, "to": 0.48 },
+      { "key": "level",        "from": 0.84, "to": 0.88 }
+    ],
+    "strings_response_bowed_7key": [
+      { "key": "decay",        "from": 2.60, "to": 3.10 },
+      { "key": "brightness",   "from": 0.58, "to": 0.74 },
+      { "key": "pickPosition", "from": 0.18, "to": 0.16 },
+      { "key": "stiffness",    "from": 0.08, "to": 0.11 },
+      { "key": "bowPressure",  "from": 0.46, "to": 0.56 },
+      { "key": "stereoWidth",  "from": 0.44, "to": 0.72 },
+      { "key": "level",        "from": 0.82, "to": 0.86 }
+    ]
+  },
+  "section_b_events": [
+    { "seq": 0,  "tick": 15360, "lane": "call",     "kind": "note", "midi": 50, "len": 480,  "vel": 120, "accent": "strong", "edit_vs_a": "shorter_punchy_downbeat" },
+    { "seq": 1,  "tick": 15840, "lane": "call",     "kind": "note", "midi": 57, "len": 480,  "vel": 94,  "accent": "medium", "edit_vs_a": "added_syncopated_fifth" },
+    { "seq": 2,  "tick": 16320, "lane": "call",     "kind": "note", "midi": 60, "len": 480,  "vel": 100, "accent": "medium", "edit_vs_a": "lifted_seventh" },
+    { "seq": 3,  "tick": 16800, "lane": "call",     "kind": "note", "midi": 62, "len": 480,  "vel": 88,  "accent": "ghost",  "edit_vs_a": "added_octave_pickup" },
+    { "seq": 4,  "tick": 17280, "lane": "call",     "kind": "note", "midi": 65, "len": 720,  "vel": 114, "accent": "strong", "edit_vs_a": "lifted_climax_F4" },
+    { "seq": 5,  "tick": 18240, "lane": "call",     "kind": "note", "midi": 64, "len": 480,  "vel": 96,  "accent": "medium", "edit_vs_a": "stepwise_descent_E4" },
+    { "seq": 6,  "tick": 18720, "lane": "call",     "kind": "note", "midi": 62, "len": 360,  "vel": 82,  "accent": "ghost",  "edit_vs_a": "resolve_D4" },
+
+    { "seq": 7,  "tick": 19200, "lane": "granular", "kind": "quarter_reply", "beat_index": 8,  "position": 0.30 },
+    { "seq": 8,  "tick": 19200, "lane": "response", "kind": "note", "midi": 65, "len": 1440, "vel": 108, "accent": "strong", "bow_peak": 0.60, "edit_vs_a": "lifted_F4_bow_swell" },
+    { "seq": 9,  "tick": 20160, "lane": "granular", "kind": "quarter_reply", "beat_index": 9,  "position": 0.52 },
+    { "seq": 10, "tick": 21120, "lane": "granular", "kind": "quarter_reply", "beat_index": 10, "position": 0.72 },
+    { "seq": 11, "tick": 21120, "lane": "response", "kind": "note", "midi": 67, "len": 960,  "vel": 112, "accent": "strong", "bow_peak": 0.64, "edit_vs_a": "peak_G4_answer" },
+    { "seq": 12, "tick": 22080, "lane": "granular", "kind": "quarter_reply", "beat_index": 11, "position": 0.40 },
+    { "seq": 13, "tick": 22080, "lane": "response", "kind": "note", "midi": 64, "len": 840,  "vel": 96,  "accent": "medium", "bow_peak": 0.50, "edit_vs_a": "bridge_E4" },
+
+    { "seq": 14, "tick": 23040, "lane": "call",     "kind": "note", "midi": 55, "len": 720,  "vel": 116, "accent": "strong", "edit_vs_a": "subdominant_G3_lift" },
+    { "seq": 15, "tick": 24000, "lane": "call",     "kind": "note", "midi": 59, "len": 480,  "vel": 94,  "accent": "medium", "edit_vs_a": "dorian_sixth_B3" },
+    { "seq": 16, "tick": 24480, "lane": "call",     "kind": "note", "midi": 62, "len": 480,  "vel": 82,  "accent": "ghost",  "edit_vs_a": "D4_passing" },
+    { "seq": 17, "tick": 24960, "lane": "call",     "kind": "note", "midi": 65, "len": 480,  "vel": 104, "accent": "strong", "edit_vs_a": "filled_beat3_F4" },
+    { "seq": 18, "tick": 25440, "lane": "call",     "kind": "note", "midi": 64, "len": 720,  "vel": 100, "accent": "medium", "edit_vs_a": "E4_turnaround" },
+    { "seq": 19, "tick": 26400, "lane": "call",     "kind": "note", "midi": 60, "len": 360,  "vel": 84,  "accent": "ghost",  "edit_vs_a": "C4_lead_in" },
+
+    { "seq": 20, "tick": 26880, "lane": "granular", "kind": "quarter_reply", "beat_index": 12, "position": 0.36 },
+    { "seq": 21, "tick": 26880, "lane": "response", "kind": "note", "midi": 62, "len": 960,  "vel": 102, "accent": "strong", "bow_peak": 0.56, "edit_vs_a": "cadence_D4" },
+    { "seq": 22, "tick": 27840, "lane": "granular", "kind": "quarter_reply", "beat_index": 13, "position": 0.54 },
+    { "seq": 23, "tick": 27840, "lane": "response", "kind": "note", "midi": 60, "len": 960,  "vel": 94,  "accent": "medium", "bow_peak": 0.48, "edit_vs_a": "cadence_C4" },
+    { "seq": 24, "tick": 28800, "lane": "granular", "kind": "quarter_reply", "beat_index": 14, "position": 0.24 },
+    { "seq": 25, "tick": 28800, "lane": "response", "kind": "note", "midi": 57, "len": 960,  "vel": 88,  "accent": "medium", "bow_peak": 0.42, "edit_vs_a": "cadence_A3" },
+    { "seq": 26, "tick": 29760, "lane": "granular", "kind": "quarter_reply", "beat_index": 15, "position": 0.16 },
+    { "seq": 27, "tick": 29760, "lane": "response", "kind": "note", "midi": 50, "len": 864,  "vel": 96,  "accent": "strong", "bow_peak": 0.38, "edit_vs_a": "home_D3_resolve" }
+  ]
+}
