@@ -192,6 +192,10 @@ impl LatencyBank {
 
 struct MetaSlot {
     seq: AtomicU64,
+    /// Dedicated single-writer sequence counter for `lat_banks`, incremented ONLY
+    /// on real latency updates (never on `clear()`), so `clear()` churn cannot
+    /// invalidate bounded latency reads.
+    lat_seq: AtomicU64,
     stamp: AtomicU64,
     latency_stamp: AtomicU64,
     valid: AtomicBool,
@@ -199,15 +203,20 @@ struct MetaSlot {
     tail_samples: AtomicU32,
     midi_in_count: AtomicU32,
     midi_out_count: AtomicU32,
-    /// Double-buffered `(latency_stamp, latency_samples)` indexed by `(seq >> 1) & 1`.
-    /// While `seq` is odd (`2k + 1`), the single writer writes bank `(k + 1) & 1`,
+    /// Double-buffered `(latency_stamp, latency_samples)` indexed by `(lat_seq >> 1) & 1`.
+    /// While `lat_seq` is odd (`2k + 1`), the single writer writes bank `(k + 1) & 1`,
     /// leaving bank `k & 1` (the last completed write) immutable so wait-free
     /// scalar readers finish immediately even if the writer is suspended mid-write.
     lat_banks: [LatencyBank; 2],
-    last_committed_latency_stamp: AtomicU64,
+    /// Single-atomic coherently committed latency for this slot (written only
+    /// after `lat_seq` completes an even transition). Used only when all 4
+    /// double-buffered attempts observe rapid concurrent latency commits on this
+    /// slot, guaranteeing an untorn linearizable value published during the read.
     last_committed_latency: AtomicU32,
     #[cfg(test)]
     test_after_odd_seq: Mutex<Option<ControlWriteHook>>,
+    #[cfg(test)]
+    test_on_latency_read_attempt: Mutex<Option<ControlWriteHook>>,
 }
 
 impl MetaSlot {
@@ -216,6 +225,7 @@ impl MetaSlot {
     const fn new() -> Self {
         Self {
             seq: AtomicU64::new(0),
+            lat_seq: AtomicU64::new(0),
             stamp: AtomicU64::new(0),
             latency_stamp: AtomicU64::new(0),
             valid: AtomicBool::new(false),
@@ -224,10 +234,11 @@ impl MetaSlot {
             midi_in_count: AtomicU32::new(0),
             midi_out_count: AtomicU32::new(0),
             lat_banks: [LatencyBank::new(), LatencyBank::new()],
-            last_committed_latency_stamp: AtomicU64::new(0),
             last_committed_latency: AtomicU32::new(0),
             #[cfg(test)]
             test_after_odd_seq: Mutex::new(None),
+            #[cfg(test)]
+            test_on_latency_read_attempt: Mutex::new(None),
         }
     }
 
@@ -235,16 +246,20 @@ impl MetaSlot {
     /// ownership of this slot. Strictly wait-free (zero loops or CAS).
     fn write_exclusive(&self, stamp: u64, meta: Option<RuntimeMetaSnapshot>) {
         let seq = self.seq.load(Ordering::Relaxed);
-        let next_bank = (((seq >> 1) + 1) & 1) as usize;
         self.seq.store(seq.wrapping_add(1), Ordering::Release);
         fence(Ordering::Release);
-        #[cfg(test)]
-        if let Some(hook) = self.test_after_odd_seq.lock().unwrap().as_ref() {
-            hook(seq.wrapping_add(1));
-        }
-        self.stamp.store(stamp, Ordering::Relaxed);
-        let (lat_stamp, lat_val) = match meta {
+        match meta {
             Some(m) => {
+                let lat_seq = self.lat_seq.load(Ordering::Relaxed);
+                let next_bank = (((lat_seq >> 1) + 1) & 1) as usize;
+                self.lat_seq
+                    .store(lat_seq.wrapping_add(1), Ordering::Release);
+                fence(Ordering::Release);
+                #[cfg(test)]
+                if let Some(hook) = self.test_after_odd_seq.lock().unwrap().as_ref() {
+                    hook(lat_seq.wrapping_add(1));
+                }
+                self.stamp.store(stamp, Ordering::Relaxed);
                 self.latency_stamp.store(stamp, Ordering::Relaxed);
                 self.latency_samples
                     .store(m.latency_samples, Ordering::Relaxed);
@@ -257,45 +272,45 @@ impl MetaSlot {
                 self.midi_out_count
                     .store(m.midi_out_count, Ordering::Relaxed);
                 self.valid.store(true, Ordering::Relaxed);
-                (stamp, m.latency_samples)
+                self.lat_banks[next_bank]
+                    .stamp
+                    .store(stamp, Ordering::Relaxed);
+                self.lat_banks[next_bank]
+                    .latency
+                    .store(m.latency_samples, Ordering::Relaxed);
+                fence(Ordering::Release);
+                self.lat_seq
+                    .store(lat_seq.wrapping_add(2), Ordering::Release);
+                self.last_committed_latency
+                    .store(m.latency_samples, Ordering::Release);
             }
             None => {
-                // Keep `latency_stamp` and `latency_samples` intact so inactive
-                // hosts still read the last published latency coherently.
+                // Keep `lat_seq`, `lat_banks`, `latency_stamp`, and `latency_samples`
+                // untouched so `clear()` never disturbs bounded latency readers.
+                self.stamp.store(stamp, Ordering::Relaxed);
                 self.valid.store(false, Ordering::Relaxed);
                 self.tail_samples
                     .store(Self::INFINITE_TAIL, Ordering::Relaxed);
                 self.midi_in_count.store(0, Ordering::Relaxed);
                 self.midi_out_count.store(0, Ordering::Relaxed);
-                (
-                    self.latency_stamp.load(Ordering::Relaxed),
-                    self.latency_samples.load(Ordering::Relaxed),
-                )
             }
-        };
-        self.lat_banks[next_bank]
-            .stamp
-            .store(lat_stamp, Ordering::Relaxed);
-        self.lat_banks[next_bank]
-            .latency
-            .store(lat_val, Ordering::Relaxed);
+        }
         fence(Ordering::Release);
         self.seq.store(seq.wrapping_add(2), Ordering::Release);
-        self.last_committed_latency_stamp
-            .store(lat_stamp, Ordering::Release);
-        self.last_committed_latency
-            .store(lat_val, Ordering::Release);
     }
 
     /// Single-writer seqlock update of latency only (preserves `stamp`/`valid`/tail/MIDI).
     fn write_latency_exclusive(&self, stamp: u64, latency: u32) {
         let seq = self.seq.load(Ordering::Relaxed);
-        let next_bank = (((seq >> 1) + 1) & 1) as usize;
+        let lat_seq = self.lat_seq.load(Ordering::Relaxed);
+        let next_bank = (((lat_seq >> 1) + 1) & 1) as usize;
         self.seq.store(seq.wrapping_add(1), Ordering::Release);
+        self.lat_seq
+            .store(lat_seq.wrapping_add(1), Ordering::Release);
         fence(Ordering::Release);
         #[cfg(test)]
         if let Some(hook) = self.test_after_odd_seq.lock().unwrap().as_ref() {
-            hook(seq.wrapping_add(1));
+            hook(lat_seq.wrapping_add(1));
         }
         self.latency_stamp.store(stamp, Ordering::Relaxed);
         self.latency_samples.store(latency, Ordering::Relaxed);
@@ -306,11 +321,11 @@ impl MetaSlot {
             .latency
             .store(latency, Ordering::Relaxed);
         fence(Ordering::Release);
-        self.seq.store(seq.wrapping_add(2), Ordering::Release);
-        self.last_committed_latency_stamp
-            .store(stamp, Ordering::Release);
+        self.lat_seq
+            .store(lat_seq.wrapping_add(2), Ordering::Release);
         self.last_committed_latency
             .store(latency, Ordering::Release);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
     fn read_stamped(&self) -> (u64, Option<RuntimeMetaSnapshot>, u64, u32) {
@@ -343,41 +358,51 @@ impl MetaSlot {
     }
 
     /// Non-blocking single-shot read of `(latency_stamp, latency_samples)`.
-    /// Returns `None` if a concurrent write is in flight (zero spin loop).
+    /// Returns `None` if a concurrent latency write is in flight (zero spin loop).
     #[inline]
     fn try_read_latency_stamped(&self) -> Option<(u64, u32)> {
-        let s1 = self.seq.load(Ordering::Acquire);
+        let s1 = self.lat_seq.load(Ordering::Acquire);
         if s1 & 1 != 0 {
             return None;
         }
-        let stamp = self.latency_stamp.load(Ordering::Relaxed);
-        let latency = self.latency_samples.load(Ordering::Relaxed);
+        let bank = &self.lat_banks[((s1 >> 1) & 1) as usize];
+        let stamp = bank.stamp.load(Ordering::Relaxed);
+        let latency = bank.latency.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
-        let s2 = self.seq.load(Ordering::Acquire);
+        let s2 = self.lat_seq.load(Ordering::Acquire);
         (s1 == s2).then_some((stamp, latency))
     }
 
     /// Strictly bounded wait-free read of the last completed `(latency_stamp, latency_samples)`.
-    /// Completes in O(1) even if the single writer is suspended indefinitely with
-    /// an odd sequence counter, because bank `(s1 >> 1) & 1` is never written while
-    /// `s2.wrapping_sub(s1) <= 1`.
+    /// Completes on attempt 0 even if the single writer is suspended indefinitely
+    /// with an odd `lat_seq` counter, because bank `(s1 >> 1) & 1` is immutable
+    /// while `s2.wrapping_sub(s1) <= 1`.
+    ///
+    /// Returns `None` ONLY if this slot completed >= 4 full latency publications
+    /// during this read (in which case `last_committed_latency` is guaranteed to
+    /// hold an untorn latency published strictly after the read began).
     #[inline]
-    fn read_latency_wait_free(&self) -> (u64, u32) {
-        for _ in 0..4 {
-            let s1 = self.seq.load(Ordering::Acquire);
+    fn try_read_latency_wait_free(&self) -> Option<(u64, u32)> {
+        for _attempt in 0..4u64 {
+            let s1 = self.lat_seq.load(Ordering::Acquire);
             let bank = &self.lat_banks[((s1 >> 1) & 1) as usize];
             let stamp = bank.stamp.load(Ordering::Relaxed);
             let latency = bank.latency.load(Ordering::Relaxed);
+            #[cfg(test)]
+            {
+                let hook = self.test_on_latency_read_attempt.lock().unwrap().take();
+                if let Some(hook) = hook {
+                    hook(_attempt);
+                    *self.test_on_latency_read_attempt.lock().unwrap() = Some(hook);
+                }
+            }
             fence(Ordering::Acquire);
-            let s2 = self.seq.load(Ordering::Acquire);
+            let s2 = self.lat_seq.load(Ordering::Acquire);
             if s2.wrapping_sub(s1) <= 1 {
-                return (stamp, latency);
+                return Some((stamp, latency));
             }
         }
-        (
-            self.last_committed_latency_stamp.load(Ordering::Acquire),
-            self.last_committed_latency.load(Ordering::Acquire),
-        )
+        None
     }
 }
 
@@ -404,38 +429,51 @@ impl PublishedRuntimeMeta {
         }
     }
 
+    #[inline]
+    fn read_latest_latency_stamped_wait_free(&self) -> Option<(u64, u32)> {
+        let (c_stamp, c_lat) = self.control_slot.try_read_latency_wait_free()?;
+        let (a_stamp, a_lat) = self.audio_slot.try_read_latency_wait_free()?;
+        Some(if a_stamp > c_stamp {
+            (a_stamp, a_lat)
+        } else {
+            (c_stamp, c_lat)
+        })
+    }
+
     /// Update the published latency scalar from the control/lifecycle path,
     /// returning `true` if it changed.
     pub fn set_latency_samples(&self, latency: usize) -> bool {
         let _guard = self.control_lock.lock().unwrap_or_else(|e| e.into_inner());
         let clamped = latency.min(u32::MAX as usize) as u32;
-        let stamp_before = self.next_stamp.load(Ordering::Acquire);
-        let previous = self.latency_samples();
+        let prev_opt = self.read_latest_latency_stamped_wait_free();
         let stamp = self.next_stamp.fetch_add(1, Ordering::AcqRel);
         self.control_slot.write_latency_exclusive(stamp, clamped);
-        stamp != stamp_before || previous != clamped
+        prev_opt.is_none_or(|(prev_stamp, prev_lat)| {
+            prev_stamp.wrapping_add(1) != stamp || prev_lat != clamped
+        })
     }
 
     /// Off-audio (control/lifecycle) publication serialized by `control_lock`.
     /// Returns `true` if `latency_samples` changed.
     pub fn publish_control(&self, meta: RuntimeMetaSnapshot) -> bool {
         let _guard = self.control_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let stamp_before = self.next_stamp.load(Ordering::Acquire);
-        let previous = self.latency_samples();
+        let prev_opt = self.read_latest_latency_stamped_wait_free();
         let stamp = self.next_stamp.fetch_add(1, Ordering::AcqRel);
         #[cfg(test)]
         if let Some(hook) = self.test_after_control_stamp.lock().unwrap().as_ref() {
             hook(stamp);
         }
         self.control_slot.write_exclusive(stamp, Some(meta));
-        stamp != stamp_before || previous != meta.latency_samples
+        prev_opt.is_none_or(|(prev_stamp, prev_lat)| {
+            prev_stamp.wrapping_add(1) != stamp || prev_lat != meta.latency_samples
+        })
     }
 
     /// Audio-thread strictly wait-free publication (zero locks, zero CAS loops,
     /// single audio-thread owner). Returns `true` if `latency_samples` changed
-    /// (conservatively `true` if a concurrent control write was mid-flight or
-    /// intervened before stamp reservation so no host latency notification is
-    /// ever missed without spinning on the audio thread).
+    /// (conservatively `true` whenever a concurrent control publication was
+    /// mid-flight or the latest observed latency stamp is not the immediate
+    /// predecessor of the newly reserved stamp).
     pub fn publish_audio(&self, meta: RuntimeMetaSnapshot) -> bool {
         let already_in_use = self.audio_in_use.swap(true, Ordering::Acquire);
         debug_assert!(
@@ -445,24 +483,25 @@ impl PublishedRuntimeMeta {
         if already_in_use {
             return false;
         }
-        let stamp_before = self.next_stamp.load(Ordering::Acquire);
         // Exclusive owner of `audio_slot`: relaxed reads are exact without seqlock spin.
         let a_prev_stamp = self.audio_slot.latency_stamp.load(Ordering::Relaxed);
         let a_prev_lat = self.audio_slot.latency_samples.load(Ordering::Relaxed);
-        let prev_lat_opt = self
+        let prev_opt = self
             .control_slot
             .try_read_latency_stamped()
             .map(|(c_stamp, c_lat)| {
                 if a_prev_stamp > c_stamp {
-                    a_prev_lat
+                    (a_prev_stamp, a_prev_lat)
                 } else {
-                    c_lat
+                    (c_stamp, c_lat)
                 }
             });
         let stamp = self.next_stamp.fetch_add(1, Ordering::AcqRel);
         self.audio_slot.write_exclusive(stamp, Some(meta));
         self.audio_in_use.store(false, Ordering::Release);
-        stamp != stamp_before || prev_lat_opt.is_none_or(|prev| prev != meta.latency_samples)
+        prev_opt.is_none_or(|(prev_stamp, prev_lat)| {
+            prev_stamp.wrapping_add(1) != stamp || prev_lat != meta.latency_samples
+        })
     }
 
     /// Default serialized publication helper (safe from any off-audio thread).
@@ -495,11 +534,34 @@ impl PublishedRuntimeMeta {
     /// Strictly bounded wait-free read of the most recently published latency
     /// in samples, ordered by the same full 64-bit monotonic stamps as
     /// [`Self::snapshot`]. Completes immediately even if a writer is suspended
-    /// mid-publication.
+    /// mid-publication, and falls back only to a single-atomic untorn latency
+    /// committed during the read if a slot completes >= 4 latency writes while
+    /// reading.
     pub fn latency_samples(&self) -> u32 {
-        let (c_stamp, c_lat) = self.control_slot.read_latency_wait_free();
-        let (a_stamp, a_lat) = self.audio_slot.read_latency_wait_free();
-        if a_stamp > c_stamp { a_lat } else { c_lat }
+        match (
+            self.control_slot.try_read_latency_wait_free(),
+            self.audio_slot.try_read_latency_wait_free(),
+        ) {
+            (Some((c_stamp, c_lat)), Some((a_stamp, a_lat))) => {
+                if a_stamp > c_stamp {
+                    a_lat
+                } else {
+                    c_lat
+                }
+            }
+            // A slot returning `None` completed >= 4 full latency publications
+            // AFTER this call began (never `clear()`), so its single-atomic
+            // `last_committed_latency` is strictly newer than any pre-call state
+            // and cannot tear against a separate stamp atomic.
+            (None, Some(_)) => self
+                .control_slot
+                .last_committed_latency
+                .load(Ordering::Acquire),
+            (_, None) => self
+                .audio_slot
+                .last_committed_latency
+                .load(Ordering::Acquire),
+        }
     }
 }
 
@@ -1394,5 +1456,108 @@ mod tests {
         assert_eq!(snap.tail_samples, Some(1024));
         assert_eq!(snap.midi_in_count, 2);
         assert_eq!(snap.midi_out_count, 3);
+    }
+
+    #[test]
+    fn published_runtime_meta_fallback_after_four_retries_never_returns_torn_or_stale_latency() {
+        let meta = Arc::new(PublishedRuntimeMeta::new());
+        let ctrl_initial = RuntimeMetaSnapshot {
+            latency_samples: 64,
+            tail_samples: Some(64),
+            midi_in_count: 1,
+            midi_out_count: 0,
+        };
+        let audio_snap = RuntimeMetaSnapshot {
+            latency_samples: 256,
+            tail_samples: Some(256),
+            midi_in_count: 1,
+            midi_out_count: 1,
+        };
+        assert!(meta.publish_control(ctrl_initial));
+        assert!(meta.publish_audio(audio_snap));
+
+        // 1. Concurrent `clear()` calls never invalidate `lat_seq`, so scalar read
+        //    returns audio's 256 directly on attempt 0.
+        let m_clear = Arc::clone(&meta);
+        *meta
+            .control_slot
+            .test_on_latency_read_attempt
+            .lock()
+            .unwrap() = Some(Box::new(move |_| {
+            m_clear.clear();
+        }));
+        assert_eq!(meta.latency_samples(), 256);
+
+        // 2. Four real latency publications during all 4 attempts exhaust the
+        //    double-buffered retries and exercise the single-atomic fallback:
+        //    must return a coherently committed latency from inside the read (128),
+        //    never stale 64 and never a torn pair.
+        let m_churn = Arc::clone(&meta);
+        let latencies = [100usize, 110, 120, 128];
+        *meta
+            .control_slot
+            .test_on_latency_read_attempt
+            .lock()
+            .unwrap() = Some(Box::new(move |attempt| {
+            let lat = latencies[attempt as usize];
+            m_churn.set_latency_samples(lat);
+        }));
+        assert_eq!(meta.latency_samples(), 128);
+        *meta
+            .control_slot
+            .test_on_latency_read_attempt
+            .lock()
+            .unwrap() = None;
+        assert_eq!(meta.latency_samples(), 128);
+    }
+
+    #[test]
+    fn published_runtime_meta_audio_detects_pre_reserved_control_stamp() {
+        use std::sync::Barrier;
+
+        let meta = Arc::new(PublishedRuntimeMeta::new());
+        let base = RuntimeMetaSnapshot {
+            latency_samples: 64,
+            tail_samples: Some(64),
+            midi_in_count: 1,
+            midi_out_count: 0,
+        };
+        let ctrl_mid = RuntimeMetaSnapshot {
+            latency_samples: 256,
+            tail_samples: Some(256),
+            midi_in_count: 1,
+            midi_out_count: 0,
+        };
+        assert!(meta.publish_audio(base));
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        {
+            let entered_c = Arc::clone(&entered);
+            let release_c = Arc::clone(&release);
+            *meta.test_after_control_stamp.lock().unwrap() = Some(Box::new(move |_| {
+                entered_c.wait();
+                release_c.wait();
+            }));
+        }
+
+        std::thread::scope(|scope| {
+            // Control reserves stamp 2 (lat=256) BEFORE audio starts reading, then pauses.
+            let m_ctrl = Arc::clone(&meta);
+            let ctrl_handle = scope.spawn(move || m_ctrl.publish_control(ctrl_mid));
+
+            entered.wait();
+            // Audio publishes lat=64 at stamp 3 while stamp 2 is reserved in flight.
+            // Latest observed stamp is 1, whose successor is 2 != 3 -> MUST notify (true)!
+            assert!(
+                meta.publish_audio(base),
+                "pre-reserved intervening control stamp must not cause a false-negative notification"
+            );
+            release.wait();
+            let _ = ctrl_handle.join().unwrap();
+        });
+
+        assert_eq!(meta.latency_samples(), 64);
+        assert_eq!(meta.snapshot(), Some(base));
     }
 }
