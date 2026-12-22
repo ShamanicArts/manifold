@@ -539,10 +539,9 @@ impl ProjectJsRuntime {
     }
 
     /// Continue a live controller from [`Self::save_session_state_with_host_identity`]
-    /// bytes using an explicit, non-zero verified host build identity (required
-    /// when `manifold-project-js` is linked as an external path/git/registry
-    /// dependency where the workspace `Cargo.lock` VM identity cannot be
-    /// verified directly by this crate's build script).
+    /// bytes bound to both this crate's compile-time build fingerprint and an
+    /// explicit, non-zero caller-supplied host build identity. For sessions saved
+    /// with [`Self::save_session_state`], use [`Self::load_with_session_state`].
     pub fn load_with_session_state_with_host_identity(
         bundle: &str,
         session_state: &[u8],

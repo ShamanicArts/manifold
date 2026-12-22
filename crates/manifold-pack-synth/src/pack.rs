@@ -199,7 +199,10 @@ impl CustomNodeFactory for PluckedStringFactory {
         &self.0
     }
     fn capabilities(&self) -> NodeCapabilities {
-        LIVE_STATE_CAPABILITIES
+        NodeCapabilities {
+            supports_atomic_parameter_commit: true,
+            ..LIVE_STATE_CAPABILITIES
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn presentation_spec(&self) -> Option<&'static manifold_node::DevicePresentationSpec> {

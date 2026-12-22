@@ -531,8 +531,13 @@ impl NativeProcessor {
     }
 
     /// A public target batch is checked in full before changing any kernel.
-    /// Call between blocks; descriptors were allocated during preparation.
+    /// Shares the same atomic batch preflight (`validate_parameter_for_batch`)
+    /// as [`parameter_transactions::ParameterTransactionRing::apply_atomic_batch`]
+    /// so unguaranteed custom nodes cannot trigger partial side effects before a
+    /// later edit rejects. Call between blocks; descriptors were allocated during
+    /// preparation.
     pub fn set_parameter_batch(&mut self, edits: &[(u32, u32, f64)]) -> bool {
+        let multi_edit = edits.len() > 1;
         if edits.is_empty()
             || edits.iter().any(|&(node, id, value)| {
                 !value.is_finite()
@@ -542,6 +547,12 @@ impl NativeProcessor {
                             && entry.to_normalized(value as f32).is_some()
                             && (!entry.discrete || value.fract() == 0.)
                     })
+                    || !self.plan.validate_parameter_for_batch(
+                        node.into(),
+                        id,
+                        value as f32,
+                        multi_edit,
+                    )
             })
         {
             return false;

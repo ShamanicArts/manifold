@@ -2164,4 +2164,162 @@ mod tests {
             "downstream PDC aligner must not inherit stale audio from replaced PCM asset"
         );
     }
+
+    #[test]
+    fn disconnecting_nonzero_latency_compensated_branch_does_not_panic() {
+        // Sibling branches with latency 4 and latency 8 -> port 0 aligner capacity is 8 - 4 = 4.
+        // Disconnecting port 0 must set its aligner delay to 0 rather than trying to set 8 (which would exceed capacity 4 and panic).
+        struct FixedLatPass {
+            latency: usize,
+            gain: f32,
+        }
+        impl CustomNode for FixedLatPass {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                if let (Some([il, ir]), Some([ol, or])) = (ctx.input_audio(0), ctx.output_audio(0))
+                {
+                    for i in 0..f {
+                        ol[i] = il[i] * self.gain;
+                        or[i] = ir[i] * self.gain;
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                self.latency
+            }
+        }
+        struct FixedLatFactory(CustomNodeSpec, usize, f32);
+        impl CustomNodeFactory for FixedLatFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FixedLatPass {
+                    latency: self.1,
+                    gain: self.2,
+                }))
+            }
+        }
+
+        let lat4_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat4-nonzero".into(),
+            display_name: "Lat4 Nonzero".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let lat8_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/lat8-nonzero".into(),
+            display_name: "Lat8 Nonzero".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(FixedLatFactory((*lat4_spec).clone(), 4, 1.0))
+            .unwrap();
+        reg.register(FixedLatFactory((*lat8_spec).clone(), 8, 0.5))
+            .unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: lat4_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: lat8_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 8, true, None, &reg)
+            .unwrap();
+        assert_eq!(plan.latency_samples(), 8);
+
+        let ones = [1.0f32; 8];
+        let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        // After 4-sample aligner fills on port 0, output is 1.0 (port 0) + 0.5 (port 1) = 1.5.
+        assert!(l[4..].iter().all(|&s| (s - 1.5).abs() < 1e-6));
+
+        // Disconnect the latency-4 compensated branch: must NOT panic and must leave latency-8 sibling outputting 0.5!
+        plan.set_route_from(4, 0, None).unwrap();
+        assert_eq!(plan.latency_samples(), 8);
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        assert!(l.iter().all(|&s| (s - 0.5).abs() < 1e-6));
+
+        // Reconnect the latency-4 branch: aligns cleanly again with zero stale tail!
+        plan.set_route_from(4, 0, Some((2, 0))).unwrap();
+        plan.process([&ones, &ones], [&mut l, &mut r]);
+        assert!(l[..4].iter().all(|&s| (s - 0.5).abs() < 1e-6));
+        assert!(l[4..].iter().all(|&s| (s - 1.5).abs() < 1e-6));
+    }
 }
