@@ -74,7 +74,7 @@ pub fn session_build_fingerprint_with_features(features_csv: &str) -> [u8; 32] {
     hasher.update(b"\0");
     hasher.update(features_csv.as_bytes());
     hasher.update(b"\0");
-    hasher.update(env!("MANIFOLD_PSYCHOSCRIPT_IDENTITY").as_bytes());
+    hasher.update(crate::session_psychoscript_identity().as_bytes());
     hasher.update(b"\0");
     hasher.update(env!("MANIFOLD_BUILD_VCS_REV").as_bytes());
     hasher.update(b"\0");

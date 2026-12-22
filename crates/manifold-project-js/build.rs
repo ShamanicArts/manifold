@@ -9,6 +9,7 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-env-changed=CARGO_HOME");
     let lock_path = manifest_dir.join("../../Cargo.lock");
     if lock_path.exists() {
         println!("cargo:rerun-if-changed={}", lock_path.display());
@@ -42,12 +43,17 @@ fn main() {
     let features_csv = features.join(",");
     println!("cargo:rustc-env=MANIFOLD_BUILD_FEATURES={features_csv}");
 
-    // 4. Exact locked psychoscript package version + checksum when compiled as part of the
-    //    Manifold workspace. When `manifold-project-js` is consumed externally (Cargo git/registry
-    //    checkout or path dependency outside a workspace containing a verified Cargo.lock),
-    //    `../../Cargo.lock` may be absent or unrelated to the consumer's resolved graph; mark the
-    //    VM identity explicitly unverified so persistent session resume fails closed unless the
-    //    host supplies an explicit verified host build identity.
+    // 4. Exact locked psychoscript package version + checksum from `../../Cargo.lock` when NOT
+    //    inside any Cargo cache (including custom `CARGO_HOME`) and when `../../Cargo.lock` has a
+    //    single unambiguous `psychoscript` package.
+    //
+    //    Note: Cargo only sets `CARGO_PRIMARY_PACKAGE` when invoking `rustc` (not `build.rs`), so
+    //    `src/lib.rs` combines this build-script signal with
+    //    `option_env!("CARGO_PRIMARY_PACKAGE").is_some()` so external path/git/registry consumers
+    //    (even when pointing into an intact sibling Manifold checkout) always observe
+    //    `vm_identity_verified == false` and fail closed by default unless they supply an explicit
+    //    verified host build identity via `save_session_state_with_host_identity` /
+    //    `load_with_session_state_with_host_identity`.
     let in_cargo_cache = is_external_cargo_cache(&manifest_dir);
     let (vm_identity, vm_verified) = if !in_cargo_cache {
         match parse_psychoscript_lock(&lock_path) {
@@ -238,21 +244,81 @@ fn lookup_packed_ref(packed_refs: &Path, ref_rel: &str) -> Option<String> {
 
 fn is_external_cargo_cache(manifest_dir: &Path) -> bool {
     let norm = manifest_dir.to_string_lossy().replace('\\', "/");
-    norm.contains("/.cargo/git/") || norm.contains("/.cargo/registry/")
+    if norm.contains("/.cargo/git/")
+        || norm.contains("/.cargo/registry/")
+        || norm.contains("/git/checkouts/")
+        || norm.contains("/git/db/")
+        || norm.contains("/registry/src/")
+        || norm.contains("/registry/cache/")
+    {
+        return true;
+    }
+    let canonical_manifest =
+        fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf());
+    for env_key in ["CARGO_HOME", "HOME", "USERPROFILE"] {
+        let Ok(raw) = env::var(env_key) else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let base = if env_key == "CARGO_HOME" {
+            PathBuf::from(raw)
+        } else {
+            PathBuf::from(raw).join(".cargo")
+        };
+        for sub in ["git", "registry"] {
+            let cache_dir = base.join(sub);
+            if manifest_dir.starts_with(&cache_dir) {
+                return true;
+            }
+            if let Ok(canonical_cache) = fs::canonicalize(&cache_dir)
+                && canonical_manifest.starts_with(&canonical_cache)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn parse_psychoscript_lock(lock_path: &Path) -> Option<String> {
     let text = fs::read_to_string(lock_path).ok()?;
+    let mut matches = Vec::new();
     let mut in_pkg = false;
-    let mut version = None;
-    let mut checksum = None;
-    let mut source = None;
+    let mut version: Option<String> = None;
+    let mut checksum: Option<String> = None;
+    let mut source: Option<String> = None;
+
+    let flush = |in_pkg: &mut bool,
+                 version: &mut Option<String>,
+                 checksum: &mut Option<String>,
+                 source: &mut Option<String>,
+                 out: &mut Vec<String>| {
+        if *in_pkg {
+            if let Some(ver) = version.take() {
+                let extra = checksum
+                    .take()
+                    .or_else(|| source.take())
+                    .unwrap_or_else(|| "local".into());
+                out.push(format!("psychoscript@{ver}#{extra}"));
+            }
+            *in_pkg = false;
+            *checksum = None;
+            *source = None;
+        }
+    };
+
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed == "[[package]]" {
-            if in_pkg {
-                break;
-            }
+            flush(
+                &mut in_pkg,
+                &mut version,
+                &mut checksum,
+                &mut source,
+                &mut matches,
+            );
             continue;
         }
         if trimmed == r#"name = "psychoscript""# {
@@ -270,7 +336,16 @@ fn parse_psychoscript_lock(lock_path: &Path) -> Option<String> {
             source = Some(rest.trim_matches('"').to_owned());
         }
     }
-    let ver = version?;
-    let extra = checksum.or(source).unwrap_or_else(|| "local".into());
-    Some(format!("psychoscript@{ver}#{extra}"))
+    flush(
+        &mut in_pkg,
+        &mut version,
+        &mut checksum,
+        &mut source,
+        &mut matches,
+    );
+    if matches.len() == 1 {
+        matches.pop()
+    } else {
+        None
+    }
 }
