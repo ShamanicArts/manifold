@@ -1,0 +1,288 @@
+{
+  "node_vs_host_obligations": {
+    "gate_clamp_range": [
+      0.05,
+      1.0
+    ],
+    "same_frame_gate_tie_order": "note_off_strictly_before_note_on_in_fire_due",
+    "sustain_cc64": "passthrough_only_host_must_latch_or_map_to_hold_param_4",
+    "swing_clamp_range": [
+      0.0,
+      0.75
+    ],
+    "swing_formula": "even_step=base*(1+0.5*swing), odd_step=base*(1-0.5*swing)",
+    "transport_ppq_and_playing": "ignored_by_node_apply_host_transport_reads_tempo_bpm_only_when_sync_enabled",
+    "transport_restart_cleanup": "reset_is_silent_host_must_send_all_notes_off_or_note_off_downstream"
+  },
+  "sample_rate_hz": 48000.0,
+  "scenarios": {
+    "hold_panic_vs_transport_restart": [
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 100,
+        "frame": 1440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 4440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 105,
+        "frame": 7440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 0,
+        "frame": 8500,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 95,
+        "frame": 11440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 100,
+        "frame": 14440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 0,
+        "frame": 17440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 100,
+        "frame": 20440,
+        "kind": "note_on"
+      }
+    ],
+    "ppq_discontinuity_tempo_rate_and_swing": [
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 100,
+        "frame": 1440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 5190,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 100,
+        "frame": 8940,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 0,
+        "frame": 11190,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 100,
+        "frame": 13440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 16440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 100,
+        "frame": 19440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 0,
+        "frame": 20940,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 100,
+        "frame": 22440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 25740,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 100,
+        "frame": 29040,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 67,
+        "data2": 0,
+        "frame": 30540,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 100,
+        "frame": 32040,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 35340,
+        "kind": "note_off"
+      }
+    ],
+    "repeated_pitch_and_sustain_boundary": [
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 127,
+        "frame": 800,
+        "kind": "cc"
+      },
+      {
+        "channel": 1,
+        "data1": 60,
+        "data2": 120,
+        "frame": 1440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 1,
+        "data1": 60,
+        "data2": 0,
+        "frame": 4440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 90,
+        "frame": 7440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 0,
+        "frame": 10440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 110,
+        "frame": 13440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 14000,
+        "kind": "note_off"
+      }
+    ],
+    "same_frame_gate_ties": [
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 96,
+        "frame": 1440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 7440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 104,
+        "frame": 7440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 0,
+        "frame": 13440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 96,
+        "frame": 13440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 60,
+        "data2": 0,
+        "frame": 19440,
+        "kind": "note_off"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 104,
+        "frame": 19440,
+        "kind": "note_on"
+      },
+      {
+        "channel": 0,
+        "data1": 64,
+        "data2": 0,
+        "frame": 19740,
+        "kind": "note_off"
+      }
+    ]
+  },
+  "schema": "manifold.arp_song_production.v1"
+}
