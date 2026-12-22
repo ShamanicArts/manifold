@@ -55,7 +55,7 @@ pub const DEFAULT_MAX_DRAIN_PER_BLOCK: usize = 64;
 
 /// Maximum representable transaction sequence number (`2^62 - 1`, reserving
 /// the low 2 bits for the atomic slot state machine).
-const MAX_SEQUENCE: u64 = (1u64 << 62) - 1;
+pub const MAX_TRANSACTION_SEQUENCE: u64 = (1u64 << 62) - 1;
 
 const STATE_EMPTY: u64 = 0;
 const STATE_QUEUED: u64 = 1;
@@ -71,6 +71,11 @@ const fn encode_slot_state(sequence: u64, state: u64) -> u64 {
 #[inline]
 const fn decode_slot_state(encoded: u64) -> u64 {
     encoded & STATE_MASK
+}
+
+#[inline]
+const fn decode_slot_sequence(encoded: u64) -> u64 {
+    encoded >> 2
 }
 
 /// Single node parameter assignment inside a transaction.
@@ -140,6 +145,8 @@ pub enum SubmitError {
     EmptyBatch,
     QueueFull,
     ExceedsMaxEntries,
+    InvalidSequence,
+    SequenceExhausted,
 }
 
 /// Diagnostic counters readable from the control/UI thread without locking.
@@ -469,7 +476,7 @@ impl TransactionProducer {
     /// returns `false` for unknown, duplicate, already-staged, or
     /// already-terminal (including `Invalid`/`Stale`/`Rejected`) sequences.
     pub fn cancel(&mut self, sequence: u64) -> bool {
-        if sequence == 0 || sequence > MAX_SEQUENCE {
+        if sequence == 0 || sequence > MAX_TRANSACTION_SEQUENCE {
             return false;
         }
         let queued = encode_slot_state(sequence, STATE_QUEUED);
@@ -502,23 +509,35 @@ impl TransactionProducer {
     }
 
     /// Submit an atomic batch with an auto-incrementing sequence number.
+    ///
+    /// Returns [`SubmitError::SequenceExhausted`] once `next_sequence` exceeds
+    /// [`MAX_TRANSACTION_SEQUENCE`].
     pub fn submit_batch(
         &mut self,
         plan_generation: u64,
         sample_offset: u32,
         edits: &[ParameterEdit],
     ) -> Result<u64, SubmitError> {
-        let sequence = self.inner.next_sequence.fetch_add(1, Ordering::Relaxed);
+        let sequence = self.inner.next_sequence.load(Ordering::Relaxed);
+        if sequence == 0 || sequence > MAX_TRANSACTION_SEQUENCE {
+            return Err(SubmitError::SequenceExhausted);
+        }
         self.submit_with_sequence(plan_generation, sequence, sample_offset, edits)?;
         Ok(sequence)
     }
 
     /// Submit an atomic batch with a caller-assigned sequence number.
     ///
+    /// Synchronously rejects `sequence == 0`, `sequence > MAX_TRANSACTION_SEQUENCE`,
+    /// or a sequence already live (queued/cancelled) in the ring with
+    /// [`SubmitError::InvalidSequence`] in all build profiles. Advances the
+    /// automatic sequence counter past `sequence` so mixed explicit and
+    /// automatic submissions never reuse live IDs.
+    ///
     /// Synchronous control-side rejections (`EmptyBatch`, `ExceedsMaxEntries`,
-    /// `QueueFull`) are reported via `Err(SubmitError)` and NEVER pushed into
-    /// the audio-thread terminal `receipts` queue, so a busy flood cannot evict
-    /// or block receipts for accepted transactions.
+    /// `InvalidSequence`, `SequenceExhausted`, `QueueFull`) are reported via
+    /// `Err(SubmitError)` and NEVER pushed into the audio-thread terminal
+    /// `receipts` queue.
     pub fn submit_with_sequence(
         &mut self,
         plan_generation: u64,
@@ -534,10 +553,20 @@ impl TransactionProducer {
             self.inner.rejected_invalid.fetch_add(1, Ordering::Relaxed);
             return Err(SubmitError::ExceedsMaxEntries);
         }
-        debug_assert!(
-            sequence <= MAX_SEQUENCE,
-            "transaction sequence exceeds 62-bit slot-state encoding"
-        );
+        if sequence == 0 || sequence > MAX_TRANSACTION_SEQUENCE {
+            self.inner.rejected_invalid.fetch_add(1, Ordering::Relaxed);
+            return Err(SubmitError::InvalidSequence);
+        }
+        for slot in &self.inner.queue.slot_states {
+            let raw = slot.load(Ordering::Acquire);
+            let st = decode_slot_state(raw);
+            if (st == STATE_QUEUED || st == STATE_CANCELLED)
+                && decode_slot_sequence(raw) == sequence
+            {
+                self.inner.rejected_invalid.fetch_add(1, Ordering::Relaxed);
+                return Err(SubmitError::InvalidSequence);
+            }
+        }
         let payload = if edits.len() <= INLINE_BATCH_MAX {
             let mut inline = [ParameterEdit {
                 node: 0,
@@ -566,6 +595,11 @@ impl TransactionProducer {
         if unsafe { self.inner.queue.push_with_state(tx, initial_state) }.is_err() {
             self.inner.overflow_drops.fetch_add(1, Ordering::Relaxed);
             return Err(SubmitError::QueueFull);
+        }
+        let next = self.inner.next_sequence.load(Ordering::Relaxed);
+        let advanced = sequence.saturating_add(1);
+        if advanced > next {
+            self.inner.next_sequence.store(advanced, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -1100,19 +1134,26 @@ mod tests {
         let mut ring = ParameterTransactionRing::new(8);
         ring.submit_with_sequence(1, 1, 0, &[edit(10, 99.0)])
             .unwrap();
-        ring.submit_with_sequence(2, 1, 63, &[edit(1, 0.5)])
+        ring.submit_with_sequence(2, 2, 63, &[edit(1, 0.5)])
             .unwrap();
-        ring.submit_with_sequence(2, 1, 0, &[edit(1, 1.0)]).unwrap();
-        ring.submit_with_sequence(2, 2, 64, &[edit(1, 0.75)])
+        ring.submit_with_sequence(2, 3, 64, &[edit(1, 0.75)])
             .unwrap();
 
         let mut scratch = Vec::with_capacity(64);
         let summary = ring.drain_for_block(2, 64, &mut scratch);
-        assert_eq!(summary.rejected_stale, 2);
+        assert_eq!(summary.rejected_stale, 1);
         assert_eq!(summary.rejected_invalid, 1);
         assert_eq!(summary.applied_transactions, 1);
         assert_eq!(scratch.len(), 1);
         assert_eq!(scratch[0].sample_offset, 63);
+        assert!(ring.record_commit_outcome(2, TransactionOutcome::Applied));
+
+        // Submitting an already-applied sequence on the next block is rejected as Stale.
+        ring.submit_with_sequence(2, 2, 0, &[edit(1, 1.0)]).unwrap();
+        scratch.clear();
+        let summary2 = ring.drain_for_block(2, 64, &mut scratch);
+        assert_eq!(summary2.rejected_stale, 1);
+        assert_eq!(summary2.applied_transactions, 0);
     }
 
     #[test]
@@ -1464,6 +1505,42 @@ mod tests {
                 assert_eq!(map.get(&seq), Some(&TransactionOutcome::Applied));
             }
         });
+    }
+
+    #[test]
+    fn rejects_unrepresentable_sequences_exhaustion_and_distinct_mixed_ids() {
+        let mut ring = ParameterTransactionRing::new(4);
+        assert_eq!(
+            ring.submit_with_sequence(1, 0, 0, &[edit(1, 0.5)]),
+            Err(SubmitError::InvalidSequence)
+        );
+        let high = (1u64 << 62) + 1;
+        assert_eq!(
+            ring.submit_with_sequence(1, high, 0, &[edit(1, 0.5)]),
+            Err(SubmitError::InvalidSequence)
+        );
+        assert!(!ring.cancel(1));
+        assert!(!ring.cancel(high));
+
+        // Mixed explicit + automatic submissions produce distinct live IDs.
+        ring.submit_with_sequence(1, 1, 0, &[edit(1, 0.5)]).unwrap();
+        assert_eq!(
+            ring.submit_with_sequence(1, 1, 0, &[edit(1, 0.25)]),
+            Err(SubmitError::InvalidSequence)
+        );
+        let auto_id = ring.submit_single(1, 0, edit(1, 0.75)).unwrap();
+        assert_ne!(auto_id, 1);
+        assert_eq!(auto_id, 2);
+
+        // Exhaustion after reaching MAX_TRANSACTION_SEQUENCE.
+        let mut ring2 = ParameterTransactionRing::new(2);
+        ring2
+            .submit_with_sequence(1, MAX_TRANSACTION_SEQUENCE, 0, &[edit(1, 0.5)])
+            .unwrap();
+        assert_eq!(
+            ring2.submit_single(1, 0, edit(1, 0.25)),
+            Err(SubmitError::SequenceExhausted)
+        );
     }
 
     #[test]
