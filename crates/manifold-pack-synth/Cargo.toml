@@ -16,6 +16,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 manifold-node = { version = "0.2.38", path = "../manifold-node" }
 
+[dev-dependencies]
+serde_json = "1"
+
 [features]
 default = ["module"]
 # Export the manifold-node-v1 module ABI (manifold-synth.wasm). Crates that link
