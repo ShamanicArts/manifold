@@ -1,0 +1,17 @@
+{
+  "format": "manifold.editable-source",
+  "schemaVersion": 1,
+  "sourceId": "arts.shamanic.manifold.koto-harp:source",
+  "sourceRevision": "rev-0002-draft",
+  "dialect": "manifold-ts-esm",
+  "encoding": "utf-8",
+  "buildStatus": "unbuildable-draft",
+  "sourceText": "/* WIP draft — 箏 (Koto) · Übung · Δφ · 🎵\n   Intentionally unbuildable syntax + infinite-loop trap to prove zero execution on open. */\nwhile (true) {}\nexport function brokenDraft( {{{ !!!\n  // preserved comment line with trailing Unicode: 日本語 / Ελληνικά\n",
+  "sourceSha256": "936c938633417a94de8996447b7fd10216e6f59b0da3b8110451b55fff0c0653",
+  "buildRelationship": {
+    "generatedPackageId": "arts.shamanic.manifold.koto-harp",
+    "generatedPackageVersion": "1.0.0",
+    "generatedPackageSha256": "9bd8951ffb164a83aafd423cdfa36bfb8953baf222d163462cb8745dfae5703f",
+    "generatedBundleSha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  }
+}

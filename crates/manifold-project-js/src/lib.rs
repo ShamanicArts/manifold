@@ -3,6 +3,7 @@
 
 pub mod command_scope;
 pub mod deterministic_replay;
+pub mod editable_source;
 pub mod engine;
 pub mod native_host;
 pub mod package;
