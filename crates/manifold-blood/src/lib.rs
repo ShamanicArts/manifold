@@ -16,6 +16,7 @@ pub mod dynamic;
 #[cfg(feature = "lowerer")]
 pub mod lowerer;
 pub mod oracle;
+pub mod pack_loader;
 pub mod promotion;
 
 use manifold_node::custom_node::NodeRegistry;
@@ -33,6 +34,7 @@ pub use lowerer::{
 pub use oracle::{
     AbbaTiming, OracleReport, OracleThresholds, ScenarioResult, evaluate_equivalence,
 };
+pub use pack_loader::{BloodPromotionPack, SkipReason, SkippedPromotionEntry};
 pub use promotion::{
     BackendDecision, DeploymentTarget, EvaluatedCandidate, PromotionEntry, PromotionManifest,
     decide_promotion, evaluate_candidate, register_promoted_blood_factory,
@@ -190,6 +192,15 @@ mod tests {
                         0, "gain", "Gain", 0.0, 2.0, 1.0, "x",
                     )],
                 },
+                buggy_gain_scale: 1.0,
+                accept_invalid: false,
+                forget_reset: false,
+            }
+        }
+
+        fn clean_with_spec(spec: CustomNodeSpec) -> Self {
+            Self {
+                spec,
                 buggy_gain_scale: 1.0,
                 accept_invalid: false,
                 forget_reset: false,
@@ -3053,5 +3064,186 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             ),
             Err(LowerError::UnsupportedConstruct(_))
         ));
+    }
+
+    #[test]
+    fn promotion_pack_filters_targets_rejects_traversal_and_falls_back_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-blood-pack-loader-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp pack dir");
+        struct DirCleanup(std::path::PathBuf);
+        impl Drop for DirCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = DirCleanup(dir.clone());
+
+        let host = DeploymentTarget::current_host();
+        let other_target = if host == DeploymentTarget::LinuxX86_64 {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-unknown-linux-gnu"
+        };
+
+        // 1. Target-filtered + rust-kept entries load 0 libraries and record exact SkipReasons.
+        let manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "entries": [
+                {
+                    "typeId": "manifold/mid-side",
+                    "target": host.as_str(),
+                    "backend": "rust",
+                    "reason": "Rust faster"
+                },
+                {
+                    "typeId": "manifold/chaos-osc",
+                    "target": other_target,
+                    "backend": "blood",
+                    "artifact": "liblowered_chaos_osc.so"
+                }
+            ]
+        });
+        std::fs::write(
+            dir.join("promotion-manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let pack =
+            unsafe { BloodPromotionPack::open_dir(&dir) }.expect("open target-filtered pack");
+        assert_eq!(pack.promoted_count(), 0);
+        assert_eq!(pack.loaded_library_count(), 0);
+        assert_eq!(pack.skipped().len(), 2);
+        assert_eq!(pack.skipped()[0].reason, SkipReason::KeptRust);
+        assert_eq!(
+            pack.skipped()[1].reason,
+            SkipReason::DifferentTarget(other_target.to_string())
+        );
+
+        // 2. Path traversal (`../escape.so`) MUST be rejected on Blood-supported hosts.
+        if host.blood_supported() {
+            let evil_manifest = serde_json::json!({
+                "schemaVersion": 1,
+                "entries": [
+                    {
+                        "typeId": "blood/tape-saturator",
+                        "target": host.as_str(),
+                        "backend": "blood",
+                        "artifact": "../escape.so"
+                    }
+                ]
+            });
+            std::fs::write(
+                dir.join("promotion-manifest.json"),
+                serde_json::to_string_pretty(&evil_manifest).unwrap(),
+            )
+            .unwrap();
+            let err = unsafe { BloodPromotionPack::open_dir(&dir) }.unwrap_err();
+            assert!(
+                matches!(err, BloodLoadError::InvalidManifest(_)),
+                "expected InvalidManifest for traversal, got {err:?}"
+            );
+
+            // 3. Lenient mode records missing artifacts as SkipReason::MissingArtifact instead of failing.
+            let missing_manifest = serde_json::json!({
+                "schemaVersion": 1,
+                "entries": [
+                    {
+                        "typeId": "manifold/missing-node",
+                        "target": host.as_str(),
+                        "backend": "blood",
+                        "artifact": "does_not_exist.so"
+                    }
+                ]
+            });
+            std::fs::write(
+                dir.join("promotion-manifest.json"),
+                serde_json::to_string_pretty(&missing_manifest).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                unsafe { BloodPromotionPack::open_dir(&dir) },
+                Err(BloodLoadError::OpenFailed(_))
+            ));
+            let lenient =
+                unsafe { BloodPromotionPack::open_dir_lenient(&dir) }.expect("lenient open");
+            assert_eq!(lenient.promoted_count(), 0);
+            assert_eq!(lenient.skipped().len(), 1);
+            assert!(matches!(
+                lenient.skipped()[0].reason,
+                SkipReason::MissingArtifact(_)
+            ));
+        }
+
+        // 4. End-to-end real native `.so`/`.dylib` promotion directory + apply_overrides + spec mismatch guard.
+        let so_path = default_saturator_lib_path();
+        if so_path.exists() {
+            let filename = so_path.file_name().unwrap().to_string_lossy().into_owned();
+            std::fs::copy(&so_path, dir.join(&filename)).expect("copy native blood saturator");
+            let live_manifest = serde_json::json!({
+                "schemaVersion": 1,
+                "entries": [
+                    {
+                        "typeId": "shamanic/tape-saturator",
+                        "target": host.as_str(),
+                        "backend": "blood",
+                        "artifact": filename
+                    },
+                    {
+                        "typeId": "manifold/mid-side",
+                        "target": host.as_str(),
+                        "backend": "rust"
+                    }
+                ]
+            });
+            std::fs::write(
+                dir.join("promotion-manifest.json"),
+                serde_json::to_string_pretty(&live_manifest).unwrap(),
+            )
+            .unwrap();
+
+            let pack = unsafe { BloodPromotionPack::open_dir(&dir) }.expect("open live pack");
+            assert_eq!(pack.promoted_count(), 1);
+            assert_eq!(pack.loaded_library_count(), 1);
+            assert_eq!(pack.promoted_type_ids(), vec!["shamanic/tape-saturator"]);
+
+            // Prime a background worker thread cleanly before audio processing.
+            let prime_pack_ok =
+                std::thread::scope(|s| s.spawn(|| pack.prime_current_thread()).join().unwrap());
+            assert!(prime_pack_ok.is_ok(), "worker thread priming failed");
+
+            // Apply override into an existing registry containing a Rust node with matching spec.
+            let mut reg = NodeRegistry::new();
+            let matching_spec = pack
+                .factory("shamanic/tape-saturator")
+                .expect("factory")
+                .spec()
+                .clone();
+            reg.register(RefGainFactory::clean_with_spec(matching_spec.clone()))
+                .expect("register placeholder rust factory");
+            let applied = pack
+                .apply_overrides(&mut reg)
+                .expect("apply matching Blood override");
+            assert_eq!(applied, vec!["shamanic/tape-saturator"]);
+            assert!(reg.contains("shamanic/tape-saturator"));
+
+            // Mismatched existing spec MUST fail closed!
+            let mut bad_reg = NodeRegistry::new();
+            let mut mismatched_spec = matching_spec;
+            mismatched_spec.parameters.pop();
+            bad_reg
+                .register(RefGainFactory::clean_with_spec(mismatched_spec))
+                .expect("register mismatched spec");
+            assert!(matches!(
+                pack.apply_overrides(&mut bad_reg),
+                Err(BloodLoadError::InvalidManifest(_))
+            ));
+        }
     }
 }
