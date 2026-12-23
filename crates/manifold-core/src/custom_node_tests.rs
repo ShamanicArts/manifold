@@ -2322,4 +2322,369 @@ mod tests {
         assert!(l[..4].iter().all(|&s| (s - 0.5).abs() < 1e-6));
         assert!(l[4..].iter().all(|&s| (s - 1.5).abs() < 1e-6));
     }
+
+    struct BurstMidiNode {
+        burst_count: usize,
+        on_process: bool,
+        phase: usize,
+        queue: Vec<(usize, EventKind)>,
+    }
+
+    impl BurstMidiNode {
+        fn enqueue_phase(&mut self) {
+            match self.phase {
+                0 => {
+                    for n in 48u8..65 {
+                        self.queue.push((
+                            0,
+                            EventKind::NoteOn {
+                                channel: 0,
+                                note: n,
+                                velocity: 100,
+                            },
+                        ));
+                    }
+                    self.phase = 1;
+                }
+                1 => {
+                    let pairs = self.burst_count / 2;
+                    for i in 0..pairs {
+                        let note = 48 + i as u8;
+                        self.queue
+                            .push((0, EventKind::NoteOff { channel: 0, note }));
+                        self.queue.push((
+                            0,
+                            EventKind::NoteOn {
+                                channel: 0,
+                                note,
+                                velocity: 108,
+                            },
+                        ));
+                    }
+                    if self.burst_count % 2 == 1 {
+                        self.queue.push((
+                            0,
+                            EventKind::NoteOff {
+                                channel: 0,
+                                note: 48 + pairs as u8,
+                            },
+                        ));
+                    }
+                    self.phase = 2;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl CustomNode for BurstMidiNode {
+        fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {
+            if self.on_process {
+                self.enqueue_phase();
+            }
+        }
+
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+
+        fn send_event(&mut self, event: EventKind) {
+            if !self.on_process
+                && matches!(event, EventKind::NoteOn { velocity, .. } if velocity > 0)
+            {
+                self.enqueue_phase();
+            }
+        }
+
+        fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+            let n = self.queue.len().min(out.len());
+            out[..n].copy_from_slice(&self.queue[..n]);
+            self.queue.drain(..n);
+            n
+        }
+
+        fn reset(&mut self) {
+            self.phase = 0;
+            self.queue.clear();
+        }
+    }
+
+    struct BurstMidiFactory {
+        spec: CustomNodeSpec,
+    }
+
+    impl BurstMidiFactory {
+        fn new(type_id: &str, with_midi_input: bool) -> Self {
+            Self {
+                spec: CustomNodeSpec {
+                    type_id: type_id.into(),
+                    display_name: "Burst MIDI Node".into(),
+                    version: "0.1.0".into(),
+                    inputs: if with_midi_input {
+                        vec![CustomPortSpec::midi("midi")]
+                    } else {
+                        vec![]
+                    },
+                    outputs: vec![CustomPortSpec::midi("midi")],
+                    parameters: vec![],
+                },
+            }
+        }
+    }
+
+    impl CustomNodeFactory for BurstMidiFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+
+        fn prepare(
+            &self,
+            config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(BurstMidiNode {
+                burst_count: config.get_f32("burst_count").unwrap_or(2.0) as usize,
+                on_process: config.get_f32("on_process").unwrap_or(1.0) >= 0.5,
+                phase: 0,
+                queue: Vec::new(),
+            }))
+        }
+    }
+
+    #[test]
+    fn custom_midi_drain_preserves_fifo_order_and_monotonic_split_block_offsets() {
+        let mut reg = NodeRegistry::new();
+        reg.register(BurstMidiFactory::new("test/burst-gen", false))
+            .unwrap();
+        reg.register(BurstMidiFactory::new("test/burst-resp", true))
+            .unwrap();
+        let gen_spec = Arc::new(reg.get("test/burst-gen").unwrap().spec().clone());
+        let resp_spec = Arc::new(reg.get("test/burst-resp").unwrap().spec().clone());
+        let zeros = [0.0f32; 64];
+        let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+
+        // 1. Mid-block split on a block-level custom MIDI source:
+        //    MidiInput fires at offset 0 and offset 24; post-split `render_audio_span` MUST emit
+        //    custom MIDI bursts at offset 24 (NOT backward to 0!), and every retrigger must keep
+        //    strict NoteOff-before-NoteOn FIFO order through MidiMerge.
+        let g_split = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::MidiInput,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: gen_spec.clone(),
+                        config: CustomNodeConfig::new()
+                            .with("burst_count", 2.0)
+                            .with("on_process", 1.0),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::MidiMerge,
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::MidiOutput,
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan_split = g_split
+            .compile_with_registry(48_000.0, 64, true, None, &reg)
+            .unwrap();
+        // Block 0 splits at offset 24: segment 0..24 runs phase 0 (17 NoteOns at offset 0),
+        // then MidiInput NoteOff(72) fires at offset 24, then segment 24..64 runs phase 1
+        // ([NoteOff(48), NoteOn(48)] at offset 24 — strictly monotonic!).
+        plan_split
+            .process_with_events(
+                [&zeros, &zeros],
+                [&mut l, &mut r],
+                &[
+                    TimedEvent {
+                        offset: 0,
+                        node: 1,
+                        kind: EventKind::NoteOn {
+                            channel: 0,
+                            note: 72,
+                            velocity: 90,
+                        },
+                    },
+                    TimedEvent {
+                        offset: 24,
+                        node: 1,
+                        kind: EventKind::NoteOff {
+                            channel: 0,
+                            note: 72,
+                        },
+                    },
+                ],
+            )
+            .unwrap();
+        let split_evs: Vec<(usize, EventKind)> = plan_split
+            .midi_output_events()
+            .iter()
+            .map(|e| (e.offset, e.kind))
+            .collect();
+        assert!(
+            split_evs.windows(2).all(|w| w[0].0 <= w[1].0),
+            "split-block MIDI output timestamps must never go backwards: {split_evs:?}"
+        );
+        // Last 3 events must be at offset 24: NoteOff(72), NoteOff(48), NoteOn(48).
+        assert_eq!(
+            &split_evs[split_evs.len() - 3..],
+            &[
+                (
+                    24,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 72
+                    }
+                ),
+                (
+                    24,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 48
+                    }
+                ),
+                (
+                    24,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 48,
+                        velocity: 108
+                    }
+                ),
+            ]
+        );
+
+        // 2. Event-driven 33-event overflow at mid-block offset 16:
+        //    first 32 events drain via `custom_buf[32]` at offset 16, and the 33rd event spills
+        //    into post-`process()` `custom_midi[32]` ALSO at offset 16 (monotonic, zero missing
+        //    or duplicated releases!).
+        let g_resp = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::MidiInput,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: resp_spec,
+                        config: CustomNodeConfig::new()
+                            .with("burst_count", 33.0)
+                            .with("on_process", 0.0),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::MidiMerge,
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::MidiOutput,
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan_resp = g_resp
+            .compile_with_registry(48_000.0, 64, true, None, &reg)
+            .unwrap();
+        let trig = [TimedEvent {
+            offset: 16,
+            node: 1,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 36,
+                velocity: 100,
+            },
+        }];
+        plan_resp
+            .process_with_events([&zeros, &zeros], [&mut l, &mut r], &trig)
+            .unwrap();
+        assert_eq!(plan_resp.midi_output_events().len(), 17);
+
+        plan_resp
+            .process_with_events([&zeros, &zeros], [&mut l, &mut r], &trig)
+            .unwrap();
+        let resp_evs: Vec<(usize, EventKind)> = plan_resp
+            .midi_output_events()
+            .iter()
+            .map(|e| (e.offset, e.kind))
+            .collect();
+        assert_eq!(resp_evs.len(), 33);
+        assert!(
+            resp_evs.iter().all(|&(off, _)| off == 16),
+            "all 33 events (32 custom_buf + 1 post-process spillover) must keep monotonic offset 16"
+        );
+        assert_eq!(
+            resp_evs[32].1,
+            EventKind::NoteOff {
+                channel: 0,
+                note: 64
+            }
+        );
+
+        // Next block must emit zero duplicated releases.
+        plan_resp
+            .process_with_events([&zeros, &zeros], [&mut l, &mut r], &trig)
+            .unwrap();
+        assert!(plan_resp.midi_output_events().is_empty());
+    }
 }
