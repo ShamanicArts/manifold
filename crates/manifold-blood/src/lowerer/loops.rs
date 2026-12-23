@@ -1251,7 +1251,7 @@ pub(super) fn lower_for_loop(
         let lid = ctx.alloc_loop_id();
         // If loop var `lname` shadows the local array name `l_s` (e.g. `for (wet, early) in wet.iter_mut()...`),
         // hoist into `__fzl_{lid}` and write back after the loop so inner indexing isn't shadowed by the scalar `wet`.
-        let shadows_lhs = l_s == lname;
+        let shadows_lhs = l_s == lname || l_s == rname;
         let shadows_rhs = r_s == rname || r_s == lname;
         let l_target = if shadows_lhs {
             format!("__fzl_{lid}")
@@ -2230,12 +2230,32 @@ pub(super) fn lower_for_loop(
             "non-range `for` loop".into(),
         ));
     };
-    let start_s = lower_expr(start, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-    let end_s = if ctx.current_fn_is_process_planar && is_frames_len_init(end, ctx) {
-        "frames".to_string()
+    let is_signed_range = matches!(
+        start.as_ref(),
+        Expr::Unary(ExprUnary {
+            op: UnOp::Neg(_),
+            ..
+        })
+    ) || matches!(
+        end.as_ref(),
+        Expr::Unary(ExprUnary {
+            op: UnOp::Neg(_),
+            ..
+        })
+    ) || infer_expr_type(start, ctx) == Some(ValueType::Elem(ElemType::I32))
+        || infer_expr_type(end, ctx) == Some(ValueType::Elem(ElemType::I32));
+    let (idx_elem, idx_blood, one_lit) = if is_signed_range {
+        (ElemType::I32, "i32", "1i32")
     } else {
-        lower_expr(end, ctx, Some(ValueType::Elem(ElemType::U64)))?
+        (ElemType::U64, "u64", "1u64")
     };
+    let start_s = lower_expr(start, ctx, Some(ValueType::Elem(idx_elem)))?;
+    let end_s =
+        if !is_signed_range && ctx.current_fn_is_process_planar && is_frames_len_init(end, ctx) {
+            "frames".to_string()
+        } else {
+            lower_expr(end, ctx, Some(ValueType::Elem(idx_elem)))?
+        };
     if let Some(var) = &var_opt {
         reject_reserved_ident(var, ctx, "loop variable")?;
     }
@@ -2244,15 +2264,14 @@ pub(super) fn lower_for_loop(
     let saved_writeback = ctx.loop_writeback.take();
     if let Some(var) = &var_opt {
         ctx.record_local_rebind(var);
-        ctx.var_types
-            .insert(var.clone(), ValueType::Elem(ElemType::U64));
+        ctx.var_types.insert(var.clone(), ValueType::Elem(idx_elem));
     }
     let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
     ctx.loop_writeback = saved_writeback;
     ctx.restore_scope(snap);
     let inner = inner_res?;
     let bind_line = match &var_opt {
-        Some(var) => format!("{pad}    let {var}: u64 = __idx_{lid}\n"),
+        Some(var) => format!("{pad}    let {var}: {idx_blood} = __idx_{lid}\n"),
         None => String::new(),
     };
     // Evaluate `start` BEFORE `end` in the ENCLOSING environment into collision-free
@@ -2261,23 +2280,23 @@ pub(super) fn lower_for_loop(
     // and scope `{var}` strictly to the loop body.
     match limits {
         RangeLimits::HalfOpen(_) => Ok(format!(
-            "{pad}let __start_{lid}: u64 = {start_s}\n\
-             {pad}let __end_{lid}: u64 = {end_s}\n\
-             {pad}let __idx_{lid}: u64 = __start_{lid}\n\
+            "{pad}let __start_{lid}: {idx_blood} = {start_s}\n\
+             {pad}let __end_{lid}: {idx_blood} = {end_s}\n\
+             {pad}let __idx_{lid}: {idx_blood} = __start_{lid}\n\
              {pad}while __idx_{lid} < __end_{lid} {{\n\
              {bind_line}\
-             {pad}    __idx_{lid} += 1u64\n\
+             {pad}    __idx_{lid} += {one_lit}\n\
              {inner}\
              {pad}}}\n"
         )),
         RangeLimits::Closed(_) => Ok(format!(
-            "{pad}let __start_{lid}: u64 = {start_s}\n\
-             {pad}let __end_{lid}: u64 = {end_s}\n\
-             {pad}let __idx_{lid}: u64 = __start_{lid}\n\
+            "{pad}let __start_{lid}: {idx_blood} = {start_s}\n\
+             {pad}let __end_{lid}: {idx_blood} = {end_s}\n\
+             {pad}let __idx_{lid}: {idx_blood} = __start_{lid}\n\
              {pad}let __more_{lid}: bool = __start_{lid} <= __end_{lid}\n\
              {pad}while __more_{lid} {{\n\
              {bind_line}\
-             {pad}    if __idx_{lid} == __end_{lid} {{ __more_{lid} = false }} else {{ __idx_{lid} += 1u64 }}\n\
+             {pad}    if __idx_{lid} == __end_{lid} {{ __more_{lid} = false }} else {{ __idx_{lid} += {one_lit} }}\n\
              {inner}\
              {pad}}}\n"
         )),

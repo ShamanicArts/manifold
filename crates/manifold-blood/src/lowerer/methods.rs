@@ -1922,6 +1922,18 @@ pub(super) fn lower_method_call(
             (ElemType::Oversampler4x, "latency_samples") => {
                 return Ok(format!("oversampler4x_latency({recv})"));
             }
+            (ElemType::F32Buf, "fill") if mc.args.len() == 1 => {
+                let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                return Ok(format!("f32_buf_fill({recv}, {v})"));
+            }
+            (ElemType::F32Buf, "len") if mc.args.is_empty() => {
+                return Ok(format!("{recv}.len"));
+            }
+            (ElemType::F32Buf, bad) => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "dynamic `Vec<f32>` method `.{bad}()` is unsupported on RT-fixed `F32Buf`"
+                )));
+            }
             (ElemType::BlockAllpass, "len") => return Ok(format!("block_allpass_len({recv})")),
             (ElemType::BlockAllpass, "is_empty") => {
                 return Ok(format!("block_allpass_is_empty({recv})"));
@@ -2378,6 +2390,17 @@ pub(super) fn lower_method_call(
             let a = lower_expr(&mc.args[0], ctx, Some(r_ty))?;
             Ok(format!("(({recv}) * ({a}))"))
         }
+        "wrapping_sub" if mc.args.len() == 1 => {
+            let r_ty = recv_ty.unwrap_or(ValueType::Elem(ElemType::U64));
+            let a = lower_expr(&mc.args[0], ctx, Some(r_ty))?;
+            Ok(format!("(({recv}) - ({a}))"))
+        }
+        "wrapping_add" if mc.args.len() == 1 => {
+            let r_ty = recv_ty.unwrap_or(ValueType::Elem(ElemType::U64));
+            let a = lower_expr(&mc.args[0], ctx, Some(r_ty))?;
+            Ok(format!("(({recv}) + ({a}))"))
+        }
+        "next_power_of_two" if mc.args.is_empty() => Ok(format!("next_pow2_u64({recv})")),
         "saturating_add" if mc.args.len() == 1 => {
             let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
             Ok(format!("sat_add_u64({recv}, {a})"))
@@ -2531,6 +2554,10 @@ pub(super) fn lower_method_call(
             Some(ElemType::F64) => {
                 let b = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
                 Ok(format!("rem_euclid_f64({recv}, {b})"))
+            }
+            Some(ElemType::I32) => {
+                let b = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::I32)))?;
+                Ok(format!("rem_euclid_i32({recv}, {b})"))
             }
             _ => {
                 let b = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;

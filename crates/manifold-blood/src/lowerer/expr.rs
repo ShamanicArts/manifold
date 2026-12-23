@@ -30,6 +30,8 @@ pub(super) fn lower_expr(
                             ))
                         })?;
                         Ok(format!("(false, {zero})"))
+                    } else if expected == Some(ValueType::OptF32) {
+                        Ok("(false, 0.0f32)".to_string())
                     } else {
                         Ok("(0.0f32 / 0.0f32)".to_string())
                     }
@@ -43,6 +45,10 @@ pub(super) fn lower_expr(
                 "f64::NAN" => Ok("(0.0 / 0.0)".into()),
                 "f32::INFINITY" => Ok("(1.0f32 / 0.0f32)".into()),
                 "f64::INFINITY" => Ok("(1.0 / 0.0)".into()),
+                "f32::MAX" => Ok("3.4028235e38f32".into()),
+                "f32::MIN" => Ok("(-3.4028235e38f32)".into()),
+                "f64::MAX" => Ok("1.7976931348623157e308".into()),
+                "f64::MIN" => Ok("(-1.7976931348623157e308)".into()),
                 "i32::MIN" => Ok("(-2147483647i32 - 1i32)".into()),
                 "i32::MAX" => Ok("2147483647i32".into()),
                 "u32::MIN" => Ok("0u32".into()),
@@ -160,6 +166,10 @@ pub(super) fn lower_expr(
                         "(({}) ^ 255u8)",
                         lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::U8)))?
                     )),
+                    Some(ElemType::U16) => Ok(format!(
+                        "(({}) ^ 65535u16)",
+                        lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::U16)))?
+                    )),
                     Some(ElemType::I32) => Ok(format!(
                         "(({}) ^ (-1i32))",
                         lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::I32)))?
@@ -223,6 +233,7 @@ pub(super) fn lower_expr(
                             | ElemType::U32
                             | ElemType::U64
                             | ElemType::U8
+                            | ElemType::U16
                             | ElemType::Bool,
                         ) => {
                             checks.push(format!("({lhs} == {rhs})"));
@@ -323,6 +334,8 @@ pub(super) fn lower_expr(
             );
             let operand_ty = if matches!(op, BinOp::And(_) | BinOp::Or(_)) {
                 Some(ValueType::Elem(ElemType::Bool))
+            } else if matches!(op, BinOp::Shl(_) | BinOp::Shr(_)) {
+                expected.or_else(|| infer_expr_type(left, ctx))
             } else if is_cmp_or_logic {
                 infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx))
             } else {
@@ -331,7 +344,23 @@ pub(super) fn lower_expr(
                     .or_else(|| infer_expr_type(right, ctx))
             };
             let l = lower_expr(left, ctx, operand_ty)?;
-            let r = lower_expr(right, ctx, operand_ty)?;
+            let r_raw = lower_expr(right, ctx, operand_ty)?;
+            let r = if matches!(op, BinOp::Shl(_) | BinOp::Shr(_))
+                && let Some(ValueType::Elem(lhs_e)) = operand_ty
+                && let Some(rhs_vt) = infer_expr_type(right, ctx)
+                && rhs_vt != ValueType::Elem(lhs_e)
+            {
+                match lhs_e {
+                    ElemType::U8 => format!("({r_raw}).to_u8()"),
+                    ElemType::U16 => format!("({r_raw}).to_u16()"),
+                    ElemType::U32 => format!("({r_raw}).to_u32()"),
+                    ElemType::I32 => format!("({r_raw}).to_i32()"),
+                    ElemType::U64 => format!("({r_raw}).to_u64()"),
+                    _ => r_raw,
+                }
+            } else {
+                r_raw
+            };
             if operand_ty == Some(ValueType::Elem(ElemType::Simd4)) {
                 return match op {
                     BinOp::Add(_) => Ok(format!("simd4_add({l}, {r})")),
@@ -387,6 +416,7 @@ pub(super) fn lower_expr(
                 ElemType::F32 => "to_f32",
                 ElemType::F64 => "to_f64",
                 ElemType::U8 => "to_u8",
+                ElemType::U16 => "to_u16",
                 ElemType::U32 => "to_u32",
                 ElemType::I32 => "to_i32",
                 ElemType::U64 => "to_u64",
@@ -527,6 +557,11 @@ pub(super) fn lower_expr(
                     ));
                 }
             }
+            if infer_expr_type(base, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                let b = lower_expr(base, ctx, None)?;
+                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                return Ok(format!("f32_buf_get({b}, {idx})"));
+            }
             if let Some(sname) = expr_ident_name(base)
                 && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
             {
@@ -561,6 +596,39 @@ pub(super) fn lower_expr(
                 let cond = match_pat_condition(&parsed.pat, &tmp, scr_ty, ctx)?
                     .unwrap_or_else(|| "true".to_string());
                 Ok(format!("{{ let {tmp} = {scr}\n ({cond}) }}"))
+            } else if mname == "vec" {
+                if ctx.current_fn_is_process_planar {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`vec!` allocation inside real-time `process_planar` is forbidden".into(),
+                    ));
+                }
+                // Support `vec![fill; len]` for preallocated fixed-capacity `F32Buf` fields.
+                struct VecRepeatArgs {
+                    val: Expr,
+                    len: Expr,
+                }
+                impl syn::parse::Parse for VecRepeatArgs {
+                    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+                        let val: Expr = input.parse()?;
+                        let _semi: syn::Token![;] = input.parse()?;
+                        let len: Expr = input.parse()?;
+                        if !input.is_empty() {
+                            return Err(input.error("unexpected trailing tokens in vec![val; len]"));
+                        }
+                        Ok(Self { val, len })
+                    }
+                }
+                if let Ok(VecRepeatArgs { val, len }) =
+                    syn::parse2::<VecRepeatArgs>(mac.tokens.clone())
+                {
+                    let fill_s = lower_expr(&val, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    let len_s = lower_expr(&len, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    Ok(format!("f32_buf_new({len_s}, {fill_s})"))
+                } else {
+                    Err(LowerError::UnsupportedConstruct(
+                        "`vec!` macro is only supported in `vec![fill; len]` form".into(),
+                    ))
+                }
             } else {
                 Err(LowerError::UnsupportedConstruct(format!(
                     "expression macro `{mname}!`"
@@ -683,31 +751,18 @@ pub(super) fn lower_call(
 
         let snap = ctx.snapshot_scope();
         let saved_in_closure = std::mem::replace(&mut ctx.in_closure_expansion, true);
-        // Clear all call-site lexical maps so call-site aliases never leak into the closure body,
-        // then install ONLY the closure's definition-site captured maps.
-        ctx.local_closures.clear();
-        ctx.subslice_input_bindings.clear();
-        ctx.subslice_output_bindings.clear();
-        ctx.planar_subblock_pairs.clear();
-        ctx.mut_row_slice_aliases.clear();
-        ctx.deref_out_bindings.clear();
-        ctx.mut_ref_aliases.clear();
-        ctx.active_opt_input_port = None;
-        ctx.active_opt_output_ports.clear();
-        ctx.opt_single_output_buf.clear();
-        ctx.zero_band_closures.clear();
-        ctx.chunk4_bufs.clear();
-        ctx.rem4_bufs.clear();
-        ctx.chunk4_cursor.clear();
-        ctx.local_self_vars.clear();
-        ctx.var_types = cl.captured_vars;
-        ctx.input_buf_bindings = cl.captured_in_bufs;
-        ctx.output_buf_bindings = cl.captured_out_bufs;
-        ctx.shadowed_planar_args = cl.captured_shadowed_planar_args;
-        ctx.key_planar_active = cl.captured_key_planar_active;
+        // Replace entire lexical scope with ONLY the closure's definition-site captures so
+        // no call-site alias map can ever leak into the closure body.
+        ctx.scope = FnScope {
+            var_types: cl.captured_vars,
+            input_buf_bindings: cl.captured_in_bufs,
+            output_buf_bindings: cl.captured_out_bufs,
+            shadowed_planar_args: cl.captured_shadowed_planar_args,
+            key_planar_active: cl.captured_key_planar_active,
+            ..FnScope::default()
+        };
         for (pname, pty_opt, _) in &cl.params {
-            ctx.input_buf_bindings.remove(pname);
-            ctx.output_buf_bindings.remove(pname);
+            ctx.record_local_rebind(pname);
             if let Some(pty) = pty_opt {
                 ctx.var_types.insert(pname.clone(), *pty);
             } else {
@@ -851,6 +906,10 @@ pub(super) fn lower_call(
             if let Some(ValueType::OptHelper(hidx)) = expected {
                 let inner =
                     lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            if expected == Some(ValueType::OptF32) {
+                let inner = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(format!("(true, {inner})"));
             }
             if let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(&args[0], ctx) {
@@ -1127,11 +1186,24 @@ pub(super) fn lower_call(
                 .get(method)
                 .cloned()
                 .unwrap_or_default();
+            let slice_flags = ctx
+                .method_slice_f32_params
+                .get(method)
+                .cloned()
+                .unwrap_or_default();
             let has_mut = mut_flags.iter().any(|&m| m);
             let lid = if has_mut { ctx.alloc_loop_id() } else { 0 };
             let mut lets = String::new();
-            let mut lowered = Vec::with_capacity(args.len());
+            let mut lowered = Vec::with_capacity(args.len() + 2);
             for (idx, a) in args.iter().enumerate() {
+                if slice_flags.get(idx).copied().unwrap_or(false)
+                    && infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
+                {
+                    let e = lower_expr(a, ctx, None)?;
+                    lowered.push(format!("std.ffi.Ptr.as_const<f32>({e}.ptr)"));
+                    lowered.push(format!("{e}.len"));
+                    continue;
+                }
                 let ty = infer_expr_type(a, ctx).or(Some(ValueType::Elem(ElemType::F32)));
                 let e = lower_expr(a, ctx, ty)?;
                 if mut_flags.get(idx).copied().unwrap_or(false) {
@@ -1173,6 +1245,7 @@ pub(super) fn lower_lit(lit: &Lit, expected: Option<ElemType>) -> Result<String,
             let suf = li.suffix();
             let ty = match suf {
                 "u8" => ElemType::U8,
+                "u16" => ElemType::U16,
                 "u32" => ElemType::U32,
                 "i32" => ElemType::I32,
                 "usize" | "u64" => ElemType::U64,
@@ -1189,6 +1262,7 @@ pub(super) fn lower_lit(lit: &Lit, expected: Option<ElemType>) -> Result<String,
                 ElemType::F32 => Ok(format!("{digits}.0f32")),
                 ElemType::F64 => Ok(format!("{digits}.0")),
                 ElemType::U8 => Ok(format!("{digits}u8")),
+                ElemType::U16 => Ok(format!("{digits}u16")),
                 ElemType::U32 => Ok(format!("{digits}u32")),
                 ElemType::I32 => Ok(format!("{digits}i32")),
                 ElemType::U64 => Ok(format!("{digits}u64")),
@@ -1214,6 +1288,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             },
             Lit::Int(li) => match li.suffix() {
                 "u8" => Some(ValueType::Elem(ElemType::U8)),
+                "u16" => Some(ValueType::Elem(ElemType::U16)),
                 "u32" => Some(ValueType::Elem(ElemType::U32)),
                 "i32" => Some(ValueType::Elem(ElemType::I32)),
                 "usize" | "u64" => Some(ValueType::Elem(ElemType::U64)),
@@ -1253,8 +1328,12 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 | "FRAC_PI_4"
                 | "f32::NAN"
                 | "f32::INFINITY"
+                | "f32::MAX"
+                | "f32::MIN"
                 | "SILENCE" => return Some(ValueType::Elem(ElemType::F32)),
-                "f64::INFINITY" => return Some(ValueType::Elem(ElemType::F64)),
+                "f64::INFINITY" | "f64::MAX" | "f64::MIN" => {
+                    return Some(ValueType::Elem(ElemType::F64));
+                }
                 "i32::MIN" | "i32::MAX" => return Some(ValueType::Elem(ElemType::I32)),
                 "u32::MIN" | "u32::MAX" => return Some(ValueType::Elem(ElemType::U32)),
                 "usize::MIN" | "usize::MAX" => return Some(ValueType::Elem(ElemType::U64)),
@@ -1482,7 +1561,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
         }
         Expr::Cast(ExprCast { ty, .. }) => {
-            ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map)
+            ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
         }
         Expr::Paren(ExprParen { expr: inner, .. })
         | Expr::Unary(ExprUnary { expr: inner, .. })
@@ -1522,8 +1601,12 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 | "is_none_or" | "all" | "any" | "is_empty" | "is_multiple_of" | "same_shape" => {
                     Some(ValueType::Elem(ElemType::Bool))
                 }
-                "len" | "saturating_add" | "saturating_sub" => Some(ValueType::Elem(ElemType::U64)),
-                "wrapping_mul" => infer_expr_type(&mc.receiver, ctx),
+                "len" | "saturating_add" | "saturating_sub" | "next_power_of_two" => {
+                    Some(ValueType::Elem(ElemType::U64))
+                }
+                "wrapping_mul" | "wrapping_sub" | "wrapping_add" => {
+                    infer_expr_type(&mc.receiver, ctx)
+                }
                 "map" => {
                     if let Some(ValueType::Array(in_e, n)) = infer_expr_type(&mc.receiver, ctx) {
                         let out_e = mc
@@ -1631,7 +1714,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     }
                     None
                 }
-                "rem_euclid" => Some(ValueType::Elem(ElemType::F64)),
+                "rem_euclid" => {
+                    infer_expr_type(&mc.receiver, ctx).or(Some(ValueType::Elem(ElemType::F64)))
+                }
                 "map_or" => mc
                     .args
                     .first()
@@ -1678,12 +1763,16 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
         Expr::Call(ExprCall { func, args, .. }) => {
             if let Expr::Path(ExprPath { path, .. }) = &**func {
                 let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-                if segs.as_slice() == ["Some"]
-                    && args.len() == 1
-                    && let Some(ValueType::Elem(ElemType::Helper(hidx))) =
-                        infer_expr_type(&args[0], ctx)
-                {
-                    return Some(ValueType::OptHelper(hidx));
+                if segs.as_slice() == ["Some"] && args.len() == 1 {
+                    match infer_expr_type(&args[0], ctx) {
+                        Some(ValueType::Elem(ElemType::Helper(hidx))) => {
+                            return Some(ValueType::OptHelper(hidx));
+                        }
+                        Some(ValueType::Elem(ElemType::F32)) => {
+                            return Some(ValueType::OptF32);
+                        }
+                        _ => {}
+                    }
                 }
                 if segs.ends_with(&["array".to_string(), "from_fn".to_string()])
                     && let Some(n) = extract_from_fn_len(path, &ctx.int_consts)

@@ -306,7 +306,9 @@ pub(super) fn lower_block_inner(
             Stmt::Item(Item::Const(c)) => {
                 let cname = c.ident.to_string();
                 reject_reserved_ident(&cname, ctx, "local const")?;
-                let Some(vt) = ValueType::from_syn(&c.ty, &ctx.int_consts, &ctx.helper_map) else {
+                let Some(vt) =
+                    ValueType::from_syn(&c.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+                else {
                     return Err(LowerError::UnsupportedConstruct(format!(
                         "local const `{cname}` has unsupported type `{}`",
                         type_summary(&c.ty)
@@ -474,9 +476,12 @@ pub(super) fn lower_local(
                     let pty = if is_imm_slice {
                         None
                     } else {
-                        let Some(vt) =
-                            ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map)
-                        else {
+                        let Some(vt) = ValueType::from_syn(
+                            &pt.ty,
+                            &ctx.int_consts,
+                            &ctx.helper_map,
+                            &ctx.type_aliases,
+                        ) else {
                             return Err(LowerError::UnsupportedConstruct(format!(
                                 "local closure param has unsupported type `{}`",
                                 type_summary(&pt.ty)
@@ -952,7 +957,9 @@ pub(super) fn lower_local(
                 ctx.var_types.remove(&vname);
                 ctx.mut_row_slice_aliases
                     .insert(vname, (arr_s, len_tmp.clone()));
-                return Ok(Some(format!("{pad}let {len_tmp}: u64 = {len_s}\n")));
+                return Ok(Some(format!(
+                    "{pad}let {len_tmp}: u64 = min_u64({len_s}, 32u64)\n"
+                )));
             }
             // Validate exact `let key = if <cond> { sidechain.unwrap_or(input) } else { input };`
             if vname == "key"
@@ -1032,6 +1039,44 @@ pub(super) fn lower_local(
                     tb.blood_name(&ctx.helpers),
                 )));
             }
+        }
+        // Handle `let Some(inp) = input else { ... };` for optional 1-ch input port (e.g. Control).
+        if ctx.current_fn_is_process_planar
+            && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &local.pat
+            && path.segments.last().is_some_and(|s| s.ident == "Some")
+            && elems.len() == 1
+            && let Pat::Ident(bpat) = &elems[0]
+            && let Some(port_name) = expr_ident_name(&init.expr)
+            && !ctx.shadowed_planar_args.contains(&port_name)
+            && let Some(slot) = ctx.port_plan.find_input_by_param(&port_name).cloned()
+            && slot.is_optional
+            && slot.chan_count == 1
+        {
+            let bname = bpat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "let-else optional input binding")?;
+            let ptr_name = slot.blood_ptrs[0].clone();
+            let snap = ctx.snapshot_scope();
+            let diverge_res = match &**diverge_expr {
+                Expr::Block(ExprBlock { block, .. }) => lower_block(block, ctx, indent + 1, None),
+                other => {
+                    if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, None)? {
+                        Ok(st)
+                    } else {
+                        let e = lower_expr(other, ctx, None)?;
+                        Ok(format!("{pad}    {e}\n"))
+                    }
+                }
+            };
+            ctx.restore_scope(snap);
+            let diverge_body = diverge_res?;
+            ctx.record_local_rebind(&bname);
+            ctx.var_types.remove(&bname);
+            ctx.input_buf_bindings.insert(bname, ptr_name.clone());
+            return Ok(Some(format!(
+                "{pad}if {ptr_name}.is_null() {{\n\
+                 {diverge_body}\
+                 {pad}}}\n"
+            )));
         }
         return Err(LowerError::UnsupportedConstruct(
             "unsupported `let ... else` pattern".into(),
@@ -1151,7 +1196,9 @@ pub(super) fn lower_local(
             };
             let vname = ident.to_string();
             reject_reserved_ident(&vname, ctx, "local")?;
-            let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map) else {
+            let Some(vt) =
+                ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+            else {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "local `{vname}` has unsupported type `{}`",
                     type_summary(&pt.ty)
@@ -1385,6 +1432,19 @@ pub(super) fn lower_stmt_expr(
                     )));
                 }
             }
+            // Indexed write into a preallocated `F32Buf` (`self.delay_l[wp] = val;`).
+            if let Expr::Index(ExprIndex {
+                expr: arr, index, ..
+            }) = &**left
+                && infer_expr_type(arr, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
+            {
+                let buf_s = lower_expr(arr, ctx, None)?;
+                let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                return Ok(Some(format!(
+                    "{pad}f32_buf_set({buf_s}, {idx_s}, {val_s})\n"
+                )));
+            }
             let target_ty = infer_expr_type(left, ctx);
             let lhs = lower_expr(left, ctx, target_ty)?;
             let rhs = lower_expr(right, ctx, target_ty)?;
@@ -1422,6 +1482,19 @@ pub(super) fn lower_stmt_expr(
                 return Ok(Some(format!(
                     "{pad}let __oi_{lid}: u64 = {idx}\n\
                      {pad}{buf}.write_at(__oi_{lid}, {buf}.read_at(__oi_{lid}) {bin_op} ({val}))\n"
+                )));
+            }
+            // Indexed write into a preallocated `F32Buf` (`self.delay_l[wp] = val;`).
+            if let Expr::Index(ExprIndex {
+                expr: arr, index, ..
+            }) = &**left
+                && infer_expr_type(arr, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
+            {
+                let buf_s = lower_expr(arr, ctx, None)?;
+                let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                return Ok(Some(format!(
+                    "{pad}f32_buf_set({buf_s}, {idx_s}, {val_s})\n"
                 )));
             }
             let target_ty = infer_expr_type(left, ctx);
@@ -1532,12 +1605,16 @@ pub(super) fn lower_stmt_expr(
             if let Expr::Path(ExprPath { path, .. }) = &**func {
                 let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
                 if segs.ends_with(&["mem".to_string(), "swap".to_string()]) && args.len() == 2 {
-                    let a_ty = infer_expr_type(&args[0], ctx);
-                    let a_s = lower_expr(&args[0], ctx, a_ty)?;
-                    let b_s = lower_expr(&args[1], ctx, a_ty)?;
-                    let ty_s = a_ty
-                        .map(|vt| vt.blood_name(&ctx.helpers))
-                        .unwrap_or_else(|| "f32".to_string());
+                    let Some(a_ty) =
+                        infer_expr_type(&args[0], ctx).or_else(|| infer_expr_type(&args[1], ctx))
+                    else {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "std::mem::swap operand type could not be inferred".into(),
+                        ));
+                    };
+                    let a_s = lower_expr(&args[0], ctx, Some(a_ty))?;
+                    let b_s = lower_expr(&args[1], ctx, Some(a_ty))?;
+                    let ty_s = a_ty.blood_name(&ctx.helpers);
                     let lid = ctx.alloc_loop_id();
                     return Ok(Some(format!(
                         "{pad}let __sw_{lid}: {ty_s} = {a_s}\n\
@@ -1709,14 +1786,21 @@ pub(super) fn lower_stmt_expr(
                     }
                 }
             }
-            if ctx.current_fn_is_process_planar && mc.method == "fill" && mc.args.len() == 1 {
-                if let Some(buf) = map_full_output_buf_or_slice(&mc.receiver, ctx) {
+            if mc.method == "fill" && mc.args.len() == 1 {
+                if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                    let recv = lower_expr(&mc.receiver, ctx, None)?;
                     let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
-                    return Ok(Some(format!("{pad}fill_buf({buf}, frames, {v})\n")));
+                    return Ok(Some(format!("{pad}f32_buf_fill({recv}, {v})\n")));
                 }
-                return Err(LowerError::UnsupportedConstruct(
-                    "partial or non-output `.fill()` is not supported".into(),
-                ));
+                if ctx.current_fn_is_process_planar {
+                    if let Some(buf) = map_full_output_buf_or_slice(&mc.receiver, ctx) {
+                        let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                        return Ok(Some(format!("{pad}fill_buf({buf}, frames, {v})\n")));
+                    }
+                    return Err(LowerError::UnsupportedConstruct(
+                        "partial or non-output `.fill()` is not supported".into(),
+                    ));
+                }
             }
             if mc.method == "copy_from_slice" && mc.args.len() == 1 {
                 if ctx.current_fn_is_process_planar
@@ -1773,6 +1857,46 @@ pub(super) fn lower_if(
     // Handle `if let Some(ref mut cv) = cv_out`, `if let Some([ref mut al, ref mut ar]) = aux_a`,
     // OR `if let Some([bl, br]) = bus` (bundled optional input port) inside `process_planar`.
     if let Expr::Let(ExprLet { pat, expr, .. }) = &*if_expr.cond {
+        // `if let Some(alpha) = air_alpha { ... }` on `OptF32`
+        if let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
+            && path.segments.last().is_some_and(|s| s.ident == "Some")
+            && elems.len() == 1
+            && let Pat::Ident(bpat) = &elems[0]
+            && infer_expr_type(expr, ctx) == Some(ValueType::OptF32)
+        {
+            let bname = bpat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "option f32 binding")?;
+            let opt_s = lower_expr(expr, ctx, Some(ValueType::OptF32))?;
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&bname);
+            ctx.var_types
+                .insert(bname.clone(), ValueType::Elem(ElemType::F32));
+            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
+            ctx.restore_scope(snap);
+            let then_body = then_res?;
+            let else_str = if let Some((_, else_expr)) = &if_expr.else_branch {
+                match &**else_expr {
+                    Expr::Block(eb) => {
+                        let eb_s = lower_block(&eb.block, ctx, indent + 1, expected)?;
+                        format!(" else {{\n{eb_s}{pad}}}")
+                    }
+                    Expr::If(ei) => format!(" else {}", lower_if(ei, ctx, indent, expected)?),
+                    other => {
+                        let e = lower_expr(other, ctx, expected)?;
+                        format!(" else {{ {e} }}")
+                    }
+                }
+            } else {
+                String::new()
+            };
+            return Ok(format!(
+                "{{ let __of_{lid}: (bool, f32) = {opt_s}\n\
+                 {pad}if __of_{lid}.0 {{\n\
+                 {pad}    let {bname}: f32 = __of_{lid}.1\n\
+                 {then_body}{pad}}}{else_str} }}"
+            ));
+        }
         // `if let Some(room) = &self.settled { ... }` on `OptHelper(hidx)`
         if let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
             && path.segments.last().is_some_and(|s| s.ident == "Some")

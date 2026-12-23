@@ -256,6 +256,7 @@ impl BloodNodeFactory {
         mix_opt(&mut h, self.vtable.export_state.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.import_state.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.transfer_state.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.receive_resource.map(|f| f as usize));
         h
     }
 }

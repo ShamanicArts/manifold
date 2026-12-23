@@ -1067,8 +1067,33 @@ mod tests {
             parameters: vec![],
         };
         let stereo_factory = unsafe {
-            BloodNodeFactory::from_static(stereo_spec, NodeCapabilities::default(), base_vtable)
+            BloodNodeFactory::from_static(
+                stereo_spec.clone(),
+                NodeCapabilities::default(),
+                base_vtable,
+            )
         };
+        unsafe extern "C" fn mock_receive_resource(
+            _h: BloodNodeHandle,
+            _slot: u32,
+            _kind: u32,
+            _mp: *const f32,
+            _ml: usize,
+            _dp: *const f32,
+            _dl: usize,
+        ) -> u32 {
+            1
+        }
+        let mut vtable_with_rr = base_vtable;
+        vtable_with_rr.receive_resource = Some(mock_receive_resource);
+        let stereo_factory_rr = unsafe {
+            BloodNodeFactory::from_static(stereo_spec, NodeCapabilities::default(), vtable_with_rr)
+        };
+        assert_ne!(
+            stereo_factory.artifact_fingerprint(),
+            stereo_factory_rr.artifact_fingerprint(),
+            "artifact_fingerprint (vtable_fingerprint) must distinguish receive_resource presence"
+        );
         let mut stereo_node = stereo_factory
             .prepare(&CustomNodeConfig::new(), 48_000.0, 16)
             .expect("prepare mock stereo");
@@ -4772,6 +4797,296 @@ impl NonScalarEq {
         assert!(
             matches!(bad_rr, Err(LowerError::UnsupportedConstruct(_))),
             "missing resource_receivers method must fail closed"
+        );
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round4_audit_regressions_and_wave_f_lowering() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let stereo_spec = manifold_node::CustomNodeSpec {
+            type_id: "test/round4".into(),
+            display_name: "Round4".into(),
+            version: "0.1.0".into(),
+            inputs: vec![manifold_node::CustomPortSpec::audio("audio")],
+            outputs: vec![manifold_node::CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+
+        // P0 #1: `let row = &mut scratch[..frames]` on `[f32; 32]` MUST clamp length to `32u64`.
+        let row_clamp_src = r#"
+pub struct RowClamp { scratch: [f32; 32] }
+impl RowClamp {
+    pub fn new(_sr: f32) -> Self { Self { scratch: [0.0; 32] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [out_l, out_r] = output;
+        let frames = input[0].len().min(input[1].len()).min(out_l.len()).min(out_r.len());
+        let row = &mut self.scratch[..frames];
+        for (dst, (&l, &r)) in row.iter_mut().zip(input[0].iter().zip(input[1])) {
+            *dst = l + r;
+        }
+        for i in 0..frames {
+            out_l[i] = self.scratch[0];
+            out_r[i] = input[1][i];
+        }
+    }
+}
+"#;
+        let rc_pkg = lower_rust_dsp_to_blood(
+            row_clamp_src,
+            &LowerConfig {
+                struct_name: Some("RowClamp"),
+                ..LowerConfig::for_spec("lowered_row_clamp", &stereo_spec)
+            },
+        )
+        .expect("lower RowClamp");
+        assert!(
+            rc_pkg.lib_blood.contains("min_u64(frames, 32u64)"),
+            "mut_row_slice_aliases must clamp slice length to 32u64"
+        );
+
+        // P0 #2: Same-file `struct Row { ... }` MUST NOT be hijacked as `[f32; 32]`, and
+        // local `type GainPair = [f32; 2];` MUST resolve cleanly without hardcoding.
+        let local_row_src = r#"
+type GainPair = [f32; 2];
+#[derive(Clone, Copy)]
+struct Row { gain: f32 }
+pub struct LocalRowNode { row: Row, pair: GainPair }
+impl LocalRowNode {
+    pub fn new(_sr: f32) -> Self { Self { row: Row { gain: 0.5 }, pair: [1.0, 1.0] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {
+            out_l[i] = in_l[i] * self.row.gain * self.pair[0];
+            out_r[i] = in_r[i] * self.row.gain * self.pair[1];
+        }
+    }
+}
+"#;
+        let lr_pkg = lower_rust_dsp_to_blood(
+            local_row_src,
+            &LowerConfig {
+                struct_name: Some("LocalRowNode"),
+                ..LowerConfig::for_spec("lowered_local_row", &stereo_spec)
+            },
+        )
+        .expect("lower LocalRowNode with local struct Row and type alias");
+        assert!(lr_pkg.lib_blood.contains("pub struct Row {"));
+        assert!(lr_pkg.lib_blood.contains("row: Row,"));
+        assert!(lr_pkg.lib_blood.contains("pair: [f32; 2],"));
+
+        // P1 #4: `ring_put_ptr` guards `ptr.is_null()`, `delay_bank_new` clamps non-finite/negative lengths.
+        let rev_src = std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/reverb.rs"))
+            .expect("read reverb.rs");
+        let rev_rust = manifold_pack_fx::pack::reverb_factory();
+        let rev_pkg = lower_rust_dsp_to_blood(
+            &rev_src,
+            &LowerConfig {
+                struct_name: Some("Reverb"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 5]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Seconds(8.0),
+                ..LowerConfig::for_factory("lowered_reverb_guards", &rev_rust)
+            },
+        )
+        .expect("lower reverb for P1 #4 guard check");
+        assert!(rev_pkg.lib_blood.contains("ptr.is_null()"));
+        assert!(rev_pkg.lib_blood.contains("max_f32(raw_len, 0.0f32)"));
+
+        // P1 #5a: Flattened 2D zip where RHS loop var shadows LHS array name hoists LHS.
+        let zip_shadow_src = r#"
+pub struct ZipShadow { g: f32 }
+impl ZipShadow {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let mut wet = [[0.0f32; 4]; 2];
+        let src = [[1.0f32; 4]; 2];
+        for (a, wet) in wet.iter_mut().flatten().zip(src.iter().flatten()) {
+            *a += wet;
+        }
+        for i in 0..frames {
+            out_l[i] = in_l[i] * wet[0][0] * self.g;
+            out_r[i] = in_r[i];
+        }
+    }
+}
+"#;
+        let zs_pkg = lower_rust_dsp_to_blood(
+            zip_shadow_src,
+            &LowerConfig {
+                struct_name: Some("ZipShadow"),
+                ..LowerConfig::for_spec("lowered_zip_shadow", &stereo_spec)
+            },
+        )
+        .expect("lower ZipShadow");
+        assert!(
+            zs_pkg.lib_blood.contains("let __fzl_"),
+            "flattened 2D zip must hoist LHS when RHS binding shadows LHS name"
+        );
+
+        // P1 #5b: Local closure param shadowing a `slice_f32_params` param must NOT read outer slice.
+        let closure_slice_shadow_src = r#"
+pub struct SliceShadow { acc: f32 }
+impl SliceShadow {
+    pub fn new(_sr: f32) -> Self { Self { acc: 0.0 } }
+    pub fn set_custom(&mut self, packed: &[f32]) -> bool {
+        let f = |packed: f32| packed * 2.0;
+        self.acc = f(3.0) + if packed.len() > 0 { packed[0] } else { 0.0 };
+        true
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {
+            out_l[i] = in_l[i] + self.acc;
+            out_r[i] = in_r[i];
+        }
+    }
+}
+"#;
+        let css_pkg = lower_rust_dsp_to_blood(
+            closure_slice_shadow_src,
+            &LowerConfig {
+                struct_name: Some("SliceShadow"),
+                resource_receivers: vec![LowerResourceSpec {
+                    slot: 0,
+                    kind: 1,
+                    method: "set_custom".into(),
+                }],
+                ..LowerConfig::for_spec("lowered_slice_shadow", &stereo_spec)
+            },
+        )
+        .expect("lower SliceShadow");
+        assert!(css_pkg.lib_blood.contains("let packed: f32 = 3.0f32"));
+
+        // Wave F: `cv-quantizer` + `foa-encoder` + RT-safety rejection of dynamic `Vec<f32>::push`
+        // and `vec!` inside `process_planar` and `&Self` transfer on heap-owning `F32Buf`.
+        let cvq_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/cv_quantizer.rs"))
+                .expect("read cv_quantizer.rs");
+        let cvq_rust = manifold_pack_synth::pack::cv_quantizer_factory();
+        let cvq_pkg = lower_rust_dsp_to_blood(
+            &cvq_src,
+            &LowerConfig {
+                struct_name: Some("CvQuantizer"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 3]".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_cv_quantizer", &cvq_rust)
+            },
+        )
+        .expect("lower cv_quantizer.rs");
+        assert!(cvq_pkg.lib_blood.contains("rem_euclid_i32("));
+        assert!(
+            cvq_pkg
+                .lib_blood
+                .contains("fn dsp_reset(mut __self: CvQuantizer)")
+        );
+
+        let fe_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_encoder.rs"))
+                .expect("read foa_encoder.rs");
+        let fe_rust = manifold_pack_spatial::pack::foa_encoder_factory();
+        let fe_pkg = lower_rust_dsp_to_blood(
+            &fe_src,
+            &LowerConfig {
+                struct_name: Some("FoaEncoder"),
+                ..LowerConfig::for_factory("lowered_foa_encoder", &fe_rust)
+            },
+        )
+        .expect("lower foa_encoder.rs");
+        assert!(fe_pkg.lib_blood.contains("f32_buf_new("));
+        assert!(fe_pkg.lib_blood.contains("f32_buf_free("));
+        assert!(fe_pkg.lib_blood.contains("f32_buf_set("));
+
+        let bad_vec_push_src = r#"
+pub struct BadVecPush { buf: Vec<f32> }
+impl BadVecPush {
+    pub fn new(_sr: f32) -> Self { Self { buf: vec![0.0; 16] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.buf.push(0.0); }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames { out_l[i] = in_l[i]; out_r[i] = in_r[i]; }
+    }
+}
+"#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(
+                    bad_vec_push_src,
+                    &LowerConfig {
+                        struct_name: Some("BadVecPush"),
+                        ..LowerConfig::for_spec("lowered_bad_vec_push", &stereo_spec)
+                    }
+                ),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "dynamic Vec<f32>::push must fail closed"
+        );
+
+        let bad_heap_imm_transfer_src = r#"
+pub struct BadHeapTransfer { buf: Vec<f32> }
+impl BadHeapTransfer {
+    pub fn new(_sr: f32) -> Self { Self { buf: vec![0.0; 16] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.buf.fill(0.0); }
+    pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
+        self.buf = previous.buf;
+        true
+    }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames { out_l[i] = in_l[i]; out_r[i] = in_r[i]; }
+    }
+}
+"#;
+        let mut live_heap_cfg = LowerConfig {
+            struct_name: Some("BadHeapTransfer"),
+            ..LowerConfig::for_spec("lowered_bad_heap_transfer", &stereo_spec)
+        };
+        live_heap_cfg.capabilities.transfers_live_state = true;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(bad_heap_imm_transfer_src, &live_heap_cfg),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "heap-owning F32Buf node with &Self transfer_state_from must fail closed"
         );
     }
 }

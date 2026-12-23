@@ -233,6 +233,7 @@ pub(super) struct LiveStateTransferSpec<'a> {
 #[derive(Clone, Copy, Debug)]
 enum HeapFieldKind {
     Ring,
+    F32Buf,
     BlockAllpass,
     DelayBank,
 }
@@ -290,14 +291,21 @@ fn detect_live_state_transfer<'a>(
 
 fn collect_imported_ring_consts(
     tree: &UseTree,
+    in_tank_mod: bool,
     int_consts: &mut HashMap<String, usize>,
     aliased_chunks: &mut Vec<String>,
     imported_tank_consts: &mut HashSet<String>,
+    type_aliases: &mut HashMap<String, ValueType>,
 ) {
     match tree {
-        UseTree::Path(up) => {
-            collect_imported_ring_consts(&up.tree, int_consts, aliased_chunks, imported_tank_consts)
-        }
+        UseTree::Path(up) => collect_imported_ring_consts(
+            &up.tree,
+            in_tank_mod || up.ident == "tank",
+            int_consts,
+            aliased_chunks,
+            imported_tank_consts,
+            type_aliases,
+        ),
         UseTree::Name(un) => match un.ident.to_string().as_str() {
             "MAX_CHUNK" => {
                 int_consts.insert("MAX_CHUNK".into(), 32);
@@ -307,12 +315,18 @@ fn collect_imported_ring_consts(
                 int_consts.insert("CHUNK".into(), 32);
                 aliased_chunks.push("CHUNK".into());
             }
-            "LINES" => {
+            "LINES" if in_tank_mod => {
                 int_consts.insert("LINES".into(), 8);
                 imported_tank_consts.insert("LINES".into());
             }
-            "MIN_DELAY" | "LEFT_SIGNS" | "RIGHT_SIGNS" | "SILENT_ROWS" => {
+            "MIN_DELAY" | "LEFT_SIGNS" | "RIGHT_SIGNS" | "SILENT_ROWS" if in_tank_mod => {
                 imported_tank_consts.insert(un.ident.to_string());
+            }
+            "Row" if in_tank_mod => {
+                type_aliases.insert("Row".into(), ValueType::Array(ElemType::F32, 32));
+            }
+            "Rows" if in_tank_mod => {
+                type_aliases.insert("Rows".into(), ValueType::Array2D(ElemType::F32, 32, 8));
             }
             _ => {}
         },
@@ -323,7 +337,14 @@ fn collect_imported_ring_consts(
         }
         UseTree::Group(ug) => {
             for t in &ug.items {
-                collect_imported_ring_consts(t, int_consts, aliased_chunks, imported_tank_consts);
+                collect_imported_ring_consts(
+                    t,
+                    in_tank_mod,
+                    int_consts,
+                    aliased_chunks,
+                    imported_tank_consts,
+                    type_aliases,
+                );
             }
         }
         _ => {}
@@ -411,6 +432,8 @@ fn lower_rust_dsp_to_blood_inner(
     let mut int_consts: HashMap<String, usize> = HashMap::new();
     let mut aliased_chunks: Vec<String> = Vec::new();
     let mut imported_tank_consts: HashSet<String> = HashSet::new();
+    let mut type_aliases: HashMap<String, ValueType> = HashMap::new();
+    let mut item_type_aliases: Vec<&syn::ItemType> = Vec::new();
     let mut all_structs: Vec<&ItemStruct> = Vec::new();
     let mut target_struct: Option<&ItemStruct> = None;
     let mut pi_is_f64 = false;
@@ -434,10 +457,17 @@ fn lower_rust_dsp_to_blood_inner(
                 }
                 collect_imported_ring_consts(
                     tree,
+                    false,
                     &mut int_consts,
                     &mut aliased_chunks,
                     &mut imported_tank_consts,
+                    &mut type_aliases,
                 );
+            }
+            Item::Type(it) => {
+                if it.generics.params.is_empty() {
+                    item_type_aliases.push(it);
+                }
             }
             Item::Const(c) => {
                 if let Some(v) = eval_const_usize(&c.expr, &int_consts) {
@@ -477,6 +507,14 @@ fn lower_rust_dsp_to_blood_inner(
         )));
     }
 
+    // Resolve same-file `type Alias = ...;` declarations before structs so structs & methods
+    // can reference local aliases (while concrete structs still take priority in `ValueType::from_syn`).
+    for it in &item_type_aliases {
+        if let Some(vt) = ValueType::from_syn(&it.ty, &int_consts, &HashMap::new(), &type_aliases) {
+            type_aliases.insert(it.ident.to_string(), vt);
+        }
+    }
+
     // Collect same-file pure-value (`Copy`, zero-`Ring`) helper structs in declaration order.
     // Non-primary structs containing `Vec`/FFT/generic fields are skipped; if the primary
     // struct references them, primary field validation below declines cleanly.
@@ -497,7 +535,7 @@ fn lower_rust_dsp_to_blood_inner(
                 ok = false;
                 break;
             };
-            let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map) else {
+            let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases) else {
                 ok = false;
                 break;
             };
@@ -548,7 +586,7 @@ fn lower_rust_dsp_to_blood_inner(
                     let cty = if is_self_type(&ic.ty, &helpers[hidx].name) {
                         Some(ValueType::Elem(ElemType::Helper(hidx)))
                     } else {
-                        ValueType::from_syn(&ic.ty, &int_consts, &helper_map)
+                        ValueType::from_syn(&ic.ty, &int_consts, &helper_map, &type_aliases)
                     };
                     if let Some(vt) = cty {
                         helpers[hidx].consts.insert(cname, vt);
@@ -584,7 +622,7 @@ fn lower_rust_dsp_to_blood_inner(
                             if is_self_type(inner_ty, &helpers[hidx].name) {
                                 ptypes.push(ValueType::Elem(ElemType::Helper(hidx)));
                             } else if let Some(vt) =
-                                ValueType::from_syn(&pt.ty, &int_consts, &helper_map)
+                                ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
                             {
                                 ptypes.push(vt);
                             }
@@ -603,7 +641,9 @@ fn lower_rust_dsp_to_blood_inner(
                             helpers[hidx]
                                 .method_return_types
                                 .insert(mname.clone(), ValueType::Elem(ElemType::Helper(hidx)));
-                        } else if let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map) {
+                        } else if let Some(vt) =
+                            ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
+                        {
                             helpers[hidx].method_return_types.insert(mname.clone(), vt);
                         }
                     }
@@ -627,7 +667,7 @@ fn lower_rust_dsp_to_blood_inner(
             .as_ref()
             .ok_or_else(|| LowerError::UnsupportedConstruct("unnamed field".into()))?
             .to_string();
-        let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map) else {
+        let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases) else {
             return Err(LowerError::UnsupportedFieldType {
                 struct_name,
                 field: name,
@@ -638,6 +678,7 @@ fn lower_rust_dsp_to_blood_inner(
             let push_heap = |e: ElemType, shape: HeapFieldShape| -> Option<HeapFieldKind> {
                 match e {
                     ElemType::Ring => Some(HeapFieldKind::Ring),
+                    ElemType::F32Buf => Some(HeapFieldKind::F32Buf),
                     ElemType::BlockAllpass => Some(HeapFieldKind::BlockAllpass),
                     ElemType::DelayBank => Some(HeapFieldKind::DelayBank),
                     _ => {
@@ -705,6 +746,8 @@ fn lower_rust_dsp_to_blood_inner(
             Some("process_planar")
         } else if methods.contains_key("process_split") {
             Some("process_split")
+        } else if methods.contains_key("process_block") {
+            Some("process_block")
         } else {
             None
         };
@@ -745,13 +788,14 @@ fn lower_rust_dsp_to_blood_inner(
             )));
         }
     };
-    for req in ["new", "set_parameter", "reset"] {
+    for req in ["new", "set_parameter"] {
         if !methods.contains_key(req) {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "`impl {struct_name}` missing required method `{req}`"
             )));
         }
     }
+    let has_reset_method = methods.contains_key("reset");
     let synth_target_from_snapshot =
         !methods.contains_key("target_parameter") && methods.contains_key("control_snapshot");
     if !methods.contains_key("target_parameter") && !synth_target_from_snapshot {
@@ -785,11 +829,30 @@ fn lower_rust_dsp_to_blood_inner(
         )?
     };
     let new_fn = methods["new"];
-    let expected_extra_ctor_args = new_fn.sig.inputs.len().saturating_sub(1);
+    let first_param_is_sr = matches!(
+        new_fn.sig.inputs.first(),
+        Some(FnArg::Typed(pt))
+            if matches!(
+                ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases),
+                Some(ValueType::Elem(ElemType::F32 | ElemType::F64))
+            )
+    );
+    let ctor_takes_sample_rate =
+        first_param_is_sr && oversample_wrap.is_none() || oversample_wrap.is_some();
+    let expected_extra_ctor_args = if ctor_takes_sample_rate {
+        new_fn.sig.inputs.len().saturating_sub(1)
+    } else {
+        new_fn.sig.inputs.len()
+    };
     if config.ctor_args.len() != expected_extra_ctor_args {
         return Err(LowerError::UnsupportedConstruct(format!(
-            "`{struct_name}::new` takes {} argument(s) (sample_rate + {} extra), but `LowerConfig::ctor_args` supplied {}",
+            "`{struct_name}::new` takes {} argument(s) ({}{} extra), but `LowerConfig::ctor_args` supplied {}",
             new_fn.sig.inputs.len(),
+            if ctor_takes_sample_rate {
+                "sample_rate + "
+            } else {
+                ""
+            },
             expected_extra_ctor_args,
             config.ctor_args.len()
         )));
@@ -871,7 +934,7 @@ fn lower_rust_dsp_to_blood_inner(
                         Type::Reference(r) => &*r.elem,
                         other => other,
                     };
-                    ValueType::from_syn(inner_ty, &int_consts, &helper_map)
+                    ValueType::from_syn(inner_ty, &int_consts, &helper_map, &type_aliases)
                 }
                 _ => None,
             })
@@ -903,8 +966,15 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
     for c in &consts {
-        if let Some(vt) = ValueType::from_syn(&c.ty, &int_consts, &helper_map) {
+        if let Some(vt) = ValueType::from_syn(&c.ty, &int_consts, &helper_map, &type_aliases) {
             const_types.insert(c.ident.to_string(), vt);
+        }
+    }
+
+    // Re-resolve any same-file `type Alias = ...;` that referenced a helper struct.
+    for it in &item_type_aliases {
+        if let Some(vt) = ValueType::from_syn(&it.ty, &int_consts, &helper_map, &type_aliases) {
+            type_aliases.insert(it.ident.to_string(), vt);
         }
     }
 
@@ -913,12 +983,14 @@ fn lower_rust_dsp_to_blood_inner(
         field_types,
         helpers,
         helper_map,
+        type_aliases,
         active_helper_struct: None,
         const_types,
         int_consts,
         method_mut_self: HashMap::new(),
         method_mut_params: HashMap::new(),
         method_param_types: HashMap::new(),
+        method_slice_f32_params: HashMap::new(),
         method_return_types: HashMap::new(),
         known_methods: methods.keys().cloned().collect(),
         planar_helpers: HashMap::new(),
@@ -926,28 +998,7 @@ fn lower_rust_dsp_to_blood_inner(
         free_fn_mut_params,
         free_fn_param_types,
         free_fn_return_types: HashMap::new(),
-        var_types: HashMap::new(),
-        local_closures: HashMap::new(),
-        input_buf_bindings: HashMap::new(),
-        output_buf_bindings: HashMap::new(),
-        subslice_input_bindings: HashMap::new(),
-        subslice_output_bindings: HashMap::new(),
-        planar_subblock_pairs: HashMap::new(),
-        mut_row_slice_aliases: HashMap::new(),
-        deref_out_bindings: HashMap::new(),
-        mut_ref_aliases: HashMap::new(),
-        slice_f32_params: HashMap::new(),
-        active_opt_input_port: None,
-        active_opt_output_ports: HashMap::new(),
-        opt_single_output_buf: HashMap::new(),
-        zero_band_closures: HashSet::new(),
-        chunk4_bufs: HashMap::new(),
-        rem4_bufs: HashMap::new(),
-        chunk4_cursor: HashMap::new(),
-        local_self_vars: HashSet::new(),
-        shadowed_planar_args: HashSet::new(),
-        key_planar_active: false,
-        binding_epochs: HashMap::new(),
+        scope: FnScope::default(),
         next_binding_epoch: 1,
         next_loop_id: 0,
         in_closure_expansion: false,
@@ -961,7 +1012,8 @@ fn lower_rust_dsp_to_blood_inner(
     };
     for (name, f) in &methods {
         if *name != planar_method_name
-            && let Some(sig) = detect_planar_helper_sig(f, &ctx.int_consts, &ctx.helper_map)
+            && let Some(sig) =
+                detect_planar_helper_sig(f, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
         {
             ctx.planar_helpers.insert((*name).clone(), sig);
         }
@@ -982,6 +1034,15 @@ fn lower_rust_dsp_to_blood_inner(
                 FnArg::Receiver(_) => None,
             })
             .collect();
+        let slice_f32_flags: Vec<bool> = f
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|arg| match arg {
+                FnArg::Typed(pt) => Some(is_f32_slice_ref(&pt.ty, false)),
+                FnArg::Receiver(_) => None,
+            })
+            .collect();
         let param_tys: Vec<Option<ValueType>> = f
             .sig
             .inputs
@@ -996,6 +1057,7 @@ fn lower_rust_dsp_to_blood_inner(
                         inner_ty,
                         &ctx.int_consts,
                         &ctx.helper_map,
+                        &ctx.type_aliases,
                     ))
                 }
                 FnArg::Receiver(_) => None,
@@ -1004,15 +1066,19 @@ fn lower_rust_dsp_to_blood_inner(
         ctx.method_mut_self.insert(name.clone(), is_mut);
         ctx.method_mut_params.insert(name.clone(), mut_params);
         ctx.method_param_types.insert(name.clone(), param_tys);
+        ctx.method_slice_f32_params
+            .insert(name.clone(), slice_f32_flags);
         if let ReturnType::Type(_, ty) = &f.sig.output
-            && let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map)
+            && let Some(vt) =
+                ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
         {
             ctx.method_return_types.insert(name.clone(), vt);
         }
     }
     for f in &free_fns {
         if let ReturnType::Type(_, ty) = &f.sig.output
-            && let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map)
+            && let Some(vt) =
+                ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
         {
             ctx.free_fn_return_types.insert(f.sig.ident.to_string(), vt);
         }
@@ -1035,6 +1101,12 @@ fn lower_rust_dsp_to_blood_inner(
                     ls.method_name
                 )));
             }
+            Some(ls) if !ls.prev_is_mut && uses_ring => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "struct `{struct_name}` declares `{}(&mut self, &Self)` on a heap-owning node; heap buffer transfer requires `&mut Self` ownership swap to avoid double-free aliasing",
+                    ls.method_name
+                )));
+            }
             _ => {}
         }
     }
@@ -1049,7 +1121,7 @@ fn lower_rust_dsp_to_blood_inner(
         let valid_sig = func.sig.inputs.len() == 2
             && matches!(func.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
             && matches!(func.sig.inputs[1], FnArg::Typed(ref pt) if is_f32_slice_ref(&pt.ty, false))
-            && matches!(&func.sig.output, ReturnType::Type(_, ty) if matches!(ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map), Some(ValueType::Elem(ElemType::Bool))));
+            && matches!(&func.sig.output, ReturnType::Type(_, ty) if matches!(ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases), Some(ValueType::Elem(ElemType::Bool))));
         if !valid_sig {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "resource receiver method `{}` on `{struct_name}` must have signature `(&mut self, data: &[f32]) -> bool`",
@@ -1131,7 +1203,9 @@ fn lower_rust_dsp_to_blood_inner(
     // Emit top-level constants (scalar, fixed arrays, tuple arrays, and helper struct arrays).
     for c in &consts {
         let name = c.ident.to_string();
-        if let Some(vt) = ValueType::from_syn(&c.ty, &ctx.int_consts, &ctx.helper_map) {
+        if let Some(vt) =
+            ValueType::from_syn(&c.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+        {
             let expr_s = lower_expr(&c.expr, &mut ctx, Some(vt))?;
             writeln!(
                 out,
@@ -1232,6 +1306,7 @@ fn lower_rust_dsp_to_blood_inner(
         for (fname, kind, shape) in &heap_fields {
             let check_fn = match kind {
                 HeapFieldKind::Ring => "ring_is_valid",
+                HeapFieldKind::F32Buf => "f32_buf_is_valid",
                 HeapFieldKind::BlockAllpass => "block_allpass_is_valid",
                 HeapFieldKind::DelayBank => "delay_bank_is_valid",
             };
@@ -1276,6 +1351,7 @@ fn lower_rust_dsp_to_blood_inner(
         for (fname, kind, shape) in &heap_fields {
             let free_fn = match kind {
                 HeapFieldKind::Ring => "ring_free",
+                HeapFieldKind::F32Buf => "f32_buf_free",
                 HeapFieldKind::BlockAllpass => "block_allpass_free",
                 HeapFieldKind::DelayBank => "delay_bank_free",
             };
@@ -1328,6 +1404,13 @@ fn lower_rust_dsp_to_blood_inner(
             emit_method(name, func, &mut ctx, &mut out)?;
         }
     }
+    if !has_reset_method {
+        writeln!(
+            out,
+            "fn dsp_reset(mut __self: {struct_name}) {{\n    let _ = __self\n}}\n"
+        )
+        .unwrap();
+    }
     if synth_target_from_snapshot {
         let snap_len = match ctx.method_return_types.get("control_snapshot") {
             Some(ValueType::Array(ElemType::F32, n)) => *n,
@@ -1355,6 +1438,7 @@ fn lower_rust_dsp_to_blood_inner(
         resolved_meter,
         has_latency_method,
         uses_ring,
+        ctor_takes_sample_rate,
         oversample_wrap,
         live_state_transfer,
         &mut out,
