@@ -11,6 +11,9 @@ const RING_MAX_DELAY_CAP: u64 = 0x3fff_0000u64
 const LN_2_F32: f32 = 0.6931471805599453f32
 const LOG2_E_F32: f32 = 1.4426950408889634f32
 const FRAC_PI_2_F32: f32 = 1.5707963267948966f32
+const PI_F64: f64 = 3.14159265358979323846
+const TAU_F64: f64 = 6.28318530717958647692
+const SQRT_2_F64: f64 = 1.41421356237309504880
 
 @inline fn is_finite_f32(x: f32) -> bool { (x - x) == 0.0f32 }
 @inline fn abs_f32(x: f32) -> f32 { if x < 0.0f32 { 0.0f32 - x } else { x } }
@@ -28,6 +31,43 @@ const FRAC_PI_2_F32: f32 = 1.5707963267948966f32
 @inline fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
 @inline fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x > hi { hi } else { x } }
 @inline fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline fn clamp_u32(x: u32, lo: u32, hi: u32) -> u32 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+@inline
+fn wrap_unit_f32(p_in: f32) -> f32 {
+    let p: f32 = p_in
+    if p >= 1.0f32 {
+        p = p - 1.0f32
+        if p >= 1.0f32 {
+            p = p - std.f32.floor(p)
+        }
+    } else if p < 0.0f32 {
+        p = p + 1.0f32
+        if p < 0.0f32 {
+            p = p - std.f32.floor(p)
+        }
+    }
+    p
+}
+
+@inline
+fn fast_sin_unit(p_in: f32) -> f32 {
+    let p: f32 = wrap_unit_f32(p_in)
+    let u: f32 = 4.0f32 * p
+    if u > 3.0f32 {
+        u = u - 4.0f32
+    } else if u > 1.0f32 {
+        u = 2.0f32 - u
+    }
+    let u2: f32 = u * u
+    u * (FRAC_PI_2_F32 + u2 * (-0.6459641f32 + u2 * (0.0796926f32 - u2 * 0.0046818f32)))
+}
+
+@inline
+fn flush_denormal(x: f32) -> f32 {
+    if abs_f32(x) < 1.0e-20f32 { 0.0f32 } else { x }
+}
 
 @inline @overflow(wrap)
 fn sat_add_u64(a: u64, b: u64) -> u64 {

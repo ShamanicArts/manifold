@@ -21,6 +21,7 @@ syn = { version = "2", features = ["full"], optional = true }
 [dev-dependencies]
 manifold-core = { version = "0.2.43", path = "../manifold-core", default-features = false }
 manifold-pack-fx = { version = "0.2.43", path = "../manifold-pack-fx", default-features = false }
+manifold-pack-synth = { version = "0.2.43", path = "../manifold-pack-synth", default-features = false }
 
 [[example]]
 name = "lower_pack_fx"

@@ -2460,8 +2460,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             pkg.lib_blood
         );
         assert!(
-            pkg.lib_blood.contains("while __zi < 2u64"),
-            "unequal `.zip()` must iterate min(4, 2) = 2 times"
+            pkg.lib_blood.contains("while __zi_2 < 2u64"),
+            "unequal `.zip()` must iterate min(4, 2) = 2 times with a collision-free counter\n{}",
+            pkg.lib_blood
         );
         assert!(
             pkg.lib_blood
@@ -2938,5 +2939,119 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                 &out_r[..4]
             );
         }
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn lower_copy_helper_structs_and_multi_output_synth_generator() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        // 1. StereoWidener: same-file Copy helper structs (`HpCoeffs`, `HpStage`) + f64 PI/SQRT_2 + fold
+        let sw_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/stereo_widener.rs"))
+                .expect("read stereo_widener.rs");
+        let sw_rust = manifold_pack_fx::pack::stereo_widener_factory();
+        let sw_pkg = lower_rust_dsp_to_blood(
+            &sw_src,
+            &LowerConfig {
+                package_name: "lowered_stereo_widener",
+                struct_name: Some("StereoWidener"),
+                spec: sw_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 3]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: Some("correlation"),
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower stereo_widener.rs");
+        assert!(sw_pkg.lib_blood.contains("pub struct HpCoeffs"));
+        assert!(sw_pkg.lib_blood.contains("pub struct HpStage"));
+        assert!(sw_pkg.lib_blood.contains("fn h_HpCoeffs_butterworth_hp2"));
+        assert!(sw_pkg.lib_blood.contains("fn h_HpStage_tick"));
+        assert!(sw_pkg.lib_blood.contains("PI_F64"));
+
+        // 2. ReverseDelay: same-file Copy `Grain` struct + `let Some(&(low, high)) = LIMITS.get(...) else`
+        //    + mutable helper loop writeback on `continue` + `Ring::read_int` + `fast_sin_unit`
+        let rd_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/reverse_delay.rs"))
+                .expect("read reverse_delay.rs");
+        let rd_rust = manifold_pack_fx::pack::reverse_delay_factory();
+        let rd_pkg = lower_rust_dsp_to_blood(
+            &rd_src,
+            &LowerConfig {
+                package_name: "lowered_reverse_delay",
+                struct_name: Some("ReverseDelay"),
+                spec: rd_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 4]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Seconds(4.0),
+            },
+        )
+        .expect("lower reverse_delay.rs");
+        assert!(rd_pkg.lib_blood.contains("pub struct Grain"));
+        assert!(rd_pkg.lib_blood.contains("const LIMITS: [(f32, f32); 4]"));
+        assert!(rd_pkg.lib_blood.contains("fast_sin_unit("));
+        assert!(rd_pkg.lib_blood.contains("ring_read_int("));
+        assert!(rd_pkg.lib_blood.contains("continue"));
+
+        // 3. ChaosOsc: 0 audio inputs (generator) + [Audio, Control] dual output + infinite tail
+        let co_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/chaos_osc.rs"))
+                .expect("read chaos_osc.rs");
+        let co_rust = manifold_pack_synth::pack::chaos_osc_factory();
+        let co_pkg = lower_rust_dsp_to_blood(
+            &co_src,
+            &LowerConfig {
+                package_name: "lowered_chaos_osc",
+                struct_name: Some("ChaosOsc"),
+                spec: co_rust.spec(),
+                ctor_args: vec![],
+                meter_method: None,
+                tail: LowerTailSpec::Infinite,
+            },
+        )
+        .expect("lower chaos_osc.rs");
+        assert!(co_pkg.lib_blood.contains("pub struct ChaosOsc"));
+        assert!(co_pkg.lib_blood.contains("0xffff_ffffu32"));
+        assert!(co_pkg.lib_blood.contains("else if p == 1u64 && ch == 0u64"));
+        assert!(co_pkg.lib_blood.contains("if !cv_out.is_null()"));
+
+        // 4. Reject mismatched generator/output port shapes cleanly (e.g. [Audio, Audio] outputs)
+        let bad_out_spec = CustomNodeSpec {
+            type_id: "test/two-audio-out".into(),
+            display_name: "Two Audio Out".into(),
+            version: "0.1.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::audio("out1"), CustomPortSpec::audio("out2")],
+            parameters: vec![],
+        };
+        assert!(matches!(
+            lower_rust_dsp_to_blood(
+                &co_src,
+                &LowerConfig {
+                    package_name: "bad_out",
+                    struct_name: Some("ChaosOsc"),
+                    spec: &bad_out_spec,
+                    ctor_args: vec![],
+                    meter_method: None,
+                    tail: LowerTailSpec::Infinite,
+                }
+            ),
+            Err(LowerError::UnsupportedConstruct(_))
+        ));
     }
 }

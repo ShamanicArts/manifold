@@ -1,6 +1,7 @@
-//! Multi-node `manifold-pack-fx` Rust-DSP → Blood sweep + Step 2 Equivalence Oracle.
+//! Multi-node `manifold-pack-fx` + `manifold-pack-synth` Rust-DSP → Blood sweep + Equivalence Oracle.
 //!
-//! Takes 9 REAL, unmodified production Rust files straight from `crates/manifold-pack-fx/src/`:
+//! Takes 12 REAL, unmodified production Rust files straight from `crates/manifold-pack-fx/src/`
+//! and `crates/manifold-pack-synth/src/`:
 //!   1. `mid_side.rs`          (`manifold/mid-side` — pure linear stereo DSP)
 //!   2. `noise_gate.rs`        (`manifold/noise-gate` — hysteresis + sidechain + dB meter)
 //!   3. `transient_shaper.rs`  (`manifold/transient-shaper` — `[f32; 4]` arrays + `fast_exp2` + dual envelopes)
@@ -9,7 +10,10 @@
 //!   6. `comb.rs`              (`manifold/comb` — 4 `Ring` delay lines + `Clock` + `SleepGate`)
 //!   7. `stereo_delay.rs`      (`manifold/stereo-delay` — 16-param stereo delay + `Ring` + `DcBlocker` + `soft_ceiling` + ducking + ping-pong)
 //!   8. `bitcrusher.rs`        (`manifold/bit-crusher` — bit/rate reduction + dual-input sidechain logic modes)
-//!   9. `convolver.rs`         (`manifold/convolver` — FFT/partitioned convolution → cleanly declined → KeepRust)
+//!   9. `stereo_widener.rs`    (`manifold/stereo-widener` — same-file `Copy` helper structs `HpCoeffs` + `HpStage` LR4 bass-mono + correlation meter)
+//!  10. `reverse_delay.rs`     (`manifold/reverse-delay` — same-file `Copy` `Grain` struct + `Ring` + `fast_sin_unit` + `let ... else`)
+//!  11. `chaos_osc.rs`         (`manifold/chaos-osc` — 0-input synth generator + `[Audio, Control]` dual output + RK2 Lorenz/Rössler/Chua/Rungler)
+//!  12. `convolver.rs`         (`manifold/convolver` — FFT/partitioned convolution → cleanly declined → KeepRust)
 //!
 //! For each lowered node:
 //!   - Emits standalone Blood `manifold-node-v1` package with `@overflow(wrap)` and `@budget(max_heap_allocs: 0)`
@@ -436,7 +440,78 @@ fn main() {
         &mut manifest,
     );
 
-    // 9. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 9. manifold/stereo-widener (same-file Copy helper structs HpCoeffs + HpStage + correlation meter)
+    let sw_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/stereo_widener.rs"))
+            .unwrap();
+    let sw_rust = manifold_pack_fx::pack::stereo_widener_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/stereo_widener.rs",
+        &sw_src,
+        &LowerConfig {
+            package_name: "lowered_stereo_widener",
+            struct_name: Some("StereoWidener"),
+            spec: sw_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 3]".into(),
+                clamp_range: None,
+            }],
+            meter_method: Some("correlation"),
+            tail: LowerTailSpec::Zero,
+        },
+        &sw_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 10. manifold/reverse-delay (same-file Copy Grain struct + Ring + fast_sin_unit + let-else)
+    let rd_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/reverse_delay.rs")).unwrap();
+    let rd_rust = manifold_pack_fx::pack::reverse_delay_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/reverse_delay.rs",
+        &rd_src,
+        &LowerConfig {
+            package_name: "lowered_reverse_delay",
+            struct_name: Some("ReverseDelay"),
+            spec: rd_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 4]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Seconds(4.0),
+        },
+        &rd_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 11. manifold/chaos-osc (0-input synth generator + [Audio, Control] dual output + infinite tail)
+    let co_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/chaos_osc.rs")).unwrap();
+    let co_rust = manifold_pack_synth::pack::chaos_osc_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/chaos_osc.rs",
+        &co_src,
+        &LowerConfig {
+            package_name: "lowered_chaos_osc",
+            struct_name: Some("ChaosOsc"),
+            spec: co_rust.spec(),
+            ctor_args: vec![],
+            meter_method: None,
+            tail: LowerTailSpec::Infinite,
+        },
+        &co_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 12. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
