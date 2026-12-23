@@ -2695,12 +2695,35 @@ pub(super) fn lower_method_call(
                     if expr_ident_name(a).as_deref() == Some("None") {
                         arg_list.push("std.ffi.Ptr.null<f32>()".to_string());
                         arg_list.push("std.ffi.Ptr.null<f32>()".to_string());
-                    } else if let Some((il, ir, _len_opt)) = extract_pair(a, false, ctx) {
-                        arg_list.push(il);
-                        arg_list.push(ir);
                     } else {
-                        ok = false;
-                        break;
+                        let unwrapped = match a {
+                            syn::Expr::Call(syn::ExprCall { func, args, .. })
+                                if args.len() == 1
+                                    && matches!(
+                                        &**func,
+                                        Expr::Path(ExprPath { path, .. })
+                                            if path
+                                                .segments
+                                                .last()
+                                                .is_some_and(|s| s.ident == "Some")
+                                    ) =>
+                            {
+                                &args[0]
+                            }
+                            other => other,
+                        };
+                        if let Some((il, ir, len_opt)) = extract_pair(unwrapped, false, ctx) {
+                            if let Some(l) = len_opt {
+                                len_vars.push(format!(
+                                    "(if !{il}.is_null() {{ {l} }} else {{ frames }})"
+                                ));
+                            }
+                            arg_list.push(il);
+                            arg_list.push(ir);
+                        } else {
+                            ok = false;
+                            break;
+                        }
                     }
                 }
                 PlanarHelperParamKind::OutputStereo => {
@@ -2730,10 +2753,11 @@ pub(super) fn lower_method_call(
             }
         }
         if ok {
-            let frames_arg = match len_vars.as_slice() {
-                [] => "frames".to_string(),
-                [a] => a.clone(),
-                [a, b, ..] => format!("min_u64({a}, {b})"),
+            let frames_arg = if let Some((first, rest)) = len_vars.split_first() {
+                rest.iter()
+                    .fold(first.clone(), |acc, x| format!("min_u64({acc}, {x})"))
+            } else {
+                "frames".to_string()
             };
             arg_list.push(frames_arg);
             if lets.is_empty() {

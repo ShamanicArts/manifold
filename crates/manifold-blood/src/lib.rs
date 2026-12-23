@@ -6191,4 +6191,260 @@ impl WaveIOk {
             ok_pkg.lib_blood
         );
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round9_audit_regressions() {
+        use crate::lowerer::{LowerConfig, lower_rust_dsp_to_blood};
+        let dual_spec = CustomNodeSpec {
+            type_id: "test/round9".into(),
+            display_name: "Round 9 Regressions".into(),
+            version: "0.1.0".into(),
+            inputs: vec![
+                CustomPortSpec::audio("audio"),
+                CustomPortSpec::audio("insert"),
+            ],
+            outputs: vec![CustomPortSpec::audio("out"), CustomPortSpec::audio("send")],
+            parameters: vec![CustomParamSpec {
+                id: 0,
+                name: "gain".into(),
+                label: "Gain".into(),
+                min: 0.0,
+                max: 2.0,
+                default: 1.0,
+                unit: String::new(),
+                discrete: false,
+            }],
+        };
+
+        // P0 #1a: `continue` inside unrolled Pattern 0c (`send.iter_mut().zip(&wet)`) must fail closed.
+        let p0_1a = r#"
+pub struct UnrolledSendContinue { gain: f32 }
+impl UnrolledSendContinue {
+    pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.gain) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        _insert: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        mut send: Option<[&mut [f32]; 2]>,
+    ) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let wet: [[f32; 32]; 2] = [[0.0; 32]; 2];
+        if let Some(send) = &mut send {
+            for (side, w) in send.iter_mut().zip(&wet) {
+                if w[0] == 0.0 { continue; }
+                side.fill(0.0);
+            }
+        }
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        let err_1a = lower_rust_dsp_to_blood(
+            p0_1a,
+            &LowerConfig {
+                struct_name: Some("UnrolledSendContinue"),
+                ..LowerConfig::for_spec("lowered_r9_1a", &dual_spec)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err_1a.contains("unrolled optional stereo output zip"),
+            "unexpected error for P0 #1a: {err_1a}"
+        );
+
+        // P0 #1b: `break` inside unrolled Pattern 0e (`self.pre.iter_mut().zip(&mut rows).zip(input)`) must fail closed.
+        let p0_1b = r#"
+pub struct UnrolledTripleBreak { pre: [f32; 2] }
+impl UnrolledTripleBreak {
+    pub fn new(_sr: f32) -> Self { Self { pre: [0.0; 2] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        _insert: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        _send: Option<[&mut [f32]; 2]>,
+    ) {
+        let [ol, or] = output; let frames = ol.len().min(or.len());
+        let mut rows: [[f32; 32]; 2] = [[0.0; 32]; 2];
+        for ((p, r), dry) in self.pre.iter_mut().zip(&mut rows).zip(input) {
+            if *p == 0.0 { break; }
+            r[0] = dry[0];
+        }
+        for i in 0..frames { ol[i] = rows[0][0]; or[i] = rows[1][0]; }
+    }
+}
+"#;
+        let err_1b = lower_rust_dsp_to_blood(
+            p0_1b,
+            &LowerConfig {
+                struct_name: Some("UnrolledTripleBreak"),
+                ..LowerConfig::for_spec("lowered_r9_1b", &dual_spec)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err_1b.contains("unrolled stereo triple-zip"),
+            "unexpected error for P0 #1b: {err_1b}"
+        );
+
+        // P0 #3: `get_disjoint_mut` on empty `outer_n == 0` array must fail closed.
+        let p0_3_empty = r#"
+pub struct EmptyDisjoint { gain: f32 }
+impl EmptyDisjoint {
+    pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.gain) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        _insert: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        _send: Option<[&mut [f32]; 2]>,
+    ) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let mut rows: [[f64; 4]; 0] = [];
+        let [r0] = rows.get_disjoint_mut([0]).unwrap();
+        r0[0] = 1.0;
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        let err_3 = lower_rust_dsp_to_blood(
+            p0_3_empty,
+            &LowerConfig {
+                struct_name: Some("EmptyDisjoint"),
+                ..LowerConfig::for_spec("lowered_r9_3e", &dual_spec)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err_3.contains("empty `Array2D`"),
+            "unexpected error for P0 #3 empty: {err_3}"
+        );
+
+        // P1 #5: Fixed-array `copy_from_slice` on heap-owning elements must fail closed.
+        let p1_5_heap_copy = r#"
+pub struct HeapArrCopy { a: [Vec<f32>; 2], b: [Vec<f32>; 2] }
+impl HeapArrCopy {
+    pub fn new(_sr: f32) -> Self {
+        Self { a: [vec![0.0; 4], vec![0.0; 4]], b: [vec![0.0; 4], vec![0.0; 4]] }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) { self.a.copy_from_slice(&self.b); }
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        _insert: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        _send: Option<[&mut [f32]; 2]>,
+    ) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        let err_5 = lower_rust_dsp_to_blood(
+            p1_5_heap_copy,
+            &LowerConfig {
+                struct_name: Some("HeapArrCopy"),
+                ..LowerConfig::for_spec("lowered_r9_5", &dual_spec)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err_5.contains("copy_from_slice") && err_5.contains("heap-owning"),
+            "unexpected error for P1 #5: {err_5}"
+        );
+
+        // Positive regression: P0 #2 (`get_mut` with `else`), P0 #3 (typed `f64` `get_disjoint_mut` +
+        // read inference), P0 #4 (3-port `min_u64` fold + null-guarded `OptInputStereo` length + `Some`),
+        // P1 #6 (`subslice_output_bindings` `as_chunks_mut::<4>()`).
+        let ok_src = r#"
+use manifold_node::simd::Simd4;
+pub struct Round9Ok { gain: f32 }
+impl Round9Ok {
+    pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.gain) }
+    pub fn reset(&mut self) {}
+    fn helper(&mut self, dry: [&[f32]; 2], ins: Option<[&[f32]; 2]>, out: [&mut [f32]; 2]) {
+        let [ol, or] = out;
+        let frames = ol.len().min(or.len());
+        for i in 0..frames {
+            let add = if let Some(ins) = ins { ins[0][i] } else { 0.0 };
+            ol[i] = dry[0][i] + add;
+            or[i] = dry[1][i];
+        }
+    }
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        insert: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        _send: Option<[&mut [f32]; 2]>,
+    ) {
+        let [out_l, out_r] = output;
+        let frames = out_l.len().min(out_r.len());
+        let mut rows_f64: [[f64; 4]; 2] = [[0.0; 4]; 2];
+        let [r0, r1] = rows_f64.get_disjoint_mut([0, 1]).unwrap();
+        r0[0] = 1.5;
+        r1[0] += 2.5;
+        let x: f64 = r0[0].max(r1[0]);
+        let dry = [&input[0][0..frames], &input[1][0..frames]];
+        let ins_sub = insert.map(|p| [&p[0][0..frames], &p[1][0..frames]]);
+        let outs = [&mut out_l[0..frames], &mut out_r[0..frames]];
+        self.helper(dry, ins_sub, outs);
+        self.helper(dry, Some(dry), outs);
+        if let Some(side) = out_l.get_mut(0..frames) {
+            let (oc, orem) = side.as_chunks_mut::<4>();
+            let (ic, irem) = input[0].as_chunks::<4>();
+            for (o, i4) in oc.iter_mut().zip(ic.iter()) {
+                (Simd4::load(i4) + Simd4::splat(x as f32)).store(o);
+            }
+            for (s, &v) in orem.iter_mut().zip(irem.iter()) {
+                *s = v;
+            }
+        } else {
+            out_l.fill(0.0);
+        }
+    }
+}
+"#;
+        let ok_pkg = lower_rust_dsp_to_blood(
+            ok_src,
+            &LowerConfig {
+                struct_name: Some("Round9Ok"),
+                ..LowerConfig::for_spec("lowered_r9_ok", &dual_spec)
+            },
+        )
+        .expect("lower Round9Ok");
+        assert!(
+            ok_pkg.lib_blood.contains("rows_f64[__gdm_")
+                && ok_pkg.lib_blood.contains("] = 1.5\n")
+                && ok_pkg.lib_blood.contains("] += 2.5\n")
+                && ok_pkg.lib_blood.contains("max_f64(rows_f64[__gdm_")
+                && ok_pkg
+                    .lib_blood
+                    .contains("} else {\n            fill_buf(out_l, frames, 0.0f32)")
+                && ok_pkg.lib_blood.contains("min_u64(min_u64(__sbn_")
+                && ok_pkg.lib_blood.contains("if !__sbl_")
+                && ok_pkg.lib_blood.contains("__gmp_"),
+            "Round 9 P0 #2/#3/#4 + P1 #6 lowering mismatch:\n{}",
+            ok_pkg.lib_blood
+        );
+    }
 }
