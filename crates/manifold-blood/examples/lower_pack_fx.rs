@@ -1339,7 +1339,63 @@ fn main() {
         &mut manifest,
     );
 
-    // 43. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 43. manifold/limiter (4x ITU-R BS.1770 true-peak lookahead brickwall limiter + PDC + GR meter)
+    let lim_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/limiter.rs")).unwrap();
+    let lim_rust = manifold_pack_fx::pack::limiter_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/limiter.rs",
+        &lim_src,
+        &LowerConfig {
+            struct_name: Some("Limiter"),
+            ctor_method: Some("with_options"),
+            ctor_args: vec![
+                CtorArgBinding {
+                    config_key: None,
+                    default_blood: "fn_defaults()".into(),
+                    blood_type: "[f32; 5]".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: Some("lookaheadMs".into()),
+                    default_blood: "2.0f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: Some("truePeak".into()),
+                    default_blood: "true".into(),
+                    blood_type: "bool".into(),
+                    clamp_range: None,
+                },
+            ],
+            meter_method: Some("gain_reduction_db"),
+            ..LowerConfig::for_factory("lowered_limiter", &lim_rust)
+        },
+        &lim_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 44. manifold/bowed-string (Helmholtz stick-slip waveguide bowed string + MIDI + 2x decimation)
+    let bow_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/bowed_string.rs"))
+            .unwrap();
+    let bow_rust = manifold_pack_synth::pack::bowed_string_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/bowed_string.rs",
+        &bow_src,
+        &LowerConfig {
+            struct_name: Some("BowedString"),
+            tail: LowerTailSpec::Infinite,
+            ..LowerConfig::for_factory("lowered_bowed_string", &bow_rust)
+        },
+        &bow_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 45. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

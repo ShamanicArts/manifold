@@ -1949,6 +1949,18 @@ pub(super) fn lower_method_call(
                     "dynamic `Vec<f32>` method `.{bad}()` is unsupported on RT-fixed `F32Buf`"
                 )));
             }
+            (ElemType::U64Buf, "fill") if mc.args.len() == 1 => {
+                let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                return Ok(format!("u64_buf_fill({recv}, {v})"));
+            }
+            (ElemType::U64Buf, "len") if mc.args.is_empty() => {
+                return Ok(format!("{recv}.len"));
+            }
+            (ElemType::U64Buf, bad) => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "dynamic `Vec<u64>` method `.{bad}()` is unsupported on RT-fixed `U64Buf`"
+                )));
+            }
             (ElemType::BlockAllpass, "len") => return Ok(format!("block_allpass_len({recv})")),
             (ElemType::BlockAllpass, "is_empty") => {
                 return Ok(format!("block_allpass_is_empty({recv})"));
@@ -2510,6 +2522,16 @@ pub(super) fn lower_method_call(
         "atan" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("std.f64.atan({recv})")),
             _ => Ok(format!("std.f32.atan({recv})")),
+        },
+        "atan2" if mc.args.len() == 1 => match recv_scalar {
+            Some(ElemType::F64) => {
+                let x = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
+                Ok(format!("std.f64.atan2({recv}, {x})"))
+            }
+            _ => {
+                let x = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                Ok(format!("std.f32.atan2({recv}, {x})"))
+            }
         },
         "tan" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("std.f64.tan({recv})")),

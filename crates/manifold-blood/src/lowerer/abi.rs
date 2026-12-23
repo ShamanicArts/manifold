@@ -164,8 +164,18 @@ pub(super) fn emit_helper_method(
         }
     };
 
+    let helper_owns_heap = ctx.helpers[hidx].owns_heap;
+    let is_helper_ctor = matches!(&func.sig.output, ReturnType::Type(_, ty) if is_self_type(ty, &hname))
+        && func
+            .sig
+            .inputs
+            .first()
+            .is_none_or(|a| !matches!(a, FnArg::Receiver(_)));
     ctx.current_fn_ret_ty = ret_ty;
-    let needs_clause = if has_slice_io {
+    ctx.in_ctor = is_helper_ctor;
+    let needs_clause = if helper_owns_heap && is_helper_ctor {
+        " needs { RtMem, std.Unsafe }"
+    } else if has_slice_io || helper_owns_heap {
         " needs { std.Unsafe }"
     } else {
         ""
@@ -216,16 +226,19 @@ pub(super) fn emit_method(
         };
         let saved_port_plan = ctx.port_plan.clone();
         if let Some(ref in_param) = sig.in_param
-            && let Some(inp) = ctx.port_plan.inputs.first_mut()
+            && let Some(inp) = ctx.port_plan.inputs.iter_mut().find(|p| p.chan_count == 2)
         {
             inp.rust_param = in_param.clone();
+            inp.blood_ptrs = vec!["in_l".to_string(), "in_r".to_string()];
         }
         if let Some(ref out_param) = sig.out_param
-            && let Some(outp) = ctx.port_plan.outputs.first_mut()
+            && let Some(outp) = ctx.port_plan.outputs.iter_mut().find(|p| p.chan_count == 2)
         {
             outp.rust_param = out_param.clone();
+            outp.blood_ptrs = vec!["out_l".to_string(), "out_r".to_string()];
         }
         ctx.current_fn_is_process_planar = true;
+        ctx.current_fn_ret_ty = ret_ty;
         ctx.input_buf_bindings.clear();
         ctx.output_buf_bindings.clear();
         let mut params = Vec::new();
@@ -348,9 +361,15 @@ pub(super) fn emit_method(
         }
     };
 
+    let is_ctor_fn = matches!(&func.sig.output, ReturnType::Type(_, ty) if is_self_type(ty, &ctx.struct_name))
+        && func
+            .sig
+            .inputs
+            .first()
+            .is_none_or(|a| !matches!(a, FnArg::Receiver(_)));
     ctx.current_fn_ret_ty = ret_ty;
-    ctx.in_ctor = name == "new";
-    let needs_clause = if ctx.uses_ring && name == "new" {
+    ctx.in_ctor = is_ctor_fn;
+    let needs_clause = if ctx.uses_ring && is_ctor_fn {
         " needs { RtMem, std.Unsafe }"
     } else if has_slice_f32_param
         || (ctx.uses_ring && !matches!(name, "set_parameter" | "target_parameter"))
@@ -771,7 +790,20 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         let vname = format!("arg_{idx}");
         if let Some(key) = &binding.config_key {
             let def_f32 = binding.default_blood.clone();
-            if let Some((lo, hi)) = binding.clamp_range {
+            if binding.blood_type == "bool" {
+                let def_num = if def_f32 == "true" {
+                    "1.0f32"
+                } else if def_f32 == "false" {
+                    "0.0f32"
+                } else {
+                    def_f32.as_str()
+                };
+                writeln!(
+                    ctor_setup,
+                    "        let {vname}: bool = parse_json_f32(cfg_ptr, clen, {key:?}, {def_num}) >= 0.5f32"
+                )
+                .unwrap();
+            } else if let Some((lo, hi)) = binding.clamp_range {
                 if binding.blood_type == "u32" {
                     writeln!(
                         ctor_setup,
@@ -803,6 +835,7 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         ctor_call_args.push(vname);
     }
 
+    let ctor_fn_name = format!("dsp_{}", config.ctor_method.unwrap_or("new"));
     let _ = uses_ring;
     let create_provide = "provide { RtMem, std.Unsafe }";
 
@@ -1688,7 +1721,7 @@ pub fn manifold_node_create(
         let clen: u64 = cfg_len.to_u64()
         let _ = clen
         let _ = cfg_ptr
-{ctor_setup}        let dsp: {struct_name} = dsp_new({ctor_args})
+{ctor_setup}        let dsp: {struct_name} = {ctor_fn_name}({ctor_args})
         if !dsp_is_valid(dsp) {{
             dsp_drop(mut dsp)
             RtMem.free(raw_ptr, std.ffi.CSize.from_u64(total_bytes))
@@ -1861,7 +1894,7 @@ test "auto-lowered {struct_name} enforces @budget(max_heap_allocs: 0, max_buffer
         while i < 128u64 {{
 {budget_init_loop}            i += 1u64
         }}
-        let dsp: {struct_name} = dsp_new({test_ctor_args})
+        let dsp: {struct_name} = {ctor_fn_name}({test_ctor_args})
 {budget_inst_setup}{budget_const_casts}        zero_alloc_budget_check({budget_test_call_s})
 {budget_asserts}{budget_drop_line}
     }}

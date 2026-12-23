@@ -131,6 +131,8 @@ pub struct LowerResourceSpec {
 pub struct LowerConfig<'a> {
     pub package_name: &'a str,
     pub struct_name: Option<&'a str>,
+    /// Optional associated constructor method name on the struct (defaults to `"new"`).
+    pub ctor_method: Option<&'a str>,
     pub spec: &'a CustomNodeSpec,
     /// Extra arguments after `sample_rate` passed to `Struct::new(sample_rate, ...)`.
     pub ctor_args: Vec<CtorArgBinding>,
@@ -156,6 +158,7 @@ impl<'a> LowerConfig<'a> {
         Self {
             package_name,
             struct_name: None,
+            ctor_method: None,
             spec: factory.spec(),
             ctor_args: Vec::new(),
             meter_method: None,
@@ -172,6 +175,7 @@ impl<'a> LowerConfig<'a> {
         Self {
             package_name,
             struct_name: None,
+            ctor_method: None,
             spec,
             ctor_args: Vec::new(),
             meter_method: None,
@@ -234,8 +238,10 @@ pub(super) struct LiveStateTransferSpec<'a> {
 enum HeapFieldKind {
     Ring,
     F32Buf,
+    U64Buf,
     BlockAllpass,
     DelayBank,
+    Helper(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -539,7 +545,12 @@ fn lower_rust_dsp_to_blood_inner(
                 ok = false;
                 break;
             };
-            if vt.contains_ring() {
+            let allowed_heap = matches!(
+                vt,
+                ValueType::Elem(ElemType::F32Buf | ElemType::U64Buf)
+                    | ValueType::Elem(ElemType::Helper(_))
+            );
+            if vt.contains_heap(&helpers) && !allowed_heap {
                 ok = false;
                 break;
             }
@@ -550,7 +561,9 @@ fn lower_rust_dsp_to_blood_inner(
         if ok {
             let idx = helpers.len();
             let hname = hs.ident.to_string();
-            let has_default = struct_derives_default(hs)
+            let owns_heap = h_fields.iter().any(|(_, vt)| vt.contains_heap(&helpers));
+            let has_default = !owns_heap
+                && struct_derives_default(hs)
                 && h_fields
                     .iter()
                     .all(|(_, vt)| vt.default_zero_blood(&helpers).is_some());
@@ -560,6 +573,7 @@ fn lower_rust_dsp_to_blood_inner(
                 fields: h_fields,
                 field_types: h_field_types,
                 has_default,
+                owns_heap,
                 consts: HashMap::new(),
                 method_mut_self: HashMap::new(),
                 method_param_types: HashMap::new(),
@@ -674,32 +688,33 @@ fn lower_rust_dsp_to_blood_inner(
                 ty: type_summary(ty),
             });
         };
-        if vt.contains_ring() {
-            let push_heap = |e: ElemType, shape: HeapFieldShape| -> Option<HeapFieldKind> {
+        if vt.contains_heap(&helpers) {
+            let push_heap = |e: ElemType| -> Option<HeapFieldKind> {
                 match e {
                     ElemType::Ring => Some(HeapFieldKind::Ring),
                     ElemType::F32Buf => Some(HeapFieldKind::F32Buf),
+                    ElemType::U64Buf => Some(HeapFieldKind::U64Buf),
                     ElemType::BlockAllpass => Some(HeapFieldKind::BlockAllpass),
                     ElemType::DelayBank => Some(HeapFieldKind::DelayBank),
-                    _ => {
-                        let _ = shape;
-                        None
+                    ElemType::Helper(hidx) if helpers[hidx].owns_heap => {
+                        Some(HeapFieldKind::Helper(hidx))
                     }
+                    _ => None,
                 }
             };
             match vt {
                 ValueType::Elem(e) => {
-                    if let Some(k) = push_heap(e, HeapFieldShape::Scalar) {
+                    if let Some(k) = push_heap(e) {
                         heap_fields.push((name.clone(), k, HeapFieldShape::Scalar));
                     }
                 }
                 ValueType::Array(e, n) => {
-                    if let Some(k) = push_heap(e, HeapFieldShape::Arr1D(n)) {
+                    if let Some(k) = push_heap(e) {
                         heap_fields.push((name.clone(), k, HeapFieldShape::Arr1D(n)));
                     }
                 }
                 ValueType::Array2D(e, m, n) => {
-                    if let Some(k) = push_heap(e, HeapFieldShape::Arr2D(m, n)) {
+                    if let Some(k) = push_heap(e) {
                         heap_fields.push((name.clone(), k, HeapFieldShape::Arr2D(m, n)));
                     }
                 }
@@ -788,7 +803,8 @@ fn lower_rust_dsp_to_blood_inner(
             )));
         }
     };
-    for req in ["new", "set_parameter"] {
+    let ctor_method_name = config.ctor_method.unwrap_or("new");
+    for req in [ctor_method_name, "set_parameter"] {
         if !methods.contains_key(req) {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "`impl {struct_name}` missing required method `{req}`"
@@ -796,7 +812,27 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
     let has_reset_method = methods.contains_key("reset");
-    let has_send_event_method = methods.contains_key("send_event");
+    let has_send_event_method = if let Some(se_fn) = methods.get("send_event") {
+        let valid_sig = se_fn.sig.inputs.len() == 2
+            && matches!(se_fn.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(
+                se_fn.sig.inputs[1],
+                FnArg::Typed(ref pt)
+                    if matches!(
+                        ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases),
+                        Some(ValueType::Elem(ElemType::EventKind))
+                    )
+            )
+            && matches!(se_fn.sig.output, ReturnType::Default);
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::send_event` must have signature `(&mut self, event: EventKind)`"
+            )));
+        }
+        true
+    } else {
+        false
+    };
     if config
         .spec
         .inputs
@@ -840,7 +876,7 @@ fn lower_rust_dsp_to_blood_inner(
             planar_method_name,
         )?
     };
-    let new_fn = methods["new"];
+    let new_fn = methods[ctor_method_name];
     let first_param_sr_elem = match new_fn.sig.inputs.first() {
         Some(FnArg::Typed(pt)) => {
             let pname = match &*pt.pat {
@@ -1284,6 +1320,58 @@ fn lower_rust_dsp_to_blood_inner(
             )
             .unwrap();
         }
+        if ctx.helpers[hidx].owns_heap {
+            writeln!(out, "fn h_{hname}_is_valid(s: {hname}) -> bool {{").unwrap();
+            for (fname, fty) in &hfields {
+                match *fty {
+                    ValueType::Elem(ElemType::F32Buf) => {
+                        writeln!(
+                            out,
+                            "    if !f32_buf_is_valid(s.{fname}) {{ return false }}"
+                        )
+                        .unwrap();
+                    }
+                    ValueType::Elem(ElemType::U64Buf) => {
+                        writeln!(
+                            out,
+                            "    if !u64_buf_is_valid(s.{fname}) {{ return false }}"
+                        )
+                        .unwrap();
+                    }
+                    ValueType::Elem(ElemType::Helper(sub)) if ctx.helpers[sub].owns_heap => {
+                        let sub_name = &ctx.helpers[sub].name;
+                        writeln!(
+                            out,
+                            "    if !h_{sub_name}_is_valid(s.{fname}) {{ return false }}"
+                        )
+                        .unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            writeln!(out, "    true\n}}\n").unwrap();
+            writeln!(
+                out,
+                "fn h_{hname}_drop(mut s: {hname}) needs {{ RtMem, std.Unsafe }} {{"
+            )
+            .unwrap();
+            for (fname, fty) in &hfields {
+                match *fty {
+                    ValueType::Elem(ElemType::F32Buf) => {
+                        writeln!(out, "    f32_buf_free(mut s.{fname})").unwrap();
+                    }
+                    ValueType::Elem(ElemType::U64Buf) => {
+                        writeln!(out, "    u64_buf_free(mut s.{fname})").unwrap();
+                    }
+                    ValueType::Elem(ElemType::Helper(sub)) if ctx.helpers[sub].owns_heap => {
+                        let sub_name = &ctx.helpers[sub].name;
+                        writeln!(out, "    h_{sub_name}_drop(mut s.{fname})").unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            writeln!(out, "}}\n").unwrap();
+        }
         for (mname, func) in &helper_impl_fns[hidx] {
             if let Some(const_param) = single_const_usize_generic(func) {
                 let mut vals: Vec<usize> = Vec::new();
@@ -1337,11 +1425,13 @@ fn lower_rust_dsp_to_blood_inner(
         writeln!(out, "    let _ = s").unwrap();
     } else {
         for (fname, kind, shape) in &heap_fields {
-            let check_fn = match kind {
-                HeapFieldKind::Ring => "ring_is_valid",
-                HeapFieldKind::F32Buf => "f32_buf_is_valid",
-                HeapFieldKind::BlockAllpass => "block_allpass_is_valid",
-                HeapFieldKind::DelayBank => "delay_bank_is_valid",
+            let check_fn: String = match kind {
+                HeapFieldKind::Ring => "ring_is_valid".to_string(),
+                HeapFieldKind::F32Buf => "f32_buf_is_valid".to_string(),
+                HeapFieldKind::U64Buf => "u64_buf_is_valid".to_string(),
+                HeapFieldKind::BlockAllpass => "block_allpass_is_valid".to_string(),
+                HeapFieldKind::DelayBank => "delay_bank_is_valid".to_string(),
+                HeapFieldKind::Helper(hidx) => format!("h_{}_is_valid", ctx.helpers[*hidx].name),
             };
             match shape {
                 HeapFieldShape::Scalar => {
@@ -1382,11 +1472,13 @@ fn lower_rust_dsp_to_blood_inner(
         writeln!(out, "    let _ = s").unwrap();
     } else {
         for (fname, kind, shape) in &heap_fields {
-            let free_fn = match kind {
-                HeapFieldKind::Ring => "ring_free",
-                HeapFieldKind::F32Buf => "f32_buf_free",
-                HeapFieldKind::BlockAllpass => "block_allpass_free",
-                HeapFieldKind::DelayBank => "delay_bank_free",
+            let free_fn: String = match kind {
+                HeapFieldKind::Ring => "ring_free".to_string(),
+                HeapFieldKind::F32Buf => "f32_buf_free".to_string(),
+                HeapFieldKind::U64Buf => "u64_buf_free".to_string(),
+                HeapFieldKind::BlockAllpass => "block_allpass_free".to_string(),
+                HeapFieldKind::DelayBank => "delay_bank_free".to_string(),
+                HeapFieldKind::Helper(hidx) => format!("h_{}_drop", ctx.helpers[*hidx].name),
             };
             match shape {
                 HeapFieldShape::Scalar => {
