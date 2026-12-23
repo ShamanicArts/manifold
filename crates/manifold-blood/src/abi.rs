@@ -41,6 +41,20 @@ pub struct BloodNodeVtable {
     pub latency: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
     pub tail: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
     pub set_transport: Option<unsafe extern "C" fn(u32, f64, f64, f64, u32, u32, u32)>,
+    pub state_schema: Option<unsafe extern "C" fn(BloodNodeHandle) -> u64>,
+    pub state_size: Option<unsafe extern "C" fn(BloodNodeHandle) -> usize>,
+    pub export_state: Option<unsafe extern "C" fn(BloodNodeHandle, *mut u8, usize) -> usize>,
+    pub import_state: Option<unsafe extern "C" fn(BloodNodeHandle, u64, *const u8, usize) -> u32>,
+}
+
+impl BloodNodeVtable {
+    /// True when this pack exposes all four schema-checked live state handoff symbols.
+    pub fn supports_state_handoff(&self) -> bool {
+        self.state_schema.is_some()
+            && self.state_size.is_some()
+            && self.export_state.is_some()
+            && self.import_state.is_some()
+    }
 }
 
 // Function pointers are pure code addresses and safe to share across threads.

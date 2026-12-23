@@ -104,3 +104,4 @@ __pycache__/
 
 # Hosted Studio service store (owner secrets, agent tokens, projects).
 /.remote-studio/
+.blood/

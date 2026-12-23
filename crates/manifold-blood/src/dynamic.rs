@@ -149,6 +149,10 @@ unsafe fn resolve_vtable(handle: *mut std::ffi::c_void) -> Result<BloodNodeVtabl
         latency: opt!(b"manifold_node_latency\0"),
         tail: opt!(b"manifold_node_tail\0"),
         set_transport: opt!(b"manifold_node_set_transport\0"),
+        state_schema: opt!(b"manifold_node_state_schema\0"),
+        state_size: opt!(b"manifold_node_state_size\0"),
+        export_state: opt!(b"manifold_node_export_state\0"),
+        import_state: opt!(b"manifold_node_import_state\0"),
     })
 }
 

@@ -2,15 +2,14 @@ Package {
     name: "blood_tape_saturator",
     entry: "blood_tape_saturator.root",
     caps: [],
-    ffi: Ffi {
-        symbols: [
-            "manifold_node_*",
-            "manifold_blood_alloc",
-            "manifold_blood_free",
-            "manifold_blood_scratch",
-        ],
-        common: Link {
-            c_sources: ["c/rt_mem.c"],
+    deps: [
+        Dep {
+            name: "manifold_node",
+            source: .Path { path: "../../sdk/blood/manifold_node" },
+            allow_ffi: true,
         },
+    ],
+    ffi: Ffi {
+        symbols: ["manifold_node_*"],
     },
 }
