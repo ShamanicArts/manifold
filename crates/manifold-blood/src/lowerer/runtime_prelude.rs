@@ -97,8 +97,9 @@ fn wrap_unit_f64(p_in: f64) -> f64 {
 
 @inline
 fn rem_euclid_f64(a: f64, b: f64) -> f64 {
-    let r: f64 = a - std.f64.floor(a / b) * b
-    if r < 0.0 { r + b } else if r >= b { r - b } else { r }
+    let bm: f64 = abs_f64(b)
+    let r: f64 = a - std.f64.floor(a / bm) * bm
+    if r < 0.0 { r + bm } else if r >= bm { r - bm } else { r }
 }
 
 @inline
@@ -226,6 +227,11 @@ fn powi_f64(base_in: f64, exp_in: i32) -> f64 {
 fn sat_add_u64(a: u64, b: u64) -> u64 {
     let sum: u64 = a + b
     if sum < a { 0xffff_ffff_ffff_ffffu64 } else { sum }
+}
+
+@inline @overflow(wrap)
+fn sat_sub_u64(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0u64 }
 }
 
 @inline @overflow(wrap)
@@ -469,6 +475,33 @@ fn ring_read_int(r: Ring, clock: Clock, whole: u64) -> f32 needs { std.Unsafe } 
 }
 
 @inline @overflow(wrap)
+fn cubic_weights(t: f32) -> [f32; 4] {
+    let t2: f32 = t * t
+    [
+        t * (-0.5f32 + t * (1.0f32 - 0.5f32 * t)),
+        1.0f32 + t2 * (1.5f32 * t - 2.5f32),
+        t * (0.5f32 + t * (2.0f32 - 1.5f32 * t)),
+        t2 * (0.5f32 * t - 0.5f32),
+    ]
+}
+
+@repr(C) @derive(Copy)
+pub struct FixedTap {
+    whole: u64,
+    weights: [f32; 4],
+}
+
+@inline @overflow(wrap)
+fn fixed_tap_new(delay_in: f32) -> FixedTap {
+    let delay: f32 = max_f32(delay_in, 2.0f32)
+    let whole: u64 = delay.to_u64()
+    FixedTap {
+        whole: whole,
+        weights: cubic_weights(1.0f32 - (delay - whole.to_f32())),
+    }
+}
+
+@inline @overflow(wrap)
 fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
     if r.buf.is_null() || r.mask < 63u64 { return 0.0f32 }
     let delay: f32 = clamp_f32(delay_in, 1.0f32, ring_max_delay(r))
@@ -484,13 +517,122 @@ fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
     let x1: f32 = r.buf.read_at(start + 1u64)
     let x2: f32 = r.buf.read_at(start + 2u64)
     let x3: f32 = r.buf.read_at(start + 3u64)
-    let t: f32 = 1.0f32 - fraction
-    let t2: f32 = t * t
-    let w0: f32 = t * (-0.5f32 + t * (1.0f32 - 0.5f32 * t))
-    let w1: f32 = 1.0f32 + t2 * (1.5f32 * t - 2.5f32)
-    let w2: f32 = t * (0.5f32 + t * (2.0f32 - 1.5f32 * t))
-    let w3: f32 = t2 * (0.5f32 * t - 0.5f32)
-    x0 * w0 + x1 * w1 + x2 * w2 + x3 * w3
+    let w: [f32; 4] = cubic_weights(1.0f32 - fraction)
+    x0 * w[0u64] + x1 * w[1u64] + x2 * w[2u64] + x3 * w[3u64]
+}
+
+@inline @overflow(wrap)
+fn ring_put_block_32(r: Ring, clock: Clock, values: [f32; 32], count_in: u64) needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return }
+    let count: u64 = min_u64(count_in, 32u64)
+    let start: u64 = clock.write & r.mask
+    let end: u64 = start + count
+    if start >= RING_GUARD && end <= r.mask + 1u64 {
+        let i: u64 = 0u64
+        while i < count {
+            let v: f32 = values[i]
+            let clean: f32 = if abs_f32(v) < 1.0e6f32 { v } else { 0.0f32 }
+            r.buf.write_at(start + i, clean)
+            i += 1u64
+        }
+    } else {
+        let i: u64 = 0u64
+        while i < count {
+            let v: f32 = values[i]
+            let clean: f32 = if abs_f32(v) < 1.0e6f32 { v } else { 0.0f32 }
+            ring_store(r, clock.write + i, clean)
+            i += 1u64
+        }
+    }
+}
+
+@inline @overflow(wrap)
+fn ring_read_glide_32(r: Ring, clock: Clock, delay: f32, step: f32, mut out: [f32; 32], frames_in: u64) needs { std.Unsafe } {
+    let frames: u64 = min_u64(frames_in, 32u64)
+    if r.buf.is_null() || r.mask < 63u64 {
+        let z: u64 = 0u64
+        while z < frames {
+            out[z] = 0.0f32
+            z += 1u64
+        }
+        return
+    }
+    let max_d: f32 = ring_max_delay(r)
+    let capacity: u64 = r.mask + 1u64
+    let at: u64 = 0u64
+    while at < frames {
+        let d: f32 = clamp_f32(delay + step * at.to_f32(), 2.0f32, max_d)
+        let whole: u64 = d.to_u64()
+        let fraction: f32 = d - whole.to_f32()
+        let room: f32 = if step > 0.0f32 {
+            (1.0f32 - fraction) / step
+        } else if step < 0.0f32 {
+            fraction / (0.0f32 - step)
+        } else {
+            frames.to_f32()
+        }
+        let rem: u64 = frames - at
+        let room_u: u64 = if room >= rem.to_f32() { rem } else if room <= 0.0f32 { 0u64 } else { room.to_u64() }
+        let run: u64 = min_u64(room_u + 1u64, rem)
+        let live: u64 = clock.live + at
+        if whole > live {
+            run = min_u64(run, whole - live)
+            let z: u64 = 0u64
+            while z < run {
+                out[at + z] = 0.0f32
+                z += 1u64
+            }
+            at += run
+            continue
+        }
+        let start: u64 = ((clock.write + at) - (whole + 2u64)) & r.mask
+        run = min_u64(run, capacity - start)
+        let first: f32 = 1.0f32 - fraction
+        let i: u64 = 0u64
+        while i < run {
+            let w: [f32; 4] = cubic_weights(first - step * (i.to_i32()).to_f32())
+            out[at + i] = r.buf.read_at(start + i) * w[0u64]
+                + r.buf.read_at(start + i + 1u64) * w[1u64]
+                + r.buf.read_at(start + i + 2u64) * w[2u64]
+                + r.buf.read_at(start + i + 3u64) * w[3u64]
+            i += 1u64
+        }
+        at += run
+    }
+}
+
+@inline @overflow(wrap)
+fn ring_accumulate_tap_32(r: Ring, clock: Clock, tap: FixedTap, gain: f32, mut out: [f32; 32], frames_in: u64) needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return }
+    let frames: u64 = min_u64(frames_in, 32u64)
+    let w0: f32 = tap.weights[0u64] * gain
+    let w1: f32 = tap.weights[1u64] * gain
+    let w2: f32 = tap.weights[2u64] * gain
+    let w3: f32 = tap.weights[3u64] * gain
+    let start: u64 = (clock.write - (tap.whole + 2u64)) & r.mask
+    let buf_len: u64 = r.mask + 1u64 + RING_GUARD
+    if tap.whole <= clock.live && start + frames + 3u64 <= buf_len {
+        let i: u64 = 0u64
+        while i < frames {
+            out[i] += r.buf.read_at(start + i) * w0
+                + r.buf.read_at(start + i + 1u64) * w1
+                + r.buf.read_at(start + i + 2u64) * w2
+                + r.buf.read_at(start + i + 3u64) * w3
+            i += 1u64
+        }
+        return
+    }
+    let offset: u64 = 0u64
+    while offset < frames {
+        if tap.whole <= clock.live + offset {
+            let ws: u64 = ((clock.write + offset) - (tap.whole + 2u64)) & r.mask
+            out[offset] += r.buf.read_at(ws) * w0
+                + r.buf.read_at(ws + 1u64) * w1
+                + r.buf.read_at(ws + 2u64) * w2
+                + r.buf.read_at(ws + 3u64) * w3
+        }
+        offset += 1u64
+    }
 }
 
 @overflow(wrap)

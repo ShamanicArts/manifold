@@ -110,8 +110,9 @@ impl std::fmt::Debug for BloodArtifactIdentity {
     }
 }
 
-/// Maximum inline stack buffer for zero-alloc live hot-reload state transfer.
-pub const MAX_HOT_RELOAD_STATE_BYTES: usize = 4096;
+/// Maximum inline stack buffer for zero-alloc live hot-reload state transfer
+/// (comfortably holds `dsp` + `Oversampler8x` = ~5.6 KB, 16-byte aligned).
+pub const MAX_HOT_RELOAD_STATE_BYTES: usize = 8192;
 
 /// Factory bridging a single node type inside a Blood `manifold-node-v1` pack into
 /// Manifold's [`manifold_node::custom_node::NodeRegistry`].
@@ -747,12 +748,15 @@ impl CustomNode for BloodNodeAdapter {
             return false;
         }
 
-        let mut stack_buf = [0u8; MAX_HOT_RELOAD_STATE_BYTES];
-        let copied = unsafe { prev_export_fn(prev.handle, stack_buf.as_mut_ptr(), prev_size) };
+        #[repr(C, align(16))]
+        struct AlignedStateBuf([u8; MAX_HOT_RELOAD_STATE_BYTES]);
+
+        let mut stack_buf = AlignedStateBuf([0u8; MAX_HOT_RELOAD_STATE_BYTES]);
+        let copied = unsafe { prev_export_fn(prev.handle, stack_buf.0.as_mut_ptr(), prev_size) };
         if copied != prev_size {
             return false;
         }
-        unsafe { cur_import_fn(self.handle, prev_schema, stack_buf.as_ptr(), copied) != 0 }
+        unsafe { cur_import_fn(self.handle, prev_schema, stack_buf.0.as_ptr(), copied) != 0 }
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

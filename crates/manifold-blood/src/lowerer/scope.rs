@@ -19,6 +19,14 @@ pub(super) struct LocalClosure {
     pub(super) captured_epochs: HashMap<String, u64>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct PlanarSubblockPair {
+    pub(super) is_out: bool,
+    pub(super) ptr_l: String,
+    pub(super) ptr_r: String,
+    pub(super) len_var: String,
+}
+
 pub(super) struct EmitCtx {
     pub(super) struct_name: String,
     pub(super) field_types: HashMap<String, ValueType>,
@@ -44,6 +52,7 @@ pub(super) struct EmitCtx {
     pub(super) output_buf_bindings: HashMap<String, String>,
     pub(super) subslice_input_bindings: HashMap<String, (String, String, String)>,
     pub(super) subslice_output_bindings: HashMap<String, (String, String, String)>,
+    pub(super) planar_subblock_pairs: HashMap<String, PlanarSubblockPair>,
     pub(super) deref_out_bindings: HashMap<String, (String, String)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
     pub(super) active_opt_input_port: Option<(String, PortSlot)>,
@@ -98,6 +107,7 @@ impl EmitCtx {
         self.output_buf_bindings.clear();
         self.subslice_input_bindings.clear();
         self.subslice_output_bindings.clear();
+        self.planar_subblock_pairs.clear();
         self.deref_out_bindings.clear();
         self.mut_ref_aliases.clear();
         self.active_opt_input_port = None;
@@ -133,6 +143,7 @@ impl EmitCtx {
         self.output_buf_bindings.remove(name);
         self.subslice_input_bindings.remove(name);
         self.subslice_output_bindings.remove(name);
+        self.planar_subblock_pairs.remove(name);
         self.deref_out_bindings.remove(name);
         self.mut_ref_aliases.remove(name);
         self.active_opt_output_ports.remove(name);
@@ -179,6 +190,7 @@ impl EmitCtx {
             output_buf_bindings: self.output_buf_bindings.clone(),
             subslice_input_bindings: self.subslice_input_bindings.clone(),
             subslice_output_bindings: self.subslice_output_bindings.clone(),
+            planar_subblock_pairs: self.planar_subblock_pairs.clone(),
             deref_out_bindings: self.deref_out_bindings.clone(),
             mut_ref_aliases: self.mut_ref_aliases.clone(),
             active_opt_input_port: self.active_opt_input_port.clone(),
@@ -202,6 +214,7 @@ impl EmitCtx {
         self.output_buf_bindings = snap.output_buf_bindings;
         self.subslice_input_bindings = snap.subslice_input_bindings;
         self.subslice_output_bindings = snap.subslice_output_bindings;
+        self.planar_subblock_pairs = snap.planar_subblock_pairs;
         self.deref_out_bindings = snap.deref_out_bindings;
         self.mut_ref_aliases = snap.mut_ref_aliases;
         self.active_opt_input_port = snap.active_opt_input_port;
@@ -241,6 +254,7 @@ pub(super) struct LexicalScopeSnapshot {
     pub(super) output_buf_bindings: HashMap<String, String>,
     pub(super) subslice_input_bindings: HashMap<String, (String, String, String)>,
     pub(super) subslice_output_bindings: HashMap<String, (String, String, String)>,
+    pub(super) planar_subblock_pairs: HashMap<String, PlanarSubblockPair>,
     pub(super) deref_out_bindings: HashMap<String, (String, String)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
     pub(super) active_opt_input_port: Option<(String, PortSlot)>,

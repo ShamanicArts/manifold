@@ -195,6 +195,52 @@ pub(super) fn lower_expr(
                 }
                 return Ok(format!("({})", parts.join(join)));
             }
+            // Same-file helper struct equality / inequality (`before == *goal`)
+            if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
+                && let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(left, ctx)
+                && infer_expr_type(right, ctx) == Some(ValueType::Elem(ElemType::Helper(hidx)))
+            {
+                let l_s = lower_expr(left, ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                let r_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                let lid = ctx.alloc_loop_id();
+                let hname = ctx.helpers[hidx].name.clone();
+                let fields = ctx.helpers[hidx].fields.clone();
+                let mut checks = Vec::new();
+                for (fname, fvt) in &fields {
+                    match fvt {
+                        ValueType::Elem(_) => {
+                            checks.push(format!("(__heql_{lid}.{fname} == __heqr_{lid}.{fname})"));
+                        }
+                        ValueType::Array(_, n) => {
+                            for k in 0..*n {
+                                checks.push(format!(
+                                    "(__heql_{lid}.{fname}[{k}u64] == __heqr_{lid}.{fname}[{k}u64])"
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(LowerError::UnsupportedConstruct(format!(
+                                "struct equality on nested field `{hname}.{fname}`"
+                            )));
+                        }
+                    }
+                }
+                let cmp = if checks.is_empty() {
+                    "true".to_string()
+                } else {
+                    format!("({})", checks.join(" && "))
+                };
+                let final_cmp = if matches!(op, BinOp::Ne(_)) {
+                    format!("!{cmp}")
+                } else {
+                    cmp
+                };
+                return Ok(format!(
+                    "{{ let __heql_{lid}: {hname} = {l_s}\n\
+                     let __heqr_{lid}: {hname} = {r_s}\n\
+                     {final_cmp} }}"
+                ));
+            }
             // Fixed-size array equality / inequality: `self.current[..] != self.target[..12]` or `a != b`
             if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
                 && let Some((lhs_base, lhs_elem, lhs_len)) =
@@ -689,7 +735,7 @@ pub(super) fn lower_call(
         reject_reserved_ident(&pname, ctx, "from_fn closure param")?;
         let n = extract_from_fn_len(path, &ctx.int_consts)
             .or(match expected {
-                Some(ValueType::Array(_, n)) => Some(n),
+                Some(ValueType::Array(_, n) | ValueType::Array2D(_, _, n)) => Some(n),
                 _ => None,
             })
             .ok_or_else(|| {
@@ -704,6 +750,7 @@ pub(super) fn lower_call(
         }
         let elem_exp = match expected {
             Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
+            Some(ValueType::Array2D(e, m, _)) => Some(ValueType::Array(e, m)),
             _ => None,
         };
         let snap = ctx.snapshot_scope();
@@ -795,6 +842,10 @@ pub(super) fn lower_call(
             Ok(format!(
                 "{{ let __mr_{lid} = {place_s}\n {place_s} = {val_s}\n __mr_{lid} }}"
             ))
+        }
+        [ty, method] if ty == "FixedTap" && method == "new" && args.len() == 1 => {
+            let d = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("fixed_tap_new({d})"))
         }
         [ty, method] if ty == "QuadraturePhasor" && method == "new" && args.len() == 2 => {
             let p = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
@@ -1325,13 +1376,23 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
             match m.as_str() {
                 "is_finite" | "is_nan" | "contains" | "skip" | "settle" | "is_some"
-                | "is_none_or" | "all" | "any" | "is_empty" => {
+                | "is_none_or" | "all" | "any" | "is_empty" | "is_multiple_of" => {
                     Some(ValueType::Elem(ElemType::Bool))
                 }
-                "len" | "saturating_add" => Some(ValueType::Elem(ElemType::U64)),
+                "len" | "saturating_add" | "saturating_sub" => Some(ValueType::Elem(ElemType::U64)),
                 "map" => {
                     if let Some(ValueType::Array(in_e, n)) = infer_expr_type(&mc.receiver, ctx) {
-                        Some(ValueType::Array(in_e, n))
+                        let out_e = mc
+                            .args
+                            .first()
+                            .and_then(|arg| match arg {
+                                Expr::Closure(ExprClosure { body, .. }) => {
+                                    infer_expr_type(body, ctx).and_then(ValueType::scalar)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(in_e);
+                        Some(ValueType::Array(out_e, n))
                     } else if let Some(ValueType::Array2D(in_e, _, n)) =
                         infer_expr_type(&mc.receiver, ctx)
                     {
@@ -1438,6 +1499,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 }
                 if segs.as_slice() == ["u8", "from"] {
                     return Some(ValueType::Elem(ElemType::U8));
+                }
+                if segs.as_slice() == ["FixedTap", "new"] {
+                    return Some(ValueType::Elem(ElemType::FixedTap));
                 }
                 if segs.as_slice() == ["QuadraturePhasor", "new"] {
                     return Some(ValueType::Elem(ElemType::QuadraturePhasor));

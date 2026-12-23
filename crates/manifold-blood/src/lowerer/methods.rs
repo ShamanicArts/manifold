@@ -1001,25 +1001,11 @@ pub(super) fn lower_method_call(
         let recv_s = lower_expr(&mc.receiver, ctx, None)?;
         let lid = ctx.alloc_loop_id();
         let tmp = format!("__map_{lid}");
-        let saved_vars = ctx.var_types.clone();
-        let saved_closures = ctx.local_closures.clone();
-        let saved_in_bufs = ctx.input_buf_bindings.clone();
-        let saved_out_bufs = ctx.output_buf_bindings.clone();
-        let saved_deref_outs = ctx.deref_out_bindings.clone();
-        let saved_shadowed = ctx.shadowed_planar_args.clone();
-        let saved_key_active = ctx.key_planar_active;
-        let saved_epochs = ctx.binding_epochs.clone();
+        let snap = ctx.snapshot_scope();
         ctx.record_local_rebind(&pname);
         ctx.var_types.insert(pname.clone(), ValueType::Elem(elem));
         let body_res = lower_expr(body, ctx, Some(ValueType::Elem(elem)));
-        ctx.var_types = saved_vars;
-        ctx.local_closures = saved_closures;
-        ctx.input_buf_bindings = saved_in_bufs;
-        ctx.output_buf_bindings = saved_out_bufs;
-        ctx.deref_out_bindings = saved_deref_outs;
-        ctx.shadowed_planar_args = saved_shadowed;
-        ctx.key_planar_active = saved_key_active;
-        ctx.binding_epochs = saved_epochs;
+        ctx.restore_scope(snap);
         let body_s = body_res?;
         let items: Vec<String> = (0..n)
             .map(|i| {
@@ -1249,13 +1235,26 @@ pub(super) fn lower_method_call(
         }
     }
 
-    // `arr.iter().fold(init, |acc, item| body)` on fixed-size `[T; N]`
+    // `arr_a[..n].iter().chain(&arr_b[..m]).fold(init, |acc, item| body)` on two fixed arrays/slices
     if method == "fold"
         && mc.args.len() == 2
-        && let Expr::MethodCall(mc_iter) = &*mc.receiver
-        && mc_iter.method == "iter"
-        && mc_iter.args.is_empty()
-        && let Some(ValueType::Array(elem, n)) = infer_expr_type(&mc_iter.receiver, ctx)
+        && let Expr::MethodCall(mc_chain) = &*mc.receiver
+        && mc_chain.method == "chain"
+        && mc_chain.args.len() == 1
+        && let Expr::MethodCall(mc_ia) = &*mc_chain.receiver
+        && mc_ia.method == "iter"
+        && mc_ia.args.is_empty()
+        && let Some((a_base, a_elem, a_static, a_dyn)) =
+            extract_array_or_prefix_slice(&mc_ia.receiver, ctx)
+        && let b_raw = match &mc_chain.args[0] {
+            Expr::Reference(er) => &*er.expr,
+            Expr::MethodCall(mc_ib) if mc_ib.method == "iter" && mc_ib.args.is_empty() => {
+                &*mc_ib.receiver
+            }
+            other => other,
+        }
+        && let Some((b_base, b_elem, b_static, b_dyn)) = extract_array_or_prefix_slice(b_raw, ctx)
+        && a_elem == b_elem
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[1]
         && inputs.len() == 2
     {
@@ -1283,40 +1282,122 @@ pub(super) fn lower_method_call(
         let item_name = extract_pat(&inputs[1])?;
         reject_reserved_ident(&acc_name, ctx, "fold accumulator")?;
         reject_reserved_ident(&item_name, ctx, "fold item")?;
-        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
+        let a_arr_s = lower_expr(a_base, ctx, None)?;
+        let b_arr_s = lower_expr(b_base, ctx, None)?;
+        let a_len_s = if let Some(en) = a_dyn {
+            let e = lower_expr(en, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            format!("min_u64({a_static}u64, {e})")
+        } else {
+            format!("{a_static}u64")
+        };
+        let b_len_s = if let Some(en) = b_dyn {
+            let e = lower_expr(en, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            format!("min_u64({b_static}u64, {e})")
+        } else {
+            format!("{b_static}u64")
+        };
         let acc_ty = infer_expr_type(&mc.args[0], ctx)
             .or(expected)
             .unwrap_or(ValueType::Elem(ElemType::F32));
         let init_s = lower_expr(&mc.args[0], ctx, Some(acc_ty))?;
         let lid = ctx.alloc_loop_id();
-        let saved_vars = ctx.var_types.clone();
-        let saved_closures = ctx.local_closures.clone();
-        let saved_in_bufs = ctx.input_buf_bindings.clone();
-        let saved_out_bufs = ctx.output_buf_bindings.clone();
-        let saved_deref_outs = ctx.deref_out_bindings.clone();
-        let saved_shadowed = ctx.shadowed_planar_args.clone();
-        let saved_key_active = ctx.key_planar_active;
-        let saved_epochs = ctx.binding_epochs.clone();
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&acc_name);
+        ctx.record_local_rebind(&item_name);
+        ctx.var_types.insert(acc_name.clone(), acc_ty);
+        ctx.var_types
+            .insert(item_name.clone(), ValueType::Elem(a_elem));
+        let body_res = lower_expr(body, ctx, Some(acc_ty));
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        let acc_ty_s = acc_ty.blood_name(&ctx.helpers);
+        let elem_ty_s = a_elem.blood_name(&ctx.helpers);
+        return Ok(format!(
+            "{{ let __faa_{lid} = {a_arr_s}\n\
+             let __fab_{lid} = {b_arr_s}\n\
+             let __fla_{lid}: u64 = {a_len_s}\n\
+             let __flb_{lid}: u64 = {b_len_s}\n\
+             let __facc_{lid}: {acc_ty_s} = {init_s}\n\
+             let __fi_{lid}: u64 = 0u64\n\
+             while __fi_{lid} < __fla_{lid} {{\n\
+                 let {acc_name}: {acc_ty_s} = __facc_{lid}\n\
+                 let {item_name}: {elem_ty_s} = __faa_{lid}[__fi_{lid}]\n\
+                 __facc_{lid} = {body_s}\n\
+                 __fi_{lid} += 1u64\n\
+             }}\n\
+             __fi_{lid} = 0u64\n\
+             while __fi_{lid} < __flb_{lid} {{\n\
+                 let {acc_name}: {acc_ty_s} = __facc_{lid}\n\
+                 let {item_name}: {elem_ty_s} = __fab_{lid}[__fi_{lid}]\n\
+                 __facc_{lid} = {body_s}\n\
+                 __fi_{lid} += 1u64\n\
+             }}\n\
+             __facc_{lid} }}"
+        ));
+    }
+
+    // `arr[..k].iter().fold(init, |acc, item| body)` on fixed-size `[T; N]` or prefix slice
+    if method == "fold"
+        && mc.args.len() == 2
+        && let Expr::MethodCall(mc_iter) = &*mc.receiver
+        && mc_iter.method == "iter"
+        && mc_iter.args.is_empty()
+        && let Some((arr_base, elem, n, dyn_end)) =
+            extract_array_or_prefix_slice(&mc_iter.receiver, ctx)
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[1]
+        && inputs.len() == 2
+    {
+        let extract_pat = |p: &Pat| -> Result<String, LowerError> {
+            match p {
+                Pat::Ident(pi) => Ok(pi.ident.to_string()),
+                Pat::Type(pt) => match &*pt.pat {
+                    Pat::Ident(pi) => Ok(pi.ident.to_string()),
+                    _ => Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `.fold()`".into(),
+                    )),
+                },
+                Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                    Pat::Ident(pi) => Ok(pi.ident.to_string()),
+                    _ => Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `.fold()`".into(),
+                    )),
+                },
+                _ => Err(LowerError::UnsupportedConstruct(
+                    "complex closure param in `.fold()`".into(),
+                )),
+            }
+        };
+        let acc_name = extract_pat(&inputs[0])?;
+        let item_name = extract_pat(&inputs[1])?;
+        reject_reserved_ident(&acc_name, ctx, "fold accumulator")?;
+        reject_reserved_ident(&item_name, ctx, "fold item")?;
+        let arr_s = lower_expr(arr_base, ctx, None)?;
+        let len_s = if let Some(en) = dyn_end {
+            let e = lower_expr(en, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            format!("min_u64({n}u64, {e})")
+        } else {
+            format!("{n}u64")
+        };
+        let acc_ty = infer_expr_type(&mc.args[0], ctx)
+            .or(expected)
+            .unwrap_or(ValueType::Elem(ElemType::F32));
+        let init_s = lower_expr(&mc.args[0], ctx, Some(acc_ty))?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
         ctx.record_local_rebind(&acc_name);
         ctx.record_local_rebind(&item_name);
         ctx.var_types.insert(acc_name.clone(), acc_ty);
         ctx.var_types
             .insert(item_name.clone(), ValueType::Elem(elem));
         let body_res = lower_expr(body, ctx, Some(acc_ty));
-        ctx.var_types = saved_vars;
-        ctx.local_closures = saved_closures;
-        ctx.input_buf_bindings = saved_in_bufs;
-        ctx.output_buf_bindings = saved_out_bufs;
-        ctx.deref_out_bindings = saved_deref_outs;
-        ctx.shadowed_planar_args = saved_shadowed;
-        ctx.key_planar_active = saved_key_active;
-        ctx.binding_epochs = saved_epochs;
+        ctx.restore_scope(snap);
         let body_s = body_res?;
         return Ok(format!(
             "{{ let __fa_{lid} = {arr_s}\n\
+             let __fl_{lid}: u64 = {len_s}\n\
              let __facc_{lid}: {} = {init_s}\n\
              let __fi_{lid}: u64 = 0u64\n\
-             while __fi_{lid} < {n}u64 {{\n\
+             while __fi_{lid} < __fl_{lid} {{\n\
                  let {acc_name}: {} = __facc_{lid}\n\
                  let {item_name}: {} = __fa_{lid}[__fi_{lid}]\n\
                  __facc_{lid} = {body_s}\n\
@@ -1495,6 +1576,50 @@ pub(super) fn lower_method_call(
                 return Ok(format!("ring_seal({recv}, {clk})"));
             }
             (ElemType::Ring, "max_delay") => return Ok(format!("ring_max_delay({recv})")),
+            (ElemType::Ring, "put_block") if mc.args.len() == 2 => {
+                let clk = lower_expr(&mc.args[0], ctx, None)?;
+                let Some((arr_e, len_e)) = extract_array_prefix_slice(&mc.args[1], ctx)? else {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "Ring::put_block requires `&arr[..len]` of `[f32; 32]`".into(),
+                    ));
+                };
+                let arr_s = lower_expr(arr_e, ctx, None)?;
+                return Ok(format!(
+                    "ring_put_block_32({recv}, {clk}, {arr_s}, {len_e})"
+                ));
+            }
+            (ElemType::Ring, "read_glide") if mc.args.len() == 4 => {
+                let clk = lower_expr(&mc.args[0], ctx, None)?;
+                let d = lower_expr(&mc.args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let step = lower_expr(&mc.args[2], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let Some((arr_e, len_e)) = extract_array_prefix_slice(&mc.args[3], ctx)? else {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "Ring::read_glide requires `&mut arr[..len]` of `[f32; 32]`".into(),
+                    ));
+                };
+                let arr_s = lower_expr(arr_e, ctx, None)?;
+                return Ok(format!(
+                    "ring_read_glide_32({recv}, {clk}, {d}, {step}, mut {arr_s}, {len_e})"
+                ));
+            }
+            (ElemType::Ring, "accumulate_tap") if mc.args.len() == 4 => {
+                let clk = lower_expr(&mc.args[0], ctx, None)?;
+                let tap_arg = match &mc.args[1] {
+                    Expr::Reference(er) => &*er.expr,
+                    other => other,
+                };
+                let tap = lower_expr(tap_arg, ctx, Some(ValueType::Elem(ElemType::FixedTap)))?;
+                let gain = lower_expr(&mc.args[2], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let Some((arr_e, len_e)) = extract_array_prefix_slice(&mc.args[3], ctx)? else {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "Ring::accumulate_tap requires `&mut arr[..len]` of `[f32; 32]`".into(),
+                    ));
+                };
+                let arr_s = lower_expr(arr_e, ctx, None)?;
+                return Ok(format!(
+                    "ring_accumulate_tap_32({recv}, {clk}, {tap}, {gain}, mut {arr_s}, {len_e})"
+                ));
+            }
             (ElemType::DcBlocker, "process") => {
                 let x = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(format!(
@@ -1683,13 +1808,17 @@ pub(super) fn lower_method_call(
         }
     }
 
-    // `self.planar_helper([in_l, in_r], [&mut *out_l, &mut *out_r])` calls
+    // `self.planar_helper([in_l, in_r], [&mut *out_l, &mut *out_r])` or
+    // `self.planar_helper(dry, wet)` calls (including sub-block planar pairs)
     if ctx.current_fn_is_process_planar
         && expr_ident_name(&mc.receiver).as_deref() == Some("self")
         && ctx.planar_helper_methods.contains(&method)
         && mc.args.len() == 2
     {
-        let extract_pair = |e: &Expr, is_out: bool, ctx: &EmitCtx| -> Option<(String, String)> {
+        let extract_pair = |e: &Expr,
+                            is_out: bool,
+                            ctx: &EmitCtx|
+         -> Option<(String, String, Option<String>)> {
             let resolve = |el: &Expr| -> Option<String> {
                 let inner = match el {
                     Expr::Reference(r) => match &*r.expr {
@@ -1711,30 +1840,45 @@ pub(super) fn lower_method_call(
             if let Expr::Array(arr) = e
                 && arr.elems.len() == 2
             {
-                return Some((resolve(&arr.elems[0])?, resolve(&arr.elems[1])?));
+                return Some((resolve(&arr.elems[0])?, resolve(&arr.elems[1])?, None));
             }
-            if let Some(pname) = expr_ident_name(e)
-                && !ctx.shadowed_planar_args.contains(&pname)
-            {
-                let slot = if is_out {
-                    ctx.port_plan.find_output_by_param(&pname)
-                } else {
-                    ctx.port_plan.find_input_by_param(&pname)
-                };
-                if let Some(slot) = slot
-                    && slot.chan_count == 2
+            if let Some(pname) = expr_ident_name(e) {
+                if let Some(sb) = ctx.planar_subblock_pairs.get(&pname)
+                    && sb.is_out == is_out
                 {
-                    return Some((slot.blood_ptrs[0].clone(), slot.blood_ptrs[1].clone()));
+                    return Some((sb.ptr_l.clone(), sb.ptr_r.clone(), Some(sb.len_var.clone())));
+                }
+                if !ctx.shadowed_planar_args.contains(&pname) {
+                    let slot = if is_out {
+                        ctx.port_plan.find_output_by_param(&pname)
+                    } else {
+                        ctx.port_plan.find_input_by_param(&pname)
+                    };
+                    if let Some(slot) = slot
+                        && slot.chan_count == 2
+                    {
+                        return Some((
+                            slot.blood_ptrs[0].clone(),
+                            slot.blood_ptrs[1].clone(),
+                            None,
+                        ));
+                    }
                 }
             }
             None
         };
-        if let (Some((il, ir)), Some((ol, or))) = (
+        if let (Some((il, ir, in_len)), Some((ol, or, out_len))) = (
             extract_pair(&mc.args[0], false, ctx),
             extract_pair(&mc.args[1], true, ctx),
         ) {
+            let frames_arg = match (in_len, out_len) {
+                (Some(a), Some(b)) => format!("min_u64({a}, {b})"),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => "frames".to_string(),
+            };
             return Ok(format!(
-                "dsp_{method}(mut __self, {il}, {ir}, {ol}, {or}, frames)"
+                "dsp_{method}(mut __self, {il}, {ir}, {ol}, {or}, {frames_arg})"
             ));
         }
     }
@@ -1830,9 +1974,24 @@ pub(super) fn lower_method_call(
             _ => Ok(format!("is_finite_f32({recv})")),
         },
         "is_nan" => Ok(format!("(({recv}) != ({recv}))")),
+        "is_multiple_of" if mc.args.len() == 1 => {
+            let r_ty = recv_ty.unwrap_or(ValueType::Elem(ElemType::U64));
+            let a = lower_expr(&mc.args[0], ctx, Some(r_ty))?;
+            let zero = match r_ty {
+                ValueType::Elem(ElemType::U32) => "0u32",
+                ValueType::Elem(ElemType::U8) => "0u8",
+                ValueType::Elem(ElemType::I32) => "0i32",
+                _ => "0u64",
+            };
+            Ok(format!("((({recv}) % ({a})) == {zero})"))
+        }
         "saturating_add" if mc.args.len() == 1 => {
             let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
             Ok(format!("sat_add_u64({recv}, {a})"))
+        }
+        "saturating_sub" if mc.args.len() == 1 => {
+            let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            Ok(format!("sat_sub_u64({recv}, {a})"))
         }
         "abs" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("abs_f64({recv})")),
@@ -1981,4 +2140,65 @@ pub(super) fn lower_method_call(
             "method `.{method}()`"
         ))),
     }
+}
+
+/// Extract `(array_expr, lowered_len_u64)` from `&arr[..len]`, `&mut arr[..len]`, or `&arr` / `&mut arr`
+/// where `arr` has type `[f32; 32]`.
+fn extract_array_prefix_slice<'a>(
+    expr: &'a Expr,
+    ctx: &mut EmitCtx,
+) -> Result<Option<(&'a Expr, String)>, LowerError> {
+    let inner = match expr {
+        Expr::Reference(er) => &*er.expr,
+        other => other,
+    };
+    if let Expr::Index(ExprIndex {
+        expr: base, index, ..
+    }) = inner
+        && let Expr::Range(ExprRange {
+            start: None,
+            limits: RangeLimits::HalfOpen(_),
+            end: Some(end_e),
+            ..
+        }) = &**index
+        && matches!(
+            infer_expr_type(base, ctx),
+            Some(ValueType::Array(ElemType::F32, 32))
+        )
+    {
+        let len_s = lower_expr(end_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        return Ok(Some((base, len_s)));
+    }
+    if matches!(
+        infer_expr_type(inner, ctx),
+        Some(ValueType::Array(ElemType::F32, 32))
+    ) {
+        return Ok(Some((inner, "32u64".to_string())));
+    }
+    Ok(None)
+}
+
+/// Extract `(base_expr, elem_ty, static_len, Option<dyn_end_expr>)` from either a fixed array
+/// `arr` or a prefix slice `arr[..n]`.
+fn extract_array_or_prefix_slice<'a>(
+    expr: &'a Expr,
+    ctx: &EmitCtx,
+) -> Option<(&'a Expr, ElemType, usize, Option<&'a Expr>)> {
+    if let Expr::Index(ExprIndex {
+        expr: base, index, ..
+    }) = expr
+        && let Expr::Range(ExprRange {
+            start: None,
+            limits: RangeLimits::HalfOpen(_),
+            end: Some(end_e),
+            ..
+        }) = &**index
+        && let Some(ValueType::Array(elem, n)) = infer_expr_type(base, ctx)
+    {
+        return Some((base, elem, n, Some(end_e)));
+    }
+    if let Some(ValueType::Array(elem, n)) = infer_expr_type(expr, ctx) {
+        return Some((expr, elem, n, None));
+    }
+    None
 }

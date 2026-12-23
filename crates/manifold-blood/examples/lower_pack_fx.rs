@@ -212,6 +212,120 @@ fn compile_and_verify_with_os(
         OracleThresholds::default(),
     );
 
+    // For oversampled nodes, also verify all 4 explicit `oversample` configs `{1, 2, 4, 8}`
+    // (latency, tail, live state handoff including 8x > 4096 B, and audio parity)!
+    if oversample_default.is_some() {
+        let run_stereo = |node: &mut dyn manifold_node::custom_node::CustomNode,
+                          in_l: &[f32],
+                          in_r: &[f32],
+                          out_l: &mut [f32],
+                          out_r: &mut [f32]| {
+            let mut in_left: [&[f32]; manifold_node::custom_node::MAX_CUSTOM_PORTS] =
+                [&[]; manifold_node::custom_node::MAX_CUSTOM_PORTS];
+            let mut in_right: [&[f32]; manifold_node::custom_node::MAX_CUSTOM_PORTS] =
+                [&[]; manifold_node::custom_node::MAX_CUSTOM_PORTS];
+            in_left[0] = in_l;
+            in_right[0] = in_r;
+            let mut extra: [Vec<f32>; 0] = [];
+            let mut ctx = manifold_node::custom_node::CustomProcessCtx::new(
+                in_l.len(),
+                48_000.0,
+                in_l.len(),
+                1,
+                [manifold_node::SignalKind::Audio; manifold_node::custom_node::MAX_CUSTOM_PORTS],
+                in_left,
+                in_right,
+                1,
+                [manifold_node::SignalKind::Audio; manifold_node::custom_node::MAX_CUSTOM_PORTS],
+                out_l,
+                out_r,
+                &mut extra,
+            );
+            node.process(&mut ctx);
+        };
+        let mut os_summary = Vec::new();
+        for os_factor in [1u32, 2, 4, 8] {
+            let os_cfg = manifold_node::custom_node::CustomNodeConfig::new()
+                .with("oversample", f64::from(os_factor));
+            let mut rn = rust_factory
+                .prepare(&os_cfg, 48_000.0, 128)
+                .expect("prepare rust oversample");
+            let mut bn = blood_factory
+                .prepare(&os_cfg, 48_000.0, 128)
+                .expect("prepare blood oversample");
+            assert_eq!(
+                rn.latency_samples(),
+                bn.latency_samples(),
+                "{} {os_factor}x latency mismatch: rust={}, blood={}",
+                cfg.spec.type_id,
+                rn.latency_samples(),
+                bn.latency_samples()
+            );
+            assert_eq!(
+                rn.tail_samples(),
+                bn.tail_samples(),
+                "{} {os_factor}x tail mismatch: rust={:?}, blood={:?}",
+                cfg.spec.type_id,
+                rn.tail_samples(),
+                bn.tail_samples()
+            );
+            let mut in_l = [0.0f32; 128];
+            let mut in_r = [0.0f32; 128];
+            let mut rl = [0.0f32; 128];
+            let mut rr = [0.0f32; 128];
+            let mut bl = [0.0f32; 128];
+            let mut br = [0.0f32; 128];
+            let mut max_d = 0.0f32;
+            for blk in 0..4 {
+                for i in 0..128 {
+                    let t = (blk * 128 + i) as f32 / 48_000.0;
+                    in_l[i] = 0.65 * (std::f32::consts::TAU * 220.0 * t).sin();
+                    in_r[i] = 0.55 * (std::f32::consts::TAU * 330.0 * t).cos();
+                }
+                run_stereo(&mut *rn, &in_l, &in_r, &mut rl, &mut rr);
+                run_stereo(&mut *bn, &in_l, &in_r, &mut bl, &mut br);
+                for i in 0..128 {
+                    max_d = max_d.max((rl[i] - bl[i]).abs()).max((rr[i] - br[i]).abs());
+                }
+            }
+            assert!(
+                max_d <= 1e-4,
+                "{} {os_factor}x audio mismatch: max_diff={max_d:.3e}",
+                cfg.spec.type_id
+            );
+            // Verify live state handoff across matching factor (including 8x > 4096 B!)
+            if rust_factory.capabilities().transfers_live_state {
+                let mut rn2 = rust_factory
+                    .prepare(&os_cfg, 48_000.0, 128)
+                    .expect("prepare rust oversample B");
+                let mut bn2 = blood_factory
+                    .prepare(&os_cfg, 48_000.0, 128)
+                    .expect("prepare blood oversample B");
+                assert_eq!(
+                    rn2.transfer_state_from(&mut *rn, &[]),
+                    bn2.transfer_state_from(&mut *bn, &[]),
+                    "{} {os_factor}x live state handoff mismatch",
+                    cfg.spec.type_id
+                );
+                run_stereo(&mut *rn2, &in_l, &in_r, &mut rl, &mut rr);
+                run_stereo(&mut *bn2, &in_l, &in_r, &mut bl, &mut br);
+                for i in 0..128 {
+                    max_d = max_d.max((rl[i] - bl[i]).abs()).max((rr[i] - br[i]).abs());
+                }
+                assert!(
+                    max_d <= 1e-4,
+                    "{} {os_factor}x post-handoff audio mismatch: max_diff={max_d:.3e}",
+                    cfg.spec.type_id
+                );
+            }
+            os_summary.push(format!(
+                "{os_factor}x(lat={},max={max_d:.2e})",
+                bn.latency_samples()
+            ));
+        }
+        println!("  [OVERSAMPLE 1x/2x/4x/8x] {}", os_summary.join(" | "));
+    }
+
     println!("  [ORACLE SCENARIOS vs real manifold-pack-fx Rust factory]");
     for sc in &report.scenarios {
         println!(
@@ -1063,7 +1177,54 @@ fn main() {
         &mut manifest,
     );
 
-    // 36. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 36. manifold/chorus (multi-voice BBD chorus with Ring::read_glide + Ring::put_block + Reconstruction filters)
+    let ch_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/chorus.rs")).unwrap();
+    let ch_rust = manifold_pack_fx::pack::chorus_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/chorus.rs",
+        &ch_src,
+        &LowerConfig {
+            struct_name: Some("Chorus"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "fn_defaults()".into(),
+                blood_type: "[f32; 7]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(0.5),
+            ..LowerConfig::for_factory("lowered_chorus", &ch_rust)
+        },
+        &ch_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 37. manifold/multitap-delay (8-tap panned gliding delay with FixedTap + Ring::accumulate_tap + read_glide)
+    let mt_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/multitap_delay.rs"))
+            .unwrap();
+    let mt_rust = manifold_pack_fx::pack::multitap_delay_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/multitap_delay.rs",
+        &mt_src,
+        &LowerConfig {
+            struct_name: Some("MultitapDelay"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 27]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(4.0),
+            ..LowerConfig::for_factory("lowered_multitap_delay", &mt_rust)
+        },
+        &mt_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 38. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
