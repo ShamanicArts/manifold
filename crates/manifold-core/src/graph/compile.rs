@@ -605,6 +605,7 @@ impl GraphDescription {
         let has_feedback_buses = !feedback_buses.is_empty();
         let needs_sub_block = has_modulated_nodes || has_feedback_buses;
         let node_count = nodes.len();
+        let total_input_ports: usize = nodes.iter().map(|n| n.sources.len()).sum();
         Ok(ExecutionPlan {
             resource_match_scratch: vec![false; node_count],
             resource_history_evaluated: false,
@@ -617,6 +618,11 @@ impl GraphDescription {
                 order: Vec::with_capacity(node_count),
                 old_to_new: vec![0; node_count],
                 slots: (0..node_count).map(|_| None).collect(),
+                candidate_active: vec![false; node_count],
+                candidate_latencies: vec![0; node_count],
+                adj_head: vec![usize::MAX; node_count],
+                adj_to: Vec::with_capacity(total_input_ports),
+                adj_next: Vec::with_capacity(total_input_ports),
             }),
             id_to_index,
             nodes,

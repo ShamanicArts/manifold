@@ -1403,48 +1403,11 @@ impl ExecutionPlan {
         }
     }
 
-    /// Recompute critical-path latencies, validate that every required
-    /// parallel-branch PDC delay fits within existing preallocated aligners
-    /// (failing with `RouteChangeUnavailable` rather than silently capping
-    /// growth or leaving a branch unaligned), and refresh `tail_samples`.
-    pub(super) fn recompute_latency_and_tail(&mut self) -> Result<(), GraphError> {
-        // Phase 1: compute candidate arrival/node latencies and validate aligner capacity
-        // without mutating existing aligners so failed route changes leave state untouched.
-        let mut temp_latencies = [0usize; 0];
-        let _ = &mut temp_latencies;
-        for index in 0..self.nodes.len() {
-            if !self.nodes[index].active {
-                self.node_latencies[index] = 0;
-                continue;
-            }
-            let mut arrival = 0usize;
-            for (port, signal) in self.nodes[index].input_signals.iter().enumerate() {
-                if matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics)
-                    && let Some((src, _)) = self.nodes[index].sources[port]
-                {
-                    arrival = arrival.max(self.node_latencies[src]);
-                }
-            }
-            for port in 0..self.nodes[index].input_aligners.len() {
-                if matches!(
-                    self.nodes[index].input_signals[port],
-                    SignalKind::Audio | SignalKind::Ambisonics
-                ) && let Some((src, _)) = self.nodes[index].sources[port]
-                {
-                    let delta = arrival.saturating_sub(self.node_latencies[src]);
-                    if delta > 0 {
-                        match self.nodes[index].input_aligners[port].as_ref() {
-                            Some(aligner) if delta <= aligner.max_delay() => {}
-                            _ => return Err(GraphError::RouteChangeUnavailable),
-                        }
-                    }
-                }
-            }
-            self.node_latencies[index] = arrival
-                .checked_add(self.nodes[index].kernel.latency_samples())
-                .ok_or(GraphError::ResourceSizeOverflow)?;
-        }
-        // Phase 2: commit validated aligner delays.
+    /// Commit already-validated `self.node_latencies` into every active node's
+    /// preallocated PDC delay aligners and refresh `latency_samples` and
+    /// `tail_samples`. Callers must validate aligner capacities before mutating
+    /// graph state so failed route edits remain strictly transactional.
+    pub(super) fn commit_validated_latencies_and_tail(&mut self) {
         for index in 0..self.nodes.len() {
             if !self.nodes[index].active {
                 continue;
@@ -1486,7 +1449,45 @@ impl ExecutionPlan {
             0
         };
         self.tail_samples = self.compute_active_tail_samples();
-        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_scheduling_invariants(&self) {
+        for (dst, node) in self.nodes.iter().enumerate() {
+            assert_eq!(
+                self.find_node(node.id),
+                Some(dst),
+                "id_to_index mismatch for node {}",
+                node.id
+            );
+            if matches!(node.kernel, Kernel::CvFeedback) {
+                continue;
+            }
+            for (port, edge) in node.sources.iter().enumerate() {
+                if let Some((src, out_port)) = *edge {
+                    assert!(
+                        src < dst,
+                        "topological order violation: node {} (idx {dst}) port {port} reads from node {} (idx {src})",
+                        node.id,
+                        self.nodes[src].id
+                    );
+                    assert!(
+                        out_port < self.nodes[src].output_signals.len(),
+                        "invalid output port {out_port} on source node {}",
+                        self.nodes[src].id
+                    );
+                }
+            }
+        }
+        if let Some(out) = self.output_index {
+            assert!(out < self.nodes.len());
+            assert!(matches!(self.nodes[out].kernel, Kernel::Output));
+        }
+        if let Some(io) = &self.io {
+            for &(node_idx, _, _) in io.outputs.iter().flatten() {
+                assert!(node_idx < self.nodes.len());
+            }
+        }
     }
 
     fn compute_active_tail_samples(&self) -> Option<u32> {
@@ -1555,6 +1556,12 @@ struct RouteScratch {
     order: Vec<usize>,
     old_to_new: Vec<usize>,
     slots: Vec<Option<CompiledNode>>,
+    candidate_active: Vec<bool>,
+    candidate_latencies: Vec<usize>,
+    /// Preallocated adjacency list (O(V + E) Kahn sort without audio-thread allocations).
+    adj_head: Vec<usize>,
+    adj_to: Vec<usize>,
+    adj_next: Vec<usize>,
 }
 
 #[cfg(test)]

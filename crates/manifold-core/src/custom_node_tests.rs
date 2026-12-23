@@ -2687,4 +2687,285 @@ mod tests {
             .unwrap();
         assert!(plan_resp.midi_output_events().is_empty());
     }
+
+    #[test]
+    fn issue7_pdc_rejection_after_reorder_preserves_order_and_output() {
+        // Reproducer from Issue #7:
+        // X (1) -> A1 (2) -> A2 (3) -> A3 (4) -> T (5, Sum2 port 0)
+        // X (1) -> T (5, Sum2 port 1)
+        // T (5) -> B (6, custom node reporting 4-sample latency)
+        // T (5) -> Output (7)
+        // All active branches start latency-matched (0 samples), so T gets no preallocated aligners.
+        struct Lat4Node;
+        impl CustomNode for Lat4Node {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                let inp = ctx.input_audio(0);
+                if let Some([ol, or]) = ctx.output_audio(0) {
+                    if let Some([il, ir]) = inp {
+                        ol[..f].copy_from_slice(&il[..f]);
+                        or[..f].copy_from_slice(&ir[..f]);
+                    } else {
+                        ol[..f].fill(0.0);
+                        or[..f].fill(0.0);
+                    }
+                }
+            }
+            fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _: u32) -> Option<f32> {
+                None
+            }
+            fn latency_samples(&self) -> usize {
+                4
+            }
+        }
+        struct Lat4Factory(CustomNodeSpec);
+        impl CustomNodeFactory for Lat4Factory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _: &CustomNodeConfig,
+                _: f32,
+                _: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(Lat4Node))
+            }
+        }
+
+        let b_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/issue7-lat4".into(),
+            display_name: "Issue7 Lat4".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let mut reg = NodeRegistry::new();
+        reg.register(Lat4Factory((*b_spec).clone())).unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Gain { gain: 0.5 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Gain { gain: 0.5 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Gain { gain: 0.5 },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 6,
+                    kind: NodeKind::Custom {
+                        spec: b_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 7,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 5,
+                    output_port: 0,
+                    to: 6,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 5,
+                    output_port: 0,
+                    to: 7,
+                    input_port: 0,
+                },
+            ],
+        };
+
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 32, true, None, &reg)
+            .unwrap();
+        let mut baseline = graph
+            .compile_with_registry(48_000.0, 32, true, None, &reg)
+            .unwrap();
+
+        let input: Vec<f32> = (0..32).map(|i| (i as f32 * 0.13).sin() * 0.5).collect();
+        let (mut bl, mut br) = ([0.0f32; 32], [0.0f32; 32]);
+        let (mut l, mut r) = ([0.0f32; 32], [0.0f32; 32]);
+
+        baseline.process([&input, &input], [&mut bl, &mut br]);
+        plan.process([&input, &input], [&mut l, &mut r]);
+        assert_eq!(l, bl);
+
+        // Disconnect B's input: B is now an independent parked node after T.
+        plan.set_route_from(6, 0, None).unwrap();
+        plan.assert_scheduling_invariants();
+        assert_eq!(plan.node_active(6), Some(false));
+
+        // Attempt to replace T's port 0 (A3 -> T) with B (4-sample latency).
+        // This demands a topological reorder (B before T) AND requires a PDC aligner
+        // on T's port 1 (X -> T) that was never preallocated.
+        let err = plan.set_route_from(5, 0, Some((6, 0)));
+        assert_eq!(err, Err(GraphError::RouteChangeUnavailable));
+
+        // Scheduling invariants and observable audio output must be completely preserved!
+        plan.assert_scheduling_invariants();
+        assert_eq!(plan.latency_samples(), 0);
+        assert_eq!(plan.node_active(6), Some(false));
+        assert_eq!(plan.node_active(4), Some(true));
+
+        baseline.process([&input, &input], [&mut bl, &mut br]);
+        plan.process([&input, &input], [&mut l, &mut r]);
+        assert_eq!(l, bl);
+        assert_eq!(r, br);
+
+        // Also verify rejected edit preserves idle-sleep state, and a valid cycle rejection
+        // leaves state untouched while a subsequent valid reorder still works cleanly.
+        plan.set_idle_sleep(true);
+        let silence = [0.0f32; 32];
+        plan.process([&silence, &silence], [&mut l, &mut r]);
+        let sleeping_before = plan.sleeping_node_count();
+        assert_eq!(
+            plan.set_route_from(5, 0, Some((6, 0))),
+            Err(GraphError::RouteChangeUnavailable)
+        );
+        assert_eq!(
+            plan.sleeping_node_count(),
+            sleeping_before,
+            "rejected PDC edit must not clobber idle-sleep state"
+        );
+        assert_eq!(
+            plan.set_route_from(2, 0, Some((4, 0))),
+            Err(GraphError::Cycle)
+        );
+        plan.assert_scheduling_invariants();
+        assert_eq!(plan.sleeping_node_count(), sleeping_before);
+    }
+
+    #[test]
+    fn issue7_profile_large_graph_live_route_reorder() {
+        // Measure worst-case block-boundary live route reorder cost on a 256-node
+        // patchable graph (parallel chains + parked tail node reordered to front).
+        let n_chain = 250u64;
+        let mut nodes = vec![NodeSpec {
+            id: 1,
+            kind: NodeKind::InputRaw,
+        }];
+        let mut connections = Vec::new();
+        for i in 2..=n_chain {
+            nodes.push(NodeSpec {
+                id: i,
+                kind: NodeKind::Gain { gain: 1.0 },
+            });
+            connections.push(Connection {
+                from: i - 1,
+                output_port: 0,
+                to: i,
+                input_port: 0,
+            });
+        }
+        // Add a Sum2 hub and parked node at the end.
+        let sum_id = n_chain + 1;
+        let parked_id = n_chain + 2;
+        let out_id = n_chain + 3;
+        nodes.push(NodeSpec {
+            id: sum_id,
+            kind: NodeKind::Sum2 {
+                gain_a: 1.0,
+                gain_b: 1.0,
+            },
+        });
+        nodes.push(NodeSpec {
+            id: parked_id,
+            kind: NodeKind::Gain { gain: 1.0 },
+        });
+        nodes.push(NodeSpec {
+            id: out_id,
+            kind: NodeKind::Output,
+        });
+        connections.push(Connection {
+            from: n_chain,
+            output_port: 0,
+            to: sum_id,
+            input_port: 0,
+        });
+        connections.push(Connection {
+            from: sum_id,
+            output_port: 0,
+            to: out_id,
+            input_port: 0,
+        });
+
+        let graph = GraphDescription { nodes, connections };
+        let mut plan = graph.compile_patchable(48_000.0, 128).unwrap();
+
+        let iters = 200u32;
+        let start = std::time::Instant::now();
+        for _ in 0..iters {
+            // Reorder parked_id ahead of sum_id, disconnect, then reorder parked_id after sum_id.
+            plan.set_route_from(sum_id, 1, Some((parked_id, 0)))
+                .unwrap();
+            plan.set_route_from(sum_id, 1, None).unwrap();
+            plan.set_route_from(parked_id, 0, Some((sum_id, 0)))
+                .unwrap();
+            plan.set_route_from(parked_id, 0, None).unwrap();
+        }
+        let elapsed = start.elapsed();
+        let per_reorder_us = elapsed.as_secs_f64() * 1e6 / f64::from(iters * 2);
+        eprintln!(
+            "[issue7-profile] 253-node live reorder: {:.2} us/reorder ({} reorders in {:?})",
+            per_reorder_us,
+            iters * 2,
+            elapsed
+        );
+        plan.assert_scheduling_invariants();
+    }
 }
