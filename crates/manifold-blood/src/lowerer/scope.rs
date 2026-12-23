@@ -9,7 +9,7 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) struct LocalClosure {
-    pub(super) params: Vec<(String, Option<ValueType>)>,
+    pub(super) params: Vec<(String, Option<ValueType>, bool)>,
     pub(super) body: Expr,
     pub(super) captured_vars: HashMap<String, ValueType>,
     pub(super) captured_in_bufs: HashMap<String, String>,
@@ -40,8 +40,7 @@ pub(super) struct EmitCtx {
     pub(super) method_param_types: HashMap<String, Vec<Option<ValueType>>>,
     pub(super) method_return_types: HashMap<String, ValueType>,
     pub(super) known_methods: HashSet<String>,
-    pub(super) planar_helper_methods: HashSet<String>,
-    pub(super) stereo_input_methods: HashSet<String>,
+    pub(super) planar_helpers: HashMap<String, PlanarHelperSig>,
     pub(super) free_fn_names: HashSet<String>,
     pub(super) free_fn_mut_params: HashMap<String, Vec<bool>>,
     pub(super) free_fn_param_types: HashMap<String, Vec<Option<ValueType>>>,
@@ -53,8 +52,14 @@ pub(super) struct EmitCtx {
     pub(super) subslice_input_bindings: HashMap<String, (String, String, String)>,
     pub(super) subslice_output_bindings: HashMap<String, (String, String, String)>,
     pub(super) planar_subblock_pairs: HashMap<String, PlanarSubblockPair>,
+    /// Mutable prefix slice alias of an `Array2D` row (e.g. `let row = &mut diffused[side][..frames];`):
+    /// maps alias name -> `(array_row_blood_expr, len_blood_expr)`.
+    pub(super) mut_row_slice_aliases: HashMap<String, (String, String)>,
     pub(super) deref_out_bindings: HashMap<String, (String, String)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
+    /// Immutable `&[f32]` slice parameters (e.g. `packed: &[f32]` in `receive_resource` methods):
+    /// maps param name -> Blood length variable name (`__len_<param>`).
+    pub(super) slice_f32_params: HashMap<String, String>,
     pub(super) active_opt_input_port: Option<(String, PortSlot)>,
     pub(super) active_opt_output_ports: HashMap<String, PortSlot>,
     pub(super) opt_single_output_buf: HashMap<String, String>,
@@ -108,8 +113,10 @@ impl EmitCtx {
         self.subslice_input_bindings.clear();
         self.subslice_output_bindings.clear();
         self.planar_subblock_pairs.clear();
+        self.mut_row_slice_aliases.clear();
         self.deref_out_bindings.clear();
         self.mut_ref_aliases.clear();
+        self.slice_f32_params.clear();
         self.active_opt_input_port = None;
         self.active_opt_output_ports.clear();
         self.opt_single_output_buf.clear();
@@ -144,8 +151,10 @@ impl EmitCtx {
         self.subslice_input_bindings.remove(name);
         self.subslice_output_bindings.remove(name);
         self.planar_subblock_pairs.remove(name);
+        self.mut_row_slice_aliases.remove(name);
         self.deref_out_bindings.remove(name);
         self.mut_ref_aliases.remove(name);
+        self.slice_f32_params.remove(name);
         self.active_opt_output_ports.remove(name);
         self.opt_single_output_buf.remove(name);
         self.zero_band_closures.remove(name);
@@ -191,8 +200,10 @@ impl EmitCtx {
             subslice_input_bindings: self.subslice_input_bindings.clone(),
             subslice_output_bindings: self.subslice_output_bindings.clone(),
             planar_subblock_pairs: self.planar_subblock_pairs.clone(),
+            mut_row_slice_aliases: self.mut_row_slice_aliases.clone(),
             deref_out_bindings: self.deref_out_bindings.clone(),
             mut_ref_aliases: self.mut_ref_aliases.clone(),
+            slice_f32_params: self.slice_f32_params.clone(),
             active_opt_input_port: self.active_opt_input_port.clone(),
             active_opt_output_ports: self.active_opt_output_ports.clone(),
             opt_single_output_buf: self.opt_single_output_buf.clone(),
@@ -215,8 +226,10 @@ impl EmitCtx {
         self.subslice_input_bindings = snap.subslice_input_bindings;
         self.subslice_output_bindings = snap.subslice_output_bindings;
         self.planar_subblock_pairs = snap.planar_subblock_pairs;
+        self.mut_row_slice_aliases = snap.mut_row_slice_aliases;
         self.deref_out_bindings = snap.deref_out_bindings;
         self.mut_ref_aliases = snap.mut_ref_aliases;
+        self.slice_f32_params = snap.slice_f32_params;
         self.active_opt_input_port = snap.active_opt_input_port;
         self.active_opt_output_ports = snap.active_opt_output_ports;
         self.opt_single_output_buf = snap.opt_single_output_buf;
@@ -255,8 +268,14 @@ pub(super) struct LexicalScopeSnapshot {
     pub(super) subslice_input_bindings: HashMap<String, (String, String, String)>,
     pub(super) subslice_output_bindings: HashMap<String, (String, String, String)>,
     pub(super) planar_subblock_pairs: HashMap<String, PlanarSubblockPair>,
+    /// Mutable prefix slice alias of an `Array2D` row (e.g. `let row = &mut diffused[side][..frames];`):
+    /// maps alias name -> `(array_row_blood_expr, len_blood_expr)`.
+    pub(super) mut_row_slice_aliases: HashMap<String, (String, String)>,
     pub(super) deref_out_bindings: HashMap<String, (String, String)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
+    /// Immutable `&[f32]` slice parameters (e.g. `packed: &[f32]` in `receive_resource` methods):
+    /// maps param name -> Blood length variable name (`__len_<param>`).
+    pub(super) slice_f32_params: HashMap<String, String>,
     pub(super) active_opt_input_port: Option<(String, PortSlot)>,
     pub(super) active_opt_output_ports: HashMap<String, PortSlot>,
     pub(super) opt_single_output_buf: HashMap<String, String>,

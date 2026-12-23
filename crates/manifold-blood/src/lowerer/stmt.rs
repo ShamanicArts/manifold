@@ -322,6 +322,38 @@ pub(super) fn lower_block_inner(
                 )
                 .unwrap();
             }
+            Stmt::Item(Item::Use(iu)) => {
+                fn is_safe_local_use(tree: &syn::UseTree, depth: usize) -> bool {
+                    match tree {
+                        syn::UseTree::Path(up) => {
+                            if depth == 0 {
+                                matches!(
+                                    up.ident.to_string().as_str(),
+                                    "manifold_node" | "crate" | "super"
+                                ) && is_safe_local_use(&up.tree, depth + 1)
+                            } else {
+                                is_safe_local_use(&up.tree, depth + 1)
+                            }
+                        }
+                        syn::UseTree::Name(un) => {
+                            depth > 0
+                                && !matches!(
+                                    un.ident.to_string().as_str(),
+                                    "PI" | "TAU" | "SQRT_2" | "FRAC_1_SQRT_2"
+                                )
+                        }
+                        syn::UseTree::Group(ug) => {
+                            depth > 0 && ug.items.iter().all(|t| is_safe_local_use(t, depth))
+                        }
+                        _ => false,
+                    }
+                }
+                if !is_safe_local_use(&iu.tree, 0) {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "unsupported local `use` inside function body".into(),
+                    ));
+                }
+            }
             Stmt::Item(_) => {
                 return Err(LowerError::UnsupportedConstruct(
                     "nested item inside function body".into(),
@@ -408,13 +440,17 @@ pub(super) fn lower_local(
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &*init.expr
         && !inputs.is_empty()
     {
-        let mut parsed_params: Vec<(String, Option<ValueType>)> = Vec::with_capacity(inputs.len());
+        let mut parsed_params: Vec<(String, Option<ValueType>, bool)> =
+            Vec::with_capacity(inputs.len());
         let mut ok = true;
         for inp in inputs {
             match inp {
                 Pat::Ident(pi) => {
-                    parsed_params
-                        .push((pi.ident.to_string(), Some(ValueType::Elem(ElemType::F32))));
+                    parsed_params.push((
+                        pi.ident.to_string(),
+                        Some(ValueType::Elem(ElemType::F32)),
+                        false,
+                    ));
                 }
                 Pat::Type(pt) => {
                     let is_imm_slice = matches!(
@@ -431,6 +467,10 @@ pub(super) fn lower_local(
                                 .into(),
                         ));
                     }
+                    let is_mut_scalar_ref = matches!(
+                        &*pt.ty,
+                        Type::Reference(r) if r.mutability.is_some() && !matches!(&*r.elem, Type::Slice(_))
+                    );
                     let pty = if is_imm_slice {
                         None
                     } else {
@@ -445,7 +485,9 @@ pub(super) fn lower_local(
                         Some(vt)
                     };
                     match &*pt.pat {
-                        Pat::Ident(pi) => parsed_params.push((pi.ident.to_string(), pty)),
+                        Pat::Ident(pi) => {
+                            parsed_params.push((pi.ident.to_string(), pty, is_mut_scalar_ref));
+                        }
                         _ => {
                             ok = false;
                             break;
@@ -465,7 +507,7 @@ pub(super) fn lower_local(
         }
         let cname = ident.to_string();
         reject_reserved_ident(&cname, ctx, "closure")?;
-        for (pname, _) in &parsed_params {
+        for (pname, _, _) in &parsed_params {
             reject_reserved_ident(pname, ctx, "closure parameter")?;
         }
         let captured_vars = ctx.var_types.clone();
@@ -878,6 +920,40 @@ pub(super) fn lower_local(
                     }
                 }
             }
+            // Mutable prefix slice of a local `[f32; 32]` array or `Array2D` row:
+            // `let row = &mut diffused[side][..frames];`
+            if let Expr::Reference(ExprReference {
+                mutability: Some(_),
+                expr: inner,
+                ..
+            }) = &*init.expr
+                && let Expr::Index(ExprIndex {
+                    expr: arr_base,
+                    index,
+                    ..
+                }) = &**inner
+                && let Expr::Range(ExprRange {
+                    start: None,
+                    limits: RangeLimits::HalfOpen(_),
+                    end: Some(end_e),
+                    ..
+                }) = &**index
+                && matches!(
+                    infer_expr_type(arr_base, ctx),
+                    Some(ValueType::Array(ElemType::F32, 32))
+                )
+            {
+                reject_reserved_ident(&vname, ctx, "row slice alias")?;
+                let arr_s = lower_expr(arr_base, ctx, None)?;
+                let len_s = lower_expr(end_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let lid = ctx.alloc_loop_id();
+                let len_tmp = format!("__rlen_{lid}");
+                ctx.record_local_rebind(&vname);
+                ctx.var_types.remove(&vname);
+                ctx.mut_row_slice_aliases
+                    .insert(vname, (arr_s, len_tmp.clone()));
+                return Ok(Some(format!("{pad}let {len_tmp}: u64 = {len_s}\n")));
+            }
             // Validate exact `let key = if <cond> { sidechain.unwrap_or(input) } else { input };`
             if vname == "key"
                 && !ctx.shadowed_planar_args.contains("sidechain")
@@ -1159,6 +1235,9 @@ pub(super) fn lower_local(
                 (2, Some(ValueType::Tuple2Arr(a, na, b, nb))) => {
                     vec![ValueType::Array(a, na), ValueType::Array(b, nb)]
                 }
+                (2, Some(ValueType::TupleArrElem(a, na, b))) => {
+                    vec![ValueType::Array(a, na), ValueType::Elem(b)]
+                }
                 (3, Some(ValueType::Tuple3(a, b, c))) => {
                     vec![ValueType::Elem(a), ValueType::Elem(b), ValueType::Elem(c)]
                 }
@@ -1389,11 +1468,16 @@ pub(super) fn lower_stmt_expr(
             Ok(Some(format!("{pad}while {cond_s} {{\n{body_s}{pad}}}\n")))
         }
         Expr::Return(ExprReturn { expr: val, .. }) => {
+            let wb = ctx
+                .loop_writeback
+                .as_ref()
+                .map(|(dst, src)| format!("{pad}{dst} = {src}\n"))
+                .unwrap_or_default();
             if let Some(v) = val {
                 let e = lower_expr(v, ctx, tail_ty)?;
-                Ok(Some(format!("{pad}return {e}\n")))
+                Ok(Some(format!("{wb}{pad}return {e}\n")))
             } else {
-                Ok(Some(format!("{pad}return\n")))
+                Ok(Some(format!("{wb}{pad}return\n")))
             }
         }
         Expr::If(if_expr) if tail_ty.is_none() => Ok(Some(format!(
@@ -1516,6 +1600,35 @@ pub(super) fn lower_stmt_expr(
                 }
             }
 
+            // `self.diffusers.iter_mut().flatten().for_each(BlockAllpass::clear)`
+            if mc.method == "for_each"
+                && mc.args.len() == 1
+                && let Expr::MethodCall(mc_flat) = &*mc.receiver
+                && mc_flat.method == "flatten"
+                && mc_flat.args.is_empty()
+                && let Expr::MethodCall(mc_im) = &*mc_flat.receiver
+                && mc_im.method == "iter_mut"
+                && mc_im.args.is_empty()
+                && let Some(ValueType::Array2D(elem_ty, m, n)) =
+                    infer_expr_type(&mc_im.receiver, ctx)
+                && let Expr::Path(ExprPath { path, .. }) = &mc.args[0]
+            {
+                let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+                if elem_ty == ElemType::BlockAllpass
+                    && segs.ends_with(&["BlockAllpass".to_string(), "clear".to_string()])
+                {
+                    let arr = lower_expr(&mc_im.receiver, ctx, None)?;
+                    let mut out = String::new();
+                    for i in 0..n {
+                        for j in 0..m {
+                            writeln!(out, "{pad}block_allpass_clear(mut {arr}[{i}u64][{j}u64])")
+                                .unwrap();
+                        }
+                    }
+                    return Ok(Some(out));
+                }
+            }
+
             // `self.dc.iter_mut().for_each(DcBlocker::reset)` or `self.side_hp.iter_mut().for_each(HpStage::reset)`
             if mc.method == "for_each"
                 && mc.args.len() == 1
@@ -1543,6 +1656,26 @@ pub(super) fn lower_stmt_expr(
                     let mut out = String::new();
                     for i in 0..n {
                         writeln!(out, "{pad}shaper_reset(mut {arr}[{i}u64])").unwrap();
+                    }
+                    return Ok(Some(out));
+                }
+                if elem_ty == ElemType::Wander
+                    && segs.ends_with(&["Wander".to_string(), "reset".to_string()])
+                {
+                    let arr = lower_expr(&mc_im.receiver, ctx, None)?;
+                    let mut out = String::new();
+                    for i in 0..n {
+                        writeln!(out, "{pad}wander_reset(mut {arr}[{i}u64])").unwrap();
+                    }
+                    return Ok(Some(out));
+                }
+                if elem_ty == ElemType::BlockAllpass
+                    && segs.ends_with(&["BlockAllpass".to_string(), "clear".to_string()])
+                {
+                    let arr = lower_expr(&mc_im.receiver, ctx, None)?;
+                    let mut out = String::new();
+                    for i in 0..n {
+                        writeln!(out, "{pad}block_allpass_clear(mut {arr}[{i}u64])").unwrap();
                     }
                     return Ok(Some(out));
                 }
@@ -1640,6 +1773,51 @@ pub(super) fn lower_if(
     // Handle `if let Some(ref mut cv) = cv_out`, `if let Some([ref mut al, ref mut ar]) = aux_a`,
     // OR `if let Some([bl, br]) = bus` (bundled optional input port) inside `process_planar`.
     if let Expr::Let(ExprLet { pat, expr, .. }) = &*if_expr.cond {
+        // `if let Some(room) = &self.settled { ... }` on `OptHelper(hidx)`
+        if let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
+            && path.segments.last().is_some_and(|s| s.ident == "Some")
+            && elems.len() == 1
+            && let Pat::Ident(bpat) = &elems[0]
+            && let Some(ValueType::OptHelper(hidx)) = infer_expr_type(expr, ctx)
+        {
+            let bname = bpat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "option helper binding")?;
+            let opt_s = lower_expr(expr, ctx, Some(ValueType::OptHelper(hidx)))?;
+            let hname = ctx.helpers[hidx].name.clone();
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&bname);
+            ctx.var_types
+                .insert(bname.clone(), ValueType::Elem(ElemType::Helper(hidx)));
+            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
+            ctx.restore_scope(snap);
+            let then_body = then_res?;
+            let else_str = if let Some((_, else_expr)) = &if_expr.else_branch {
+                match &**else_expr {
+                    Expr::Block(eb) => {
+                        let eb_s = lower_block(&eb.block, ctx, indent + 1, expected)?;
+                        format!(" else {{\n{eb_s}{pad}}}")
+                    }
+                    Expr::If(ei) => format!(" else {}", lower_if(ei, ctx, indent, expected)?),
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "unsupported else branch in OptHelper `if let`".into(),
+                        ));
+                    }
+                }
+            } else {
+                String::new()
+            };
+            return Ok(format!(
+                "{{\n\
+                 {pad}    let __opt_{lid}: (bool, {hname}) = {opt_s}\n\
+                 {pad}    if __opt_{lid}.0 {{\n\
+                 {pad}        let {bname}: {hname} = __opt_{lid}.1\n\
+                 {then_body}\
+                 {pad}    }}{else_str}\n\
+                 {pad}}}"
+            ));
+        }
         if ctx.current_fn_is_process_planar
             && let Some(port_name) = expr_ident_name(expr)
             && !ctx.shadowed_planar_args.contains(&port_name)

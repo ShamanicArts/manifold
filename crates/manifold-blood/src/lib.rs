@@ -28,8 +28,8 @@ pub use adapter::{BloodNodeAdapter, BloodNodeFactory};
 pub use dynamic::{BloodDynamicPack, BloodLibraryHandle};
 #[cfg(feature = "lowerer")]
 pub use lowerer::{
-    CtorArgBinding, LowerConfig, LowerError, LowerMeterSpec, LowerTailSpec, LoweredBloodPackage,
-    lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
+    CtorArgBinding, LowerConfig, LowerError, LowerMeterSpec, LowerResourceSpec, LowerTailSpec,
+    LoweredBloodPackage, lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
 };
 pub use oracle::{
     AbbaTiming, OracleReport, OracleThresholds, ScenarioResult, evaluate_equivalence,
@@ -1053,6 +1053,8 @@ mod tests {
             state_size: None,
             export_state: None,
             import_state: None,
+            transfer_state: None,
+            receive_resource: None,
         };
 
         // 1. P0 #2: Prepare 16-frame stereo node, then pass a Partials context (131 floats)!
@@ -4358,7 +4360,7 @@ impl GlobAdaa {
                     blood_type: "[f32; 7]".into(),
                     clamp_range: None,
                 }],
-                tail: LowerTailSpec::Seconds(1.0),
+                tail: LowerTailSpec::Seconds(0.5),
                 ..LowerConfig::for_factory("lowered_chorus", &ch_rust)
             },
         )
@@ -4387,5 +4389,389 @@ impl GlobAdaa {
         .expect("lower multitap_delay.rs");
         assert!(mt_pkg.lib_blood.contains("pub struct FixedTap"));
         assert!(mt_pkg.lib_blood.contains("ring_accumulate_tap_32("));
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round3_audit_regressions_and_wave_e_lowering() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let stereo_spec = manifold_node::CustomNodeSpec {
+            type_id: "test/round3".into(),
+            display_name: "Round3".into(),
+            version: "0.1.0".into(),
+            inputs: vec![manifold_node::CustomPortSpec::audio("audio")],
+            outputs: vec![manifold_node::CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+
+        // P0 #1: `is_multiple_of` must guard divisor == 0 (and i32::MIN % -1) without bare `%`.
+        let mult_src = r#"
+pub struct MultNode {
+    d_u: usize,
+    d_i: i32,
+}
+impl MultNode {
+    pub fn new(_sample_rate: f32) -> Self { Self { d_u: 0, d_i: -1 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let a = frames.is_multiple_of(self.d_u);
+        let b = (i32::MIN).is_multiple_of(self.d_i);
+        let g = if a || b { 1.0 } else { 0.5 };
+        for i in 0..frames {
+            out_l[i] = in_l[i] * g;
+            out_r[i] = in_r[i] * g;
+        }
+    }
+}
+"#;
+        let mult_pkg = lower_rust_dsp_to_blood(
+            mult_src,
+            &LowerConfig {
+                struct_name: Some("MultNode"),
+                ..LowerConfig::for_spec("lowered_mult_guard", &stereo_spec)
+            },
+        )
+        .expect("lower is_multiple_of guards");
+        assert!(
+            mult_pkg.lib_blood.contains("== 0u64") && mult_pkg.lib_blood.contains("== -1i32"),
+            "is_multiple_of must guard divisor==0 and signed -1 overflow"
+        );
+
+        // P0 #2: POD byte-copy node declaring `transfer_state_from(&mut self, &mut Self)` MUST fail closed.
+        let pod_mut_transfer_src = r#"
+pub struct PodMutTransfer { x: f32 }
+impl PodMutTransfer {
+    pub fn new(_sr: f32) -> Self { Self { x: 0.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.x = 0.0; }
+    pub fn transfer_state_from(&mut self, previous: &mut Self) -> bool {
+        self.x = previous.x;
+        true
+    }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {
+            out_l[i] = in_l[i] + self.x;
+            out_r[i] = in_r[i];
+        }
+    }
+}
+"#;
+        let mut live_pod_cfg = LowerConfig {
+            struct_name: Some("PodMutTransfer"),
+            ..LowerConfig::for_spec("lowered_pod_mut_transfer", &stereo_spec)
+        };
+        live_pod_cfg.capabilities.transfers_live_state = true;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(pod_mut_transfer_src, &live_pod_cfg),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "POD byte-copy node with &mut Self transfer_state_from must fail closed"
+        );
+
+        // P0 #3: STATE_SCHEMA must change when nested HelperStructInfo fields change.
+        let mk_helper_schema_src = |field_b_ty: &str| {
+            format!(
+                r#"
+#[derive(Clone, Copy)]
+struct Inner {{ a: f32, b: {field_b_ty} }}
+pub struct SchemaNode {{ inner: Inner }}
+impl SchemaNode {{
+    pub fn new(_sr: f32) -> Self {{ Self {{ inner: Inner {{ a: 0.0, b: 0 as {field_b_ty} }} }} }}
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {{ false }}
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> {{ None }}
+    pub fn reset(&mut self) {{}}
+    pub fn transfer_state_from(&mut self, previous: &Self) -> bool {{
+        self.inner = previous.inner;
+        true
+    }}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {{
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {{
+            out_l[i] = in_l[i] + self.inner.a;
+            out_r[i] = in_r[i];
+        }}
+    }}
+}}
+"#
+            )
+        };
+        let mut schema_cfg = LowerConfig {
+            struct_name: Some("SchemaNode"),
+            ..LowerConfig::for_spec("lowered_schema_node", &stereo_spec)
+        };
+        schema_cfg.capabilities.transfers_live_state = true;
+        let pkg_f32 = lower_rust_dsp_to_blood(&mk_helper_schema_src("f32"), &schema_cfg)
+            .expect("lower schema f32");
+        let pkg_f64 = lower_rust_dsp_to_blood(&mk_helper_schema_src("f64"), &schema_cfg)
+            .expect("lower schema f64");
+        let extract_schema = |src: &str| -> String {
+            src.lines()
+                .find(|l| l.starts_with("const STATE_SCHEMA:"))
+                .expect("STATE_SCHEMA line")
+                .to_string()
+        };
+        let s1 = extract_schema(&pkg_f32.lib_blood);
+        let s2 = extract_schema(&pkg_f64.lib_blood);
+        assert_ne!(
+            s1, s2,
+            "STATE_SCHEMA must reflect nested helper field layout changes"
+        );
+        assert!(!s1.contains("0x0000000000000000u64"));
+
+        // P1 #4: Unrolled stereo 0b-pair loop rejects `break`, and `return` inside iter_mut flushes writeback.
+        let break_unroll_src = r#"
+pub struct BreakPair { g: f32 }
+impl BreakPair {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for (ch, (src, dst)) in [(in_l, out_l), (in_r, out_r)].into_iter().enumerate() {
+            if ch == 1 { break; }
+            for i in 0..frames { dst[i] = src[i] * self.g; }
+        }
+    }
+}
+"#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(
+                    break_unroll_src,
+                    &LowerConfig {
+                        struct_name: Some("BreakPair"),
+                        ..LowerConfig::for_spec("lowered_break_pair", &stereo_spec)
+                    }
+                ),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "break inside unrolled stereo 0b-pair loop must be rejected"
+        );
+
+        let early_ret_wb_src = r#"
+pub struct EarlyRetWb { vals: [f32; 4] }
+impl EarlyRetWb {
+    pub fn new(_sr: f32) -> Self { Self { vals: [0.0; 4] } }
+    pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+        for (i, dst) in self.vals.iter_mut().enumerate() {
+            if i == id as usize {
+                *dst = v;
+                return true;
+            }
+        }
+        false
+    }
+    pub fn target_parameter(&self, id: u32) -> Option<f32> { self.vals.get(id as usize).copied() }
+    pub fn reset(&mut self) { self.vals = [0.0; 4]; }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {
+            out_l[i] = in_l[i] + self.vals[0];
+            out_r[i] = in_r[i];
+        }
+    }
+}
+"#;
+        let wb_pkg = lower_rust_dsp_to_blood(
+            early_ret_wb_src,
+            &LowerConfig {
+                struct_name: Some("EarlyRetWb"),
+                ..LowerConfig::for_spec("lowered_early_ret_wb", &stereo_spec)
+            },
+        )
+        .expect("lower early return inside iter_mut");
+        let wb_lines: Vec<&str> = wb_pkg.lib_blood.lines().map(str::trim).collect();
+        assert!(
+            wb_lines
+                .windows(2)
+                .any(|w| w[0] == "__self.vals[__cur_0] = dst" && w[1] == "return true"),
+            "return inside iter_mut must flush element writeback before returning"
+        );
+
+        // P1 #5: `.map()` changing element type (f32 -> u64) with a shadowed outer variable name.
+        let map_type_src = r#"
+pub struct MapTypeNode { scale: [f32; 4] }
+impl MapTypeNode {
+    pub fn new(_sr: f32) -> Self { Self { scale: [1.0; 4] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let x: u64 = 99;
+        let _ = x;
+        let mapped: [u64; 4] = self.scale.map(|x| x as usize);
+        let gain = mapped[0] as f32;
+        for i in 0..frames {
+            out_l[i] = in_l[i] * gain;
+            out_r[i] = in_r[i] * gain;
+        }
+    }
+}
+"#;
+        let map_pkg = lower_rust_dsp_to_blood(
+            map_type_src,
+            &LowerConfig {
+                struct_name: Some("MapTypeNode"),
+                ..LowerConfig::for_spec("lowered_map_type", &stereo_spec)
+            },
+        )
+        .expect("lower type-changing .map() with shadowed param");
+        assert!(map_pkg.lib_blood.contains("let mapped: [u64; 4]"));
+
+        // P1 #6: Helper struct `==` must reject non-scalar fields (e.g. `SleepGate`).
+        let non_scalar_eq_src = r#"
+use crate::tail::SleepGate;
+#[derive(Clone, Copy, PartialEq)]
+struct BadEq { gate: SleepGate }
+pub struct NonScalarEq { a: BadEq, b: BadEq }
+impl NonScalarEq {
+    pub fn new(_sr: f32) -> Self {
+        Self { a: BadEq { gate: SleepGate::new() }, b: BadEq { gate: SleepGate::new() } }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let g = if self.a == self.b { 1.0 } else { 0.0 };
+        for i in 0..frames {
+            out_l[i] = in_l[i] * g;
+            out_r[i] = in_r[i] * g;
+        }
+    }
+}
+"#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(
+                    non_scalar_eq_src,
+                    &LowerConfig {
+                        struct_name: Some("NonScalarEq"),
+                        ..LowerConfig::for_spec("lowered_non_scalar_eq", &stereo_spec)
+                    }
+                ),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "helper struct `==` with non-scalar SleepGate field must fail closed"
+        );
+
+        // Wave E: `reverb` (O(1) handle-to-handle transfer_state + BlockAllpass/DelayBank/Wander)
+        // and `early-reflections` (O(1) transfer_state + receive_resource TAP_TABLE).
+        let rev_src = std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/reverb.rs"))
+            .expect("read reverb.rs");
+        let rev_rust = manifold_pack_fx::pack::reverb_factory();
+        let rev_pkg = lower_rust_dsp_to_blood(
+            &rev_src,
+            &LowerConfig {
+                struct_name: Some("Reverb"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 5]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Seconds(8.0),
+                ..LowerConfig::for_factory("lowered_reverb", &rev_rust)
+            },
+        )
+        .expect("lower reverb.rs");
+        assert!(
+            rev_pkg
+                .lib_blood
+                .contains("@export(\"manifold_node_transfer_state\")")
+        );
+        assert!(
+            !rev_pkg
+                .lib_blood
+                .contains("@export(\"manifold_node_export_state\")")
+        );
+        assert!(rev_pkg.lib_blood.contains("pub struct DelayBank"));
+
+        let er_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/early_reflections.rs"))
+                .expect("read early_reflections.rs");
+        let er_rust = manifold_pack_fx::pack::early_reflections_factory();
+        let er_pkg = lower_rust_dsp_to_blood(
+            &er_src,
+            &LowerConfig {
+                struct_name: Some("EarlyReflections"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 8]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Seconds(1.0),
+                resource_receivers: vec![LowerResourceSpec {
+                    slot: 0,
+                    kind: manifold_node::resource::TAP_TABLE,
+                    method: "set_custom_taps".into(),
+                }],
+                ..LowerConfig::for_factory("lowered_early_reflections", &er_rust)
+            },
+        )
+        .expect("lower early_reflections.rs");
+        assert!(
+            er_pkg
+                .lib_blood
+                .contains("@export(\"manifold_node_transfer_state\")")
+        );
+        assert!(
+            er_pkg
+                .lib_blood
+                .contains("@export(\"manifold_node_receive_resource\")")
+        );
+        assert!(er_pkg.lib_blood.contains("dsp_set_custom_taps("));
+
+        // Resource receiver config with missing method must fail closed.
+        let bad_rr = lower_rust_dsp_to_blood(
+            &er_src,
+            &LowerConfig {
+                struct_name: Some("EarlyReflections"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 8]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Seconds(1.0),
+                resource_receivers: vec![LowerResourceSpec {
+                    slot: 0,
+                    kind: manifold_node::resource::TAP_TABLE,
+                    method: "nonexistent_receiver".into(),
+                }],
+                ..LowerConfig::for_factory("lowered_bad_rr", &er_rust)
+            },
+        );
+        assert!(
+            matches!(bad_rr, Err(LowerError::UnsupportedConstruct(_))),
+            "missing resource_receivers method must fail closed"
+        );
     }
 }

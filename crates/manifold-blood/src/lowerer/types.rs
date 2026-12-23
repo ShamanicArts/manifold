@@ -37,6 +37,9 @@ pub(super) enum ElemType {
     DcBlocker,
     Ring,
     FixedTap,
+    BlockAllpass,
+    DelayBank,
+    Wander,
     QuadraturePhasor,
     Simd4,
     Decimator2x,
@@ -74,6 +77,9 @@ impl ElemType {
             "DcBlocker" => Some(Self::DcBlocker),
             "Ring" => Some(Self::Ring),
             "FixedTap" => Some(Self::FixedTap),
+            "BlockAllpass" => Some(Self::BlockAllpass),
+            "DelayBank" => Some(Self::DelayBank),
+            "Wander" => Some(Self::Wander),
             "QuadraturePhasor" => Some(Self::QuadraturePhasor),
             "Simd4" => Some(Self::Simd4),
             "Decimator2x" => Some(Self::Decimator2x),
@@ -101,6 +107,9 @@ impl ElemType {
             Self::DcBlocker => "DcBlocker".to_string(),
             Self::Ring => "Ring".to_string(),
             Self::FixedTap => "FixedTap".to_string(),
+            Self::BlockAllpass => "BlockAllpass".to_string(),
+            Self::DelayBank => "DelayBank".to_string(),
+            Self::Wander => "Wander".to_string(),
             Self::QuadraturePhasor => "QuadraturePhasor".to_string(),
             Self::Simd4 => "Simd4".to_string(),
             Self::Decimator2x => "Decimator2x".to_string(),
@@ -132,9 +141,12 @@ impl ElemType {
             Self::Curve => Some("CURVE_TANH".to_string()),
             Self::Emphasis => Some("emphasis_default()".to_string()),
             Self::Shaper => Some("shaper_new()".to_string()),
+            Self::FixedTap => Some("FixedTap { whole: 0u64, weights: [0.0f32; 4] }".to_string()),
             Self::DcBlocker
             | Self::Ring
-            | Self::FixedTap
+            | Self::BlockAllpass
+            | Self::DelayBank
+            | Self::Wander
             | Self::QuadraturePhasor
             | Self::Decimator2x
             | Self::Decimator4x
@@ -347,24 +359,34 @@ pub(super) fn collect_method_turbofish_usizes(
     }
 }
 
-/// Detect a private stereo planar helper
-/// `fn helper(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) [-> T]`.
-pub(super) fn is_planar_stereo_helper_sig(
+#[derive(Clone, Debug)]
+pub(super) enum PlanarHelperParamKind {
+    InputStereo,
+    OutputStereo,
+    Value { vt: ValueType, is_mut: bool },
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PlanarHelperParam {
+    pub(super) name: String,
+    pub(super) kind: PlanarHelperParamKind,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PlanarHelperSig {
+    pub(super) self_is_mut: bool,
+    pub(super) params: Vec<PlanarHelperParam>,
+    pub(super) in_param: Option<String>,
+    pub(super) out_param: Option<String>,
+}
+
+/// Detect any private helper method on `Self` that accepts stereo planar slices
+/// `[&[f32]; 2]` and/or `[&mut [f32]; 2]` alongside any number of `ValueType` params.
+pub(super) fn detect_planar_helper_sig(
     func: &ImplItemFn,
     int_consts: &HashMap<String, usize>,
-) -> Option<(String, String)> {
-    let mut typed = Vec::new();
-    for arg in &func.sig.inputs {
-        if let FnArg::Typed(pt) = arg {
-            let Pat::Ident(pi) = &*pt.pat else {
-                return None;
-            };
-            typed.push((pi.ident.to_string(), &*pt.ty));
-        }
-    }
-    if typed.len() != 2 {
-        return None;
-    }
+    helper_map: &HashMap<String, usize>,
+) -> Option<PlanarHelperSig> {
     let is_slice_pair = |ty: &Type, want_mut: bool| -> bool {
         let Type::Array(arr) = ty else {
             return false;
@@ -377,11 +399,60 @@ pub(super) fn is_planar_stereo_helper_sig(
             Type::Reference(r) if r.mutability.is_some() == want_mut && matches!(&*r.elem, Type::Slice(_))
         )
     };
-    if is_slice_pair(typed[0].1, false) && is_slice_pair(typed[1].1, true) {
-        Some((typed[0].0.clone(), typed[1].0.clone()))
-    } else {
-        None
+    let mut self_is_mut = false;
+    let mut has_receiver = false;
+    let mut params = Vec::new();
+    let mut in_param: Option<String> = None;
+    let mut out_param: Option<String> = None;
+    for arg in &func.sig.inputs {
+        match arg {
+            FnArg::Receiver(r) => {
+                has_receiver = true;
+                self_is_mut = r.mutability.is_some();
+            }
+            FnArg::Typed(pt) => {
+                let Pat::Ident(pi) = &*pt.pat else {
+                    return None;
+                };
+                let pname = pi.ident.to_string();
+                if is_slice_pair(&pt.ty, false) {
+                    if in_param.is_some() {
+                        return None;
+                    }
+                    in_param = Some(pname.clone());
+                    params.push(PlanarHelperParam {
+                        name: pname,
+                        kind: PlanarHelperParamKind::InputStereo,
+                    });
+                } else if is_slice_pair(&pt.ty, true) {
+                    if out_param.is_some() {
+                        return None;
+                    }
+                    out_param = Some(pname.clone());
+                    params.push(PlanarHelperParam {
+                        name: pname,
+                        kind: PlanarHelperParamKind::OutputStereo,
+                    });
+                } else {
+                    let vt = ValueType::from_syn(&pt.ty, int_consts, helper_map)?;
+                    let is_mut = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
+                    params.push(PlanarHelperParam {
+                        name: pname,
+                        kind: PlanarHelperParamKind::Value { vt, is_mut },
+                    });
+                }
+            }
+        }
     }
+    if !has_receiver || (in_param.is_none() && out_param.is_none()) {
+        return None;
+    }
+    Some(PlanarHelperSig {
+        self_is_mut,
+        params,
+        in_param,
+        out_param,
+    })
 }
 
 /// Detect a stereo input-only planar helper such as
@@ -724,6 +795,7 @@ pub(super) enum ValueType {
     Tuple4(ElemType, ElemType, ElemType, ElemType),
     Tuple2Pairs(ElemType, ElemType, ElemType, ElemType),
     Tuple2Arr(ElemType, usize, ElemType, usize),
+    TupleArrElem(ElemType, usize, ElemType),
     OptHelper(usize),
 }
 
@@ -733,12 +805,40 @@ impl ValueType {
         int_consts: &HashMap<String, usize>,
         helper_map: &HashMap<String, usize>,
     ) -> Option<Self> {
+        if let Type::Path(tp) = ty
+            && tp.qself.is_none()
+            && tp.path.segments.len() == 1
+        {
+            let seg = &tp.path.segments[0];
+            if seg.ident == "Option"
+                && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
+                && ab.args.len() == 1
+                && let syn::GenericArgument::Type(inner_ty) = &ab.args[0]
+                && let Some(ElemType::Helper(hidx)) = ElemType::from_syn(inner_ty, helper_map)
+            {
+                return Some(Self::OptHelper(hidx));
+            }
+            if matches!(seg.arguments, syn::PathArguments::None) {
+                match seg.ident.to_string().as_str() {
+                    "Row" => return Some(Self::Array(ElemType::F32, 32)),
+                    "Rows" => return Some(Self::Array2D(ElemType::F32, 32, 8)),
+                    _ => {}
+                }
+            }
+        }
         if let Some(e) = ElemType::from_syn(ty, helper_map) {
             return Some(Self::Elem(e));
         }
         if let Type::Array(arr) = ty
             && let Some(n) = eval_const_usize(&arr.len, int_consts)
         {
+            if let Type::Path(tp) = &*arr.elem
+                && tp.qself.is_none()
+                && tp.path.segments.len() == 1
+                && tp.path.segments[0].ident == "Row"
+            {
+                return Some(Self::Array2D(ElemType::F32, 32, n));
+            }
             if let Some(e) = ElemType::from_syn(&arr.elem, helper_map) {
                 return Some(Self::Array(e, n));
             }
@@ -786,6 +886,16 @@ impl ValueType {
                 )
             {
                 return Some(Self::Tuple2Arr(e0, n0, e1, n1));
+            }
+            if tup.elems.len() == 2
+                && let Type::Array(a0) = &tup.elems[0]
+                && let Some(n0) = eval_const_usize(&a0.len, int_consts)
+                && let (Some(e0), Some(e1)) = (
+                    ElemType::from_syn(&a0.elem, helper_map),
+                    ElemType::from_syn(&tup.elems[1], helper_map),
+                )
+            {
+                return Some(Self::TupleArrElem(e0, n0, e1));
             }
             if tup.elems.len() == 2
                 && let (Type::Tuple(t0), Type::Tuple(t1)) = (&tup.elems[0], &tup.elems[1])
@@ -867,6 +977,11 @@ impl ValueType {
                 a.blood_name(helpers),
                 b.blood_name(helpers)
             ),
+            Self::TupleArrElem(a, na, b) => format!(
+                "([{}; {na}], {})",
+                a.blood_name(helpers),
+                b.blood_name(helpers)
+            ),
             Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
         }
     }
@@ -917,6 +1032,11 @@ impl ValueType {
                 a.default_zero_blood(helpers)?,
                 b.default_zero_blood(helpers)?
             )),
+            Self::TupleArrElem(a, na, b) => Some(format!(
+                "([{}; {na}], {})",
+                a.default_zero_blood(helpers)?,
+                b.default_zero_blood(helpers)?
+            )),
             Self::OptHelper(hidx) => {
                 Some(format!("(false, {})", helper_zero_literal(hidx, helpers)?))
             }
@@ -935,6 +1055,7 @@ impl ValueType {
             | Self::Tuple4(_, _, _, _)
             | Self::Tuple2Pairs(_, _, _, _)
             | Self::Tuple2Arr(_, _, _, _)
+            | Self::TupleArrElem(_, _, _)
             | Self::OptHelper(_) => None,
         }
     }
@@ -942,9 +1063,16 @@ impl ValueType {
     pub(super) fn contains_ring(self) -> bool {
         matches!(
             self,
-            Self::Elem(ElemType::Ring)
-                | Self::Array(ElemType::Ring, _)
-                | Self::Array2D(ElemType::Ring, _, _)
+            Self::Elem(ElemType::Ring | ElemType::BlockAllpass | ElemType::DelayBank)
+                | Self::Array(
+                    ElemType::Ring | ElemType::BlockAllpass | ElemType::DelayBank,
+                    _
+                )
+                | Self::Array2D(
+                    ElemType::Ring | ElemType::BlockAllpass | ElemType::DelayBank,
+                    _,
+                    _
+                )
         )
     }
 }

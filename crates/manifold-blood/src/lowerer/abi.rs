@@ -186,7 +186,7 @@ pub(super) fn emit_method(
 ) -> Result<(), LowerError> {
     ctx.reset_fn_scope(None);
 
-    if let Some((in_param, out_param)) = is_planar_stereo_helper_sig(func, &ctx.int_consts) {
+    if let Some(sig) = detect_planar_helper_sig(func, &ctx.int_consts, &ctx.helper_map) {
         let (ret_clause, ret_ty) = match &func.sig.output {
             ReturnType::Default => (String::new(), None),
             ReturnType::Type(_, ty) => {
@@ -201,57 +201,52 @@ pub(super) fn emit_method(
             }
         };
         let saved_port_plan = ctx.port_plan.clone();
-        if let Some(inp) = ctx.port_plan.inputs.first_mut() {
-            inp.rust_param = in_param;
+        if let Some(ref in_param) = sig.in_param
+            && let Some(inp) = ctx.port_plan.inputs.first_mut()
+        {
+            inp.rust_param = in_param.clone();
         }
-        if let Some(outp) = ctx.port_plan.outputs.first_mut() {
-            outp.rust_param = out_param;
+        if let Some(ref out_param) = sig.out_param
+            && let Some(outp) = ctx.port_plan.outputs.first_mut()
+        {
+            outp.rust_param = out_param.clone();
         }
         ctx.current_fn_is_process_planar = true;
         ctx.input_buf_bindings.clear();
         ctx.output_buf_bindings.clear();
-        writeln!(out, "@overflow(wrap)").unwrap();
-        writeln!(
-            out,
-            "fn dsp_{name}(mut __self: {}, in_l: std.ffi.Ptr<f32>, in_r: std.ffi.Ptr<f32>, out_l: std.ffi.MutPtr<f32>, out_r: std.ffi.MutPtr<f32>, frames: u64){ret_clause} needs {{ std.Unsafe }} {{",
-            ctx.struct_name
-        )
-        .unwrap();
-        let body_res = lower_block(&func.block, ctx, 1, ret_ty);
-        ctx.current_fn_is_process_planar = false;
-        ctx.port_plan = saved_port_plan;
-        let body = body_res?;
-        out.push_str(&body);
-        writeln!(out, "}}\n").unwrap();
-        return Ok(());
-    }
-
-    if let Some(in_param) = is_planar_stereo_input_only_sig(func, &ctx.int_consts) {
-        let (ret_clause, ret_ty) = match &func.sig.output {
-            ReturnType::Default => (String::new(), None),
-            ReturnType::Type(_, ty) => {
-                if let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map) {
-                    (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
-                } else {
-                    return Err(LowerError::UnsupportedConstruct(format!(
-                        "unsupported return type `{}` in stereo-input method `{name}`",
-                        type_summary(ty)
-                    )));
+        let mut params = Vec::new();
+        if sig.self_is_mut {
+            params.push(format!("mut __self: {}", ctx.struct_name));
+        } else {
+            params.push(format!("__self: {}", ctx.struct_name));
+        }
+        for p in &sig.params {
+            match &p.kind {
+                PlanarHelperParamKind::InputStereo => {
+                    params.push("in_l: std.ffi.Ptr<f32>".to_string());
+                    params.push("in_r: std.ffi.Ptr<f32>".to_string());
+                }
+                PlanarHelperParamKind::OutputStereo => {
+                    params.push("out_l: std.ffi.MutPtr<f32>".to_string());
+                    params.push("out_r: std.ffi.MutPtr<f32>".to_string());
+                }
+                PlanarHelperParamKind::Value { vt, is_mut } => {
+                    reject_reserved_ident(&p.name, ctx, "parameter")?;
+                    ctx.var_types.insert(p.name.clone(), *vt);
+                    if *is_mut {
+                        params.push(format!("mut {}: {}", p.name, vt.blood_name(&ctx.helpers)));
+                    } else {
+                        params.push(format!("{}: {}", p.name, vt.blood_name(&ctx.helpers)));
+                    }
                 }
             }
-        };
-        let saved_port_plan = ctx.port_plan.clone();
-        if let Some(inp) = ctx.port_plan.inputs.first_mut() {
-            inp.rust_param = in_param;
         }
-        ctx.current_fn_is_process_planar = true;
-        ctx.input_buf_bindings.clear();
-        ctx.output_buf_bindings.clear();
+        params.push("frames: u64".to_string());
         writeln!(out, "@overflow(wrap)").unwrap();
         writeln!(
             out,
-            "fn dsp_{name}(mut __self: {}, in_l: std.ffi.Ptr<f32>, in_r: std.ffi.Ptr<f32>, frames: u64){ret_clause} needs {{ std.Unsafe }} {{",
-            ctx.struct_name
+            "fn dsp_{name}({}){ret_clause} needs {{ std.Unsafe }} {{",
+            params.join(", ")
         )
         .unwrap();
         let body_res = lower_block(&func.block, ctx, 1, ret_ty);
@@ -264,6 +259,7 @@ pub(super) fn emit_method(
     }
 
     let mut params: Vec<String> = Vec::new();
+    let mut has_slice_f32_param = false;
     for arg in &func.sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
@@ -295,6 +291,12 @@ pub(super) fn emit_method(
                     } else {
                         params.push(format!("{pname}: {}", ctx.struct_name));
                     }
+                } else if is_f32_slice_ref(&pt.ty, false) {
+                    let len_name = format!("__len_{pname}");
+                    ctx.slice_f32_params.insert(pname.clone(), len_name.clone());
+                    params.push(format!("{pname}: std.ffi.Ptr<f32>"));
+                    params.push(format!("{len_name}: u64"));
+                    has_slice_f32_param = true;
                 } else if let Some(vt) =
                     ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map)
                 {
@@ -334,7 +336,9 @@ pub(super) fn emit_method(
 
     let needs_clause = if ctx.uses_ring && name == "new" {
         " needs { RtMem, std.Unsafe }"
-    } else if ctx.uses_ring && !matches!(name, "set_parameter" | "target_parameter") {
+    } else if has_slice_f32_param
+        || (ctx.uses_ring && !matches!(name, "set_parameter" | "target_parameter"))
+    {
         " needs { std.Unsafe }"
     } else {
         ""
@@ -1240,18 +1244,61 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
 
     let state_handoff_exports = if config.capabilities.transfers_live_state {
         let ls = live_state_transfer.expect("validated before emit_abi_exports");
-        let transfer_call = if ls.returns_bool {
-            format!("let ok: bool = dsp_{}(mut dsp, prev)", ls.method_name)
-        } else {
-            format!(
-                "dsp_{}(mut dsp, prev)\n\
-                 \x20       let ok: bool = true",
-                ls.method_name
-            )
-        };
-        if oversample_wrap.is_some() {
+        if uses_ring {
+            let prev_arg = if ls.prev_is_mut {
+                "mut src_dsp"
+            } else {
+                "src_dsp"
+            };
+            let call = if ls.returns_bool {
+                format!(
+                    "let transferred: bool = dsp_{}(mut dst_dsp, {prev_arg})",
+                    ls.method_name
+                )
+            } else {
+                format!(
+                    "dsp_{}(mut dst_dsp, {prev_arg})\n\
+                     \x20       let transferred: bool = true",
+                    ls.method_name
+                )
+            };
             format!(
                 r#"
+@export("manifold_node_transfer_state")
+pub fn manifold_node_transfer_state(
+    dst: std.ffi.MutPtr<u8>,
+    src: std.ffi.MutPtr<u8>
+) -> u32 {{
+    if dst.is_null() || src.is_null() || dst.raw() == src.raw() {{ return 0u32 }}
+    let ok: bool = provide {{ std.Unsafe }} {{
+        let dst_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(dst.raw() + meta_bytes())
+        let src_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(src.raw() + meta_bytes())
+        let dst_dsp: {struct_name} = dst_ptr.read()
+        let src_dsp: {struct_name} = src_ptr.read()
+        {call}
+        if transferred {{
+            dst_ptr.write(dst_dsp)
+            src_ptr.write(src_dsp)
+        }}
+        transferred
+    }}
+    if ok {{ 1u32 }} else {{ 0u32 }}
+}}
+"#
+            )
+        } else {
+            let transfer_call = if ls.returns_bool {
+                format!("let ok: bool = dsp_{}(mut dsp, prev)", ls.method_name)
+            } else {
+                format!(
+                    "dsp_{}(mut dsp, prev)\n\
+                     \x20       let ok: bool = true",
+                    ls.method_name
+                )
+            };
+            if oversample_wrap.is_some() {
+                format!(
+                    r#"
 @export("manifold_node_state_schema")
 @overflow(wrap)
 pub fn manifold_node_state_schema(handle: std.ffi.MutPtr<u8>) -> u64 {{
@@ -1359,10 +1406,10 @@ pub fn manifold_node_import_state(
     if ok {{ 1u32 }} else {{ 0u32 }}
 }}
 "#
-            )
-        } else {
-            format!(
-                r#"
+                )
+            } else {
+                format!(
+                    r#"
 @export("manifold_node_state_schema")
 pub fn manifold_node_state_schema(handle: std.ffi.MutPtr<u8>) -> u64 {{
     if handle.is_null() {{ return 0u64 }}
@@ -1430,17 +1477,73 @@ pub fn manifold_node_import_state(
     if ok {{ 1u32 }} else {{ 0u32 }}
 }}
 "#
-            )
+                )
+            }
         }
     } else {
         String::new()
     };
+    let resource_exports = if !config.resource_receivers.is_empty() {
+        let mut dispatch = String::new();
+        for (idx, rr) in config.resource_receivers.iter().enumerate() {
+            let kw = if idx == 0 { "if" } else { "else if" };
+            writeln!(
+                dispatch,
+                "        {kw} slot == {}u32 && kind == {}u32 {{\n\
+                 \x20           res = dsp_{}(mut dsp, data_ptr, dlen)\n\
+                 \x20       }}",
+                rr.slot, rr.kind, rr.method
+            )
+            .unwrap();
+        }
+        format!(
+            r#"
+@export("manifold_node_receive_resource")
+pub fn manifold_node_receive_resource(
+    handle: std.ffi.MutPtr<u8>,
+    slot: u32,
+    kind: u32,
+    meta_ptr: std.ffi.Ptr<f32>,
+    meta_len: std.ffi.CSize,
+    data_ptr: std.ffi.Ptr<f32>,
+    data_len: std.ffi.CSize
+) -> u32 {{
+    let _ = meta_ptr
+    let _ = meta_len
+    if handle.is_null() {{ return 0u32 }}
+    let dlen: u64 = data_len.to_u64()
+    if dlen > 0u64 && data_ptr.is_null() {{ return 0u32 }}
+    let ok: bool = provide {{ std.Unsafe }} {{
+        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
+        let dsp: {struct_name} = dsp_ptr.read()
+        let res: bool = false
+{dispatch}        if res {{
+            dsp_ptr.write(dsp)
+        }}
+        res
+    }}
+    if ok {{ 1u32 }} else {{ 0u32 }}
+}}
+"#
+        )
+    } else {
+        String::new()
+    };
+    let root_resource_call = if !config.resource_receivers.is_empty() {
+        "        let _ = manifold_node_receive_resource(h, 0u32, 0u32, std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64), std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64))\n"
+    } else {
+        ""
+    };
     let root_state_calls = if config.capabilities.transfers_live_state {
-        "        let _ = manifold_node_state_schema(h)\n\
-         \x20       let ssz = manifold_node_state_size(h)\n\
-         \x20       let sp = manifold_node_buffer(ssz)\n\
-         \x20       let _ = manifold_node_export_state(h, sp, ssz)\n\
-         \x20       let _ = manifold_node_import_state(h, manifold_node_state_schema(h), std.ffi.Ptr.as_const<u8>(sp), ssz)\n"
+        if uses_ring {
+            "        let _ = manifold_node_transfer_state(h, h)\n"
+        } else {
+            "        let _ = manifold_node_state_schema(h)\n\
+             \x20       let ssz = manifold_node_state_size(h)\n\
+             \x20       let sp = manifold_node_buffer(ssz)\n\
+             \x20       let _ = manifold_node_export_state(h, sp, ssz)\n\
+             \x20       let _ = manifold_node_import_state(h, manifold_node_state_schema(h), std.ffi.Ptr.as_const<u8>(sp), ssz)\n"
+        }
     } else {
         ""
     };
@@ -1609,7 +1712,7 @@ pub fn manifold_node_tail(handle: std.ffi.MutPtr<u8>) -> u32 {{
         meta_ptr.read().tail_samples
     }}
 }}
-{state_handoff_exports}
+{state_handoff_exports}{resource_exports}
 @export("manifold_node_root")
 pub fn root(flag: u32) -> u32 {{
     if flag == 0x4d4e_5631 {{
@@ -1636,7 +1739,7 @@ pub fn root(flag: u32) -> u32 {{
         let _ = manifold_node_meter(h, std.ffi.CSize.from_u64(0u64))
         let _ = manifold_node_latency(h)
         let _ = manifold_node_tail(h)
-{root_state_calls}        manifold_node_destroy(h)
+{root_state_calls}{root_resource_call}        manifold_node_destroy(h)
     }}
     1u32
 }}

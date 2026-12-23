@@ -479,6 +479,8 @@ unsafe fn resolve_vtable(handle: *mut std::ffi::c_void) -> Result<BloodNodeVtabl
         state_size: opt!(b"manifold_node_state_size\0"),
         export_state: opt!(b"manifold_node_export_state\0"),
         import_state: opt!(b"manifold_node_import_state\0"),
+        transfer_state: opt!(b"manifold_node_transfer_state\0"),
+        receive_resource: opt!(b"manifold_node_receive_resource\0"),
     })
 }
 

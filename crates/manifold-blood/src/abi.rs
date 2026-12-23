@@ -50,15 +50,33 @@ pub struct BloodNodeVtable {
     pub state_size: Option<unsafe extern "C" fn(BloodNodeHandle) -> usize>,
     pub export_state: Option<unsafe extern "C" fn(BloodNodeHandle, *mut u8, usize) -> usize>,
     pub import_state: Option<unsafe extern "C" fn(BloodNodeHandle, u64, *const u8, usize) -> u32>,
+    /// Optional O(1) same-library handle-to-handle live state handoff for heap-owning
+    /// DSP nodes (`Ring`/`BlockAllpass`/`DelayBank`), swapping owned buffer pointers
+    /// in place with zero aliasing, zero allocation, and zero multi-KB copies.
+    pub transfer_state: Option<unsafe extern "C" fn(BloodNodeHandle, BloodNodeHandle) -> u32>,
+    /// Optional native `manifold-node-v1` resource receiver (`slot`, `kind`, `meta`, `data`).
+    pub receive_resource: Option<
+        unsafe extern "C" fn(
+            BloodNodeHandle,
+            u32,
+            u32,
+            *const f32,
+            usize,
+            *const f32,
+            usize,
+        ) -> u32,
+    >,
 }
 
 impl BloodNodeVtable {
-    /// True when this pack exposes all four schema-checked live state handoff symbols.
+    /// True when this pack exposes either O(1) handle-to-handle live state handoff
+    /// or all four schema-checked byte state handoff symbols.
     pub fn supports_state_handoff(&self) -> bool {
-        self.state_schema.is_some()
-            && self.state_size.is_some()
-            && self.export_state.is_some()
-            && self.import_state.is_some()
+        self.transfer_state.is_some()
+            || (self.state_schema.is_some()
+                && self.state_size.is_some()
+                && self.export_state.is_some()
+                && self.import_state.is_some())
     }
 
     /// True when this pack exposes canonical `manifold-node-v1` MIDI output drain exports.
