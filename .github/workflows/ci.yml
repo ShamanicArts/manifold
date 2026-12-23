@@ -115,6 +115,9 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy $RUST_PACKAGES --all-targets -- -D warnings
 
+      - name: Install @shamanicarts/manifold JS dependencies (required by package_roundtrip tests)
+        run: npm --prefix packages/manifold ci --no-audit --no-fund
+
       - name: Rust tests (workspace + manifold-audio full + manifold-ui lib + manifold-blood no-default-features)
         run: |
           cargo test $RUST_PACKAGES
@@ -128,10 +131,8 @@ jobs:
       - name: Build WebAssembly runtime
         run: ./scripts/build-wasm.sh
 
-      - name: Install JS packages
-        run: |
-          npm --prefix packages/manifold ci --no-audit --no-fund
-          npm --prefix web install --no-audit --no-fund
+      - name: Install web workbench dependencies
+        run: npm --prefix web install --no-audit --no-fund
 
       - name: Prettier formatting
         run: npm --prefix web run format:check
