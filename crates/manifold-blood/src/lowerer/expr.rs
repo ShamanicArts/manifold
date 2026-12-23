@@ -43,6 +43,14 @@ pub(super) fn lower_expr(
                 "f64::NAN" => Ok("(0.0 / 0.0)".into()),
                 "f32::INFINITY" => Ok("(1.0f32 / 0.0f32)".into()),
                 "f64::INFINITY" => Ok("(1.0 / 0.0)".into()),
+                "i32::MIN" => Ok("(-2147483647i32 - 1i32)".into()),
+                "i32::MAX" => Ok("2147483647i32".into()),
+                "u32::MIN" => Ok("0u32".into()),
+                "u32::MAX" => Ok("0xffff_ffffu32".into()),
+                "usize::MIN" => Ok("0u64".into()),
+                "usize::MAX" => Ok("0xffff_ffff_ffff_ffffu64".into()),
+                "u8::MIN" => Ok("0u8".into()),
+                "u8::MAX" => Ok("255u8".into()),
                 "std::f32::consts::TAU" => Ok("TAU_F32".into()),
                 "TAU" => {
                     if ctx.tau_is_f64 || exp_scalar == Some(ElemType::F64) {
@@ -200,31 +208,68 @@ pub(super) fn lower_expr(
                 && let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(left, ctx)
                 && infer_expr_type(right, ctx) == Some(ValueType::Elem(ElemType::Helper(hidx)))
             {
+                fn emit_value_eq(
+                    lhs: &str,
+                    rhs: &str,
+                    vt: ValueType,
+                    helpers: &[HelperStructInfo],
+                    checks: &mut Vec<String>,
+                ) -> Result<(), LowerError> {
+                    match vt {
+                        ValueType::Elem(
+                            ElemType::F32
+                            | ElemType::F64
+                            | ElemType::I32
+                            | ElemType::U32
+                            | ElemType::U64
+                            | ElemType::U8
+                            | ElemType::Bool,
+                        ) => {
+                            checks.push(format!("({lhs} == {rhs})"));
+                            Ok(())
+                        }
+                        ValueType::Elem(ElemType::Helper(sub_idx)) => {
+                            for (fname, fvt) in &helpers[sub_idx].fields {
+                                emit_value_eq(
+                                    &format!("{lhs}.{fname}"),
+                                    &format!("{rhs}.{fname}"),
+                                    *fvt,
+                                    helpers,
+                                    checks,
+                                )?;
+                            }
+                            Ok(())
+                        }
+                        ValueType::Array(e, n) => {
+                            for k in 0..n {
+                                emit_value_eq(
+                                    &format!("{lhs}[{k}u64]"),
+                                    &format!("{rhs}[{k}u64]"),
+                                    ValueType::Elem(e),
+                                    helpers,
+                                    checks,
+                                )?;
+                            }
+                            Ok(())
+                        }
+                        _ => Err(LowerError::UnsupportedConstruct(format!(
+                            "struct equality on non-scalar field type `{}`",
+                            vt.blood_name(helpers)
+                        ))),
+                    }
+                }
                 let l_s = lower_expr(left, ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
                 let r_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
                 let lid = ctx.alloc_loop_id();
                 let hname = ctx.helpers[hidx].name.clone();
-                let fields = ctx.helpers[hidx].fields.clone();
                 let mut checks = Vec::new();
-                for (fname, fvt) in &fields {
-                    match fvt {
-                        ValueType::Elem(_) => {
-                            checks.push(format!("(__heql_{lid}.{fname} == __heqr_{lid}.{fname})"));
-                        }
-                        ValueType::Array(_, n) => {
-                            for k in 0..*n {
-                                checks.push(format!(
-                                    "(__heql_{lid}.{fname}[{k}u64] == __heqr_{lid}.{fname}[{k}u64])"
-                                ));
-                            }
-                        }
-                        _ => {
-                            return Err(LowerError::UnsupportedConstruct(format!(
-                                "struct equality on nested field `{hname}.{fname}`"
-                            )));
-                        }
-                    }
-                }
+                emit_value_eq(
+                    &format!("__heql_{lid}"),
+                    &format!("__heqr_{lid}"),
+                    ValueType::Elem(ElemType::Helper(hidx)),
+                    &ctx.helpers,
+                    &mut checks,
+                )?;
                 let cmp = if checks.is_empty() {
                     "true".to_string()
                 } else {
@@ -482,6 +527,15 @@ pub(super) fn lower_expr(
                     ));
                 }
             }
+            if let Some(sname) = expr_ident_name(base)
+                && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
+            {
+                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let lid = ctx.alloc_loop_id();
+                return Ok(format!(
+                    "{{ let __si_{lid}: u64 = {idx}\n if __si_{lid} < {len_var} {{ {sname}.read_at(__si_{lid}) }} else {{ 0.0f32 }} }}"
+                ));
+            }
             let b = lower_expr(base, ctx, None)?;
             let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
             Ok(format!("{b}[{idx}]"))
@@ -514,11 +568,16 @@ pub(super) fn lower_expr(
             }
         }
         Expr::Return(ExprReturn { expr: val, .. }) => {
-            if let Some(v) = val {
+            let ret_s = if let Some(v) = val {
                 let e = lower_expr(v, ctx, None)?;
-                Ok(format!("return {e}"))
+                format!("return {e}")
             } else {
-                Ok("return".to_string())
+                "return".to_string()
+            };
+            if let Some((dst, src)) = &ctx.loop_writeback {
+                Ok(format!("{{ {dst} = {src}\n {ret_s} }}"))
+            } else {
+                Ok(ret_s)
             }
         }
         Expr::Block(ExprBlock { block, .. }) => {
@@ -574,7 +633,7 @@ pub(super) fn lower_call(
             ));
         }
         let mut bound = HashSet::new();
-        for (pname, _) in &cl.params {
+        for (pname, _, _) in &cl.params {
             bound.insert(pname.clone());
         }
         let mut free_idents = HashSet::new();
@@ -590,15 +649,25 @@ pub(super) fn lower_call(
 
         let mut scalar_lets = String::new();
         let mut buf_binds: Vec<(String, String)> = Vec::new();
-        for ((pname, pty_opt), arg) in cl.params.iter().zip(args.iter()) {
+        let mut mut_binds: Vec<(String, ValueType, String)> = Vec::new();
+        for ((pname, pty_opt, is_mut_ref), arg) in cl.params.iter().zip(args.iter()) {
             if let Some(pty) = pty_opt {
-                let arg_val = lower_expr(arg, ctx, Some(*pty))?;
-                writeln!(
-                    scalar_lets,
-                    "let {pname}: {} = {arg_val}",
-                    pty.blood_name(&ctx.helpers)
-                )
-                .unwrap();
+                if *is_mut_ref {
+                    let inner = match arg {
+                        Expr::Reference(r) => &*r.expr,
+                        other => other,
+                    };
+                    let place_s = lower_expr(inner, ctx, Some(*pty))?;
+                    mut_binds.push((pname.clone(), *pty, place_s));
+                } else {
+                    let arg_val = lower_expr(arg, ctx, Some(*pty))?;
+                    writeln!(
+                        scalar_lets,
+                        "let {pname}: {} = {arg_val}",
+                        pty.blood_name(&ctx.helpers)
+                    )
+                    .unwrap();
+                }
             } else {
                 let ptr = map_input_buf(arg, ctx)
                     .or_else(|| map_output_buf(arg, ctx))
@@ -612,18 +681,31 @@ pub(super) fn lower_call(
             }
         }
 
-        let saved_vars = std::mem::replace(&mut ctx.var_types, cl.captured_vars);
-        let saved_in_bufs = std::mem::replace(&mut ctx.input_buf_bindings, cl.captured_in_bufs);
-        let saved_out_bufs = std::mem::replace(&mut ctx.output_buf_bindings, cl.captured_out_bufs);
-        let saved_shadowed = std::mem::replace(
-            &mut ctx.shadowed_planar_args,
-            cl.captured_shadowed_planar_args,
-        );
-        let saved_key_active =
-            std::mem::replace(&mut ctx.key_planar_active, cl.captured_key_planar_active);
-        let saved_epochs = ctx.binding_epochs.clone();
+        let snap = ctx.snapshot_scope();
         let saved_in_closure = std::mem::replace(&mut ctx.in_closure_expansion, true);
-        for (pname, pty_opt) in &cl.params {
+        // Clear all call-site lexical maps so call-site aliases never leak into the closure body,
+        // then install ONLY the closure's definition-site captured maps.
+        ctx.local_closures.clear();
+        ctx.subslice_input_bindings.clear();
+        ctx.subslice_output_bindings.clear();
+        ctx.planar_subblock_pairs.clear();
+        ctx.mut_row_slice_aliases.clear();
+        ctx.deref_out_bindings.clear();
+        ctx.mut_ref_aliases.clear();
+        ctx.active_opt_input_port = None;
+        ctx.active_opt_output_ports.clear();
+        ctx.opt_single_output_buf.clear();
+        ctx.zero_band_closures.clear();
+        ctx.chunk4_bufs.clear();
+        ctx.rem4_bufs.clear();
+        ctx.chunk4_cursor.clear();
+        ctx.local_self_vars.clear();
+        ctx.var_types = cl.captured_vars;
+        ctx.input_buf_bindings = cl.captured_in_bufs;
+        ctx.output_buf_bindings = cl.captured_out_bufs;
+        ctx.shadowed_planar_args = cl.captured_shadowed_planar_args;
+        ctx.key_planar_active = cl.captured_key_planar_active;
+        for (pname, pty_opt, _) in &cl.params {
             ctx.input_buf_bindings.remove(pname);
             ctx.output_buf_bindings.remove(pname);
             if let Some(pty) = pty_opt {
@@ -632,16 +714,14 @@ pub(super) fn lower_call(
                 ctx.var_types.remove(pname);
             }
         }
+        for (pname, pty, place_s) in mut_binds {
+            ctx.mut_ref_aliases.insert(pname, (pty, place_s));
+        }
         for (pname, ptr) in buf_binds {
             ctx.input_buf_bindings.insert(pname, ptr);
         }
         let body_res = lower_expr(&cl.body, ctx, expected);
-        ctx.var_types = saved_vars;
-        ctx.input_buf_bindings = saved_in_bufs;
-        ctx.output_buf_bindings = saved_out_bufs;
-        ctx.shadowed_planar_args = saved_shadowed;
-        ctx.key_planar_active = saved_key_active;
-        ctx.binding_epochs = saved_epochs;
+        ctx.restore_scope(snap);
         ctx.in_closure_expansion = saved_in_closure;
         let body_s = body_res?;
         if scalar_lets.is_empty() {
@@ -846,6 +926,50 @@ pub(super) fn lower_call(
         [ty, method] if ty == "FixedTap" && method == "new" && args.len() == 1 => {
             let d = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
             Ok(format!("fixed_tap_new({d})"))
+        }
+        [ty, method] if ty == "BlockAllpass" && method == "new" && args.len() == 1 => {
+            let len = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            Ok(format!("block_allpass_new({len})"))
+        }
+        [ty, method] if ty == "DelayBank" && method == "new" && args.len() == 1 => {
+            let longest = lower_expr(&args[0], ctx, Some(ValueType::Array(ElemType::F32, 8)))?;
+            Ok(format!("delay_bank_new({longest})"))
+        }
+        [ty, method] if ty == "Wander" && method == "new" && args.len() == 1 => {
+            let seed = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U32)))?;
+            Ok(format!("wander_new({seed})"))
+        }
+        [single] if single == "scatter_hadamard" && args.len() == 1 => {
+            let inner = match &args[0] {
+                Expr::Reference(r) => &*r.expr,
+                other => other,
+            };
+            let rows = lower_expr(inner, ctx, Some(ValueType::Array2D(ElemType::F32, 32, 8)))?;
+            Ok(format!("tank_scatter_hadamard(mut {rows})"))
+        }
+        [single] if single == "scatter_householder" && args.len() == 1 => {
+            let inner = match &args[0] {
+                Expr::Reference(r) => &*r.expr,
+                other => other,
+            };
+            let rows = lower_expr(inner, ctx, Some(ValueType::Array2D(ElemType::F32, 32, 8)))?;
+            Ok(format!("tank_scatter_householder(mut {rows})"))
+        }
+        [single] if single == "scatter_plate" && args.len() == 1 => {
+            let inner = match &args[0] {
+                Expr::Reference(r) => &*r.expr,
+                other => other,
+            };
+            let rows = lower_expr(inner, ctx, Some(ValueType::Array2D(ElemType::F32, 32, 8)))?;
+            Ok(format!("tank_scatter_plate(mut {rows})"))
+        }
+        [single] if single == "collect" && args.len() == 1 => {
+            let inner = match &args[0] {
+                Expr::Reference(r) => &*r.expr,
+                other => other,
+            };
+            let rows = lower_expr(inner, ctx, Some(ValueType::Array2D(ElemType::F32, 32, 8)))?;
+            Ok(format!("tank_collect({rows})"))
         }
         [ty, method] if ty == "QuadraturePhasor" && method == "new" && args.len() == 2 => {
             let p = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
@@ -1128,7 +1252,13 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 | "FRAC_PI_2"
                 | "FRAC_PI_4"
                 | "f32::NAN"
+                | "f32::INFINITY"
                 | "SILENCE" => return Some(ValueType::Elem(ElemType::F32)),
+                "f64::INFINITY" => return Some(ValueType::Elem(ElemType::F64)),
+                "i32::MIN" | "i32::MAX" => return Some(ValueType::Elem(ElemType::I32)),
+                "u32::MIN" | "u32::MAX" => return Some(ValueType::Elem(ElemType::U32)),
+                "usize::MIN" | "usize::MAX" => return Some(ValueType::Elem(ElemType::U64)),
+                "u8::MIN" | "u8::MAX" => return Some(ValueType::Elem(ElemType::U8)),
                 "TAU" => {
                     return Some(ValueType::Elem(if ctx.tau_is_f64 {
                         ElemType::F64
@@ -1216,6 +1346,13 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                             _ => None,
                         };
                     }
+                    Some(ValueType::TupleArrElem(a, na, b)) => {
+                        return match idx.index {
+                            0 => Some(ValueType::Array(a, na)),
+                            1 => Some(ValueType::Elem(b)),
+                            _ => None,
+                        };
+                    }
                     _ => {}
                 }
             }
@@ -1233,6 +1370,12 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 infer_expr_type(&elems[1], ctx),
             ) {
                 return Some(ValueType::Tuple2Arr(a, na, b, nb));
+            }
+            if let (Some(ValueType::Array(a, na)), Some(ValueType::Elem(b))) = (
+                infer_expr_type(&elems[0], ctx),
+                infer_expr_type(&elems[1], ctx),
+            ) {
+                return Some(ValueType::TupleArrElem(a, na, b));
             }
             let a = infer_expr_type(&elems[0], ctx)
                 .and_then(ValueType::scalar)
@@ -1376,37 +1519,93 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
             match m.as_str() {
                 "is_finite" | "is_nan" | "contains" | "skip" | "settle" | "is_some"
-                | "is_none_or" | "all" | "any" | "is_empty" | "is_multiple_of" => {
+                | "is_none_or" | "all" | "any" | "is_empty" | "is_multiple_of" | "same_shape" => {
                     Some(ValueType::Elem(ElemType::Bool))
                 }
                 "len" | "saturating_add" | "saturating_sub" => Some(ValueType::Elem(ElemType::U64)),
+                "wrapping_mul" => infer_expr_type(&mc.receiver, ctx),
                 "map" => {
                     if let Some(ValueType::Array(in_e, n)) = infer_expr_type(&mc.receiver, ctx) {
                         let out_e = mc
                             .args
                             .first()
                             .and_then(|arg| match arg {
-                                Expr::Closure(ExprClosure { body, .. }) => {
+                                Expr::Closure(ExprClosure { inputs, body, .. }) => {
+                                    let param_name = inputs.first().and_then(|p| match p {
+                                        Pat::Ident(pi) => Some(pi.ident.to_string()),
+                                        Pat::Type(pt) => match &*pt.pat {
+                                            Pat::Ident(pi) => Some(pi.ident.to_string()),
+                                            _ => None,
+                                        },
+                                        _ => None,
+                                    });
+                                    if let Some(pname) = param_name {
+                                        if expr_ident_name(body).as_deref() == Some(pname.as_str())
+                                        {
+                                            return Some(in_e);
+                                        }
+                                        if ctx
+                                            .var_types
+                                            .get(&pname)
+                                            .is_some_and(|&vt| vt != ValueType::Elem(in_e))
+                                        {
+                                            let mut free = HashSet::new();
+                                            collect_free_idents_expr(
+                                                body,
+                                                &HashSet::new(),
+                                                &mut free,
+                                            );
+                                            if free.contains(&pname) {
+                                                return None;
+                                            }
+                                        }
+                                    }
                                     infer_expr_type(body, ctx).and_then(ValueType::scalar)
+                                }
+                                Expr::Path(ExprPath { path, .. }) => {
+                                    let segs: Vec<String> =
+                                        path.segments.iter().map(|s| s.ident.to_string()).collect();
+                                    match segs.as_slice() {
+                                        [ty, m] if ty == "FixedTap" && m == "new" => {
+                                            Some(ElemType::FixedTap)
+                                        }
+                                        [ty, m] if ty == "f64" && m == "from" => {
+                                            Some(ElemType::F64)
+                                        }
+                                        [ty, m] if ty == "f32" && m == "from" => {
+                                            Some(ElemType::F32)
+                                        }
+                                        _ => None,
+                                    }
                                 }
                                 _ => None,
                             })
                             .unwrap_or(in_e);
                         Some(ValueType::Array(out_e, n))
-                    } else if let Some(ValueType::Array2D(in_e, _, n)) =
+                    } else if let Some(ValueType::Array2D(in_e, inner_m, n)) =
                         infer_expr_type(&mc.receiver, ctx)
                     {
-                        if let Some(Expr::Closure(ExprClosure { body, .. })) = mc.args.first()
-                            && let Expr::Array(arr) = &**body
-                        {
-                            return Some(ValueType::Array2D(in_e, arr.elems.len(), n));
+                        if let Some(Expr::Closure(ExprClosure { body, .. })) = mc.args.first() {
+                            if let Expr::Array(arr) = &**body {
+                                return Some(ValueType::Array2D(in_e, arr.elems.len(), n));
+                            }
+                            if let Expr::MethodCall(inner_mc) = &**body
+                                && inner_mc.method == "map"
+                                && let Some(Expr::Closure(ExprClosure {
+                                    body: inner_body, ..
+                                })) = inner_mc.args.first()
+                                && let Some(out_e) =
+                                    infer_expr_type(inner_body, ctx).and_then(ValueType::scalar)
+                            {
+                                return Some(ValueType::Array2D(out_e, inner_m, n));
+                            }
                         }
                         Some(ValueType::Array(in_e, n))
                     } else {
                         None
                     }
                 }
-                "read" | "read_int" | "copied" | "max_delay" | "level" | "hsum" => {
+                "read" | "read_int" | "copied" | "max_delay" | "level" | "hsum" | "advance" => {
                     Some(ValueType::Elem(ElemType::F32))
                 }
                 "process" => match infer_expr_type(&mc.receiver, ctx) {
@@ -1500,8 +1699,33 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 if segs.as_slice() == ["u8", "from"] {
                     return Some(ValueType::Elem(ElemType::U8));
                 }
+                if segs.len() == 1
+                    && let Some(cl) = ctx.local_closures.get(&segs[0])
+                {
+                    return match &cl.body {
+                        Expr::Block(ExprBlock { block, .. }) => {
+                            block.stmts.last().and_then(|st| match st {
+                                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+                                _ => None,
+                            })
+                        }
+                        other => infer_expr_type(other, ctx),
+                    };
+                }
                 if segs.as_slice() == ["FixedTap", "new"] {
                     return Some(ValueType::Elem(ElemType::FixedTap));
+                }
+                if segs.as_slice() == ["BlockAllpass", "new"] {
+                    return Some(ValueType::Elem(ElemType::BlockAllpass));
+                }
+                if segs.as_slice() == ["DelayBank", "new"] {
+                    return Some(ValueType::Elem(ElemType::DelayBank));
+                }
+                if segs.as_slice() == ["Wander", "new"] {
+                    return Some(ValueType::Elem(ElemType::Wander));
+                }
+                if segs.as_slice() == ["collect"] {
+                    return Some(ValueType::Array2D(ElemType::F32, 32, 2));
                 }
                 if segs.as_slice() == ["QuadraturePhasor", "new"] {
                     return Some(ValueType::Elem(ElemType::QuadraturePhasor));

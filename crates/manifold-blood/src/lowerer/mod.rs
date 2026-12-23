@@ -31,7 +31,7 @@ use syn::{
 
 use runtime_prelude::{
     BLOOD_ADAA_HELPERS, BLOOD_OVERSAMPLE_HELPERS, BLOOD_RUNTIME_HELPERS, BLOOD_SIMD4_HELPERS,
-    RT_MEM_C,
+    BLOOD_TANK_HELPERS, RT_MEM_C,
 };
 
 /// Reason the lowerer declined to lower a Rust DSP source file (keep on Rust).
@@ -117,6 +117,15 @@ pub enum LowerMeterSpec<'a> {
     },
 }
 
+/// Resource receiver binding mapping a `(slot, kind)` pair in `manifold_node_receive_resource`
+/// to an `impl Struct` method with signature `fn(&mut self, data: &[f32]) -> bool`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LowerResourceSpec {
+    pub slot: u32,
+    pub kind: u32,
+    pub method: String,
+}
+
 /// Configuration for lowering one Rust DSP source file into a Blood `manifold-node-v1` package.
 #[derive(Clone, Debug)]
 pub struct LowerConfig<'a> {
@@ -136,6 +145,8 @@ pub struct LowerConfig<'a> {
     pub capabilities: NodeCapabilities,
     /// Whether the lowered node must remain active even with no downstream audio consumer.
     pub always_active: bool,
+    /// Optional `manifold_node_receive_resource` bindings (e.g. `TAP_TABLE`, `MODAL_TABLE`).
+    pub resource_receivers: Vec<LowerResourceSpec>,
 }
 
 impl<'a> LowerConfig<'a> {
@@ -152,6 +163,7 @@ impl<'a> LowerConfig<'a> {
             tail: LowerTailSpec::Zero,
             capabilities: factory.capabilities(),
             always_active: factory.always_active(),
+            resource_receivers: Vec::new(),
         }
     }
 
@@ -167,6 +179,7 @@ impl<'a> LowerConfig<'a> {
             tail: LowerTailSpec::Zero,
             capabilities: NodeCapabilities::NONE,
             always_active: false,
+            resource_receivers: Vec::new(),
         }
     }
 }
@@ -214,6 +227,21 @@ use types::*;
 pub(super) struct LiveStateTransferSpec<'a> {
     pub(super) method_name: &'a str,
     pub(super) returns_bool: bool,
+    pub(super) prev_is_mut: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HeapFieldKind {
+    Ring,
+    BlockAllpass,
+    DelayBank,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HeapFieldShape {
+    Scalar,
+    Arr1D(usize),
+    Arr2D(usize, usize),
 }
 
 fn detect_live_state_transfer<'a>(
@@ -236,9 +264,9 @@ fn detect_live_state_transfer<'a>(
         let Some(FnArg::Typed(pt)) = func.sig.inputs.iter().nth(1) else {
             continue;
         };
-        let inner = match &*pt.ty {
-            Type::Reference(r) => &*r.elem,
-            other => other,
+        let (inner, prev_is_mut) = match &*pt.ty {
+            Type::Reference(r) => (&*r.elem, r.mutability.is_some()),
+            other => (other, false),
         };
         if !is_self_type(inner, struct_name) {
             continue;
@@ -253,6 +281,7 @@ fn detect_live_state_transfer<'a>(
             return Some(LiveStateTransferSpec {
                 method_name: candidate,
                 returns_bool,
+                prev_is_mut,
             });
         }
     }
@@ -263,21 +292,38 @@ fn collect_imported_ring_consts(
     tree: &UseTree,
     int_consts: &mut HashMap<String, usize>,
     aliased_chunks: &mut Vec<String>,
+    imported_tank_consts: &mut HashSet<String>,
 ) {
     match tree {
-        UseTree::Path(up) => collect_imported_ring_consts(&up.tree, int_consts, aliased_chunks),
-        UseTree::Name(un) if un.ident == "MAX_CHUNK" => {
-            int_consts.insert("MAX_CHUNK".into(), 32);
-            aliased_chunks.push("MAX_CHUNK".into());
+        UseTree::Path(up) => {
+            collect_imported_ring_consts(&up.tree, int_consts, aliased_chunks, imported_tank_consts)
         }
-        UseTree::Rename(ur) if ur.ident == "MAX_CHUNK" => {
+        UseTree::Name(un) => match un.ident.to_string().as_str() {
+            "MAX_CHUNK" => {
+                int_consts.insert("MAX_CHUNK".into(), 32);
+                aliased_chunks.push("MAX_CHUNK".into());
+            }
+            "CHUNK" => {
+                int_consts.insert("CHUNK".into(), 32);
+                aliased_chunks.push("CHUNK".into());
+            }
+            "LINES" => {
+                int_consts.insert("LINES".into(), 8);
+                imported_tank_consts.insert("LINES".into());
+            }
+            "MIN_DELAY" | "LEFT_SIGNS" | "RIGHT_SIGNS" | "SILENT_ROWS" => {
+                imported_tank_consts.insert(un.ident.to_string());
+            }
+            _ => {}
+        },
+        UseTree::Rename(ur) if ur.ident == "MAX_CHUNK" || ur.ident == "CHUNK" => {
             let alias = ur.rename.to_string();
             int_consts.insert(alias.clone(), 32);
             aliased_chunks.push(alias);
         }
         UseTree::Group(ug) => {
             for t in &ug.items {
-                collect_imported_ring_consts(t, int_consts, aliased_chunks);
+                collect_imported_ring_consts(t, int_consts, aliased_chunks, imported_tank_consts);
             }
         }
         _ => {}
@@ -364,6 +410,7 @@ fn lower_rust_dsp_to_blood_inner(
     let mut free_fns: Vec<&ItemFn> = Vec::new();
     let mut int_consts: HashMap<String, usize> = HashMap::new();
     let mut aliased_chunks: Vec<String> = Vec::new();
+    let mut imported_tank_consts: HashSet<String> = HashSet::new();
     let mut all_structs: Vec<&ItemStruct> = Vec::new();
     let mut target_struct: Option<&ItemStruct> = None;
     let mut pi_is_f64 = false;
@@ -385,7 +432,12 @@ fn lower_rust_dsp_to_blood_inner(
                 if use_tree_imports_const(tree, &mut prefix, "f32", "SQRT_2") {
                     sqrt_2_is_f32 = true;
                 }
-                collect_imported_ring_consts(tree, &mut int_consts, &mut aliased_chunks);
+                collect_imported_ring_consts(
+                    tree,
+                    &mut int_consts,
+                    &mut aliased_chunks,
+                    &mut imported_tank_consts,
+                );
             }
             Item::Const(c) => {
                 if let Some(v) = eval_const_usize(&c.expr, &int_consts) {
@@ -569,7 +621,7 @@ fn lower_rust_dsp_to_blood_inner(
 
     let mut fields: Vec<(String, ValueType)> = Vec::new();
     let mut field_types: HashMap<String, ValueType> = HashMap::new();
-    let mut ring_fields: Vec<(String, Option<usize>)> = Vec::new();
+    let mut heap_fields: Vec<(String, HeapFieldKind, HeapFieldShape)> = Vec::new();
     for Field { ident, ty, .. } in &named_fields.named {
         let name = ident
             .as_ref()
@@ -583,16 +635,40 @@ fn lower_rust_dsp_to_blood_inner(
             });
         };
         if vt.contains_ring() {
+            let push_heap = |e: ElemType, shape: HeapFieldShape| -> Option<HeapFieldKind> {
+                match e {
+                    ElemType::Ring => Some(HeapFieldKind::Ring),
+                    ElemType::BlockAllpass => Some(HeapFieldKind::BlockAllpass),
+                    ElemType::DelayBank => Some(HeapFieldKind::DelayBank),
+                    _ => {
+                        let _ = shape;
+                        None
+                    }
+                }
+            };
             match vt {
-                ValueType::Elem(ElemType::Ring) => ring_fields.push((name.clone(), None)),
-                ValueType::Array(ElemType::Ring, n) => ring_fields.push((name.clone(), Some(n))),
+                ValueType::Elem(e) => {
+                    if let Some(k) = push_heap(e, HeapFieldShape::Scalar) {
+                        heap_fields.push((name.clone(), k, HeapFieldShape::Scalar));
+                    }
+                }
+                ValueType::Array(e, n) => {
+                    if let Some(k) = push_heap(e, HeapFieldShape::Arr1D(n)) {
+                        heap_fields.push((name.clone(), k, HeapFieldShape::Arr1D(n)));
+                    }
+                }
+                ValueType::Array2D(e, m, n) => {
+                    if let Some(k) = push_heap(e, HeapFieldShape::Arr2D(m, n)) {
+                        heap_fields.push((name.clone(), k, HeapFieldShape::Arr2D(m, n)));
+                    }
+                }
                 _ => {}
             }
         }
         field_types.insert(name.clone(), vt);
         fields.push((name, vt));
     }
-    let uses_ring = !ring_fields.is_empty();
+    let uses_ring = !heap_fields.is_empty();
 
     // 2. Locate `impl <Struct>` block.
     let mut impl_block: Option<&ItemImpl> = None;
@@ -736,9 +812,9 @@ fn lower_rust_dsp_to_blood_inner(
             "unsupported host capability flags in `{struct_name}` manifest: {caps:?}"
         )));
     }
-    if caps.transfers_live_state && uses_ring {
+    if caps.transfers_live_state && uses_ring && oversample_wrap.is_some() {
         return Err(LowerError::UnsupportedConstruct(format!(
-            "`{struct_name}` requests `transfers_live_state` but owns heap `Ring` buffers (not pointer-free POD)"
+            "`{struct_name}` combines `OversampleStage` with heap-owning buffers and `transfers_live_state`"
         )));
     }
 
@@ -809,6 +885,23 @@ fn lower_rust_dsp_to_blood_inner(
     for alias in &aliased_chunks {
         const_types.insert(alias.clone(), ValueType::Elem(ElemType::U64));
     }
+    for tc in &imported_tank_consts {
+        match tc.as_str() {
+            "LINES" => {
+                const_types.insert("LINES".into(), ValueType::Elem(ElemType::U64));
+            }
+            "MIN_DELAY" => {
+                const_types.insert("MIN_DELAY".into(), ValueType::Elem(ElemType::F32));
+            }
+            "LEFT_SIGNS" | "RIGHT_SIGNS" => {
+                const_types.insert(tc.clone(), ValueType::Array(ElemType::F32, 4));
+            }
+            "SILENT_ROWS" => {
+                const_types.insert(tc.clone(), ValueType::Array2D(ElemType::F32, 32, 8));
+            }
+            _ => {}
+        }
+    }
     for c in &consts {
         if let Some(vt) = ValueType::from_syn(&c.ty, &int_consts, &helper_map) {
             const_types.insert(c.ident.to_string(), vt);
@@ -828,8 +921,7 @@ fn lower_rust_dsp_to_blood_inner(
         method_param_types: HashMap::new(),
         method_return_types: HashMap::new(),
         known_methods: methods.keys().cloned().collect(),
-        planar_helper_methods: HashSet::new(),
-        stereo_input_methods: HashSet::new(),
+        planar_helpers: HashMap::new(),
         free_fn_names,
         free_fn_mut_params,
         free_fn_param_types,
@@ -841,8 +933,10 @@ fn lower_rust_dsp_to_blood_inner(
         subslice_input_bindings: HashMap::new(),
         subslice_output_bindings: HashMap::new(),
         planar_subblock_pairs: HashMap::new(),
+        mut_row_slice_aliases: HashMap::new(),
         deref_out_bindings: HashMap::new(),
         mut_ref_aliases: HashMap::new(),
+        slice_f32_params: HashMap::new(),
         active_opt_input_port: None,
         active_opt_output_ports: HashMap::new(),
         opt_single_output_buf: HashMap::new(),
@@ -866,14 +960,10 @@ fn lower_rust_dsp_to_blood_inner(
         loop_writeback: None,
     };
     for (name, f) in &methods {
-        if *name != planar_method_name && is_planar_stereo_helper_sig(f, &ctx.int_consts).is_some()
-        {
-            ctx.planar_helper_methods.insert((*name).clone());
-        }
         if *name != planar_method_name
-            && is_planar_stereo_input_only_sig(f, &ctx.int_consts).is_some()
+            && let Some(sig) = detect_planar_helper_sig(f, &ctx.int_consts, &ctx.helper_map)
         {
-            ctx.stereo_input_methods.insert((*name).clone());
+            ctx.planar_helpers.insert((*name).clone(), sig);
         }
         let is_mut = f
             .sig
@@ -932,10 +1022,40 @@ fn lower_rust_dsp_to_blood_inner(
     //    (`Simd4`, `Oversample`, `Adaa`) are spliced strictly from actual emitted usage
     //    (handles `Oversampler8x`, glob imports, and qualified paths with zero drift).
     let live_state_transfer = detect_live_state_transfer(&methods, &struct_name);
-    if config.capabilities.transfers_live_state && live_state_transfer.is_none() {
-        return Err(LowerError::UnsupportedConstruct(format!(
-            "struct `{struct_name}` advertises `transfers_live_state` without a lowerable `transfer_state_from(&mut self, &Self)` / `transfer_processing_state_from(&mut self, &Self)` method"
-        )));
+    if config.capabilities.transfers_live_state {
+        match live_state_transfer {
+            None => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "struct `{struct_name}` advertises `transfers_live_state` without a lowerable `transfer_state_from` / `transfer_processing_state_from` method"
+                )));
+            }
+            Some(ls) if ls.prev_is_mut && !uses_ring => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "struct `{struct_name}` declares `{}(&mut self, &mut Self)` on a POD byte-copy node; `&mut Self` transfer requires handle-to-handle ownership swap",
+                    ls.method_name
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    for rr in &config.resource_receivers {
+        let Some(func) = methods.get(&rr.method) else {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "configured resource receiver method `{}` not found on `{struct_name}`",
+                rr.method
+            )));
+        };
+        let valid_sig = func.sig.inputs.len() == 2
+            && matches!(func.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(func.sig.inputs[1], FnArg::Typed(ref pt) if is_f32_slice_ref(&pt.ty, false))
+            && matches!(&func.sig.output, ReturnType::Type(_, ty) if matches!(ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map), Some(ValueType::Elem(ElemType::Bool))));
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "resource receiver method `{}` on `{struct_name}` must have signature `(&mut self, data: &[f32]) -> bool`",
+                rr.method
+            )));
+        }
     }
 
     let mut header = String::new();
@@ -1103,44 +1223,78 @@ fn lower_rust_dsp_to_blood_inner(
     writeln!(out, "    os_latency: u32,").unwrap();
     writeln!(out, "}}\n").unwrap();
 
-    // Emit `dsp_is_valid` so `manifold_node_create` catches any failed Ring allocation
-    // and unwinds partially allocated rings before publishing a handle.
+    // Emit `dsp_is_valid` so `manifold_node_create` catches any failed heap buffer
+    // allocation (`Ring` / `BlockAllpass` / `DelayBank`) and unwinds cleanly.
     writeln!(out, "fn dsp_is_valid(s: {struct_name}) -> bool {{").unwrap();
-    if ring_fields.is_empty() {
+    if heap_fields.is_empty() {
         writeln!(out, "    let _ = s").unwrap();
     } else {
-        for (fname, arr_len) in &ring_fields {
-            if let Some(n) = arr_len {
-                for i in 0..*n {
-                    writeln!(
-                        out,
-                        "    if !ring_is_valid(s.{fname}[{i}u64]) {{ return false }}"
-                    )
-                    .unwrap();
+        for (fname, kind, shape) in &heap_fields {
+            let check_fn = match kind {
+                HeapFieldKind::Ring => "ring_is_valid",
+                HeapFieldKind::BlockAllpass => "block_allpass_is_valid",
+                HeapFieldKind::DelayBank => "delay_bank_is_valid",
+            };
+            match shape {
+                HeapFieldShape::Scalar => {
+                    writeln!(out, "    if !{check_fn}(s.{fname}) {{ return false }}").unwrap();
                 }
-            } else {
-                writeln!(out, "    if !ring_is_valid(s.{fname}) {{ return false }}").unwrap();
+                HeapFieldShape::Arr1D(n) => {
+                    for i in 0..*n {
+                        writeln!(
+                            out,
+                            "    if !{check_fn}(s.{fname}[{i}u64]) {{ return false }}"
+                        )
+                        .unwrap();
+                    }
+                }
+                HeapFieldShape::Arr2D(m, n) => {
+                    for i in 0..*n {
+                        for j in 0..*m {
+                            writeln!(
+                                out,
+                                "    if !{check_fn}(s.{fname}[{i}u64][{j}u64]) {{ return false }}"
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
             }
         }
     }
     writeln!(out, "    true\n}}\n").unwrap();
 
-    // Emit `dsp_drop` to free any owned `Ring` buffers on destroy (zero leaks).
+    // Emit `dsp_drop` to free any owned heap buffers (`Ring` / `BlockAllpass` / `DelayBank`).
     writeln!(
         out,
         "fn dsp_drop(mut s: {struct_name}) needs {{ RtMem, std.Unsafe }} {{"
     )
     .unwrap();
-    if ring_fields.is_empty() {
+    if heap_fields.is_empty() {
         writeln!(out, "    let _ = s").unwrap();
     } else {
-        for (fname, arr_len) in &ring_fields {
-            if let Some(n) = arr_len {
-                for i in 0..*n {
-                    writeln!(out, "    ring_free(mut s.{fname}[{i}u64])").unwrap();
+        for (fname, kind, shape) in &heap_fields {
+            let free_fn = match kind {
+                HeapFieldKind::Ring => "ring_free",
+                HeapFieldKind::BlockAllpass => "block_allpass_free",
+                HeapFieldKind::DelayBank => "delay_bank_free",
+            };
+            match shape {
+                HeapFieldShape::Scalar => {
+                    writeln!(out, "    {free_fn}(mut s.{fname})").unwrap();
                 }
-            } else {
-                writeln!(out, "    ring_free(mut s.{fname})").unwrap();
+                HeapFieldShape::Arr1D(n) => {
+                    for i in 0..*n {
+                        writeln!(out, "    {free_fn}(mut s.{fname}[{i}u64])").unwrap();
+                    }
+                }
+                HeapFieldShape::Arr2D(m, n) => {
+                    for i in 0..*n {
+                        for j in 0..*m {
+                            writeln!(out, "    {free_fn}(mut s.{fname}[{i}u64][{j}u64])").unwrap();
+                        }
+                    }
+                }
             }
         }
     }
@@ -1155,7 +1309,7 @@ fn lower_rust_dsp_to_blood_inner(
         }
         if matches!(
             name.as_str(),
-            "processing_state" | "restore_processing_state" | "set_custom_modes"
+            "processing_state" | "restore_processing_state"
         ) {
             continue;
         }
@@ -1207,7 +1361,7 @@ fn lower_rust_dsp_to_blood_inner(
     );
 
     // Splice optional runtime prelude sections strictly from emitted Blood usage.
-    let (uses_simd4, uses_oversample, uses_adaa) =
+    let (uses_simd4, uses_oversample, uses_adaa, uses_tank) =
         detect_emitted_prelude_usage(&out, oversample_wrap.is_some());
     if uses_simd4 {
         header.push_str(BLOOD_SIMD4_HELPERS);
@@ -1217,6 +1371,9 @@ fn lower_rust_dsp_to_blood_inner(
     }
     if uses_adaa {
         header.push_str(BLOOD_ADAA_HELPERS);
+    }
+    if uses_tank {
+        header.push_str(BLOOD_TANK_HELPERS);
     }
     header.push_str(&out);
     let out = header;
@@ -1276,17 +1433,30 @@ fn compute_pod_state_schema(
         mix(&mut h, b":");
         mix(&mut h, vt.blood_name(helpers).as_bytes());
     }
+    for helper in helpers {
+        mix(&mut h, b"|helper:");
+        mix(&mut h, helper.name.as_bytes());
+        for (fname, fvt) in &helper.fields {
+            mix(&mut h, b";");
+            mix(&mut h, fname.as_bytes());
+            mix(&mut h, b":");
+            mix(&mut h, fvt.blood_name(helpers).as_bytes());
+        }
+    }
     if let Some(os) = oversample_wrap {
         mix(&mut h, b":os:");
         mix(&mut h, &[os.default_factor as u8]);
     }
-    h
+    if h == 0 { 1 } else { h }
 }
 
 /// Detect optional runtime prelude groups strictly from the emitted Blood code
 /// (zero false negatives on glob imports / qualified paths / `Oversampler8x`, and
 /// zero false positives from Rust comments or `#[cfg(test)]` code).
-fn detect_emitted_prelude_usage(emitted: &str, has_oversample_wrap: bool) -> (bool, bool, bool) {
+fn detect_emitted_prelude_usage(
+    emitted: &str,
+    has_oversample_wrap: bool,
+) -> (bool, bool, bool, bool) {
     let uses_simd4 = emitted.contains("Simd4") || emitted.contains("simd4_");
     let uses_oversample = has_oversample_wrap
         || emitted.contains("Decimator2x")
@@ -1307,5 +1477,17 @@ fn detect_emitted_prelude_usage(emitted: &str, has_oversample_wrap: bool) -> (bo
         || emitted.contains("shaper_")
         || emitted.contains("fold_adaa2_")
         || emitted.contains("CURVE_");
-    (uses_simd4, uses_oversample, uses_adaa)
+    let uses_tank = emitted.contains("BlockAllpass")
+        || emitted.contains("DelayBank")
+        || emitted.contains("Wander")
+        || emitted.contains("block_allpass_")
+        || emitted.contains("delay_bank_")
+        || emitted.contains("wander_")
+        || emitted.contains("tank_scatter_")
+        || emitted.contains("tank_collect(")
+        || emitted.contains("LEFT_SIGNS")
+        || emitted.contains("RIGHT_SIGNS")
+        || emitted.contains("SILENT_ROWS")
+        || emitted.contains("MIN_DELAY");
+    (uses_simd4, uses_oversample, uses_adaa, uses_tank)
 }

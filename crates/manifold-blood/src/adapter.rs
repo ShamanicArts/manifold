@@ -255,6 +255,7 @@ impl BloodNodeFactory {
         mix_opt(&mut h, self.vtable.state_size.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.export_state.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.import_state.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.transfer_state.map(|f| f as usize));
         h
     }
 }
@@ -335,6 +336,7 @@ impl CustomNodeFactory for BloodNodeFactory {
 
         Ok(Box::new(BloodNodeAdapter {
             handle,
+            type_id: self.spec.type_id.clone(),
             vtable: self.vtable,
             library: self.library.clone(),
             max_frames,
@@ -351,6 +353,7 @@ impl CustomNodeFactory for BloodNodeFactory {
 /// Real-time-safe prepared instance of a Blood DSP node.
 pub struct BloodNodeAdapter {
     handle: BloodNodeHandle,
+    type_id: String,
     vtable: BloodNodeVtable,
     library: Option<Arc<BloodLibraryHandle>>,
     max_frames: usize,
@@ -720,6 +723,25 @@ impl CustomNode for BloodNodeAdapter {
         if !self.ensure_rt_thread_primed() || !prev.ensure_rt_thread_primed() {
             return false;
         }
+        // O(1) same-library handle-to-handle state transfer for heap-owning live-state
+        // nodes (`Ring`/`BlockAllpass`/`DelayBank`): swaps buffer ownership in place
+        // with zero aliasing, zero allocation, and zero multi-KB memcpy.
+        if let Some(transfer_fn) = self.vtable.transfer_state
+            && self.handle != prev.handle
+            && self.type_id == prev.type_id
+        {
+            let same_library = match (&self.library, &prev.library) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => prev
+                    .vtable
+                    .transfer_state
+                    .is_some_and(|pf| std::ptr::fn_addr_eq(transfer_fn, pf)),
+                _ => false,
+            };
+            if same_library {
+                return unsafe { transfer_fn(self.handle, prev.handle) != 0 };
+            }
+        }
         let (Some(prev_schema_fn), Some(prev_size_fn), Some(prev_export_fn)) = (
             prev.vtable.state_schema,
             prev.vtable.state_size,
@@ -757,6 +779,28 @@ impl CustomNode for BloodNodeAdapter {
             return false;
         }
         unsafe { cur_import_fn(self.handle, prev_schema, stack_buf.0.as_ptr(), copied) != 0 }
+    }
+
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        let Some(f) = self.vtable.receive_resource else {
+            return false;
+        };
+        if self.handle.is_null() || !self.ensure_rt_thread_primed() {
+            return false;
+        }
+        // Rust slice `.as_ptr()` is always non-null and aligned (even for empty slices),
+        // matching Blood's `@export` non-null contract for `std.ffi.Ptr<f32>`.
+        unsafe {
+            f(
+                self.handle,
+                slot,
+                kind,
+                meta.as_ptr(),
+                meta.len(),
+                data.as_ptr(),
+                data.len(),
+            ) != 0
+        }
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

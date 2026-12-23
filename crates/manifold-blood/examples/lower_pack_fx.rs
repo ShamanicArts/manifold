@@ -43,9 +43,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use manifold_blood::{
-    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, LowerMeterSpec, LowerTailSpec,
-    OracleThresholds, PromotionEntry, PromotionManifest, evaluate_equivalence,
-    lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
+    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, LowerMeterSpec,
+    LowerResourceSpec, LowerTailSpec, OracleThresholds, PromotionEntry, PromotionManifest,
+    evaluate_equivalence, lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
 };
 use manifold_node::custom_node::CustomNodeFactory;
 
@@ -824,6 +824,11 @@ fn main() {
                 clamp_range: None,
             }],
             tail: LowerTailSpec::Seconds(6.0),
+            resource_receivers: vec![LowerResourceSpec {
+                slot: 0,
+                kind: manifold_node::resource::MODAL_TABLE,
+                method: "set_custom_modes".into(),
+            }],
             ..LowerConfig::for_factory("lowered_modal_bank", &mb_rust)
         },
         &mb_rust,
@@ -1224,7 +1229,59 @@ fn main() {
         &mut manifest,
     );
 
-    // 38. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 38. manifold/reverb (8-line modulated Walsh-Hadamard FDN reverb + 8 BlockAllpass + O(1) live state swap)
+    let rev_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/reverb.rs")).unwrap();
+    let rev_rust = manifold_pack_fx::pack::reverb_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/reverb.rs",
+        &rev_src,
+        &LowerConfig {
+            struct_name: Some("Reverb"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 5]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(8.0),
+            ..LowerConfig::for_factory("lowered_reverb", &rev_rust)
+        },
+        &rev_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 39. manifold/early-reflections (16-tap geometric stereo ER + FixedTap + room crossfade + O(1) live state swap)
+    let er_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/early_reflections.rs"))
+            .unwrap();
+    let er_rust = manifold_pack_fx::pack::early_reflections_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/early_reflections.rs",
+        &er_src,
+        &LowerConfig {
+            struct_name: Some("EarlyReflections"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 8]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(1.0),
+            resource_receivers: vec![LowerResourceSpec {
+                slot: 0,
+                kind: manifold_node::resource::TAP_TABLE,
+                method: "set_custom_taps".into(),
+            }],
+            ..LowerConfig::for_factory("lowered_early_reflections", &er_rust)
+        },
+        &er_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 40. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

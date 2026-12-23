@@ -522,6 +522,30 @@ fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
 }
 
 @inline @overflow(wrap)
+fn ring_put_ptr(r: Ring, clock: Clock, ptr: std.ffi.Ptr<f32>, start_in: u64, frames_in: u64) needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return }
+    let start: u64 = clock.write & r.mask
+    let end: u64 = start + frames_in
+    if start >= RING_GUARD && end <= r.mask + 1u64 {
+        let i: u64 = 0u64
+        while i < frames_in {
+            let v: f32 = ptr.read_at(start_in + i)
+            let clean: f32 = if abs_f32(v) < 1.0e6f32 { v } else { 0.0f32 }
+            r.buf.write_at(start + i, clean)
+            i += 1u64
+        }
+    } else {
+        let i: u64 = 0u64
+        while i < frames_in {
+            let v: f32 = ptr.read_at(start_in + i)
+            let clean: f32 = if abs_f32(v) < 1.0e6f32 { v } else { 0.0f32 }
+            ring_store(r, clock.write + i, clean)
+            i += 1u64
+        }
+    }
+}
+
+@inline @overflow(wrap)
 fn ring_put_block_32(r: Ring, clock: Clock, values: [f32; 32], count_in: u64) needs { std.Unsafe } {
     if r.buf.is_null() || r.mask < 63u64 { return }
     let count: u64 = min_u64(count_in, 32u64)
@@ -1485,6 +1509,331 @@ fn shaper_process(mut s: Shaper, curve: u8, signal: f32, gain: f32, offset: f32)
 }
 
 @inline fn shaper_level(s: Shaper) -> f32 { emphasis_level(s.emphasis) }
+"#;
+
+pub const BLOOD_TANK_HELPERS: &str = r#"
+const LINES: u64 = 8u64
+const MIN_DELAY: f32 = 35.0f32
+const LEFT_SIGNS: [f32; 4] = [1.0f32, 1.0f32, 1.0f32, -1.0f32]
+const RIGHT_SIGNS: [f32; 4] = [1.0f32, -1.0f32, 1.0f32, 1.0f32]
+const SILENT_ROWS: [[f32; 32]; 8] = [[0.0f32; 32]; 8]
+
+@repr(C) @derive(Copy)
+pub struct BlockAllpass {
+    buf: std.ffi.MutPtr<f32>,
+    len: u64,
+    at: u64,
+    live: u64,
+}
+
+fn block_allpass_new(length: u64) -> BlockAllpass needs { RtMem, std.Unsafe } {
+    let cap: u64 = if length < 16u64 { 16u64 } else { length }
+    let raw: std.ffi.MutPtr<u8> = RtMem.alloc(
+        std.ffi.CSize.from_u64(cap * 4u64),
+        std.ffi.CSize.from_u64(16u64)
+    )
+    if raw.is_null() {
+        return BlockAllpass { buf: std.ffi.MutPtr.null<f32>(), len: 0u64, at: 0u64, live: 0u64 }
+    }
+    let ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw.raw())
+    let i: u64 = 0u64
+    while i < cap {
+        ptr.write_at(i, 0.0f32)
+        i += 1u64
+    }
+    BlockAllpass { buf: ptr, len: cap, at: 0u64, live: 0u64 }
+}
+
+@inline fn block_allpass_is_valid(ap: BlockAllpass) -> bool { !ap.buf.is_null() && ap.len > 0u64 }
+
+fn block_allpass_free(mut ap: BlockAllpass) needs { RtMem, std.Unsafe } {
+    if !ap.buf.is_null() && ap.len > 0u64 {
+        let raw: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(ap.buf.raw())
+        RtMem.free(raw, std.ffi.CSize.from_u64(ap.len * 4u64))
+    }
+    ap.buf = std.ffi.MutPtr.null<f32>()
+    ap.len = 0u64
+    ap.at = 0u64
+    ap.live = 0u64
+}
+
+@inline fn block_allpass_len(ap: BlockAllpass) -> u64 { ap.len }
+@inline fn block_allpass_is_empty(ap: BlockAllpass) -> bool { ap.live == 0u64 }
+@inline fn block_allpass_clear(mut ap: BlockAllpass) { ap.live = 0u64 }
+
+@inline @overflow(wrap)
+fn block_allpass_process_32(
+    mut ap: BlockAllpass,
+    samples_in: [f32; 32],
+    frames: u64,
+    g_in: f32,
+    step: f32
+) -> [f32; 32] needs { std.Unsafe } {
+    let samples: [f32; 32] = samples_in
+    let g: f32 = g_in
+    let length: u64 = ap.len
+    if length == 0u64 || ap.buf.is_null() {
+        return samples
+    }
+    let n: u64 = if frames < 32u64 { frames } else { 32u64 }
+    let i: u64 = 0u64
+    while i < n {
+        let delayed: f32 = if ap.live >= length {
+            ap.buf.read_at(ap.at)
+        } else {
+            ap.live += 1u64
+            0.0f32
+        }
+        let s: f32 = samples[i]
+        let stored: f32 = s - g * delayed
+        samples[i] = g * stored + delayed
+        ap.buf.write_at(ap.at, stored)
+        ap.at += 1u64
+        if ap.at == length {
+            ap.at = 0u64
+        }
+        g += step
+        i += 1u64
+    }
+    samples
+}
+
+@repr(C) @derive(Copy)
+pub struct DelayBank {
+    lines: [Ring; 8],
+    clock: Clock,
+    delays: [f32; 8],
+}
+
+fn delay_bank_new(longest: [f32; 8]) -> DelayBank needs { RtMem, std.Unsafe } {
+    let empty_ring: Ring = Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }
+    let lines: [Ring; 8] = [empty_ring; 8]
+    let failed: bool = false
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let cap: u64 = std.f32.ceil(longest[i]).to_u64() + 32u64
+        let r: Ring = ring_new(cap)
+        if !ring_is_valid(r) {
+            failed = true
+            break
+        }
+        lines[i] = r
+        i += 1u64
+    }
+    if failed {
+        let j: u64 = 0u64
+        while j < i {
+            ring_free(mut lines[j])
+            j += 1u64
+        }
+    }
+    DelayBank {
+        lines: lines,
+        clock: clock_default(),
+        delays: [0.0f32 / 0.0f32; 8],
+    }
+}
+
+fn delay_bank_is_valid(db: DelayBank) -> bool {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if !ring_is_valid(db.lines[i]) { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn delay_bank_free(mut db: DelayBank) needs { RtMem, std.Unsafe } {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        ring_free(mut db.lines[i])
+        i += 1u64
+    }
+}
+
+fn delay_bank_clear(mut db: DelayBank) needs { std.Unsafe } {
+    clock_clear(mut db.clock)
+    let i: u64 = 0u64
+    while i < 8u64 {
+        ring_seal(db.lines[i], db.clock)
+        i += 1u64
+    }
+    db.delays = [0.0f32 / 0.0f32; 8]
+}
+
+fn delay_bank_same_shape(a: DelayBank, b: DelayBank) -> bool {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if a.lines[i].mask != b.lines[i].mask { return false }
+        i += 1u64
+    }
+    true
+}
+
+@inline @overflow(wrap)
+fn delay_bank_read(
+    mut db: DelayBank,
+    delays: [f32; 8],
+    frames: u64,
+    rows_in: [[f32; 32]; 8]
+) -> [[f32; 32]; 8] needs { std.Unsafe } {
+    let rows: [[f32; 32]; 8] = rows_in
+    let per_frame: f32 = 1.0f32 / frames.to_f32()
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let goal: f32 = max_f32(delays[i], MIN_DELAY)
+        let prev_d: f32 = db.delays[i]
+        let from: f32 = if prev_d != prev_d { goal } else { prev_d }
+        let step: f32 = (goal - from) * per_frame
+        ring_read_glide_32(db.lines[i], db.clock, from, step, mut rows[i], frames)
+        db.delays[i] = goal
+        i += 1u64
+    }
+    rows
+}
+
+@inline @overflow(wrap)
+fn delay_bank_write(mut db: DelayBank, rows: [[f32; 32]; 8], frames: u64) needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        ring_put_block_32(db.lines[i], db.clock, rows[i], frames)
+        i += 1u64
+    }
+    clock_advance(mut db.clock, frames)
+}
+
+@inline @overflow(wrap)
+fn tank_butterfly(mut rows: [[f32; 32]; 8], a: u64, b: u64) {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let x: f32 = rows[a][i]
+        let y: f32 = rows[b][i]
+        rows[a][i] = x + y
+        rows[b][i] = x - y
+        i += 1u64
+    }
+}
+
+@inline @overflow(wrap)
+fn tank_scale(mut rows: [[f32; 32]; 8], gain: f32) {
+    let r: u64 = 0u64
+    while r < 8u64 {
+        let i: u64 = 0u64
+        while i < 32u64 {
+            rows[r][i] = rows[r][i] * gain
+            i += 1u64
+        }
+        r += 1u64
+    }
+}
+
+@inline @overflow(wrap)
+fn tank_scatter_hadamard(mut rows: [[f32; 32]; 8]) {
+    tank_butterfly(mut rows, 0u64, 1u64)
+    tank_butterfly(mut rows, 2u64, 3u64)
+    tank_butterfly(mut rows, 4u64, 5u64)
+    tank_butterfly(mut rows, 6u64, 7u64)
+    tank_butterfly(mut rows, 0u64, 2u64)
+    tank_butterfly(mut rows, 1u64, 3u64)
+    tank_butterfly(mut rows, 4u64, 6u64)
+    tank_butterfly(mut rows, 5u64, 7u64)
+    tank_butterfly(mut rows, 0u64, 4u64)
+    tank_butterfly(mut rows, 1u64, 5u64)
+    tank_butterfly(mut rows, 2u64, 6u64)
+    tank_butterfly(mut rows, 3u64, 7u64)
+    tank_scale(mut rows, FRAC_1_SQRT_2 * 0.5f32)
+}
+
+@inline @overflow(wrap)
+fn tank_scatter_householder(mut rows: [[f32; 32]; 8]) {
+    let sum: [f32; 32] = [0.0f32; 32]
+    let r: u64 = 0u64
+    while r < 8u64 {
+        let i: u64 = 0u64
+        while i < 32u64 {
+            sum[i] += rows[r][i]
+            i += 1u64
+        }
+        r += 1u64
+    }
+    let r2: u64 = 0u64
+    while r2 < 8u64 {
+        let i: u64 = 0u64
+        while i < 32u64 {
+            rows[r2][i] = 0.25f32 * sum[i] - rows[r2][i]
+            i += 1u64
+        }
+        r2 += 1u64
+    }
+}
+
+@inline @overflow(wrap)
+fn tank_scatter_plate(mut rows: [[f32; 32]; 8]) {
+    tank_butterfly(mut rows, 0u64, 2u64)
+    tank_butterfly(mut rows, 4u64, 6u64)
+    tank_butterfly(mut rows, 1u64, 3u64)
+    tank_butterfly(mut rows, 5u64, 7u64)
+    tank_butterfly(mut rows, 0u64, 4u64)
+    tank_butterfly(mut rows, 2u64, 6u64)
+    tank_butterfly(mut rows, 1u64, 5u64)
+    tank_butterfly(mut rows, 3u64, 7u64)
+    let odd0: [f32; 32] = rows[1u64]
+    let odd1: [f32; 32] = rows[3u64]
+    let odd2: [f32; 32] = rows[5u64]
+    let odd3: [f32; 32] = rows[7u64]
+    rows[1u64] = odd1
+    tank_butterfly(mut rows, 0u64, 1u64)
+    rows[3u64] = odd2
+    tank_butterfly(mut rows, 2u64, 3u64)
+    rows[5u64] = odd3
+    tank_butterfly(mut rows, 4u64, 5u64)
+    rows[7u64] = odd0
+    tank_butterfly(mut rows, 6u64, 7u64)
+    tank_scale(mut rows, 0.5f32 * FRAC_1_SQRT_2)
+}
+
+@inline @overflow(wrap)
+fn tank_collect(rows: [[f32; 32]; 8]) -> [[f32; 32]; 2] {
+    let out: [[f32; 32]; 2] = [[0.0f32; 32]; 2]
+    let pair: u64 = 0u64
+    while pair < 4u64 {
+        let gl: f32 = 0.5f32 * LEFT_SIGNS[pair]
+        let gr: f32 = 0.5f32 * RIGHT_SIGNS[pair]
+        let i: u64 = 0u64
+        while i < 32u64 {
+            out[0u64][i] += gl * rows[2u64 * pair][i]
+            out[1u64][i] += gr * rows[2u64 * pair + 1u64][i]
+            i += 1u64
+        }
+        pair += 1u64
+    }
+    out
+}
+
+@repr(C) @derive(Copy)
+pub struct Wander {
+    rng: u32,
+    first: f32,
+    second: f32,
+}
+
+@inline fn wander_new(seed: u32) -> Wander { Wander { rng: seed | 1u32, first: 0.0f32, second: 0.0f32 } }
+@inline fn wander_reset(mut w: Wander) { w.first = 0.0f32; w.second = 0.0f32 }
+
+@inline @overflow(wrap)
+fn wander_advance(mut w: Wander, per_sample: f32, frames: u64) -> f32 {
+    let x: u32 = w.rng
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    w.rng = x
+    let fr: f32 = frames.to_f32()
+    let noise: f32 = (x.to_f32() * (2.0f32 / 4294967295.0f32) - 1.0f32) / std.f32.sqrt(fr)
+    let k: f32 = min_f32(per_sample * fr, 0.5f32)
+    w.first += (noise - w.first) * k
+    w.second += (w.first - w.second) * k
+    clamp_f32(w.second * 18.0f32, -1.0f32, 1.0f32)
+}
 "#;
 
 pub const RT_MEM_C: &str = include_str!("rt_mem.c");

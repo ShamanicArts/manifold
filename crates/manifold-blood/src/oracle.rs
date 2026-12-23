@@ -262,6 +262,11 @@ where
             thresholds,
         ));
     }
+    if let Some(res_sc) =
+        run_resource_receiver_scenario(reference, candidate, sample_rate, thresholds)
+    {
+        scenarios.push(res_sc);
+    }
 
     let mut worst_max = 0.0_f32;
     let mut worst_rms = 0.0_f64;
@@ -1309,6 +1314,113 @@ fn run_live_state_handoff_scenario(
     }
 
     acc.finish("live_state_handoff", thresholds)
+}
+
+/// Probes `receive_resource` table kinds (`MODAL_TABLE`, `TAP_TABLE`) against the
+/// reference factory. When the reference node accepts a custom table, verifies that
+/// the candidate also accepts it, rejects malformed/non-finite/wrong-slot payloads
+/// identically, and renders matching audio with the custom table active.
+fn run_resource_receiver_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> Option<ScenarioResult> {
+    let spec = reference.spec();
+    let cfg = non_default_config(spec);
+    let Ok(mut rn) = reference.prepare(&cfg, sample_rate, 256) else {
+        return None;
+    };
+    let probes: &[(u32, &[f32])] = &[
+        (
+            manifold_node::resource::MODAL_TABLE,
+            &[
+                1.0, 0.85, 0.9, 2.37, 0.55, 0.65, 4.19, 0.35, 0.45, 7.11, 0.22, 0.25,
+            ],
+        ),
+        (
+            manifold_node::resource::TAP_TABLE,
+            &[
+                4.5, 6.2, 0.85, 11.3, 13.7, -0.65, 22.1, 25.4, 0.50, 39.8, 43.2, -0.35,
+            ],
+        ),
+    ];
+    let mut accepted: Option<(u32, &[f32])> = None;
+    for &(kind, payload) in probes {
+        if rn.receive_resource(0, kind, &[], payload) {
+            accepted = Some((kind, payload));
+            break;
+        }
+    }
+    let (kind, payload) = accepted?;
+
+    let Ok(mut cn) = candidate.prepare(&cfg, sample_rate, 256) else {
+        return Some(failed(
+            "receive_resource_tables",
+            "candidate prepare() failed",
+        ));
+    };
+    if !cn.receive_resource(0, kind, &[], payload) {
+        return Some(failed(
+            "receive_resource_tables",
+            format!("candidate rejected valid resource kind={kind} that reference accepted"),
+        ));
+    }
+
+    // Verify both reject malformed payloads identically.
+    let bad_cases: &[(&str, u32, u32, &[f32])] = &[
+        ("short_payload", 0, kind, &[1.0, 2.0]),
+        ("nan_payload", 0, kind, &[1.0, f32::NAN, 0.5]),
+        ("wrong_slot", 7, kind, payload),
+        ("wrong_kind", 0, 0xdead_beef, payload),
+    ];
+    for &(label, slot, bad_kind, data) in bad_cases {
+        let r_bad = rn.receive_resource(slot, bad_kind, &[], data);
+        let c_bad = cn.receive_resource(slot, bad_kind, &[], data);
+        if r_bad != c_bad {
+            return Some(failed(
+                "receive_resource_tables",
+                format!("malformed resource `{label}` mismatch: rust={r_bad}, blood={c_bad}"),
+            ));
+        }
+    }
+
+    // Activate custom slot if parameter 0 is a discrete selector (e.g. room=6, geometry=6).
+    if let Some(p0) = spec.parameters.first().filter(|p| p.discrete) {
+        let _ = rn.set_parameter(p0.id, p0.max);
+        let _ = cn.set_parameter(p0.id, p0.max);
+    }
+
+    let mut acc = DiffAccum::default();
+    let mut in_l = [0.0_f32; 128];
+    let mut in_r = [0.0_f32; 128];
+    for blk in 0..8 {
+        in_l.fill(0.0);
+        in_r.fill(0.0);
+        if blk == 0 {
+            in_l[0] = 1.0;
+            in_r[0] = -0.75;
+        } else {
+            for i in 0..128 {
+                let t = (blk * 128 + i) as f32 / sample_rate;
+                in_l[i] = 0.55 * (std::f32::consts::TAU * 220.0 * t).sin();
+                in_r[i] = 0.45 * (std::f32::consts::TAU * 330.0 * t).cos();
+            }
+        }
+        if let Err(msg) = step_and_compare(
+            spec,
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &in_l,
+            &in_r,
+            &mut acc,
+            thresholds,
+        ) {
+            return Some(failed("receive_resource_tables", msg));
+        }
+    }
+    Some(acc.finish("receive_resource_tables", thresholds))
 }
 
 fn run_midi_events_scenario(
