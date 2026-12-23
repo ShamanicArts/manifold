@@ -388,3 +388,207 @@ fn cycles_rejected_and_modulator_removal_preserves_base_automation_and_render_pa
         "[#68-REMOVAL] PASS cycles_refused=2/2 | base_err={max_base_err:.7} | removed==depth0==offline sha={sha_removed} | active_mod_differs=true"
     );
 }
+
+fn render_dc_curve_with_optional_silence(
+    pkg_bytes: &[u8],
+    registry: &Arc<NodeRegistry>,
+    sample_rate: f32,
+    total_frames: usize,
+    silence_range: Option<(usize, usize)>,
+    reset_at_frame: Option<usize>,
+) -> Vec<f32> {
+    let pkg = ProjectPackage::parse_with_registry(pkg_bytes, registry).expect("parse pkg");
+    let project = NativeProject::parse_with_registry(pkg.state(), registry).expect("parse proj");
+    let mut prepared = project
+        .prepare_patchable_with_state(sample_rate, BLOCK_FRAMES)
+        .expect("prepare");
+    let mut in_planar = vec![0.0f32; BLOCK_FRAMES * 2];
+    let mut out_planar = vec![0.0f32; BLOCK_FRAMES * 2];
+    let mut left_curve = Vec::with_capacity(total_frames);
+
+    let mut pos = 0usize;
+    let mut did_reset = false;
+    while pos < total_frames {
+        let frames = BLOCK_FRAMES.min(total_frames - pos);
+        if let Some(rf) = reset_at_frame
+            && !did_reset
+            && pos >= rf
+        {
+            prepared.processor.reset_processing();
+            did_reset = true;
+        }
+        for i in 0..frames {
+            let f = pos + i;
+            let sample = match silence_range {
+                Some((s0, s1)) if f >= s0 && f < s1 => 0.0f32,
+                _ => 1.0f32,
+            };
+            in_planar[i] = sample;
+            in_planar[frames + i] = sample;
+        }
+        out_planar[..frames * 2].fill(0.0);
+        prepared
+            .processor
+            .process_io_planar(
+                &in_planar[..frames * 2],
+                &mut out_planar[..frames * 2],
+                frames,
+                frames,
+                &[],
+            )
+            .expect("process");
+        for &s in &out_planar[..frames] {
+            assert!(s.is_finite(), "non-finite sample at sr={sample_rate}");
+            left_curve.push(s);
+        }
+        pos += frames;
+    }
+    left_curve
+}
+
+#[test]
+fn modulation_continuity_across_silence_at_44100_48000_and_96000_hz() {
+    let registry = full_registry();
+    let bytes = patch_controls(
+        LFO_MOD_BYTES,
+        &[
+            ("/rate", 2.0),
+            ("/bipolarMix", 1.0),
+            ("/unipolarMix", 0.0),
+            ("/baseGain", 0.5),
+            ("/modDepth", 0.35),
+        ],
+    );
+
+    let mut peak_at_1125ms = Vec::new();
+    let mut trough_at_1375ms = Vec::new();
+    let mut rate_summaries = Vec::new();
+
+    for sr in [44_100.0_f32, 48_000.0_f32, 96_000.0_f32] {
+        // 1.50 s total; non-integer-cycle silence interval [0.37 s .. 0.91 s] (0.54 s = 1.08 cycles @ 2 Hz)
+        // so any LFO pause, drift, or phase reset during silence causes an unmistakable mismatch on resume.
+        let total_frames = ((sr as usize) * 3) / 2;
+        let silence_start = ((sr as usize) * 37) / 100;
+        let silence_end = ((sr as usize) * 91) / 100;
+
+        let ref_curve =
+            render_dc_curve_with_optional_silence(&bytes, &registry, sr, total_frames, None, None);
+        let gap_curve = render_dc_curve_with_optional_silence(
+            &bytes,
+            &registry,
+            sr,
+            total_frames,
+            Some((silence_start, silence_end)),
+            None,
+        );
+
+        // 1. Pre-silence window matches single-rate reference bit-for-bit.
+        assert_eq!(
+            &gap_curve[..silence_start],
+            &ref_curve[..silence_start],
+            "sr={sr}: pre-silence modulation must match single-rate reference bit-for-bit"
+        );
+
+        // 2. Silence interval produces strict 0.0 output (zero CV bleed into audio).
+        let max_silence = gap_curve[silence_start..silence_end]
+            .iter()
+            .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+        assert_eq!(
+            max_silence, 0.0,
+            "sr={sr}: silence interval must have zero audio bleed, got {max_silence}"
+        );
+
+        // 3. Post-silence resume matches continuous single-rate reference bit-for-bit
+        //    (proves LFO phase kept advancing smoothly through silence without pause or reset).
+        let resume_max_diff = gap_curve[silence_end..]
+            .iter()
+            .zip(&ref_curve[silence_end..])
+            .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+        assert_eq!(
+            resume_max_diff, 0.0,
+            "sr={sr}: post-silence modulation must match continuous single-rate reference bit-for-bit (diff={resume_max_diff})"
+        );
+        let ref_resume_sha = pcm_sha256(&ref_curve[silence_end..]);
+        let gap_resume_sha = pcm_sha256(&gap_curve[silence_end..]);
+        assert_eq!(gap_resume_sha, ref_resume_sha);
+
+        // 4. Smooth phase continuity at resume boundary + expected 2 Hz crossing count (~6 in 1.5 s).
+        let boundary_step = (gap_curve[silence_end] - ref_curve[silence_end - 1]).abs();
+        assert!(
+            boundary_step < 0.01,
+            "sr={sr}: boundary step at resume must be smooth (<0.01), got {boundary_step}"
+        );
+        let ref_crossings = count_crossings(&ref_curve, 0.5);
+        assert!(
+            (5..=7).contains(&ref_crossings),
+            "sr={sr}: 2 Hz over 1.5 s must cross base ~6 times, got {ref_crossings}"
+        );
+
+        // Record wall-clock peak (t=1.125s = 2.25 cycles) & trough (t=1.375s = 2.75 cycles).
+        let idx_peak = ((sr as usize) * 1125) / 1000;
+        let idx_trough = ((sr as usize) * 1375) / 1000;
+        peak_at_1125ms.push(gap_curve[idx_peak]);
+        trough_at_1375ms.push(gap_curve[idx_trough]);
+
+        // 5. Negative control: simulating an LFO reset at end of silence must diverge strongly
+        //    from the continuous single-rate reference (proving our check catches phase loss).
+        let reset_curve = render_dc_curve_with_optional_silence(
+            &bytes,
+            &registry,
+            sr,
+            total_frames,
+            Some((silence_start, silence_end)),
+            Some(silence_end),
+        );
+        let reset_max_diff = reset_curve[silence_end..]
+            .iter()
+            .zip(&ref_curve[silence_end..])
+            .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+        assert!(
+            reset_max_diff > 0.15,
+            "sr={sr}: negative reset-after-silence control must diverge (>0.15), got {reset_max_diff:.4}"
+        );
+
+        rate_summaries.push(format!(
+            "{}Hz(x={ref_crossings},diff={resume_max_diff:.1},neg_reset_diff={reset_max_diff:.3},sha={})",
+            sr as u32,
+            &gap_resume_sha[..12]
+        ));
+    }
+
+    // 6. Cross-rate wall-clock consistency: 44.1 / 48 / 96 kHz agree at t=1.125s and t=1.375s.
+    let peak_spread = peak_at_1125ms
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max)
+        - peak_at_1125ms.iter().copied().fold(f32::INFINITY, f32::min);
+    let trough_spread = trough_at_1375ms
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max)
+        - trough_at_1375ms
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+    assert!(
+        peak_spread < 1e-2 && trough_spread < 1e-2,
+        "44.1/48/96 kHz must stay wall-clock phase-aligned (peak_spread={peak_spread:.5}, trough_spread={trough_spread:.5})"
+    );
+
+    // 7. Negative sample-rate refusal before activation (0 Hz and > MAX_SAMPLE_RATE).
+    let pkg = ProjectPackage::parse_with_registry(&bytes, &registry).expect("parse");
+    assert!(
+        pkg.prepare_native(0.0, BLOCK_FRAMES).is_err(),
+        "0 Hz sample rate must fail closed"
+    );
+    assert!(
+        pkg.prepare_native(2_000_000.0, BLOCK_FRAMES).is_err(),
+        "2 MHz sample rate must fail closed"
+    );
+
+    println!(
+        "[#68-verify-multirate] PASS fixture_sha={} | {} | peak_spread={peak_spread:.6} trough_spread={trough_spread:.6}",
+        sha256_hex(LFO_MOD_BYTES),
+        rate_summaries.join(", ")
+    );
+}
